@@ -29,7 +29,7 @@ pub fn sign_request(
     let payload_hash = hash_payload(&request.payload);
 
     // Build headers list with required headers
-    let mut headers = request.headers.clone();
+    let headers = request.headers.clone();
 
     // Ensure host is in headers
     let has_host = headers.iter().any(|(k, _)| k.to_lowercase() == "host");
@@ -140,7 +140,6 @@ pub fn presign_url(
     let canonical_query = create_canonical_query_string(&presign_params);
 
     // Create canonical request with UNSIGNED-PAYLOAD
-    let headers = vec![("host".to_string(), host.clone())];
     let canonical_request = format!(
         "{}\n{}\n{}\nhost:{}\n\nhost\nUNSIGNED-PAYLOAD",
         method,
