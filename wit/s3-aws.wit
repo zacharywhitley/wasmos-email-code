@@ -1,0 +1,148 @@
+/// AWS S3-specific interface - extends base with AWS-only features
+interface s3-aws {
+    use s3-types.{error, credentials};
+
+    /// AWS S3 configuration
+    record aws-config {
+        /// AWS region string (e.g., "us-east-1", "eu-west-1")
+        region: string,
+        /// Use accelerate endpoint
+        use-accelerate: bool,
+        /// Use dualstack endpoint (IPv4/IPv6)
+        use-dualstack: bool,
+    }
+
+    /// S3 storage classes
+    enum storage-class {
+        standard,
+        reduced-redundancy,
+        standard-ia,
+        onezone-ia,
+        intelligent-tiering,
+        glacier,
+        glacier-ir,
+        deep-archive,
+    }
+
+    /// Glacier restore tier
+    enum restore-tier {
+        /// 1-5 minutes
+        expedited,
+        /// 3-5 hours
+        standard,
+        /// 5-12 hours
+        bulk,
+    }
+
+    /// Object tagging
+    record tag {
+        key: string,
+        value: string,
+    }
+
+    /// Presigned URL options
+    record presign-options {
+        /// Expiration time in seconds
+        expires-in: u64,
+        /// HTTP method for the presigned URL
+        method: presign-method,
+    }
+
+    enum presign-method {
+        get,
+        put,
+    }
+
+    /// Result of a presign operation
+    record presigned-url {
+        url: string,
+        expires-at: u64,
+    }
+
+    /// S3 Select input format
+    variant select-input-format {
+        csv(csv-input),
+        json(json-input),
+        parquet,
+    }
+
+    record csv-input {
+        field-delimiter: option<string>,
+        record-delimiter: option<string>,
+        file-header-info: option<string>,
+    }
+
+    record json-input {
+        %type: option<string>,
+    }
+
+    /// S3 Select output format
+    variant select-output-format {
+        csv(csv-output),
+        json(json-output),
+    }
+
+    record csv-output {
+        field-delimiter: option<string>,
+        record-delimiter: option<string>,
+    }
+
+    record json-output {
+        record-delimiter: option<string>,
+    }
+
+    // AWS-specific operations
+
+    /// Generate a presigned URL for an object
+    presign-url: func(
+        aws-config: aws-config,
+        credentials: credentials,
+        bucket: string,
+        key: string,
+        options: presign-options,
+    ) -> result<presigned-url, error>;
+
+    /// Get object tagging
+    get-object-tagging: func(
+        aws-config: aws-config,
+        credentials: credentials,
+        bucket: string,
+        key: string,
+    ) -> result<list<tag>, error>;
+
+    /// Set object tagging
+    put-object-tagging: func(
+        aws-config: aws-config,
+        credentials: credentials,
+        bucket: string,
+        key: string,
+        tags: list<tag>,
+    ) -> result<_, error>;
+
+    /// Restore an object from Glacier
+    restore-object: func(
+        aws-config: aws-config,
+        credentials: credentials,
+        bucket: string,
+        key: string,
+        days: u32,
+        tier: restore-tier,
+    ) -> result<_, error>;
+
+    /// Query an object using S3 Select (SQL)
+    select-object-content: func(
+        aws-config: aws-config,
+        credentials: credentials,
+        bucket: string,
+        key: string,
+        expression: string,
+        input-format: select-input-format,
+        output-format: select-output-format,
+    ) -> result<list<u8>, error>;
+
+    /// Get the region of a bucket
+    get-bucket-location: func(
+        credentials: credentials,
+        bucket: string,
+    ) -> result<string, error>;
+}

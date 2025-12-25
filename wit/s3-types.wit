@@ -1,0 +1,132 @@
+/// Common types for S3 operations
+interface s3-types {
+    /// S3 error types
+    variant error {
+        /// Invalid credentials or signature
+        access-denied,
+        /// Bucket does not exist
+        no-such-bucket,
+        /// Object does not exist
+        no-such-key,
+        /// Invalid bucket name
+        invalid-bucket-name,
+        /// Invalid request parameters
+        invalid-request(string),
+        /// Network or connection error
+        network-error(string),
+        /// XML parsing error
+        parse-error(string),
+        /// Internal error
+        internal(string),
+    }
+
+    /// Credentials for S3 authentication
+    record credentials {
+        access-key-id: string,
+        secret-access-key: string,
+        /// Optional session token for temporary credentials
+        session-token: option<string>,
+    }
+
+    /// S3 endpoint configuration
+    record endpoint-config {
+        /// The endpoint URL (e.g., "https://s3.amazonaws.com" or "http://localhost:9000")
+        url: string,
+        /// Region for signing (e.g., "us-east-1")
+        region: string,
+        /// Use path-style URLs (bucket in path vs subdomain)
+        path-style: bool,
+    }
+
+    /// Object metadata
+    record object-metadata {
+        /// Content type (MIME type)
+        content-type: option<string>,
+        /// Content length in bytes
+        content-length: option<u64>,
+        /// ETag (entity tag)
+        etag: option<string>,
+        /// Last modified timestamp (Unix epoch seconds)
+        last-modified: option<u64>,
+        /// Custom metadata key-value pairs
+        custom: list<tuple<string, string>>,
+    }
+
+    /// Object in a listing
+    record object-info {
+        /// Object key
+        key: string,
+        /// Size in bytes
+        size: u64,
+        /// ETag
+        etag: option<string>,
+        /// Last modified timestamp (Unix epoch seconds)
+        last-modified: option<u64>,
+        /// Storage class
+        storage-class: option<string>,
+    }
+
+    /// Result of a list objects operation
+    record list-objects-output {
+        /// List of objects
+        objects: list<object-info>,
+        /// Common prefixes (for delimiter queries)
+        common-prefixes: list<string>,
+        /// Continuation token for pagination
+        next-continuation-token: option<string>,
+        /// Whether the result is truncated
+        is-truncated: bool,
+    }
+
+    /// Options for get-object
+    record get-object-options {
+        /// Range of bytes to fetch (start, end)
+        range: option<tuple<u64, u64>>,
+        /// Only return if ETag matches
+        if-match: option<string>,
+        /// Only return if ETag doesn't match
+        if-none-match: option<string>,
+    }
+
+    /// Options for put-object
+    record put-object-options {
+        /// Content type
+        content-type: option<string>,
+        /// Custom metadata
+        metadata: list<tuple<string, string>>,
+        /// Cache control header
+        cache-control: option<string>,
+    }
+
+    /// Options for list-objects
+    record list-objects-options {
+        /// Filter by prefix
+        prefix: option<string>,
+        /// Delimiter for grouping (usually "/")
+        delimiter: option<string>,
+        /// Maximum number of keys to return
+        max-keys: option<u32>,
+        /// Continuation token from previous request
+        continuation-token: option<string>,
+    }
+
+    /// Result of get-object
+    record get-object-output {
+        /// Object body as bytes
+        body: list<u8>,
+        /// Object metadata
+        metadata: object-metadata,
+    }
+
+    /// Result of put-object
+    record put-object-output {
+        /// ETag of the uploaded object
+        etag: string,
+    }
+
+    /// Result of head-object
+    record head-object-output {
+        /// Object metadata
+        metadata: object-metadata,
+    }
+}

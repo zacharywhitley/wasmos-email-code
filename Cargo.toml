@@ -1,0 +1,30 @@
+[package]
+name = "s3-wasm"
+version = "0.1.0"
+edition = "2024"
+
+[package.metadata.component]
+package = "component:s3-wasm"
+
+[package.metadata.component.target]
+path = "wit"
+world = "s3-cli"
+
+[package.metadata.component.target.dependencies]
+"wasi:cli" = "=0.2.0"
+"wasi:http" = "=0.2.0"
+"wasi:io" = "=0.2.0"
+"wasi:clocks" = "=0.2.0"
+"wasi:filesystem" = "=0.2.0"
+"wasi:random" = "=0.2.0"
+"wasi:sockets" = "=0.2.0"
+"aws:sigv4" = { path = "wit/deps/aws-sigv4" }
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+# URL encoding (still needed for URI encoding in client)
+percent-encoding = "2.3"
+
+[lib]
+crate-type = ["cdylib"]

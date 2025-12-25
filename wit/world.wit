@@ -1,0 +1,20 @@
+package component:s3-wasm;
+
+/// S3 library world - exports the S3 interfaces for use by other components
+world s3-lib {
+    export s3-types;
+    export s3-base;
+    export s3-aws;
+}
+
+/// S3 CLI world - command-line tool that uses S3
+world s3-cli {
+    include wasi:cli/imports@0.2.0;
+    import wasi:http/outgoing-handler@0.2.0;
+
+    /// Import AWS SigV4 signer
+    import aws:sigv4/types@0.1.0;
+    import aws:sigv4/signer@0.1.0;
+
+    export wasi:cli/run@0.2.0;
+}
