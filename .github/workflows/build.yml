@@ -1,0 +1,40 @@
+name: Build WASM
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config autoconf automake libtool
+
+      - name: Install wasi-sdk
+        run: |
+          curl -fsSL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-32/wasi-sdk-32.0-x86_64-linux.tar.gz | sudo tar xz -C /opt
+          sudo ln -s /opt/wasi-sdk-32.0-x86_64-linux /opt/wasi-sdk-32
+          echo "WASI_SDK_PATH=/opt/wasi-sdk-32" >> "$GITHUB_ENV"
+
+      - name: Install wasm-tools
+        run: cargo install wasm-tools
+
+      - name: Install wit-bindgen
+        run: cargo install wit-bindgen-cli
+
+      - name: Build
+        run: make all
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libtpms-wasm
+          path: dist/
