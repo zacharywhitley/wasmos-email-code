@@ -11,10 +11,27 @@ WIT="${ROOT}/wit/wit"
 
 [[ -d "${LIB}" ]] || { echo "Libraries not found. Run: make build" >&2; exit 1; }
 command -v wit-bindgen &>/dev/null || { echo "wit-bindgen not found." >&2; exit 1; }
+command -v wasm-tools &>/dev/null || { echo "wasm-tools not found." >&2; exit 1; }
+
+ADAPTER="${ROOT}/vendor/wasi_snapshot_preview1.reactor.wasm"
 
 mkdir -p "${DIST}"
 
+# Download WASI preview1 adapter if not present (needed for core module → component)
+if [[ ! -f "${ADAPTER}" ]]; then
+  echo "==> Downloading WASI preview1 adapter..."
+  curl -fsSL -o "${ADAPTER}" \
+    "https://github.com/bytecodealliance/wasmtime/releases/download/v43.0.0/wasi_snapshot_preview1.reactor.wasm"
+fi
+
+# Compile flags target wasip2 for correct ABI
 CFLAGS="--target=wasm32-wasip2 -O2 -fPIC -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_GETPID"
+
+# Check for wasm-opt (binaryen) for fpcast emulation
+HAS_WASM_OPT=false
+if command -v wasm-opt &>/dev/null; then
+  HAS_WASM_OPT=true
+fi
 
 build_world() {
   local WORLD="$1"
@@ -32,7 +49,6 @@ build_world() {
   wit-bindgen c "${WIT}" --world "${WORLD}" --out-dir "${GEN}"
 
   # Step 2: Compile shim + callbacks/storage
-  # Derive header name and prefix from world name (e.g. software-tpm -> software_tpm)
   local WORLD_SLUG="${WORLD//-/_}"
   local WORLD_DEFINES="-DWORLD_HEADER=\"${WORLD_SLUG}.h\" -DWORLD_PREFIX=${WORLD_SLUG}"
 
@@ -53,14 +69,14 @@ build_world() {
     "${WASI_SDK}/bin/clang" ${CFLAGS} -I"${GEN}" -c "${c}" -o "${obj}"
   done
 
-  # Step 3: Link into WASM component
-  echo "==> Linking ${OUTPUT_NAME}..."
+  # Step 3: Link into core WASM module (wasip1 target = core module, not component)
+  echo "==> Linking core module..."
   OBJ_FILES=()
   for o in "${GEN}"/*.o; do
     [[ -f "${o}" ]] && OBJ_FILES+=("${o}")
   done
 
-  "${WASI_SDK}/bin/clang" --target=wasm32-wasip2 -mexec-model=reactor \
+  "${WASI_SDK}/bin/clang" --target=wasm32-wasip1 -mexec-model=reactor \
     -Wl,--no-entry \
     -Wl,--export-all \
     "${OBJ_FILES[@]}" \
@@ -68,14 +84,31 @@ build_world() {
     "${LIB}/libssl.a" "${LIB}/libcrypto.a" \
     -lwasi-emulated-signal -lwasi-emulated-process-clocks \
     -lwasi-emulated-mman -lwasi-emulated-getpid \
+    -o "${GEN}/core.wasm"
+
+  # Step 4: Apply fpcast emulation (fixes OpenSSL indirect call type mismatches)
+  if ${HAS_WASM_OPT}; then
+    echo "==> Applying function pointer cast emulation..."
+    wasm-opt --fpcast-emu "${GEN}/core.wasm" -o "${GEN}/core-fpcast.wasm"
+    CORE="${GEN}/core-fpcast.wasm"
+  else
+    echo "WARN: wasm-opt not found, skipping fpcast emulation"
+    CORE="${GEN}/core.wasm"
+  fi
+
+  # Step 5: Embed WIT and create component
+  echo "==> Creating component ${OUTPUT_NAME}..."
+  wasm-tools component embed "${WIT}" --world "${WORLD}" \
+    "${CORE}" -o "${GEN}/embedded.wasm"
+
+  wasm-tools component new "${GEN}/embedded.wasm" \
+    --adapt "wasi_snapshot_preview1=${ADAPTER}" \
     -o "${DIST}/${OUTPUT_NAME}"
 
-  # Step 4: Verify
-  if command -v wasm-tools &>/dev/null; then
-    echo "==> Verifying ${OUTPUT_NAME}..."
-    wasm-tools component wit "${DIST}/${OUTPUT_NAME}" | head -20
-    echo "..."
-  fi
+  # Step 6: Verify
+  echo "==> Verifying ${OUTPUT_NAME}..."
+  wasm-tools component wit "${DIST}/${OUTPUT_NAME}" | head -20
+  echo "..."
 
   echo "==> Done: ${DIST}/${OUTPUT_NAME}"
 }

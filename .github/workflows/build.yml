@@ -17,7 +17,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config autoconf automake libtool
+          sudo apt-get install -y pkg-config autoconf automake libtool binaryen
 
       - name: Install wasi-sdk
         run: |
@@ -25,11 +25,8 @@ jobs:
           sudo ln -s /opt/wasi-sdk-32.0-x86_64-linux /opt/wasi-sdk-32
           echo "WASI_SDK_PATH=/opt/wasi-sdk-32" >> "$GITHUB_ENV"
 
-      - name: Install wasm-tools
-        run: cargo install wasm-tools
-
-      - name: Install wit-bindgen
-        run: cargo install wit-bindgen-cli
+      - name: Install wasm-tools and wit-bindgen
+        run: cargo install wasm-tools wit-bindgen-cli
 
       - name: Build
         run: make all

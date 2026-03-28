@@ -90,10 +90,6 @@ fn main() -> Result<()> {
 
     let mut config = Config::new();
     config.wasm_component_model(true);
-    // OpenSSL uses function pointers through void* casts which cause
-    // indirect call type mismatches in WASM's strict type checking.
-    // relaxed_custom_sections allows the runtime to handle these gracefully.
-    config.wasm_function_references(true);
     let engine = Engine::new(&config)?;
 
     let wasi = WasiCtxBuilder::new()
@@ -160,9 +156,6 @@ fn main() -> Result<()> {
     unwrap_result_bytes("TPM2_Startup", &results)?;
 
     // ── Test 5: process TPM2_SelfTest(fullTest=YES) ─────────────────
-    // NOTE: SelfTest exercises OpenSSL's HMAC provider which uses indirect
-    // function calls through void* casts. This triggers WASM's strict
-    // call_indirect type checking. This is a known OpenSSL-in-WASM issue.
     print!("Test 5: TPM2_SelfTest ... ");
     let selftest_cmd: Vec<u8> = vec![
         0x80, 0x01,             // tag: TPM_ST_NO_SESSIONS
@@ -172,27 +165,14 @@ fn main() -> Result<()> {
     ];
     let cmd_val = Val::List(selftest_cmd.iter().map(|b| Val::U8(*b)).collect());
     let mut results = vec![Val::Result(Ok(None))];
-    match process.call(&mut store, &[cmd_val], &mut results) {
-        Ok(()) => { unwrap_result_bytes("TPM2_SelfTest", &results)?; }
-        Err(e) => {
-            let msg = format!("{e:?}");
-            if msg.contains("indirect call type mismatch") {
-                println!("KNOWN ISSUE (indirect call type mismatch in OpenSSL)");
-            } else {
-                return Err(e.into());
-            }
-        }
-    }
+    process.call(&mut store, &[cmd_val], &mut results)?;
+    unwrap_result_bytes("TPM2_SelfTest", &results)?;
 
     // ── Test 6: terminate ───────────────────────────────────────────
-    // Note: if self-test trapped, the instance is in a faulted state
-    // and terminate will also fail. That's expected.
     print!("Test 6: terminate ... ");
     let func = get_export_func(&instance, &mut store, lifecycle, "terminate");
-    match func.call(&mut store, &[], &mut []) {
-        Ok(()) => println!("OK"),
-        Err(_) => println!("SKIP (instance faulted from prior trap)"),
-    }
+    func.call(&mut store, &[], &mut [])?;
+    println!("OK");
 
     println!("\nAll tests passed!");
     Ok(())
