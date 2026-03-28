@@ -1,0 +1,9 @@
+[package]
+name = "tpm-smoke-test"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+wasmtime = "43"
+wasmtime-wasi = "43"
+anyhow = "1"
