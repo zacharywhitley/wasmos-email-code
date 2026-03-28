@@ -68,7 +68,6 @@ build_world() {
     "${LIB}/libssl.a" "${LIB}/libcrypto.a" \
     -lwasi-emulated-signal -lwasi-emulated-process-clocks \
     -lwasi-emulated-mman -lwasi-emulated-getpid \
-    -lsetjmp \
     -o "${DIST}/${OUTPUT_NAME}"
 
   # Step 4: Verify

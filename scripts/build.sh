@@ -60,12 +60,15 @@ fi
 # ── Step 2: Build libtpms ──────────────────────────────────────────────
 if [[ ! -f "${INSTALL}/lib/libtpms.a" ]]; then
   echo "==> Building libtpms for WASI..."
-  # -mllvm -wasm-enable-sjlj: libtpms uses setjmp/longjmp in RunCommand.c
-  #   for error recovery; requires WASM exception handling proposal
+  # -DNO_LONGJMP: use libtpms's built-in error propagation instead of
+  #   setjmp/longjmp, avoiding WASM exception handling dependency that
+  #   is only supported on x86_64 cranelift.
+  # -isystem .../wasi-shims: provide a stub setjmp.h that satisfies the
+  #   compiler without requiring WASM exception handling support.
   # -D__linux__ -D__unix__: libtpms uses these for OS detection in
   #   TpmProfile_Common.h (endianness) and simulator_sysheaders.h (POSIX types).
   #   wasi-sdk 32 provides all required headers (endian.h, pthread.h, sys/socket.h).
-  export CFLAGS="${CFLAGS} -I${INSTALL}/include -mllvm -wasm-enable-sjlj -D__linux__ -D__unix__"
+  export CFLAGS="-isystem ${ROOT}/src/wasi-shims ${CFLAGS} -I${INSTALL}/include -DNO_LONGJMP -D__linux__ -D__unix__"
   export LDFLAGS="${LDFLAGS} -L${INSTALL}/lib"
 
   cd "${LIBTPMS_SRC}"
