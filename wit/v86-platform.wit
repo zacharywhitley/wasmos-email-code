@@ -1,0 +1,44 @@
+// Future WIT world for the v86 wasip2 component.
+//
+// This file is not yet wired into the build. The current v86-component crate
+// is built as a plain wasi:cli/command binary (no custom exports). Once the
+// emulator produces framebuffer output, the component crate will switch its
+// target world to `v86-platform` below so hosts can pull pixels and deliver
+// input without going through stdio.
+//
+// Consumers: a wasmtime-based host that wants to render VGA output imports
+// `v86:platform/display`, polls `take-dirty-rects`, then reads pixel data via
+// `read-framebuffer`. Input (keyboard/mouse) will follow in a sibling
+// interface once the PS/2 controller is ported from JS.
+
+package v86:platform@0.1.0;
+
+interface display {
+    record rect {
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+    }
+
+    record mode {
+        width: u32,
+        height: u32,
+        bpp: u32,
+    }
+
+    /// Current graphics mode, or none if the guest has not set one yet.
+    get-mode: func() -> option<mode>;
+
+    /// Drain the dirty-rectangle list accumulated since the last call.
+    take-dirty-rects: func() -> list<rect>;
+
+    /// Read a rectangular region of the framebuffer.
+    /// Returned length is `r.w * r.h * (mode.bpp / 8)` bytes.
+    read-framebuffer: func(r: rect) -> list<u8>;
+}
+
+world v86-platform {
+    include wasi:cli/command@0.2.3;
+    export display;
+}

@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/v86-component"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "BSD-2-Clause"
+repository = "https://github.com/zacharywhitley/v86"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "debuginfo"
