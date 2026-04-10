@@ -16,6 +16,7 @@
 
 pub mod clock;
 pub mod cmos;
+pub mod ide;
 pub mod io;
 pub mod pit;
 pub mod stubs;

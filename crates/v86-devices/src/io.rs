@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use v86_core::cpu::pic;
 
-use crate::{cmos, clock, pit, stubs};
+use crate::{clock, cmos, ide, pit, stubs};
 
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
 pub enum Width {
@@ -83,6 +83,7 @@ pub fn read8(port: u16) -> u8 {
         0x0092 => stubs::a20_read(),
         0x00A0 => pic::portA0_read() as u8,
         0x00A1 => pic::portA1_read() as u8,
+        0x01F0..=0x01F7 | 0x03F6 => ide::read8(port),
         0x04D0 => pic::port4D0_read() as u8,
         0x04D1 => pic::port4D1_read() as u8,
         0x0510 | 0x0511 => stubs::fwcfg_data_read8(),
@@ -96,6 +97,7 @@ pub fn read8(port: u16) -> u8 {
 
 pub fn read16(port: u16) -> u16 {
     match port {
+        0x01F0 => ide::read16(port),
         0x0CFC => stubs::pci_data_read16(0),
         0x0CFE => stubs::pci_data_read16(2),
         _ => {
@@ -107,6 +109,7 @@ pub fn read16(port: u16) -> u16 {
 
 pub fn read32(port: u16) -> u32 {
     match port {
+        0x01F0 => ide::read32(port),
         0x0CF8 => stubs::pci_addr_read32(),
         0x0CFC => stubs::pci_data_read32(0),
         _ => {
@@ -130,6 +133,7 @@ pub fn write8(port: u16, value: u8) {
         0x0070 => cmos::write_index(value),
         0x0071 => cmos::write_data(value),
         0x0080 => stubs::post_debug_write(value),
+        0x01F0..=0x01F7 | 0x03F6 => ide::write8(port, value),
         0x00E9 => {
             // QEMU debug console: bytes written here are printed verbatim.
             // Handy for tiny test payloads to emit characters from the guest.
