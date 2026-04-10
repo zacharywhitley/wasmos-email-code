@@ -8,6 +8,8 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use v86_devices::io as devio;
+
 static LINK_SINK: AtomicBool = AtomicBool::new(false);
 
 /// Monotonic fake clock used by the `microtick` stub. upstream v86's main_loop
@@ -55,28 +57,34 @@ pub unsafe extern "C" fn cpu_event_halt() {}
 pub unsafe extern "C" fn stop_idling() {}
 
 #[no_mangle]
-pub unsafe extern "C" fn io_port_read8(_port: i32) -> i32 {
-    0xFF
+pub unsafe extern "C" fn io_port_read8(port: i32) -> i32 {
+    devio::read8(port as u16) as i32
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn io_port_read16(_port: i32) -> i32 {
-    0xFFFF
+pub unsafe extern "C" fn io_port_read16(port: i32) -> i32 {
+    devio::read16(port as u16) as i32
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn io_port_read32(_port: i32) -> i32 {
-    -1
+pub unsafe extern "C" fn io_port_read32(port: i32) -> i32 {
+    devio::read32(port as u16) as i32
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn io_port_write8(_port: i32, _value: i32) {}
+pub unsafe extern "C" fn io_port_write8(port: i32, value: i32) {
+    devio::write8(port as u16, value as u8)
+}
 
 #[no_mangle]
-pub unsafe extern "C" fn io_port_write16(_port: i32, _value: i32) {}
+pub unsafe extern "C" fn io_port_write16(port: i32, value: i32) {
+    devio::write16(port as u16, value as u16)
+}
 
 #[no_mangle]
-pub unsafe extern "C" fn io_port_write32(_port: i32, _value: i32) {}
+pub unsafe extern "C" fn io_port_write32(port: i32, value: i32) {
+    devio::write32(port as u16, value as u32)
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn get_rand_int() -> i32 {

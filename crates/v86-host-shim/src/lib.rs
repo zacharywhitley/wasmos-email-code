@@ -19,8 +19,10 @@
 //!   via a wasi-sdk build script (x87 precision requires real SoftFloat)
 //! * zstd_stubs -> either kept as stubs (snapshots disabled) or replaced
 //!   with a pure-Rust ruzstd wrapper
-
-#![no_std]
+//!
+//! Port I/O now delegates to v86-devices::io, which records every access
+//! against a running log. The crate is no longer `no_std` because
+//! v86-devices uses std::sync::Mutex for the log table.
 
 mod cpu_hostcalls;
 mod softfloat_stubs;

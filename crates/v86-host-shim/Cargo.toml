@@ -8,3 +8,4 @@ license.workspace = true
 crate-type = ["rlib"]
 
 [dependencies]
+v86-devices = { path = "../v86-devices" }

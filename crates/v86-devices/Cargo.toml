@@ -1,0 +1,10 @@
+[package]
+name = "v86-devices"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
