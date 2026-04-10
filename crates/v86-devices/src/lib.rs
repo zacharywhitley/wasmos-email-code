@@ -30,4 +30,5 @@ pub fn tick_timers(now_ms: f64) -> f64 {
 /// Called once from v86-component before the CPU starts executing.
 pub fn init(guest_memory_size: u32) {
     cmos::init(guest_memory_size);
+    stubs::fwcfg_set_ram_size(guest_memory_size);
 }

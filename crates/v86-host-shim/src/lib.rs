@@ -25,6 +25,7 @@
 //! v86-devices uses std::sync::Mutex for the log table.
 
 pub mod cpu_hostcalls;
+mod debug_stubs;
 mod softfloat_stubs;
 mod zstd_stubs;
 
@@ -33,6 +34,7 @@ mod zstd_stubs;
 /// are dead-stripped and the extern imports in v86-core go unresolved.
 pub fn link_all_stubs() {
     cpu_hostcalls::link();
+    debug_stubs::link();
     softfloat_stubs::link();
     zstd_stubs::link();
 }

@@ -24,6 +24,7 @@ const MAX_MAIN_LOOP_CYCLES: u32 = 50_000;
 const STUCK_CYCLE_LIMIT: u32 = 2_000;
 
 fn main() {
+    install_panic_hook();
     v86_host_shim::link_all_stubs();
 
     eprintln!(
@@ -65,12 +66,20 @@ fn main() {
         // loop — we can't use that as a progress signal. Instead, look at
         // both: if neither the instruction counter nor the EIP has moved,
         // the guest is genuinely wedged.
+        use std::sync::atomic::Ordering;
         let mut last_ip: i32 = -1;
         let mut last_insns: u32 = 0;
         let mut stuck_cycles: u32 = 0;
         let mut last_report_cycle: u32 = 0;
         let mut last_report_ip: i32 = -1;
         for cycle in 0..MAX_MAIN_LOOP_CYCLES {
+            if v86_devices::stubs::RESET_REQUESTED.load(Ordering::Relaxed) {
+                eprintln!(
+                    "v86 wasip2: cycle {}: guest requested reset (port 0xCF9) — stopping",
+                    cycle,
+                );
+                break;
+            }
             v86cpu::main_loop();
             let ip = *global_pointers::instruction_pointer;
             let insns = *global_pointers::instruction_counter;
@@ -168,6 +177,103 @@ fn main() {
     }
 
     dump_io_log();
+}
+
+/// Install a panic hook that dumps CPU state before the default handler
+/// aborts. wasip1 release builds default to panic=abort, so our
+/// std::panic::catch_unwind wrapper never actually catches v86-core's
+/// dbg_assert/panic paths — the hook is how we get a post-mortem.
+fn install_panic_hook() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        eprintln!("==== v86 wasip2 panic ====");
+        unsafe { dump_cpu_state() };
+        default(info);
+    }));
+}
+
+unsafe fn dump_cpu_state() {
+    let ip = *global_pointers::instruction_pointer;
+    let prev_ip = *global_pointers::previous_ip;
+    let flags_val = *global_pointers::flags;
+    let idtr_size = *global_pointers::idtr_size;
+    let idtr_offset = *global_pointers::idtr_offset;
+    let gdtr_size = *global_pointers::gdtr_size;
+    let gdtr_offset = *global_pointers::gdtr_offset;
+    let cr0 = *global_pointers::cr.offset(0);
+    let cr3 = *global_pointers::cr.offset(3);
+    let pmode = *global_pointers::protected_mode;
+    let in_hlt = *global_pointers::in_hlt;
+    let cs = v86cpu::get_seg_cs();
+
+    eprintln!(
+        "  EIP={:#010x} prev_ip={:#010x}  CS={:#06x}  FLAGS={:#010x}  (IF={}, PE={})",
+        ip,
+        prev_ip,
+        cs as u32,
+        flags_val,
+        (flags_val & 0x200) != 0,
+        (cr0 & 1) != 0,
+    );
+    eprintln!(
+        "  CR0={:#010x}  CR3={:#010x}  protected_mode={}  in_hlt={}",
+        cr0, cr3, pmode, in_hlt,
+    );
+    eprintln!(
+        "  IDTR: size=0x{:04x} offset={:#010x}",
+        idtr_size, idtr_offset,
+    );
+    eprintln!(
+        "  GDTR: size=0x{:04x} offset={:#010x}",
+        gdtr_size, gdtr_offset,
+    );
+
+    // Dump the segment descriptor cache (ES=0, CS=1, SS=2, DS=3, FS=4, GS=5)
+    let seg_names = ["ES", "CS", "SS", "DS", "FS", "GS"];
+    for i in 0..6usize {
+        let sel = *global_pointers::sreg.offset(i as isize);
+        let base = *global_pointers::segment_offsets.offset(i as isize);
+        let limit = *global_pointers::segment_limits.offset(i as isize);
+        let null = *global_pointers::segment_is_null.offset(i as isize);
+        let access = *global_pointers::segment_access_bytes.offset(i as isize);
+        eprintln!(
+            "  {}: sel={:#06x} base={:#010x} limit={:#010x} null={} access={:#04x}",
+            seg_names[i], sel, base, limit, null, access,
+        );
+    }
+
+    let insns = *global_pointers::instruction_counter;
+    eprintln!("  insns so far: {}", insns);
+
+    // If the IDT is supposedly set up, dump the int 8 descriptor.
+    if idtr_size > 0 && idtr_offset > 0 && (idtr_offset as u32) < GUEST_MEMORY_SIZE - 64 {
+        let ivt8_ptr = memory::mem8.offset(idtr_offset as isize + 8 * 8);
+        eprint!("  IDT[8] (8 bytes):");
+        for i in 0..8 {
+            eprint!(" {:02x}", *ivt8_ptr.offset(i));
+        }
+        eprintln!();
+    }
+
+    // Dump 16 bytes before previous_ip and 16 bytes after EIP — previous_ip
+    // is the faulting instruction start, EIP may have advanced slightly.
+    let dump_from = (prev_ip as u32).saturating_sub(16);
+    if dump_from + 48 < GUEST_MEMORY_SIZE {
+        eprint!("  bytes @ {:#010x} (prev_ip={:#010x}, eip={:#010x}):", dump_from, prev_ip, ip);
+        for i in 0..48 {
+            let addr = dump_from + i;
+            if addr == prev_ip as u32 {
+                eprint!(" [");
+            }
+            let b = *memory::mem8.offset(addr as isize);
+            eprint!("{:02x}", b);
+            if addr == prev_ip as u32 {
+                eprint!("]");
+            }
+            eprint!(" ");
+        }
+        eprintln!();
+    }
 }
 
 unsafe fn load_rom_into_guest(name: &str, rom: &[u8], dst: u32) {
