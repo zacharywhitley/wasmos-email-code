@@ -20,6 +20,7 @@ pub mod ide;
 pub mod io;
 pub mod pit;
 pub mod stubs;
+pub mod uart;
 
 /// Called from v86-host-shim's `run_hardware_timers` hostcall once per
 /// main_loop iteration. Drives the PIT and returns the ms until the

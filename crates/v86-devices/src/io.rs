@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use v86_core::cpu::pic;
 
-use crate::{clock, cmos, ide, pit, stubs};
+use crate::{clock, cmos, ide, pit, stubs, uart};
 
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
 pub enum Width {
@@ -84,6 +84,7 @@ pub fn read8(port: u16) -> u8 {
         0x00A0 => pic::portA0_read() as u8,
         0x00A1 => pic::portA1_read() as u8,
         0x01F0..=0x01F7 | 0x03F6 => ide::read8(port),
+        0x03F8..=0x03FF => uart::read8(port),
         0x04D0 => pic::port4D0_read() as u8,
         0x04D1 => pic::port4D1_read() as u8,
         0x0510 | 0x0511 => stubs::fwcfg_data_read8(),
@@ -134,6 +135,7 @@ pub fn write8(port: u16, value: u8) {
         0x0071 => cmos::write_data(value),
         0x0080 => stubs::post_debug_write(value),
         0x01F0..=0x01F7 | 0x03F6 => ide::write8(port, value),
+        0x03F8..=0x03FF => uart::write8(port, value),
         0x00E9 => {
             // QEMU debug console: bytes written here are printed verbatim.
             // Handy for tiny test payloads to emit characters from the guest.

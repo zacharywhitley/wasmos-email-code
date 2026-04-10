@@ -1,7 +1,15 @@
+mod linux;
+
 use v86_core::cpu::{cpu as v86cpu, global_pointers, memory};
 use v86_devices::io as devio;
 
-const GUEST_MEMORY_SIZE: u32 = 16 * 1024 * 1024;
+const GUEST_MEMORY_SIZE: u32 = 64 * 1024 * 1024;
+
+/// Buildroot-built Linux bzImage used by `V86_MODE=linux`.
+/// Run `scripts/fetch-bzimage.sh` before building.
+const BZIMAGE: &[u8] = include_bytes!("../../../assets/buildroot-bzimage68.bin");
+
+const LINUX_CMDLINE: &str = "console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=-1";
 
 // Upstream v86 ships two ROM images we can embed directly into the component
 // instead of opening them through WASI filesystem. The VGA BIOS maps to the
@@ -60,9 +68,13 @@ fn main() {
 
     let mode = std::env::var("V86_MODE").unwrap_or_else(|_| "seabios".to_string());
     eprintln!("v86 wasip2: V86_MODE={}", mode);
+    let skip_reset_log = mode == "linux";
     match mode.as_str() {
         "test" => unsafe {
             load_rom_into_guest("test-payload", TEST_PAYLOAD, TEST_PAYLOAD_ADDR);
+        },
+        "linux" => unsafe {
+            linux::load_and_enter(BZIMAGE, LINUX_CMDLINE, GUEST_MEMORY_SIZE);
         },
         _ => unsafe {
             load_rom_into_guest("seabios", SEABIOS, SEABIOS_LOAD_ADDR);
@@ -71,12 +83,14 @@ fn main() {
     }
 
     let result = std::panic::catch_unwind(|| unsafe {
-        eprintln!("v86 wasip2: reset_cpu()");
-        v86cpu::reset_cpu();
+        if !skip_reset_log {
+            eprintln!("v86 wasip2: reset_cpu()");
+            v86cpu::reset_cpu();
+        }
 
         let reset_ip = *global_pointers::instruction_pointer;
         eprintln!(
-            "v86 wasip2: reset vector at CS:IP = {:#06x}:{:#06x} — opcode = {:#04x}",
+            "v86 wasip2: entry CS:IP = {:#06x}:{:#06x} — opcode = {:#04x}",
             v86cpu::get_seg_cs() as u32 >> 4,
             reset_ip,
             *memory::mem8.offset(reset_ip as isize),
