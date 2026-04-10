@@ -12,11 +12,17 @@ checksum = "843867be96c8daad0d758b57df9392b6d8d271134fce549de6ce169ff98a92af"
 name = "v86-component"
 version = "0.1.0"
 dependencies = [
+ "v86-core",
+ "v86-host-shim",
  "wit-bindgen-rt",
 ]
 
 [[package]]
 name = "v86-core"
+version = "0.1.0"
+
+[[package]]
+name = "v86-host-shim"
 version = "0.1.0"
 
 [[package]]

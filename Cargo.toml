@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/v86-component", "crates/v86-core"]
+members = ["crates/v86-component", "crates/v86-core", "crates/v86-host-shim"]
 
 [workspace.package]
 version = "0.1.0"
