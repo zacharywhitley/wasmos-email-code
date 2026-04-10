@@ -12,6 +12,25 @@ const VGABIOS: &[u8] = include_bytes!("../../../vendor/v86/bios/vgabios.bin");
 const SEABIOS_LOAD_ADDR: u32 = 0x1_0000_0 - SEABIOS.len() as u32; // 0xE0000 for 128 KiB
 const VGABIOS_LOAD_ADDR: u32 = 0xC_0000;
 
+/// 16-bit real-mode payload loaded at the reset vector (linear 0xFFFF0)
+/// when `V86_MODE=test`. Writes "Hi\n" to QEMU debug port 0xE9 and then
+/// triggers a hard reset via port 0xCF9 so the component exits cleanly.
+/// Proves the interpreter + I/O loop can run user-authored guest code
+/// without a BIOS in the way.
+#[rustfmt::skip]
+const TEST_PAYLOAD: &[u8] = &[
+    0xB0, b'H',       // mov al, 'H'
+    0xE6, 0xE9,       // out 0xE9, al
+    0xB0, b'i',       // mov al, 'i'
+    0xE6, 0xE9,       // out 0xE9, al
+    0xB0, b'\n',      // mov al, '\n'
+    0xE6, 0xE9,       // out 0xE9, al
+    0xBA, 0xF9, 0x0C, // mov dx, 0x0CF9
+    0xB0, 0x06,       // mov al, 0x06
+    0xEE,             // out dx, al   → sets RESET_REQUESTED and in_hlt
+];
+const TEST_PAYLOAD_ADDR: u32 = 0xF_FFF0;
+
 /// Cap how long we let the guest run before giving up, so runaway execution
 /// can't lock the whole component up. Each main_loop call is ~100k
 /// instructions of interpreter work.
@@ -39,10 +58,16 @@ fn main() {
 
     v86_devices::init(GUEST_MEMORY_SIZE);
 
-    // Copy both ROMs into guest RAM at their canonical addresses.
-    unsafe {
-        load_rom_into_guest("seabios", SEABIOS, SEABIOS_LOAD_ADDR);
-        load_rom_into_guest("vgabios", VGABIOS, VGABIOS_LOAD_ADDR);
+    let mode = std::env::var("V86_MODE").unwrap_or_else(|_| "seabios".to_string());
+    eprintln!("v86 wasip2: V86_MODE={}", mode);
+    match mode.as_str() {
+        "test" => unsafe {
+            load_rom_into_guest("test-payload", TEST_PAYLOAD, TEST_PAYLOAD_ADDR);
+        },
+        _ => unsafe {
+            load_rom_into_guest("seabios", SEABIOS, SEABIOS_LOAD_ADDR);
+            load_rom_into_guest("vgabios", VGABIOS, VGABIOS_LOAD_ADDR);
+        },
     }
 
     let result = std::panic::catch_unwind(|| unsafe {

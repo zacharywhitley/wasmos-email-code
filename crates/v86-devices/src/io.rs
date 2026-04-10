@@ -130,6 +130,11 @@ pub fn write8(port: u16, value: u8) {
         0x0070 => cmos::write_index(value),
         0x0071 => cmos::write_data(value),
         0x0080 => stubs::post_debug_write(value),
+        0x00E9 => {
+            // QEMU debug console: bytes written here are printed verbatim.
+            // Handy for tiny test payloads to emit characters from the guest.
+            eprint!("{}", value as char);
+        }
         0x0402 => eprintln!("v86 SeaBIOS POST code: 0x{:02x}", value),
         0x0092 => stubs::a20_write(value),
         0x0CF9 => stubs::reset_control_write(value),
