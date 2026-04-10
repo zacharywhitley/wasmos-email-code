@@ -25,6 +25,9 @@ version = "0.1.0"
 [[package]]
 name = "v86-devices"
 version = "0.1.0"
+dependencies = [
+ "v86-core",
+]
 
 [[package]]
 name = "v86-host-shim"

@@ -1,11 +1,33 @@
 //! Device models for the v86 wasip2 component.
 //!
-//! This crate is where the JS-shaped device emulation from upstream v86
-//! (PIT, RTC, 16550 UART, IDE, PIC shadow, etc.) gets re-implemented in
-//! Rust. The first pass is just a port-I/O *observer* — every port access
-//! from the guest is recorded so we can see what the BIOS actually touches,
-//! which then tells us which devices to implement next.
+//! Currently implemented (MVP — just enough that SeaBIOS can get past
+//! its early POST):
 //!
-//! The host-shim's `io_port_read*` / `io_port_write*` stubs delegate here.
+//! * 8253 PIT (counter 0 IRQ0; counter 2 readback for speaker)
+//! * CMOS / RTC registers 0x70 / 0x71
+//! * Port 0x61 (PC speaker + refresh toggle)
+//! * A20 gate (0x92)
+//! * PCI config space stub (0xCF8 / 0xCFC) — no devices
+//! * QEMU fw_cfg stub (0x510 / 0x511) — unsupported signature
+//! * POST debug port (0x80) — silently swallowed
+//!
+//! Every other port access falls through to a logging sink. Call
+//! `io::take_log()` after running to see what's still unhandled.
 
+pub mod clock;
+pub mod cmos;
 pub mod io;
+pub mod pit;
+pub mod stubs;
+
+/// Called from v86-host-shim's `run_hardware_timers` hostcall once per
+/// main_loop iteration. Drives the PIT and returns the ms until the
+/// next expected timer event (currently only used as a hint).
+pub fn tick_timers(now_ms: f64) -> f64 {
+    pit::tick(now_ms)
+}
+
+/// Called once from v86-component before the CPU starts executing.
+pub fn init(guest_memory_size: u32) {
+    cmos::init(guest_memory_size);
+}

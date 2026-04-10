@@ -6,19 +6,11 @@
 //! returns zero or panics. The goal is just to satisfy link-time symbol
 //! resolution so v86-component produces a valid wasip2 component.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
-use v86_devices::io as devio;
+use v86_devices::{self, clock, io as devio};
 
 static LINK_SINK: AtomicBool = AtomicBool::new(false);
-
-/// Monotonic fake clock used by the `microtick` stub. upstream v86's main_loop
-/// runs an inner iteration loop that only breaks when microtick advances past
-/// `TIME_PER_FRAME` (1.0 ms). Returning 0.0 forever causes the emulator to
-/// walk the guest IP off the end of RAM. We hand out ever-increasing values
-/// (in milliseconds) so a single call to main_loop terminates after one
-/// do_many_cycles pass.
-static FAKE_CLOCK_MS: AtomicU64 = AtomicU64::new(0);
 
 /// No-op reference so the linker keeps this object file in the final
 /// binary. See v86-host-shim::link_all_stubs for details.
@@ -40,21 +32,27 @@ pub unsafe extern "C" fn cpu_exception_hook(_interrupt: i32) -> bool {
 
 #[no_mangle]
 pub unsafe extern "C" fn microtick() -> f64 {
-    // Advance by 10 ms per call — well above v86's TIME_PER_FRAME (1.0 ms)
-    // so main_loop's outer timer loop breaks after the first cycle.
-    FAKE_CLOCK_MS.fetch_add(10, Ordering::Relaxed) as f64
+    clock::now_ms()
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn run_hardware_timers(_acpi_enabled: bool, t: f64) -> f64 {
-    t
+pub unsafe extern "C" fn run_hardware_timers(_acpi_enabled: bool, now_ms: f64) -> f64 {
+    now_ms + v86_devices::tick_timers(now_ms)
+}
+
+pub static CPU_EVENT_HALT_COUNT: AtomicBool = AtomicBool::new(false);
+pub static STOP_IDLING_COUNT: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(0);
+
+#[no_mangle]
+pub unsafe extern "C" fn cpu_event_halt() {
+    CPU_EVENT_HALT_COUNT.store(true, Ordering::Relaxed);
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn cpu_event_halt() {}
-
-#[no_mangle]
-pub unsafe extern "C" fn stop_idling() {}
+pub unsafe extern "C" fn stop_idling() {
+    STOP_IDLING_COUNT.fetch_add(1, Ordering::Relaxed);
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn io_port_read8(port: i32) -> i32 {

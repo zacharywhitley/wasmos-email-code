@@ -24,7 +24,7 @@
 //! against a running log. The crate is no longer `no_std` because
 //! v86-devices uses std::sync::Mutex for the log table.
 
-mod cpu_hostcalls;
+pub mod cpu_hostcalls;
 mod softfloat_stubs;
 mod zstd_stubs;
 

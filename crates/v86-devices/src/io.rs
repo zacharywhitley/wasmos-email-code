@@ -1,12 +1,12 @@
-//! Port I/O dispatch table.
-//!
-//! Currently every port access is unhandled — we just record the first N
-//! unique `(width, direction, port)` tuples so that after a bounded run of
-//! main_loop the caller can dump a summary of what SeaBIOS actually poked.
-//! Real devices (PIT, RTC, UART, IDE, …) will replace entries here as they
-//! come online.
+//! Port I/O dispatch. Real devices handle the ports they own; everything
+//! else drops into the access log (see `take_log`) so we can see what the
+//! guest is trying to touch that we haven't implemented yet.
 
 use std::sync::Mutex;
+
+use v86_core::cpu::pic;
+
+use crate::{cmos, clock, pit, stubs};
 
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
 pub enum Width {
@@ -21,8 +21,6 @@ pub enum Dir {
     Write,
 }
 
-/// One recorded access. `count` is the number of times the same
-/// (width, dir, port) tuple has been seen since the last `take_log`.
 #[derive(Clone, Debug)]
 pub struct LogEntry {
     pub width: Width,
@@ -62,46 +60,99 @@ impl Log {
 
 static LOG: Mutex<Log> = Mutex::new(Log::new());
 
-/// Drain the unique-access log. Call after running main_loop to see what the
-/// guest touched.
 pub fn take_log() -> Vec<LogEntry> {
     let mut guard = LOG.lock().unwrap();
     std::mem::take(&mut guard.entries)
 }
 
-// ---- read path --------------------------------------------------------------
+fn log(width: Width, dir: Dir, port: u16, value: Option<u32>) {
+    LOG.lock().unwrap().record(width, dir, port, value);
+}
+
+// ---- reads -----------------------------------------------------------------
 
 pub fn read8(port: u16) -> u8 {
-    LOG.lock().unwrap().record(Width::Byte, Dir::Read, port, None);
-    0xFF
+    match port {
+        0x0020 => pic::port20_read() as u8,
+        0x0021 => pic::port21_read() as u8,
+        0x0040 => pit::read_counter(0, clock::now_ms()),
+        0x0041 => pit::read_counter(1, clock::now_ms()),
+        0x0042 => pit::read_counter(2, clock::now_ms()),
+        0x0061 => pit::read_port_61(clock::now_ms()),
+        0x0071 => cmos::read_data(),
+        0x0092 => stubs::a20_read(),
+        0x00A0 => pic::portA0_read() as u8,
+        0x00A1 => pic::portA1_read() as u8,
+        0x04D0 => pic::port4D0_read() as u8,
+        0x04D1 => pic::port4D1_read() as u8,
+        0x0510 | 0x0511 => stubs::fwcfg_data_read8(),
+        0x0CFC..=0x0CFF => stubs::pci_data_read8((port - 0x0CFC) as u8),
+        _ => {
+            log(Width::Byte, Dir::Read, port, None);
+            0xFF
+        }
+    }
 }
 
 pub fn read16(port: u16) -> u16 {
-    LOG.lock().unwrap().record(Width::Word, Dir::Read, port, None);
-    0xFFFF
+    match port {
+        0x0CFC => stubs::pci_data_read16(0),
+        0x0CFE => stubs::pci_data_read16(2),
+        _ => {
+            log(Width::Word, Dir::Read, port, None);
+            0xFFFF
+        }
+    }
 }
 
 pub fn read32(port: u16) -> u32 {
-    LOG.lock().unwrap().record(Width::Dword, Dir::Read, port, None);
-    0xFFFF_FFFF
+    match port {
+        0x0CF8 => stubs::pci_addr_read32(),
+        0x0CFC => stubs::pci_data_read32(0),
+        _ => {
+            log(Width::Dword, Dir::Read, port, None);
+            0xFFFF_FFFF
+        }
+    }
 }
 
-// ---- write path -------------------------------------------------------------
+// ---- writes ----------------------------------------------------------------
 
 pub fn write8(port: u16, value: u8) {
-    LOG.lock()
-        .unwrap()
-        .record(Width::Byte, Dir::Write, port, Some(value as u32));
+    match port {
+        0x0020 => pic::port20_write(value),
+        0x0021 => pic::port21_write(value),
+        0x0040 => pit::write_counter(0, value, clock::now_ms()),
+        0x0041 => pit::write_counter(1, value, clock::now_ms()),
+        0x0042 => pit::write_counter(2, value, clock::now_ms()),
+        0x0043 => pit::write_control(value, clock::now_ms()),
+        0x0061 => pit::write_port_61(value),
+        0x0070 => cmos::write_index(value),
+        0x0071 => cmos::write_data(value),
+        0x0080 => stubs::post_debug_write(value),
+        0x0092 => stubs::a20_write(value),
+        0x00A0 => pic::portA0_write(value),
+        0x00A1 => pic::portA1_write(value),
+        0x04D0 => pic::port4D0_write(value),
+        0x04D1 => pic::port4D1_write(value),
+        0x0510 | 0x0511 => stubs::fwcfg_select_write(value as u16),
+        0x0CFC..=0x0CFF => stubs::pci_data_write((port - 0x0CFC) as u8, 8, value as u32),
+        _ => log(Width::Byte, Dir::Write, port, Some(value as u32)),
+    }
 }
 
 pub fn write16(port: u16, value: u16) {
-    LOG.lock()
-        .unwrap()
-        .record(Width::Word, Dir::Write, port, Some(value as u32));
+    match port {
+        0x0510 => stubs::fwcfg_select_write(value),
+        0x0CFC => stubs::pci_data_write(0, 16, value as u32),
+        _ => log(Width::Word, Dir::Write, port, Some(value as u32)),
+    }
 }
 
 pub fn write32(port: u16, value: u32) {
-    LOG.lock()
-        .unwrap()
-        .record(Width::Dword, Dir::Write, port, Some(value));
+    match port {
+        0x0CF8 => stubs::pci_addr_write32(value),
+        0x0CFC => stubs::pci_data_write(0, 32, value),
+        _ => log(Width::Dword, Dir::Write, port, Some(value)),
+    }
 }
