@@ -182,9 +182,14 @@ pub enum DeterminismMode {
 /// applies it via `boot::apply::apply_handoff`.
 #[derive(Debug, Clone)]
 pub struct BootHandoff {
-    /// Initial CPU state (~30 typed fields covering v86's
-    /// `global_pointers` surface).
-    pub cpu: CpuInit,
+    /// How to initialise the CPU before execution starts.
+    /// `Reset` means "use the v86 substrate's reset_cpu defaults
+    /// verbatim" — what firmware-based providers (SeaBIOS, OVMF)
+    /// want, since the firmware does its own real-mode setup.
+    /// `Explicit(_)` means "apply this typed CpuInit on top of the
+    /// reset state" — what firmware-bypass providers like
+    /// linux-direct want.
+    pub cpu: CpuStartState,
     /// Memory regions the substrate must populate before execution
     /// starts.  Each segment carries its own bytes.
     pub memory: Vec<MemorySegment>,
@@ -194,6 +199,17 @@ pub struct BootHandoff {
     /// `Chain(NextStageRequest)` rather than a final handoff.  v1
     /// providers all return `None`.
     pub next_stage: Option<NextStageRequest>,
+}
+
+/// How the substrate should set up the CPU before running.
+#[derive(Debug, Clone)]
+pub enum CpuStartState {
+    /// Use v86's reset_cpu defaults verbatim — real-mode entry at
+    /// CS:IP = 0xF000:0xFFF0.  Used by firmware boot.
+    Reset,
+    /// Apply this typed CPU state on top of reset.  Used by
+    /// firmware-bypass boot like linux-direct.
+    Explicit(CpuInit),
 }
 
 #[derive(Debug, Clone)]
@@ -318,6 +334,7 @@ pub struct BootDiagnostics {
     pub phases: Vec<BootPhaseRecord>,
     pub artifacts: Vec<ResolvedArtifactRecord>,
     pub warnings: Vec<String>,
+    pub notes: Vec<String>,
     pub errors: Vec<BootError>,
     pub timeline: Vec<TimedCheckpoint>,
     pub determinism_notes: Vec<String>,

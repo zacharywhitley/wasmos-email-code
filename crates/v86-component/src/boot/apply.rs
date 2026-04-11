@@ -11,7 +11,7 @@
 
 use v86_core::cpu::{global_pointers, memory};
 
-use super::types::{BootHandoff, CpuInit, MemorySegment, SegmentReg};
+use super::types::{BootHandoff, CpuInit, CpuStartState, MemorySegment, SegmentReg};
 
 // v86 segment indices (matches the layout of `global_pointers::sreg`).
 const SEG_ES: isize = 0;
@@ -35,7 +35,9 @@ const R_EDI: isize = 7;
 /// this returns, `v86cpu::main_loop()` will start executing the guest.
 pub unsafe fn apply_handoff(handoff: &BootHandoff) {
     // 1. Reset CPU to a clean baseline so we don't inherit stale
-    //    state from a previous run or partial init.
+    //    state from a previous run or partial init.  This is the
+    //    real-mode reset state — CS=0xF000:IP=0xFFF0, no GDT, no
+    //    IDT, real-mode segment caches set up via switch_cs_real_mode.
     v86_core::cpu::cpu::reset_cpu();
 
     // 2. Copy every memory segment into guest RAM.
@@ -43,24 +45,22 @@ pub unsafe fn apply_handoff(handoff: &BootHandoff) {
         copy_segment_to_guest(seg);
     }
 
-    // 3. Apply CPU init.
-    apply_cpu_init(&handoff.cpu);
+    // 3. Apply CPU state, if the provider wants something other than
+    //    the reset defaults.
+    match &handoff.cpu {
+        CpuStartState::Reset => {
+            // Firmware boot — leave the substrate in its reset state
+            // so the firmware's own setup code runs from the reset
+            // vector.
+        }
+        CpuStartState::Explicit(init) => {
+            apply_cpu_init(init);
+        }
+    }
 
     // 4. Misc state v86 needs us to set explicitly.
     *global_pointers::page_fault = false;
     *global_pointers::in_hlt = false;
-
-    eprintln!(
-        "v86 boot: handoff applied — provider={} profile={} :: {}",
-        handoff.metadata.provider_id,
-        handoff.metadata.machine_profile_id,
-        handoff.metadata.entry_point_description,
-    );
-    if !handoff.metadata.notes.is_empty() {
-        for note in &handoff.metadata.notes {
-            eprintln!("v86 boot:   note: {}", note);
-        }
-    }
 }
 
 unsafe fn copy_segment_to_guest(seg: &MemorySegment) {

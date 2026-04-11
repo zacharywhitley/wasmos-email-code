@@ -17,8 +17,6 @@ const DEFAULT_BUSYBOX_PATH: &str = "/assets/busybox";
 const DEFAULT_SEABIOS_PATH: &str = "/vendor/v86/bios/seabios.bin";
 const DEFAULT_VGABIOS_PATH: &str = "/vendor/v86/bios/vgabios.bin";
 
-const VGABIOS_LOAD_ADDR: u32 = 0xC_0000;
-
 /// Hand-assembled 512-byte MBR used as the default seabios-mode disk
 /// when V86_DISK isn't set.  Prints "Booted from disk!\n" via QEMU
 /// debug port 0xE9 and triggers a CF9 reset.  Real-mode, loaded by
@@ -103,10 +101,10 @@ const PCITEST_PAYLOAD: &[u8] = &[
     0xB0, 0x06,                         // mov al, 6
     0xEE,                                // out dx, al
 ];
-const PCITEST_PAYLOAD_ADDR: u32 = 0xF_8000;
 
 /// 5-byte far jump installed at the reset vector for pcitest mode:
-/// `jmp 0xF000:0x8000` → linear 0xF8000 = PCITEST_PAYLOAD_ADDR.
+/// `jmp 0xF000:0x8000` → linear 0xF8000 (where PCITEST_PAYLOAD lives).
+/// The payload load address is hardcoded inside the pcitest provider.
 #[rustfmt::skip]
 const PCITEST_RESET_JUMP: &[u8] = &[
     0xEA, 0x00, 0x80, 0x00, 0xF0,
@@ -154,28 +152,71 @@ fn main() {
     let disk_path = std::env::var("V86_DISK").ok();
     let skip_reset_log = mode == "linux";
     match mode.as_str() {
-        "test" => unsafe {
-            load_rom_into_guest("test-payload", TEST_PAYLOAD, TEST_PAYLOAD_ADDR);
-        },
+        "test" => {
+            let request = boot::BootRequest {
+                machine_profile_id: "test-payload-v1".into(),
+                provider_id: boot::test_payload::PROVIDER_ID.into(),
+                artifacts: vec![boot::BootArtifact {
+                    artifact_id: "payload".into(),
+                    artifact_type: boot::ArtifactType::ConfigBlob,
+                    source: boot::ArtifactSource::Bytes(TEST_PAYLOAD.to_vec()),
+                    content_hash: None,
+                    format_hint: Some(format!("load_addr=0x{:x}", TEST_PAYLOAD_ADDR)),
+                    trust_state: boot::TrustState::Verified,
+                }],
+                config: boot::BootConfig {
+                    guest_memory_bytes: GUEST_MEMORY_SIZE as u64,
+                    cmdline: String::new(),
+                },
+                capabilities: boot::CapabilitySet {
+                    artifact_read: true,
+                    ..boot::CapabilitySet::default()
+                },
+                fallback_policy: boot::FallbackPolicy::Strict,
+                determinism: boot::DeterminismMode::Strict,
+            };
+            run_boot_or_exit(&request);
+        }
         "pcitest" => {
-            // Fast PCI dispatch verification: register a test device
-            // whose config space spells "PCI!" then run a tiny payload
-            // that reads it back and prints it via port 0xE9.  Sub-
-            // second runtime — meant for iterating on PCI config
-            // space changes without paying the Linux boot cost.
+            // Fast PCI dispatch verification: register the test PCI
+            // device (whose config space spells "PCI!") in the device
+            // plane BEFORE running the boot manager.  Then run a tiny
+            // payload via the pcitest provider that reads it back and
+            // prints it via port 0xE9.  Sub-second runtime.
             v86_devices::pci::register_device(v86_devices::pci::test_device());
-            unsafe {
-                load_rom_into_guest(
-                    "pcitest-payload",
-                    PCITEST_PAYLOAD,
-                    PCITEST_PAYLOAD_ADDR,
-                );
-                load_rom_into_guest(
-                    "pcitest-jump",
-                    PCITEST_RESET_JUMP,
-                    TEST_PAYLOAD_ADDR,
-                );
-            }
+            let request = boot::BootRequest {
+                machine_profile_id: "pcitest-v1".into(),
+                provider_id: boot::pcitest::PROVIDER_ID.into(),
+                artifacts: vec![
+                    boot::BootArtifact {
+                        artifact_id: "payload".into(),
+                        artifact_type: boot::ArtifactType::ConfigBlob,
+                        source: boot::ArtifactSource::Bytes(PCITEST_PAYLOAD.to_vec()),
+                        content_hash: None,
+                        format_hint: None,
+                        trust_state: boot::TrustState::Verified,
+                    },
+                    boot::BootArtifact {
+                        artifact_id: "reset_jump".into(),
+                        artifact_type: boot::ArtifactType::ConfigBlob,
+                        source: boot::ArtifactSource::Bytes(PCITEST_RESET_JUMP.to_vec()),
+                        content_hash: None,
+                        format_hint: None,
+                        trust_state: boot::TrustState::Verified,
+                    },
+                ],
+                config: boot::BootConfig {
+                    guest_memory_bytes: GUEST_MEMORY_SIZE as u64,
+                    cmdline: String::new(),
+                },
+                capabilities: boot::CapabilitySet {
+                    artifact_read: true,
+                    ..boot::CapabilitySet::default()
+                },
+                fallback_policy: boot::FallbackPolicy::Strict,
+                determinism: boot::DeterminismMode::Strict,
+            };
+            run_boot_or_exit(&request);
         }
         "linux" => {
             let bzimage = load_file("bzImage", &bzimage_path);
@@ -222,28 +263,11 @@ fn main() {
                 determinism: boot::DeterminismMode::BestEffort,
             };
 
-            let handoff = match boot::manager::run(&request) {
-                Ok(h) => h,
-                Err(err) => {
-                    eprintln!("v86 boot: {}", err);
-                    std::process::exit(1);
-                }
-            };
-            unsafe {
-                boot::apply::apply_handoff(&handoff);
-            }
+            run_boot_or_exit(&request);
         }
         _ => {
-            let seabios = load_file("SeaBIOS", &seabios_path);
-            let vgabios = load_file("VGA BIOS", &vgabios_path);
-            let seabios_load_addr = 0x1_0000_0u32 - seabios.len() as u32;
-            unsafe {
-                load_rom_into_guest("seabios", &seabios, seabios_load_addr);
-                load_rom_into_guest("vgabios", &vgabios, VGABIOS_LOAD_ADDR);
-            }
-            // Install the IDE disk image.  Either a real file (if
-            // V86_DISK is set) or a small synthesized default that
-            // SeaBIOS can boot to demonstrate the IDE path works.
+            // Disk is a device-plane resource, not a boot artifact —
+            // install it before running the boot manager.
             let disk = match &disk_path {
                 Some(path) => load_file("disk image", path),
                 None => default_disk_image(),
@@ -254,6 +278,46 @@ fn main() {
                 disk.len() / 1024,
             );
             v86_devices::ide::install_disk(disk);
+
+            // Resolve firmware artifacts and run them through the
+            // SeaBIOS provider.
+            let seabios = load_file("SeaBIOS", &seabios_path);
+            let vgabios = load_file("VGA BIOS", &vgabios_path);
+            let request = boot::BootRequest {
+                machine_profile_id: "legacy-pc-v1".into(),
+                provider_id: boot::seabios::PROVIDER_ID.into(),
+                artifacts: vec![
+                    boot::BootArtifact {
+                        artifact_id: "seabios".into(),
+                        artifact_type: boot::ArtifactType::FirmwareImage,
+                        source: boot::ArtifactSource::Bytes(seabios),
+                        content_hash: None,
+                        format_hint: Some("seabios.bin".into()),
+                        trust_state: boot::TrustState::Verified,
+                    },
+                    boot::BootArtifact {
+                        artifact_id: "vgabios".into(),
+                        artifact_type: boot::ArtifactType::FirmwareImage,
+                        source: boot::ArtifactSource::Bytes(vgabios),
+                        content_hash: None,
+                        format_hint: Some("vgabios.bin".into()),
+                        trust_state: boot::TrustState::Verified,
+                    },
+                ],
+                config: boot::BootConfig {
+                    guest_memory_bytes: GUEST_MEMORY_SIZE as u64,
+                    cmdline: String::new(),
+                },
+                capabilities: boot::CapabilitySet {
+                    artifact_read: true,
+                    storage_read: true,
+                    ..boot::CapabilitySet::default()
+                },
+                fallback_policy: boot::FallbackPolicy::Strict,
+                determinism: boot::DeterminismMode::BestEffort,
+            };
+
+            run_boot_or_exit(&request);
         }
     }
 
@@ -496,6 +560,28 @@ fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
 }
 
+/// Run a `BootRequest` through the manager, apply the resulting
+/// handoff to the substrate, log diagnostics, and exit on failure.
+/// Centralises the "manager + apply_handoff + diagnostics + bail"
+/// pattern that every V86_MODE arm uses now.
+fn run_boot_or_exit(request: &boot::BootRequest) {
+    let (result, diagnostics) = boot::manager::run(request);
+    boot::manager::log_diagnostics(&diagnostics);
+    let handoff = match result {
+        Ok(h) => h,
+        Err(err) => {
+            eprintln!("v86 boot: failed: {}", err);
+            std::process::exit(1);
+        }
+    };
+    for note in &handoff.metadata.notes {
+        eprintln!("v86 boot:   handoff note: {}", note);
+    }
+    unsafe {
+        boot::apply::apply_handoff(&handoff);
+    }
+}
+
 /// Synthesize a tiny default disk image: a single 512-byte MBR
 /// containing the hand-crafted "Booted from disk!" boot sector,
 /// padded out to 1 MiB so SeaBIOS sees a meaningful drive size.
@@ -567,19 +653,6 @@ fn poll_stdin() {
     if n > 0 {
         v86_devices::uart::push_rx(&buf[..n]);
     }
-}
-
-unsafe fn load_rom_into_guest(name: &str, rom: &[u8], dst: u32) {
-    let dst_end = dst + rom.len() as u32;
-    eprintln!(
-        "v86 wasip2: loading {} ({} KiB) -> guest 0x{:05x}..0x{:05x}",
-        name,
-        rom.len() >> 10,
-        dst,
-        dst_end,
-    );
-    let dst_ptr = memory::mem8.offset(dst as isize);
-    core::ptr::copy_nonoverlapping(rom.as_ptr(), dst_ptr, rom.len());
 }
 
 fn dump_io_log() {

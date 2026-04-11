@@ -31,7 +31,10 @@
 pub mod apply;
 pub mod linux_direct;
 pub mod manager;
+pub mod pcitest;
 pub mod provider;
+pub mod seabios;
+pub mod test_payload;
 pub mod types;
 
 #[allow(unused_imports)]

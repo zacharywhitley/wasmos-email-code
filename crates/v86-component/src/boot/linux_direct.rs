@@ -26,8 +26,8 @@
 use super::provider::BootProvider;
 use super::types::{
     ArtifactType, BootArtifact, BootError, BootMetadata, BootReport, BootRequest, BootStageResult,
-    BootHandoff, CapabilitySet, CpuInit, DescriptorTableReg, MemorySegment, ProviderMetadata,
-    SegmentReg, ValidationResult,
+    BootHandoff, CapabilitySet, CpuInit, CpuStartState, DescriptorTableReg, MemorySegment,
+    ProviderMetadata, SegmentReg, ValidationResult,
 };
 
 pub const PROVIDER_ID: &str = "linux-direct-v1";
@@ -308,7 +308,7 @@ impl BootProvider for LinuxDirectProvider {
         };
 
         Ok(BootStageResult::Final(BootHandoff {
-            cpu,
+            cpu: CpuStartState::Explicit(cpu),
             memory,
             metadata,
             next_stage: None,
