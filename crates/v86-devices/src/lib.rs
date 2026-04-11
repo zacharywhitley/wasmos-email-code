@@ -18,9 +18,9 @@ pub mod clock;
 pub mod cmos;
 pub mod ide;
 pub mod io;
+pub mod ne2k_pci;
 pub mod pci;
 pub mod pit;
-pub mod rtl8139;
 pub mod stubs;
 pub mod uart;
 

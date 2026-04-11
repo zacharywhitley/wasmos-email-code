@@ -185,7 +185,7 @@ fn main() {
             // a PCI host bridge plus additional devices.  Linux's PCI
             // subsystem walks the bus and loads matching drivers.
             v86_devices::pci::register_device(v86_devices::pci::host_bridge());
-            v86_devices::pci::register_device(v86_devices::rtl8139::pci_device(0, 1, 0));
+            v86_devices::pci::register_device(v86_devices::ne2k_pci::pci_device(0, 1, 0));
             unsafe {
                 linux::load_and_enter(
                     &bzimage,
