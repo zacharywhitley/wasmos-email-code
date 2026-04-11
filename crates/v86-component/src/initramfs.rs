@@ -12,19 +12,10 @@ const BUSYBOX: &[u8] = include_bytes!("../../../assets/busybox");
 
 const INIT_SCRIPT: &[u8] = b"#!/bin/busybox sh\n\
 exec </dev/ttyS0 >/dev/ttyS0 2>&1\n\
+/bin/busybox stty -echo 2>/dev/null\n\
 /bin/busybox echo '=== v86 wasip2: busybox init ==='\n\
 /bin/busybox uname -a\n\
-/bin/busybox echo\n\
-/bin/busybox echo '--- /bin ---'\n\
-/bin/busybox ls -la /bin\n\
-/bin/busybox echo\n\
-/bin/busybox echo '--- /dev ---'\n\
-/bin/busybox ls -la /dev\n\
-/bin/busybox echo\n\
-/bin/busybox echo '--- date ---'\n\
-/bin/busybox date\n\
-/bin/busybox echo\n\
-/bin/busybox echo '=== handing off to /bin/busybox sh ==='\n\
+/bin/busybox echo 'type commands - host stdin is piped into /dev/ttyS0'\n\
 exec /bin/busybox sh\n";
 
 /// Build the full cpio archive and return it.  ~1 MiB dominated by the

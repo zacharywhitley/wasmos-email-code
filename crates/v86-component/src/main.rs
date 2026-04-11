@@ -69,6 +69,10 @@ fn main() {
 
     let mode = std::env::var("V86_MODE").unwrap_or_else(|_| "seabios".to_string());
     eprintln!("v86 wasip2: V86_MODE={}", mode);
+
+    // Put stdin into non-blocking mode so poll_stdin() between main_loop
+    // iterations can drain any waiting bytes without stalling the CPU.
+    set_stdin_nonblocking();
     let skip_reset_log = mode == "linux";
     match mode.as_str() {
         "test" => unsafe {
@@ -122,6 +126,8 @@ fn main() {
                 break;
             }
             v86cpu::main_loop();
+            v86_devices::uart::tick();
+            poll_stdin();
             let ip = *global_pointers::instruction_pointer;
             let insns = *global_pointers::instruction_counter;
 
@@ -314,6 +320,39 @@ unsafe fn dump_cpu_state() {
             eprint!(" ");
         }
         eprintln!();
+    }
+}
+
+/// Mark stdin (fd 0) non-blocking via a direct WASI call so subsequent
+/// `fd_read`s return immediately when no bytes are waiting.  Silent on
+/// failure — `poll_stdin` handles errors gracefully either way, and
+/// environments where stdin isn't a fdstat-configurable fd (e.g. piped
+/// input) simply behave as before.
+fn set_stdin_nonblocking() {
+    unsafe {
+        let stat = match wasi::fd_fdstat_get(0) {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        let _ = wasi::fd_fdstat_set_flags(0, stat.fs_flags | wasi::FDFLAGS_NONBLOCK);
+    }
+}
+
+/// Non-blocking drain of host stdin into the UART's RX FIFO.  Called
+/// once per main_loop iteration.  Reads up to 64 bytes per call —
+/// enough to keep up with a human typist without starving the CPU.
+fn poll_stdin() {
+    let mut buf = [0u8; 64];
+    let iov = wasi::Iovec {
+        buf: buf.as_mut_ptr(),
+        buf_len: buf.len(),
+    };
+    let n = match unsafe { wasi::fd_read(0, &[iov]) } {
+        Ok(n) => n,
+        Err(_) => return, // EAGAIN / EBADF / whatever — nothing to do
+    };
+    if n > 0 {
+        v86_devices::uart::push_rx(&buf[..n]);
     }
 }
 

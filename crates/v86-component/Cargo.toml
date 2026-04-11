@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+wasi = "0.11"
 v86-core = { path = "../v86-core" }
 v86-devices = { path = "../v86-devices" }
 v86-host-shim = { path = "../v86-host-shim" }
