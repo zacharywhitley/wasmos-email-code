@@ -111,9 +111,17 @@ pub fn read16(port: u16) -> u16 {
         0x0CFC => pci::config_data_read16(0),
         0x0CFE => pci::config_data_read16(2),
         p if p >= ne2k_pci::IO_BASE && p + 1 < ne2k_pci::IO_BASE + ne2k_pci::IO_SIZE => {
-            let lo = ne2k_pci::read8(p - ne2k_pci::IO_BASE) as u16;
-            let hi = ne2k_pci::read8(p - ne2k_pci::IO_BASE + 1) as u16;
-            lo | (hi << 8)
+            let off = p - ne2k_pci::IO_BASE;
+            if off == 0x10 {
+                // Data port is a FIFO — both bytes pop from offset 0x10.
+                let lo = ne2k_pci::read8(off) as u16;
+                let hi = ne2k_pci::read8(off) as u16;
+                lo | (hi << 8)
+            } else {
+                let lo = ne2k_pci::read8(off) as u16;
+                let hi = ne2k_pci::read8(off + 1) as u16;
+                lo | (hi << 8)
+            }
         }
         _ => {
             log(Width::Word, Dir::Read, port, None);
@@ -129,10 +137,18 @@ pub fn read32(port: u16) -> u32 {
         0x0CFC => pci::config_data_read32(),
         p if p >= ne2k_pci::IO_BASE && p + 3 < ne2k_pci::IO_BASE + ne2k_pci::IO_SIZE => {
             let off = p - ne2k_pci::IO_BASE;
-            (ne2k_pci::read8(off) as u32)
-                | ((ne2k_pci::read8(off + 1) as u32) << 8)
-                | ((ne2k_pci::read8(off + 2) as u32) << 16)
-                | ((ne2k_pci::read8(off + 3) as u32) << 24)
+            if off == 0x10 {
+                // Data port is a FIFO — all 4 bytes pop from offset 0x10.
+                (ne2k_pci::read8(off) as u32)
+                    | ((ne2k_pci::read8(off) as u32) << 8)
+                    | ((ne2k_pci::read8(off) as u32) << 16)
+                    | ((ne2k_pci::read8(off) as u32) << 24)
+            } else {
+                (ne2k_pci::read8(off) as u32)
+                    | ((ne2k_pci::read8(off + 1) as u32) << 8)
+                    | ((ne2k_pci::read8(off + 2) as u32) << 16)
+                    | ((ne2k_pci::read8(off + 3) as u32) << 24)
+            }
         }
         _ => {
             log(Width::Dword, Dir::Read, port, None);
@@ -190,8 +206,15 @@ pub fn write16(port: u16, value: u16) {
         0x0CFC => pci::config_data_write16(0, value),
         0x0CFE => pci::config_data_write16(2, value),
         p if p >= ne2k_pci::IO_BASE && p + 1 < ne2k_pci::IO_BASE + ne2k_pci::IO_SIZE => {
-            ne2k_pci::write8(p - ne2k_pci::IO_BASE, (value & 0xFF) as u8);
-            ne2k_pci::write8(p - ne2k_pci::IO_BASE + 1, (value >> 8) as u8);
+            let off = p - ne2k_pci::IO_BASE;
+            if off == 0x10 {
+                // Data port FIFO — both bytes go to offset 0x10.
+                ne2k_pci::write8(off, (value & 0xFF) as u8);
+                ne2k_pci::write8(off, (value >> 8) as u8);
+            } else {
+                ne2k_pci::write8(off, (value & 0xFF) as u8);
+                ne2k_pci::write8(off + 1, (value >> 8) as u8);
+            }
         }
         _ => log(Width::Word, Dir::Write, port, Some(value as u32)),
     }
@@ -203,10 +226,18 @@ pub fn write32(port: u16, value: u32) {
         0x0CFC => pci::config_data_write32(value),
         p if p >= ne2k_pci::IO_BASE && p + 3 < ne2k_pci::IO_BASE + ne2k_pci::IO_SIZE => {
             let off = p - ne2k_pci::IO_BASE;
-            ne2k_pci::write8(off, (value & 0xFF) as u8);
-            ne2k_pci::write8(off + 1, ((value >> 8) & 0xFF) as u8);
-            ne2k_pci::write8(off + 2, ((value >> 16) & 0xFF) as u8);
-            ne2k_pci::write8(off + 3, ((value >> 24) & 0xFF) as u8);
+            if off == 0x10 {
+                // Data port FIFO — all 4 bytes go to offset 0x10.
+                ne2k_pci::write8(off, (value & 0xFF) as u8);
+                ne2k_pci::write8(off, ((value >> 8) & 0xFF) as u8);
+                ne2k_pci::write8(off, ((value >> 16) & 0xFF) as u8);
+                ne2k_pci::write8(off, ((value >> 24) & 0xFF) as u8);
+            } else {
+                ne2k_pci::write8(off, (value & 0xFF) as u8);
+                ne2k_pci::write8(off + 1, ((value >> 8) & 0xFF) as u8);
+                ne2k_pci::write8(off + 2, ((value >> 16) & 0xFF) as u8);
+                ne2k_pci::write8(off + 3, ((value >> 24) & 0xFF) as u8);
+            }
         }
         _ => log(Width::Dword, Dir::Write, port, Some(value)),
     }

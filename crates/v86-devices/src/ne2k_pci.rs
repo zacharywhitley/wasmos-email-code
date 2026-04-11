@@ -76,6 +76,7 @@ pub fn pci_device(bus: u8, device: u8, function: u8) -> PciDevice {
 // past its reset handshake and onto its first ring buffer setup.
 
 use core::sync::atomic::{AtomicU8, AtomicU16, AtomicI32, Ordering};
+use std::sync::Mutex;
 
 /// Synthetic MAC address — locally administered (bit 1 of first byte
 /// set), unicast (bit 0 clear).
@@ -129,6 +130,19 @@ static REMOTE_DMA_ADDR: AtomicU16 = AtomicU16::new(0);
 /// data port read or write decrements it.  When it reaches zero we
 /// set ISR.RDC so the driver's poll loop succeeds.
 static REMOTE_DMA_REMAINING: AtomicI32 = AtomicI32::new(0);
+
+/// `true` while the driver is in the middle of a Remote Write DMA
+/// (uploading bytes from host RAM into the chip's local memory at
+/// the configured TX page).  Used to decide whether to capture
+/// data port writes into the TX buffer.
+static DMA_WRITING: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// In-flight TX bytes the driver has uploaded via Remote Write DMA
+/// but not yet asked to transmit (TXP).  When TXP is issued we dump
+/// the buffer to stderr and clear it; future work will instead hand
+/// the bytes to the host network bridge.
+static TX_BUFFER: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 fn current_page() -> u8 {
     (COMMAND.load(Ordering::Relaxed) & CR_PAGE_MASK) >> 6
@@ -193,14 +207,22 @@ pub fn write8(off: u16, value: u8) {
                     .store(RBCR.load(Ordering::Relaxed) as i32, Ordering::Relaxed);
                 let cur = ISR.load(Ordering::Relaxed);
                 ISR.store(cur | ISR_RDC, Ordering::Relaxed);
+                DMA_WRITING.store(rd == CR_RD_WRITE, Ordering::Relaxed);
+                if rd == CR_RD_WRITE {
+                    TX_BUFFER.lock().unwrap().clear();
+                }
             }
 
             // Transmit Packet command: pretend the chip read the
-            // configured TX page and successfully sent it.  No
-            // actual frame leaves the host (no bridge yet); we
-            // just toggle ISR.PTX so the driver's TX completion
-            // path runs.
+            // configured TX page and successfully sent it.  Dump the
+            // captured TX bytes so we can see what the kernel is
+            // trying to send, then clear the buffer.  No actual
+            // frame leaves the host yet (no bridge).
             if value & CR_TXP != 0 {
+                let buf = std::mem::take(&mut *TX_BUFFER.lock().unwrap());
+                if !buf.is_empty() {
+                    log_tx_frame(&buf);
+                }
                 let cur = ISR.load(Ordering::Relaxed);
                 ISR.store(cur | ISR_PTX, Ordering::Relaxed);
             }
@@ -235,10 +257,14 @@ pub fn write8(off: u16, value: u8) {
             RBCR.store((cur & 0x00FF) | ((value as u16) << 8), Ordering::Relaxed);
         }
 
-        // Data port: silently consume bytes the driver writes (we
-        // don't yet capture them into a TX buffer) and tick the
-        // remote DMA counter so we eventually set ISR.RDC.
+        // Data port: capture bytes the driver writes during a
+        // Remote Write DMA into the TX buffer.  Outside of a write
+        // DMA cycle (e.g. between reads from the PROM) we silently
+        // ignore them.
         0x10 => {
+            if DMA_WRITING.load(Ordering::Relaxed) {
+                TX_BUFFER.lock().unwrap().push(value);
+            }
             REMOTE_DMA_ADDR.fetch_add(1, Ordering::Relaxed);
             tick_remote_dma();
         }
@@ -264,4 +290,37 @@ fn tick_remote_dma() {
         let cur = ISR.load(Ordering::Relaxed);
         ISR.store(cur | ISR_RDC, Ordering::Relaxed);
     }
+}
+
+/// Pretty-print a captured TX frame to stderr so a human can see what
+/// the guest network stack is trying to send.  Decodes the Ethernet
+/// header (dst MAC, src MAC, ethertype) and dumps the payload as hex
+/// + ASCII.  Future versions will hand the frame to a host bridge.
+fn log_tx_frame(buf: &[u8]) {
+    if buf.len() < 14 {
+        eprintln!("ne2k tx: short frame, {} bytes", buf.len());
+        return;
+    }
+    let dst = &buf[0..6];
+    let src = &buf[6..12];
+    let ethertype = u16::from_be_bytes([buf[12], buf[13]]);
+    eprintln!(
+        "ne2k tx: {} bytes  dst={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}  src={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}  type=0x{:04x}",
+        buf.len(),
+        dst[0], dst[1], dst[2], dst[3], dst[4], dst[5],
+        src[0], src[1], src[2], src[3], src[4], src[5],
+        ethertype,
+    );
+    // Hex dump of the first 64 bytes of payload (after the 14-byte
+    // Ethernet header).
+    let payload = &buf[14..];
+    let n = payload.len().min(64);
+    eprint!("ne2k tx:");
+    for b in &payload[..n] {
+        eprint!(" {:02x}", b);
+    }
+    if payload.len() > n {
+        eprint!(" ... ({} more)", payload.len() - n);
+    }
+    eprintln!();
 }
