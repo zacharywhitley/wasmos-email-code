@@ -75,11 +75,30 @@ pub fn pci_device(bus: u8, device: u8, function: u8) -> PciDevice {
 // port.  We model just enough of this to get Linux's ne2k-pci driver
 // past its reset handshake and onto its first ring buffer setup.
 
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU16, Ordering};
 
 /// Synthetic MAC address — locally administered (bit 1 of first byte
 /// set), unicast (bit 0 clear).
 pub const MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
+
+/// PROM contents the chip exposes via remote DMA reads.  The first
+/// six bytes are the MAC; bytes 14 and 15 are the NE2000 signature
+/// (0x57, 0x57).  Linux's ne2k-pci driver reads 32 bytes from the
+/// data port during probe, copies bytes 0..5 as the MAC, and checks
+/// bytes 14..15 against the signature to confirm it's looking at a
+/// real NE2000.
+const PROM: [u8; 32] = {
+    let mut p = [0u8; 32];
+    p[0] = MAC[0];
+    p[1] = MAC[1];
+    p[2] = MAC[2];
+    p[3] = MAC[3];
+    p[4] = MAC[4];
+    p[5] = MAC[5];
+    p[14] = 0x57;
+    p[15] = 0x57;
+    p
+};
 
 // Command Register fields (offset 0).
 const CR_STOP: u8 = 0x01;
@@ -90,6 +109,10 @@ const ISR_RESET: u8 = 0x80;
 
 static COMMAND: AtomicU8 = AtomicU8::new(CR_STOP); // start in STOP mode, page 0
 static ISR: AtomicU8 = AtomicU8::new(ISR_RESET); // chip starts in reset state
+
+/// Remote DMA cursor.  Set by writes to RSAR0/RSAR1 (page 0 offsets
+/// 0x08/0x09); incremented on every read of the data port (0x10).
+static REMOTE_DMA_ADDR: AtomicU16 = AtomicU16::new(0);
 
 fn current_page() -> u8 {
     (COMMAND.load(Ordering::Relaxed) & CR_PAGE_MASK) >> 6
@@ -111,6 +134,15 @@ pub fn read8(off: u16) -> u8 {
         // Page 1, offset 0x01..0x06: Physical Address Registers
         // (PAR0..PAR5) — the MAC address as the driver sees it.
         0x01..=0x06 if current_page() == 1 => MAC[(off - 0x01) as usize],
+
+        // Data port (offset 0x10..0x17 — usually accessed at 0x10).
+        // Returns the next byte from the PROM/ring under the
+        // remote DMA cursor and increments the cursor.  This is
+        // how the driver reads the MAC during probe.
+        0x10 => {
+            let addr = REMOTE_DMA_ADDR.fetch_add(1, Ordering::Relaxed) as usize;
+            *PROM.get(addr).unwrap_or(&0)
+        }
 
         // Reset port — reading does nothing on real hardware (the
         // reset is triggered by the *write* to this port).  Return
@@ -137,6 +169,17 @@ pub fn write8(off: u16, value: u8) {
         0x07 if current_page() == 0 => {
             let cur = ISR.load(Ordering::Relaxed);
             ISR.store(cur & !value, Ordering::Relaxed);
+        }
+        // Page 0, offset 0x08/0x09: RSAR0/RSAR1 — Remote Start
+        // Address.  Driver writes these to point the DMA cursor
+        // at the bytes it wants to read from PROM/ring.
+        0x08 if current_page() == 0 => {
+            let cur = REMOTE_DMA_ADDR.load(Ordering::Relaxed);
+            REMOTE_DMA_ADDR.store((cur & 0xFF00) | (value as u16), Ordering::Relaxed);
+        }
+        0x09 if current_page() == 0 => {
+            let cur = REMOTE_DMA_ADDR.load(Ordering::Relaxed);
+            REMOTE_DMA_ADDR.store((cur & 0x00FF) | ((value as u16) << 8), Ordering::Relaxed);
         }
         // Reset port — trigger a reset.  The driver writes whatever
         // it just read here to "ack" the reset; either way we want
