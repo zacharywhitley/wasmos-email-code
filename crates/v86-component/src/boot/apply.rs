@@ -1,0 +1,123 @@
+//! Substrate bridge: apply a `BootHandoff` to v86's `global_pointers`.
+//!
+//! This is the only file in the boot subsystem that depends on
+//! v86-core internals.  Everything else (`types`, `provider`,
+//! `linux_direct`, `manager`) is substrate-agnostic.  Keeping the
+//! coupling localised here means a future implementation could swap
+//! the substrate without rewriting any provider.
+//!
+//! All operations are unsafe because v86-core's CPU state is a flat
+//! `*mut u8`-style address space at compile-time-fixed offsets.
+
+use v86_core::cpu::{global_pointers, memory};
+
+use super::types::{BootHandoff, CpuInit, MemorySegment, SegmentReg};
+
+// v86 segment indices (matches the layout of `global_pointers::sreg`).
+const SEG_ES: isize = 0;
+const SEG_CS: isize = 1;
+const SEG_SS: isize = 2;
+const SEG_DS: isize = 3;
+const SEG_FS: isize = 4;
+const SEG_GS: isize = 5;
+
+// v86 reg32 indices (standard x86 encoding).
+const R_EAX: isize = 0;
+const R_ECX: isize = 1;
+const R_EDX: isize = 2;
+const R_EBX: isize = 3;
+const R_ESP: isize = 4;
+const R_EBP: isize = 5;
+const R_ESI: isize = 6;
+const R_EDI: isize = 7;
+
+/// Apply a fully-prepared boot handoff to the v86 substrate.  After
+/// this returns, `v86cpu::main_loop()` will start executing the guest.
+pub unsafe fn apply_handoff(handoff: &BootHandoff) {
+    // 1. Reset CPU to a clean baseline so we don't inherit stale
+    //    state from a previous run or partial init.
+    v86_core::cpu::cpu::reset_cpu();
+
+    // 2. Copy every memory segment into guest RAM.
+    for seg in &handoff.memory {
+        copy_segment_to_guest(seg);
+    }
+
+    // 3. Apply CPU init.
+    apply_cpu_init(&handoff.cpu);
+
+    // 4. Misc state v86 needs us to set explicitly.
+    *global_pointers::page_fault = false;
+    *global_pointers::in_hlt = false;
+
+    eprintln!(
+        "v86 boot: handoff applied — provider={} profile={} :: {}",
+        handoff.metadata.provider_id,
+        handoff.metadata.machine_profile_id,
+        handoff.metadata.entry_point_description,
+    );
+    if !handoff.metadata.notes.is_empty() {
+        for note in &handoff.metadata.notes {
+            eprintln!("v86 boot:   note: {}", note);
+        }
+    }
+}
+
+unsafe fn copy_segment_to_guest(seg: &MemorySegment) {
+    if seg.data.is_empty() {
+        return;
+    }
+    let dst = memory::mem8.offset(seg.guest_pa as isize);
+    core::ptr::copy_nonoverlapping(seg.data.as_ptr(), dst, seg.data.len());
+}
+
+unsafe fn apply_cpu_init(init: &CpuInit) {
+    // ---- General-purpose registers --------------------------------
+    *global_pointers::reg32.offset(R_EAX) = init.eax as i32;
+    *global_pointers::reg32.offset(R_EBX) = init.ebx as i32;
+    *global_pointers::reg32.offset(R_ECX) = init.ecx as i32;
+    *global_pointers::reg32.offset(R_EDX) = init.edx as i32;
+    *global_pointers::reg32.offset(R_ESI) = init.esi as i32;
+    *global_pointers::reg32.offset(R_EDI) = init.edi as i32;
+    *global_pointers::reg32.offset(R_EBP) = init.ebp as i32;
+    *global_pointers::reg32.offset(R_ESP) = init.esp as i32;
+
+    // ---- Instruction pointer + flags ------------------------------
+    *global_pointers::instruction_pointer = init.eip as i32;
+    *global_pointers::previous_ip = init.eip as i32;
+    *global_pointers::flags = init.eflags as i32;
+
+    // ---- Control registers ----------------------------------------
+    *global_pointers::cr.offset(0) = init.cr0 as i32;
+    *global_pointers::cr.offset(2) = init.cr2 as i32;
+    *global_pointers::cr.offset(3) = init.cr3 as i32;
+    *global_pointers::cr.offset(4) = init.cr4 as i32;
+
+    // ---- CPU mode flags -------------------------------------------
+    *global_pointers::protected_mode = init.protected_mode;
+    *global_pointers::is_32 = init.is_32;
+    *global_pointers::stack_size_32 = init.stack_size_32;
+    *global_pointers::cpl = init.cpl;
+
+    // ---- Descriptor table registers -------------------------------
+    *global_pointers::gdtr_size = init.gdtr.limit as i32;
+    *global_pointers::gdtr_offset = init.gdtr.base as i32;
+    *global_pointers::idtr_size = init.idtr.limit as i32;
+    *global_pointers::idtr_offset = init.idtr.base as i32;
+
+    // ---- Segment caches -------------------------------------------
+    apply_segment(SEG_ES, &init.es);
+    apply_segment(SEG_CS, &init.cs);
+    apply_segment(SEG_SS, &init.ss);
+    apply_segment(SEG_DS, &init.ds);
+    apply_segment(SEG_FS, &init.fs);
+    apply_segment(SEG_GS, &init.gs);
+}
+
+unsafe fn apply_segment(idx: isize, seg: &SegmentReg) {
+    *global_pointers::sreg.offset(idx) = seg.selector;
+    *global_pointers::segment_offsets.offset(idx) = seg.base as i32;
+    *global_pointers::segment_limits.offset(idx) = seg.limit;
+    *global_pointers::segment_is_null.offset(idx) = seg.is_null;
+    *global_pointers::segment_access_bytes.offset(idx) = seg.access;
+}

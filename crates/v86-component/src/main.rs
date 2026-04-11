@@ -1,5 +1,5 @@
+mod boot;
 mod initramfs;
-mod linux;
 
 use v86_core::cpu::{cpu as v86cpu, global_pointers, memory};
 use v86_devices::io as devio;
@@ -180,19 +180,57 @@ fn main() {
         "linux" => {
             let bzimage = load_file("bzImage", &bzimage_path);
             let busybox = load_file("busybox", &busybox_path);
-            let initramfs = initramfs::build(&busybox);
+            let initramfs_bytes = initramfs::build(&busybox);
+
             // Linux mode bypasses SeaBIOS, so we can safely advertise
             // a PCI host bridge plus additional devices.  Linux's PCI
             // subsystem walks the bus and loads matching drivers.
             v86_devices::pci::register_device(v86_devices::pci::host_bridge());
             v86_devices::pci::register_device(v86_devices::ne2k_pci::pci_device(0, 1, 0));
+
+            // Build the BootRequest from the resolved artifacts.
+            let request = boot::BootRequest {
+                machine_profile_id: "linux-direct-v1".into(),
+                provider_id: boot::linux_direct::PROVIDER_ID.into(),
+                artifacts: vec![
+                    boot::BootArtifact {
+                        artifact_id: "kernel".into(),
+                        artifact_type: boot::ArtifactType::LinuxKernel,
+                        source: boot::ArtifactSource::Bytes(bzimage),
+                        content_hash: None,
+                        format_hint: Some("bzImage".into()),
+                        trust_state: boot::TrustState::Unverified,
+                    },
+                    boot::BootArtifact {
+                        artifact_id: "initrd".into(),
+                        artifact_type: boot::ArtifactType::Initrd,
+                        source: boot::ArtifactSource::Bytes(initramfs_bytes),
+                        content_hash: None,
+                        format_hint: Some("cpio newc".into()),
+                        trust_state: boot::TrustState::Verified,
+                    },
+                ],
+                config: boot::BootConfig {
+                    guest_memory_bytes: GUEST_MEMORY_SIZE as u64,
+                    cmdline: LINUX_CMDLINE.into(),
+                },
+                capabilities: boot::CapabilitySet {
+                    artifact_read: true,
+                    ..boot::CapabilitySet::default()
+                },
+                fallback_policy: boot::FallbackPolicy::Strict,
+                determinism: boot::DeterminismMode::BestEffort,
+            };
+
+            let handoff = match boot::manager::run(&request) {
+                Ok(h) => h,
+                Err(err) => {
+                    eprintln!("v86 boot: {}", err);
+                    std::process::exit(1);
+                }
+            };
             unsafe {
-                linux::load_and_enter(
-                    &bzimage,
-                    LINUX_CMDLINE,
-                    Some(&initramfs),
-                    GUEST_MEMORY_SIZE,
-                );
+                boot::apply::apply_handoff(&handoff);
             }
         }
         _ => {
