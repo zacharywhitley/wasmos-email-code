@@ -75,7 +75,7 @@ pub fn pci_device(bus: u8, device: u8, function: u8) -> PciDevice {
 // port.  We model just enough of this to get Linux's ne2k-pci driver
 // past its reset handshake and onto its first ring buffer setup.
 
-use core::sync::atomic::{AtomicU8, AtomicU16, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU16, AtomicI32, Ordering};
 
 /// Synthetic MAC address — locally administered (bit 1 of first byte
 /// set), unicast (bit 0 clear).
@@ -102,17 +102,33 @@ const PROM: [u8; 32] = {
 
 // Command Register fields (offset 0).
 const CR_STOP: u8 = 0x01;
+const CR_TXP: u8 = 0x04; // transmit packet
+const CR_RD_MASK: u8 = 0x38; // bits 3..5: remote DMA command
+const CR_RD_READ: u8 = 0x08; //   001 = remote read
+const CR_RD_WRITE: u8 = 0x10; //  010 = remote write
 const CR_PAGE_MASK: u8 = 0xC0; // bits 6-7
 
 // Interrupt Status Register flags (offset 0x07 on page 0).
-const ISR_RESET: u8 = 0x80;
+const ISR_PTX: u8 = 0x02; // packet transmitted
+const ISR_RDC: u8 = 0x40; // remote DMA complete
+const ISR_RESET: u8 = 0x80; // reset state
 
 static COMMAND: AtomicU8 = AtomicU8::new(CR_STOP); // start in STOP mode, page 0
 static ISR: AtomicU8 = AtomicU8::new(ISR_RESET); // chip starts in reset state
 
+/// Remote Byte Count Register (RBCR0/RBCR1).  Driver loads this with
+/// the number of bytes the chip should DMA to/from local memory.
+static RBCR: AtomicU16 = AtomicU16::new(0);
+
 /// Remote DMA cursor.  Set by writes to RSAR0/RSAR1 (page 0 offsets
-/// 0x08/0x09); incremented on every read of the data port (0x10).
+/// 0x08/0x09); incremented on every read/write of the data port.
 static REMOTE_DMA_ADDR: AtomicU16 = AtomicU16::new(0);
+
+/// Bytes left in the active remote DMA transfer.  Loaded from RBCR
+/// when the driver issues a Remote Read/Write command via CR; each
+/// data port read or write decrements it.  When it reaches zero we
+/// set ISR.RDC so the driver's poll loop succeeds.
+static REMOTE_DMA_REMAINING: AtomicI32 = AtomicI32::new(0);
 
 fn current_page() -> u8 {
     (COMMAND.load(Ordering::Relaxed) & CR_PAGE_MASK) >> 6
@@ -125,10 +141,7 @@ pub fn read8(off: u16) -> u8 {
         // Command Register (CR).
         0x00 => COMMAND.load(Ordering::Relaxed),
 
-        // Page 0, offset 0x07: Interrupt Status Register.  After a
-        // reset the driver polls this waiting for the ISR_RESET bit
-        // (0x80).  The chip latches the bit on reset; the driver
-        // clears it by writing the same bits back.
+        // Page 0, offset 0x07: Interrupt Status Register.
         0x07 if current_page() == 0 => ISR.load(Ordering::Relaxed),
 
         // Page 1, offset 0x01..0x06: Physical Address Registers
@@ -137,10 +150,12 @@ pub fn read8(off: u16) -> u8 {
 
         // Data port (offset 0x10..0x17 — usually accessed at 0x10).
         // Returns the next byte from the PROM/ring under the
-        // remote DMA cursor and increments the cursor.  This is
-        // how the driver reads the MAC during probe.
+        // remote DMA cursor and increments the cursor.  After
+        // RBCR bytes have been transferred we set ISR.RDC so the
+        // driver's poll loop succeeds.
         0x10 => {
             let addr = REMOTE_DMA_ADDR.fetch_add(1, Ordering::Relaxed) as usize;
+            tick_remote_dma();
             *PROM.get(addr).unwrap_or(&0)
         }
 
@@ -157,6 +172,7 @@ pub fn write8(off: u16, value: u8) {
     match off {
         0x00 => {
             COMMAND.store(value, Ordering::Relaxed);
+
             // Leaving STOP mode is the start-of-life signal — once
             // the driver clears CR_STOP, the chip is "running" and
             // we no longer assert the reset state.
@@ -164,12 +180,38 @@ pub fn write8(off: u16, value: u8) {
                 let cur = ISR.load(Ordering::Relaxed);
                 ISR.store(cur & !ISR_RESET, Ordering::Relaxed);
             }
+
+            // Remote DMA command: arm the byte counter (so the data
+            // port read/write loop can also drive RDC if needed) AND
+            // set ISR.RDC immediately.  The driver always writes
+            // CR-RD then writes/reads bytes then polls ISR; by the
+            // time it polls, our RDC bit is already set, so the
+            // poll succeeds on the first read.
+            let rd = value & CR_RD_MASK;
+            if rd == CR_RD_READ || rd == CR_RD_WRITE {
+                REMOTE_DMA_REMAINING
+                    .store(RBCR.load(Ordering::Relaxed) as i32, Ordering::Relaxed);
+                let cur = ISR.load(Ordering::Relaxed);
+                ISR.store(cur | ISR_RDC, Ordering::Relaxed);
+            }
+
+            // Transmit Packet command: pretend the chip read the
+            // configured TX page and successfully sent it.  No
+            // actual frame leaves the host (no bridge yet); we
+            // just toggle ISR.PTX so the driver's TX completion
+            // path runs.
+            if value & CR_TXP != 0 {
+                let cur = ISR.load(Ordering::Relaxed);
+                ISR.store(cur | ISR_PTX, Ordering::Relaxed);
+            }
         }
+
         // Page 0, offset 0x07: write-1-to-clear ISR bits.
         0x07 if current_page() == 0 => {
             let cur = ISR.load(Ordering::Relaxed);
             ISR.store(cur & !value, Ordering::Relaxed);
         }
+
         // Page 0, offset 0x08/0x09: RSAR0/RSAR1 — Remote Start
         // Address.  Driver writes these to point the DMA cursor
         // at the bytes it wants to read from PROM/ring.
@@ -181,6 +223,26 @@ pub fn write8(off: u16, value: u8) {
             let cur = REMOTE_DMA_ADDR.load(Ordering::Relaxed);
             REMOTE_DMA_ADDR.store((cur & 0x00FF) | ((value as u16) << 8), Ordering::Relaxed);
         }
+
+        // Page 0, offset 0x0A/0x0B: RBCR0/RBCR1 — Remote Byte
+        // Count.  Number of bytes the next remote DMA will move.
+        0x0A if current_page() == 0 => {
+            let cur = RBCR.load(Ordering::Relaxed);
+            RBCR.store((cur & 0xFF00) | (value as u16), Ordering::Relaxed);
+        }
+        0x0B if current_page() == 0 => {
+            let cur = RBCR.load(Ordering::Relaxed);
+            RBCR.store((cur & 0x00FF) | ((value as u16) << 8), Ordering::Relaxed);
+        }
+
+        // Data port: silently consume bytes the driver writes (we
+        // don't yet capture them into a TX buffer) and tick the
+        // remote DMA counter so we eventually set ISR.RDC.
+        0x10 => {
+            REMOTE_DMA_ADDR.fetch_add(1, Ordering::Relaxed);
+            tick_remote_dma();
+        }
+
         // Reset port — trigger a reset.  The driver writes whatever
         // it just read here to "ack" the reset; either way we want
         // ISR_RESET set so the driver's poll loop succeeds.
@@ -188,6 +250,18 @@ pub fn write8(off: u16, value: u8) {
             let cur = ISR.load(Ordering::Relaxed);
             ISR.store(cur | ISR_RESET, Ordering::Relaxed);
         }
+
         _ => {}
+    }
+}
+
+/// Decrement the remote DMA byte counter.  When it reaches 0 we set
+/// ISR.RDC, which is what the 8390 driver polls for after every
+/// remote DMA read/write to know the transfer has completed.
+fn tick_remote_dma() {
+    let prev = REMOTE_DMA_REMAINING.fetch_sub(1, Ordering::Relaxed);
+    if prev <= 1 {
+        let cur = ISR.load(Ordering::Relaxed);
+        ISR.store(cur | ISR_RDC, Ordering::Relaxed);
     }
 }
