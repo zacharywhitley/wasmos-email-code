@@ -120,8 +120,8 @@ impl BootProvider for LinuxDirectProvider {
             );
         }
         // initrd is optional — main.rs may or may not pass one.
-        if req.config.guest_memory_bytes == 0 {
-            return ValidationResult::fail("config.guest_memory_bytes must be non-zero");
+        if req.machine_profile.guest_memory_bytes == 0 {
+            return ValidationResult::fail("machine_profile.guest_memory_bytes must be non-zero");
         }
         ValidationResult::pass()
     }
@@ -139,7 +139,7 @@ impl BootProvider for LinuxDirectProvider {
         }
         let initrd_bytes = initrd.map(BootArtifact::bytes);
 
-        let guest_memory_size = req.config.guest_memory_bytes as u32;
+        let guest_memory_size = req.machine_profile.guest_memory_bytes as u32;
         let cmdline = req.config.cmdline.as_str();
 
         // ---- Validate the bzImage header ------------------------------
@@ -288,7 +288,7 @@ impl BootProvider for LinuxDirectProvider {
 
         let metadata = BootMetadata {
             provider_id: PROVIDER_ID.into(),
-            machine_profile_id: req.machine_profile_id.clone(),
+            machine_profile_id: req.machine_profile.id.to_string(),
             entry_point_description: format!(
                 "linux-direct: code32_start=0x{:08x} esi=boot_params(0x{:08x}) esp=0x{:08x}",
                 code32_start, BOOT_PARAMS_ADDR, INITIAL_ESP,
@@ -453,7 +453,7 @@ mod tests {
     use super::*;
     use crate::boot::types::{
         ArtifactSource, BootArtifact, BootConfig, BootRequest, CapabilitySet, DeterminismMode,
-        FallbackPolicy, TrustState,
+        FallbackPolicy, MachineProfile, TrustState,
     };
 
     fn fake_kernel_bytes() -> Vec<u8> {
@@ -482,11 +482,10 @@ mod tests {
 
     fn make_request(artifacts: Vec<BootArtifact>, cmdline: &str) -> BootRequest {
         BootRequest {
-            machine_profile_id: "linux-direct-v1".into(),
+            machine_profile: MachineProfile::linux_direct_v1(),
             provider_id: PROVIDER_ID.into(),
             artifacts,
             config: BootConfig {
-                guest_memory_bytes: 64 * 1024 * 1024,
                 cmdline: cmdline.into(),
             },
             capabilities: CapabilitySet {
@@ -540,7 +539,7 @@ mod tests {
     fn validate_rejects_zero_guest_memory() {
         let p = LinuxDirectProvider::new();
         let mut req = make_request(vec![kernel_artifact()], "");
-        req.config.guest_memory_bytes = 0;
+        req.machine_profile.guest_memory_bytes = 0;
         let v = p.validate(&req);
         assert!(!v.ok);
         assert!(v.messages[0].message.contains("guest_memory_bytes"));

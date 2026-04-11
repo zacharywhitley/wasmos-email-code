@@ -26,6 +26,131 @@
 use std::time::Duration;
 
 // ----------------------------------------------------------------------
+// MachineProfile — typed machine shape (RAM, devices, features).
+// ----------------------------------------------------------------------
+
+/// A typed description of the guest machine the boot will run on.
+/// Distinct from `BootRequest` because the machine shape is decided
+/// by the control plane independently of which boot intent runs on
+/// it.  Two boots against the same profile produce the same physical
+/// hardware view; differences in artifacts / cmdline / capabilities
+/// belong in `BootRequest`, not here.
+///
+/// In v1 the catalog is a small const-fn list (linux-direct, legacy
+/// PC, test, pcitest).  Future versions may add machine-specific
+/// device class lists, NUMA topology, etc.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineProfile {
+    pub id: &'static str,
+    pub version: u32,
+    pub guest_memory_bytes: u64,
+    pub features: ProfileFeatures,
+}
+
+/// Coarse-grained capability flags describing what the machine
+/// profile supports.  v1 keeps these as bools because there's only
+/// one device plane and one CPU substrate; future versions may
+/// replace them with typed device-class enumerations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ProfileFeatures {
+    /// Has a PCI bus exposed at config-space ports 0xCF8 / 0xCFC.
+    pub supports_pci: bool,
+    /// Has an IDE controller at the legacy ISA ports 0x1F0..0x1F7.
+    pub supports_ide: bool,
+    /// Has a 16550-style UART at 0x3F8 (COM1).
+    pub supports_serial: bool,
+    /// Can run a legacy BIOS firmware (SeaBIOS).
+    pub supports_legacy_bios: bool,
+    /// Can run a UEFI firmware (OVMF).
+    pub supports_uefi: bool,
+    /// Supports the Linux 32-bit boot protocol (firmware-bypass entry).
+    pub supports_linux_boot_protocol_32: bool,
+    /// Has a persistent variable store (for OVMF NVRAM, future).
+    pub supports_persistent_vars: bool,
+}
+
+impl MachineProfile {
+    /// Profile for `linux-direct-v1`: a minimal x86 machine with
+    /// PCI, serial, IDE, and the Linux 32-bit boot protocol.  64 MiB
+    /// of RAM (enough for the buildroot kernel + initramfs).
+    pub const fn linux_direct_v1() -> Self {
+        Self {
+            id: "linux-direct-v1",
+            version: 1,
+            guest_memory_bytes: 64 * 1024 * 1024,
+            features: ProfileFeatures {
+                supports_pci: true,
+                supports_ide: true,
+                supports_serial: true,
+                supports_legacy_bios: false,
+                supports_uefi: false,
+                supports_linux_boot_protocol_32: true,
+                supports_persistent_vars: false,
+            },
+        }
+    }
+
+    /// Profile for `legacy-pc-v1`: a SeaBIOS-bootable machine with
+    /// the full set of legacy PC devices.  64 MiB of RAM.
+    pub const fn legacy_pc_v1() -> Self {
+        Self {
+            id: "legacy-pc-v1",
+            version: 1,
+            guest_memory_bytes: 64 * 1024 * 1024,
+            features: ProfileFeatures {
+                supports_pci: false, // PCI is wired in linux mode only
+                supports_ide: true,
+                supports_serial: true,
+                supports_legacy_bios: true,
+                supports_uefi: false,
+                supports_linux_boot_protocol_32: false,
+                supports_persistent_vars: false,
+            },
+        }
+    }
+
+    /// Profile for `test-payload-v1`: minimal machine for the
+    /// tiniest reset-vector payload.  64 MiB of RAM, no devices the
+    /// payload uses (port 0xE9 is part of the substrate, not a
+    /// device).
+    pub const fn test_payload_v1() -> Self {
+        Self {
+            id: "test-payload-v1",
+            version: 1,
+            guest_memory_bytes: 64 * 1024 * 1024,
+            features: ProfileFeatures {
+                supports_pci: false,
+                supports_ide: false,
+                supports_serial: false,
+                supports_legacy_bios: false,
+                supports_uefi: false,
+                supports_linux_boot_protocol_32: false,
+                supports_persistent_vars: false,
+            },
+        }
+    }
+
+    /// Profile for `pcitest-v1`: like test-payload but with the PCI
+    /// bus exposed so the verification payload can read CONFIG_DATA.
+    pub const fn pcitest_v1() -> Self {
+        Self {
+            id: "pcitest-v1",
+            version: 1,
+            guest_memory_bytes: 64 * 1024 * 1024,
+            features: ProfileFeatures {
+                supports_pci: true,
+                supports_ide: false,
+                supports_serial: false,
+                supports_legacy_bios: false,
+                supports_uefi: false,
+                supports_linux_boot_protocol_32: false,
+                supports_persistent_vars: false,
+            },
+        }
+    }
+}
+
+// ----------------------------------------------------------------------
 // BootRequest — what the control plane hands to the boot manager.
 // ----------------------------------------------------------------------
 
@@ -33,7 +158,7 @@ use std::time::Duration;
 /// profile, with which artifacts and what configuration.
 #[derive(Debug, Clone)]
 pub struct BootRequest {
-    pub machine_profile_id: String,
+    pub machine_profile: MachineProfile,
     pub provider_id: String,
     pub artifacts: Vec<BootArtifact>,
     pub config: BootConfig,
@@ -130,9 +255,6 @@ pub enum TrustState {
 /// `provider_specific` map is the per-provider extension point.
 #[derive(Debug, Clone, Default)]
 pub struct BootConfig {
-    /// Total guest RAM in bytes.  Required by every provider — the
-    /// e820 map / memory layout depends on it.
-    pub guest_memory_bytes: u64,
     /// Kernel / firmware command line.  Empty if not used.
     pub cmdline: String,
 }
@@ -236,7 +358,7 @@ pub struct BootMetadata {
 #[derive(Debug, Clone)]
 pub struct NextStageRequest {
     pub provider_id: String,
-    pub machine_profile_id: String,
+    pub machine_profile: MachineProfile,
     pub artifacts: Vec<BootArtifact>,
     pub config: BootConfig,
 }
@@ -470,4 +592,64 @@ pub struct BootReport {
     pub provider_id: String,
     pub warnings: Vec<String>,
     pub notes: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_direct_profile_has_expected_features() {
+        let p = MachineProfile::linux_direct_v1();
+        assert_eq!(p.id, "linux-direct-v1");
+        assert_eq!(p.version, 1);
+        assert_eq!(p.guest_memory_bytes, 64 * 1024 * 1024);
+        assert!(p.features.supports_pci);
+        assert!(p.features.supports_ide);
+        assert!(p.features.supports_serial);
+        assert!(p.features.supports_linux_boot_protocol_32);
+        assert!(!p.features.supports_legacy_bios);
+        assert!(!p.features.supports_uefi);
+        assert!(!p.features.supports_persistent_vars);
+    }
+
+    #[test]
+    fn legacy_pc_profile_targets_seabios() {
+        let p = MachineProfile::legacy_pc_v1();
+        assert_eq!(p.id, "legacy-pc-v1");
+        assert!(p.features.supports_legacy_bios);
+        assert!(p.features.supports_ide);
+        assert!(!p.features.supports_linux_boot_protocol_32);
+    }
+
+    #[test]
+    fn test_payload_profile_has_no_device_features() {
+        let p = MachineProfile::test_payload_v1();
+        assert_eq!(p.id, "test-payload-v1");
+        assert_eq!(p.features, ProfileFeatures::default());
+    }
+
+    #[test]
+    fn pcitest_profile_exposes_pci_only() {
+        let p = MachineProfile::pcitest_v1();
+        assert_eq!(p.id, "pcitest-v1");
+        assert!(p.features.supports_pci);
+        assert!(!p.features.supports_ide);
+        assert!(!p.features.supports_serial);
+    }
+
+    #[test]
+    fn all_catalog_profiles_have_distinct_ids() {
+        let ids = [
+            MachineProfile::linux_direct_v1().id,
+            MachineProfile::legacy_pc_v1().id,
+            MachineProfile::test_payload_v1().id,
+            MachineProfile::pcitest_v1().id,
+        ];
+        for i in 0..ids.len() {
+            for j in (i + 1)..ids.len() {
+                assert_ne!(ids[i], ids[j], "duplicate profile id {}", ids[i]);
+            }
+        }
+    }
 }

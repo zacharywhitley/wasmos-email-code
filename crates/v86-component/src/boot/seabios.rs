@@ -123,7 +123,7 @@ impl BootProvider for SeabiosProvider {
 
         let metadata = BootMetadata {
             provider_id: PROVIDER_ID.into(),
-            machine_profile_id: req.machine_profile_id.clone(),
+            machine_profile_id: req.machine_profile.id.to_string(),
             entry_point_description: format!(
                 "seabios: reset vector at 0xF000:0xFFF0 (linear 0xFFFF0), \
                  firmware loaded at 0x{:05x}",
@@ -181,7 +181,7 @@ mod tests {
     use super::*;
     use crate::boot::types::{
         ArtifactSource, BootArtifact, BootConfig, BootRequest, CapabilitySet, DeterminismMode,
-        FallbackPolicy, TrustState,
+        FallbackPolicy, MachineProfile, TrustState,
     };
 
     fn seabios_artifact(size: usize) -> BootArtifact {
@@ -197,11 +197,10 @@ mod tests {
 
     fn make_request(artifacts: Vec<BootArtifact>) -> BootRequest {
         BootRequest {
-            machine_profile_id: "legacy-pc-v1".into(),
+            machine_profile: MachineProfile::legacy_pc_v1(),
             provider_id: PROVIDER_ID.into(),
             artifacts,
             config: BootConfig {
-                guest_memory_bytes: 64 * 1024 * 1024,
                 cmdline: String::new(),
             },
             capabilities: CapabilitySet {

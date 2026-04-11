@@ -124,14 +124,14 @@ fn check_profile_supported(
     if metadata
         .supported_profiles
         .iter()
-        .any(|p| *p == request.machine_profile_id)
+        .any(|p| *p == request.machine_profile.id)
     {
         Ok(())
     } else {
         Err(BootError::ProfileIncompatibility(format!(
             "provider {:?} does not support machine profile {:?} \
              (supported: {:?})",
-            metadata.provider_id, request.machine_profile_id, metadata.supported_profiles,
+            metadata.provider_id, request.machine_profile.id, metadata.supported_profiles,
         )))
     }
 }
@@ -231,7 +231,7 @@ impl Diagnostics {
     fn new(request: &BootRequest) -> Self {
         let mut inner = BootDiagnostics::default();
         inner.provider_id = request.provider_id.clone();
-        inner.machine_profile_id = request.machine_profile_id.clone();
+        inner.machine_profile_id = request.machine_profile.id.to_string();
         Self {
             started: Instant::now(),
             inner,
@@ -283,7 +283,7 @@ mod tests {
     use super::*;
     use crate::boot::types::{
         ArtifactSource, ArtifactType, BootArtifact, BootConfig, CapabilitySet, DeterminismMode,
-        FallbackPolicy, TrustState,
+        FallbackPolicy, MachineProfile, TrustState,
     };
 
     #[test]
@@ -306,7 +306,7 @@ mod tests {
 
     fn build_pcitest_request() -> BootRequest {
         BootRequest {
-            machine_profile_id: "pcitest-v1".into(),
+            machine_profile: MachineProfile::pcitest_v1(),
             provider_id: PCITEST_ID.into(),
             artifacts: vec![
                 BootArtifact {
@@ -350,7 +350,8 @@ mod tests {
     #[test]
     fn run_rejects_unsupported_profile_via_metadata_check() {
         let mut req = build_pcitest_request();
-        req.machine_profile_id = "uefi-pc-v1".into(); // not a pcitest profile
+        // Swap in a profile whose id pcitest-v1 doesn't advertise support for.
+        req.machine_profile = MachineProfile::linux_direct_v1();
         let (result, diag) = run(&req);
         assert!(matches!(result, Err(BootError::ProfileIncompatibility(_))));
         // The Validated phase should NOT have been recorded — we

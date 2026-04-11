@@ -154,7 +154,7 @@ fn main() {
     match mode.as_str() {
         "test" => {
             let request = boot::BootRequest {
-                machine_profile_id: "test-payload-v1".into(),
+                machine_profile: boot::MachineProfile::test_payload_v1(),
                 provider_id: boot::test_payload::PROVIDER_ID.into(),
                 artifacts: vec![boot::BootArtifact {
                     artifact_id: "payload".into(),
@@ -165,7 +165,6 @@ fn main() {
                     trust_state: boot::TrustState::Verified,
                 }],
                 config: boot::BootConfig {
-                    guest_memory_bytes: GUEST_MEMORY_SIZE as u64,
                     cmdline: String::new(),
                 },
                 capabilities: boot::CapabilitySet {
@@ -185,7 +184,7 @@ fn main() {
             // prints it via port 0xE9.  Sub-second runtime.
             v86_devices::pci::register_device(v86_devices::pci::test_device());
             let request = boot::BootRequest {
-                machine_profile_id: "pcitest-v1".into(),
+                machine_profile: boot::MachineProfile::pcitest_v1(),
                 provider_id: boot::pcitest::PROVIDER_ID.into(),
                 artifacts: vec![
                     boot::BootArtifact {
@@ -206,7 +205,6 @@ fn main() {
                     },
                 ],
                 config: boot::BootConfig {
-                    guest_memory_bytes: GUEST_MEMORY_SIZE as u64,
                     cmdline: String::new(),
                 },
                 capabilities: boot::CapabilitySet {
@@ -231,7 +229,7 @@ fn main() {
 
             // Build the BootRequest from the resolved artifacts.
             let request = boot::BootRequest {
-                machine_profile_id: "linux-direct-v1".into(),
+                machine_profile: boot::MachineProfile::linux_direct_v1(),
                 provider_id: boot::linux_direct::PROVIDER_ID.into(),
                 artifacts: vec![
                     boot::BootArtifact {
@@ -252,7 +250,6 @@ fn main() {
                     },
                 ],
                 config: boot::BootConfig {
-                    guest_memory_bytes: GUEST_MEMORY_SIZE as u64,
                     cmdline: LINUX_CMDLINE.into(),
                 },
                 capabilities: boot::CapabilitySet {
@@ -284,7 +281,7 @@ fn main() {
             let seabios = load_file("SeaBIOS", &seabios_path);
             let vgabios = load_file("VGA BIOS", &vgabios_path);
             let request = boot::BootRequest {
-                machine_profile_id: "legacy-pc-v1".into(),
+                machine_profile: boot::MachineProfile::legacy_pc_v1(),
                 provider_id: boot::seabios::PROVIDER_ID.into(),
                 artifacts: vec![
                     boot::BootArtifact {
@@ -305,7 +302,6 @@ fn main() {
                     },
                 ],
                 config: boot::BootConfig {
-                    guest_memory_bytes: GUEST_MEMORY_SIZE as u64,
                     cmdline: String::new(),
                 },
                 capabilities: boot::CapabilitySet {
