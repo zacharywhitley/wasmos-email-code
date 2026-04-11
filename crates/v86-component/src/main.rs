@@ -182,10 +182,10 @@ fn main() {
             let busybox = load_file("busybox", &busybox_path);
             let initramfs = initramfs::build(&busybox);
             // Linux mode bypasses SeaBIOS, so we can safely advertise
-            // a PCI host bridge.  Linux's PCI subsystem walks the bus
-            // and any further devices we register (rtl8139, virtio,
-            // etc. in future sessions) will show up automatically.
+            // a PCI host bridge plus additional devices.  Linux's PCI
+            // subsystem walks the bus and loads matching drivers.
             v86_devices::pci::register_device(v86_devices::pci::host_bridge());
+            v86_devices::pci::register_device(v86_devices::rtl8139::pci_device(0, 1, 0));
             unsafe {
                 linux::load_and_enter(
                     &bzimage,

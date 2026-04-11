@@ -21,15 +21,38 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 const CONFIG_SPACE_SIZE: usize = 256;
+const NUM_BARS: usize = 6;
 
 /// A single PCI function on the bus.  Identified by (bus, device,
 /// function); contains a 256-byte config space.
+///
+/// `bar_sizes` and `bar_type_bits` describe each Base Address Register
+/// (BAR0..BAR5) so the OS-side BAR sizing protocol works correctly:
+///
+///   1. OS writes 0xFFFFFFFF to a BAR
+///   2. OS reads it back
+///   3. Bits hardwired to 0 indicate the size; bits hardwired to 1 are
+///      the type (I/O vs memory) and prefetch flags
+///
+/// Reads of any BAR offset apply the mask `(stored & !(size-1)) |
+/// type_bits` so the OS sees a properly-sized region.  Sizes are in
+/// bytes and must be powers of 2; size 0 means the BAR is unused
+/// (reads as 0, OS treats it as no resource).
 #[derive(Clone)]
 pub struct PciDevice {
     pub bus: u8,
     pub device: u8,
     pub function: u8,
     pub config: [u8; CONFIG_SPACE_SIZE],
+    pub bar_sizes: [u32; NUM_BARS],
+    pub bar_type_bits: [u32; NUM_BARS],
+}
+
+/// PCI BAR type indicator bits.
+pub mod bar {
+    pub const IO: u32 = 0x0000_0001; // I/O space
+    pub const MEM32: u32 = 0x0000_0000; // 32-bit memory, non-prefetchable
+    pub const MEM32_PREFETCH: u32 = 0x0000_0008; // 32-bit memory, prefetchable
 }
 
 impl PciDevice {
@@ -39,6 +62,8 @@ impl PciDevice {
             device,
             function,
             config: [0u8; CONFIG_SPACE_SIZE],
+            bar_sizes: [0; NUM_BARS],
+            bar_type_bits: [0; NUM_BARS],
         }
     }
 
@@ -55,6 +80,16 @@ impl PciDevice {
     pub fn set_u32(&mut self, offset: usize, value: u32) {
         let bytes = value.to_le_bytes();
         self.config[offset..offset + 4].copy_from_slice(&bytes);
+    }
+
+    /// Configure a BAR for the OS sizing protocol.  `index` is 0..5,
+    /// `size` must be a power of 2 (or 0 to disable), `type_bits` is
+    /// one of `bar::IO`, `bar::MEM32`, or `bar::MEM32_PREFETCH`.
+    pub fn set_bar(&mut self, index: usize, size: u32, type_bits: u32) {
+        assert!(index < NUM_BARS);
+        assert!(size == 0 || size.is_power_of_two());
+        self.bar_sizes[index] = size;
+        self.bar_type_bits[index] = type_bits;
     }
 }
 
@@ -164,6 +199,27 @@ fn read_byte(bus: u8, device: u8, function: u8, reg: usize) -> u8 {
     let devices = DEVICES.lock().unwrap();
     for d in devices.iter() {
         if d.bus == bus && d.device == device && d.function == function {
+            // BAR0..BAR5 occupy config-space offsets 0x10..0x27.
+            // Apply the size-mask + type-bits convention so the OS-side
+            // BAR sizing protocol works.
+            if (0x10..0x28).contains(&reg) {
+                let bar_index = (reg - 0x10) / 4;
+                let byte_in_bar = reg & 3;
+                let stored_bytes = [
+                    d.config[0x10 + bar_index * 4],
+                    d.config[0x10 + bar_index * 4 + 1],
+                    d.config[0x10 + bar_index * 4 + 2],
+                    d.config[0x10 + bar_index * 4 + 3],
+                ];
+                let stored = u32::from_le_bytes(stored_bytes);
+                let masked = if d.bar_sizes[bar_index] == 0 {
+                    0u32
+                } else {
+                    let size_mask = !(d.bar_sizes[bar_index] - 1);
+                    (stored & size_mask) | d.bar_type_bits[bar_index]
+                };
+                return masked.to_le_bytes()[byte_in_bar];
+            }
             return *d.config.get(reg).unwrap_or(&0xFF);
         }
     }

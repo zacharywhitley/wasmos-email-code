@@ -20,6 +20,7 @@ pub mod ide;
 pub mod io;
 pub mod pci;
 pub mod pit;
+pub mod rtl8139;
 pub mod stubs;
 pub mod uart;
 
