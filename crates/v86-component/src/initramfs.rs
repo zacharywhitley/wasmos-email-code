@@ -11,6 +11,8 @@
 const INIT_SCRIPT: &[u8] = b"#!/bin/busybox sh\n\
 exec </dev/ttyS0 >/dev/ttyS0 2>&1\n\
 /bin/busybox stty -echo 2>/dev/null\n\
+/bin/busybox mount -t proc proc /proc 2>/dev/null\n\
+/bin/busybox mount -t sysfs sysfs /sys 2>/dev/null\n\
 /bin/busybox echo '=== v86 wasip2: busybox init ==='\n\
 /bin/busybox uname -a\n\
 /bin/busybox echo 'type commands - host stdin is piped into /dev/ttyS0'\n\
@@ -28,6 +30,8 @@ exec /bin/busybox sh\n";
 ///   * `dev/tty`         char device (5, 0)
 ///   * `dev/ttyS0`       char device (4, 64) — our UART, opened by
 ///                       the init script for stdin/stdout/stderr
+///   * `proc/`           directory — mount point for procfs
+///   * `sys/`            directory — mount point for sysfs
 ///   * `bin/`            directory
 ///   * `bin/busybox`     statically-linked i686 binary
 ///   * `init`            shell script run as PID 1
@@ -40,6 +44,9 @@ pub fn build(busybox: &[u8]) -> Vec<u8> {
     cpio_append_chardev(&mut cpio, "dev/console", 0o600, 5, 1);
     cpio_append_chardev(&mut cpio, "dev/tty", 0o666, 5, 0);
     cpio_append_chardev(&mut cpio, "dev/ttyS0", 0o600, 4, 64);
+
+    cpio_append_dir(&mut cpio, "proc", 0o755);
+    cpio_append_dir(&mut cpio, "sys", 0o755);
 
     cpio_append_dir(&mut cpio, "bin", 0o755);
     cpio_append_file(&mut cpio, "bin/busybox", 0o100755, busybox);
