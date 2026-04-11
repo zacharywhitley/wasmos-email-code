@@ -70,15 +70,32 @@ pub fn register_device(device: PciDevice) {
     DEVICES.lock().unwrap().push(device);
 }
 
-/// Set up the default PCI bus map.  Called once from
-/// `v86_devices::init`.  Currently empty — registering a host bridge
-/// causes SeaBIOS to follow a 440FX-specific code path that exercises
-/// chipset registers we haven't modeled, so we keep the bus empty
-/// (matching the previous "no PCI" behavior) until we add the
-/// supporting devices needed.
+/// Reset the device registry.  Called once from `v86_devices::init`.
+/// The default bus is empty; v86-component registers devices for the
+/// active V86_MODE after this runs.
 pub fn init() {
     let mut devs = DEVICES.lock().unwrap();
     devs.clear();
+}
+
+/// Build a generic host bridge PCI function.  Vendor / device IDs
+/// are deliberately chosen to NOT match any SeaBIOS chipset profile
+/// (PIIX/440FX/Q35), so SeaBIOS skips chipset-specific init that
+/// would otherwise touch registers we haven't modeled.  The class
+/// code is still 0x0600 (Bridge / Host bridge) so OSes that walk
+/// the bus see a normal host bridge sitting at (0,0,0).
+pub fn host_bridge() -> PciDevice {
+    let mut hb = PciDevice::new(0, 0, 0);
+    hb.set_u16(0x00, 0x1234); // vendor ID: not a real chipset
+    hb.set_u16(0x02, 0x1234); // device ID: not a real chipset
+    hb.set_u16(0x04, 0x0006); // command: Memory + I/O space enabled
+    hb.set_u16(0x06, 0x0000); // status
+    hb.set_u8(0x08, 0x00); //    revision
+    hb.set_u8(0x09, 0x00); //    programming interface
+    hb.set_u8(0x0A, 0x00); //    subclass: host bridge
+    hb.set_u8(0x0B, 0x06); //    base class: bridge
+    hb.set_u8(0x0E, 0x00); //    header type: regular
+    hb
 }
 
 // ---- CONFIG_ADDRESS (port 0xCF8) ------------------------------------------
