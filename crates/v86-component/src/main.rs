@@ -19,6 +19,26 @@ const DEFAULT_VGABIOS_PATH: &str = "/vendor/v86/bios/vgabios.bin";
 
 const VGABIOS_LOAD_ADDR: u32 = 0xC_0000;
 
+/// Hand-assembled 512-byte MBR used as the default seabios-mode disk
+/// when V86_DISK isn't set.  Prints "Booted from disk!\n" via QEMU
+/// debug port 0xE9 and triggers a CF9 reset.  Real-mode, loaded by
+/// SeaBIOS at 0x0000:0x7C00.
+#[rustfmt::skip]
+const DEFAULT_BOOT_SECTOR: &[u8] = &[
+    0xBE, 0x15, 0x7C,         // mov si, 0x7C15
+    0xAC,                      // lodsb
+    0x84, 0xC0,               // test al, al
+    0x74, 0x04,               // jz .done
+    0xE6, 0xE9,               // out 0xE9, al
+    0xEB, 0xF7,               // jmp .loop
+    0xBA, 0xF9, 0x0C,         // mov dx, 0x0CF9
+    0xB0, 0x06,               // mov al, 6
+    0xEE,                      // out dx, al
+    0xF4,                      // hlt
+    0xEB, 0xFD,               // jmp $
+];
+const DEFAULT_BOOT_MSG: &[u8] = b"Booted from disk!\n";
+
 /// 16-bit real-mode payload loaded at the reset vector (linear 0xFFFF0)
 /// when `V86_MODE=test`. Writes "Hi\n" to QEMU debug port 0xE9 and then
 /// triggers a hard reset via port 0xCF9 so the component exits cleanly.
@@ -77,6 +97,7 @@ fn main() {
     let busybox_path = env_or("V86_BUSYBOX", DEFAULT_BUSYBOX_PATH);
     let seabios_path = env_or("V86_SEABIOS", DEFAULT_SEABIOS_PATH);
     let vgabios_path = env_or("V86_VGABIOS", DEFAULT_VGABIOS_PATH);
+    let disk_path = std::env::var("V86_DISK").ok();
     let skip_reset_log = mode == "linux";
     match mode.as_str() {
         "test" => unsafe {
@@ -103,6 +124,19 @@ fn main() {
                 load_rom_into_guest("seabios", &seabios, seabios_load_addr);
                 load_rom_into_guest("vgabios", &vgabios, VGABIOS_LOAD_ADDR);
             }
+            // Install the IDE disk image.  Either a real file (if
+            // V86_DISK is set) or a small synthesized default that
+            // SeaBIOS can boot to demonstrate the IDE path works.
+            let disk = match &disk_path {
+                Some(path) => load_file("disk image", path),
+                None => default_disk_image(),
+            };
+            eprintln!(
+                "v86 wasip2: installing IDE disk ({} sectors / {} KiB)",
+                disk.len() / 512,
+                disk.len() / 1024,
+            );
+            v86_devices::ide::install_disk(disk);
         }
     }
 
@@ -343,6 +377,24 @@ unsafe fn dump_cpu_state() {
 
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
+}
+
+/// Synthesize a tiny default disk image: a single 512-byte MBR
+/// containing the hand-crafted "Booted from disk!" boot sector,
+/// padded out to 1 MiB so SeaBIOS sees a meaningful drive size.
+fn default_disk_image() -> Vec<u8> {
+    const SECTOR_BYTES: usize = 512;
+    const TOTAL_SECTORS: usize = 2016; // 1 MiB-ish
+    let mut disk = vec![0u8; TOTAL_SECTORS * SECTOR_BYTES];
+
+    // Code at offset 0x00.
+    disk[..DEFAULT_BOOT_SECTOR.len()].copy_from_slice(DEFAULT_BOOT_SECTOR);
+    // Message at offset 0x15 (matches `mov si, 0x7C15` in the code).
+    disk[0x15..0x15 + DEFAULT_BOOT_MSG.len()].copy_from_slice(DEFAULT_BOOT_MSG);
+    // 0xAA55 boot signature.
+    disk[510] = 0x55;
+    disk[511] = 0xAA;
+    disk
 }
 
 /// Read a guest ROM / image file from the WASI preopen filesystem.

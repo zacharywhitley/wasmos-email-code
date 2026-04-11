@@ -34,68 +34,43 @@ const DRQ_STATUS: u8 = ST_DRDY | ST_DSC | ST_DRQ; // 0x58
 const ERR_STATUS: u8 = ST_DRDY | ST_DSC | ST_ERR;
 
 // ---- Disk geometry ---------------------------------------------------------
+//
+// LBA mode means CHS values mostly don't matter, but the IDENTIFY block
+// still has fields for them.  We pick fixed heads/spt and derive
+// cylinders from the actual disk size at install time.
 const HEADS: u32 = 16;
 const SECTORS_PER_TRACK: u32 = 63;
-const CYLINDERS: u32 = 2;
-/// Total user-addressable sectors.  Tiny, but enough for a boot sector
-/// plus scratch space.
-const TOTAL_SECTORS: u32 = HEADS * SECTORS_PER_TRACK * CYLINDERS; // 2016
 
 const SECTOR_BYTES: usize = 512;
 const SECTOR_WORDS: usize = 256;
 
-/// 512-byte hand-crafted MBR: prints "Booted from disk!\n" to port 0xE9
-/// and then triggers a CF9 reset. Hand-assembled, 16-bit real mode at
-/// load address 0x7C00.
-///
-/// ```text
-///   BE 15 7C     mov  si, 0x7C15     ; msg
-/// .loop:
-///   AC           lodsb
-///   84 C0        test al, al
-///   74 04        jz   .done
-///   E6 E9        out  0xE9, al
-///   EB F7        jmp  .loop
-/// .done:
-///   BA F9 0C     mov  dx, 0x0CF9
-///   B0 06        mov  al, 0x06
-///   EE           out  dx, al         ; sets RESET_REQUESTED + in_hlt
-///   F4           hlt
-///   EB FD        jmp  $
-/// msg: "Booted from disk!\n\0"
-/// ```
-const BOOT_SECTOR: [u8; SECTOR_BYTES] = {
-    let mut s = [0u8; SECTOR_BYTES];
-    let code: [u8; 21] = [
-        0xBE, 0x15, 0x7C, // mov si, 0x7C15
-        0xAC, // lodsb
-        0x84, 0xC0, // test al, al
-        0x74, 0x04, // jz .done
-        0xE6, 0xE9, // out 0xE9, al
-        0xEB, 0xF7, // jmp .loop
-        0xBA, 0xF9, 0x0C, // mov dx, 0x0CF9
-        0xB0, 0x06, // mov al, 6
-        0xEE, // out dx, al
-        0xF4, // hlt
-        0xEB, 0xFD, // jmp $
-    ];
-    let mut i = 0;
-    while i < code.len() {
-        s[i] = code[i];
-        i += 1;
+/// Disk image bytes installed by `install_disk`.  Empty until set, in
+/// which case the controller reports zero sectors and SeaBIOS sees no
+/// drive.  Sized to be at least one sector once installed.
+static DISK: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+fn disk_total_sectors() -> u32 {
+    let disk = DISK.lock().unwrap();
+    (disk.len() / SECTOR_BYTES) as u32
+}
+
+fn disk_cylinders() -> u32 {
+    // Avoid division by zero when no disk is installed.
+    let total = disk_total_sectors();
+    if total == 0 {
+        0
+    } else {
+        let denom = HEADS * SECTORS_PER_TRACK;
+        (total + denom - 1) / denom
     }
-    // Message at offset 0x15 (matches the mov si, 0x7C15 above)
-    let msg: &[u8] = b"Booted from disk!\n";
-    let mut j = 0;
-    while j < msg.len() {
-        s[0x15 + j] = msg[j];
-        j += 1;
-    }
-    // Boot signature
-    s[510] = 0x55;
-    s[511] = 0xAA;
-    s
-};
+}
+
+/// Install a disk image.  Call from `v86_devices::init` (or wherever
+/// the embedder builds the disk) before the guest CPU starts running.
+pub fn install_disk(bytes: Vec<u8>) {
+    let mut disk = DISK.lock().unwrap();
+    *disk = bytes;
+}
 
 // ---- Controller state ------------------------------------------------------
 struct Ide {
@@ -308,18 +283,24 @@ fn maybe_advance(ide: &mut Ide) {
 
 fn read_disk_sector(lba: u32, buf: &mut [u8; SECTOR_BYTES]) {
     *buf = [0u8; SECTOR_BYTES];
-    if lba == 0 {
-        *buf = BOOT_SECTOR;
+    let offset = (lba as usize) * SECTOR_BYTES;
+    let disk = DISK.lock().unwrap();
+    if offset + SECTOR_BYTES <= disk.len() {
+        buf.copy_from_slice(&disk[offset..offset + SECTOR_BYTES]);
     }
-    // All other sectors read as zeroes.
+    // Reads past end of disk return zeroes — same as a real drive
+    // returning the LBA above MaxLBA.
 }
 
 // ---- IDENTIFY DEVICE payload ----------------------------------------------
 
 fn fill_identify_into(buf: &mut [u8; SECTOR_BYTES]) {
+    let total_sectors = disk_total_sectors();
+    let cylinders = disk_cylinders();
+
     let mut data = [0u16; SECTOR_WORDS];
     data[0] = 0x0040; // general config: non-removable, ATA
-    data[1] = CYLINDERS as u16;
+    data[1] = cylinders as u16;
     data[3] = HEADS as u16;
     data[6] = SECTORS_PER_TRACK as u16;
     put_ata_string(&mut data, 10, 10, b"V86-DISK-0001       ");
@@ -333,13 +314,13 @@ fn fill_identify_into(buf: &mut [u8; SECTOR_BYTES]) {
     data[47] = 0x8001; // high byte 0x80 mandatory; low byte = max sectors/int
     data[49] = 0x0200; // capabilities: LBA supported
     data[53] = 0x0001; // words 54-58 are valid
-    data[54] = CYLINDERS as u16;
+    data[54] = cylinders as u16;
     data[55] = HEADS as u16;
     data[56] = SECTORS_PER_TRACK as u16;
-    data[57] = (TOTAL_SECTORS & 0xFFFF) as u16;
-    data[58] = (TOTAL_SECTORS >> 16) as u16;
-    data[60] = (TOTAL_SECTORS & 0xFFFF) as u16;
-    data[61] = (TOTAL_SECTORS >> 16) as u16;
+    data[57] = (total_sectors & 0xFFFF) as u16;
+    data[58] = (total_sectors >> 16) as u16;
+    data[60] = (total_sectors & 0xFFFF) as u16;
+    data[61] = (total_sectors >> 16) as u16;
 
     for (i, w) in data.iter().enumerate() {
         buf[i * 2] = *w as u8;
