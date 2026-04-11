@@ -6,19 +6,17 @@ use v86_devices::io as devio;
 
 const GUEST_MEMORY_SIZE: u32 = 64 * 1024 * 1024;
 
-/// Buildroot-built Linux bzImage used by `V86_MODE=linux`.
-/// Run `scripts/fetch-bzimage.sh` before building.
-const BZIMAGE: &[u8] = include_bytes!("../../../assets/buildroot-bzimage68.bin");
-
 const LINUX_CMDLINE: &str = "console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=-1";
 
-// Upstream v86 ships two ROM images we can embed directly into the component
-// instead of opening them through WASI filesystem. The VGA BIOS maps to the
-// standard 0xC0000 window, and the 128 KiB SeaBIOS fills 0xE0000..0xFFFFF.
-const SEABIOS: &[u8] = include_bytes!("../../../vendor/v86/bios/seabios.bin");
-const VGABIOS: &[u8] = include_bytes!("../../../vendor/v86/bios/vgabios.bin");
+// File paths (inside the guest's WASI preopen namespace).  Set via
+// V86_* env vars; defaults assume the component is run with something
+// like `wasmtime --dir=.::/` from the workspace root, so that
+// `/assets/...` and `/vendor/...` both resolve.
+const DEFAULT_BZIMAGE_PATH: &str = "/assets/buildroot-bzimage68.bin";
+const DEFAULT_BUSYBOX_PATH: &str = "/assets/busybox";
+const DEFAULT_SEABIOS_PATH: &str = "/vendor/v86/bios/seabios.bin";
+const DEFAULT_VGABIOS_PATH: &str = "/vendor/v86/bios/vgabios.bin";
 
-const SEABIOS_LOAD_ADDR: u32 = 0x1_0000_0 - SEABIOS.len() as u32; // 0xE0000 for 128 KiB
 const VGABIOS_LOAD_ADDR: u32 = 0xC_0000;
 
 /// 16-bit real-mode payload loaded at the reset vector (linear 0xFFFF0)
@@ -73,19 +71,39 @@ fn main() {
     // Put stdin into non-blocking mode so poll_stdin() between main_loop
     // iterations can drain any waiting bytes without stalling the CPU.
     set_stdin_nonblocking();
+
+    // Guest ROM / image paths, resolved lazily per mode.
+    let bzimage_path = env_or("V86_BZIMAGE", DEFAULT_BZIMAGE_PATH);
+    let busybox_path = env_or("V86_BUSYBOX", DEFAULT_BUSYBOX_PATH);
+    let seabios_path = env_or("V86_SEABIOS", DEFAULT_SEABIOS_PATH);
+    let vgabios_path = env_or("V86_VGABIOS", DEFAULT_VGABIOS_PATH);
     let skip_reset_log = mode == "linux";
     match mode.as_str() {
         "test" => unsafe {
             load_rom_into_guest("test-payload", TEST_PAYLOAD, TEST_PAYLOAD_ADDR);
         },
-        "linux" => unsafe {
-            let initramfs = initramfs::build();
-            linux::load_and_enter(BZIMAGE, LINUX_CMDLINE, Some(&initramfs), GUEST_MEMORY_SIZE);
-        },
-        _ => unsafe {
-            load_rom_into_guest("seabios", SEABIOS, SEABIOS_LOAD_ADDR);
-            load_rom_into_guest("vgabios", VGABIOS, VGABIOS_LOAD_ADDR);
-        },
+        "linux" => {
+            let bzimage = load_file("bzImage", &bzimage_path);
+            let busybox = load_file("busybox", &busybox_path);
+            let initramfs = initramfs::build(&busybox);
+            unsafe {
+                linux::load_and_enter(
+                    &bzimage,
+                    LINUX_CMDLINE,
+                    Some(&initramfs),
+                    GUEST_MEMORY_SIZE,
+                );
+            }
+        }
+        _ => {
+            let seabios = load_file("SeaBIOS", &seabios_path);
+            let vgabios = load_file("VGA BIOS", &vgabios_path);
+            let seabios_load_addr = 0x1_0000_0u32 - seabios.len() as u32;
+            unsafe {
+                load_rom_into_guest("seabios", &seabios, seabios_load_addr);
+                load_rom_into_guest("vgabios", &vgabios, VGABIOS_LOAD_ADDR);
+            }
+        }
     }
 
     let result = std::panic::catch_unwind(|| unsafe {
@@ -320,6 +338,32 @@ unsafe fn dump_cpu_state() {
             eprint!(" ");
         }
         eprintln!();
+    }
+}
+
+fn env_or(key: &str, default: &str) -> String {
+    std::env::var(key).unwrap_or_else(|_| default.to_string())
+}
+
+/// Read a guest ROM / image file from the WASI preopen filesystem.
+/// Aborts the process with a clear message if the file is missing —
+/// you almost certainly forgot the `--dir=` argument to wasmtime.
+fn load_file(label: &str, path: &str) -> Vec<u8> {
+    eprintln!("v86 wasip2: loading {} from {}", label, path);
+    match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            eprintln!(
+                "v86 wasip2: failed to read {} ({}): {}\n\
+                 hint: pass `--dir=.::/` to wasmtime so the component can\n\
+                 see the workspace, or set V86_{} to a different path.",
+                label,
+                path,
+                err,
+                label.to_uppercase().replace(' ', "_"),
+            );
+            std::process::exit(1);
+        }
     }
 }
 

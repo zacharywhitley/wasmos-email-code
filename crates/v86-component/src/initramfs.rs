@@ -8,8 +8,6 @@
 //! during process death stops, and output from the earlier commands
 //! stays on screen.
 
-const BUSYBOX: &[u8] = include_bytes!("../../../assets/busybox");
-
 const INIT_SCRIPT: &[u8] = b"#!/bin/busybox sh\n\
 exec </dev/ttyS0 >/dev/ttyS0 2>&1\n\
 /bin/busybox stty -echo 2>/dev/null\n\
@@ -18,8 +16,9 @@ exec </dev/ttyS0 >/dev/ttyS0 2>&1\n\
 /bin/busybox echo 'type commands - host stdin is piped into /dev/ttyS0'\n\
 exec /bin/busybox sh\n";
 
-/// Build the full cpio archive and return it.  ~1 MiB dominated by the
-/// embedded busybox binary.
+/// Build the full cpio archive and return it.  Caller supplies the
+/// busybox binary as a byte slice (read from the host filesystem at
+/// runtime by main.rs); the rest of the contents are static.
 ///
 /// Contents:
 ///   * `dev/`            directory
@@ -30,10 +29,10 @@ exec /bin/busybox sh\n";
 ///   * `dev/ttyS0`       char device (4, 64) — our UART, opened by
 ///                       the init script for stdin/stdout/stderr
 ///   * `bin/`            directory
-///   * `bin/busybox`     statically-linked i686 binary (~1 MiB)
+///   * `bin/busybox`     statically-linked i686 binary
 ///   * `init`            shell script run as PID 1
-pub fn build() -> Vec<u8> {
-    let mut cpio = Vec::with_capacity(BUSYBOX.len() + 4096);
+pub fn build(busybox: &[u8]) -> Vec<u8> {
+    let mut cpio = Vec::with_capacity(busybox.len() + 4096);
 
     cpio_append_dir(&mut cpio, "dev", 0o755);
     cpio_append_chardev(&mut cpio, "dev/null", 0o666, 1, 3);
@@ -43,7 +42,7 @@ pub fn build() -> Vec<u8> {
     cpio_append_chardev(&mut cpio, "dev/ttyS0", 0o600, 4, 64);
 
     cpio_append_dir(&mut cpio, "bin", 0o755);
-    cpio_append_file(&mut cpio, "bin/busybox", 0o100755, BUSYBOX);
+    cpio_append_file(&mut cpio, "bin/busybox", 0o100755, busybox);
 
     cpio_append_file(&mut cpio, "init", 0o100755, INIT_SCRIPT);
 
