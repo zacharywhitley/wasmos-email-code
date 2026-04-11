@@ -58,6 +58,60 @@ const TEST_PAYLOAD: &[u8] = &[
 ];
 const TEST_PAYLOAD_ADDR: u32 = 0xF_FFF0;
 
+/// 16-bit real-mode PCI verification payload used by `V86_MODE=pcitest`.
+/// Doesn't fit at the reset vector (44 bytes), so it lives at 0xF8000
+/// and a 5-byte far jump at the reset vector hands control to it.
+///
+/// What it does:
+///   * Sets CONFIG_ADDRESS to 0x80000000 (bus 0, dev 0, fn 0, reg 0).
+///   * Reads CONFIG_DATA as a 32-bit dword.
+///   * Streams the 4 bytes (LSB first) to port 0xE9, then a newline,
+///     then triggers a CF9 reset.
+///
+/// pcitest mode registers a test PCI device whose first dword of config
+/// space is the ASCII bytes "PCI!" (vendor 0x4350 = "PC", device 0x2149
+/// = "I!"), so a successful run prints exactly:
+///
+///     PCI!
+///
+/// at the host stderr in well under a second.
+#[rustfmt::skip]
+const PCITEST_PAYLOAD: &[u8] = &[
+    // Set CONFIG_ADDRESS = 0x80000000
+    0xBA, 0xF8, 0x0C,                   // mov dx, 0x0CF8
+    0x66, 0xB8, 0x00, 0x00, 0x00, 0x80, // mov eax, 0x80000000
+    0x66, 0xEF,                         // out dx, eax    (32-bit)
+
+    // Read 32-bit CONFIG_DATA
+    0xBA, 0xFC, 0x0C,                   // mov dx, 0x0CFC
+    0x66, 0xED,                         // in  eax, dx    (32-bit)
+
+    // Print eax byte by byte to port 0xE9
+    0xBA, 0xE9, 0x00,                   // mov dx, 0xE9
+    0xEE,                                // out dx, al
+    0x66, 0xC1, 0xE8, 0x08,             // shr eax, 8
+    0xEE,                                // out dx, al
+    0x66, 0xC1, 0xE8, 0x08,             // shr eax, 8
+    0xEE,                                // out dx, al
+    0x66, 0xC1, 0xE8, 0x08,             // shr eax, 8
+    0xEE,                                // out dx, al
+    0xB0, 0x0A,                         // mov al, '\n'
+    0xEE,                                // out dx, al
+
+    // Reset via port 0xCF9
+    0xBA, 0xF9, 0x0C,                   // mov dx, 0x0CF9
+    0xB0, 0x06,                         // mov al, 6
+    0xEE,                                // out dx, al
+];
+const PCITEST_PAYLOAD_ADDR: u32 = 0xF_8000;
+
+/// 5-byte far jump installed at the reset vector for pcitest mode:
+/// `jmp 0xF000:0x8000` → linear 0xF8000 = PCITEST_PAYLOAD_ADDR.
+#[rustfmt::skip]
+const PCITEST_RESET_JUMP: &[u8] = &[
+    0xEA, 0x00, 0x80, 0x00, 0xF0,
+];
+
 /// Cap how long we let the guest run before giving up, so runaway execution
 /// can't lock the whole component up. Each main_loop call is ~100k
 /// instructions of interpreter work.
@@ -103,6 +157,26 @@ fn main() {
         "test" => unsafe {
             load_rom_into_guest("test-payload", TEST_PAYLOAD, TEST_PAYLOAD_ADDR);
         },
+        "pcitest" => {
+            // Fast PCI dispatch verification: register a test device
+            // whose config space spells "PCI!" then run a tiny payload
+            // that reads it back and prints it via port 0xE9.  Sub-
+            // second runtime — meant for iterating on PCI config
+            // space changes without paying the Linux boot cost.
+            v86_devices::pci::register_device(v86_devices::pci::test_device());
+            unsafe {
+                load_rom_into_guest(
+                    "pcitest-payload",
+                    PCITEST_PAYLOAD,
+                    PCITEST_PAYLOAD_ADDR,
+                );
+                load_rom_into_guest(
+                    "pcitest-jump",
+                    PCITEST_RESET_JUMP,
+                    TEST_PAYLOAD_ADDR,
+                );
+            }
+        }
         "linux" => {
             let bzimage = load_file("bzImage", &bzimage_path);
             let busybox = load_file("busybox", &busybox_path);

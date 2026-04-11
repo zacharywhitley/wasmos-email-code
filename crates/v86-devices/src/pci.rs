@@ -98,6 +98,19 @@ pub fn host_bridge() -> PciDevice {
     hb
 }
 
+/// Test device used by `V86_MODE=pcitest`.  Vendor:device IDs are the
+/// ASCII bytes for "PCI!" (vendor 0x4350 = "PC", device 0x2149 = "I!").
+/// Reading the first 4 bytes of config space therefore yields the
+/// printable byte sequence `P`, `C`, `I`, `!` — the test payload
+/// streams those to the host stderr so a successful run prints
+/// "PCI!" in well under a second.
+pub fn test_device() -> PciDevice {
+    let mut d = PciDevice::new(0, 0, 0);
+    d.set_u16(0x00, 0x4350); // vendor ID = "PC" (LE bytes 0x50 0x43)
+    d.set_u16(0x02, 0x2149); // device ID = "I!" (LE bytes 0x49 0x21)
+    d
+}
+
 // ---- CONFIG_ADDRESS (port 0xCF8) ------------------------------------------
 
 pub fn config_address_read32() -> u32 {
