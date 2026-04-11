@@ -74,10 +74,21 @@ const SEG_DS: isize = 3;
 const SEG_FS: isize = 4;
 const SEG_GS: isize = 5;
 
+/// Address where we drop the initramfs in guest RAM.  Sits well above
+/// the kernel's decompression work area (kernel loads at 1 MiB and needs
+/// ~15 MiB of init_size, so top of kernel is ~16 MiB).  32 MiB is a safe
+/// distance with headroom for the kernel image to grow.
+const INITRD_ADDR: u32 = 0x0200_0000;
+
 /// Load a Linux bzImage into guest RAM, set CPU state to the 32-bit boot
 /// protocol entry conditions, and return.  After this, main_loop will
 /// start executing the kernel.
-pub unsafe fn load_and_enter(bzimage: &[u8], cmdline: &str, guest_memory_size: u32) {
+pub unsafe fn load_and_enter(
+    bzimage: &[u8],
+    cmdline: &str,
+    initramfs: Option<&[u8]>,
+    guest_memory_size: u32,
+) {
     eprintln!("v86 linux: loading bzImage ({} bytes)", bzimage.len());
 
     // ---- Validate the bzImage header ----------------------------------
@@ -158,8 +169,28 @@ pub unsafe fn load_and_enter(bzimage: &[u8], cmdline: &str, guest_memory_size: u
     // check it.  Use an arbitrary in-range value.
     write_u16(BOOT_PARAMS_ADDR + HDR_HEAP_END_PTR as u32, 0xE000);
 
-    write_u32(BOOT_PARAMS_ADDR + HDR_RAMDISK_IMAGE as u32, 0);
-    write_u32(BOOT_PARAMS_ADDR + HDR_RAMDISK_SIZE as u32, 0);
+    if let Some(initrd) = initramfs {
+        assert!(
+            INITRD_ADDR + initrd.len() as u32 <= guest_memory_size,
+            "initramfs ({} bytes) past end of guest RAM",
+            initrd.len(),
+        );
+        eprintln!(
+            "v86 linux: loading initramfs ({} bytes) -> 0x{:08x}",
+            initrd.len(),
+            INITRD_ADDR,
+        );
+        core::ptr::copy_nonoverlapping(
+            initrd.as_ptr(),
+            memory::mem8.offset(INITRD_ADDR as isize),
+            initrd.len(),
+        );
+        write_u32(BOOT_PARAMS_ADDR + HDR_RAMDISK_IMAGE as u32, INITRD_ADDR);
+        write_u32(BOOT_PARAMS_ADDR + HDR_RAMDISK_SIZE as u32, initrd.len() as u32);
+    } else {
+        write_u32(BOOT_PARAMS_ADDR + HDR_RAMDISK_IMAGE as u32, 0);
+        write_u32(BOOT_PARAMS_ADDR + HDR_RAMDISK_SIZE as u32, 0);
+    }
 
     // ---- Command line --------------------------------------------------
     let cmdline_bytes = cmdline.as_bytes();

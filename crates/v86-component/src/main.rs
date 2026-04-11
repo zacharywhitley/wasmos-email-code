@@ -1,3 +1,4 @@
+mod initramfs;
 mod linux;
 
 use v86_core::cpu::{cpu as v86cpu, global_pointers, memory};
@@ -42,7 +43,7 @@ const TEST_PAYLOAD_ADDR: u32 = 0xF_FFF0;
 /// Cap how long we let the guest run before giving up, so runaway execution
 /// can't lock the whole component up. Each main_loop call is ~100k
 /// instructions of interpreter work.
-const MAX_MAIN_LOOP_CYCLES: u32 = 50_000;
+const MAX_MAIN_LOOP_CYCLES: u32 = 200_000;
 
 /// If the guest EIP doesn't advance for this many consecutive cycles we
 /// treat it as truly wedged (not just running a long memset or waiting
@@ -74,7 +75,8 @@ fn main() {
             load_rom_into_guest("test-payload", TEST_PAYLOAD, TEST_PAYLOAD_ADDR);
         },
         "linux" => unsafe {
-            linux::load_and_enter(BZIMAGE, LINUX_CMDLINE, GUEST_MEMORY_SIZE);
+            let initramfs = initramfs::build();
+            linux::load_and_enter(BZIMAGE, LINUX_CMDLINE, Some(&initramfs), GUEST_MEMORY_SIZE);
         },
         _ => unsafe {
             load_rom_into_guest("seabios", SEABIOS, SEABIOS_LOAD_ADDR);
