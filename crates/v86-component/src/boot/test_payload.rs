@@ -43,12 +43,7 @@ impl BootProvider for TestPayloadProvider {
     }
 
     fn validate(&self, req: &BootRequest) -> ValidationResult {
-        if !SUPPORTED_PROFILES.contains(&req.machine_profile_id.as_str()) {
-            return ValidationResult::fail(format!(
-                "machine profile {:?} not supported by test-payload provider",
-                req.machine_profile_id,
-            ));
-        }
+        // Profile + capability checks happen in the manager.
         if req.artifact("payload").is_none() {
             return ValidationResult::fail("test-payload provider requires artifact id 'payload'");
         }
@@ -97,6 +92,64 @@ impl BootProvider for TestPayloadProvider {
             provider_id: PROVIDER_ID.into(),
             warnings: vec![],
             notes: vec![],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boot::types::{
+        ArtifactSource, BootArtifact, BootConfig, BootRequest, CapabilitySet, DeterminismMode,
+        FallbackPolicy, TrustState,
+    };
+
+    fn payload_artifact() -> BootArtifact {
+        BootArtifact {
+            artifact_id: "payload".into(),
+            artifact_type: ArtifactType::ConfigBlob,
+            source: ArtifactSource::Bytes(vec![0xCC; 16]),
+            content_hash: None,
+            format_hint: None,
+            trust_state: TrustState::Verified,
+        }
+    }
+
+    fn make_request(artifacts: Vec<BootArtifact>) -> BootRequest {
+        BootRequest {
+            machine_profile_id: "test-payload-v1".into(),
+            provider_id: PROVIDER_ID.into(),
+            artifacts,
+            config: BootConfig::default(),
+            capabilities: CapabilitySet { artifact_read: true, ..CapabilitySet::default() },
+            fallback_policy: FallbackPolicy::Strict,
+            determinism: DeterminismMode::Strict,
+        }
+    }
+
+    #[test]
+    fn validate_passes_with_payload() {
+        let p = TestPayloadProvider::new();
+        assert!(p.validate(&make_request(vec![payload_artifact()])).ok);
+    }
+
+    #[test]
+    fn validate_rejects_missing_payload() {
+        let p = TestPayloadProvider::new();
+        assert!(!p.validate(&make_request(vec![])).ok);
+    }
+
+    #[test]
+    fn prepare_returns_one_segment_at_reset_vector_by_default() {
+        let p = TestPayloadProvider::new();
+        let stage = p.prepare(&make_request(vec![payload_artifact()])).unwrap();
+        match stage {
+            BootStageResult::Final(handoff) => {
+                assert_eq!(handoff.memory.len(), 1);
+                assert_eq!(handoff.memory[0].guest_pa, 0xF_FFF0);
+                assert!(matches!(handoff.cpu, CpuStartState::Reset));
+            }
+            _ => panic!("expected Final"),
         }
     }
 }

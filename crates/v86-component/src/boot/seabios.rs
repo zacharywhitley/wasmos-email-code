@@ -68,15 +68,11 @@ impl BootProvider for SeabiosProvider {
     }
 
     fn validate(&self, req: &BootRequest) -> ValidationResult {
-        if !SUPPORTED_PROFILES.contains(&req.machine_profile_id.as_str()) {
-            return ValidationResult::fail(format!(
-                "machine profile {:?} not supported by seabios provider",
-                req.machine_profile_id,
-            ));
-        }
+        // Profile + capability checks happen in the manager.
         if req.artifact("seabios").is_none() {
             return ValidationResult::fail("seabios provider requires artifact id 'seabios'");
         }
+        // vgabios is optional — text-only setups can omit it.
         ValidationResult::pass()
     }
 
@@ -178,4 +174,93 @@ fn verify_artifact_type(a: &BootArtifact, want: ArtifactType) -> Result<(), Boot
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boot::types::{
+        ArtifactSource, BootArtifact, BootConfig, BootRequest, CapabilitySet, DeterminismMode,
+        FallbackPolicy, TrustState,
+    };
+
+    fn seabios_artifact(size: usize) -> BootArtifact {
+        BootArtifact {
+            artifact_id: "seabios".into(),
+            artifact_type: ArtifactType::FirmwareImage,
+            source: ArtifactSource::Bytes(vec![0xCCu8; size]),
+            content_hash: None,
+            format_hint: None,
+            trust_state: TrustState::Verified,
+        }
+    }
+
+    fn make_request(artifacts: Vec<BootArtifact>) -> BootRequest {
+        BootRequest {
+            machine_profile_id: "legacy-pc-v1".into(),
+            provider_id: PROVIDER_ID.into(),
+            artifacts,
+            config: BootConfig {
+                guest_memory_bytes: 64 * 1024 * 1024,
+                cmdline: String::new(),
+            },
+            capabilities: CapabilitySet {
+                artifact_read: true,
+                storage_read: true,
+                ..CapabilitySet::default()
+            },
+            fallback_policy: FallbackPolicy::Strict,
+            determinism: DeterminismMode::BestEffort,
+        }
+    }
+
+    #[test]
+    fn metadata_advertises_legacy_pc_profile() {
+        let p = SeabiosProvider::new();
+        let m = p.metadata();
+        assert_eq!(m.provider_id, "seabios-v1");
+        assert!(m.supported_profiles.contains(&"legacy-pc-v1"));
+        assert!(m.required_capabilities.storage_read);
+    }
+
+    #[test]
+    fn validate_passes_with_seabios_only() {
+        let p = SeabiosProvider::new();
+        let req = make_request(vec![seabios_artifact(64 * 1024)]);
+        assert!(p.validate(&req).ok);
+    }
+
+    #[test]
+    fn validate_rejects_missing_seabios_artifact() {
+        let p = SeabiosProvider::new();
+        let req = make_request(vec![]);
+        let v = p.validate(&req);
+        assert!(!v.ok);
+        assert!(v.messages[0].message.contains("seabios"));
+    }
+
+    #[test]
+    fn prepare_loads_firmware_at_top_of_low_mem() {
+        let p = SeabiosProvider::new();
+        let size = 0x20000; // 128 KiB
+        let req = make_request(vec![seabios_artifact(size)]);
+        let stage = p.prepare(&req).unwrap();
+        match stage {
+            BootStageResult::Final(handoff) => {
+                assert_eq!(handoff.memory.len(), 1); // no vgabios in this request
+                assert_eq!(handoff.memory[0].guest_pa, (LOW_MEM_TOP - size as u32) as u64);
+                assert!(matches!(handoff.cpu, CpuStartState::Reset));
+            }
+            BootStageResult::Chain(_) => panic!("seabios should never return Chain"),
+        }
+    }
+
+    #[test]
+    fn prepare_rejects_oversized_firmware() {
+        let p = SeabiosProvider::new();
+        // 2 MiB image is bigger than the 1 MiB low-memory window.
+        let req = make_request(vec![seabios_artifact(0x20_0000)]);
+        let result = p.prepare(&req);
+        assert!(matches!(result, Err(BootError::ProviderPreparationFailed(_))));
+    }
 }

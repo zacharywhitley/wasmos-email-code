@@ -111,17 +111,15 @@ impl BootProvider for LinuxDirectProvider {
     }
 
     fn validate(&self, req: &BootRequest) -> ValidationResult {
-        if !SUPPORTED_PROFILES.contains(&req.machine_profile_id.as_str()) {
-            return ValidationResult::fail(format!(
-                "machine profile {:?} not supported by linux-direct",
-                req.machine_profile_id,
-            ));
-        }
+        // Profile + capability checks are handled by the manager
+        // before we're called.  We only need to check the things
+        // specific to this provider.
         if req.artifact("kernel").is_none() {
             return ValidationResult::fail(
                 "linux-direct requires an artifact with id 'kernel'",
             );
         }
+        // initrd is optional — main.rs may or may not pass one.
         if req.config.guest_memory_bytes == 0 {
             return ValidationResult::fail("config.guest_memory_bytes must be non-zero");
         }
@@ -446,6 +444,149 @@ fn build_gdt() -> Vec<u8> {
     // Entry 3 (selector 0x18): flat data32.
     gdt[24..32].copy_from_slice(&0x00CF_9300_0000_FFFFu64.to_le_bytes());
     gdt
+}
+
+// ---- tests -----------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boot::types::{
+        ArtifactSource, BootArtifact, BootConfig, BootRequest, CapabilitySet, DeterminismMode,
+        FallbackPolicy, TrustState,
+    };
+
+    fn fake_kernel_bytes() -> Vec<u8> {
+        // Smallest plausible bzImage that passes header validation
+        // (boot_flag = 0xAA55, "HdrS" magic, version >= 0x0202,
+        // loadflags has LOADED_HIGH).
+        let mut buf = vec![0u8; 0x300 + 512];
+        buf[HDR_SETUP_SECTS] = 0; // → defaults to 4 setup sectors
+        buf[HDR_BOOT_FLAG] = 0x55;
+        buf[HDR_BOOT_FLAG + 1] = 0xAA;
+        buf[HDR_HEADER..HDR_HEADER + 4].copy_from_slice(b"HdrS");
+        buf[HDR_VERSION] = 0x0F;
+        buf[HDR_VERSION + 1] = 0x02;
+        buf[HDR_LOADFLAGS] = LOADFLAGS_LOADED_HIGH;
+        // code32_start = 0x100000
+        buf[HDR_CODE32_START..HDR_CODE32_START + 4].copy_from_slice(&0x100000u32.to_le_bytes());
+        // init_size = 0x10000
+        buf[HDR_INIT_SIZE..HDR_INIT_SIZE + 4].copy_from_slice(&0x10000u32.to_le_bytes());
+        // cmdline_size = 0x100
+        buf[HDR_CMDLINE_SIZE..HDR_CMDLINE_SIZE + 4].copy_from_slice(&0x100u32.to_le_bytes());
+        // setup_sects=0 means 4, so prot_mode_offset = 5*512 = 0x A00.
+        // We pad the buffer past that so prot_mode_len > 0.
+        buf.resize(0x1000, 0xCC);
+        buf
+    }
+
+    fn make_request(artifacts: Vec<BootArtifact>, cmdline: &str) -> BootRequest {
+        BootRequest {
+            machine_profile_id: "linux-direct-v1".into(),
+            provider_id: PROVIDER_ID.into(),
+            artifacts,
+            config: BootConfig {
+                guest_memory_bytes: 64 * 1024 * 1024,
+                cmdline: cmdline.into(),
+            },
+            capabilities: CapabilitySet {
+                artifact_read: true,
+                ..CapabilitySet::default()
+            },
+            fallback_policy: FallbackPolicy::Strict,
+            determinism: DeterminismMode::BestEffort,
+        }
+    }
+
+    fn kernel_artifact() -> BootArtifact {
+        BootArtifact {
+            artifact_id: "kernel".into(),
+            artifact_type: ArtifactType::LinuxKernel,
+            source: ArtifactSource::Bytes(fake_kernel_bytes()),
+            content_hash: None,
+            format_hint: None,
+            trust_state: TrustState::Verified,
+        }
+    }
+
+    #[test]
+    fn metadata_advertises_linux_direct_profile() {
+        let p = LinuxDirectProvider::new();
+        let m = p.metadata();
+        assert_eq!(m.provider_id, "linux-direct-v1");
+        assert!(m.supported_profiles.contains(&"linux-direct-v1"));
+        assert!(m.required_artifact_types.contains(&ArtifactType::LinuxKernel));
+        assert!(m.required_capabilities.artifact_read);
+    }
+
+    #[test]
+    fn validate_passes_with_kernel_only() {
+        let p = LinuxDirectProvider::new();
+        let req = make_request(vec![kernel_artifact()], "console=ttyS0");
+        let v = p.validate(&req);
+        assert!(v.ok, "expected validation to pass, got {:?}", v.messages);
+    }
+
+    #[test]
+    fn validate_rejects_missing_kernel_artifact() {
+        let p = LinuxDirectProvider::new();
+        let req = make_request(vec![], "console=ttyS0");
+        let v = p.validate(&req);
+        assert!(!v.ok);
+        assert!(v.messages[0].message.contains("kernel"));
+    }
+
+    #[test]
+    fn validate_rejects_zero_guest_memory() {
+        let p = LinuxDirectProvider::new();
+        let mut req = make_request(vec![kernel_artifact()], "");
+        req.config.guest_memory_bytes = 0;
+        let v = p.validate(&req);
+        assert!(!v.ok);
+        assert!(v.messages[0].message.contains("guest_memory_bytes"));
+    }
+
+    #[test]
+    fn prepare_initrd_is_optional() {
+        let p = LinuxDirectProvider::new();
+        // No initrd artifact in the request — should still prepare cleanly.
+        let req = make_request(vec![kernel_artifact()], "");
+        let result = p.prepare(&req);
+        assert!(result.is_ok(), "prepare without initrd should succeed: {:?}", result.err());
+    }
+
+    #[test]
+    fn prepare_returns_five_segments_with_initrd() {
+        let p = LinuxDirectProvider::new();
+        let initrd = BootArtifact {
+            artifact_id: "initrd".into(),
+            artifact_type: ArtifactType::Initrd,
+            source: ArtifactSource::Bytes(vec![0u8; 256]),
+            content_hash: None,
+            format_hint: None,
+            trust_state: TrustState::Verified,
+        };
+        let req = make_request(vec![kernel_artifact(), initrd], "");
+        let stage = p.prepare(&req).expect("prepare");
+        match stage {
+            BootStageResult::Final(handoff) => {
+                // kernel + initramfs + boot_params + cmdline + GDT
+                assert_eq!(handoff.memory.len(), 5);
+                assert!(matches!(handoff.cpu, CpuStartState::Explicit(_)));
+                assert!(handoff.next_stage.is_none());
+            }
+            BootStageResult::Chain(_) => panic!("linux-direct should never return Chain"),
+        }
+    }
+
+    #[test]
+    fn prepare_rejects_oversized_cmdline() {
+        let p = LinuxDirectProvider::new();
+        let big = "x".repeat(0x900); // > CMDLINE_MAX (0x800)
+        let req = make_request(vec![kernel_artifact()], &big);
+        let result = p.prepare(&req);
+        assert!(matches!(result, Err(BootError::ProviderPreparationFailed(_))));
+    }
 }
 
 /// CPU init for entering Linux's 32-bit boot protocol.

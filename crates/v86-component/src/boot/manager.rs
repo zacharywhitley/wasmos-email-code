@@ -22,7 +22,7 @@ use super::seabios::{SeabiosProvider, PROVIDER_ID as SEABIOS_ID};
 use super::test_payload::{TestPayloadProvider, PROVIDER_ID as TEST_PAYLOAD_ID};
 use super::types::{
     BootDiagnostics, BootError, BootHandoff, BootPhase, BootPhaseRecord, BootRequest,
-    BootStageResult, ResolvedArtifactRecord, TimedCheckpoint,
+    BootStageResult, CapabilitySet, ProviderMetadata, ResolvedArtifactRecord, TimedCheckpoint,
 };
 
 /// Run a boot request to completion.  Always returns a populated
@@ -45,7 +45,15 @@ fn run_inner(
         diag.record_error(e);
     })?;
 
-    // Step 2: validate the request.
+    // Step 2: metadata-driven compatibility checks.  These run BEFORE
+    // provider.validate() so providers don't have to repeat profile
+    // / capability boilerplate in their own validation logic.
+    let metadata = provider.metadata();
+    check_profile_supported(&metadata, request).inspect_err(|e| diag.record_error(e))?;
+    check_capabilities_satisfied(&metadata, request).inspect_err(|e| diag.record_error(e))?;
+
+    // Step 3: provider-specific validation (artifact presence, format
+    // sanity, anything the provider needs beyond the metadata layer).
     let validation = provider.validate(request);
     if !validation.ok {
         let messages: Vec<String> = validation
@@ -105,6 +113,73 @@ fn run_inner(
             Err(err)
         }
     }
+}
+
+/// Confirm that the provider's metadata declares support for the
+/// machine profile in the request.
+fn check_profile_supported(
+    metadata: &ProviderMetadata,
+    request: &BootRequest,
+) -> Result<(), BootError> {
+    if metadata
+        .supported_profiles
+        .iter()
+        .any(|p| *p == request.machine_profile_id)
+    {
+        Ok(())
+    } else {
+        Err(BootError::ProfileIncompatibility(format!(
+            "provider {:?} does not support machine profile {:?} \
+             (supported: {:?})",
+            metadata.provider_id, request.machine_profile_id, metadata.supported_profiles,
+        )))
+    }
+}
+
+/// Confirm that the request's capability set is a superset of every
+/// capability the provider's metadata says it needs.  In v1 the
+/// CapabilitySet is just a record of bools, so the check is
+/// field-wise.  Future revisions will replace these with typed
+/// handles for per-artifact least-privilege.
+fn check_capabilities_satisfied(
+    metadata: &ProviderMetadata,
+    request: &BootRequest,
+) -> Result<(), BootError> {
+    let need = &metadata.required_capabilities;
+    let have = &request.capabilities;
+    let missing = missing_capabilities(need, have);
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(BootError::CapabilityDenied(format!(
+            "provider {:?} requires capabilities the request did not grant: {}",
+            metadata.provider_id,
+            missing.join(", "),
+        )))
+    }
+}
+
+fn missing_capabilities(need: &CapabilitySet, have: &CapabilitySet) -> Vec<&'static str> {
+    let mut missing = Vec::new();
+    if need.artifact_read && !have.artifact_read {
+        missing.push("artifact_read");
+    }
+    if need.storage_read && !have.storage_read {
+        missing.push("storage_read");
+    }
+    if need.storage_write && !have.storage_write {
+        missing.push("storage_write");
+    }
+    if need.network_read && !have.network_read {
+        missing.push("network_read");
+    }
+    if need.network_write && !have.network_write {
+        missing.push("network_write");
+    }
+    if need.persistent_vars && !have.persistent_vars {
+        missing.push("persistent_vars");
+    }
+    missing
 }
 
 /// Convenience: print the human-readable parts of a diagnostics
@@ -200,5 +275,106 @@ fn lookup_provider(provider_id: &str) -> Result<Box<dyn BootProvider>, BootError
             "unknown boot provider {:?} (known: {}, {}, {}, {})",
             other, LINUX_DIRECT_ID, SEABIOS_ID, TEST_PAYLOAD_ID, PCITEST_ID,
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boot::types::{
+        ArtifactSource, ArtifactType, BootArtifact, BootConfig, CapabilitySet, DeterminismMode,
+        FallbackPolicy, TrustState,
+    };
+
+    #[test]
+    fn lookup_recognises_all_four_provider_ids() {
+        for id in [LINUX_DIRECT_ID, SEABIOS_ID, TEST_PAYLOAD_ID, PCITEST_ID] {
+            assert!(lookup_provider(id).is_ok(), "lookup failed for {}", id);
+        }
+    }
+
+    #[test]
+    fn lookup_rejects_unknown_provider_id() {
+        match lookup_provider("not-a-real-provider") {
+            Err(BootError::Unsupported(_)) => {}
+            other => panic!(
+                "expected BootError::Unsupported, got Ok or different error variant: {}",
+                other.is_ok()
+            ),
+        }
+    }
+
+    fn build_pcitest_request() -> BootRequest {
+        BootRequest {
+            machine_profile_id: "pcitest-v1".into(),
+            provider_id: PCITEST_ID.into(),
+            artifacts: vec![
+                BootArtifact {
+                    artifact_id: "payload".into(),
+                    artifact_type: ArtifactType::ConfigBlob,
+                    source: ArtifactSource::Bytes(vec![0; 44]),
+                    content_hash: None,
+                    format_hint: None,
+                    trust_state: TrustState::Verified,
+                },
+                BootArtifact {
+                    artifact_id: "reset_jump".into(),
+                    artifact_type: ArtifactType::ConfigBlob,
+                    source: ArtifactSource::Bytes(vec![0xEA; 5]),
+                    content_hash: None,
+                    format_hint: None,
+                    trust_state: TrustState::Verified,
+                },
+            ],
+            config: BootConfig::default(),
+            capabilities: CapabilitySet {
+                artifact_read: true,
+                ..CapabilitySet::default()
+            },
+            fallback_policy: FallbackPolicy::Strict,
+            determinism: DeterminismMode::Strict,
+        }
+    }
+
+    #[test]
+    fn run_succeeds_for_well_formed_pcitest_request() {
+        let (result, diag) = run(&build_pcitest_request());
+        assert!(result.is_ok(), "run failed: {:?}", result.err());
+        assert!(diag
+            .phases
+            .iter()
+            .any(|p| p.phase == BootPhase::HandoffReady));
+        assert_eq!(diag.artifacts.len(), 2);
+    }
+
+    #[test]
+    fn run_rejects_unsupported_profile_via_metadata_check() {
+        let mut req = build_pcitest_request();
+        req.machine_profile_id = "uefi-pc-v1".into(); // not a pcitest profile
+        let (result, diag) = run(&req);
+        assert!(matches!(result, Err(BootError::ProfileIncompatibility(_))));
+        // The Validated phase should NOT have been recorded — we
+        // failed before that.
+        assert!(!diag.phases.iter().any(|p| p.phase == BootPhase::Validated));
+    }
+
+    #[test]
+    fn run_rejects_missing_capability_via_metadata_check() {
+        let mut req = build_pcitest_request();
+        req.capabilities.artifact_read = false;
+        let (result, diag) = run(&req);
+        match result {
+            Err(BootError::CapabilityDenied(msg)) => assert!(msg.contains("artifact_read")),
+            other => panic!("expected CapabilityDenied, got {:?}", other),
+        }
+        assert!(diag.errors.iter().any(|e| matches!(e, BootError::CapabilityDenied(_))));
+    }
+
+    #[test]
+    fn run_rejects_unknown_provider_id() {
+        let mut req = build_pcitest_request();
+        req.provider_id = "not-real".into();
+        let (result, _diag) = run(&req);
+        assert!(matches!(result, Err(BootError::Unsupported(_))));
     }
 }

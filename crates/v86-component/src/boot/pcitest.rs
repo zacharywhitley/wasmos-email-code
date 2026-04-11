@@ -51,12 +51,7 @@ impl BootProvider for PciTestProvider {
     }
 
     fn validate(&self, req: &BootRequest) -> ValidationResult {
-        if !SUPPORTED_PROFILES.contains(&req.machine_profile_id.as_str()) {
-            return ValidationResult::fail(format!(
-                "machine profile {:?} not supported by pcitest provider",
-                req.machine_profile_id,
-            ));
-        }
+        // Profile + capability checks happen in the manager.
         if req.artifact("payload").is_none() {
             return ValidationResult::fail("pcitest provider requires artifact id 'payload'");
         }
@@ -117,6 +112,77 @@ impl BootProvider for PciTestProvider {
             provider_id: PROVIDER_ID.into(),
             warnings: vec![],
             notes: vec![],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boot::types::{
+        ArtifactSource, BootArtifact, BootConfig, BootRequest, CapabilitySet, DeterminismMode,
+        FallbackPolicy, TrustState,
+    };
+
+    fn artifact(id: &str, bytes: Vec<u8>) -> BootArtifact {
+        BootArtifact {
+            artifact_id: id.into(),
+            artifact_type: ArtifactType::ConfigBlob,
+            source: ArtifactSource::Bytes(bytes),
+            content_hash: None,
+            format_hint: None,
+            trust_state: TrustState::Verified,
+        }
+    }
+
+    fn make_request(artifacts: Vec<BootArtifact>) -> BootRequest {
+        BootRequest {
+            machine_profile_id: "pcitest-v1".into(),
+            provider_id: PROVIDER_ID.into(),
+            artifacts,
+            config: BootConfig::default(),
+            capabilities: CapabilitySet { artifact_read: true, ..CapabilitySet::default() },
+            fallback_policy: FallbackPolicy::Strict,
+            determinism: DeterminismMode::Strict,
+        }
+    }
+
+    #[test]
+    fn validate_requires_both_payload_and_jump() {
+        let p = PciTestProvider::new();
+        assert!(!p.validate(&make_request(vec![])).ok);
+        assert!(!p
+            .validate(&make_request(vec![artifact("payload", vec![0; 16])]))
+            .ok);
+        assert!(p
+            .validate(&make_request(vec![
+                artifact("payload", vec![0; 16]),
+                artifact("reset_jump", vec![0; 5]),
+            ]))
+            .ok);
+    }
+
+    #[test]
+    fn prepare_returns_two_segments() {
+        let p = PciTestProvider::new();
+        let req = make_request(vec![
+            artifact("payload", vec![0; 44]),
+            artifact("reset_jump", vec![0xEA; 5]),
+        ]);
+        let stage = p.prepare(&req).unwrap();
+        match stage {
+            BootStageResult::Final(handoff) => {
+                assert_eq!(handoff.memory.len(), 2);
+                // Order matters for PA layout — payload at 0xF8000, reset jump at 0xFFFF0.
+                let payload_seg = handoff
+                    .memory
+                    .iter()
+                    .find(|s| s.guest_pa == 0xF_8000)
+                    .expect("payload segment");
+                assert_eq!(payload_seg.data.len(), 44);
+                assert!(matches!(handoff.cpu, CpuStartState::Reset));
+            }
+            _ => panic!("expected Final"),
         }
     }
 }
