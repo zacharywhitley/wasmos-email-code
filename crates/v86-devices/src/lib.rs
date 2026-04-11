@@ -18,6 +18,7 @@ pub mod clock;
 pub mod cmos;
 pub mod ide;
 pub mod io;
+pub mod pci;
 pub mod pit;
 pub mod stubs;
 pub mod uart;
@@ -33,4 +34,5 @@ pub fn tick_timers(now_ms: f64) -> f64 {
 pub fn init(guest_memory_size: u32) {
     cmos::init(guest_memory_size);
     stubs::fwcfg_set_ram_size(guest_memory_size);
+    pci::init();
 }

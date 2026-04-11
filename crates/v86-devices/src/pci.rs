@@ -1,0 +1,192 @@
+//! PCI configuration space dispatch (ports 0xCF8 / 0xCFC).
+//!
+//! Implements the standard "Type 1" PCI configuration mechanism:
+//!
+//!   1. Guest writes a 32-bit address to 0xCF8 (CONFIG_ADDRESS).
+//!      Bit 31 is the enable bit; bits 16..23 are bus, 11..15 device,
+//!      8..10 function, 2..7 register-dword (bits 0..1 must be 0).
+//!   2. Guest reads/writes 0xCFC..0xCFF (CONFIG_DATA) to access the
+//!      config space register at the encoded address.
+//!
+//! We maintain a small in-memory device registry: each registered
+//! PciDevice has a 256-byte config space.  Reads against an unmapped
+//! (bus, device, function) return 0xFF / 0xFFFF / 0xFFFFFFFF, which
+//! is the canonical "no device present" sentinel.
+//!
+//! No BAR auto-allocation, no MSI, no PCIe extended config — just
+//! enough for SeaBIOS and Linux's PCI subsystem to walk the bus and
+//! find the devices we register.
+
+use core::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
+
+const CONFIG_SPACE_SIZE: usize = 256;
+
+/// A single PCI function on the bus.  Identified by (bus, device,
+/// function); contains a 256-byte config space.
+#[derive(Clone)]
+pub struct PciDevice {
+    pub bus: u8,
+    pub device: u8,
+    pub function: u8,
+    pub config: [u8; CONFIG_SPACE_SIZE],
+}
+
+impl PciDevice {
+    pub fn new(bus: u8, device: u8, function: u8) -> Self {
+        Self {
+            bus,
+            device,
+            function,
+            config: [0u8; CONFIG_SPACE_SIZE],
+        }
+    }
+
+    pub fn set_u8(&mut self, offset: usize, value: u8) {
+        self.config[offset] = value;
+    }
+
+    pub fn set_u16(&mut self, offset: usize, value: u16) {
+        let bytes = value.to_le_bytes();
+        self.config[offset] = bytes[0];
+        self.config[offset + 1] = bytes[1];
+    }
+
+    pub fn set_u32(&mut self, offset: usize, value: u32) {
+        let bytes = value.to_le_bytes();
+        self.config[offset..offset + 4].copy_from_slice(&bytes);
+    }
+}
+
+static DEVICES: Mutex<Vec<PciDevice>> = Mutex::new(Vec::new());
+
+/// CONFIG_ADDRESS register (port 0xCF8 as a u32).  Updated by
+/// `config_address_write*`, consumed by `config_data_*`.
+static CONFIG_ADDRESS: AtomicU32 = AtomicU32::new(0);
+
+/// Add a device to the bus.  Call before the guest CPU starts so the
+/// device is visible to firmware/OS PCI scans.
+pub fn register_device(device: PciDevice) {
+    DEVICES.lock().unwrap().push(device);
+}
+
+/// Set up the default PCI bus map.  Called once from
+/// `v86_devices::init`.  Currently empty — registering a host bridge
+/// causes SeaBIOS to follow a 440FX-specific code path that exercises
+/// chipset registers we haven't modeled, so we keep the bus empty
+/// (matching the previous "no PCI" behavior) until we add the
+/// supporting devices needed.
+pub fn init() {
+    let mut devs = DEVICES.lock().unwrap();
+    devs.clear();
+}
+
+// ---- CONFIG_ADDRESS (port 0xCF8) ------------------------------------------
+
+pub fn config_address_read32() -> u32 {
+    CONFIG_ADDRESS.load(Ordering::Relaxed)
+}
+
+pub fn config_address_write32(value: u32) {
+    CONFIG_ADDRESS.store(value, Ordering::Relaxed);
+}
+
+pub fn config_address_read8(byte_offset: u8) -> u8 {
+    let addr = CONFIG_ADDRESS.load(Ordering::Relaxed);
+    ((addr >> ((byte_offset & 3) * 8)) & 0xFF) as u8
+}
+
+pub fn config_address_write8(byte_offset: u8, value: u8) {
+    let shift = (byte_offset & 3) * 8;
+    let mask = !(0xFFu32 << shift);
+    let cur = CONFIG_ADDRESS.load(Ordering::Relaxed);
+    CONFIG_ADDRESS.store((cur & mask) | ((value as u32) << shift), Ordering::Relaxed);
+}
+
+pub fn config_address_read16(byte_offset: u8) -> u16 {
+    let lo = config_address_read8(byte_offset);
+    let hi = config_address_read8(byte_offset + 1);
+    (lo as u16) | ((hi as u16) << 8)
+}
+
+pub fn config_address_write16(byte_offset: u8, value: u16) {
+    config_address_write8(byte_offset, (value & 0xFF) as u8);
+    config_address_write8(byte_offset + 1, (value >> 8) as u8);
+}
+
+// ---- CONFIG_DATA (ports 0xCFC..0xCFF) ------------------------------------
+
+/// Decode the current CONFIG_ADDRESS into (bus, device, function,
+/// register_byte).  Returns None if the enable bit is clear.
+fn current_target(byte_offset_within_dword: u8) -> Option<(u8, u8, u8, usize)> {
+    let addr = CONFIG_ADDRESS.load(Ordering::Relaxed);
+    if addr & 0x8000_0000 == 0 {
+        return None;
+    }
+    let bus = ((addr >> 16) & 0xFF) as u8;
+    let device = ((addr >> 11) & 0x1F) as u8;
+    let function = ((addr >> 8) & 0x07) as u8;
+    let register = ((addr & 0xFC) as usize) + (byte_offset_within_dword as usize);
+    Some((bus, device, function, register))
+}
+
+fn read_byte(bus: u8, device: u8, function: u8, reg: usize) -> u8 {
+    let devices = DEVICES.lock().unwrap();
+    for d in devices.iter() {
+        if d.bus == bus && d.device == device && d.function == function {
+            return *d.config.get(reg).unwrap_or(&0xFF);
+        }
+    }
+    0xFF
+}
+
+fn write_byte(bus: u8, device: u8, function: u8, reg: usize, value: u8) {
+    let mut devices = DEVICES.lock().unwrap();
+    for d in devices.iter_mut() {
+        if d.bus == bus && d.device == device && d.function == function {
+            if let Some(slot) = d.config.get_mut(reg) {
+                *slot = value;
+            }
+            return;
+        }
+    }
+}
+
+pub fn config_data_read8(byte_offset: u8) -> u8 {
+    let Some((bus, device, function, reg)) = current_target(byte_offset) else {
+        return 0xFF;
+    };
+    read_byte(bus, device, function, reg)
+}
+
+pub fn config_data_read16(byte_offset: u8) -> u16 {
+    let lo = config_data_read8(byte_offset);
+    let hi = config_data_read8(byte_offset + 1);
+    (lo as u16) | ((hi as u16) << 8)
+}
+
+pub fn config_data_read32() -> u32 {
+    (config_data_read8(0) as u32)
+        | ((config_data_read8(1) as u32) << 8)
+        | ((config_data_read8(2) as u32) << 16)
+        | ((config_data_read8(3) as u32) << 24)
+}
+
+pub fn config_data_write8(byte_offset: u8, value: u8) {
+    let Some((bus, device, function, reg)) = current_target(byte_offset) else {
+        return;
+    };
+    write_byte(bus, device, function, reg, value);
+}
+
+pub fn config_data_write16(byte_offset: u8, value: u16) {
+    config_data_write8(byte_offset, (value & 0xFF) as u8);
+    config_data_write8(byte_offset + 1, (value >> 8) as u8);
+}
+
+pub fn config_data_write32(value: u32) {
+    config_data_write8(0, (value & 0xFF) as u8);
+    config_data_write8(1, ((value >> 8) & 0xFF) as u8);
+    config_data_write8(2, ((value >> 16) & 0xFF) as u8);
+    config_data_write8(3, ((value >> 24) & 0xFF) as u8);
+}

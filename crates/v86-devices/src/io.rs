@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use v86_core::cpu::pic;
 
-use crate::{clock, cmos, ide, pit, stubs, uart};
+use crate::{clock, cmos, ide, pci, pit, stubs, uart};
 
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
 pub enum Width {
@@ -88,7 +88,11 @@ pub fn read8(port: u16) -> u8 {
         0x04D0 => pic::port4D0_read() as u8,
         0x04D1 => pic::port4D1_read() as u8,
         0x0510 | 0x0511 => stubs::fwcfg_data_read8(),
-        0x0CFC..=0x0CFF => stubs::pci_data_read8((port - 0x0CFC) as u8),
+        0x0CF8 => pci::config_address_read8(0),
+        // 0x0CF9 stays mapped to reset control (chipset-level conflict).
+        0x0CFA => pci::config_address_read8(2),
+        0x0CFB => pci::config_address_read8(3),
+        0x0CFC..=0x0CFF => pci::config_data_read8((port - 0x0CFC) as u8),
         _ => {
             log(Width::Byte, Dir::Read, port, None);
             0xFF
@@ -99,8 +103,10 @@ pub fn read8(port: u16) -> u8 {
 pub fn read16(port: u16) -> u16 {
     match port {
         0x01F0 => ide::read16(port),
-        0x0CFC => stubs::pci_data_read16(0),
-        0x0CFE => stubs::pci_data_read16(2),
+        0x0CF8 => pci::config_address_read16(0),
+        0x0CFA => pci::config_address_read16(2),
+        0x0CFC => pci::config_data_read16(0),
+        0x0CFE => pci::config_data_read16(2),
         _ => {
             log(Width::Word, Dir::Read, port, None);
             0xFFFF
@@ -111,8 +117,8 @@ pub fn read16(port: u16) -> u16 {
 pub fn read32(port: u16) -> u32 {
     match port {
         0x01F0 => ide::read32(port),
-        0x0CF8 => stubs::pci_addr_read32(),
-        0x0CFC => stubs::pci_data_read32(0),
+        0x0CF8 => pci::config_address_read32(),
+        0x0CFC => pci::config_data_read32(),
         _ => {
             log(Width::Dword, Dir::Read, port, None);
             0xFFFF_FFFF
@@ -149,7 +155,11 @@ pub fn write8(port: u16, value: u8) {
         0x04D0 => pic::port4D0_write(value),
         0x04D1 => pic::port4D1_write(value),
         0x0510 | 0x0511 => stubs::fwcfg_select_write(value as u16),
-        0x0CFC..=0x0CFF => stubs::pci_data_write((port - 0x0CFC) as u8, 8, value as u32),
+        0x0CF8 => pci::config_address_write8(0, value),
+        // 0x0CF9 stays mapped to reset control.
+        0x0CFA => pci::config_address_write8(2, value),
+        0x0CFB => pci::config_address_write8(3, value),
+        0x0CFC..=0x0CFF => pci::config_data_write8((port - 0x0CFC) as u8, value),
         _ => log(Width::Byte, Dir::Write, port, Some(value as u32)),
     }
 }
@@ -157,15 +167,18 @@ pub fn write8(port: u16, value: u8) {
 pub fn write16(port: u16, value: u16) {
     match port {
         0x0510 => stubs::fwcfg_select_write(value),
-        0x0CFC => stubs::pci_data_write(0, 16, value as u32),
+        0x0CF8 => pci::config_address_write16(0, value),
+        0x0CFA => pci::config_address_write16(2, value),
+        0x0CFC => pci::config_data_write16(0, value),
+        0x0CFE => pci::config_data_write16(2, value),
         _ => log(Width::Word, Dir::Write, port, Some(value as u32)),
     }
 }
 
 pub fn write32(port: u16, value: u32) {
     match port {
-        0x0CF8 => stubs::pci_addr_write32(value),
-        0x0CFC => stubs::pci_data_write(0, 32, value),
+        0x0CF8 => pci::config_address_write32(value),
+        0x0CFC => pci::config_data_write32(value),
         _ => log(Width::Dword, Dir::Write, port, Some(value)),
     }
 }

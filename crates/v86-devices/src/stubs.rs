@@ -1,7 +1,7 @@
 //! Small stub devices. Not full implementations — just enough that
 //! SeaBIOS's early init doesn't lock up on them.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 use v86_core::cpu::global_pointers;
@@ -23,34 +23,7 @@ pub fn a20_write(value: u8) {
 
 // ---- PCI configuration space (ports 0xCF8 / 0xCFC) -------------------------
 //
-// We pretend no devices exist. Any vendor/device ID read returns 0xFFFFFFFF,
-// which is the canonical "absent" sentinel that makes SeaBIOS move on.
-
-static PCI_CONFIG_ADDR: AtomicU32 = AtomicU32::new(0);
-
-pub fn pci_addr_write32(value: u32) {
-    PCI_CONFIG_ADDR.store(value, Ordering::Relaxed);
-}
-
-pub fn pci_addr_read32() -> u32 {
-    PCI_CONFIG_ADDR.load(Ordering::Relaxed)
-}
-
-pub fn pci_data_read8(_offset: u8) -> u8 {
-    0xFF
-}
-
-pub fn pci_data_read16(_offset: u8) -> u16 {
-    0xFFFF
-}
-
-pub fn pci_data_read32(_offset: u8) -> u32 {
-    0xFFFF_FFFF
-}
-
-pub fn pci_data_write(_offset: u8, _width_bits: u8, _value: u32) {
-    // ignore all writes
-}
+// Now lives in `pci.rs`.  This module no longer touches PCI.
 
 // ---- QEMU fw_cfg (ports 0x510 / 0x511) -------------------------------------
 //
