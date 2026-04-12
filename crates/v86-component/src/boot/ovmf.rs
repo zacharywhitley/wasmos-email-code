@@ -104,9 +104,9 @@ impl BootProvider for OvmfProvider {
             guest_pa: firmware_base as u64,
             data: ovmf.bytes().to_vec(),
             artifact_id: Some("ovmf".into()),
-            writable: false,
+            writable: true,
             executable: true,
-            tag: Some("OVMF IA-32 firmware (ROM window)".into()),
+            tag: Some("OVMF IA-32 firmware (pflash)".into()),
         }];
 
         let metadata = BootMetadata {

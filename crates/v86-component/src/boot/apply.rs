@@ -81,7 +81,7 @@ pub unsafe fn apply_handoff(handoff: &BootHandoff) {
                  exceeds the 32-bit physical address space",
                 seg.tag, base, seg.data.len(),
             );
-            memory::install_firmware_window(base as u32, seg.data.clone());
+            memory::install_firmware_window(base as u32, seg.data.clone(), seg.writable);
             firmware_installed = true;
         }
         else {

@@ -170,7 +170,7 @@ fn main() {
                 "v86 wasip2: romtest — installing {} bytes at 0x{:08x}",
                 rom_len, ROM_BASE,
             );
-            memory::install_firmware_window(ROM_BASE, rom_bytes.clone());
+            memory::install_firmware_window(ROM_BASE, rom_bytes.clone(), false);
 
             // Range predicate.
             assert!(memory::in_firmware_window(ROM_BASE));
