@@ -344,6 +344,7 @@ fn main() {
             // host bridge (OVMF's PCI driver walks the bus) and a
             // serial UART (OVMF uses it for the debug console when a
             // VGA adapter isn't present).
+            //
             v86_devices::pci::register_device(v86_devices::pci::host_bridge());
 
             let ovmf_path = env_or("V86_OVMF", DEFAULT_OVMF_PATH);
@@ -450,6 +451,16 @@ fn main() {
         if !skip_reset_log {
             eprintln!("v86 wasip2: reset_cpu()");
             v86cpu::reset_cpu();
+        }
+
+        // Enable ACPI/APIC for modes that need it.  Must happen AFTER
+        // reset_cpu (which doesn't touch acpi_enabled but does happen
+        // twice: once in apply_handoff and once here).  OVMF's DXE
+        // timer driver uses the local APIC timer, which is gated
+        // behind this flag.
+        if mode == "ovmf" {
+            *global_pointers::acpi_enabled = true;
+            *global_pointers::apic_enabled = true;
         }
 
         let reset_ip = *global_pointers::instruction_pointer;
@@ -606,6 +617,32 @@ fn main() {
     match result {
         Ok(()) => eprintln!("v86 wasip2: run completed without panic"),
         Err(_) => eprintln!("v86 wasip2: run panicked (caught)"),
+    }
+
+    // APIC state diagnostic for OVMF debugging.
+    if mode == "ovmf" {
+        unsafe {
+            const APIC_BASE: u32 = 0xFEE0_0000;
+            let lvt_timer = memory::read32s(APIC_BASE + 0x320) as u32;
+            let init_count = memory::read32s(APIC_BASE + 0x380) as u32;
+            let curr_count = memory::read32s(APIC_BASE + 0x390) as u32;
+            let divider = memory::read32s(APIC_BASE + 0x3E0) as u32;
+            let spurious = memory::read32s(APIC_BASE + 0x0F0) as u32;
+            let flags_val = *global_pointers::flags;
+            eprintln!(
+                "v86 wasip2: [APIC state] LVT_Timer=0x{:08x} InitCount={} \
+                 CurrCount={} Divider=0x{:x} Spurious=0x{:08x} \
+                 acpi_enabled={} apic_enabled={} IF={}",
+                lvt_timer,
+                init_count,
+                curr_count,
+                divider,
+                spurious,
+                *global_pointers::acpi_enabled,
+                *global_pointers::apic_enabled,
+                (flags_val & 0x200) != 0,
+            );
+        }
     }
 
     dump_io_log();
