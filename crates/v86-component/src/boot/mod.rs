@@ -29,6 +29,7 @@
 //! the boot manager.  See §22.9 of the design doc.
 
 pub mod apply;
+pub mod ipxe_script;
 pub mod linux_direct;
 pub mod manager;
 pub mod ovmf;

@@ -1,0 +1,12 @@
+#!ipxe
+# Minimal v86 netboot script.
+#
+# Boots the same Buildroot bzImage + busybox initramfs that V86_MODE=linux
+# uses, but routes through the IpxeScriptProvider → Chain → LinuxDirectProvider
+# pipeline instead of calling linux-direct directly.  The provider takes the
+# kernel path from the `kernel` directive and the cmdline from the rest of
+# the line.  `initramfs` is a well-known alias for the busybox-built initrd.
+
+kernel bzImage console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=-1
+initrd initramfs
+boot

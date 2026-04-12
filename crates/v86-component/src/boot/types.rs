@@ -168,6 +168,30 @@ impl MachineProfile {
             },
         }
     }
+
+    /// Profile for `netboot-v1`: the machine shape the iPXE script
+    /// provider expects to end up running on.  Identical feature set
+    /// to `linux-direct-v1` because iPXE's happy path is to parse a
+    /// script and chain to linux-direct with the downloaded kernel
+    /// and initrd.  A separate profile id keeps the metadata check
+    /// honest — a provider that advertises `netboot-v1` isn't
+    /// claiming to directly support linux-direct boots.
+    pub const fn netboot_v1() -> Self {
+        Self {
+            id: "netboot-v1",
+            version: 1,
+            guest_memory_bytes: 64 * 1024 * 1024,
+            features: ProfileFeatures {
+                supports_pci: true,
+                supports_ide: true,
+                supports_serial: true,
+                supports_legacy_bios: false,
+                supports_uefi: false,
+                supports_linux_boot_protocol_32: true,
+                supports_persistent_vars: false,
+            },
+        }
+    }
 }
 
 // ----------------------------------------------------------------------
@@ -675,6 +699,17 @@ mod tests {
     }
 
     #[test]
+    fn netboot_profile_mirrors_linux_direct() {
+        let p = MachineProfile::netboot_v1();
+        assert_eq!(p.id, "netboot-v1");
+        assert!(p.features.supports_pci);
+        assert!(p.features.supports_serial);
+        assert!(p.features.supports_linux_boot_protocol_32);
+        assert!(!p.features.supports_uefi);
+        assert!(!p.features.supports_legacy_bios);
+    }
+
+    #[test]
     fn all_catalog_profiles_have_distinct_ids() {
         let ids = [
             MachineProfile::linux_direct_v1().id,
@@ -682,6 +717,7 @@ mod tests {
             MachineProfile::test_payload_v1().id,
             MachineProfile::pcitest_v1().id,
             MachineProfile::uefi_pc_v1().id,
+            MachineProfile::netboot_v1().id,
         ];
         for i in 0..ids.len() {
             for j in (i + 1)..ids.len() {

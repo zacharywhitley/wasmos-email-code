@@ -18,6 +18,7 @@ const DEFAULT_SEABIOS_PATH: &str = "/vendor/v86/bios/seabios.bin";
 const DEFAULT_VGABIOS_PATH: &str = "/vendor/v86/bios/vgabios.bin";
 const DEFAULT_OVMF_PATH: &str = "/assets/OVMF_CODE_IA32.fd";
 const DEFAULT_UEFI_DISK_PATH: &str = "/assets/uefi_disk.img";
+const DEFAULT_IPXE_SCRIPT_PATH: &str = "/assets/boot.ipxe";
 
 /// Hand-assembled 512-byte MBR used as the default seabios-mode disk
 /// when V86_DISK isn't set.  Prints "Booted from disk!\n" via QEMU
@@ -157,7 +158,10 @@ fn main() {
     let seabios_path = env_or("V86_SEABIOS", DEFAULT_SEABIOS_PATH);
     let vgabios_path = env_or("V86_VGABIOS", DEFAULT_VGABIOS_PATH);
     let disk_path = std::env::var("V86_DISK").ok();
-    let skip_reset_log = mode == "linux";
+    // linux and netboot both land in the linux-direct provider and
+    // don't need the legacy real-mode reset trampoline that the
+    // seabios / test / pcitest modes rely on.
+    let skip_reset_log = mode == "linux" || mode == "netboot";
     match mode.as_str() {
         "romtest" => {
             // Substrate smoke test for the firmware-window path.  Installs
@@ -338,6 +342,87 @@ fn main() {
                 determinism: boot::DeterminismMode::BestEffort,
             };
 
+            run_boot_or_exit(&request);
+        }
+        "netboot" => {
+            // iPXE-style netboot: read a script from V86_IPXE_SCRIPT
+            // (default /assets/boot.ipxe) and let the IpxeScriptProvider
+            // chain into linux-direct with the kernel/initrd named in
+            // the script.  This is the first production use of the
+            // boot manager's chain mechanism.
+            v86_devices::pci::register_device(v86_devices::pci::host_bridge());
+            v86_devices::pci::register_device(v86_devices::ne2k_pci::pci_device(0, 1, 0));
+
+            let script_path = env_or("V86_IPXE_SCRIPT", DEFAULT_IPXE_SCRIPT_PATH);
+            let script_bytes = load_file("iPXE script", &script_path);
+            // Parse the script up-front so the resolver knows which
+            // artifacts to load.  The provider will re-parse during
+            // prepare — that's fine, the script is tiny.
+            let parsed = boot::ipxe_script::parse_script(
+                std::str::from_utf8(&script_bytes).expect("iPXE script must be UTF-8"),
+            )
+            .expect("iPXE script parse");
+
+            // For v1 we resolve artifact paths against two well-known
+            // locations: V86_BZIMAGE for the kernel (if the script's
+            // kernel path is `bzImage`) and an in-process initramfs
+            // built from V86_BUSYBOX.  Anything else is read directly
+            // from the preopen.
+            let kernel_bytes = if parsed.kernel_path == "bzImage" {
+                load_file("bzImage", &bzimage_path)
+            } else {
+                load_file("kernel", &parsed.kernel_path)
+            };
+            let initrd_bytes = match parsed.initrd_path.as_deref() {
+                Some("initramfs") => {
+                    let busybox = load_file("busybox", &busybox_path);
+                    Some(initramfs::build(&busybox))
+                }
+                Some(other) => Some(load_file("initrd", other)),
+                None => None,
+            };
+
+            let mut artifacts = vec![
+                boot::BootArtifact {
+                    artifact_id: "script".into(),
+                    artifact_type: boot::ArtifactType::BootScript,
+                    source: boot::ArtifactSource::Bytes(script_bytes),
+                    content_hash: None,
+                    format_hint: Some("ipxe".into()),
+                    trust_state: boot::TrustState::Verified,
+                },
+                boot::BootArtifact {
+                    artifact_id: "kernel".into(),
+                    artifact_type: boot::ArtifactType::LinuxKernel,
+                    source: boot::ArtifactSource::Bytes(kernel_bytes),
+                    content_hash: None,
+                    format_hint: Some("bzImage".into()),
+                    trust_state: boot::TrustState::Unverified,
+                },
+            ];
+            if let Some(initrd) = initrd_bytes {
+                artifacts.push(boot::BootArtifact {
+                    artifact_id: "initrd".into(),
+                    artifact_type: boot::ArtifactType::Initrd,
+                    source: boot::ArtifactSource::Bytes(initrd),
+                    content_hash: None,
+                    format_hint: Some("cpio newc".into()),
+                    trust_state: boot::TrustState::Verified,
+                });
+            }
+
+            let request = boot::BootRequest {
+                machine_profile: boot::MachineProfile::netboot_v1(),
+                provider_id: boot::ipxe_script::PROVIDER_ID.into(),
+                artifacts,
+                config: boot::BootConfig::default(),
+                capabilities: boot::CapabilitySet {
+                    artifact_read: true,
+                    ..boot::CapabilitySet::default()
+                },
+                fallback_policy: boot::FallbackPolicy::Strict,
+                determinism: boot::DeterminismMode::BestEffort,
+            };
             run_boot_or_exit(&request);
         }
         "ovmf" => {
