@@ -220,6 +220,11 @@ pub fn write8(port: u16, value: u8) {
 pub fn write16(port: u16, value: u16) {
     match port {
         0x0400 | 0x0402 | 0x0404 => stubs::acpi_pm1_write16(port - 0x0400, value),
+        0x01F0 => {
+            // IDE data port — stream both bytes into the PIO buffer.
+            ide::write8(0x01F0, (value & 0xFF) as u8);
+            ide::write8(0x01F0, (value >> 8) as u8);
+        }
         0x0510 => stubs::fwcfg_select_write(value),
         0x0CF8 => pci::config_address_write16(0, value),
         0x0CFA => pci::config_address_write16(2, value),
@@ -242,6 +247,13 @@ pub fn write16(port: u16, value: u16) {
 
 pub fn write32(port: u16, value: u32) {
     match port {
+        0x01F0 => {
+            // IDE data port — 4 bytes into the PIO buffer.
+            ide::write8(0x01F0, (value & 0xFF) as u8);
+            ide::write8(0x01F0, ((value >> 8) & 0xFF) as u8);
+            ide::write8(0x01F0, ((value >> 16) & 0xFF) as u8);
+            ide::write8(0x01F0, (value >> 24) as u8);
+        }
         0x0CF8 => pci::config_address_write32(value),
         0x0CFC => pci::config_data_write32(value),
         p if p >= ne2k_pci::IO_BASE && p + 3 < ne2k_pci::IO_BASE + ne2k_pci::IO_SIZE => {
