@@ -43,6 +43,10 @@ const FW_CFG_ID: u16 = 0x0001;
 const FW_CFG_RAM_SIZE: u16 = 0x0003;
 const FW_CFG_NB_CPUS: u16 = 0x0005;
 const FW_CFG_NOGRAPHIC: u16 = 0x0009;
+const FW_CFG_FILE_DIR: u16 = 0x0019;
+
+// File-based selectors start at 0x0020.
+const FW_CFG_FILE_E820: u16 = 0x0020;
 
 static FW_CFG_RAM_BYTES: core::sync::atomic::AtomicU32 =
     core::sync::atomic::AtomicU32::new(0);
@@ -62,8 +66,57 @@ static FW_CFG: Mutex<FwCfg> = Mutex::new(FwCfg {
     offset: 0,
 });
 
+/// Build the E820 memory map as raw bytes (array of 20-byte entries).
+/// Layout: address(u64 LE) + length(u64 LE) + type(u32 LE).
+fn build_e820() -> Vec<u8> {
+    let ram = FW_CFG_RAM_BYTES.load(Ordering::Relaxed) as u64;
+    let mut buf = Vec::new();
+    // Entry 0: usable low RAM (0..640 KiB)
+    buf.extend_from_slice(&0u64.to_le_bytes());
+    buf.extend_from_slice(&0xA0000u64.to_le_bytes());
+    buf.extend_from_slice(&1u32.to_le_bytes()); // usable
+    // Entry 1: reserved VGA + BIOS (640 KiB..1 MiB)
+    buf.extend_from_slice(&0xA0000u64.to_le_bytes());
+    buf.extend_from_slice(&0x60000u64.to_le_bytes());
+    buf.extend_from_slice(&2u32.to_le_bytes()); // reserved
+    // Entry 2: usable extended RAM (1 MiB..top)
+    buf.extend_from_slice(&0x100000u64.to_le_bytes());
+    buf.extend_from_slice(&(ram - 0x100000).to_le_bytes());
+    buf.extend_from_slice(&1u32.to_le_bytes()); // usable
+    buf
+}
+
+/// Build the FILE_DIR response.  Format (all multi-byte fields are
+/// BIG-endian, per QEMU's fw_cfg spec):
+///
+///   count:  u32 BE
+///   files:  [FWCfgFile; count]
+///
+/// Each FWCfgFile:
+///   size:     u32 BE    (data length when this file's selector is read)
+///   select:   u16 BE    (selector number to read the data)
+///   reserved: u16
+///   name:     [u8; 56]  (NUL-terminated ASCII)
+fn build_file_dir() -> Vec<u8> {
+    let e820 = build_e820();
+
+    let mut buf = Vec::new();
+    // count = 1 (one file: etc/e820)
+    buf.extend_from_slice(&1u32.to_be_bytes());
+
+    // File entry: etc/e820
+    buf.extend_from_slice(&(e820.len() as u32).to_be_bytes()); // size BE
+    buf.extend_from_slice(&FW_CFG_FILE_E820.to_be_bytes());    // select BE
+    buf.extend_from_slice(&0u16.to_be_bytes());                 // reserved
+    let mut name = [0u8; 56];
+    let n = b"etc/e820";
+    name[..n.len()].copy_from_slice(n);
+    buf.extend_from_slice(&name);
+
+    buf
+}
+
 pub fn fwcfg_select_write(selector: u16) {
-    eprintln!("v86 fw_cfg: select 0x{:04x}", selector);
     let mut fw = FW_CFG.lock().unwrap();
     fw.selector = selector;
     fw.offset = 0;
@@ -91,6 +144,14 @@ pub fn fwcfg_data_read8() -> u8 {
         FW_CFG_NOGRAPHIC => {
             // 1 = headless (no VGA console)
             if offset == 0 { 0x01 } else { 0 }
+        }
+        FW_CFG_FILE_DIR => {
+            let dir = build_file_dir();
+            dir.get(offset).copied().unwrap_or(0)
+        }
+        FW_CFG_FILE_E820 => {
+            let e820 = build_e820();
+            e820.get(offset).copied().unwrap_or(0)
         }
         _ => 0,
     };
