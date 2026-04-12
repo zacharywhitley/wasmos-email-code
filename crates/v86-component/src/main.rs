@@ -113,8 +113,13 @@ const PCITEST_RESET_JUMP: &[u8] = &[
 
 /// Cap how long we let the guest run before giving up, so runaway execution
 /// can't lock the whole component up. Each main_loop call is ~100k
-/// instructions of interpreter work.
-const MAX_MAIN_LOOP_CYCLES: u32 = 200_000;
+/// instructions of interpreter work.  V86_MAX_CYCLES overrides this.
+fn max_main_loop_cycles() -> u32 {
+    std::env::var("V86_MAX_CYCLES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(200_000)
+}
 
 /// If the guest EIP doesn't advance for this many consecutive cycles we
 /// treat it as truly wedged (not just running a long memset or waiting
@@ -461,7 +466,7 @@ fn main() {
 
         eprintln!(
             "v86 wasip2: running main_loop up to {} cycles",
-            MAX_MAIN_LOOP_CYCLES,
+            max_main_loop_cycles(),
         );
         // Track the last (ip, insns) pair. The interpreter breaks out at
         // every backward jump, so EIP tends to snap back to the top of any
@@ -474,7 +479,7 @@ fn main() {
         let mut stuck_cycles: u32 = 0;
         let mut last_report_cycle: u32 = 0;
         let mut last_report_ip: i32 = -1;
-        for cycle in 0..MAX_MAIN_LOOP_CYCLES {
+        for cycle in 0..max_main_loop_cycles() {
             if v86_devices::stubs::RESET_REQUESTED.load(Ordering::Relaxed) {
                 eprintln!(
                     "v86 wasip2: cycle {}: guest requested reset (port 0xCF9) — stopping",
