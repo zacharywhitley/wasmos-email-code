@@ -120,17 +120,49 @@ pub fn init() {
 /// code is still 0x0600 (Bridge / Host bridge) so OSes that walk
 /// the bus see a normal host bridge sitting at (0,0,0).
 pub fn host_bridge() -> PciDevice {
+    // Intel i440FX host bridge — vendor 0x8086, device 0x1237.
+    // OVMF's AcpiTimerLib looks up the host-bridge PCI device ID to
+    // determine the chipset's ACPI PM timer I/O base.  Reporting as
+    // i440FX makes OVMF use the PIIX4 PM base (0x0608) which our
+    // ACPI PM timer stub serves at port 0x0408.
+    //
+    // TODO: the PM base mismatch (PIIX4 uses 0x0608, we serve 0x0408)
+    // may need fixing — OVMF reads the PM base from PIIX4 PCI config
+    // space register 0x40 and may not use the hardcoded 0x0408.
     let mut hb = PciDevice::new(0, 0, 0);
-    hb.set_u16(0x00, 0x1234); // vendor ID: not a real chipset
-    hb.set_u16(0x02, 0x1234); // device ID: not a real chipset
+    hb.set_u16(0x00, 0x8086); // vendor ID: Intel
+    hb.set_u16(0x02, 0x1237); // device ID: i440FX
     hb.set_u16(0x04, 0x0006); // command: Memory + I/O space enabled
     hb.set_u16(0x06, 0x0000); // status
-    hb.set_u8(0x08, 0x00); //    revision
+    hb.set_u8(0x08, 0x02); //    revision: 02 (matches QEMU)
     hb.set_u8(0x09, 0x00); //    programming interface
     hb.set_u8(0x0A, 0x00); //    subclass: host bridge
     hb.set_u8(0x0B, 0x06); //    base class: bridge
     hb.set_u8(0x0E, 0x00); //    header type: regular
     hb
+}
+
+/// Intel PIIX4 PM controller at PCI 0:1:3.  OVMF's AcpiTimerLib reads
+/// config register 0x40 (PIIX4_PMBA) to find the ACPI PM I/O base,
+/// then accesses the PM timer at PMBA + 8.  We pre-program PMBA to
+/// 0xB000 (matching OVMF's PIIX4_PMBA_VALUE), and our ACPI PM timer
+/// stubs in io.rs respond at 0xB008.
+pub fn piix4_pm() -> PciDevice {
+    let mut pm = PciDevice::new(0, 1, 3);
+    pm.set_u16(0x00, 0x8086); // vendor ID: Intel
+    pm.set_u16(0x02, 0x7113); // device ID: PIIX4 ACPI (82371AB/EB)
+    pm.set_u16(0x04, 0x0001); // command: I/O space enabled
+    pm.set_u8(0x08, 0x03); //    revision: 03
+    pm.set_u8(0x09, 0x00); //    programming interface
+    pm.set_u8(0x0A, 0x80); //    subclass: other bridge (0x80)
+    pm.set_u8(0x0B, 0x06); //    base class: bridge
+    // Register 0x40: PIIX4 PM Base Address — OVMF reads this to
+    // find the ACPI PM I/O range.  Set to 0xB001 (bit 0 = I/O space
+    // indicator, base = 0xB000).
+    pm.set_u32(0x40, 0xB001);
+    // Register 0x80 (PMREGMISC): bit 0 = PMIOSE (PM I/O space enable).
+    pm.set_u8(0x80, 0x01);
+    pm
 }
 
 /// Test device used by `V86_MODE=pcitest`.  Vendor:device IDs are the

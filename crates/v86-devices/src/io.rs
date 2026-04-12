@@ -95,6 +95,12 @@ pub fn read8(port: u16) -> u8 {
         0x0409 => (stubs::acpi_pm_timer_read32() >> 8) as u8,
         0x040A => (stubs::acpi_pm_timer_read32() >> 16) as u8,
         0x040B => (stubs::acpi_pm_timer_read32() >> 24) as u8,
+        // PIIX4 PM I/O range (PMBA = 0xB000, programmed by OVMF).
+        0xB000..=0xB003 => stubs::acpi_pm1_read16(port - 0xB000) as u8,
+        0xB008 => stubs::acpi_pm_timer_read32() as u8,
+        0xB009 => (stubs::acpi_pm_timer_read32() >> 8) as u8,
+        0xB00A => (stubs::acpi_pm_timer_read32() >> 16) as u8,
+        0xB00B => (stubs::acpi_pm_timer_read32() >> 24) as u8,
         0x0510 | 0x0511 => stubs::fwcfg_data_read8(),
         0x0CF8 => pci::config_address_read8(0),
         // 0x0CF9 stays mapped to reset control (chipset-level conflict).
@@ -139,6 +145,7 @@ pub fn read32(port: u16) -> u32 {
     match port {
         0x01F0 => ide::read32(port),
         0x0408 => stubs::acpi_pm_timer_read32(),
+        0xB008 => stubs::acpi_pm_timer_read32(),
         0x0CF8 => pci::config_address_read32(),
         0x0CFC => pci::config_data_read32(),
         p if p >= ne2k_pci::IO_BASE && p + 3 < ne2k_pci::IO_BASE + ne2k_pci::IO_SIZE => {
@@ -188,6 +195,7 @@ pub fn write8(port: u16, value: u8) {
             eprint!("{}", value as char);
         }
         0x0400..=0x0404 => stubs::acpi_pm1_write16(port - 0x0400, value as u16),
+        0xB000..=0xB00F => stubs::acpi_pm1_write16(port - 0xB000, value as u16),
         0x0092 => stubs::a20_write(value),
         0x0CF9 => stubs::reset_control_write(value),
         0x00A0 => pic::portA0_write(value),
