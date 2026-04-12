@@ -70,6 +70,16 @@ static RX_FIFO: Mutex<VecDeque<u8>> = Mutex::new(VecDeque::new());
 /// which main.rs calls after a warm-up period of main_loop cycles.
 static DRIVER_READY: AtomicBool = AtomicBool::new(false);
 
+/// Number of main_loop iterations to wait before considering RX
+/// bytes "safe to deliver".  Default tuned for Linux's 8250 driver
+/// probe (8000).  Override via V86_UART_WARMUP for OVMF or other
+/// firmware that probes the port late.
+static WARMUP_THRESHOLD: AtomicU32 = AtomicU32::new(8000);
+
+pub fn set_warmup_threshold(cycles: u32) {
+    WARMUP_THRESHOLD.store(cycles, Ordering::Relaxed);
+}
+
 /// Count of main_loop cycles observed since component start, used to
 /// decide when to flip DRIVER_READY.  Bumped by `tick()`.
 static TICK_COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -87,7 +97,7 @@ pub fn tick() {
     // stale-clearing reads each time).  Empirically ~8000 main_loop
     // iterations gets past the init script's exec redirection and
     // into busybox sh reading from the tty.
-    if n >= 8000 {
+    if n >= WARMUP_THRESHOLD.load(Ordering::Relaxed) {
         DRIVER_READY.store(true, Ordering::Relaxed);
         promote_staging_to_fifo();
         if rx_has_data() && IER.load(Ordering::Relaxed) & IER_ERBFI != 0 {
