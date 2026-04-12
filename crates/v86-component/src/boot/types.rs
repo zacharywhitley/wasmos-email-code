@@ -510,6 +510,7 @@ pub enum BootError {
     ProviderPreparationFailed(String),
     HandoffConstructionFailed(String),
     NextStageRejected(String),
+    ChainHopLimitExceeded { limit: u32 },
     Unsupported(String),
 }
 
@@ -537,6 +538,9 @@ impl std::fmt::Display for BootError {
                 write!(f, "handoff construction failed: {}", s)
             }
             BootError::NextStageRejected(s) => write!(f, "next stage rejected: {}", s),
+            BootError::ChainHopLimitExceeded { limit } => {
+                write!(f, "chain hop limit exceeded (limit = {})", limit)
+            }
             BootError::Unsupported(s) => write!(f, "unsupported: {}", s),
         }
     }

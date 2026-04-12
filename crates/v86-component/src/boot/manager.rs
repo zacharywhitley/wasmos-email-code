@@ -1,17 +1,19 @@
 //! Boot manager — top-level orchestration of provider lookup,
 //! validation, preparation, and chaining.
 //!
-//! v1 deliberately uses a compile-time `match` on `provider_id`
-//! rather than a runtime registry.  Until we have more than one
-//! provider, the registry adds complexity without delivering value.
-//! When the second provider lands (SeaBIOS adapter — §22.12 step 5)
-//! we'll grow this into a proper `HashMap<&'static str, Box<dyn
-//! BootProvider>>`.
+//! Provider lookup is a function-pointer parameter rather than a
+//! global registry.  Production code calls [`run`] which uses the
+//! built-in [`default_lookup`]; tests inject their own via
+//! [`run_with_lookup`] to exercise chain behavior without polluting
+//! the production provider list.
 //!
 //! Chaining (§22.9): if a provider returns `BootStageResult::Chain`,
-//! the manager validates the next stage's policy and dispatches to
-//! the next provider.  v1 has no providers that chain, so the chain
-//! arm is a clearly-marked TODO that returns an error.
+//! the manager synthesizes a fresh `BootRequest` from the
+//! `NextStageRequest` payload, reruns the full validation /
+//! preparation pipeline against the next provider, and counts hops.
+//! Hop counting is enforced by [`MAX_CHAIN_HOPS`] to prevent
+//! pathological loops.  The first stage is hop 0; a linux kernel
+//! loaded via `ipxe -> seabios -> linux` would reach hop 2.
 
 use std::time::Instant;
 
@@ -21,27 +23,67 @@ use super::provider::BootProvider;
 use super::seabios::{SeabiosProvider, PROVIDER_ID as SEABIOS_ID};
 use super::test_payload::{TestPayloadProvider, PROVIDER_ID as TEST_PAYLOAD_ID};
 use super::types::{
-    BootDiagnostics, BootError, BootHandoff, BootPhase, BootPhaseRecord, BootRequest,
-    BootStageResult, CapabilitySet, ProviderMetadata, ResolvedArtifactRecord, TimedCheckpoint,
+    BootConfig, BootDiagnostics, BootError, BootHandoff, BootPhase, BootPhaseRecord, BootRequest,
+    BootStageResult, CapabilitySet, NextStageRequest, ProviderMetadata, ResolvedArtifactRecord,
+    TimedCheckpoint,
 };
 
-/// Run a boot request to completion.  Always returns a populated
-/// `BootDiagnostics` alongside the result so callers can inspect
-/// what happened on both success and failure.
+/// Maximum depth for `BootStageResult::Chain` dispatch.  Deep chains
+/// are pathological (`ipxe -> seabios -> linux` is only 2 hops); a
+/// limit of 4 leaves headroom for future layered boot flows while
+/// still catching loops fast.
+pub const MAX_CHAIN_HOPS: u32 = 4;
+
+/// Signature of a provider lookup function.  Returns a freshly-boxed
+/// provider, or a `BootError::Unsupported` for an unknown id.  The
+/// production implementation is [`default_lookup`]; tests can pass
+/// their own to register synthetic providers.
+pub type ProviderLookup = fn(&str) -> Result<Box<dyn super::provider::BootProvider>, BootError>;
+
+/// Run a boot request to completion using the built-in provider
+/// registry.  Always returns a populated `BootDiagnostics` alongside
+/// the result so callers can inspect what happened on both success
+/// and failure.
 pub fn run(request: &BootRequest) -> (Result<BootHandoff, BootError>, BootDiagnostics) {
+    run_with_lookup(request, default_lookup)
+}
+
+/// Run a boot request using a caller-supplied lookup.  Exists so the
+/// test suite can register synthetic chaining providers without
+/// adding them to the production `default_lookup` arms.
+pub fn run_with_lookup(
+    request: &BootRequest,
+    lookup: ProviderLookup,
+) -> (Result<BootHandoff, BootError>, BootDiagnostics) {
     let mut diag = Diagnostics::new(request);
-    let result = run_inner(request, &mut diag);
+    let result = run_stage(request, &mut diag, lookup, 0);
     (result, diag.finish())
 }
 
-fn run_inner(
+/// Run one pipeline stage: locate the provider, validate, prepare,
+/// then either return the final handoff or recurse on the next stage.
+/// `hop` is the zero-indexed depth within a chain; the top-level
+/// caller passes 0.
+fn run_stage(
     request: &BootRequest,
     diag: &mut Diagnostics,
+    lookup: ProviderLookup,
+    hop: u32,
 ) -> Result<BootHandoff, BootError> {
-    diag.record_phase(BootPhase::Configured, None);
+    diag.record_phase(
+        BootPhase::Configured,
+        if hop == 0 {
+            None
+        } else {
+            Some(format!(
+                "chain hop {}: provider={} profile={}",
+                hop, request.provider_id, request.machine_profile.id,
+            ))
+        },
+    );
 
     // Step 1: locate the provider.
-    let provider = lookup_provider(&request.provider_id).inspect_err(|e| {
+    let provider = lookup(&request.provider_id).inspect_err(|e| {
         diag.record_error(e);
     })?;
 
@@ -86,7 +128,7 @@ fn run_inner(
         diag.record_error(e);
     })?;
 
-    // Step 5: handle the result.  v1 only Final; chaining is TODO.
+    // Step 5: handle the result.
     match stage {
         BootStageResult::Final(handoff) => {
             diag.record_phase(
@@ -103,15 +145,41 @@ fn run_inner(
             diag.inner.notes.extend(report.notes);
             Ok(handoff)
         }
-        BootStageResult::Chain(_next) => {
-            let err = BootError::Unsupported(
-                "provider chaining is not implemented in v1 — \
-                 no current provider returns BootStageResult::Chain"
-                    .into(),
-            );
-            diag.record_error(&err);
-            Err(err)
+        BootStageResult::Chain(next) => {
+            // Drain the current provider's report before we drop it
+            // — chained stages are still part of the same boot and
+            // their warnings belong in the top-level diagnostics.
+            let report = provider.report();
+            diag.inner.warnings.extend(report.warnings);
+            diag.inner.notes.extend(report.notes);
+            drop(provider);
+
+            if hop + 1 > MAX_CHAIN_HOPS {
+                let err = BootError::ChainHopLimitExceeded { limit: MAX_CHAIN_HOPS };
+                diag.record_error(&err);
+                return Err(err);
+            }
+
+            let next_request = build_chained_request(request, next);
+            run_stage(&next_request, diag, lookup, hop + 1)
         }
+    }
+}
+
+/// Synthesize the next-stage `BootRequest` from the predecessor's
+/// request plus the `NextStageRequest` the provider handed us.
+/// Capabilities, fallback policy, and determinism are *inherited*
+/// from the parent — chained stages never get more authority than
+/// what the control plane granted up front.
+fn build_chained_request(parent: &BootRequest, next: NextStageRequest) -> BootRequest {
+    BootRequest {
+        machine_profile: next.machine_profile,
+        provider_id: next.provider_id,
+        artifacts: next.artifacts,
+        config: BootConfig { cmdline: next.config.cmdline },
+        capabilities: parent.capabilities,
+        fallback_policy: parent.fallback_policy,
+        determinism: parent.determinism,
     }
 }
 
@@ -261,11 +329,11 @@ impl Diagnostics {
 }
 
 
-/// Compile-time provider lookup.  Returns a boxed `BootProvider`
-/// because the trait isn't object-safe-friendly to return as a
-/// reference (no inherent state to borrow from), and because the
-/// future runtime registry will return boxed providers.
-fn lookup_provider(provider_id: &str) -> Result<Box<dyn BootProvider>, BootError> {
+/// Production provider lookup.  Matches the four compiled-in
+/// providers.  Additional providers are added here as they land; the
+/// function pointer shape lets tests register synthetic providers
+/// without editing this match.
+pub fn default_lookup(provider_id: &str) -> Result<Box<dyn BootProvider>, BootError> {
     match provider_id {
         LINUX_DIRECT_ID => Ok(Box::new(LinuxDirectProvider::new())),
         SEABIOS_ID => Ok(Box::new(SeabiosProvider::new())),
@@ -289,13 +357,13 @@ mod tests {
     #[test]
     fn lookup_recognises_all_four_provider_ids() {
         for id in [LINUX_DIRECT_ID, SEABIOS_ID, TEST_PAYLOAD_ID, PCITEST_ID] {
-            assert!(lookup_provider(id).is_ok(), "lookup failed for {}", id);
+            assert!(default_lookup(id).is_ok(), "lookup failed for {}", id);
         }
     }
 
     #[test]
     fn lookup_rejects_unknown_provider_id() {
-        match lookup_provider("not-a-real-provider") {
+        match default_lookup("not-a-real-provider") {
             Err(BootError::Unsupported(_)) => {}
             other => panic!(
                 "expected BootError::Unsupported, got Ok or different error variant: {}",
@@ -376,6 +444,221 @@ mod tests {
         let mut req = build_pcitest_request();
         req.provider_id = "not-real".into();
         let (result, _diag) = run(&req);
+        assert!(matches!(result, Err(BootError::Unsupported(_))));
+    }
+
+    // ---- chain tests -------------------------------------------------------
+    //
+    // Synthetic providers that exercise BootStageResult::Chain without
+    // polluting the production default_lookup.  The shape models the
+    // eventual iPXE -> SeaBIOS -> Linux path: a first-stage provider
+    // hands the manager a NextStageRequest, and the manager re-runs
+    // the full validate/prepare pipeline against the second provider.
+
+    use crate::boot::provider::BootProvider;
+    use crate::boot::types::{
+        BootHandoff, BootMetadata, BootReport, BootStageResult, CpuStartState, MemorySegment,
+        NextStageRequest, ProviderMetadata, ValidationResult,
+    };
+
+    const STAGE_ALPHA_ID: &str = "test-stage-alpha";
+    const STAGE_BETA_ID: &str = "test-stage-beta";
+    const LOOP_ID: &str = "test-loop";
+
+    /// Returns Chain(beta).  Profile: test-payload-v1 (so the
+    /// manager-side metadata check passes trivially).
+    struct StageAlphaProvider;
+    impl BootProvider for StageAlphaProvider {
+        fn metadata(&self) -> ProviderMetadata {
+            ProviderMetadata {
+                provider_id: STAGE_ALPHA_ID,
+                provider_version: "test",
+                supported_profiles: &["test-payload-v1"],
+                required_artifact_types: &[],
+                required_capabilities: CapabilitySet {
+                    artifact_read: true,
+                    ..CapabilitySet::default()
+                },
+            }
+        }
+        fn validate(&self, _req: &BootRequest) -> ValidationResult {
+            ValidationResult::pass()
+        }
+        fn prepare(&self, _req: &BootRequest) -> Result<BootStageResult, BootError> {
+            Ok(BootStageResult::Chain(NextStageRequest {
+                provider_id: STAGE_BETA_ID.into(),
+                machine_profile: MachineProfile::test_payload_v1(),
+                artifacts: vec![],
+                config: BootConfig::default(),
+            }))
+        }
+        fn report(&self) -> BootReport {
+            BootReport {
+                provider_id: STAGE_ALPHA_ID.into(),
+                warnings: vec!["alpha warn".into()],
+                notes: vec![],
+            }
+        }
+    }
+
+    /// Returns Final(handoff with one dummy segment).
+    struct StageBetaProvider;
+    impl BootProvider for StageBetaProvider {
+        fn metadata(&self) -> ProviderMetadata {
+            ProviderMetadata {
+                provider_id: STAGE_BETA_ID,
+                provider_version: "test",
+                supported_profiles: &["test-payload-v1"],
+                required_artifact_types: &[],
+                required_capabilities: CapabilitySet {
+                    artifact_read: true,
+                    ..CapabilitySet::default()
+                },
+            }
+        }
+        fn validate(&self, _req: &BootRequest) -> ValidationResult {
+            ValidationResult::pass()
+        }
+        fn prepare(&self, req: &BootRequest) -> Result<BootStageResult, BootError> {
+            Ok(BootStageResult::Final(BootHandoff {
+                cpu: CpuStartState::Reset,
+                memory: vec![MemorySegment {
+                    guest_pa: 0xF_FFF0,
+                    data: vec![0xCC; 16],
+                    artifact_id: None,
+                    writable: false,
+                    executable: true,
+                    tag: Some("stage-beta".into()),
+                }],
+                metadata: BootMetadata {
+                    provider_id: STAGE_BETA_ID.into(),
+                    machine_profile_id: req.machine_profile.id.into(),
+                    entry_point_description: "stage-beta final".into(),
+                    notes: vec![],
+                },
+                next_stage: None,
+            }))
+        }
+        fn report(&self) -> BootReport {
+            BootReport::default()
+        }
+    }
+
+    /// Always chains to itself — exercises the hop limit.
+    struct LoopProvider;
+    impl BootProvider for LoopProvider {
+        fn metadata(&self) -> ProviderMetadata {
+            ProviderMetadata {
+                provider_id: LOOP_ID,
+                provider_version: "test",
+                supported_profiles: &["test-payload-v1"],
+                required_artifact_types: &[],
+                required_capabilities: CapabilitySet {
+                    artifact_read: true,
+                    ..CapabilitySet::default()
+                },
+            }
+        }
+        fn validate(&self, _req: &BootRequest) -> ValidationResult {
+            ValidationResult::pass()
+        }
+        fn prepare(&self, _req: &BootRequest) -> Result<BootStageResult, BootError> {
+            Ok(BootStageResult::Chain(NextStageRequest {
+                provider_id: LOOP_ID.into(),
+                machine_profile: MachineProfile::test_payload_v1(),
+                artifacts: vec![],
+                config: BootConfig::default(),
+            }))
+        }
+        fn report(&self) -> BootReport {
+            BootReport::default()
+        }
+    }
+
+    fn test_lookup(id: &str) -> Result<Box<dyn BootProvider>, BootError> {
+        match id {
+            STAGE_ALPHA_ID => Ok(Box::new(StageAlphaProvider)),
+            STAGE_BETA_ID => Ok(Box::new(StageBetaProvider)),
+            LOOP_ID => Ok(Box::new(LoopProvider)),
+            other => Err(BootError::Unsupported(format!(
+                "unknown test provider {:?}",
+                other
+            ))),
+        }
+    }
+
+    fn chain_request(provider_id: &str) -> BootRequest {
+        BootRequest {
+            machine_profile: MachineProfile::test_payload_v1(),
+            provider_id: provider_id.into(),
+            artifacts: vec![],
+            config: BootConfig::default(),
+            capabilities: CapabilitySet {
+                artifact_read: true,
+                ..CapabilitySet::default()
+            },
+            fallback_policy: FallbackPolicy::Strict,
+            determinism: DeterminismMode::BestEffort,
+        }
+    }
+
+    #[test]
+    fn chain_dispatches_alpha_to_beta() {
+        let (result, diag) = run_with_lookup(&chain_request(STAGE_ALPHA_ID), test_lookup);
+        let handoff = result.expect("chain should reach a Final handoff");
+        assert_eq!(handoff.metadata.provider_id, STAGE_BETA_ID);
+
+        // Two Configured records: hop 0 (alpha) and hop 1 (beta).
+        let configured = diag
+            .phases
+            .iter()
+            .filter(|p| p.phase == BootPhase::Configured)
+            .count();
+        assert_eq!(configured, 2, "expected two Configured hops, got {}", configured);
+
+        // Alpha's warning should have been preserved in the rolled-up diagnostics.
+        assert!(diag.warnings.iter().any(|w| w == "alpha warn"));
+
+        // HandoffReady must fire exactly once — only the final stage.
+        let handoff_ready = diag
+            .phases
+            .iter()
+            .filter(|p| p.phase == BootPhase::HandoffReady)
+            .count();
+        assert_eq!(handoff_ready, 1);
+    }
+
+    #[test]
+    fn chain_hop_limit_stops_runaway_loops() {
+        let (result, diag) = run_with_lookup(&chain_request(LOOP_ID), test_lookup);
+        match result {
+            Err(BootError::ChainHopLimitExceeded { limit }) => {
+                assert_eq!(limit, MAX_CHAIN_HOPS);
+            }
+            other => panic!("expected ChainHopLimitExceeded, got {:?}", other),
+        }
+        // Exactly MAX_CHAIN_HOPS + 1 Configured records: one per hop
+        // up to and including the hop that overflows.
+        let configured = diag
+            .phases
+            .iter()
+            .filter(|p| p.phase == BootPhase::Configured)
+            .count();
+        assert_eq!(configured as u32, MAX_CHAIN_HOPS + 1);
+    }
+
+    #[test]
+    fn chain_rejects_unknown_next_stage_provider() {
+        // Alpha chains to beta, but we give it a lookup that only
+        // knows alpha — so the second-stage lookup must fail with
+        // Unsupported.
+        fn alpha_only(id: &str) -> Result<Box<dyn BootProvider>, BootError> {
+            match id {
+                STAGE_ALPHA_ID => Ok(Box::new(StageAlphaProvider)),
+                other => Err(BootError::Unsupported(format!("unknown {}", other))),
+            }
+        }
+        let (result, _diag) = run_with_lookup(&chain_request(STAGE_ALPHA_ID), alpha_only);
         assert!(matches!(result, Err(BootError::Unsupported(_))));
     }
 }
