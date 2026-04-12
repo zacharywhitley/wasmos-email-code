@@ -254,7 +254,7 @@ fn main() {
                     ..boot::CapabilitySet::default()
                 },
                 fallback_policy: boot::FallbackPolicy::Strict,
-                determinism: boot::DeterminismMode::Strict,
+                determinism: boot::DeterminismMode::BestEffort,
             };
             run_boot_or_exit(&request);
         }
@@ -294,7 +294,7 @@ fn main() {
                     ..boot::CapabilitySet::default()
                 },
                 fallback_policy: boot::FallbackPolicy::Strict,
-                determinism: boot::DeterminismMode::Strict,
+                determinism: boot::DeterminismMode::BestEffort,
             };
             run_boot_or_exit(&request);
         }

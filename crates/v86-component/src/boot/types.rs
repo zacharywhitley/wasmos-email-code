@@ -320,12 +320,17 @@ pub struct CapabilitySet {
     pub persistent_vars: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum FallbackPolicy {
-    /// Fail immediately if the chosen provider fails.  v1 default.
+    /// Fail immediately if the chosen provider fails.
     #[default]
     Strict,
-    // Future: TrySecondary { ... }, etc.
+    /// If the primary provider fails at any phase before the handoff,
+    /// retry the full pipeline with this secondary provider id.  The
+    /// secondary runs against the same `BootRequest` — same machine
+    /// profile, same artifacts, same capabilities.  Chains started by
+    /// the primary do NOT fall back; only the top-level dispatch does.
+    TrySecondary { provider_id: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

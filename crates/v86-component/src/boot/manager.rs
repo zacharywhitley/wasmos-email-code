@@ -26,8 +26,8 @@ use super::seabios::{SeabiosProvider, PROVIDER_ID as SEABIOS_ID};
 use super::test_payload::{TestPayloadProvider, PROVIDER_ID as TEST_PAYLOAD_ID};
 use super::types::{
     BootConfig, BootDiagnostics, BootError, BootHandoff, BootPhase, BootPhaseRecord, BootRequest,
-    BootStageResult, CapabilitySet, NextStageRequest, ProviderMetadata, ResolvedArtifactRecord,
-    TimedCheckpoint,
+    BootStageResult, CapabilitySet, DeterminismMode, FallbackPolicy, NextStageRequest,
+    ProviderMetadata, ResolvedArtifactRecord, TimedCheckpoint, TrustState,
 };
 
 /// Maximum depth for `BootStageResult::Chain` dispatch.  Deep chains
@@ -53,13 +53,69 @@ pub fn run(request: &BootRequest) -> (Result<BootHandoff, BootError>, BootDiagno
 /// Run a boot request using a caller-supplied lookup.  Exists so the
 /// test suite can register synthetic chaining providers without
 /// adding them to the production `default_lookup` arms.
+///
+/// If the primary provider fails at any phase BEFORE the handoff is
+/// produced and `request.fallback_policy` is `TrySecondary`, the
+/// pipeline retries once with the fallback provider id.  The retry
+/// always uses `FallbackPolicy::Strict` so a failing fallback can't
+/// trigger another fallback — no infinite loops.
 pub fn run_with_lookup(
     request: &BootRequest,
     lookup: ProviderLookup,
 ) -> (Result<BootHandoff, BootError>, BootDiagnostics) {
     let mut diag = Diagnostics::new(request);
     let result = run_stage(request, &mut diag, lookup, 0);
+
+    // Top-level fallback.  Only the initial dispatch is eligible;
+    // chained stages inherit `Strict` via build_chained_request.
+    let result = match (result, &request.fallback_policy) {
+        (Err(primary_err), FallbackPolicy::TrySecondary { provider_id }) => {
+            diag.inner.notes.push(format!(
+                "primary provider {:?} failed ({}) — falling back to {:?}",
+                request.provider_id, primary_err, provider_id,
+            ));
+            let mut fallback_request = request.clone();
+            fallback_request.provider_id = provider_id.clone();
+            fallback_request.fallback_policy = FallbackPolicy::Strict;
+            run_stage(&fallback_request, &mut diag, lookup, 0)
+        }
+        (r, _) => r,
+    };
+
     (result, diag.finish())
+}
+
+/// Reject artifacts that violate the request's trust + determinism
+/// contract.  Runs once per stage before provider.validate() so
+/// providers never see a `Rejected` or unhashed input they'd have
+/// to re-check themselves.
+fn check_trust_and_determinism(request: &BootRequest) -> Result<(), BootError> {
+    let strict = matches!(request.determinism, DeterminismMode::Strict);
+    let pinned = matches!(
+        request.determinism,
+        DeterminismMode::Pinned | DeterminismMode::Strict,
+    );
+
+    for a in &request.artifacts {
+        if a.trust_state == TrustState::Rejected {
+            return Err(BootError::ArtifactTrustFailure {
+                artifact_id: a.artifact_id.clone(),
+            });
+        }
+        if strict && a.trust_state != TrustState::Verified {
+            return Err(BootError::ArtifactTrustFailure {
+                artifact_id: a.artifact_id.clone(),
+            });
+        }
+        if pinned && a.content_hash.is_none() {
+            return Err(BootError::ConfigurationError(format!(
+                "DeterminismMode::{:?} requires content_hash on every artifact, \
+                 but '{}' has none",
+                request.determinism, a.artifact_id,
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Run one pipeline stage: locate the provider, validate, prepare,
@@ -95,6 +151,7 @@ fn run_stage(
     let metadata = provider.metadata();
     check_profile_supported(&metadata, request).inspect_err(|e| diag.record_error(e))?;
     check_capabilities_satisfied(&metadata, request).inspect_err(|e| diag.record_error(e))?;
+    check_trust_and_determinism(request).inspect_err(|e| diag.record_error(e))?;
 
     // Step 3: provider-specific validation (artifact presence, format
     // sanity, anything the provider needs beyond the metadata layer).
@@ -180,7 +237,7 @@ fn build_chained_request(parent: &BootRequest, next: NextStageRequest) -> BootRe
         artifacts: next.artifacts,
         config: BootConfig { cmdline: next.config.cmdline },
         capabilities: parent.capabilities,
-        fallback_policy: parent.fallback_policy,
+        fallback_policy: parent.fallback_policy.clone(),
         determinism: parent.determinism,
     }
 }
@@ -412,7 +469,7 @@ mod tests {
                 ..CapabilitySet::default()
             },
             fallback_policy: FallbackPolicy::Strict,
-            determinism: DeterminismMode::Strict,
+            determinism: DeterminismMode::BestEffort,
         }
     }
 
@@ -457,6 +514,129 @@ mod tests {
         req.provider_id = "not-real".into();
         let (result, _diag) = run(&req);
         assert!(matches!(result, Err(BootError::Unsupported(_))));
+    }
+
+    // ---- trust + determinism enforcement tests -----------------------------
+
+    #[test]
+    fn trust_rejected_artifact_fails_boot() {
+        let mut req = build_pcitest_request();
+        req.artifacts[0].trust_state = TrustState::Rejected;
+        let (result, diag) = run(&req);
+        match result {
+            Err(BootError::ArtifactTrustFailure { artifact_id }) => {
+                assert_eq!(artifact_id, "payload");
+            }
+            other => panic!("expected ArtifactTrustFailure, got {:?}", other),
+        }
+        assert!(diag
+            .errors
+            .iter()
+            .any(|e| matches!(e, BootError::ArtifactTrustFailure { .. })));
+    }
+
+    #[test]
+    fn strict_determinism_requires_verified_trust() {
+        let mut req = build_pcitest_request();
+        req.determinism = DeterminismMode::Strict;
+        // Set hashes so the determinism check gets to the trust check.
+        for a in req.artifacts.iter_mut() {
+            a.content_hash = Some("deadbeef".into());
+        }
+        // Demote one artifact from Verified → Unverified.
+        req.artifacts[0].trust_state = TrustState::Unverified;
+        let (result, _diag) = run(&req);
+        assert!(matches!(result, Err(BootError::ArtifactTrustFailure { .. })));
+    }
+
+    #[test]
+    fn pinned_determinism_requires_content_hash() {
+        let mut req = build_pcitest_request();
+        req.determinism = DeterminismMode::Pinned;
+        // No content_hash — should fail.
+        let (result, _diag) = run(&req);
+        match result {
+            Err(BootError::ConfigurationError(msg)) => {
+                assert!(msg.contains("content_hash"));
+                assert!(msg.contains("Pinned"));
+            }
+            other => panic!("expected ConfigurationError, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn pinned_determinism_passes_with_content_hash() {
+        let mut req = build_pcitest_request();
+        req.determinism = DeterminismMode::Pinned;
+        for a in req.artifacts.iter_mut() {
+            a.content_hash = Some("deadbeef".into());
+        }
+        let (result, _diag) = run(&req);
+        assert!(result.is_ok(), "pinned with hashes should boot: {:?}", result.err());
+    }
+
+    #[test]
+    fn best_effort_determinism_is_permissive() {
+        let mut req = build_pcitest_request();
+        req.determinism = DeterminismMode::BestEffort;
+        // Unknown trust + no hash — still allowed under BestEffort.
+        req.artifacts[0].trust_state = TrustState::Unknown;
+        req.artifacts[0].content_hash = None;
+        let (result, _diag) = run(&req);
+        assert!(result.is_ok());
+    }
+
+    // ---- fallback policy tests ---------------------------------------------
+
+    #[test]
+    fn fallback_try_secondary_recovers_from_failed_primary() {
+        let mut req = build_pcitest_request();
+        // Point the primary at a non-existent provider so it fails at
+        // lookup.  Fall back to the real pcitest provider.
+        req.provider_id = "definitely-not-a-provider".into();
+        req.fallback_policy = FallbackPolicy::TrySecondary {
+            provider_id: PCITEST_ID.into(),
+        };
+        let (result, diag) = run(&req);
+        assert!(result.is_ok(), "fallback should recover: {:?}", result.err());
+        assert!(diag
+            .notes
+            .iter()
+            .any(|n| n.contains("falling back")));
+    }
+
+    #[test]
+    fn fallback_try_secondary_still_fails_if_both_fail() {
+        let mut req = build_pcitest_request();
+        req.provider_id = "primary-bad".into();
+        req.fallback_policy = FallbackPolicy::TrySecondary {
+            provider_id: "secondary-also-bad".into(),
+        };
+        let (result, _diag) = run(&req);
+        assert!(matches!(result, Err(BootError::Unsupported(_))));
+    }
+
+    #[test]
+    fn fallback_does_not_recurse_on_secondary_failure() {
+        // Secondary's fallback_policy is forced to Strict, so if the
+        // fallback fails we don't fall back AGAIN to a tertiary.
+        // This test verifies that by making secondary fail AND setting
+        // a third provider that we'd expect to never be tried.
+        let mut req = build_pcitest_request();
+        req.provider_id = "primary-bad".into();
+        req.fallback_policy = FallbackPolicy::TrySecondary {
+            provider_id: "secondary-bad".into(),
+        };
+        let (result, diag) = run(&req);
+        assert!(matches!(result, Err(BootError::Unsupported(_))));
+        // Should see exactly ONE "falling back" note — the retry
+        // uses Strict and doesn't produce a second fallback note.
+        let fallback_notes = diag
+            .notes
+            .iter()
+            .filter(|n| n.contains("falling back"))
+            .count();
+        assert_eq!(fallback_notes, 1);
     }
 
     // ---- chain tests -------------------------------------------------------
