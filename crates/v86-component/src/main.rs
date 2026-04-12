@@ -17,6 +17,7 @@ const DEFAULT_BUSYBOX_PATH: &str = "/assets/busybox";
 const DEFAULT_SEABIOS_PATH: &str = "/vendor/v86/bios/seabios.bin";
 const DEFAULT_VGABIOS_PATH: &str = "/vendor/v86/bios/vgabios.bin";
 const DEFAULT_OVMF_PATH: &str = "/assets/OVMF_CODE_IA32.fd";
+const DEFAULT_UEFI_DISK_PATH: &str = "/assets/uefi_disk.img";
 
 /// Hand-assembled 512-byte MBR used as the default seabios-mode disk
 /// when V86_DISK isn't set.  Prints "Booted from disk!\n" via QEMU
@@ -349,6 +350,20 @@ fn main() {
             v86_devices::pci::register_device(v86_devices::pci::piix4_isa_bridge());
             v86_devices::pci::register_device(v86_devices::pci::piix4_ide());
             v86_devices::pci::register_device(v86_devices::pci::piix4_pm());
+
+            // Install a FAT16 IDE disk with startup.nsh so the UEFI
+            // Shell can automount and run our script.  V86_UEFI_DISK
+            // overrides the default path.
+            let uefi_disk_path = env_or("V86_UEFI_DISK", DEFAULT_UEFI_DISK_PATH);
+            if let Some(disk) = try_load_file("UEFI disk", &uefi_disk_path) {
+                eprintln!(
+                    "v86 wasip2: installing UEFI IDE disk ({} sectors / {} KiB)",
+                    disk.len() / 512,
+                    disk.len() / 1024,
+                );
+                v86_devices::ide::install_disk(disk);
+            }
+
 
             let ovmf_path = env_or("V86_OVMF", DEFAULT_OVMF_PATH);
             let mut ovmf = load_file("OVMF IA-32", &ovmf_path);
@@ -810,6 +825,22 @@ fn load_file(label: &str, path: &str) -> Vec<u8> {
                 label.to_uppercase().replace(' ', "_"),
             );
             std::process::exit(1);
+        }
+    }
+}
+
+/// Non-fatal variant of `load_file`: returns None if the file isn't
+/// there instead of exiting.  Used for optional asset files (e.g.
+/// the UEFI disk image for OVMF mode).
+fn try_load_file(label: &str, path: &str) -> Option<Vec<u8>> {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            eprintln!("v86 wasip2: loading {} from {}", label, path);
+            Some(bytes)
+        }
+        Err(_) => {
+            eprintln!("v86 wasip2: {} at {} not found — skipping", label, path);
+            None
         }
     }
 }
