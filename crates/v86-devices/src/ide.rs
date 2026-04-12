@@ -185,7 +185,20 @@ pub fn read32(port: u16) -> u32 {
 pub fn write8(port: u16, value: u8) {
     let mut ide = IDE.lock().unwrap();
     match port {
-        0x1F0 => {} // data writes ignored (no write support)
+        0x1F0 => {
+            // Data write — during WRITE SECTORS the host streams
+            // bytes into the PIO buffer.  When the buffer is full
+            // we flush it to the disk image and either load the
+            // next sector or finish.
+            if ide.buffer_pos < ide.buffer_len && ide.sectors_left > 0 {
+                let pos = ide.buffer_pos;
+                ide.buffer[pos] = value;
+                ide.buffer_pos += 1;
+                if ide.buffer_pos >= ide.buffer_len {
+                    flush_write_buffer(&mut ide);
+                }
+            }
+        }
         0x1F1 => ide.features = value,
         0x1F2 => ide.sector_count = value,
         0x1F3 => ide.lba_low = value,
@@ -214,6 +227,12 @@ fn execute_command(ide: &mut Ide, cmd: u8) {
             ide.buffer_pos = 0;
             ide.buffer_len = SECTOR_BYTES;
             ide.sectors_left = 0;
+            // After IDENTIFY, the signature bytes in cylinder low/high
+            // should read as 0x00/0x00 for an ATA device.
+            ide.lba_low = 0x01;
+            ide.lba_mid = 0x00;
+            ide.lba_high = 0x00;
+            ide.sector_count = 0x01;
             ide.status = DRQ_STATUS;
         }
         0x20 => {
@@ -228,8 +247,40 @@ fn execute_command(ide: &mut Ide, cmd: u8) {
             ide.sectors_left = count;
             load_next_sector(ide);
         }
-        0x90 | 0x91 | 0xC6 | 0xE7 | 0xEF => {
-            // Accepted no-ops: diagnostic, init-params, set-multiple,
+        0x30 => {
+            // WRITE SECTORS (LBA28).  Host queues bytes via 0x1F0 data
+            // writes; when a full sector is assembled we flush it to
+            // the disk buffer.
+            let lba = compute_lba28(ide);
+            let count = if ide.sector_count == 0 {
+                256
+            } else {
+                ide.sector_count as u32
+            };
+            ide.current_lba = lba;
+            ide.sectors_left = count;
+            ide.buffer_pos = 0;
+            ide.buffer_len = SECTOR_BYTES;
+            ide.status = DRQ_STATUS; // host may now push data bytes
+        }
+        0x90 => {
+            // EXECUTE DEVICE DIAGNOSTIC.  After this, real drives set:
+            //   error register = 0x01 (drive 0 passed, drive 1 not present)
+            //   signature bytes (LBA mid/high) = 0x00/0x00 for ATA device
+            //   sector count = 0x01, LBA low = 0x01
+            //   drive/head = 0x00 (drive 0 selected)
+            // OVMF's AtaBusDxe reads the error register post-diag and
+            // treats zero as "no device".
+            ide.error = 0x01;
+            ide.sector_count = 0x01;
+            ide.lba_low = 0x01;
+            ide.lba_mid = 0x00;
+            ide.lba_high = 0x00;
+            ide.drive_head = 0xA0;
+            ide.status = IDLE_STATUS;
+        }
+        0x91 | 0xC6 | 0xE7 | 0xEF => {
+            // Accepted no-ops: init-params, set-multiple,
             // flush-cache, set-features.
             ide.status = IDLE_STATUS;
         }
@@ -278,6 +329,26 @@ fn maybe_advance(ide: &mut Ide) {
             ide.buffer_len = 0;
             ide.buffer_pos = 0;
         }
+    }
+}
+
+fn flush_write_buffer(ide: &mut Ide) {
+    let offset = (ide.current_lba as usize) * SECTOR_BYTES;
+    {
+        let mut disk = DISK.lock().unwrap();
+        if offset + SECTOR_BYTES <= disk.len() {
+            disk[offset..offset + SECTOR_BYTES].copy_from_slice(&ide.buffer);
+        }
+    }
+    ide.current_lba = ide.current_lba.wrapping_add(1);
+    ide.sectors_left -= 1;
+    ide.buffer_pos = 0;
+    if ide.sectors_left > 0 {
+        ide.buffer_len = SECTOR_BYTES;
+        ide.status = DRQ_STATUS;
+    } else {
+        ide.buffer_len = 0;
+        ide.status = IDLE_STATUS;
     }
 }
 

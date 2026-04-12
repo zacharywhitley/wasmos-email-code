@@ -84,6 +84,10 @@ pub fn read8(port: u16) -> u8 {
         0x00A0 => pic::portA0_read() as u8,
         0x00A1 => pic::portA1_read() as u8,
         0x01F0..=0x01F7 | 0x03F6 => ide::read8(port),
+        // Secondary IDE channel (0x170-0x177, 0x376) — return 0x00
+        // for all reads so AtaBusDxe concludes "no device" cleanly.
+        // Default 0xFF would set BSY=1 and the probe spins forever.
+        0x0170..=0x0177 | 0x0376 => 0x00,
         0x03F8..=0x03FF => uart::read8(port),
         p if p >= ne2k_pci::IO_BASE && p < ne2k_pci::IO_BASE + ne2k_pci::IO_SIZE => {
             ne2k_pci::read8(p - ne2k_pci::IO_BASE)
@@ -185,6 +189,7 @@ pub fn write8(port: u16, value: u8) {
         0x0071 => cmos::write_data(value),
         0x0080 => stubs::post_debug_write(value),
         0x01F0..=0x01F7 | 0x03F6 => ide::write8(port, value),
+        0x0170..=0x0177 | 0x0376 => { /* secondary IDE: no device */ }
         0x03F8..=0x03FF => uart::write8(port, value),
         p if p >= ne2k_pci::IO_BASE && p < ne2k_pci::IO_BASE + ne2k_pci::IO_SIZE => {
             ne2k_pci::write8(p - ne2k_pci::IO_BASE, value)
