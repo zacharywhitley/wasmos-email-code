@@ -1,0 +1,15 @@
+#!ipxe
+# URL-based v86 netboot script — exercises the cache-backed URL
+# resolver in main.rs.  The resolver strips scheme+host and joins
+# the remaining path onto V86_NETBOOT_CACHE (default /assets/netboot),
+# so `http://v86.example.com/v86/bzImage` reads from
+# /assets/netboot/v86/bzImage.  The `initramfs` directive stays the
+# well-known alias that the resolver builds in-process from busybox.
+#
+# This is what a "real" iPXE script looks like for a host that hasn't
+# pre-resolved URLs.  The network stack itself is still deferred; the
+# cache acts as a stub until wasi-http lands.
+
+kernel http://v86.example.com/v86/bzImage console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=-1
+initrd initramfs
+boot

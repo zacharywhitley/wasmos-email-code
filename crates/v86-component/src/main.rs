@@ -363,24 +363,26 @@ fn main() {
             )
             .expect("iPXE script parse");
 
-            // For v1 we resolve artifact paths against two well-known
-            // locations: V86_BZIMAGE for the kernel (if the script's
-            // kernel path is `bzImage`) and an in-process initramfs
-            // built from V86_BUSYBOX.  Anything else is read directly
-            // from the preopen.
-            let kernel_bytes = if parsed.kernel_path == "bzImage" {
-                load_file("bzImage", &bzimage_path)
-            } else {
-                load_file("kernel", &parsed.kernel_path)
-            };
-            let initrd_bytes = match parsed.initrd_path.as_deref() {
-                Some("initramfs") => {
-                    let busybox = load_file("busybox", &busybox_path);
-                    Some(initramfs::build(&busybox))
-                }
-                Some(other) => Some(load_file("initrd", other)),
-                None => None,
-            };
+            // Resolve artifact paths using the shared netboot resolver.
+            // Supports three shapes:
+            //   * `bzImage`      → V86_BZIMAGE (local preopen)
+            //   * `initramfs`    → in-process build from V86_BUSYBOX
+            //   * any other name → preopen-relative OR a cache lookup
+            //     for http:// / https:// URLs
+            let kernel_bytes = resolve_netboot_artifact(
+                "kernel",
+                &parsed.kernel_path,
+                &bzimage_path,
+                &busybox_path,
+            )
+            .expect("kernel resolution failed");
+            let initrd_bytes = parsed
+                .initrd_path
+                .as_deref()
+                .map(|p| {
+                    resolve_netboot_artifact("initrd", p, &bzimage_path, &busybox_path)
+                        .expect("initrd resolution failed")
+                });
 
             let mut artifacts = vec![
                 boot::BootArtifact {
@@ -928,6 +930,85 @@ fn try_load_file(label: &str, path: &str) -> Option<Vec<u8>> {
             None
         }
     }
+}
+
+/// Root of the local netboot cache.  URLs referenced in an iPXE
+/// script are mapped to files under this directory — see
+/// `resolve_netboot_artifact` for the mapping rules.  Override
+/// with `V86_NETBOOT_CACHE`.
+const DEFAULT_NETBOOT_CACHE: &str = "/assets/netboot";
+
+/// Resolve an artifact referenced by an iPXE script's `kernel` /
+/// `initrd` directive into bytes.  Handles three name shapes:
+///
+///   * `bzImage`   → reads from `V86_BZIMAGE` (default
+///                   `/assets/buildroot-bzimage68.bin`).  This is the
+///                   same path `V86_MODE=linux` uses, so the netboot
+///                   test boots the same kernel it did before.
+///   * `initramfs` → synthesises an in-process cpio archive from
+///                   `V86_BUSYBOX` (same as linux mode).
+///   * `http://`,
+///     `https://`  → strips the scheme and host, joins the remaining
+///                   path onto `V86_NETBOOT_CACHE`, reads the file.
+///                   This is a cache-based HTTP stub — the real
+///                   network stack is still deferred, but iPXE
+///                   scripts with URL-style directives work today
+///                   as long as the artifacts are pre-fetched into
+///                   the cache directory.
+///   * anything
+///     else         → reads the name as a plain preopen-relative
+///                   path, same as the v1 behavior.
+///
+/// Wasi-http TODO: when the component switches to a world that
+/// imports `wasi:http/outgoing-handler`, the http/https arms
+/// should fall through to a real GET when the cache miss, with
+/// the cache acting as a persistent layer on top.
+fn resolve_netboot_artifact(
+    label: &str,
+    name: &str,
+    bzimage_path: &str,
+    busybox_path: &str,
+) -> Result<Vec<u8>, String> {
+    if name == "bzImage" {
+        return Ok(load_file("bzImage", bzimage_path));
+    }
+    if name == "initramfs" {
+        let busybox = load_file("busybox", busybox_path);
+        return Ok(initramfs::build(&busybox));
+    }
+    if let Some(path) = strip_url_scheme(name) {
+        let cache_root = env_or("V86_NETBOOT_CACHE", DEFAULT_NETBOOT_CACHE);
+        // Joined path always starts with `/` because `path` already
+        // begins with the URL's path component (which starts with
+        // `/` after the host).  We strip the leading `/` to avoid
+        // `/assets/netboot//bzImage` corner cases.
+        let joined = format!(
+            "{}/{}",
+            cache_root.trim_end_matches('/'),
+            path.trim_start_matches('/'),
+        );
+        eprintln!(
+            "v86 wasip2: netboot URL {:?} → cache hit {:?}",
+            name, joined,
+        );
+        return Ok(load_file(label, &joined));
+    }
+    Ok(load_file(label, name))
+}
+
+/// If `name` looks like an `http://host/path` or `https://host/path`
+/// URL, strip the scheme and host and return the path component.
+/// Otherwise return None.  We deliberately don't validate the host
+/// — any host name is acceptable because the cache lookup only
+/// uses the path.
+fn strip_url_scheme(name: &str) -> Option<&str> {
+    let rest = name
+        .strip_prefix("http://")
+        .or_else(|| name.strip_prefix("https://"))?;
+    // Skip past the authority ("host" or "host:port") to the first
+    // `/` of the path.  If there's no `/`, the URL has no path and
+    // we return None (unreachable in practice for iPXE scripts).
+    rest.find('/').map(|i| &rest[i..])
 }
 
 /// Mark stdin (fd 0) non-blocking via a direct WASI call so subsequent

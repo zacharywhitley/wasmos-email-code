@@ -1,3 +1,4 @@
 *.bin
 busybox
+netboot/
 !.gitignore
