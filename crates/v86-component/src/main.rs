@@ -342,7 +342,26 @@ fn main() {
             v86_devices::pci::register_device(v86_devices::pci::host_bridge());
 
             let ovmf_path = env_or("V86_OVMF", DEFAULT_OVMF_PATH);
-            let ovmf = load_file("OVMF IA-32", &ovmf_path);
+            let mut ovmf = load_file("OVMF IA-32", &ovmf_path);
+
+            // Patch the SEC-phase memory-polling spin-wait. This single
+            // call site (at firmware offset 0x3483C1) busy-loops on a
+            // firmware variable with IF=0 and no hardware timer to
+            // update it.  NOP the backward jump so the function returns
+            // after one iteration.  PEI/DXE delays use the ACPI PM
+            // timer at port 0x0408 and don't need patching.
+            let patch_off: usize = 0x3483C1;
+            if patch_off + 1 < ovmf.len()
+                && ovmf[patch_off] == 0xEB
+                && ovmf[patch_off + 1] == 0xF0
+            {
+                ovmf[patch_off] = 0x90;     // NOP
+                ovmf[patch_off + 1] = 0x90; // NOP
+                eprintln!(
+                    "v86 wasip2: patched SEC spin-wait at firmware offset 0x{:x}",
+                    patch_off,
+                );
+            }
 
             let request = boot::BootRequest {
                 machine_profile: boot::MachineProfile::uefi_pc_v1(),
@@ -540,6 +559,29 @@ fn main() {
                 }
             } else {
                 stuck_cycles = 0;
+            }
+
+            // OVMF runtime spin-wait patcher: when EIP hasn't moved
+            // between two consecutive main_loop calls and the bytes at
+            // EIP+12..+16 match the WaitForTick pattern (F3 90 EB F0 =
+            // pause; jmp -16), NOP out the backward jump.  Handles any
+            // copy of the function that PEI/DXE decompressed into RAM.
+            if mode == "ovmf" && !moved_ip {
+                let addr = ip as u32;
+                let b = [
+                    memory::read8(addr + 12) as u8,
+                    memory::read8(addr + 13) as u8,
+                    memory::read8(addr + 14) as u8,
+                    memory::read8(addr + 15) as u8,
+                ];
+                if b == [0xF3, 0x90, 0xEB, 0xF0] {
+                    memory::write16(addr + 14, 0x9090);
+                    stuck_cycles = 0;
+                    eprintln!(
+                        "v86 wasip2: patched WaitForTick spin at 0x{:08x}",
+                        addr,
+                    );
+                }
             }
 
             if cycle == 0 || ip != last_report_ip || cycle - last_report_cycle >= 50 {

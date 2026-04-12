@@ -90,6 +90,11 @@ pub fn read8(port: u16) -> u8 {
         }
         0x04D0 => pic::port4D0_read() as u8,
         0x04D1 => pic::port4D1_read() as u8,
+        0x0400..=0x0403 => stubs::acpi_pm1_read16(port - 0x0400) as u8,
+        0x0408 => stubs::acpi_pm_timer_read32() as u8,
+        0x0409 => (stubs::acpi_pm_timer_read32() >> 8) as u8,
+        0x040A => (stubs::acpi_pm_timer_read32() >> 16) as u8,
+        0x040B => (stubs::acpi_pm_timer_read32() >> 24) as u8,
         0x0510 | 0x0511 => stubs::fwcfg_data_read8(),
         0x0CF8 => pci::config_address_read8(0),
         // 0x0CF9 stays mapped to reset control (chipset-level conflict).
@@ -133,6 +138,7 @@ pub fn read16(port: u16) -> u16 {
 pub fn read32(port: u16) -> u32 {
     match port {
         0x01F0 => ide::read32(port),
+        0x0408 => stubs::acpi_pm_timer_read32(),
         0x0CF8 => pci::config_address_read32(),
         0x0CFC => pci::config_data_read32(),
         p if p >= ne2k_pci::IO_BASE && p + 3 < ne2k_pci::IO_BASE + ne2k_pci::IO_SIZE => {
@@ -181,7 +187,7 @@ pub fn write8(port: u16, value: u8) {
             // Handy for tiny test payloads to emit characters from the guest.
             eprint!("{}", value as char);
         }
-        0x0402 => eprintln!("v86 SeaBIOS POST code: 0x{:02x}", value),
+        0x0400..=0x0404 => stubs::acpi_pm1_write16(port - 0x0400, value as u16),
         0x0092 => stubs::a20_write(value),
         0x0CF9 => stubs::reset_control_write(value),
         0x00A0 => pic::portA0_write(value),
@@ -200,6 +206,7 @@ pub fn write8(port: u16, value: u8) {
 
 pub fn write16(port: u16, value: u16) {
     match port {
+        0x0400 | 0x0402 | 0x0404 => stubs::acpi_pm1_write16(port - 0x0400, value),
         0x0510 => stubs::fwcfg_select_write(value),
         0x0CF8 => pci::config_address_write16(0, value),
         0x0CFA => pci::config_address_write16(2, value),

@@ -98,6 +98,34 @@ pub fn fwcfg_data_read8() -> u8 {
     byte
 }
 
+// ---- ACPI PM Timer (port 0x0408, PIIX4 PM_TMR) ----------------------------
+//
+// A 24-bit free-running counter at 3.579545 MHz. OVMF's AcpiTimerLib
+// reads this via `in eax, 0x0408` to implement microsecond delays
+// without relying on interrupts.  The counter is derived from real
+// wall-clock time via clock::now_ms(), same as the TSC.
+
+const PM_TIMER_FREQ_HZ: f64 = 3_579_545.0;
+
+pub fn acpi_pm_timer_read32() -> u32 {
+    let now_us = crate::clock::now_ms() * 1000.0;
+    let ticks = (now_us * PM_TIMER_FREQ_HZ / 1_000_000.0) as u64;
+    (ticks & 0x00FF_FFFF) as u32
+}
+
+// ---- ACPI PM1 registers (ports 0x0400..0x0404) ----------------------------
+//
+// Minimal stubs so OVMF's ACPI init doesn't fault.  PM1_STS and
+// PM1_EN return 0 (no events pending / enabled); PM1_CNT returns 0.
+
+pub fn acpi_pm1_read16(_offset: u16) -> u16 {
+    0
+}
+
+pub fn acpi_pm1_write16(_offset: u16, _value: u16) {
+    // Swallow writes — we don't emulate ACPI power management.
+}
+
 // ---- Port 0x80 (POST debug port) -------------------------------------------
 
 pub fn post_debug_write(_value: u8) {
