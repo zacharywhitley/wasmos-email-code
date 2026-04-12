@@ -48,6 +48,11 @@ pub unsafe fn apply_handoff(handoff: &BootHandoff) {
     //    IDT, real-mode segment caches set up via switch_cs_real_mode.
     v86_core::cpu::cpu::reset_cpu();
 
+    // Zero all of guest RAM so firmware (OVMF) doesn't see residual
+    // data at addresses it uses for AP rendezvous, page tables, etc.
+    let ram_size = *global_pointers::memory_size;
+    memory::zero_memory(0, ram_size);
+
     // Clear any firmware window left over from a previous run so we
     // don't accidentally keep stale ROM bytes visible.
     memory::clear_firmware_window();
