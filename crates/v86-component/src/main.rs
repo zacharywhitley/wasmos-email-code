@@ -346,6 +346,8 @@ fn main() {
             // VGA adapter isn't present).
             //
             v86_devices::pci::register_device(v86_devices::pci::host_bridge());
+            v86_devices::pci::register_device(v86_devices::pci::piix4_isa_bridge());
+            v86_devices::pci::register_device(v86_devices::pci::piix4_ide());
             v86_devices::pci::register_device(v86_devices::pci::piix4_pm());
 
             let ovmf_path = env_or("V86_OVMF", DEFAULT_OVMF_PATH);

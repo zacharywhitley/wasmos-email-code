@@ -91,7 +91,16 @@ pub fn write_index(value: u8) {
 
 pub fn read_data() -> u8 {
     let cmos = CMOS.lock().unwrap();
-    cmos.data[cmos.index as usize]
+    let val = cmos.data[cmos.index as usize];
+    if cmos.index == CMOS_STATUS_D {
+        // Vrt (Valid RAM and Time, bit 7) must always read as 1
+        // regardless of what firmware wrote.  On real hardware
+        // register D is read-only; OVMF writes 0x00 then reads
+        // back and checks Vrt.
+        val | 0x80
+    } else {
+        val
+    }
 }
 
 pub fn write_data(value: u8) {

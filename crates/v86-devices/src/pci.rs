@@ -142,6 +142,46 @@ pub fn host_bridge() -> PciDevice {
     hb
 }
 
+/// Intel PIIX4 ISA bridge at PCI 0:1:0.  OVMF's Legacy8259Dxe and
+/// PciBusDxe look for this device to set up PIC interrupt routing
+/// (PIRQ registers at config offsets 0x60-0x63) and identify the
+/// ISA/LPC bridge on the PCI bus.
+pub fn piix4_isa_bridge() -> PciDevice {
+    let mut d = PciDevice::new(0, 1, 0);
+    d.set_u16(0x00, 0x8086); // vendor ID: Intel
+    d.set_u16(0x02, 0x7110); // device ID: PIIX4 ISA (82371AB)
+    d.set_u16(0x04, 0x0007); // command: I/O + Memory + BusMaster
+    d.set_u8(0x08, 0x03); //    revision: 03
+    d.set_u8(0x09, 0x00); //    programming interface
+    d.set_u8(0x0A, 0x01); //    subclass: ISA bridge
+    d.set_u8(0x0B, 0x06); //    base class: bridge
+    d.set_u8(0x0E, 0x80); //    header type: multi-function
+    // PIRQ routing registers (0x60-0x63): each maps a PIRQ line to
+    // an ISA IRQ.  0x80 = disabled (no routing).  OVMF's Legacy8259
+    // reads these to configure PIC routing.
+    d.set_u8(0x60, 0x80); // PIRQA → disabled
+    d.set_u8(0x61, 0x80); // PIRQB → disabled
+    d.set_u8(0x62, 0x80); // PIRQC → disabled
+    d.set_u8(0x63, 0x80); // PIRQD → disabled
+    d
+}
+
+/// Intel PIIX4 IDE controller at PCI 0:1:1.  Required for OVMF's
+/// IDE/ATA driver to find the disk controller.
+pub fn piix4_ide() -> PciDevice {
+    let mut d = PciDevice::new(0, 1, 1);
+    d.set_u16(0x00, 0x8086); // vendor ID: Intel
+    d.set_u16(0x02, 0x7111); // device ID: PIIX4 IDE (82371AB)
+    d.set_u16(0x04, 0x0005); // command: I/O + BusMaster
+    d.set_u8(0x08, 0x01); //    revision
+    d.set_u8(0x09, 0x80); //    programming interface: legacy + native capable
+    d.set_u8(0x0A, 0x01); //    subclass: IDE controller
+    d.set_u8(0x0B, 0x01); //    base class: mass storage
+    // BAR4: bus master I/O base (typically 0xC000, but unused for now)
+    d.set_u32(0x20, 0xC001); // BAR4 I/O space
+    d
+}
+
 /// Intel PIIX4 PM controller at PCI 0:1:3.  OVMF's AcpiTimerLib reads
 /// config register 0x40 (PIIX4_PMBA) to find the ACPI PM I/O base,
 /// then accesses the PM timer at PMBA + 8.  We pre-program PMBA to
