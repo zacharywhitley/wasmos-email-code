@@ -65,10 +65,21 @@ impl BootProvider for PciTestProvider {
         let payload = req.artifact("payload").unwrap();
         let reset_jump = req.artifact("reset_jump").unwrap();
 
-        // Hardcoded for v1: payload at 0xF8000, reset jump at 0xFFFF0.
-        // Future versions could read these from the artifact format_hint.
+        // Payload lives in RAM at the legacy real-mode 0xF8000 window.
+        // The reset jump is a tiny firmware window covering exactly the
+        // reset vector at 0xFFFFFFF0: 5 bytes are enough for the far
+        // jump (EA ip_lo ip_hi cs_lo cs_hi), and once CS is reloaded
+        // execution continues in the RAM payload.
         const PAYLOAD_ADDR: u32 = 0xF_8000;
-        const RESET_VECTOR: u32 = 0xF_FFF0;
+        const RESET_VECTOR: u32 = 0xFFFF_FFF0;
+
+        if reset_jump.bytes().len() != 5 {
+            return Err(BootError::ProviderPreparationFailed(format!(
+                "pcitest reset_jump must be exactly 5 bytes (a far jump \
+                 opcode EA + 4 operand bytes); got {} bytes",
+                reset_jump.bytes().len(),
+            )));
+        }
 
         let memory = vec![
             MemorySegment {
@@ -85,7 +96,7 @@ impl BootProvider for PciTestProvider {
                 artifact_id: Some("reset_jump".into()),
                 writable: false,
                 executable: true,
-                tag: Some("reset vector far jump".into()),
+                tag: Some("reset vector far jump (ROM window)".into()),
             },
         ];
 
@@ -93,8 +104,9 @@ impl BootProvider for PciTestProvider {
             provider_id: PROVIDER_ID.into(),
             machine_profile_id: req.machine_profile.id.to_string(),
             entry_point_description: format!(
-                "pcitest: payload at 0x{:08x} via far jump from reset vector",
-                PAYLOAD_ADDR,
+                "pcitest: reset vector 0x{:08x} (ROM) far jumps to \
+                 payload at 0x{:08x} (RAM)",
+                RESET_VECTOR, PAYLOAD_ADDR,
             ),
             notes: vec![],
         };
@@ -167,19 +179,27 @@ mod tests {
         let p = PciTestProvider::new();
         let req = make_request(vec![
             artifact("payload", vec![0; 44]),
-            artifact("reset_jump", vec![0xEA; 5]),
+            artifact("reset_jump", vec![0xEA, 0x00, 0x80, 0x00, 0xF0]),
         ]);
         let stage = p.prepare(&req).unwrap();
         match stage {
             BootStageResult::Final(handoff) => {
                 assert_eq!(handoff.memory.len(), 2);
-                // Order matters for PA layout — payload at 0xF8000, reset jump at 0xFFFF0.
+                // RAM payload at 0xF8000 (legacy real-mode segment:offset).
                 let payload_seg = handoff
                     .memory
                     .iter()
                     .find(|s| s.guest_pa == 0xF_8000)
                     .expect("payload segment");
                 assert_eq!(payload_seg.data.len(), 44);
+                // Reset-vector far jump in a 5-byte ROM window at the
+                // top of the 32-bit address space.
+                let reset_seg = handoff
+                    .memory
+                    .iter()
+                    .find(|s| s.guest_pa == 0xFFFF_FFF0)
+                    .expect("reset jump segment");
+                assert_eq!(reset_seg.data.len(), 5);
                 assert!(matches!(handoff.cpu, CpuStartState::Reset));
             }
             _ => panic!("expected Final"),

@@ -1,9 +1,12 @@
 #![allow(dead_code)]
 //! Test payload provider — the smallest possible reference provider.
 //!
-//! Loads a hand-assembled real-mode payload at the reset vector
-//! (0xFFFF0).  CPU starts at v86's reset defaults; the payload runs
-//! immediately because the reset vector points right at it.
+//! Wraps a hand-assembled real-mode payload in a 64 KiB firmware
+//! window at 0xFFFF0000..0x100000000 so the CPU's reset vector
+//! (linear 0xFFFFFFF0) lands inside it and a short backward near
+//! jump hands control to the caller's payload at IP 0x0000.  CPU
+//! starts at v86's IBM-PC-standard reset defaults (CS base =
+//! 0xFFFF0000).
 
 use super::provider::BootProvider;
 use super::types::{
@@ -52,29 +55,56 @@ impl BootProvider for TestPayloadProvider {
 
     fn prepare(&self, req: &BootRequest) -> Result<BootStageResult, BootError> {
         let payload = req.artifact("payload").unwrap();
-        let load_addr = payload
-            .format_hint
-            .as_deref()
-            .and_then(|s| s.strip_prefix("load_addr="))
-            .and_then(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok())
-            .unwrap_or(0xF_FFF0);
+        let payload_bytes = payload.bytes();
+
+        // Wrap the caller's payload in a 64 KiB firmware window at the
+        // top of the 32-bit address space.  Payload sits at offset 0
+        // (IP 0x0000 with CS.base = 0xFFFF0000); a 3-byte near jump at
+        // offset 0xFFF0 (linear 0xFFFFFFF0, the reset vector) takes
+        // the first-fetched CPU to the payload.  Padding is 0xCC
+        // (int3) so any stray fetch into a gap is visibly broken.
+        const WINDOW_BASE: u32 = 0xFFFF_0000;
+        const WINDOW_SIZE: usize = 0x1_0000; // 64 KiB
+        const RESET_OFFSET: usize = 0xFFF0; // linear 0xFFFFFFF0
+
+        if payload_bytes.len() > RESET_OFFSET {
+            return Err(BootError::ProviderPreparationFailed(format!(
+                "test payload is {} bytes; must fit before the reset \
+                 vector trampoline at offset 0x{:x}",
+                payload_bytes.len(),
+                RESET_OFFSET,
+            )));
+        }
+
+        let mut window = vec![0xCC_u8; WINDOW_SIZE];
+        window[..payload_bytes.len()].copy_from_slice(payload_bytes);
+
+        // Near jump back to IP 0x0000 from IP 0xFFF3 (just past the
+        // 3-byte `E9 0D 00` instruction): disp16 = 0x0000 - 0xFFF3 =
+        // 0x000D (mod 0x10000).  Next IP = 0xFFF3 + 0x000D = 0x10000
+        // → wraps to 0x0000.
+        window[RESET_OFFSET] = 0xE9;
+        window[RESET_OFFSET + 1] = 0x0D;
+        window[RESET_OFFSET + 2] = 0x00;
 
         let memory = vec![MemorySegment {
-            guest_pa: load_addr as u64,
-            data: payload.bytes().to_vec(),
+            guest_pa: WINDOW_BASE as u64,
+            data: window,
             artifact_id: Some("payload".into()),
             writable: false,
             executable: true,
-            tag: Some("test payload".into()),
+            tag: Some("test payload ROM window".into()),
         }];
 
         let metadata = BootMetadata {
             provider_id: PROVIDER_ID.into(),
             machine_profile_id: req.machine_profile.id.to_string(),
             entry_point_description: format!(
-                "test-payload: {} bytes loaded at 0x{:08x} (CPU at v86 reset state)",
-                payload.len(),
-                load_addr,
+                "test-payload: {} bytes at 0x{:08x} (IP 0x0000) via reset \
+                 vector trampoline at 0x{:08x}",
+                payload_bytes.len(),
+                WINDOW_BASE,
+                WINDOW_BASE + RESET_OFFSET as u32,
             ),
             notes: vec![],
         };
@@ -140,16 +170,37 @@ mod tests {
     }
 
     #[test]
-    fn prepare_returns_one_segment_at_reset_vector_by_default() {
+    fn prepare_wraps_payload_in_64kib_firmware_window() {
         let p = TestPayloadProvider::new();
         let stage = p.prepare(&make_request(vec![payload_artifact()])).unwrap();
         match stage {
             BootStageResult::Final(handoff) => {
                 assert_eq!(handoff.memory.len(), 1);
-                assert_eq!(handoff.memory[0].guest_pa, 0xF_FFF0);
+                let seg = &handoff.memory[0];
+                assert_eq!(seg.guest_pa, 0xFFFF_0000);
+                assert_eq!(seg.data.len(), 0x1_0000);
+                // Payload at offset 0 (16 bytes of 0xCC in the test fixture).
+                assert_eq!(&seg.data[..16], &[0xCC; 16]);
+                // Near jump at offset 0xFFF0.
+                assert_eq!(&seg.data[0xFFF0..0xFFF3], &[0xE9, 0x0D, 0x00]);
                 assert!(matches!(handoff.cpu, CpuStartState::Reset));
             }
             _ => panic!("expected Final"),
         }
+    }
+
+    #[test]
+    fn prepare_rejects_oversized_payload() {
+        let p = TestPayloadProvider::new();
+        let big = BootArtifact {
+            artifact_id: "payload".into(),
+            artifact_type: ArtifactType::ConfigBlob,
+            source: ArtifactSource::Bytes(vec![0x90; 0xFFFF]),
+            content_hash: None,
+            format_hint: None,
+            trust_state: TrustState::Verified,
+        };
+        let result = p.prepare(&make_request(vec![big]));
+        assert!(matches!(result, Err(BootError::ProviderPreparationFailed(_))));
     }
 }

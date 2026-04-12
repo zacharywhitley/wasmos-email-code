@@ -37,10 +37,19 @@ const REQUIRED_CAPABILITIES: CapabilitySet = CapabilitySet {
 /// VGA BIOS sits at the canonical 0xC0000 ISA video ROM window.
 const VGABIOS_LOAD_ADDR: u32 = 0xC_0000;
 
-/// Top of the low-memory window where the BIOS lives.  SeaBIOS is
-/// 128 KiB and is loaded so its end aligns with 0x100000, putting
-/// the reset vector at 0xFFFF0 inside the image.
+/// Top of the low-memory F-segment alias where the BIOS is shadowed
+/// in RAM.  Real hardware maps the BIOS ROM at BOTH the top of the
+/// low 1 MiB window AND near the top of the 32-bit address space —
+/// the chipset aliases the same physical ROM at both locations.
+/// SeaBIOS relies on this: its reset vector lives in the high copy,
+/// but its data / tables / real-mode entry points live in the low
+/// copy accessed via CS=0xF000 segment-relative addressing.
 const LOW_MEM_TOP: u32 = 0x10_0000;
+
+/// Base of the high-memory firmware window.  A 128 KiB SeaBIOS image
+/// lives at 0xFFFE0000..0x100000000, so the reset vector at linear
+/// 0xFFFFFFF0 falls at offset 0x1FFF0 inside the image.
+const FIRMWARE_WINDOW_BASE: u32 = 0xFFFE_0000;
 
 pub struct SeabiosProvider;
 
@@ -89,7 +98,13 @@ impl BootProvider for SeabiosProvider {
                 LOW_MEM_TOP,
             )));
         }
-        let seabios_load_addr = LOW_MEM_TOP - seabios.len() as u32;
+        // F-segment shadow: same image loaded so its top aligns with
+        // 0x100000.  SeaBIOS uses this via CS=0xF000 real-mode accesses.
+        let shadow_load_addr = LOW_MEM_TOP - seabios.len() as u32;
+        // Firmware window: same image loaded so its top aligns with
+        // 0x100000000.  CPU reset vector at 0xFFFFFFF0 lands inside.
+        let firmware_base =
+            (0x1_0000_0000_u64 - seabios.len() as u64) as u32;
 
         // VGA BIOS is optional but conventional — most SeaBIOS builds
         // expect it.  We accept its absence (firmware will skip the
@@ -101,15 +116,30 @@ impl BootProvider for SeabiosProvider {
 
         let mut memory: Vec<MemorySegment> = Vec::new();
 
+        // (1) High firmware window — chipset-style ROM mapping at the
+        // top of the 32-bit address space.  This is where the reset
+        // vector at 0xFFFFFFF0 lives; IBM-PC boot starts here.
         memory.push(MemorySegment {
-            guest_pa: seabios_load_addr as u64,
+            guest_pa: firmware_base as u64,
             data: seabios.bytes().to_vec(),
             artifact_id: Some("seabios".into()),
             writable: false,
             executable: true,
-            tag: Some("seabios firmware".into()),
+            tag: Some("seabios firmware (ROM window)".into()),
         });
 
+        // (2) Low F-segment shadow — aliased copy in RAM for the
+        // segment-relative accesses SeaBIOS does after it reloads CS.
+        memory.push(MemorySegment {
+            guest_pa: shadow_load_addr as u64,
+            data: seabios.bytes().to_vec(),
+            artifact_id: Some("seabios".into()),
+            writable: false,
+            executable: true,
+            tag: Some("seabios F-segment shadow".into()),
+        });
+
+        // (3) VGA BIOS at the canonical 0xC0000 ISA video ROM window.
         if let Some(v) = vgabios {
             memory.push(MemorySegment {
                 guest_pa: VGABIOS_LOAD_ADDR as u64,
@@ -125,15 +155,17 @@ impl BootProvider for SeabiosProvider {
             provider_id: PROVIDER_ID.into(),
             machine_profile_id: req.machine_profile.id.to_string(),
             entry_point_description: format!(
-                "seabios: reset vector at 0xF000:0xFFF0 (linear 0xFFFF0), \
-                 firmware loaded at 0x{:05x}",
-                seabios_load_addr,
+                "seabios: reset vector 0xFFFFFFF0 inside ROM window at \
+                 0x{:08x}; F-segment shadow at 0x{:05x}",
+                firmware_base, shadow_load_addr,
             ),
             notes: vec![
                 format!(
-                    "seabios {} bytes loaded at 0x{:05x}..0x{:05x}",
+                    "seabios {} bytes mapped at 0x{:08x}..0x100000000 (ROM) \
+                     and 0x{:05x}..0x{:05x} (F-seg shadow)",
                     seabios.len(),
-                    seabios_load_addr,
+                    firmware_base,
+                    shadow_load_addr,
                     LOW_MEM_TOP,
                 ),
                 if let Some(v) = vgabios {
@@ -239,15 +271,30 @@ mod tests {
     }
 
     #[test]
-    fn prepare_loads_firmware_at_top_of_low_mem() {
+    fn prepare_maps_firmware_as_rom_window_plus_shadow() {
         let p = SeabiosProvider::new();
         let size = 0x20000; // 128 KiB
         let req = make_request(vec![seabios_artifact(size)]);
         let stage = p.prepare(&req).unwrap();
         match stage {
             BootStageResult::Final(handoff) => {
-                assert_eq!(handoff.memory.len(), 1); // no vgabios in this request
-                assert_eq!(handoff.memory[0].guest_pa, (LOW_MEM_TOP - size as u32) as u64);
+                // No vgabios in this request: two segments (ROM window +
+                // F-segment shadow).
+                assert_eq!(handoff.memory.len(), 2);
+                // High ROM window at 0x100000000 - 0x20000 = 0xFFFE0000.
+                let rom = handoff
+                    .memory
+                    .iter()
+                    .find(|s| s.guest_pa == 0xFFFE_0000)
+                    .expect("ROM window segment");
+                assert_eq!(rom.data.len(), size);
+                // Low F-segment shadow at 0x100000 - 0x20000 = 0xE0000.
+                let shadow = handoff
+                    .memory
+                    .iter()
+                    .find(|s| s.guest_pa == (LOW_MEM_TOP - size as u32) as u64)
+                    .expect("F-seg shadow segment");
+                assert_eq!(shadow.data.len(), size);
                 assert!(matches!(handoff.cpu, CpuStartState::Reset));
             }
             BootStageResult::Chain(_) => panic!("seabios should never return Chain"),

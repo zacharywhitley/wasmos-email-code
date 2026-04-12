@@ -395,11 +395,15 @@ fn main() {
         }
 
         let reset_ip = *global_pointers::instruction_pointer;
+        // Read through the canonical dispatch so firmware-window bytes
+        // report correctly — the reset vector lives in a ROM window
+        // for IBM-PC-standard reset (0xFFFFFFF0), above linear RAM.
+        let first_opcode = memory::read8(reset_ip as u32) & 0xFF;
         eprintln!(
-            "v86 wasip2: entry CS:IP = {:#06x}:{:#06x} — opcode = {:#04x}",
+            "v86 wasip2: entry CS:IP = {:#06x}:{:#010x} — opcode = {:#04x}",
             v86cpu::get_seg_cs() as u32 >> 4,
             reset_ip,
-            *memory::mem8.offset(reset_ip as isize),
+            first_opcode,
         );
 
         eprintln!(
