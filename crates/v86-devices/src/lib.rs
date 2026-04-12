@@ -28,7 +28,9 @@ pub mod uart;
 /// main_loop iteration. Drives the PIT and returns the ms until the
 /// next expected timer event (currently only used as a hint).
 pub fn tick_timers(now_ms: f64) -> f64 {
-    pit::tick(now_ms)
+    let pit_next = pit::tick(now_ms);
+    let apic_next = v86_core::cpu::apic::apic_timer(now_ms);
+    if apic_next < pit_next { apic_next } else { pit_next }
 }
 
 /// Called once from v86-component before the CPU starts executing.

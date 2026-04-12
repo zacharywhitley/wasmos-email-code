@@ -71,6 +71,16 @@ pub fn init(guest_memory_size: u32) {
     cmos.data[CMOS_STATUS_D as usize] = 0x80;
 
     cmos.data[CMOS_CENTURY as usize] = 0x20; // century = 20 → year 20xx
+
+    // Default RTC time: 2026-01-01 00:00:00 Thursday (BCD format).
+    // PcRtcInit in OVMF validates the date and rejects all-zeros.
+    cmos.data[0x00] = 0x00; // seconds
+    cmos.data[0x02] = 0x00; // minutes
+    cmos.data[0x04] = 0x00; // hours (24h BCD)
+    cmos.data[0x06] = 0x04; // day of week (Thursday)
+    cmos.data[0x07] = 0x01; // day of month
+    cmos.data[0x08] = 0x01; // month
+    cmos.data[0x09] = 0x26; // year (26 for 2026)
 }
 
 pub fn write_index(value: u8) {
