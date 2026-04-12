@@ -152,6 +152,77 @@ fn main() {
     let disk_path = std::env::var("V86_DISK").ok();
     let skip_reset_log = mode == "linux";
     match mode.as_str() {
+        "romtest" => {
+            // Substrate smoke test for the firmware-window path.  Installs
+            // a tiny ROM blob above RAM via the v86-core API and verifies
+            // every canonical memory helper routes through the new
+            // dispatch arm.  Exits cleanly without running main_loop —
+            // this doesn't exercise instruction fetch from ROM (that
+            // arrives with the OVMF provider) but does prove the read /
+            // write / install / clear plumbing works end-to-end in a
+            // running wasip2 component.
+            const ROM_BASE: u32 = 0xFFE00000;
+            let rom_bytes: Vec<u8> = b"Hello, ROM!\n".to_vec();
+            let rom_len = rom_bytes.len() as u32;
+
+            eprintln!(
+                "v86 wasip2: romtest — installing {} bytes at 0x{:08x}",
+                rom_len, ROM_BASE,
+            );
+            memory::install_firmware_window(ROM_BASE, rom_bytes.clone());
+
+            // Range predicate.
+            assert!(memory::in_firmware_window(ROM_BASE));
+            assert!(memory::in_firmware_window(ROM_BASE + rom_len - 1));
+            assert!(!memory::in_firmware_window(ROM_BASE + rom_len));
+            assert!(!memory::in_firmware_window(ROM_BASE - 1));
+            assert!(!memory::in_firmware_window(0));
+
+            // Byte-by-byte read through canonical read8.
+            let mut read_back = Vec::with_capacity(rom_len as usize);
+            for i in 0..rom_len {
+                read_back.push(memory::read8(ROM_BASE + i) as u8);
+            }
+            eprintln!(
+                "v86 wasip2: romtest — read8 returned {:?}",
+                std::str::from_utf8(&read_back).unwrap(),
+            );
+            assert_eq!(read_back, rom_bytes);
+
+            // read16 / read32s — confirm multi-byte dispatch.
+            let r16 = memory::read16(ROM_BASE) as u16;
+            assert_eq!(r16, u16::from_le_bytes([b'H', b'e']));
+            let r32 = memory::read32s(ROM_BASE) as u32;
+            assert_eq!(r32, u32::from_le_bytes([b'H', b'e', b'l', b'l']));
+            eprintln!(
+                "v86 wasip2: romtest — read16=0x{:04x} read32=0x{:08x}",
+                r16, r32,
+            );
+
+            // Writes to a firmware window silently drop (ROM is read-only
+            // in v1; NVRAM support is future work).
+            unsafe {
+                memory::write8(ROM_BASE, 0x00);
+                memory::write16(ROM_BASE + 1, 0xABCD);
+                memory::write32(ROM_BASE + 2, 0xDEAD_BEEFu32 as i32);
+            }
+            let r32_after = memory::read32s(ROM_BASE) as u32;
+            assert_eq!(
+                r32_after,
+                u32::from_le_bytes([b'H', b'e', b'l', b'l']),
+                "writes to firmware window must silently drop",
+            );
+            eprintln!(
+                "v86 wasip2: romtest — read32 after writes = 0x{:08x} (unchanged)",
+                r32_after,
+            );
+
+            // Clear and re-check the predicate.
+            memory::clear_firmware_window();
+            assert!(!memory::in_firmware_window(ROM_BASE));
+            eprintln!("v86 wasip2: romtest — firmware window cleared; OK");
+            std::process::exit(0);
+        }
         "test" => {
             let request = boot::BootRequest {
                 machine_profile: boot::MachineProfile::test_payload_v1(),

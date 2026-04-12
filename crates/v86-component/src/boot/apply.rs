@@ -11,7 +11,7 @@
 
 use v86_core::cpu::{global_pointers, memory};
 
-use super::types::{BootHandoff, CpuInit, CpuStartState, MemorySegment, SegmentReg};
+use super::types::{BootHandoff, CpuInit, CpuStartState, SegmentReg};
 
 // v86 segment indices (matches the layout of `global_pointers::sreg`).
 const SEG_ES: isize = 0;
@@ -33,6 +33,14 @@ const R_EDI: isize = 7;
 
 /// Apply a fully-prepared boot handoff to the v86 substrate.  After
 /// this returns, `v86cpu::main_loop()` will start executing the guest.
+///
+/// Segments whose `guest_pa` is above the current RAM size are treated
+/// as firmware-window installs: v86 maps them at their physical base
+/// via the ROM-window machinery in `v86_core::cpu::memory` rather than
+/// copying into the flat RAM buffer.  v1 supports a single firmware
+/// window per boot; a second above-RAM segment is a misconfiguration
+/// and panics.  Segments that straddle the RAM/firmware boundary are
+/// also rejected.
 pub unsafe fn apply_handoff(handoff: &BootHandoff) {
     // 1. Reset CPU to a clean baseline so we don't inherit stale
     //    state from a previous run or partial init.  This is the
@@ -40,9 +48,49 @@ pub unsafe fn apply_handoff(handoff: &BootHandoff) {
     //    IDT, real-mode segment caches set up via switch_cs_real_mode.
     v86_core::cpu::cpu::reset_cpu();
 
-    // 2. Copy every memory segment into guest RAM.
+    // Clear any firmware window left over from a previous run so we
+    // don't accidentally keep stale ROM bytes visible.
+    memory::clear_firmware_window();
+
+    // 2. Place every memory segment — in RAM or in the firmware window.
+    let ram_size = *global_pointers::memory_size;
+    let mut firmware_installed = false;
     for seg in &handoff.memory {
-        copy_segment_to_guest(seg);
+        if seg.data.is_empty() {
+            continue;
+        }
+        let end = seg.guest_pa.saturating_add(seg.data.len() as u64);
+        let base = seg.guest_pa;
+        if end <= ram_size as u64 {
+            // Pure RAM segment.
+            let dst = memory::mem8.offset(base as isize);
+            core::ptr::copy_nonoverlapping(seg.data.as_ptr(), dst, seg.data.len());
+        }
+        else if base >= ram_size as u64 {
+            // Pure above-RAM segment — install as firmware window.
+            assert!(
+                !firmware_installed,
+                "apply_handoff: multiple firmware segments above RAM \
+                 (second segment tag={:?} at 0x{:x}) — v1 supports one \
+                 firmware window per boot",
+                seg.tag, base,
+            );
+            assert!(
+                base <= u32::MAX as u64 && end <= (u32::MAX as u64) + 1,
+                "apply_handoff: firmware segment tag={:?} at 0x{:x}+{} \
+                 exceeds the 32-bit physical address space",
+                seg.tag, base, seg.data.len(),
+            );
+            memory::install_firmware_window(base as u32, seg.data.clone());
+            firmware_installed = true;
+        }
+        else {
+            panic!(
+                "apply_handoff: segment tag={:?} straddles the RAM/firmware \
+                 boundary at 0x{:x}+{} (RAM ends at 0x{:x})",
+                seg.tag, base, seg.data.len(), ram_size,
+            );
+        }
     }
 
     // 3. Apply CPU state, if the provider wants something other than
@@ -61,14 +109,6 @@ pub unsafe fn apply_handoff(handoff: &BootHandoff) {
     // 4. Misc state v86 needs us to set explicitly.
     *global_pointers::page_fault = false;
     *global_pointers::in_hlt = false;
-}
-
-unsafe fn copy_segment_to_guest(seg: &MemorySegment) {
-    if seg.data.is_empty() {
-        return;
-    }
-    let dst = memory::mem8.offset(seg.guest_pa as isize);
-    core::ptr::copy_nonoverlapping(seg.data.as_ptr(), dst, seg.data.len());
 }
 
 unsafe fn apply_cpu_init(init: &CpuInit) {
