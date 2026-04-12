@@ -18,6 +18,7 @@
 use std::time::Instant;
 
 use super::linux_direct::{LinuxDirectProvider, PROVIDER_ID as LINUX_DIRECT_ID};
+use super::ovmf::{OvmfProvider, PROVIDER_ID as OVMF_ID};
 use super::pcitest::{PciTestProvider, PROVIDER_ID as PCITEST_ID};
 use super::provider::BootProvider;
 use super::seabios::{SeabiosProvider, PROVIDER_ID as SEABIOS_ID};
@@ -337,11 +338,12 @@ pub fn default_lookup(provider_id: &str) -> Result<Box<dyn BootProvider>, BootEr
     match provider_id {
         LINUX_DIRECT_ID => Ok(Box::new(LinuxDirectProvider::new())),
         SEABIOS_ID => Ok(Box::new(SeabiosProvider::new())),
+        OVMF_ID => Ok(Box::new(OvmfProvider::new())),
         TEST_PAYLOAD_ID => Ok(Box::new(TestPayloadProvider::new())),
         PCITEST_ID => Ok(Box::new(PciTestProvider::new())),
         other => Err(BootError::Unsupported(format!(
-            "unknown boot provider {:?} (known: {}, {}, {}, {})",
-            other, LINUX_DIRECT_ID, SEABIOS_ID, TEST_PAYLOAD_ID, PCITEST_ID,
+            "unknown boot provider {:?} (known: {}, {}, {}, {}, {})",
+            other, LINUX_DIRECT_ID, SEABIOS_ID, OVMF_ID, TEST_PAYLOAD_ID, PCITEST_ID,
         ))),
     }
 }
@@ -355,8 +357,8 @@ mod tests {
     };
 
     #[test]
-    fn lookup_recognises_all_four_provider_ids() {
-        for id in [LINUX_DIRECT_ID, SEABIOS_ID, TEST_PAYLOAD_ID, PCITEST_ID] {
+    fn lookup_recognises_all_five_provider_ids() {
+        for id in [LINUX_DIRECT_ID, SEABIOS_ID, OVMF_ID, TEST_PAYLOAD_ID, PCITEST_ID] {
             assert!(default_lookup(id).is_ok(), "lookup failed for {}", id);
         }
     }

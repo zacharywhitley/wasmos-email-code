@@ -31,6 +31,7 @@
 pub mod apply;
 pub mod linux_direct;
 pub mod manager;
+pub mod ovmf;
 pub mod pcitest;
 pub mod provider;
 pub mod seabios;

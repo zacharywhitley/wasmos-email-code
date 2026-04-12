@@ -16,6 +16,7 @@ const DEFAULT_BZIMAGE_PATH: &str = "/assets/buildroot-bzimage68.bin";
 const DEFAULT_BUSYBOX_PATH: &str = "/assets/busybox";
 const DEFAULT_SEABIOS_PATH: &str = "/vendor/v86/bios/seabios.bin";
 const DEFAULT_VGABIOS_PATH: &str = "/vendor/v86/bios/vgabios.bin";
+const DEFAULT_OVMF_PATH: &str = "/assets/OVMF_CODE_IA32.fd";
 
 /// Hand-assembled 512-byte MBR used as the default seabios-mode disk
 /// when V86_DISK isn't set.  Prints "Booted from disk!\n" via QEMU
@@ -325,6 +326,39 @@ fn main() {
                 },
                 capabilities: boot::CapabilitySet {
                     artifact_read: true,
+                    ..boot::CapabilitySet::default()
+                },
+                fallback_policy: boot::FallbackPolicy::Strict,
+                determinism: boot::DeterminismMode::BestEffort,
+            };
+
+            run_boot_or_exit(&request);
+        }
+        "ovmf" => {
+            // Experimental UEFI boot via OVMF IA-32.  Registers a PCI
+            // host bridge (OVMF's PCI driver walks the bus) and a
+            // serial UART (OVMF uses it for the debug console when a
+            // VGA adapter isn't present).
+            v86_devices::pci::register_device(v86_devices::pci::host_bridge());
+
+            let ovmf_path = env_or("V86_OVMF", DEFAULT_OVMF_PATH);
+            let ovmf = load_file("OVMF IA-32", &ovmf_path);
+
+            let request = boot::BootRequest {
+                machine_profile: boot::MachineProfile::uefi_pc_v1(),
+                provider_id: boot::ovmf::PROVIDER_ID.into(),
+                artifacts: vec![boot::BootArtifact {
+                    artifact_id: "ovmf".into(),
+                    artifact_type: boot::ArtifactType::FirmwareImage,
+                    source: boot::ArtifactSource::Bytes(ovmf),
+                    content_hash: None,
+                    format_hint: Some("OVMF_CODE_IA32.fd".into()),
+                    trust_state: boot::TrustState::Unverified,
+                }],
+                config: boot::BootConfig::default(),
+                capabilities: boot::CapabilitySet {
+                    artifact_read: true,
+                    storage_read: true,
                     ..boot::CapabilitySet::default()
                 },
                 fallback_policy: boot::FallbackPolicy::Strict,

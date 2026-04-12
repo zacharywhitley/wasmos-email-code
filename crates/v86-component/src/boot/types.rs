@@ -148,6 +148,26 @@ impl MachineProfile {
             },
         }
     }
+
+    /// Profile for `uefi-pc-v1`: a UEFI-firmware-bootable machine with
+    /// PCI, serial, and IDE.  Used by the OVMF provider.  64 MiB of
+    /// RAM (expandable once OVMF is proven to POST).
+    pub const fn uefi_pc_v1() -> Self {
+        Self {
+            id: "uefi-pc-v1",
+            version: 1,
+            guest_memory_bytes: 64 * 1024 * 1024,
+            features: ProfileFeatures {
+                supports_pci: true,
+                supports_ide: true,
+                supports_serial: true,
+                supports_legacy_bios: false,
+                supports_uefi: true,
+                supports_linux_boot_protocol_32: false,
+                supports_persistent_vars: false,
+            },
+        }
+    }
 }
 
 // ----------------------------------------------------------------------
@@ -643,12 +663,25 @@ mod tests {
     }
 
     #[test]
+    fn uefi_pc_profile_has_expected_features() {
+        let p = MachineProfile::uefi_pc_v1();
+        assert_eq!(p.id, "uefi-pc-v1");
+        assert!(p.features.supports_uefi);
+        assert!(p.features.supports_pci);
+        assert!(p.features.supports_ide);
+        assert!(p.features.supports_serial);
+        assert!(!p.features.supports_legacy_bios);
+        assert!(!p.features.supports_linux_boot_protocol_32);
+    }
+
+    #[test]
     fn all_catalog_profiles_have_distinct_ids() {
         let ids = [
             MachineProfile::linux_direct_v1().id,
             MachineProfile::legacy_pc_v1().id,
             MachineProfile::test_payload_v1().id,
             MachineProfile::pcitest_v1().id,
+            MachineProfile::uefi_pc_v1().id,
         ];
         for i in 0..ids.len() {
             for j in (i + 1)..ids.len() {
