@@ -9,3 +9,8 @@ crate-type = ["rlib"]
 
 [dependencies]
 v86-core = { path = "../v86-core" }
+# wasip2 is used for the raw `wasi:sockets` bindings that the
+# `net_bridge::udp_gateway` backend needs — wstd only wraps TCP.
+# The dependency is a host-only linker reference on wasm32-wasip2
+# (rustc's std already imports wasi:cli from the same crate).
+wasip2 = "1.0"

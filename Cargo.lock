@@ -238,6 +238,7 @@ name = "v86-devices"
 version = "0.1.0"
 dependencies = [
  "v86-core",
+ "wasip2",
 ]
 
 [[package]]

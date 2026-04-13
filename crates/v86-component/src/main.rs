@@ -1109,6 +1109,7 @@ fn configure_ne2k_from_env() {
         "off" => BridgeMode::Off,
         "loopback" => BridgeMode::Loopback,
         "responder" => BridgeMode::Responder,
+        "gateway" => BridgeMode::Gateway,
         other => {
             eprintln!(
                 "v86 wasip2: unknown V86_NE2K_BRIDGE={other:?}, falling back to off"

@@ -28,11 +28,14 @@ while IFS='=' read -r k v; do
 done < <(env)
 
 # -S http enables wasi:http/outgoing-handler so V86_MODE=netboot can
-# fetch iPXE-referenced artifacts from real URLs on cache miss.  No
-# other V86_MODE touches wasi-http, so the flag is harmless for
-# non-netboot runs.
+# fetch iPXE-referenced artifacts from real URLs on cache miss.
+# -S inherit-network enables wasi:sockets/udp so
+# V86_NE2K_BRIDGE=gateway can NAT-forward the guest's DNS / UDP
+# traffic to the real internet.  Both flags are harmless for modes
+# that don't use the corresponding APIs.
 exec wasmtime run \
     -S http \
+    -S inherit-network \
     --dir="$REPO_ROOT::/" \
     "${env_args[@]}" \
     "$WASM" \

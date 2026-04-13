@@ -1,35 +1,34 @@
 //! Host bridge between the emulated NE2000 and "the host world".
 //!
-//! This is the first real host bridge — it replaces the TX→RX
-//! loopback with a tiny stateless responder that handles ARP and
-//! ICMP-echo traffic addressed to a synthetic "bridge" endpoint on
-//! the guest's local link.  The result is that a statically-
-//! configured guest can do:
+//! Three layers of behaviour, selected by `BridgeMode`:
 //!
-//!   ~ # ifconfig eth0 10.0.0.2 netmask 255.255.255.0
-//!   ~ # ping -c 2 10.0.0.1
-//!   PING 10.0.0.1 (10.0.0.1): 56 data bytes
-//!   64 bytes from 10.0.0.1: seq=0 ttl=64 time=0.3 ms
+//! * **Off** — drop TX, produce no RX.
+//! * **Loopback** — bounce every TX frame back as RX.  Pipeline
+//!   exerciser, no protocol handling.
+//! * **Responder** — tiny stateless replier for ARP and ICMPv4
+//!   echo traffic addressed to a synthetic bridge endpoint:
 //!
-//! and see real IRQs fire, real Ethernet frames traverse the ring,
-//! and real ICMP round-trips account through to Linux's ping
-//! statistics — all without touching `wasi-sockets`, smoltcp, or any
-//! host-side kernel networking.
+//!     ~ # ifconfig eth0 10.0.0.2 netmask 255.255.255.0
+//!     ~ # ping -c 2 10.0.0.1
+//!     64 bytes from 10.0.0.1: seq=0 ...
 //!
-//! Scope (intentionally small):
-//!   * ARP request → ARP reply, for `bridge.ip` only
-//!   * ICMPv4 echo request → ICMPv4 echo reply, for `bridge.ip` only
-//!   * Everything else is ignored (not forwarded)
+//!   Real IRQs, real Ethernet frames, real checksums — but no
+//!   traffic leaves the component.
+//! * **Gateway** — Responder plus NAT-style UDP forwarding via
+//!   `wasi:sockets/udp`.  Guest can do `nslookup example.com`
+//!   and the real answer comes back from the real internet:
 //!
-//! Out of scope for this module:
-//!   * DHCP server (guest must configure statically)
-//!   * IPv6 (RA/NDP/ping6)
-//!   * TCP / UDP forwarding to the host
-//!   * Routing beyond the bridge endpoint
+//!     ~ # route add default gw 10.0.0.1
+//!     ~ # nslookup example.com
+//!     Name:      example.com
+//!     Address 1: 93.184.216.34
 //!
-//! Those can layer on top as additional `BridgeMode` variants later.
+//!   See [`udp_gateway`] for details.  TCP forwarding is still
+//!   out of scope and lives in a future session.
 
 use std::sync::Mutex;
+
+pub mod udp_gateway;
 
 /// MAC address the bridge pretends to have.  Locally administered,
 /// distinct from the guest's `ne2k_pci::MAC` so reply packets don't
@@ -54,6 +53,12 @@ pub enum BridgeMode {
     /// Parse TX frames as Ethernet + ARP / ICMP and reply to
     /// traffic addressed to `bridge.ip`.  Shipped in session 2.
     Responder,
+    /// Responder + NAT-style UDP forwarding via `wasi:sockets/udp`
+    /// for any IPv4/UDP packet routed through the bridge to an
+    /// external destination.  Requires the host `wasmtime` to
+    /// permit outbound networking (`-S inherit-network`, or
+    /// `-S network` with an allow list).
+    Gateway,
 }
 
 /// Bridge configuration + (stateless) identity.  Held behind a
@@ -111,7 +116,7 @@ pub fn on_tx_with(bridge: &Bridge, frame: &[u8]) -> Vec<Vec<u8>> {
     match bridge.mode {
         BridgeMode::Off => Vec::new(),
         BridgeMode::Loopback => vec![frame.to_vec()],
-        BridgeMode::Responder => respond(bridge, frame)
+        BridgeMode::Responder | BridgeMode::Gateway => respond(bridge, frame)
             .map(|f| vec![f])
             .unwrap_or_default(),
     }
@@ -119,13 +124,14 @@ pub fn on_tx_with(bridge: &Bridge, frame: &[u8]) -> Vec<Vec<u8>> {
 
 // ---- Responder implementation -------------------------------------------
 
-const ETHERTYPE_ARP: u16 = 0x0806;
-const ETHERTYPE_IPV4: u16 = 0x0800;
+pub(crate) const ETHERTYPE_ARP: u16 = 0x0806;
+pub(crate) const ETHERTYPE_IPV4: u16 = 0x0800;
 const ARP_HTYPE_ETH: u16 = 0x0001;
 const ARP_PTYPE_IPV4: u16 = 0x0800;
 const ARP_OP_REQUEST: u16 = 0x0001;
 const ARP_OP_REPLY: u16 = 0x0002;
-const IP_PROTO_ICMP: u8 = 0x01;
+pub(crate) const IP_PROTO_ICMP: u8 = 0x01;
+pub(crate) const IP_PROTO_UDP: u8 = 0x11;
 const ICMP_TYPE_ECHO_REQUEST: u8 = 0x08;
 const ICMP_TYPE_ECHO_REPLY: u8 = 0x00;
 
@@ -147,7 +153,7 @@ fn respond(bridge: &Bridge, frame: &[u8]) -> Option<Vec<u8>> {
     }
     match ethertype {
         ETHERTYPE_ARP => respond_arp(bridge, src_mac, &frame[14..]),
-        ETHERTYPE_IPV4 => respond_ipv4(bridge, src_mac, &frame[14..]),
+        ETHERTYPE_IPV4 => respond_ipv4(bridge, src_mac, frame),
         _ => None,
     }
 }
@@ -196,9 +202,17 @@ fn respond_arp(bridge: &Bridge, src_mac: [u8; 6], arp: &[u8]) -> Option<Vec<u8>>
     Some(out)
 }
 
-/// IPv4 → dispatch to per-protocol handlers.  Today only ICMP
-/// echo is handled.
-fn respond_ipv4(bridge: &Bridge, src_mac: [u8; 6], ip: &[u8]) -> Option<Vec<u8>> {
+/// IPv4 → dispatch to per-protocol handlers.
+///
+/// Traffic addressed *to* `bridge.ip` is handled locally:
+///   * ICMP echo request → echo reply (any mode >= Responder)
+///
+/// Traffic addressed *through* the bridge (dst IP != bridge.ip) is
+/// forwarded:
+///   * UDP → `udp_gateway::forward_udp` (Gateway mode only)
+///   * TCP → dropped (future session)
+fn respond_ipv4(bridge: &Bridge, _src_mac: [u8; 6], full_frame: &[u8]) -> Option<Vec<u8>> {
+    let ip = full_frame.get(14..)?;
     if ip.len() < 20 {
         return None;
     }
@@ -213,18 +227,34 @@ fn respond_ipv4(bridge: &Bridge, src_mac: [u8; 6], ip: &[u8]) -> Option<Vec<u8>>
     let protocol = ip[9];
     let src_ip: [u8; 4] = ip[12..16].try_into().ok()?;
     let dst_ip: [u8; 4] = ip[16..20].try_into().ok()?;
-    if dst_ip != bridge.ip {
-        return None;
-    }
-    let payload = &ip[ihl..total_len];
-    match protocol {
-        IP_PROTO_ICMP => {
-            let icmp_reply = respond_icmp(payload)?;
-            Some(build_ipv4_packet(
-                bridge, src_mac, src_ip, IP_PROTO_ICMP, &icmp_reply,
-            ))
+
+    if dst_ip == bridge.ip {
+        // Local delivery.
+        let payload = &ip[ihl..total_len];
+        match protocol {
+            IP_PROTO_ICMP => {
+                let icmp_reply = respond_icmp(payload)?;
+                Some(build_ipv4_packet(
+                    bridge,
+                    _src_mac,
+                    src_ip,
+                    IP_PROTO_ICMP,
+                    &icmp_reply,
+                ))
+            }
+            _ => None,
         }
-        _ => None,
+    } else if bridge.mode == BridgeMode::Gateway && protocol == IP_PROTO_UDP {
+        // Route through the gateway.  udp_gateway re-parses the
+        // Ethernet frame end-to-end because it needs to populate
+        // the reply's Ethernet dst + UDP ports, and the ergonomics
+        // are cleaner that way than plumbing every field through a
+        // big struct.
+        let info = udp_gateway::parse_udp(full_frame)?;
+        let reply_payload = udp_gateway::forward_udp(&info)?;
+        Some(udp_gateway::build_udp_reply(bridge, &info, &reply_payload))
+    } else {
+        None
     }
 }
 
@@ -255,7 +285,7 @@ fn respond_icmp(icmp: &[u8]) -> Option<Vec<u8>> {
 /// Wrap `payload` in an Ethernet + IPv4 header addressed back to
 /// the requester.  Sets TTL 64, DF=0, identification = 0, and
 /// populates the IPv4 header checksum.
-fn build_ipv4_packet(
+pub(crate) fn build_ipv4_packet(
     bridge: &Bridge,
     dst_mac: [u8; 6],
     dst_ip: [u8; 4],
@@ -521,6 +551,32 @@ mod tests {
         // broadcast.
         req[0..6].copy_from_slice(&[0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
         assert!(on_tx_with(&bridge, &req).is_empty());
+    }
+
+    #[test]
+    fn gateway_dispatches_udp_through_forward_stub() {
+        // In gateway mode, a UDP packet addressed through the bridge
+        // (dst IP != bridge IP) reaches `udp_gateway::forward_udp`,
+        // which is stubbed to None on the host target.  The
+        // dispatcher must not crash and must return an empty reply
+        // list (no panic, no propagation of the stub's None as
+        // something weird).
+        let bridge = Bridge {
+            mode: BridgeMode::Gateway,
+            ..test_bridge()
+        };
+        let guest_mac = [0x02, 0, 0, 0, 0, 0x02];
+        let req = super::udp_gateway::tests::helper_udp_request(
+            guest_mac,
+            bridge.mac,
+            [192, 0, 2, 2],
+            [8, 8, 8, 8],
+            41523,
+            53,
+            &[0u8; 28],
+        );
+        let out = on_tx_with(&bridge, &req);
+        assert!(out.is_empty());
     }
 
     #[test]
