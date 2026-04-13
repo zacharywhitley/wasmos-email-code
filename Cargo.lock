@@ -450,6 +450,7 @@ dependencies = [
  "v86-devices",
  "v86-host-shim",
  "wasi",
+ "wasip3",
  "wit-bindgen-rt",
  "wstd",
 ]

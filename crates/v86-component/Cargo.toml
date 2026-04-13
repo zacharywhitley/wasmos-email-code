@@ -12,6 +12,12 @@ path = "src/main.rs"
 wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 wasi = "0.11"
 wstd = "0.6"
+# wasip3 is used from main.rs on the `wasip3` branch to attach an
+# experimental async-lifted `wasi:cli/run@0.3.*#run` export
+# alongside rust std's default sync main.  The goal is to be able
+# to `.await` wasip3 async imports without hitting the canonical
+# ABI's "cannot block a synchronous task" trap.
+wasip3 = "0.5"
 v86-core = { path = "../v86-core" }
 v86-devices = { path = "../v86-devices" }
 v86-host-shim = { path = "../v86-host-shim" }

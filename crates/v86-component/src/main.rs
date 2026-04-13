@@ -129,6 +129,53 @@ fn max_main_loop_cycles() -> u32 {
 /// short, so the guest can easily wait 100+ cycles between IRQs.
 const STUCK_CYCLE_LIMIT: u32 = 2_000;
 
+// ---- Experimental wasip3 async-lifted entry point ------------------
+//
+// Rust std's default `fn main` lowers to a synchronous
+// `wasi:cli/run@0.2.6#run` export — a sync-lifted task that's
+// forbidden from blocking on async imports (the canonical ABI
+// rule that our `forward_udp_p3` hits).  To be able to
+// `.await` `wasip3::sockets::types::UdpSocket::{send, receive}`,
+// we need an *async-lifted* export.
+//
+// The `wasip3::cli::command::Guest` trait with
+// `async fn run() -> Result<(), ()>` is exactly that — wit-bindgen
+// wraps it in `start_task` at the entry point so the task runs as
+// an async-lifted subtask, and the whole call chain below has the
+// `waitable-set.wait` permission.
+//
+// This probe adds the async export *alongside* rust std's sync
+// `main` to see (a) that the component still builds, (b) what
+// export set wasmtime sees, and (c) whether `wasmtime run` picks
+// the async one when `-S p3` is enabled.  The body intentionally
+// does almost nothing — just calls an async wasi import to prove
+// it works from this context — and then returns.
+struct V86AsyncRun;
+
+#[cfg(target_arch = "wasm32")]
+impl wasip3::exports::cli::run::Guest for V86AsyncRun {
+    async fn run() -> Result<(), ()> {
+        eprintln!("v86 wasip3: async-lifted run() entered");
+        // Probe: create a UDP socket inside the async context.
+        // This is the exact call chain that trapped from sync
+        // main — if it works here, async lifting is doing its
+        // job.
+        use wasip3::sockets::types::{IpAddressFamily, UdpSocket};
+        match UdpSocket::create(IpAddressFamily::Ipv4) {
+            Ok(_) => eprintln!("v86 wasip3: UDP socket created in async context"),
+            Err(e) => {
+                eprintln!("v86 wasip3: UDP socket create failed: {e:?}");
+                return Err(());
+            }
+        }
+        eprintln!("v86 wasip3: async probe done, returning Ok");
+        Ok(())
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+wasip3::cli::command::export!(V86AsyncRun);
+
 fn main() {
     install_panic_hook();
     v86_host_shim::link_all_stubs();
