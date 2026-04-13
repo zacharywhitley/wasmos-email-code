@@ -268,19 +268,172 @@ that needs to actually work.
   that *might* allow sync-looking code to implicitly yield.
   Haven't tried it.
 
-## Still-useful parts of the branch
+## Breaking the ABI wall: async-lifted export wraps sync body
 
-Even without the forward_udp migration, the branch already gives
-us:
+(`148d08c`, `3b25e88`)
 
-* A working `scripts/build-wasip3.sh` and `scripts/run-wasip3.sh`
-  pipeline, including the nightly-toolchain / `-Z build-std` /
-  borrowed-libc setup.
-* Proof that `wasi:sockets/types@0.3.0-rc-*` imports coexist
-  with `wasi:sockets/udp@0.2.9` in a single component.
-* A well-placed `cfg`'d module `udp_gateway_p3` that's ready to
-  become a real implementation once the sync-task-blocking
-  issue is resolved.
-* A documented trap reproduction that will save the next round
-  of experimentation a few hours of "huh, why doesn't this
-  work".
+Exporting `wasi:cli/run@0.3.0-rc-*#run` via
+`wasip3::cli::command::export!` gets us an async-lifted top-level
+task.  Wasmtime 43 with `-S p3 -W component-model-async`
+**prefers** the async-lifted export when both the sync
+`wasi:cli/run@0.2.6#run` (from rust std) and the async `@0.3.*`
+one are present in the component.  Proven at runtime — under the
+async invocation, rust std's sync main never runs.
+
+The **unexpectedly simple** part: the canonical ABI's "cannot
+block a synchronous task" rule is per-*task*, not per-*call-
+stack*.  A sync helper called from within an async-lifted task
+inherits that task's permission to invoke `waitable-set.wait`,
+even deep inside a synchronous port-I/O handler with zero
+`.await` points.
+
+The minimal migration is therefore:
+
+```rust
+impl wasip3::exports::cli::run::Guest for V86AsyncRun {
+    async fn run() -> Result<(), ()> {
+        run_v86(); // sync body — unchanged from main branch
+        Ok(())
+    }
+}
+wasip3::cli::command::export!(V86AsyncRun);
+```
+
+and wrapping the `V86AsyncRun` impl behind `#[cfg(target_env =
+"p3")]` so the wasip2 binary (same source tree) doesn't pull in
+the wasi 0.3 imports.  No interpreter refactor, no task queues,
+no yield points.  Eighty-one lines total.
+
+**Validated end-to-end** (`3b25e88`):
+
+```
+$ printf 'ifconfig eth0 10.0.0.2 netmask 255.255.255.0\n\
+  route add default gw 10.0.0.1\n\
+  nslookup example.com 8.8.8.8\nexit\n' \
+  | V86_MODE=linux V86_NE2K_BRIDGE=gateway \
+    V86_UDP_BACKEND=p3 scripts/run-wasip3.sh
+
+Server:    8.8.8.8:53
+Name:      example.com
+Address:   104.20.23.154
+Name:      example.com
+Address:   172.66.147.243
+Name:      example.com
+Address:   2606:4700:10::6814:179a
+Name:      example.com
+Address:   2606:4700:10::ac42:93f3
+```
+
+Full DNS round-trip through `wasi:sockets/udp@0.3.*` via
+`wit_bindgen::rt::async_support::block_on` inside the
+synchronous port-I/O handler, while the outer run task is
+async-lifted.
+
+## Current state
+
+On this branch:
+
+* **UDP gateway**: two backends, switchable per-run via
+  `V86_UDP_BACKEND` (unset / any → wasip2, `p3` → wasip3).
+  Both validated live.
+* **TCP gateway**: wasip2 backend only.  Still validated to
+  work on this branch (running `wget -O - http://example.com/`
+  under `scripts/run-wasip3.sh` returns real HTML from
+  Cloudflare).
+* **Clock**: instruction-counter source from main, unchanged.
+  `with_clock_frozen` is kept for parity but is effectively a
+  no-op with wasip3 — `block_on` inside the async task freezes
+  instruction retirement automatically.
+
+## Why TCP migration is *not* a one-liner like UDP
+
+The wasi 0.3 UDP surface exposes `send(list<u8>, option<addr>)`
+and `receive() -> tuple<list<u8>, addr>` — whole-datagram
+synchronous-looking signatures.  One datagram ≈ one
+`block_on(async { socket.send(bytes).await; socket.receive().await })`.
+
+The wasi 0.3 TCP surface uses **stream-based** data I/O:
+
+```wit
+send: func(data: stream<u8>) -> future<result<_, error-code>>;
+receive: func() -> tuple<stream<u8>, future<result<_, error-code>>>;
+```
+
+To send on a TCP connection you:
+
+1. Create a `wit_stream::new::<u8>() -> (StreamWriter, StreamReader)`
+2. Pass the StreamReader to `socket.send(reader)`, which
+   returns a `FutureReader<Result>` that only completes when
+   the writer side is dropped (= send half-close).
+3. Write bytes into the StreamWriter as the guest produces
+   them.
+4. When the guest closes, drop the writer so the send future
+   completes.
+
+The StreamWriter + send-future need to stay alive for the
+entire connection lifetime.  You can't `block_on(send(...))`
+because send doesn't complete until the stream ends.
+Practically the send/receive pair for one connection needs to
+be spawned as a separate async task (via
+`wit_bindgen::rt::async_support::spawn`) that keeps the
+stream plumbing going in the background while the sync
+interpreter main loop continues.
+
+## The `spawn` catch
+
+`spawn` has one important constraint: spawned tasks are polled
+within the context of the component-model async task that
+enclosed the spawn.  They **only make progress when the
+enclosing task yields**.  Our outer task is the async
+`V86AsyncRun::run()`, which calls sync `run_v86()` — which
+never yields for the duration of the interpreter loop.
+
+So for TCP-via-wasip3 to actually stream bytes, the outer task
+would need periodic yield points:
+
+```rust
+async fn run() -> Result<(), ()> {
+    // setup ...
+    loop {
+        run_v86_batch(1000_cycles);              // sync
+        wit_bindgen::rt::async_support::
+            yield_async().await;                  // let spawned tasks run
+        if reset_requested() { break; }
+    }
+    Ok(())
+}
+```
+
+That's no longer a pure "wrap sync in async" — it's an actual
+async interpreter outer shell with interleaved yield points.
+Moderate refactor, probably half a day, not a full
+rewrite.  Deferred to a future session.
+
+## Commit ledger on this branch
+
+1. `2818598` — infrastructure (nightly, build-std, scripts).
+2. `a903861` — probe proves wasi 0.2 + 0.3 coexist.
+3. `1c533f9` — live `forward_udp_p3` + reproduces ABI wall.
+4. `148d08c` — async-lifted `wasi:cli/run@0.3` breaches it.
+5. `3b25e88` — async task + sync body = working end-to-end UDP.
+
+## Where this branch leaves the main TODO list
+
+**Ready to merge** if we want wasip3 UDP alongside the proven
+wasip2 paths.  The branch doesn't break anything — all existing
+modes work on both binaries, all 30 host unit tests pass.  The
+only real cost is that the wasip3 binary requires nightly rust
++ `-Z build-std` + a symlinked `wasi-libc`.
+
+**Follow-up sessions**:
+
+1. TCP migration (see "Why TCP is not a one-liner" above) —
+   needs async interpreter outer shell and the
+   `spawn`-per-connection pattern.
+2. Drop smoltcp entirely from the TCP path.  With wasip3 +
+   spawned tasks per connection, smoltcp's in-component TCP
+   state machine might become redundant for the proxy use
+   case.  Worth revisiting.
+3. Remove `with_clock_frozen` once wasip3 is the only backend
+   — the insn counter clock naturally freezes during async
+   waits.
