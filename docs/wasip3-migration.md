@@ -167,48 +167,120 @@ the wasip3 `UdpSocket::create` and `bind` both return `Ok(())`
 from inside the guest and the component drops cleanly.  No host
 setup beyond the flag is needed.
 
-## What's next
+## The ABI wall (first serious finding from a real attempt)
 
-### The actual `forward_udp` migration
+The naive "wrap wasip3 calls in `block_on`" approach **doesn't
+work**.  We wrote a live `forward_udp_p3` that uses
+`wasip3::sockets::types::UdpSocket::{create, bind, connect, send,
+receive}` inside a
+`wit_bindgen::rt::async_support::block_on`.  It builds cleanly.
+Running it under `wasmtime -S p3 -W component-model-async`
+traps with:
 
-Write a real wasip3-based `forward_udp_p3` that sends a datagram
-and receives a reply.  Shape of the work:
+```
+wasm trap: cannot block a synchronous task before returning
 
-* wasip3's `UdpSocket::send(stream: StreamReader<u8>)` expects a
-  `wit-bindgen` StreamReader, not `&[u8]`.  We'd create a stream
-  via `wasip3::wit_stream::new::<u8>()`, write the payload to the
-  writer, drop the writer to close the stream, and pass the
-  reader to `send(...)`.  The returned `FutureReader<Result<>>`
-  is `.await`-ed inside a `wit_bindgen::rt::async_support::
-  block_on` call to get the result back into sync code.
-* Receive returns `(StreamReader<u8>, FutureReader<Result<>>)`.
-  Read the stream with a `.read(...)` loop, bounded by a timer
-  pollable, until the future resolves.
-* Replace the existing `udp_gateway::forward_udp` call in
-  `respond_ipv4` (gateway mode) with the new variant behind a
-  cargo feature flag or env var so we can A/B them.
+0xa7112 - v86!net_bridge::udp_gateway::forward_udp
+0xa6012 - v86!net_bridge::respond
+0xab131 - v86!ne2k_pci::write8
+...
+v86!_start
+0x100db9 - <unknown>!wasi:cli/run@0.2.6#run
+```
 
-### Assumptions to revisit after the migration
+### Why
 
-1. **Does the instruction-counter clock still suffice?** With
-   wasip3's `block_on` the main_loop is still sync from the
-   interpreter's point of view — during an outbound call no
-   instructions retire, so the insn clock stands still.  The
-   HALT fallback wall-clock arm might behave differently
-   because the wall-clock time spent in `block_on` can be
-   noticeably longer than in the wasip2 polling loop.
-2. **Can we drop `with_clock_frozen` entirely?**  It was there
-   to paper over wall-clock leakage from the old
-   `TIME_SCALE = 10_000` clock.  The insn-counter clock makes
-   it close to a no-op; wasip3 makes it redundant.  Probably
-   keep as intent-documentation then remove in a later pass.
-3. **Does the TCP gateway migration want smoltcp at all?**  If
-   wasip3's `TcpSocket::{listen, send, receive}` expose
-   connection acceptance as an async stream, we could drop
-   smoltcp entirely and let wasmtime do the TCP state machine.
-   Would roughly halve the LOC in `tcp_gateway.rs`.  But the
-   wasip3 `listen()` API returns a `StreamReader<TcpSocket>`
-   of new connections — it's meant for server-side accept, not
-   NAT-style hijacking, and doesn't obviously compose with the
-   "rewrite the original-dst IP into the src field" trick we
-   use today.  Needs an experiment.
+Our component's top-level export is `wasi:cli/run@0.2.6#run`,
+which is **lifted synchronously** — rust std's default main is a
+sync function, and the component model records the export as
+"this task must return without blocking on any async waitable".
+The wasip3 socket ops on the other hand are async (`async func`
+in the wit, lowered through `subtask` / `async-lower`), and
+driving them requires `waitable-set.wait`, which the canonical
+ABI explicitly forbids inside a sync task.
+
+`wit_bindgen::rt::async_support::block_on` is exactly the thing
+the canonical ABI forbids here — it polls the waitable-set from
+inside whatever task it's called from.  So the moment we try to
+`.await` an async import, we hit the trap above.
+
+### What the fix actually looks like
+
+To call async wasip3 imports, the whole component task chain from
+the top export downward has to be async-lifted.  That means
+**not using rust std's default `main` export**.  Concretely we'd
+have to:
+
+1. Define a custom wit world that exports `wasi:cli/run@0.3.*`
+   (the async version).  rust std currently only exports
+   `wasi:cli/run@0.2.6`, the sync version.
+2. Use `wit-bindgen` (at the Rust source level, not just as a
+   transitive dep) to generate the async export trait for that
+   world and implement it from our own code, replacing rust
+   std's default main plumbing.
+3. Drop `#[no_mangle] fn main()` in favour of an async entry
+   point that `.await`s straight off the top of the stack.
+4. Re-wire every other export (panic handlers, `_start`,
+   wasi-cli stdio) to work with the new async lifting.
+
+That's a meaningful refactor — probably an afternoon of work
+just to get `test` mode booting, plus another day of debugging
+async/sync interop around the interpreter main_loop (which is
+itself a sync `for cycle in 0..N` loop that we'd need to make
+`async` so yield points exist).
+
+Until we want to pay that, **wasip3 imports are decorative on
+this branch**: they compile, the component links, wasmtime
+`-S p3` instantiates it, but we can't actually *call* any async
+import from the synchronous interpreter.
+
+### Workaround still shipped on this branch
+
+`forward_udp` now reads `V86_UDP_BACKEND`:
+
+* unset or any value != `p3` → the proven wasip2 implementation
+  (still works, validated on this branch).
+* `p3` → `udp_gateway_p3::forward_udp`, which builds and
+  imports the wasi 0.3 ops correctly but traps at runtime with
+  the sync-task-blocking error above.
+
+So the A/B switch is a reproducer for the ABI wall, not a
+working alternative.  Keep `V86_UDP_BACKEND` unset for anything
+that needs to actually work.
+
+### Open questions for the next session
+
+* **Is there a "task spawn and poll later" pattern** that
+  lets a sync task kick off an async import and later check
+  whether it's done without blocking?  `wit-bindgen`'s
+  `start_task` / `spawn` look like fire-and-forget — they
+  don't give us a handle to wait on from sync code.  Worth
+  reading the canonical ABI spec more carefully for something
+  we missed.
+
+* **Does the wasi 0.3 RC cli world have a synchronous
+  equivalent** of `run`?  If not, Rust std's sync main is the
+  *only* way to export a wasi:cli component with the current
+  toolchain, and we're stuck until std's wasip3 path ships.
+
+* **Does `wasmtime -W component-model-async-stackful`** change
+  this?  There's a separate flag for stackful async lifting
+  that *might* allow sync-looking code to implicitly yield.
+  Haven't tried it.
+
+## Still-useful parts of the branch
+
+Even without the forward_udp migration, the branch already gives
+us:
+
+* A working `scripts/build-wasip3.sh` and `scripts/run-wasip3.sh`
+  pipeline, including the nightly-toolchain / `-Z build-std` /
+  borrowed-libc setup.
+* Proof that `wasi:sockets/types@0.3.0-rc-*` imports coexist
+  with `wasi:sockets/udp@0.2.9` in a single component.
+* A well-placed `cfg`'d module `udp_gateway_p3` that's ready to
+  become a real implementation once the sync-task-blocking
+  issue is resolved.
+* A documented trap reproduction that will save the next round
+  of experimentation a few hours of "huh, why doesn't this
+  work".

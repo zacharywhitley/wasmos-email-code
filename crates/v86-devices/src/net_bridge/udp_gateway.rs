@@ -190,6 +190,16 @@ pub fn build_udp_reply(bridge: &Bridge, original: &UdpFrame, payload: &[u8]) -> 
 /// so the guest just sees its DNS query time out — matching real
 /// network behaviour.
 pub fn forward_udp(info: &UdpFrame) -> Option<Vec<u8>> {
+    // Runtime switch: `V86_UDP_BACKEND=p3` routes through the
+    // experimental wasip3 implementation in `udp_gateway_p3`.
+    // Default (or any other value) keeps the proven wasip2 path.
+    // Checked on every call so the operator can toggle per-run
+    // without rebuilding — the env read is cheap.
+    #[cfg(target_arch = "wasm32")]
+    if std::env::var("V86_UDP_BACKEND").as_deref() == Ok("p3") {
+        return super::udp_gateway_p3::forward_udp(info);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     {
         // Unit tests run on the host where wasi-sockets obviously

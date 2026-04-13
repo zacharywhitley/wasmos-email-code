@@ -133,15 +133,6 @@ fn main() {
     install_panic_hook();
     v86_host_shim::link_all_stubs();
 
-    // Experimental: probe the wasip3 UDP bindings just to pull
-    // `wasi:sockets/types@0.3.*` imports into the component and
-    // verify wasmtime can satisfy them under `-S p3`.  Runs
-    // before anything else so failure is obvious, and only when
-    // V86_WASIP3_PROBE=1 is set so normal runs are unaffected.
-    if env_or("V86_WASIP3_PROBE", "0") != "0" {
-        v86_devices::net_bridge::udp_gateway_p3::probe();
-    }
-
     eprintln!(
         "v86 wasip2: allocating {} MiB of guest RAM",
         GUEST_MEMORY_SIZE >> 20,

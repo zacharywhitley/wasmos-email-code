@@ -22,6 +22,10 @@ wasip2 = "1.0"
 # poll-based surface (single `bind` / `connect` calls, stream-
 # based send/receive).
 wasip3 = "0.5"
+# futures-lite is already in the transitive dep graph via wstd;
+# we import it directly to get `future::race` for timing out
+# async `receive()` calls on the wasip3 side.
+futures-lite = "1"
 # smoltcp drives the in-bridge TCP state machine for the gateway
 # `tcp_gateway` backend — it terminates the guest's TCP segments,
 # tracks sequence numbers / windows / FIN-handshake correctly, and
