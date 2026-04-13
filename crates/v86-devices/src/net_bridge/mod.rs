@@ -29,6 +29,8 @@
 use std::sync::Mutex;
 
 pub mod tcp_gateway;
+#[cfg(target_env = "p3")]
+pub mod tcp_gateway_p3;
 pub mod udp_gateway;
 pub mod udp_gateway_p3;
 
