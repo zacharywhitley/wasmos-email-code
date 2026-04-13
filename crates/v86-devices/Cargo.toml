@@ -22,6 +22,12 @@ wasip2 = "1.0"
 # poll-based surface (single `bind` / `connect` calls, stream-
 # based send/receive).
 wasip3 = "0.5"
+# Direct dep on wit-bindgen with `async-spawn` enabled so we can
+# use `async_support::spawn` from the streaming TCP proxy.  The
+# wasip3 crate depends on wit-bindgen with only the `async`
+# feature, so spawn is otherwise compiled out.  Pinning the same
+# version ensures we use the exact build wasip3 already pulled in.
+wit-bindgen = { version = "0.54", default-features = false, features = ["async", "async-spawn"] }
 # futures-lite is already in the transitive dep graph via wstd;
 # we import it directly to get `future::race` for timing out
 # async `receive()` calls on the wasip3 side.

@@ -218,6 +218,17 @@ enum SlotState {
     /// targeting wasip3.
     #[allow(dead_code)]
     OneShot(u16, OneShotState),
+    /// Wasip3 streaming proxy mode: a background task created by
+    /// `tcp_gateway_p3::open_streaming` owns the wasi-sockets
+    /// connection and pumps bytes between it and the
+    /// `Arc<Mutex<VecDeque<u8>>>` queues in the `StreamHandle`.
+    /// On each tick `drive_streaming_slot` shuffles bytes in both
+    /// directions: guest→wasi (smoltcp recv → handle.send_buf)
+    /// and wasi→guest (handle.recv_buf → smoltcp send).  Only
+    /// compiled on the wasip3 build because the `StreamHandle`
+    /// type is itself cfg-gated.
+    #[cfg(target_env = "p3")]
+    Streaming(u16, StreamingState),
 }
 
 impl SlotState {
@@ -231,6 +242,8 @@ impl SlotState {
             SlotState::Connecting(p, _) => Some(*p),
             SlotState::Active(p, _) => Some(*p),
             SlotState::OneShot(p, _) => Some(*p),
+            #[cfg(target_env = "p3")]
+            SlotState::Streaming(p, _) => Some(*p),
         }
     }
 
@@ -241,7 +254,95 @@ impl SlotState {
             SlotState::Connecting(_, pc) => Some(pc.remote_ip),
             SlotState::Active(_, conn) => Some(conn.remote_ip),
             SlotState::OneShot(_, oneshot) => Some(oneshot.original_dst_ip),
+            #[cfg(target_env = "p3")]
+            SlotState::Streaming(_, s) => Some(s.original_dst_ip),
             _ => None,
+        }
+    }
+}
+
+/// Per-slot state for the wasip3 streaming TCP proxy.  Owns the
+/// `StreamHandle` returned by `open_streaming` for the lifetime
+/// of the connection plus the phase-tracking flags the gateway
+/// needs.
+///
+/// The streaming state machine the gateway drives:
+///
+///   1. Buffer guest request bytes from smoltcp into the handle
+///      (`append_request`) until either a CRLFCRLF terminator or
+///      a guest half-close tells us the request is ready.
+///   2. Call `start_send` once.  This is the single long
+///      `block_on` per connection — connect + send the buffered
+///      request body + grab the receive stream reader.
+///   3. Each subsequent tick, call `progress_recv_chunk` to read
+///      one RECV_CHUNK_BYTES-sized chunk from the wasi receive
+///      stream into the handle's `recv_buf`.  Each chunk costs
+///      one short `block_on`.
+///   4. Drain `recv_buf` into smoltcp's send buffer (with the
+///      same NE2000 ring back-pressure used elsewhere).
+///   5. When the wasi side reports peer-closed AND `recv_buf` is
+///      empty AND smoltcp has flushed its own send queue, call
+///      `socket.close()` so the guest sees FIN.
+#[cfg(target_env = "p3")]
+struct StreamingState {
+    original_dst_ip: [u8; 4],
+    #[allow(dead_code)]
+    original_dst_port: u16,
+    handle: super::tcp_gateway_p3::StreamHandle,
+    /// Reset by `start_send` once the request has been forwarded
+    /// to the wasi side; also set when `request_complete()` ==
+    /// true so we don't keep buffering.
+    started: bool,
+    /// True once we've called `socket.close()` to forward the
+    /// peer's FIN to the guest.  Prevents repeat closes.
+    smoltcp_closed: bool,
+    /// Buffered request bytes accumulated from smoltcp's recv
+    /// queue.  Used to decide when the request is "ready" via
+    /// CRLFCRLF / Content-Length parsing.
+    request: Vec<u8>,
+    request_content_length: Option<usize>,
+    request_body_start: Option<usize>,
+    /// Total bytes forwarded each direction — for diagnostic logs
+    /// at every 32 KiB boundary.
+    bytes_to_guest: usize,
+    bytes_to_peer: usize,
+    /// Last logged "to guest" boundary so we don't spam logs.
+    last_logged_to_guest: usize,
+}
+
+#[cfg(target_env = "p3")]
+impl StreamingState {
+    /// Maximum bytes we'll buffer on the request side before
+    /// firing `start_send` with whatever we have.
+    const REQUEST_CAP: usize = 64 * 1024;
+
+    fn append_request(&mut self, bytes: &[u8]) {
+        self.request.extend_from_slice(bytes);
+        self.bytes_to_peer += bytes.len();
+        self.handle.append_request(bytes);
+        // Re-parse for CRLFCRLF / Content-Length.  Both fields
+        // are sticky once set.
+        if self.request_body_start.is_none() {
+            if let Some(pos) = self.request.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                self.request_body_start = Some(pos + 4);
+                let headers = &self.request[..pos + 2];
+                self.request_content_length = parse_content_length(headers);
+            }
+        }
+    }
+
+    fn request_complete(&self) -> bool {
+        if self.request.len() >= Self::REQUEST_CAP {
+            return true;
+        }
+        let body_start = match self.request_body_start {
+            Some(s) => s,
+            None => return false,
+        };
+        match self.request_content_length {
+            None => true,
+            Some(n) => self.request.len() >= body_start + n,
         }
     }
 }
@@ -722,16 +823,32 @@ fn drive_slot(state: &mut State, idx: usize) {
                 return;
             }
             eprintln!(
-                "tcp-gw: slot {idx} accepted, entering wasip3 OneShot buffering for {}.{}.{}.{}:{}",
+                "tcp-gw: slot {idx} accepted, opening wasip3 streaming connection to {}.{}.{}.{}:{}",
                 original_dst_ip[0],
                 original_dst_ip[1],
                 original_dst_ip[2],
                 original_dst_ip[3],
                 original_dst_port,
             );
-            state.slots[idx].state = SlotState::OneShot(
+            let handle = super::tcp_gateway_p3::open_streaming(
+                original_dst_ip,
+                original_dst_port,
+            );
+            state.slots[idx].state = SlotState::Streaming(
                 listen_port,
-                OneShotState::new(original_dst_ip, original_dst_port),
+                StreamingState {
+                    original_dst_ip,
+                    original_dst_port,
+                    handle,
+                    started: false,
+                    smoltcp_closed: false,
+                    request: Vec::with_capacity(4096),
+                    request_content_length: None,
+                    request_body_start: None,
+                    bytes_to_guest: 0,
+                    bytes_to_peer: 0,
+                    last_logged_to_guest: 0,
+                },
             );
             return;
         }
@@ -798,9 +915,12 @@ fn drive_slot(state: &mut State, idx: usize) {
         }
     }
 
-    // 4. OneShot (wasip3 path): drain smoltcp recv into the
-    //    request buffer, fire `fetch_oneshot` when the request is
-    //    complete, push response into smoltcp send, and close.
+    // 4. OneShot (wasip3 path, deprecated): drain smoltcp recv into
+    //    the request buffer, fire `fetch_oneshot` when the request
+    //    is complete, push response into smoltcp send, and close.
+    //    No longer entered by the SYN-accept code (replaced by
+    //    Streaming) but kept compiled so the host unit tests for
+    //    `OneShotState` still link.
     #[cfg(target_env = "p3")]
     if matches!(state.slots[idx].state, SlotState::OneShot(_, _)) {
         let mut should_release = false;
@@ -813,6 +933,27 @@ fn drive_slot(state: &mut State, idx: usize) {
         }
         if should_release {
             eprintln!("tcp-gw: slot {idx} OneShot closed, releasing");
+            state.release_slot(idx);
+        }
+    }
+
+    // 5. Streaming (wasip3 path): pump bytes between smoltcp and
+    //    the wasip3 background task in both directions.  The real
+    //    wasi-sockets work happens in the spawned task; this
+    //    function just shuffles bytes between the two queues and
+    //    smoltcp's send/recv buffers.
+    #[cfg(target_env = "p3")]
+    if matches!(state.slots[idx].state, SlotState::Streaming(_, _)) {
+        let mut should_release = false;
+        drive_streaming_slot(state, idx, &mut should_release);
+        if matches!(
+            state.sockets.get::<tcp::Socket>(state.slots[idx].handle).state(),
+            tcp::State::Closed | tcp::State::TimeWait
+        ) {
+            should_release = true;
+        }
+        if should_release {
+            eprintln!("tcp-gw: slot {idx} Streaming closed, releasing");
             state.release_slot(idx);
         }
     }
@@ -1200,6 +1341,150 @@ fn drive_oneshot_slot(state: &mut State, idx: usize, should_release: &mut bool) 
 
     // 5. Put the state back so the next tick sees updated state.
     state.slots[idx].state = SlotState::OneShot(port, oneshot);
+}
+
+/// Per-tick driver for the wasip3 streaming proxy.  Walks the
+/// phased state machine that lives inside `StreamingState` and
+/// the `StreamHandle`:
+///
+///   1. Buffer guest request bytes from smoltcp into
+///      `streaming.request`; re-parse for CRLFCRLF /
+///      Content-Length each time.
+///   2. When the request looks complete (or guest half-closes),
+///      call `handle.start_send()` exactly once.  This is the
+///      single long `block_on` per connection — connect + send
+///      the request body + grab the receive stream reader.
+///   3. On every subsequent tick call `handle.progress_recv_chunk
+///      ()` — one short `block_on` that reads up to
+///      RECV_CHUNK_BYTES into `handle.recv_buf`.
+///   4. Drain `handle.recv_buf` into smoltcp's send buffer with
+///      NE2000 ring back-pressure.
+///   5. Once the wasi side reports peer-closed AND `recv_buf` is
+///      drained AND smoltcp has flushed its send queue, call
+///      `socket.close()` so the guest sees FIN.
+#[cfg(target_env = "p3")]
+fn drive_streaming_slot(state: &mut State, idx: usize, should_release: &mut bool) {
+    let (port, mut streaming) =
+        match std::mem::replace(&mut state.slots[idx].state, SlotState::Idle) {
+            SlotState::Streaming(p, s) => (p, s),
+            other => {
+                state.slots[idx].state = other;
+                return;
+            }
+        };
+
+    let socket = state.sockets.get_mut::<tcp::Socket>(state.slots[idx].handle);
+
+    // 1. Guest → wasi: buffer smoltcp recv into the request
+    //    buffer.  We keep buffering until the request is complete
+    //    or the guest half-closes; only then do we kick off the
+    //    one-shot connect+send.
+    if !streaming.started && socket.can_recv() {
+        let mut tmp = [0u8; 4096];
+        if let Ok(n) = socket.recv_slice(&mut tmp) {
+            if n > 0 {
+                streaming.append_request(&tmp[..n]);
+            }
+        }
+    }
+
+    // 2. Decide whether to fire start_send.
+    let guest_half_closed = matches!(socket.state(), tcp::State::CloseWait);
+    if !streaming.started && (streaming.request_complete() || guest_half_closed) {
+        streaming.started = true;
+        eprintln!(
+            "tcp-gw: slot {idx} Streaming firing start_send ({} request bytes, content_length={:?})",
+            streaming.request.len(),
+            streaming.request_content_length,
+        );
+        if !streaming.handle.start_send() {
+            eprintln!("tcp-gw: slot {idx} Streaming start_send failed, aborting");
+            socket.abort();
+            *should_release = true;
+            return;
+        }
+    }
+
+    // 3. If we're in receiving phase, do one chunk read.  Each
+    //    read is a short block_on bounded by the time it takes
+    //    one chunk to arrive from the peer.
+    if streaming.started && !streaming.handle.is_peer_closed() && !streaming.handle.is_failed() {
+        streaming.handle.progress_recv_chunk();
+    }
+    if streaming.handle.is_failed() {
+        eprintln!("tcp-gw: slot {idx} Streaming recv failed, aborting");
+        socket.abort();
+        *should_release = true;
+        return;
+    }
+
+    // 4. Wasi → guest: drain handle.recv_buf into smoltcp send.
+    //    Same back-pressure as the OneShot drain — we never push
+    //    more bytes into smoltcp than the NE2000 ring can absorb.
+    const RING_HEADROOM_BYTES: usize = 2 * 1024;
+    while socket.may_send() {
+        let space = socket.send_capacity().saturating_sub(socket.send_queue());
+        if space == 0 {
+            break;
+        }
+        if crate::ne2k_pci::rx_ring_free_bytes() < RING_HEADROOM_BYTES {
+            break;
+        }
+        let chunk: Vec<u8> = {
+            let mut q = streaming.handle.recv_buf.lock().unwrap();
+            if q.is_empty() {
+                Vec::new()
+            } else {
+                let n = q.len().min(space);
+                q.drain(..n).collect()
+            }
+        };
+        if chunk.is_empty() {
+            break;
+        }
+        match socket.send_slice(&chunk) {
+            Ok(n) if n > 0 => {
+                streaming.bytes_to_guest += n;
+            }
+            Ok(_) => break,
+            Err(e) => {
+                eprintln!("tcp-gw: slot {idx} Streaming send_slice err: {e:?}");
+                break;
+            }
+        }
+    }
+    if streaming.bytes_to_guest / (32 * 1024)
+        > streaming.last_logged_to_guest / (32 * 1024)
+    {
+        eprintln!(
+            "tcp-gw: slot {idx} Streaming → guest {} bytes (send_queue={}, recv_pending={})",
+            streaming.bytes_to_guest,
+            socket.send_queue(),
+            streaming.handle.recv_buf.lock().unwrap().len(),
+        );
+        streaming.last_logged_to_guest = streaming.bytes_to_guest;
+    }
+
+    // 5. Once the wasi side has finished AND we've drained the
+    //    last byte AND smoltcp has flushed its send queue, close
+    //    our side so the guest sees the peer's FIN.
+    let wasi_closed = streaming.handle.is_peer_closed();
+    let recv_drained = streaming.handle.recv_buf.lock().unwrap().is_empty();
+    if wasi_closed
+        && recv_drained
+        && !streaming.smoltcp_closed
+        && socket.send_queue() == 0
+    {
+        eprintln!(
+            "tcp-gw: slot {idx} Streaming done (→guest {} bytes, →peer {} bytes), closing",
+            streaming.bytes_to_guest, streaming.bytes_to_peer,
+        );
+        socket.close();
+        streaming.smoltcp_closed = true;
+    }
+
+    // 6. Put the state back so the next tick sees updated state.
+    state.slots[idx].state = SlotState::Streaming(port, streaming);
 }
 
 /// Is `ip` an address that Linux's rp_filter would reject as a
