@@ -28,3 +28,26 @@ rustflags = [
     "-C", "link-arg=--no-stack-first",
     "-C", "link-arg=--global-base=4096",
 ]
+
+# wasip3 target — experimental.  Rust's nightly toolchain knows
+# about the triple but ships no prebuilt `rust-std` for it, so we
+# need `-Z build-std` at cargo invocation time.  The wasi-libc
+# objects (crt1-command.o, libc.a) are borrowed from wasip2 via
+# a symlink at:
+#
+#   ~/.rustup/toolchains/nightly-*/lib/rustlib/wasm32-wasip3/lib/
+#       self-contained -> ../../wasm32-wasip2/lib/self-contained
+#
+# Build with:
+#
+#   cargo build --release \
+#       --target wasm32-wasip3 \
+#       -Z build-std=std,panic_abort \
+#       -p v86-component
+#
+# (The `+nightly` prefix is unnecessary because rust-toolchain.toml
+# pins nightly for this branch.)  Runtime needs `wasmtime -S p3`
+# for the WASIp3 host APIs.  `build-std` is *not* set globally in
+# this config file — it would force every wasip2 build to
+# recompile std too, which is slow.  Use `scripts/build-wasip3.sh`
+# or pass `-Z build-std=std,panic_abort` on the command line.
