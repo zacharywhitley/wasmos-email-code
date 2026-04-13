@@ -98,9 +98,20 @@ use super::Bridge;
 /// browser-like workload (HTTP + HTTPS + a couple extras).
 const SLOT_POOL_SIZE: usize = 8;
 
-/// Size of each smoltcp Tcp socket's rx/tx buffer.  64 KiB is
-/// comfortable for HTTP responses; larger downloads get chunked.
-const SOCKET_BUFFER_BYTES: usize = 64 * 1024;
+/// Size of each smoltcp Tcp socket's rx buffer (guest → host
+/// direction).  64 KiB matches the standard TCP receive window.
+const SOCKET_RX_BUFFER_BYTES: usize = 64 * 1024;
+
+/// Size of each smoltcp Tcp socket's tx buffer (host → guest
+/// direction).  Sized to fit comfortably inside the NE2000 RX
+/// ring (16 KiB, ~10 frames at 1500 bytes), so that smoltcp
+/// physically cannot have more bytes in flight than the guest's
+/// NIC can accept.  Without this cap, smoltcp would happily
+/// fill its 64 KiB tx buffer and emit ~44 segments in one poll,
+/// overflowing the NE2000 ring; ~440 frames got dropped on a
+/// 190 KiB download in earlier testing.  12 KiB ≈ 8 segments at
+/// MSS 1460, leaving headroom inside the ring.
+const SOCKET_TX_BUFFER_BYTES: usize = 12 * 1024;
 
 /// Internal smoltcp Device that buffers Ethernet frames in / out.
 /// Frames pushed via `inject` come from the ne2k TXP path; frames
@@ -199,9 +210,13 @@ enum SlotState {
     /// half-closes its write side, we invoke
     /// `tcp_gateway_p3::fetch_oneshot` with the buffered bytes,
     /// stream the response back through smoltcp's send buffer,
-    /// and close our end.  Only reachable when `target_env="p3"`
-    /// AND `V86_TCP_BACKEND=p3`.
-    #[cfg(target_env = "p3")]
+    /// and close our end.  Only *entered* when
+    /// `target_env="p3"` AND `V86_TCP_BACKEND=p3` — but the
+    /// variant itself is always compiled so host tests can
+    /// exercise the pure-data helpers (`OneShotState`,
+    /// `parse_content_length`, `is_martian_src`) without
+    /// targeting wasip3.
+    #[allow(dead_code)]
     OneShot(u16, OneShotState),
 }
 
@@ -215,7 +230,6 @@ impl SlotState {
             SlotState::Listening(p) => Some(*p),
             SlotState::Connecting(p, _) => Some(*p),
             SlotState::Active(p, _) => Some(*p),
-            #[cfg(target_env = "p3")]
             SlotState::OneShot(p, _) => Some(*p),
         }
     }
@@ -226,7 +240,6 @@ impl SlotState {
         match self {
             SlotState::Connecting(_, pc) => Some(pc.remote_ip),
             SlotState::Active(_, conn) => Some(conn.remote_ip),
-            #[cfg(target_env = "p3")]
             SlotState::OneShot(_, oneshot) => Some(oneshot.original_dst_ip),
             _ => None,
         }
@@ -234,7 +247,9 @@ impl SlotState {
 }
 
 /// Buffered-request state for the wasip3 one-shot path.
-#[cfg(target_env = "p3")]
+/// Always compiled (not gated) so host unit tests can exercise
+/// the pure-data helpers without targeting wasip3.
+#[allow(dead_code)]
 struct OneShotState {
     /// Original destination IP the guest addressed the SYN to —
     /// extracted from smoltcp's `local_endpoint()` at accept time
@@ -244,16 +259,44 @@ struct OneShotState {
     original_dst_ip: [u8; 4],
     original_dst_port: u16,
     /// Request bytes accumulated from smoltcp's recv buffer so
-    /// far.  Capped at 64 KiB — longer requests get the fetch
-    /// fired early with whatever we have.
+    /// far.  Capped at [`OneShotState::REQUEST_CAP`] — longer
+    /// requests get the fetch fired early with whatever we have.
     request: Vec<u8>,
+    /// Content-Length value parsed from the request headers, if
+    /// present.  `Some(n)` means "the request body is exactly n
+    /// bytes long, wait for all of them before firing".  `None`
+    /// means "no body; fire on CRLFCRLF".
+    request_content_length: Option<usize>,
+    /// Byte offset where the header/body boundary starts
+    /// (`header_end + 4`).  Only set once we've seen CRLFCRLF.
+    request_body_start: Option<usize>,
     /// True once we've actually called `fetch_oneshot` — prevents
     /// firing the request twice for the same connection.
     fetched: bool,
+    /// Reply bytes waiting to be streamed into smoltcp's send
+    /// buffer.  We can't push an arbitrarily-large reply into
+    /// smoltcp in one go because smoltcp's per-socket send
+    /// buffer is 64 KiB — larger replies would get truncated.
+    /// Instead we stash the full reply here after `fetch_oneshot`
+    /// returns, then drain as much as `send_capacity()` allows
+    /// on each subsequent tick.  Once `pending_reply` is empty
+    /// AND we've transferred all bytes, we call `socket.close()`
+    /// to initiate FIN.
+    pending_reply: std::collections::VecDeque<u8>,
+    /// Total size of the original reply, for diagnostic logging.
+    reply_total: usize,
+    /// How many bytes we've actually pushed into smoltcp so far.
+    reply_pushed: usize,
+    /// True once we've called `socket.close()` — prevents repeat
+    /// close attempts on subsequent ticks.
+    closed: bool,
 }
 
-#[cfg(target_env = "p3")]
+#[allow(dead_code)]
 impl OneShotState {
+    /// Maximum bytes we'll buffer before firing the request with
+    /// whatever we have.  Matches the smoltcp recv buffer (64 KiB)
+    /// so we can't out-buffer smoltcp.
     const REQUEST_CAP: usize = 64 * 1024;
 
     fn new(dst_ip: [u8; 4], dst_port: u16) -> Self {
@@ -261,22 +304,100 @@ impl OneShotState {
             original_dst_ip: dst_ip,
             original_dst_port: dst_port,
             request: Vec::with_capacity(4096),
+            request_content_length: None,
+            request_body_start: None,
             fetched: false,
+            pending_reply: std::collections::VecDeque::new(),
+            reply_total: 0,
+            reply_pushed: 0,
+            closed: false,
         }
     }
 
-    /// True if the buffered request looks complete — either we've
-    /// seen the HTTP header terminator or the request buffer is
-    /// at the cap.  Cheap substring search; fine for small HTTP
-    /// requests which is the only case this path handles.
+    /// Re-parse the buffered request each time new bytes arrive,
+    /// populating `request_body_start` the first time we see the
+    /// CRLFCRLF header terminator and `request_content_length`
+    /// from any `Content-Length:` header we find.  Both fields
+    /// are sticky — once set, subsequent calls leave them alone.
+    fn update_parse(&mut self) {
+        if self.request_body_start.is_none() {
+            if let Some(pos) = self
+                .request
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+            {
+                self.request_body_start = Some(pos + 4);
+                // Parse Content-Length out of the header bytes.
+                // Case-insensitive match; value is the rightmost
+                // digit-run before the CRLF on that line.
+                let headers = &self.request[..pos + 2];
+                self.request_content_length = parse_content_length(headers);
+            }
+        }
+    }
+
+    /// True if the buffered request looks complete enough to
+    /// fire.  The decision depends on whether the request has a
+    /// body:
+    ///   * no CRLFCRLF yet → not complete (keep buffering).
+    ///   * CRLFCRLF but no `Content-Length` → complete (bodyless
+    ///     GET/HEAD/OPTIONS/etc.).
+    ///   * CRLFCRLF + `Content-Length: N` → complete when the
+    ///     buffer holds at least `body_start + N` bytes.
+    ///   * buffer at REQUEST_CAP → force complete (avoid
+    ///     indefinite buffering).
     fn request_complete(&self) -> bool {
         if self.request.len() >= Self::REQUEST_CAP {
             return true;
         }
-        self.request
-            .windows(4)
-            .any(|w| w == b"\r\n\r\n")
+        let body_start = match self.request_body_start {
+            Some(s) => s,
+            None => return false,
+        };
+        match self.request_content_length {
+            None => true,
+            Some(n) => self.request.len() >= body_start + n,
+        }
     }
+
+    /// True if all response bytes have been pushed into smoltcp's
+    /// send buffer and we can initiate the close handshake.
+    fn reply_drained(&self) -> bool {
+        self.pending_reply.is_empty() && self.fetched
+    }
+}
+
+/// Case-insensitive parse of `Content-Length: N` out of an HTTP
+/// request header block.  Returns `None` if the header is absent
+/// or malformed.  Always compiled so host tests can exercise it.
+#[allow(dead_code)]
+fn parse_content_length(headers: &[u8]) -> Option<usize> {
+    // Split on CRLF, look for a line starting with "content-length:"
+    // (case-insensitive).  Strip whitespace around the value and
+    // parse as decimal.
+    const NEEDLE: &[u8] = b"content-length:";
+    for line in headers.split(|&b| b == b'\n') {
+        let line = match line.strip_suffix(b"\r") {
+            Some(s) => s,
+            None => line,
+        };
+        if line.len() < NEEDLE.len() {
+            continue;
+        }
+        let (name, value) = line.split_at(NEEDLE.len());
+        // ASCII-lowercase the name and compare.
+        let mut name_lower = [0u8; NEEDLE.len()];
+        for (i, b) in name.iter().enumerate() {
+            name_lower[i] = b.to_ascii_lowercase();
+        }
+        if name_lower != NEEDLE {
+            continue;
+        }
+        let value = value.trim_ascii();
+        let s = std::str::from_utf8(value).ok()?;
+        return s.parse::<usize>().ok();
+    }
+    None
 }
 
 struct Slot {
@@ -386,8 +507,8 @@ impl State {
         let mut sockets = SocketSet::new(Vec::new());
         let mut slots = Vec::with_capacity(SLOT_POOL_SIZE);
         for _ in 0..SLOT_POOL_SIZE {
-            let rx_buf = tcp::SocketBuffer::new(vec![0u8; SOCKET_BUFFER_BYTES]);
-            let tx_buf = tcp::SocketBuffer::new(vec![0u8; SOCKET_BUFFER_BYTES]);
+            let rx_buf = tcp::SocketBuffer::new(vec![0u8; SOCKET_RX_BUFFER_BYTES]);
+            let tx_buf = tcp::SocketBuffer::new(vec![0u8; SOCKET_TX_BUFFER_BYTES]);
             let sock = tcp::Socket::new(rx_buf, tx_buf);
             let handle = sockets.add(sock);
             slots.push(Slot {
@@ -572,6 +693,34 @@ fn drive_slot(state: &mut State, idx: usize) {
 
         #[cfg(target_env = "p3")]
         if std::env::var("V86_TCP_BACKEND").as_deref() == Ok("p3") {
+            // Martian-packet guard: the guest is running Linux
+            // with rp_filter enabled, which rejects any SYN-ACK
+            // whose source IP is in a subnet that doesn't match
+            // the routing-table expectation for the interface
+            // the packet arrived on.  Loopback (127.0.0.0/8) is
+            // the classic case — we can't send a SYN-ACK claiming
+            // src=127.0.0.1 on eth0 because Linux expects that
+            // address to arrive on `lo`.  Multicast / broadcast
+            // / any-host (0.0.0.0) are similarly bogus.  Refuse
+            // to enter OneShot mode in those cases; the
+            // smoltcp socket gets aborted so the guest sees a
+            // connection-refused instead of a silent hang.
+            if is_martian_src(original_dst_ip) {
+                eprintln!(
+                    "tcp-gw: slot {idx} refusing wasip3 OneShot to martian dst {}.{}.{}.{}:{} — guest would reject the SYN-ACK via rp_filter",
+                    original_dst_ip[0],
+                    original_dst_ip[1],
+                    original_dst_ip[2],
+                    original_dst_ip[3],
+                    original_dst_port,
+                );
+                state
+                    .sockets
+                    .get_mut::<tcp::Socket>(state.slots[idx].handle)
+                    .abort();
+                state.release_slot(idx);
+                return;
+            }
             eprintln!(
                 "tcp-gw: slot {idx} accepted, entering wasip3 OneShot buffering for {}.{}.{}.{}:{}",
                 original_dst_ip[0],
@@ -915,8 +1064,11 @@ fn drive_oneshot_slot(state: &mut State, idx: usize, should_release: &mut bool) 
 
     let socket = state.sockets.get_mut::<tcp::Socket>(handle);
 
-    // 1. Drain whatever the guest has sent so far.
-    while socket.can_recv() {
+    // 1. Drain whatever the guest has sent so far into the
+    //    per-slot request buffer, and re-run the header parser
+    //    so `request_content_length` + `request_body_start` are
+    //    populated as soon as the full header block arrives.
+    while socket.can_recv() && !oneshot.fetched {
         let mut buf = [0u8; 4096];
         let n = match socket.recv_slice(&mut buf) {
             Ok(n) => n,
@@ -933,16 +1085,21 @@ fn drive_oneshot_slot(state: &mut State, idx: usize, should_release: &mut bool) 
             break;
         }
     }
+    if !oneshot.fetched {
+        oneshot.update_parse();
+    }
 
     // 2. If the request looks complete and we haven't already
     //    issued the fetch, do it now.  The guest "half-closing"
-    //    its side (smoltcp going CloseWait) is also a trigger.
+    //    its side (smoltcp going CloseWait) is also a trigger
+    //    for bodyless requests that haven't hit CRLFCRLF yet.
     let guest_closed = matches!(socket.state(), tcp::State::CloseWait);
     let fire = !oneshot.fetched && (oneshot.request_complete() || guest_closed);
     if fire {
         eprintln!(
-            "tcp-gw: slot {idx} OneShot firing fetch_oneshot ({} request bytes)",
+            "tcp-gw: slot {idx} OneShot firing fetch_oneshot ({} request bytes, content_length={:?})",
             oneshot.request.len(),
+            oneshot.request_content_length,
         );
         oneshot.fetched = true;
         let request = std::mem::take(&mut oneshot.request);
@@ -953,49 +1110,114 @@ fn drive_oneshot_slot(state: &mut State, idx: usize, should_release: &mut bool) 
         ) {
             Some(reply) => {
                 eprintln!(
-                    "tcp-gw: slot {idx} OneShot received {} reply bytes, enqueueing",
+                    "tcp-gw: slot {idx} OneShot received {} reply bytes, buffering for streaming",
                     reply.len(),
                 );
-                // Push the reply into smoltcp's send buffer in
-                // send_capacity-sized chunks.  If the reply is
-                // larger than the send buffer (64 KiB), we drop
-                // the overflow — the browser got a truncated
-                // page, which is better than a hang.
-                let mut offset = 0;
-                while offset < reply.len() && socket.may_send() {
-                    let space = socket.send_capacity().saturating_sub(socket.send_queue());
-                    if space == 0 {
-                        eprintln!(
-                            "tcp-gw: slot {idx} smoltcp send buffer full, dropping {} remaining reply bytes",
-                            reply.len() - offset,
-                        );
-                        break;
-                    }
-                    let end = (offset + space).min(reply.len());
-                    match socket.send_slice(&reply[offset..end]) {
-                        Ok(n) => offset += n,
-                        Err(e) => {
-                            eprintln!(
-                                "tcp-gw: slot {idx} smoltcp send_slice err: {e:?}"
-                            );
-                            break;
-                        }
-                    }
-                }
-                // Close our end so the guest receives FIN and
-                // the download terminates cleanly.
-                socket.close();
+                oneshot.reply_total = reply.len();
+                oneshot.pending_reply = reply.into();
             }
             None => {
                 eprintln!("tcp-gw: slot {idx} OneShot fetch returned None, aborting");
                 socket.abort();
                 *should_release = true;
+                state.slots[idx].state = SlotState::OneShot(port, oneshot);
+                return;
             }
         }
     }
 
-    // 3. Put the state back so the next tick sees updated state.
+    // 3. Drain `pending_reply` into smoltcp's send buffer.
+    //    smoltcp's tx buffer is sized (`SOCKET_TX_BUFFER_BYTES`)
+    //    to fit inside the NE2000 RX ring, so we can safely push
+    //    as much as smoltcp will accept on each tick — the buffer
+    //    itself is the throttle.  The guest ACKs bytes as it
+    //    reads them, freeing space on subsequent ticks, so
+    //    arbitrarily-large responses stream cleanly without
+    //    overflowing the NIC's ring.
+    let before_pushed = oneshot.reply_pushed;
+    while oneshot.fetched && !oneshot.pending_reply.is_empty() && socket.may_send() {
+        let space = socket.send_capacity().saturating_sub(socket.send_queue());
+        if space == 0 {
+            break; // try again next tick after the guest ACKs
+        }
+        // VecDeque -> contiguous slice via as_slices; drain the
+        // front slice first.
+        let (front, _) = oneshot.pending_reply.as_slices();
+        let take = front.len().min(space);
+        if take == 0 {
+            break;
+        }
+        match socket.send_slice(&front[..take]) {
+            Ok(n) if n > 0 => {
+                oneshot.pending_reply.drain(..n);
+                oneshot.reply_pushed += n;
+            }
+            Ok(_) => break,
+            Err(e) => {
+                eprintln!("tcp-gw: slot {idx} smoltcp send_slice err: {e:?}");
+                break;
+            }
+        }
+    }
+    // Log whenever we push a meaningful amount so the operator
+    // can see the stream draining; first push always logs, then
+    // only at ~every 32 KiB boundary so huge downloads don't
+    // spam the log.
+    if oneshot.fetched
+        && oneshot.reply_pushed > before_pushed
+        && (before_pushed == 0
+            || oneshot.reply_pushed / (32 * 1024) > before_pushed / (32 * 1024))
+    {
+        eprintln!(
+            "tcp-gw: slot {idx} OneShot pushed {} / {} bytes (send_queue={}, pending={})",
+            oneshot.reply_pushed,
+            oneshot.reply_total,
+            socket.send_queue(),
+            oneshot.pending_reply.len(),
+        );
+    }
+
+    // 4. Once we've pushed every pending reply byte into smoltcp
+    //    AND smoltcp has actually flushed them (send_queue back
+    //    to 0), close our side so the guest sees FIN.
+    if oneshot.reply_drained() && !oneshot.closed && socket.send_queue() == 0 {
+        eprintln!(
+            "tcp-gw: slot {idx} OneShot done ({}/{} bytes pushed), closing",
+            oneshot.reply_pushed, oneshot.reply_total,
+        );
+        socket.close();
+        oneshot.closed = true;
+    }
+
+    // 5. Put the state back so the next tick sees updated state.
     state.slots[idx].state = SlotState::OneShot(port, oneshot);
+}
+
+/// Is `ip` an address that Linux's rp_filter would reject as a
+/// martian packet if it arrived on eth0?  We use this to refuse
+/// OneShot-mode SYNs destined for loopback, multicast, or
+/// 0.0.0.0 — the SYN-ACK would get dropped by the guest kernel
+/// and the guest would wedge retransmitting forever.  Always
+/// compiled so host tests can exercise it.
+#[allow(dead_code)]
+fn is_martian_src(ip: [u8; 4]) -> bool {
+    // 127.0.0.0/8 — loopback
+    if ip[0] == 127 {
+        return true;
+    }
+    // 0.0.0.0/8 — unspecified / this network
+    if ip[0] == 0 {
+        return true;
+    }
+    // 224.0.0.0/4 — multicast
+    if ip[0] >= 224 && ip[0] <= 239 {
+        return true;
+    }
+    // 240.0.0.0/4 — reserved / experimental
+    if ip[0] >= 240 {
+        return true;
+    }
+    false
 }
 
 /// Walk every frame smoltcp emitted and rewrite the IPv4 source
@@ -1202,5 +1424,68 @@ mod tests {
         frame[12..14].copy_from_slice(&0x86DDu16.to_be_bytes()); // IPv6
         let out = on_frame(&bridge, &frame);
         assert!(out.is_empty());
+    }
+
+    // ---- OneShot helpers (wasip3 path) -----------------
+
+    #[test]
+    fn parse_content_length_finds_value_in_standard_header() {
+        let h = b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 42\r\n";
+        assert_eq!(parse_content_length(h), Some(42));
+    }
+
+    #[test]
+    fn parse_content_length_is_case_insensitive() {
+        let h = b"POST / HTTP/1.1\r\nHost: example.com\r\ncontent-length: 17\r\n";
+        assert_eq!(parse_content_length(h), Some(17));
+        let h2 = b"POST / HTTP/1.1\r\nHost: example.com\r\nCONTENT-LENGTH: 9\r\n";
+        assert_eq!(parse_content_length(h2), Some(9));
+    }
+
+    #[test]
+    fn parse_content_length_absent_returns_none() {
+        let h = b"GET / HTTP/1.1\r\nHost: example.com\r\n";
+        assert_eq!(parse_content_length(h), None);
+    }
+
+    #[test]
+    fn oneshot_request_complete_respects_content_length() {
+        let mut s = OneShotState::new([1, 2, 3, 4], 80);
+        s.request.extend_from_slice(
+            b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 6\r\n\r\nHELL",
+        );
+        s.update_parse();
+        // Headers parsed, but we only have 4 body bytes of 6 —
+        // request should NOT be complete yet.
+        assert_eq!(s.request_content_length, Some(6));
+        assert!(s.request_body_start.is_some());
+        assert!(!s.request_complete());
+        // Add the remaining 2 body bytes.
+        s.request.extend_from_slice(b"O!");
+        assert!(s.request_complete());
+    }
+
+    #[test]
+    fn oneshot_request_complete_fires_on_crlfcrlf_without_body() {
+        let mut s = OneShotState::new([1, 2, 3, 4], 80);
+        s.request
+            .extend_from_slice(b"GET / HTTP/1.0\r\nHost: x\r\n\r\n");
+        s.update_parse();
+        assert_eq!(s.request_content_length, None);
+        assert!(s.request_complete());
+    }
+
+    #[test]
+    fn is_martian_src_recognises_loopback_and_multicast() {
+        assert!(is_martian_src([127, 0, 0, 1]));
+        assert!(is_martian_src([127, 255, 255, 254]));
+        assert!(is_martian_src([0, 0, 0, 0]));
+        assert!(is_martian_src([224, 0, 0, 1])); // multicast
+        assert!(is_martian_src([239, 255, 255, 255])); // multicast top
+        assert!(is_martian_src([255, 255, 255, 255])); // reserved
+        assert!(!is_martian_src([192, 168, 1, 52]));
+        assert!(!is_martian_src([8, 8, 8, 8]));
+        assert!(!is_martian_src([10, 0, 0, 1]));
+        assert!(!is_martian_src([172, 16, 0, 1]));
     }
 }

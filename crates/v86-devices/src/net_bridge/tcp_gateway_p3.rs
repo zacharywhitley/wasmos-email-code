@@ -50,9 +50,15 @@ use wasip3::wit_bindgen::rt::async_support::block_on;
 use wasip3::wit_stream;
 
 /// Maximum bytes we'll accept from a single remote before
-/// truncating.  Tuned for small HTML pages like the ones
-/// `example.com` serves.
-const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+/// truncating.  We buffer the entire response in memory inside
+/// `block_on` before handing it to the caller, so the cap limits
+/// peak memory per concurrent one-shot.  2 MiB is enough for
+/// moderate HTML / JSON responses without letting a misbehaving
+/// server exhaust memory.  The caller (`drive_oneshot_slot`)
+/// then streams the buffered bytes into smoltcp's send buffer
+/// across many ticks, so the per-smoltcp-socket 64 KiB send
+/// buffer is no longer a ceiling on delivered response size.
+const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 /// Perform a one-shot TCP fetch: open a connection to
 /// `(dst_ip, dst_port)`, send `request` as a single write, drain
