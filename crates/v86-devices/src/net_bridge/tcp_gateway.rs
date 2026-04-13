@@ -278,6 +278,20 @@ struct StreamingState {
     /// to the wasi side; also set when `request_complete()` ==
     /// true so we don't keep buffering.
     started: bool,
+    /// True once we've called `handle.signal_guest_closed` so we
+    /// don't spam the wasi side with repeated FIN notifications.
+    guest_close_signaled: bool,
+    /// True once the guest has finished sending the request and
+    /// we can safely call `progress_recv_chunk` (which would
+    /// otherwise block forever waiting for response bytes the
+    /// peer hasn't sent yet because the peer is still draining
+    /// our send side).  Derived from Content-Length accounting
+    /// + guest half-close + absence of a Content-Length header.
+    send_done: bool,
+    /// Running total of request body bytes forwarded to the wasi
+    /// writer — used to compare against Content-Length to decide
+    /// when send is done.
+    body_forwarded: usize,
     /// True once we've called `socket.close()` to forward the
     /// peer's FIN to the guest.  Prevents repeat closes.
     smoltcp_closed: bool,
@@ -705,6 +719,9 @@ fn drive_slot(state: &mut State, idx: usize) {
                     original_dst_port,
                     handle,
                     started: false,
+                    guest_close_signaled: false,
+                    send_done: false,
+                    body_forwarded: 0,
                     smoltcp_closed: false,
                     request: Vec::with_capacity(4096),
                     request_content_length: None,
@@ -1012,20 +1029,22 @@ fn shuffle_slot(_state: &mut State, _idx: usize, _should_release: &mut bool) {
 /// the `StreamHandle`:
 ///
 ///   1. Buffer guest request bytes from smoltcp into
-///      `streaming.request`; re-parse for CRLFCRLF /
+///      `streaming.request` (pre-start); re-parse for CRLFCRLF /
 ///      Content-Length each time.
 ///   2. When the request looks complete (or guest half-closes),
-///      call `handle.start_send()` exactly once.  This is the
-///      single long `block_on` per connection — connect + send
-///      the request body + grab the receive stream reader.
-///   3. On every subsequent tick call `handle.progress_recv_chunk
-///      ()` — one short `block_on` that reads up to
-///      RECV_CHUNK_BYTES into `handle.recv_buf`.
-///   4. Drain `handle.recv_buf` into smoltcp's send buffer with
+///      call `handle.start_send()` exactly once.  Connect +
+///      initial request send in a single `block_on`.
+///   3. Post-start: drain smoltcp recv into `handle.send_buf`
+///      (for ongoing uploads) and call `progress_send_chunk` to
+///      write those bytes into the wasi stream writer.
+///   4. Call `handle.progress_recv_chunk` to pull one peer chunk
+///      into `handle.recv_buf`.
+///   5. Drain `handle.recv_buf` into smoltcp's send buffer with
 ///      NE2000 ring back-pressure.
-///   5. Once the wasi side reports peer-closed AND `recv_buf` is
-///      drained AND smoltcp has flushed its send queue, call
-///      `socket.close()` so the guest sees FIN.
+///   6. On guest CloseWait, call `signal_guest_closed` so the
+///      next `progress_send_chunk` cleanly drops the writer.
+///   7. Once peer has closed, recv_buf is drained, and smoltcp
+///      has flushed its send queue, call `socket.close()`.
 #[cfg(target_env = "p3")]
 fn drive_streaming_slot(state: &mut State, idx: usize, should_release: &mut bool) {
     let (port, mut streaming) =
@@ -1039,10 +1058,10 @@ fn drive_streaming_slot(state: &mut State, idx: usize, should_release: &mut bool
 
     let socket = state.sockets.get_mut::<tcp::Socket>(state.slots[idx].handle);
 
-    // 1. Guest → wasi: buffer smoltcp recv into the request
-    //    buffer.  We keep buffering until the request is complete
-    //    or the guest half-closes; only then do we kick off the
-    //    one-shot connect+send.
+    // 1. Guest → wasi: pre-start buffering.  While we haven't
+    //    yet kicked off the connect, collect guest bytes into
+    //    `streaming.request` so we can decide when the HTTP
+    //    request is complete (CRLFCRLF / Content-Length).
     if !streaming.started && socket.can_recv() {
         let mut tmp = [0u8; 4096];
         if let Ok(n) = socket.recv_slice(&mut tmp) {
@@ -1061,22 +1080,102 @@ fn drive_streaming_slot(state: &mut State, idx: usize, should_release: &mut bool
             streaming.request.len(),
             streaming.request_content_length,
         );
+        // Account for body bytes sent inside start_send (headers
+        // don't count — only the body past `request_body_start`).
+        if let Some(body_start) = streaming.request_body_start {
+            streaming.body_forwarded =
+                streaming.request.len().saturating_sub(body_start);
+        }
         if !streaming.handle.start_send() {
             eprintln!("tcp-gw: slot {idx} Streaming start_send failed, aborting");
             socket.abort();
             *should_release = true;
             return;
         }
+        // If there's no Content-Length (bodyless GET, HEAD, or
+        // chunked transfer), or if we've already shipped the full
+        // body inside start_send, mark the send direction done so
+        // the next tick can start reading the response.
+        let full_body_sent = match streaming.request_content_length {
+            None => true,
+            Some(n) => streaming.body_forwarded >= n,
+        };
+        if full_body_sent {
+            streaming.send_done = true;
+        }
     }
 
-    // 3. If we're in receiving phase, do one chunk read.  Each
-    //    read is a short block_on bounded by the time it takes
-    //    one chunk to arrive from the peer.
-    if streaming.started && !streaming.handle.is_peer_closed() && !streaming.handle.is_failed() {
-        streaming.handle.progress_recv_chunk();
+    // 3. Post-start send path: drain smoltcp recv into
+    //    `handle.send_buf`, bounded by the soft cap so a slow
+    //    peer back-pressures smoltcp instead of ballooning
+    //    memory.  Then push up to one chunk through the wasi
+    //    writer via `progress_send_chunk`.
+    if streaming.started
+        && !streaming.handle.is_peer_closed()
+        && !streaming.handle.is_failed()
+    {
+        // Drain smoltcp recv.
+        while socket.can_recv() {
+            let pending = streaming.handle.send_buf.lock().unwrap().len();
+            if pending >= super::tcp_gateway_p3::SEND_BUF_SOFT_CAP {
+                break;
+            }
+            let budget = super::tcp_gateway_p3::SEND_BUF_SOFT_CAP - pending;
+            let mut tmp = [0u8; 4096];
+            let n = match socket.recv_slice(&mut tmp[..budget.min(4096)]) {
+                Ok(n) => n,
+                Err(e) => {
+                    eprintln!("tcp-gw: slot {idx} Streaming post-start recv err: {e:?}");
+                    break;
+                }
+            };
+            if n == 0 {
+                break;
+            }
+            streaming.handle.send_buf.lock().unwrap().extend(&tmp[..n]);
+            streaming.bytes_to_peer += n;
+        }
+        // Push one chunk to the peer and account for forwarded
+        // body bytes — once we've shipped the full Content-Length
+        // we flip `send_done` and stop calling progress_send_chunk
+        // (except to drop the writer on guest FIN).
+        if !streaming.send_done {
+            let written = streaming.handle.progress_send_chunk();
+            streaming.body_forwarded += written;
+            let full_body_sent = match streaming.request_content_length {
+                None => streaming.handle.send_buf.lock().unwrap().is_empty(),
+                Some(n) => streaming.body_forwarded >= n,
+            };
+            if full_body_sent {
+                eprintln!(
+                    "tcp-gw: slot {idx} Streaming send done ({} body bytes forwarded)",
+                    streaming.body_forwarded,
+                );
+                streaming.send_done = true;
+            }
+        }
+        // Guest half-close → tell the spawned state machine to
+        // drop the writer on its next tick.  Also marks send_done
+        // as a belt-and-braces measure for Content-Length-less
+        // requests.
+        if guest_half_closed && !streaming.guest_close_signaled {
+            eprintln!("tcp-gw: slot {idx} Streaming guest FIN, signaling half-close");
+            streaming.handle.signal_guest_closed();
+            streaming.guest_close_signaled = true;
+            streaming.send_done = true;
+        }
+        // Pull one chunk from the peer — but ONLY once the send
+        // direction is done, because `progress_recv_chunk` does a
+        // blocking `block_on` on the wasi stream reader and the
+        // peer won't send any response bytes until it has drained
+        // our entire request.  Calling it too early deadlocks the
+        // interpreter forever.
+        if streaming.send_done {
+            streaming.handle.progress_recv_chunk();
+        }
     }
     if streaming.handle.is_failed() {
-        eprintln!("tcp-gw: slot {idx} Streaming recv failed, aborting");
+        eprintln!("tcp-gw: slot {idx} Streaming failed, aborting");
         socket.abort();
         *should_release = true;
         return;

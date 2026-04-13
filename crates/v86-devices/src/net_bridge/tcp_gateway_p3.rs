@@ -57,27 +57,36 @@ use wasip3::wit_stream;
 /// is a comfortable middle ground for HTTP-shaped traffic.
 const RECV_CHUNK_BYTES: usize = 8 * 1024;
 
+/// How many bytes to write to the wasi send stream per tick.
+/// Matches RECV_CHUNK_BYTES for symmetry and keeps each per-tick
+/// block_on bounded.
+const SEND_CHUNK_BYTES: usize = 8 * 1024;
+
+/// Soft cap on the gateway-side `send_buf` size.  If the wasi
+/// writer can't keep up (slow peer, tight flow control) the
+/// gateway stops draining smoltcp's recv buffer once this limit
+/// is hit — smoltcp in turn advertises a smaller window to the
+/// guest, so back-pressure flows all the way to the emulated
+/// TCP stack.  64 KiB is enough to amortize bursts without
+/// risking OOM on misbehaving peers.
+pub const SEND_BUF_SOFT_CAP: usize = 64 * 1024;
+
 /// Phase the streaming connection is currently in.
 enum StreamPhase {
-    /// Gateway is still buffering guest request bytes; nothing has
-    /// happened on the wasi side yet.  Transition to
-    /// `ConnectingAndSending` once the gateway calls
-    /// `start_send` with the full request body.
+    /// Gateway hasn't yet asked us to connect.  Set by `new`
+    /// and flipped to `Streaming` by `start_send`.
     NotStarted,
-    /// `progress_connect_and_send` is mid-flight — connect failed
-    /// or hasn't been attempted yet.  Currently only used as a
-    /// transient state; the function either succeeds (→ Receiving)
-    /// or fails (→ Failed).
-    #[allow(dead_code)]
-    ConnectingAndSending,
-    /// Connection established and request sent; reading response
-    /// chunks into `recv_buf` one block_on at a time.
-    Receiving,
-    /// Peer closed the receive side; nothing more to do on the
-    /// wasi side.  Gateway drains `recv_buf` and closes its
-    /// smoltcp socket.
+    /// Both send and receive halves are active.  `progress_send_
+    /// chunk` drains `send_buf` into the wasi writer; `progress_
+    /// recv_chunk` pulls chunks from the wasi reader into
+    /// `recv_buf`.  Transition to `PeerClosed` when the reader
+    /// returns `Dropped`, or to `Failed` on any error.
+    Streaming,
+    /// Peer closed the receive side.  The writer may still be
+    /// live if the gateway has more bytes to send, but once the
+    /// guest FINs we drop the writer and await the send future.
     PeerClosed,
-    /// Setup or read error; gateway should abort the smoltcp
+    /// Setup or I/O error; gateway should abort the smoltcp
     /// socket so the guest sees RST.
     Failed,
 }
@@ -94,6 +103,11 @@ pub struct StreamHandle {
     /// without holding the inner-state lock during a smoltcp
     /// `send_slice` call.
     pub recv_buf: Arc<Mutex<VecDeque<u8>>>,
+    /// Bytes the guest has written, waiting to be forwarded to
+    /// the peer.  The gateway appends from smoltcp recv; the
+    /// `progress_send_chunk` helper drains into the wasi writer.
+    /// Soft-capped at `SEND_BUF_SOFT_CAP`.
+    pub send_buf: Arc<Mutex<VecDeque<u8>>>,
     /// Set when `inner.phase` reaches `PeerClosed` *and*
     /// `recv_buf` is empty — i.e. we have nothing left to give
     /// the guest and the gateway can FIN the smoltcp socket.
@@ -102,35 +116,55 @@ pub struct StreamHandle {
 
 /// Inner state held under the StreamHandle's mutex.
 ///
-/// `wasip3::sockets::types::TcpSocket` and the wit-bindgen
-/// stream reader are not `Send`, but wasm32 is single-threaded,
-/// so the `Send` bound on `Mutex` is satisfied vacuously by our
-/// runtime.  We hand-roll an `unsafe impl Send` to silence the
-/// compiler — wasm has no real threads so there is no actual
-/// data race risk here.
+/// `wasip3::sockets::types::TcpSocket`, the wit-bindgen stream
+/// reader, the stream writer, and the send future are not
+/// `Send`, but wasm32 is single-threaded so the `Send` bound on
+/// `Mutex` is satisfied vacuously by our runtime.  We hand-roll
+/// an `unsafe impl Send` to silence the compiler — wasm has no
+/// real threads so there is no actual data race risk here.
 struct StreamInner {
     phase: StreamPhase,
     dst_ip: [u8; 4],
     dst_port: u16,
-    /// Buffered guest request body waiting for `start_send` /
-    /// the connect+send block_on.  Once consumed it's empty.
-    request: Vec<u8>,
-    /// Set after `progress_connect_and_send` succeeds.  The
-    /// reader is what `progress_recv_chunk` calls `.read()` on
-    /// each tick.  Wrapped in `Option` so we can `take()` it
-    /// during phase transitions and `drop` cleanly on Failed.
+    /// Buffered guest request bytes that arrived BEFORE
+    /// `start_send` was called.  Fed into the writer as the
+    /// first write after connect.
+    initial_request: Vec<u8>,
+    /// The wasi stream reader for the peer's send half.
+    /// Consumed one chunk per tick by `progress_recv_chunk`.
+    /// Option so we can `take()` it across block_on boundaries.
     recv_reader: Option<wasip3::wit_bindgen::rt::async_support::StreamReader<u8>>,
+    /// The wasi stream writer for our send half.  Kept alive
+    /// across ticks so `progress_send_chunk` can feed more
+    /// bytes into it.  Dropped by `signal_guest_closed` when
+    /// the guest FINs.
+    send_writer: Option<wasip3::wit_bindgen::rt::async_support::StreamWriter<u8>>,
+    /// Future that resolves when the wasi host has finished
+    /// draining the send stream (i.e. when the writer is
+    /// dropped and all queued bytes have been flushed).
+    /// Awaited by `signal_guest_closed`.
+    send_future: Option<
+        wasip3::wit_bindgen::rt::async_support::FutureReader<
+            Result<(), wasip3::sockets::types::ErrorCode>,
+        >,
+    >,
+    /// True once the gateway has called `signal_guest_closed`.
+    /// The next `progress_send_chunk` drops the writer and
+    /// awaits the send future.
+    guest_half_closed: bool,
     /// We hold the TcpSocket alive for the duration of the
     /// connection.  Dropping it drops the wasi handle, which
     /// closes the connection on the host side.
     sock: Option<TcpSocket>,
-    /// Total bytes received from the peer — diagnostics only.
+    /// Total bytes forwarded each direction — diagnostic only.
     bytes_received: usize,
+    bytes_sent: usize,
 }
 
 // SAFETY: wasm32 is single-threaded; the `!Send` types we hold
-// (TcpSocket, StreamReader) are only ever accessed from the same
-// component instance which has no real concurrency.
+// (TcpSocket, StreamReader, StreamWriter, FutureReader) are
+// only ever accessed from the same component instance which has
+// no real concurrency.
 unsafe impl Send for StreamInner {}
 
 impl StreamHandle {
@@ -140,45 +174,52 @@ impl StreamHandle {
                 phase: StreamPhase::NotStarted,
                 dst_ip,
                 dst_port,
-                request: Vec::new(),
+                initial_request: Vec::new(),
                 recv_reader: None,
+                send_writer: None,
+                send_future: None,
+                guest_half_closed: false,
                 sock: None,
                 bytes_received: 0,
+                bytes_sent: 0,
             }),
             recv_buf: Arc::new(Mutex::new(VecDeque::new())),
+            send_buf: Arc::new(Mutex::new(VecDeque::new())),
             closed: AtomicBool::new(false),
         }
     }
 
-    /// Append guest request bytes.  Buffered until `start_send`
-    /// is called, at which point they're sent as a single write.
+    /// Append guest request bytes to the pre-start buffer.
+    /// Gateway calls this while collecting the initial request
+    /// body (CRLFCRLF / Content-Length window).  After
+    /// `start_send` has been called, further guest bytes should
+    /// go into `send_buf` instead.
     pub fn append_request(&self, bytes: &[u8]) {
         let mut inner = self.inner.lock().unwrap();
-        inner.request.extend_from_slice(bytes);
+        inner.initial_request.extend_from_slice(bytes);
     }
 
     /// Phase A: open the wasi-tcp connection, send the buffered
-    /// request body, and stash the receive stream reader for
-    /// future ticks.  Blocks the interpreter for the duration of
-    /// the round-trip — for a local server that's microseconds,
-    /// for a real internet host typically 50-200 ms.  Returns
-    /// `true` on success, `false` on failure (state transitions
-    /// to `Failed` in that case).
+    /// initial request, and stash the receive stream reader AND
+    /// the send writer for future ticks.  Unlike the previous
+    /// one-shot flavor this does NOT drop the writer — the
+    /// gateway keeps streaming more bytes through it via
+    /// `progress_send_chunk` until the guest half-closes.
+    /// Blocks the interpreter for the round-trip duration +
+    /// initial request-body send — on the order of one RTT
+    /// plus flow-control.  Returns `true` on success.
     pub fn start_send(&self) -> bool {
         let mut inner = self.inner.lock().unwrap();
         if !matches!(inner.phase, StreamPhase::NotStarted) {
-            return true; // already started
+            return true;
         }
         let dst_ip = inner.dst_ip;
         let dst_port = inner.dst_port;
-        let request = std::mem::take(&mut inner.request);
-        // Drop the lock before block_on so the future can call
-        // back into our methods if needed (it doesn't today, but
-        // future proofing).
+        let request = std::mem::take(&mut inner.initial_request);
         drop(inner);
 
         eprintln!(
-            "tcp-gw-p3: streaming start {}.{}.{}.{}:{} ({} request bytes)",
+            "tcp-gw-p3: streaming start {}.{}.{}.{}:{} ({} initial request bytes)",
             dst_ip[0], dst_ip[1], dst_ip[2], dst_ip[3], dst_port, request.len(),
         );
 
@@ -198,31 +239,35 @@ impl StreamHandle {
                 .await
                 .map_err(|e| format!("connect: {e:?}"))?;
 
-            // Send the request body as a single stream write.
+            // Attach a writer + reader pair for the send half.
+            // DON'T drop the writer — we'll keep feeding it on
+            // later ticks.
             let (mut writer, reader) = wit_stream::new::<u8>();
             let send_future = sock.send(reader);
-            let leftover = writer.write_all(request).await;
-            if !leftover.is_empty() {
-                return Err(format!("write_all left {} bytes", leftover.len()));
+            if !request.is_empty() {
+                let leftover = writer.write_all(request).await;
+                if !leftover.is_empty() {
+                    return Err(format!(
+                        "initial write_all left {} bytes",
+                        leftover.len(),
+                    ));
+                }
             }
-            drop(writer);
-            send_future
-                .await
-                .map_err(|e| format!("send_future: {e:?}"))?;
 
-            // Hand back the receive reader for subsequent
-            // `read()` calls in `progress_recv_chunk`.
+            // Receive reader for subsequent `read()` calls.
             let (recv_reader, _recv_done) = sock.receive();
-            Ok::<_, String>((sock, recv_reader))
+            Ok::<_, String>((sock, writer, send_future, recv_reader))
         });
 
         let mut inner = self.inner.lock().unwrap();
         match result {
-            Ok((sock, recv_reader)) => {
-                eprintln!("tcp-gw-p3: streaming connected and request sent");
+            Ok((sock, writer, send_future, recv_reader)) => {
+                eprintln!("tcp-gw-p3: streaming connected and initial request sent");
                 inner.sock = Some(sock);
+                inner.send_writer = Some(writer);
+                inner.send_future = Some(send_future);
                 inner.recv_reader = Some(recv_reader);
-                inner.phase = StreamPhase::Receiving;
+                inner.phase = StreamPhase::Streaming;
                 true
             }
             Err(e) => {
@@ -233,18 +278,14 @@ impl StreamHandle {
         }
     }
 
-    /// Phase B: read up to one chunk from the stored stream
-    /// reader and append it to `recv_buf`.  Returns the number
-    /// of bytes pushed into `recv_buf` (0 if the stream had
-    /// nothing for us this tick or has closed).
-    ///
-    /// Each call wraps a single `read()` in its own `block_on`,
-    /// so the interpreter only freezes for as long as one chunk
-    /// takes to arrive on the wire — bounded by network latency,
-    /// not by total response size.
+    /// Phase B (recv): read up to one chunk from the stored
+    /// stream reader and append it to `recv_buf`.  Each call
+    /// wraps a single `read()` in its own `block_on`, so the
+    /// interpreter only freezes for one chunk's worth of
+    /// network latency.
     pub fn progress_recv_chunk(&self) -> usize {
         let mut inner = self.inner.lock().unwrap();
-        if !matches!(inner.phase, StreamPhase::Receiving) {
+        if !matches!(inner.phase, StreamPhase::Streaming) {
             return 0;
         }
         let mut reader = match inner.recv_reader.take() {
@@ -284,6 +325,90 @@ impl StreamHandle {
             }
         }
         n
+    }
+
+    /// Phase B (send): drain up to SEND_CHUNK_BYTES from
+    /// `send_buf` and write them through the stored stream
+    /// writer.  Does nothing if the gateway hasn't queued any
+    /// bytes yet, or if we're past Streaming.  If
+    /// `guest_half_closed` is set and `send_buf` is empty, this
+    /// is also where we drop the writer and await the send
+    /// future — that's the clean send half-close.
+    pub fn progress_send_chunk(&self) -> usize {
+        let mut inner = self.inner.lock().unwrap();
+        if !matches!(inner.phase, StreamPhase::Streaming | StreamPhase::PeerClosed) {
+            return 0;
+        }
+        // Drain up to SEND_CHUNK_BYTES from send_buf.
+        let chunk: Vec<u8> = {
+            let mut q = self.send_buf.lock().unwrap();
+            if q.is_empty() {
+                Vec::new()
+            } else {
+                let n = q.len().min(SEND_CHUNK_BYTES);
+                q.drain(..n).collect()
+            }
+        };
+
+        let should_half_close = inner.guest_half_closed && chunk.is_empty();
+        let writer_opt = inner.send_writer.take();
+        drop(inner);
+
+        let (writer_opt, written) = if let Some(mut writer) = writer_opt {
+            if !chunk.is_empty() {
+                let n = chunk.len();
+                let leftover = block_on(async move {
+                    let leftover = writer.write_all(chunk).await;
+                    (writer, leftover)
+                });
+                let (writer, leftover) = leftover;
+                if !leftover.is_empty() {
+                    eprintln!(
+                        "tcp-gw-p3: streaming write_all left {} bytes",
+                        leftover.len(),
+                    );
+                }
+                (Some(writer), n - leftover.len())
+            } else if should_half_close {
+                // Guest closed and we've drained everything:
+                // drop the writer to signal EOF and await the
+                // send future to confirm the flush.
+                let send_future_opt = {
+                    let mut inner = self.inner.lock().unwrap();
+                    inner.send_future.take()
+                };
+                drop(writer);
+                if let Some(send_future) = send_future_opt {
+                    let res = block_on(async move { send_future.await });
+                    match res {
+                        Ok(()) => {
+                            eprintln!("tcp-gw-p3: streaming send half closed cleanly");
+                        }
+                        Err(e) => {
+                            eprintln!("tcp-gw-p3: streaming send future err: {e:?}");
+                        }
+                    }
+                }
+                (None, 0)
+            } else {
+                (Some(writer), 0)
+            }
+        } else {
+            (None, 0)
+        };
+
+        let mut inner = self.inner.lock().unwrap();
+        inner.send_writer = writer_opt;
+        inner.bytes_sent += written;
+        written
+    }
+
+    /// Tell the handle that the guest has closed its send half.
+    /// The next `progress_send_chunk` that finds `send_buf`
+    /// empty will drop the writer and await the send future.
+    pub fn signal_guest_closed(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.guest_half_closed = true;
     }
 
     pub fn is_failed(&self) -> bool {
