@@ -939,7 +939,7 @@ fn try_load_file(label: &str, path: &str) -> Option<Vec<u8>> {
 const DEFAULT_NETBOOT_CACHE: &str = "/assets/netboot";
 
 /// Resolve an artifact referenced by an iPXE script's `kernel` /
-/// `initrd` directive into bytes.  Handles three name shapes:
+/// `initrd` directive into bytes.  Handles four name shapes:
 ///
 ///   * `bzImage`   → reads from `V86_BZIMAGE` (default
 ///                   `/assets/buildroot-bzimage68.bin`).  This is the
@@ -948,21 +948,18 @@ const DEFAULT_NETBOOT_CACHE: &str = "/assets/netboot";
 ///   * `initramfs` → synthesises an in-process cpio archive from
 ///                   `V86_BUSYBOX` (same as linux mode).
 ///   * `http://`,
-///     `https://`  → strips the scheme and host, joins the remaining
-///                   path onto `V86_NETBOOT_CACHE`, reads the file.
-///                   This is a cache-based HTTP stub — the real
-///                   network stack is still deferred, but iPXE
-///                   scripts with URL-style directives work today
-///                   as long as the artifacts are pre-fetched into
-///                   the cache directory.
+///     `https://`  → cache-first: strip the scheme and host, join the
+///                   remaining path onto `V86_NETBOOT_CACHE`, read the
+///                   file if it exists.  On cache miss fall through to
+///                   a real HTTP GET via `wasi:http/outgoing-handler`
+///                   (wstd) and, on success, persist the fetched bytes
+///                   back into the cache so subsequent boots are
+///                   fast.  Setting `V86_NETBOOT_ALLOW_HTTP=0` disables
+///                   the fetch fall-through for offline / deterministic
+///                   runs.
 ///   * anything
 ///     else         → reads the name as a plain preopen-relative
 ///                   path, same as the v1 behavior.
-///
-/// Wasi-http TODO: when the component switches to a world that
-/// imports `wasi:http/outgoing-handler`, the http/https arms
-/// should fall through to a real GET when the cache miss, with
-/// the cache acting as a persistent layer on top.
 fn resolve_netboot_artifact(
     label: &str,
     name: &str,
@@ -987,13 +984,87 @@ fn resolve_netboot_artifact(
             cache_root.trim_end_matches('/'),
             path.trim_start_matches('/'),
         );
+        if let Ok(bytes) = std::fs::read(&joined) {
+            eprintln!(
+                "v86 wasip2: netboot URL {:?} → cache hit {:?} ({} bytes)",
+                name,
+                joined,
+                bytes.len(),
+            );
+            return Ok(bytes);
+        }
         eprintln!(
-            "v86 wasip2: netboot URL {:?} → cache hit {:?}",
+            "v86 wasip2: netboot URL {:?} → cache miss at {:?}",
             name, joined,
         );
-        return Ok(load_file(label, &joined));
+        let allow_http = env_or("V86_NETBOOT_ALLOW_HTTP", "1");
+        if allow_http == "0" {
+            return Err(format!(
+                "cache miss for {} and V86_NETBOOT_ALLOW_HTTP=0 disables \
+                 wasi-http fall-through; pre-populate {}",
+                name, joined,
+            ));
+        }
+        eprintln!("v86 wasip2: fetching {:?} via wasi-http", name);
+        let bytes = http_get(name)?;
+        eprintln!(
+            "v86 wasip2: fetched {} bytes from {:?}",
+            bytes.len(),
+            name,
+        );
+        // Best-effort cache write.  Failures don't abort the boot —
+        // the next run will just re-fetch.  Create parent directories
+        // as needed so the first fetch under a fresh cache root works.
+        if let Some(parent) = std::path::Path::new(&joined).parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::write(&joined, &bytes) {
+            Ok(()) => eprintln!("v86 wasip2: cached to {:?}", joined),
+            Err(e) => eprintln!(
+                "v86 wasip2: cache write to {:?} failed: {} (non-fatal)",
+                joined, e,
+            ),
+        }
+        return Ok(bytes);
     }
     Ok(load_file(label, name))
+}
+
+/// Fetch a URL via `wasi:http/outgoing-handler`, returning the full
+/// response body as bytes.  Uses `wstd`'s async HTTP client under
+/// `wstd::runtime::block_on` because main.rs is synchronous — the
+/// netboot arm is the only caller and happens once at startup.
+///
+/// Errors are mapped to `String` for the resolver's uniform error
+/// path.  Non-success HTTP statuses (e.g. 404) are reported as
+/// errors with the status code included.
+fn http_get(url: &str) -> Result<Vec<u8>, String> {
+    use wstd::http::{Body, BodyExt, Client, Request};
+
+    wstd::runtime::block_on(async {
+        let client = Client::new();
+        let uri: wstd::http::Uri =
+            url.parse().map_err(|e| format!("parse {url}: {e}"))?;
+        let request = Request::builder()
+            .uri(uri)
+            .body(Body::empty())
+            .map_err(|e| format!("build request {url}: {e}"))?;
+        let response = client
+            .send(request)
+            .await
+            .map_err(|e| format!("send {url}: {e}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("HTTP {} for {}", status, url));
+        }
+        let body = response
+            .into_body()
+            .into_boxed_body()
+            .collect()
+            .await
+            .map_err(|e| format!("collect body {url}: {e}"))?;
+        Ok(body.to_bytes().to_vec())
+    })
 }
 
 /// If `name` looks like an `http://host/path` or `https://host/path`

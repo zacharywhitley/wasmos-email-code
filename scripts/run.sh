@@ -27,7 +27,12 @@ while IFS='=' read -r k v; do
     env_args+=(--env "$k=$v")
 done < <(env)
 
+# -S http enables wasi:http/outgoing-handler so V86_MODE=netboot can
+# fetch iPXE-referenced artifacts from real URLs on cache miss.  No
+# other V86_MODE touches wasi-http, so the flag is harmless for
+# non-netboot runs.
 exec wasmtime run \
+    -S http \
     --dir="$REPO_ROOT::/" \
     "${env_args[@]}" \
     "$WASM" \
