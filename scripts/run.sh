@@ -13,10 +13,10 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-WASM="$REPO_ROOT/target/wasm32-wasip1/release/v86.wasm"
+WASM="$REPO_ROOT/target/wasm32-wasip2/release/v86.wasm"
 
 if [[ ! -f "$WASM" ]]; then
-    echo "build the component first: cargo build --package v86-component --target wasm32-wasip1 --release" >&2
+    echo "build the component first: cargo build --package v86-component --target wasm32-wasip2 --release" >&2
     exit 1
 fi
 

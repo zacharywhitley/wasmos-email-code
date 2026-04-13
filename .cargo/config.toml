@@ -1,27 +1,28 @@
-# Upstream v86's Rust core hardcodes raw pointers to low wasm linear-memory
-# addresses (reg8..reg32 at 64, memory_size at 812, ..., highest at ~1152) for
-# CPU state. Those addresses must not collide with rustc's own data section,
-# so the wasm linker needs to place globals above the reserved region.
-# Upstream builds with `--import-table --global-base=4096`; we only need the
-# --global-base half since there's no JIT table sharing in the wasip2 build.
+# Primary build target is wasm32-wasip2.  rustc's wasip2 std emits a native
+# component with wasi:cli@0.2.x imports directly — no `wasm-tools component
+# new` step required.  Its default std layout already places static data
+# above v86's hardcoded pointer region (reg8..reg32 at 64, memory_size at
+# 812, highest at ~1152), so no custom linker flags are needed for wasip2.
+# Adding --global-base=4096 / --no-stack-first via a homebrew wasm-ld
+# override actively breaks componentization — wasmtime then complains about
+# mismatched wasi:clocks versions because the adapter's version mapping
+# depends on rustc's stock linker invocation.
 #
-# cargo-component compiles to wasm32-wasip1 as an intermediate target before
-# componentizing into wasm32-wasip2, so the flag is applied to wasip1.
-
-[target.wasm32-wasip1]
-# v86's Rust core hardcodes raw pointers to low wasm linear-memory addresses
-# (reg8..reg32 at 64, memory_size at 812, highest at ~1152) for CPU state.
-# Those addresses must not collide with rustc's own data section OR the
-# stack, so we tell wasm-ld to:
+# The wasm32-wasip1 section below is kept for back-compat with the old
+# module-style build.  wasip1 *does* need the custom linker flags because
+# upstream v86's Rust core hardcodes raw pointers to low wasm linear-memory
+# addresses and rustc's wasip1 std places static data low enough to collide
+# with them:
 #   * --global-base=4096  reserve 0..4096 for v86's hardcoded pointers
-#   * --no-stack-first    place the stack AFTER static data (default in rust
-#                         is --stack-first, which would park the 1 MiB stack
-#                         at address 0 and immediately corrupt reg8..reg32
-#                         on the first function call)
+#   * --no-stack-first    place the stack AFTER static data (rustc's default
+#                         --stack-first parks the 1 MiB stack at address 0
+#                         and immediately corrupts reg8..reg32).
 #
 # --no-stack-first requires LLD >= 22.1, newer than rustc 1.93's bundled
-# rust-lld (LLD 21.1.8). We point the linker at Homebrew's wasm-ld, which
+# rust-lld (LLD 21.1.8), so we point wasip1 at Homebrew's wasm-ld, which
 # also understands the `-flavor wasm` prefix rustc prepends.
+
+[target.wasm32-wasip1]
 linker = "/opt/homebrew/bin/wasm-ld"
 rustflags = [
     "-C", "link-arg=--no-stack-first",
