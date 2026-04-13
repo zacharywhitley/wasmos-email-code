@@ -221,11 +221,6 @@ pub fn forward_udp(info: &UdpFrame) -> Option<Vec<u8>> {
         use wasip2::sockets::udp::OutgoingDatagram;
         use wasip2::sockets::udp_create_socket::create_udp_socket;
 
-        // Freeze the virtual clock around the whole wasi-sockets
-        // transaction so the wall-clock time spent waiting for DNS
-        // replies doesn't amplify via `TIME_SCALE` and trip guest
-        // userspace timeouts.
-        return crate::clock::with_clock_frozen(|| {
         let network = instance_network();
         let sock = match create_udp_socket(IpAddressFamily::Ipv4) {
             Ok(s) => s,
@@ -332,7 +327,6 @@ pub fn forward_udp(info: &UdpFrame) -> Option<Vec<u8>> {
                 None
             }
         }
-        });
     }
 }
 

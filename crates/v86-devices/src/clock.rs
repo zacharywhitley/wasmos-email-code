@@ -89,16 +89,3 @@ pub fn now_ms() -> f64 {
     state.virt_ms
 }
 
-/// Run `f` with the virtual clock "frozen" across a wasi-sockets
-/// call.  With the instruction-counter source this is nearly a no-op
-/// (no instructions run during a blocked host call, so the clock
-/// naturally stays still), but we keep the helper for parity with
-/// earlier revisions and for intent-documentation at call sites.
-/// We also re-anchor `last_wall` on exit so a long host call
-/// doesn't trigger a big HALT fallback on the next `now_ms` read.
-pub fn with_clock_frozen<R>(f: impl FnOnce() -> R) -> R {
-    let r = f();
-    let mut state = STATE.lock().unwrap();
-    state.last_wall = Some(Instant::now());
-    r
-}

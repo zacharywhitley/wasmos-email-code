@@ -652,11 +652,36 @@ fn run_v86() {
         let mut stuck_cycles: u32 = 0;
         let mut last_report_cycle: u32 = 0;
         let mut last_report_ip: i32 = -1;
+        // Post-exit detection: once we've seen the kernel execute
+        // (EIP in Linux's usual kernel virtual address range
+        // 0xc000_0000+), any later drop of EIP below 0x0100_0000
+        // means the CPU triple-faulted or `panic=-1` reset itself
+        // and is now looping in the BIOS shadow region at
+        // 0x000f_0000..0x0010_0000.  We treat that as a clean exit
+        // instead of letting the loop run to `max_main_loop_cycles`.
+        let mut was_in_kernel = false;
+        const KERNEL_MIN: i32 = 0xc000_0000u32 as i32;
+        const POST_RESET_MAX: i32 = 0x0100_0000;
         for cycle in 0..max_main_loop_cycles() {
             if v86_devices::stubs::RESET_REQUESTED.load(Ordering::Relaxed) {
                 eprintln!(
                     "v86 wasip2: cycle {}: guest requested reset (port 0xCF9) — stopping",
                     cycle,
+                );
+                break;
+            }
+            // Detect post-panic BIOS-shadow loop: the kernel triple-
+            // faulted / `panic=-1`'d back to reset, the CPU jumped
+            // to the reset vector, and we're now cycling through
+            // 0xf1000..0x100000 forever.  The instruction counter
+            // still advances, so the stuck-cycle detector above
+            // doesn't catch it.  Bail as soon as we see EIP drop
+            // back below the "anything could be user/kernel" line
+            // after having executed real kernel code.
+            if was_in_kernel && last_ip >= 0 && last_ip < POST_RESET_MAX {
+                eprintln!(
+                    "v86 wasip2: cycle {}: post-panic reset loop detected (EIP {:#010x}) — stopping",
+                    cycle, last_ip,
                 );
                 break;
             }
@@ -666,6 +691,12 @@ fn run_v86() {
             poll_stdin();
             let ip = *global_pointers::instruction_pointer;
             let insns = *global_pointers::instruction_counter;
+
+            // Sticky flag — once set, never cleared.  The threshold
+            // 0xc000_0000 is Linux's kernel virtual base on i386.
+            if ip >= KERNEL_MIN {
+                was_in_kernel = true;
+            }
 
             let moved_ip = ip != last_ip;
             let moved_insns = insns != last_insns;

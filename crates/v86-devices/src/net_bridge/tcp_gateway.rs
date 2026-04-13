@@ -593,28 +593,26 @@ fn start_wasi_connect(remote_ip: [u8; 4], remote_port: u16) -> Option<PendingCon
     };
     use wasip2::sockets::tcp_create_socket::create_tcp_socket;
 
-    crate::clock::with_clock_frozen(|| {
-        let network = instance_network();
-        let sock = match create_tcp_socket(IpAddressFamily::Ipv4) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("tcp-gw: create_tcp_socket failed: {e:?}");
-                return None;
-            }
-        };
-        let remote = IpSocketAddress::Ipv4(Ipv4SocketAddress {
-            port: remote_port,
-            address: (remote_ip[0], remote_ip[1], remote_ip[2], remote_ip[3]),
-        });
-        if let Err(e) = sock.start_connect(&network, remote) {
-            eprintln!("tcp-gw: start_connect failed: {e:?}");
+    let network = instance_network();
+    let sock = match create_tcp_socket(IpAddressFamily::Ipv4) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("tcp-gw: create_tcp_socket failed: {e:?}");
             return None;
         }
-        Some(PendingConnect {
-            remote_ip,
-            remote_port,
-            socket: sock,
-        })
+    };
+    let remote = IpSocketAddress::Ipv4(Ipv4SocketAddress {
+        port: remote_port,
+        address: (remote_ip[0], remote_ip[1], remote_ip[2], remote_ip[3]),
+    });
+    if let Err(e) = sock.start_connect(&network, remote) {
+        eprintln!("tcp-gw: start_connect failed: {e:?}");
+        return None;
+    }
+    Some(PendingConnect {
+        remote_ip,
+        remote_port,
+        socket: sock,
     })
 }
 
@@ -637,52 +635,50 @@ fn poll_wasi_connect(state: &mut State, idx: usize) -> ConnectProgress {
     /// real-world handshake.
     const POLL_DEADLINE_NS: u64 = 1_000_000; // 1 ms
 
-    crate::clock::with_clock_frozen(|| {
-        // Peek at the PendingConnect without moving it yet.
-        let port = match &state.slots[idx].state {
-            SlotState::Connecting(p, _) => *p,
-            _ => return ConnectProgress::InProgress,
-        };
-        let pc_ref = match &state.slots[idx].state {
-            SlotState::Connecting(_, pc) => pc,
-            _ => return ConnectProgress::InProgress,
-        };
-        let socket_p = pc_ref.socket.subscribe();
-        let timer = subscribe_duration(POLL_DEADLINE_NS);
-        let ready = poll(&[&socket_p, &timer]);
-        let socket_ready = ready.contains(&0u32);
-        drop(socket_p);
-        drop(timer);
-        if !socket_ready {
-            return ConnectProgress::InProgress;
+    // Peek at the PendingConnect without moving it yet.
+    let port = match &state.slots[idx].state {
+        SlotState::Connecting(p, _) => *p,
+        _ => return ConnectProgress::InProgress,
+    };
+    let pc_ref = match &state.slots[idx].state {
+        SlotState::Connecting(_, pc) => pc,
+        _ => return ConnectProgress::InProgress,
+    };
+    let socket_p = pc_ref.socket.subscribe();
+    let timer = subscribe_duration(POLL_DEADLINE_NS);
+    let ready = poll(&[&socket_p, &timer]);
+    let socket_ready = ready.contains(&0u32);
+    drop(socket_p);
+    drop(timer);
+    if !socket_ready {
+        return ConnectProgress::InProgress;
+    }
+    // Move the PendingConnect out so we can consume its socket.
+    let pc = match std::mem::replace(&mut state.slots[idx].state, SlotState::Idle) {
+        SlotState::Connecting(_, pc) => pc,
+        _ => unreachable!(),
+    };
+    match pc.socket.finish_connect() {
+        Ok((input, output)) => {
+            state.slots[idx].state = SlotState::Active(
+                port,
+                ActiveConnection {
+                    remote_ip: pc.remote_ip,
+                    remote_port: pc.remote_port,
+                    socket: pc.socket,
+                    input,
+                    output,
+                    eof_signaled: false,
+                    write_shut: false,
+                },
+            );
+            ConnectProgress::Ready
         }
-        // Move the PendingConnect out so we can consume its socket.
-        let pc = match std::mem::replace(&mut state.slots[idx].state, SlotState::Idle) {
-            SlotState::Connecting(_, pc) => pc,
-            _ => unreachable!(),
-        };
-        match pc.socket.finish_connect() {
-            Ok((input, output)) => {
-                state.slots[idx].state = SlotState::Active(
-                    port,
-                    ActiveConnection {
-                        remote_ip: pc.remote_ip,
-                        remote_port: pc.remote_port,
-                        socket: pc.socket,
-                        input,
-                        output,
-                        eof_signaled: false,
-                        write_shut: false,
-                    },
-                );
-                ConnectProgress::Ready
-            }
-            Err(e) => {
-                eprintln!("tcp-gw: finish_connect failed: {e:?}");
-                ConnectProgress::Failed
-            }
+        Err(e) => {
+            eprintln!("tcp-gw: finish_connect failed: {e:?}");
+            ConnectProgress::Failed
         }
-    })
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -715,57 +711,55 @@ fn shuffle_slot(state: &mut State, idx: usize, should_release: &mut bool) {
 
     let socket = state.sockets.get_mut::<tcp::Socket>(handle);
 
-    crate::clock::with_clock_frozen(|| {
-        // 1. smoltcp recv → wasi output.
-        while socket.can_recv() {
-            let mut buf = [0u8; 4096];
-            let n = match socket.recv_slice(&mut buf) {
-                Ok(n) => n,
-                Err(e) => {
-                    eprintln!("tcp-gw: slot {idx} smoltcp recv_slice err: {e:?}");
-                    break;
-                }
-            };
-            if n == 0 {
+    // 1. smoltcp recv → wasi output.
+    while socket.can_recv() {
+        let mut buf = [0u8; 4096];
+        let n = match socket.recv_slice(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("tcp-gw: slot {idx} smoltcp recv_slice err: {e:?}");
                 break;
             }
-            let permit = active.output.check_write().unwrap_or(0);
-            if permit == 0 {
-                eprintln!("tcp-gw: slot {idx} wasi out not ready, dropping {n} bytes");
-                break;
-            }
-            let to_write = (permit as usize).min(n);
-            if let Err(e) = active.output.write(&buf[..to_write]) {
-                eprintln!("tcp-gw: slot {idx} wasi write err: {e:?}");
-                *should_release = true;
-                return;
-            }
+        };
+        if n == 0 {
+            break;
         }
+        let permit = active.output.check_write().unwrap_or(0);
+        if permit == 0 {
+            eprintln!("tcp-gw: slot {idx} wasi out not ready, dropping {n} bytes");
+            break;
+        }
+        let to_write = (permit as usize).min(n);
+        if let Err(e) = active.output.write(&buf[..to_write]) {
+            eprintln!("tcp-gw: slot {idx} wasi write err: {e:?}");
+            *should_release = true;
+            break;
+        }
+    }
 
-        // 2. wasi input → smoltcp send.
-        let space = socket.send_capacity().saturating_sub(socket.send_queue());
-        if space > 0 && socket.may_send() {
-            match active.input.read(space.min(4096) as u64) {
-                Ok(bytes) if !bytes.is_empty() => {
-                    if let Err(e) = socket.send_slice(&bytes) {
-                        eprintln!("tcp-gw: slot {idx} smoltcp send_slice err: {e:?}");
-                    }
-                }
-                Ok(_) => {}
-                Err(wasip2::io::streams::StreamError::Closed) => {
-                    if !active.eof_signaled {
-                        eprintln!("tcp-gw: slot {idx} wasi input EOF — closing smoltcp");
-                        socket.close();
-                        active.eof_signaled = true;
-                    }
-                }
-                Err(e) => {
-                    eprintln!("tcp-gw: slot {idx} wasi read err: {e:?}");
-                    *should_release = true;
+    // 2. wasi input → smoltcp send.
+    let space = socket.send_capacity().saturating_sub(socket.send_queue());
+    if space > 0 && socket.may_send() {
+        match active.input.read(space.min(4096) as u64) {
+            Ok(bytes) if !bytes.is_empty() => {
+                if let Err(e) = socket.send_slice(&bytes) {
+                    eprintln!("tcp-gw: slot {idx} smoltcp send_slice err: {e:?}");
                 }
             }
+            Ok(_) => {}
+            Err(wasip2::io::streams::StreamError::Closed) => {
+                if !active.eof_signaled {
+                    eprintln!("tcp-gw: slot {idx} wasi input EOF — closing smoltcp");
+                    socket.close();
+                    active.eof_signaled = true;
+                }
+            }
+            Err(e) => {
+                eprintln!("tcp-gw: slot {idx} wasi read err: {e:?}");
+                *should_release = true;
+            }
         }
-    });
+    }
 
     // 3. If smoltcp is half-closed, note it for diagnostics.
     if matches!(socket.state(), tcp::State::CloseWait) && !active.write_shut {
