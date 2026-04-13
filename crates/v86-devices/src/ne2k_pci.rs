@@ -182,9 +182,9 @@ static BNRY: AtomicU8 = AtomicU8::new(0);
 static CURR: AtomicU8 = AtomicU8::new(0);
 
 /// In-flight TX bytes the driver has uploaded via Remote Write DMA
-/// but not yet asked to transmit (TXP).  When TXP is issued we dump
-/// the buffer to stderr and — if loopback is enabled — bounce it
-/// back into RX.
+/// but not yet asked to transmit (TXP).  When TXP is issued we hand
+/// the buffer to `net_bridge::on_tx` which returns zero or more
+/// synthetic RX frames.
 static TX_BUFFER: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 /// 16 KiB local memory, lazily resized on first access.  Serves both
@@ -193,18 +193,14 @@ static TX_BUFFER: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 /// capture via TX_BUFFER and ignore the memory-layout side of).
 static LOCAL_MEM: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
-/// Loopback toggle — when true, every completed TX frame is fed back
-/// through `push_rx`.  Off by default to keep normal runs quiet.
-static LOOPBACK_ENABLED: AtomicBool = AtomicBool::new(false);
-
 /// Debug flag — when true, `push_rx` eprintln!'s a one-line decode of
-/// each injected frame.  Enabled alongside loopback by default.
+/// each injected frame.  Enabled from main.rs alongside any non-Off
+/// bridge mode so the operator can see what the responder is doing.
 static RX_LOG_ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// Enable or disable TX → RX loopback.  Called from main.rs at
-/// startup based on `V86_NE2K_LOOPBACK`.
-pub fn set_loopback(on: bool) {
-    LOOPBACK_ENABLED.store(on, Ordering::Relaxed);
+/// Enable or disable the per-frame RX log line.  Called from main.rs
+/// whenever the bridge is put into a non-Off mode.
+pub fn set_rx_logging(on: bool) {
     RX_LOG_ENABLED.store(on, Ordering::Relaxed);
 }
 
@@ -324,14 +320,17 @@ pub fn write8(off: u16, value: u8) {
             // Transmit Packet command: pretend the chip read the
             // configured TX page and successfully sent it.  Dump the
             // captured TX bytes so a human can see what the kernel
-            // is trying to send, then optionally bounce them back
-            // into the RX ring (loopback mode).
+            // is trying to send, then hand them to the host bridge.
+            // The bridge decides what (if anything) to return as
+            // synthetic RX — today it's either Off (nothing),
+            // Loopback (the same frame), or Responder (an ARP or
+            // ICMP-echo reply if the frame was addressed to us).
             if value & CR_TXP != 0 {
                 let buf = std::mem::take(&mut *TX_BUFFER.lock().unwrap());
                 if !buf.is_empty() {
                     log_tx_frame(&buf);
-                    if LOOPBACK_ENABLED.load(Ordering::Relaxed) {
-                        push_rx(&buf);
+                    for reply in crate::net_bridge::on_tx(&buf) {
+                        push_rx(&reply);
                     }
                 }
                 set_isr(ISR_PTX);
@@ -653,7 +652,6 @@ mod tests {
         CURR.store(0x47, Ordering::Relaxed);
         TX_BUFFER.lock().unwrap().clear();
         LOCAL_MEM.lock().unwrap().clear();
-        LOOPBACK_ENABLED.store(false, Ordering::Relaxed);
         RX_LOG_ENABLED.store(false, Ordering::Relaxed);
     }
 
@@ -725,8 +723,9 @@ mod tests {
     }
 
     #[test]
-    fn loopback_off_by_default() {
-        assert!(!LOOPBACK_ENABLED.load(Ordering::Relaxed));
+    fn rx_logging_off_by_default() {
+        // Shipped default — no per-frame spam in normal linux runs.
+        assert!(!RX_LOG_ENABLED.load(Ordering::Relaxed));
     }
 
     #[test]

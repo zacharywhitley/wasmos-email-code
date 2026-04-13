@@ -1085,17 +1085,71 @@ fn strip_url_scheme(name: &str) -> Option<&str> {
 }
 
 /// Apply NE2000-related environment-variable toggles to the
-/// freshly-registered chip.  Currently handles `V86_NE2K_LOOPBACK`:
-/// set to `1` to bounce every transmitted frame straight back into
-/// the RX ring, so the guest's own ARP / MLDv2 / ping traffic shows
-/// up in its own receive path.  Useful for exercising the RX + IRQ
-/// pipeline end-to-end without needing a real host bridge.
+/// freshly-registered chip.  Reads:
+///
+///   * `V86_NE2K_BRIDGE` — `off` (default), `loopback`, or
+///     `responder`.  `loopback` bounces every TX frame back as RX
+///     (session 1's pipeline exerciser); `responder` runs the
+///     hand-rolled ARP + ICMP-echo responder from `net_bridge`.
+///   * `V86_NE2K_BRIDGE_IP` — dotted-quad IPv4 address the bridge
+///     responds for (default `10.0.0.1`, only meaningful in
+///     `responder` mode).
+///   * `V86_NE2K_LOOPBACK` — legacy alias for
+///     `V86_NE2K_BRIDGE=loopback`.  Kept so older scripts still
+///     work; ignored if `V86_NE2K_BRIDGE` is also set.
 fn configure_ne2k_from_env() {
-    let loopback = env_or("V86_NE2K_LOOPBACK", "0");
-    if loopback != "0" {
-        v86_devices::ne2k_pci::set_loopback(true);
-        eprintln!("v86 wasip2: NE2000 TX→RX loopback enabled (V86_NE2K_LOOPBACK={loopback})");
+    use v86_devices::net_bridge::{configure, Bridge, BridgeMode, DEFAULT_BRIDGE_IP, DEFAULT_BRIDGE_MAC};
+
+    let legacy_loopback = env_or("V86_NE2K_LOOPBACK", "0") != "0";
+    let mode_str = env_or(
+        "V86_NE2K_BRIDGE",
+        if legacy_loopback { "loopback" } else { "off" },
+    );
+    let mode = match mode_str.as_str() {
+        "off" => BridgeMode::Off,
+        "loopback" => BridgeMode::Loopback,
+        "responder" => BridgeMode::Responder,
+        other => {
+            eprintln!(
+                "v86 wasip2: unknown V86_NE2K_BRIDGE={other:?}, falling back to off"
+            );
+            BridgeMode::Off
+        }
+    };
+    let ip = env_or("V86_NE2K_BRIDGE_IP", "10.0.0.1");
+    let parsed_ip = parse_ipv4(&ip).unwrap_or_else(|| {
+        eprintln!(
+            "v86 wasip2: invalid V86_NE2K_BRIDGE_IP={ip:?}, using default 10.0.0.1"
+        );
+        DEFAULT_BRIDGE_IP
+    });
+    configure(Bridge {
+        mac: DEFAULT_BRIDGE_MAC,
+        ip: parsed_ip,
+        mode,
+    });
+    if mode != BridgeMode::Off {
+        v86_devices::ne2k_pci::set_rx_logging(true);
+        eprintln!(
+            "v86 wasip2: NE2000 bridge = {mode:?}, bridge IP = {}.{}.{}.{}",
+            parsed_ip[0], parsed_ip[1], parsed_ip[2], parsed_ip[3],
+        );
     }
+}
+
+/// Parse a dotted-quad IPv4 string like "10.0.0.1" into a 4-byte
+/// array.  Returns `None` on anything malformed — the bridge falls
+/// back to its default in that case.
+fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
+    let mut out = [0u8; 4];
+    let mut parts = s.split('.');
+    for b in out.iter_mut() {
+        *b = parts.next()?.parse::<u8>().ok()?;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(out)
 }
 
 /// Mark stdin (fd 0) non-blocking via a direct WASI call so subsequent
