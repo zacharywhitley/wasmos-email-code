@@ -157,16 +157,6 @@ struct V86AsyncRun;
 impl wasip3::exports::cli::run::Guest for V86AsyncRun {
     async fn run() -> Result<(), ()> {
         eprintln!("v86 wasip3: async-lifted run() entered — delegating to run_v86()");
-        // `V86_WASIP3_TCP_PROBE=host_ip:port` triggers a one-shot
-        // wasip3 TCP GET before the interpreter starts.  Proves
-        // the wasi:sockets/types@0.3 TCP client (create, bind,
-        // connect, send, receive, close) works end-to-end under
-        // `wasmtime -S p3 -W component-model-async` without
-        // needing any guest-side plumbing.  Logs the first 200
-        // bytes of the response for a human to eyeball.
-        if let Ok(target) = std::env::var("V86_WASIP3_TCP_PROBE") {
-            wasip3_tcp_probe(&target);
-        }
         // Key bet: the canonical-ABI "cannot block a synchronous
         // task" rule is about the *task's* lift mode, not about
         // which function on the call stack is holding the
@@ -177,63 +167,6 @@ impl wasip3::exports::cli::run::Guest for V86AsyncRun {
         // the containing task is async-lifted.
         run_v86();
         Ok(())
-    }
-}
-
-#[cfg(target_env = "p3")]
-fn wasip3_tcp_probe(target: &str) {
-    let (ip_str, port_str) = match target.split_once(':') {
-        Some(p) => p,
-        None => {
-            eprintln!("v86 wasip3: V86_WASIP3_TCP_PROBE must be 'host_ip:port'");
-            return;
-        }
-    };
-    let port: u16 = match port_str.parse() {
-        Ok(p) => p,
-        Err(_) => {
-            eprintln!("v86 wasip3: bad port in V86_WASIP3_TCP_PROBE");
-            return;
-        }
-    };
-    let mut octets = [0u8; 4];
-    for (i, part) in ip_str.split('.').enumerate() {
-        if i >= 4 {
-            eprintln!("v86 wasip3: bad IP in V86_WASIP3_TCP_PROBE");
-            return;
-        }
-        octets[i] = match part.parse() {
-            Ok(v) => v,
-            Err(_) => {
-                eprintln!("v86 wasip3: bad IP in V86_WASIP3_TCP_PROBE");
-                return;
-            }
-        };
-    }
-    // Minimal HTTP/1.0 GET — Host header uses the raw IP which
-    // most web servers politely 4xx rather than hang up, giving
-    // us a response either way.
-    let request = format!(
-        "GET / HTTP/1.0\r\nHost: {ip_str}\r\nConnection: close\r\nUser-Agent: v86-wasip3-probe/0.1\r\n\r\n",
-    )
-    .into_bytes();
-    eprintln!(
-        "v86 wasip3: TCP probe → {ip_str}:{port} (request {} bytes)",
-        request.len(),
-    );
-    match v86_devices::net_bridge::tcp_gateway_p3::fetch_oneshot(octets, port, request) {
-        Some(bytes) => {
-            let preview = &bytes[..bytes.len().min(200)];
-            eprintln!(
-                "v86 wasip3: TCP probe returned {} bytes; first {}:\n  {}",
-                bytes.len(),
-                preview.len(),
-                String::from_utf8_lossy(preview).replace('\n', "\\n"),
-            );
-        }
-        None => {
-            eprintln!("v86 wasip3: TCP probe returned None (see earlier errors)");
-        }
     }
 }
 

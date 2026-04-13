@@ -204,29 +204,16 @@ enum SlotState {
     /// Both halves established; bytes flow in both directions
     /// through the wasip2 byte-shuffle.
     Active(u16, ActiveConnection),
-    /// Wasip3 one-shot mode: smoltcp accepted the SYN and we're
-    /// buffering guest request bytes in-memory.  When we detect
-    /// a complete HTTP request (CRLFCRLF terminator) or the guest
-    /// half-closes its write side, we invoke
-    /// `tcp_gateway_p3::fetch_oneshot` with the buffered bytes,
-    /// stream the response back through smoltcp's send buffer,
-    /// and close our end.  Only *entered* when
-    /// `target_env="p3"` AND `V86_TCP_BACKEND=p3` — but the
-    /// variant itself is always compiled so host tests can
-    /// exercise the pure-data helpers (`OneShotState`,
-    /// `parse_content_length`, `is_martian_src`) without
-    /// targeting wasip3.
-    #[allow(dead_code)]
-    OneShot(u16, OneShotState),
-    /// Wasip3 streaming proxy mode: a background task created by
-    /// `tcp_gateway_p3::open_streaming` owns the wasi-sockets
-    /// connection and pumps bytes between it and the
-    /// `Arc<Mutex<VecDeque<u8>>>` queues in the `StreamHandle`.
-    /// On each tick `drive_streaming_slot` shuffles bytes in both
-    /// directions: guest→wasi (smoltcp recv → handle.send_buf)
-    /// and wasi→guest (handle.recv_buf → smoltcp send).  Only
-    /// compiled on the wasip3 build because the `StreamHandle`
-    /// type is itself cfg-gated.
+    /// Wasip3 streaming proxy mode: the gateway walks the phased
+    /// state machine in `tcp_gateway_p3::StreamHandle` one tick
+    /// at a time.  `drive_streaming_slot` buffers guest request
+    /// bytes, fires `start_send` once (a short block_on that
+    /// does connect + send + hands back the receive stream
+    /// reader), then calls `progress_recv_chunk` per tick to
+    /// pull one RECV_CHUNK_BYTES-sized chunk from the peer into
+    /// `handle.recv_buf`, which the same tick drains into
+    /// smoltcp.  Only compiled on the wasip3 build because the
+    /// `StreamHandle` type is itself cfg-gated.
     #[cfg(target_env = "p3")]
     Streaming(u16, StreamingState),
 }
@@ -241,7 +228,6 @@ impl SlotState {
             SlotState::Listening(p) => Some(*p),
             SlotState::Connecting(p, _) => Some(*p),
             SlotState::Active(p, _) => Some(*p),
-            SlotState::OneShot(p, _) => Some(*p),
             #[cfg(target_env = "p3")]
             SlotState::Streaming(p, _) => Some(*p),
         }
@@ -253,7 +239,6 @@ impl SlotState {
         match self {
             SlotState::Connecting(_, pc) => Some(pc.remote_ip),
             SlotState::Active(_, conn) => Some(conn.remote_ip),
-            SlotState::OneShot(_, oneshot) => Some(oneshot.original_dst_ip),
             #[cfg(target_env = "p3")]
             SlotState::Streaming(_, s) => Some(s.original_dst_ip),
             _ => None,
@@ -344,127 +329,6 @@ impl StreamingState {
             None => true,
             Some(n) => self.request.len() >= body_start + n,
         }
-    }
-}
-
-/// Buffered-request state for the wasip3 one-shot path.
-/// Always compiled (not gated) so host unit tests can exercise
-/// the pure-data helpers without targeting wasip3.
-#[allow(dead_code)]
-struct OneShotState {
-    /// Original destination IP the guest addressed the SYN to —
-    /// extracted from smoltcp's `local_endpoint()` at accept time
-    /// (thanks to `set_any_ip(true)`).  Used both as the
-    /// `fetch_oneshot` target AND as the egress-rewrite src IP
-    /// on smoltcp's outgoing frames.
-    original_dst_ip: [u8; 4],
-    original_dst_port: u16,
-    /// Request bytes accumulated from smoltcp's recv buffer so
-    /// far.  Capped at [`OneShotState::REQUEST_CAP`] — longer
-    /// requests get the fetch fired early with whatever we have.
-    request: Vec<u8>,
-    /// Content-Length value parsed from the request headers, if
-    /// present.  `Some(n)` means "the request body is exactly n
-    /// bytes long, wait for all of them before firing".  `None`
-    /// means "no body; fire on CRLFCRLF".
-    request_content_length: Option<usize>,
-    /// Byte offset where the header/body boundary starts
-    /// (`header_end + 4`).  Only set once we've seen CRLFCRLF.
-    request_body_start: Option<usize>,
-    /// True once we've actually called `fetch_oneshot` — prevents
-    /// firing the request twice for the same connection.
-    fetched: bool,
-    /// Reply bytes waiting to be streamed into smoltcp's send
-    /// buffer.  We can't push an arbitrarily-large reply into
-    /// smoltcp in one go because smoltcp's per-socket send
-    /// buffer is 64 KiB — larger replies would get truncated.
-    /// Instead we stash the full reply here after `fetch_oneshot`
-    /// returns, then drain as much as `send_capacity()` allows
-    /// on each subsequent tick.  Once `pending_reply` is empty
-    /// AND we've transferred all bytes, we call `socket.close()`
-    /// to initiate FIN.
-    pending_reply: std::collections::VecDeque<u8>,
-    /// Total size of the original reply, for diagnostic logging.
-    reply_total: usize,
-    /// How many bytes we've actually pushed into smoltcp so far.
-    reply_pushed: usize,
-    /// True once we've called `socket.close()` — prevents repeat
-    /// close attempts on subsequent ticks.
-    closed: bool,
-}
-
-#[allow(dead_code)]
-impl OneShotState {
-    /// Maximum bytes we'll buffer before firing the request with
-    /// whatever we have.  Matches the smoltcp recv buffer (64 KiB)
-    /// so we can't out-buffer smoltcp.
-    const REQUEST_CAP: usize = 64 * 1024;
-
-    fn new(dst_ip: [u8; 4], dst_port: u16) -> Self {
-        Self {
-            original_dst_ip: dst_ip,
-            original_dst_port: dst_port,
-            request: Vec::with_capacity(4096),
-            request_content_length: None,
-            request_body_start: None,
-            fetched: false,
-            pending_reply: std::collections::VecDeque::new(),
-            reply_total: 0,
-            reply_pushed: 0,
-            closed: false,
-        }
-    }
-
-    /// Re-parse the buffered request each time new bytes arrive,
-    /// populating `request_body_start` the first time we see the
-    /// CRLFCRLF header terminator and `request_content_length`
-    /// from any `Content-Length:` header we find.  Both fields
-    /// are sticky — once set, subsequent calls leave them alone.
-    fn update_parse(&mut self) {
-        if self.request_body_start.is_none() {
-            if let Some(pos) = self
-                .request
-                .windows(4)
-                .position(|w| w == b"\r\n\r\n")
-            {
-                self.request_body_start = Some(pos + 4);
-                // Parse Content-Length out of the header bytes.
-                // Case-insensitive match; value is the rightmost
-                // digit-run before the CRLF on that line.
-                let headers = &self.request[..pos + 2];
-                self.request_content_length = parse_content_length(headers);
-            }
-        }
-    }
-
-    /// True if the buffered request looks complete enough to
-    /// fire.  The decision depends on whether the request has a
-    /// body:
-    ///   * no CRLFCRLF yet → not complete (keep buffering).
-    ///   * CRLFCRLF but no `Content-Length` → complete (bodyless
-    ///     GET/HEAD/OPTIONS/etc.).
-    ///   * CRLFCRLF + `Content-Length: N` → complete when the
-    ///     buffer holds at least `body_start + N` bytes.
-    ///   * buffer at REQUEST_CAP → force complete (avoid
-    ///     indefinite buffering).
-    fn request_complete(&self) -> bool {
-        if self.request.len() >= Self::REQUEST_CAP {
-            return true;
-        }
-        let body_start = match self.request_body_start {
-            Some(s) => s,
-            None => return false,
-        };
-        match self.request_content_length {
-            None => true,
-            Some(n) => self.request.len() >= body_start + n,
-        }
-    }
-
-    /// True if all response bytes have been pushed into smoltcp's
-    /// send buffer and we can initiate the close handshake.
-    fn reply_drained(&self) -> bool {
-        self.pending_reply.is_empty() && self.fetched
     }
 }
 
@@ -915,33 +779,10 @@ fn drive_slot(state: &mut State, idx: usize) {
         }
     }
 
-    // 4. OneShot (wasip3 path, deprecated): drain smoltcp recv into
-    //    the request buffer, fire `fetch_oneshot` when the request
-    //    is complete, push response into smoltcp send, and close.
-    //    No longer entered by the SYN-accept code (replaced by
-    //    Streaming) but kept compiled so the host unit tests for
-    //    `OneShotState` still link.
-    #[cfg(target_env = "p3")]
-    if matches!(state.slots[idx].state, SlotState::OneShot(_, _)) {
-        let mut should_release = false;
-        drive_oneshot_slot(state, idx, &mut should_release);
-        if matches!(
-            state.sockets.get::<tcp::Socket>(state.slots[idx].handle).state(),
-            tcp::State::Closed | tcp::State::TimeWait
-        ) {
-            should_release = true;
-        }
-        if should_release {
-            eprintln!("tcp-gw: slot {idx} OneShot closed, releasing");
-            state.release_slot(idx);
-        }
-    }
-
-    // 5. Streaming (wasip3 path): pump bytes between smoltcp and
-    //    the wasip3 background task in both directions.  The real
-    //    wasi-sockets work happens in the spawned task; this
-    //    function just shuffles bytes between the two queues and
-    //    smoltcp's send/recv buffers.
+    // 4. Streaming (wasip3 path): drive the phased state machine
+    //    in StreamHandle one tick at a time — buffer request
+    //    bytes, fire start_send, then stream response chunks
+    //    into smoltcp.  See `drive_streaming_slot` for details.
     #[cfg(target_env = "p3")]
     if matches!(state.slots[idx].state, SlotState::Streaming(_, _)) {
         let mut should_release = false;
@@ -1164,183 +1005,6 @@ fn shuffle_slot(state: &mut State, idx: usize, should_release: &mut bool) {
 #[cfg(not(target_arch = "wasm32"))]
 fn shuffle_slot(_state: &mut State, _idx: usize, _should_release: &mut bool) {
     // host stub — no wasi side
-}
-
-// ---- OneShot (wasip3) drive ----
-
-/// Drive a slot in `OneShot` state one step forward.  Called
-/// from `drive_slot` each tick while the slot is buffering a
-/// guest request or has just received a wasip3 reply.
-///
-/// On each call we:
-///   1. Drain any new guest bytes from smoltcp's recv buffer
-///      into the per-slot request buffer.
-///   2. If `request_complete()` says we have a full HTTP
-///      request (CRLFCRLF terminator or buffer cap), take the
-///      bytes, call `tcp_gateway_p3::fetch_oneshot` — that
-///      performs a full wasi 0.3 TCP round-trip inside one
-///      `block_on` and returns the peer's response body.
-///   3. Feed the response bytes into smoltcp's send buffer in
-///      chunks (bounded by send_capacity), and call
-///      `socket.close()` to initiate the FIN handshake so the
-///      guest sees EOF on its side.
-///   4. Release the slot once smoltcp finishes its CLOSED /
-///      TimeWait transition (handled by the caller in
-///      `drive_slot`).
-#[cfg(target_env = "p3")]
-fn drive_oneshot_slot(state: &mut State, idx: usize, should_release: &mut bool) {
-    let handle = state.slots[idx].handle;
-
-    // Pull the state out so we can borrow it mutably alongside
-    // the smoltcp socket.
-    let mut state_placeholder = SlotState::Idle;
-    std::mem::swap(&mut state.slots[idx].state, &mut state_placeholder);
-    let (port, mut oneshot) = match state_placeholder {
-        SlotState::OneShot(p, o) => (p, o),
-        other => {
-            state.slots[idx].state = other;
-            return;
-        }
-    };
-
-    let socket = state.sockets.get_mut::<tcp::Socket>(handle);
-
-    // 1. Drain whatever the guest has sent so far into the
-    //    per-slot request buffer, and re-run the header parser
-    //    so `request_content_length` + `request_body_start` are
-    //    populated as soon as the full header block arrives.
-    while socket.can_recv() && !oneshot.fetched {
-        let mut buf = [0u8; 4096];
-        let n = match socket.recv_slice(&mut buf) {
-            Ok(n) => n,
-            Err(e) => {
-                eprintln!("tcp-gw: slot {idx} smoltcp recv_slice err: {e:?}");
-                break;
-            }
-        };
-        if n == 0 {
-            break;
-        }
-        oneshot.request.extend_from_slice(&buf[..n]);
-        if oneshot.request.len() >= OneShotState::REQUEST_CAP {
-            break;
-        }
-    }
-    if !oneshot.fetched {
-        oneshot.update_parse();
-    }
-
-    // 2. If the request looks complete and we haven't already
-    //    issued the fetch, do it now.  The guest "half-closing"
-    //    its side (smoltcp going CloseWait) is also a trigger
-    //    for bodyless requests that haven't hit CRLFCRLF yet.
-    let guest_closed = matches!(socket.state(), tcp::State::CloseWait);
-    let fire = !oneshot.fetched && (oneshot.request_complete() || guest_closed);
-    if fire {
-        eprintln!(
-            "tcp-gw: slot {idx} OneShot firing fetch_oneshot ({} request bytes, content_length={:?})",
-            oneshot.request.len(),
-            oneshot.request_content_length,
-        );
-        oneshot.fetched = true;
-        let request = std::mem::take(&mut oneshot.request);
-        match super::tcp_gateway_p3::fetch_oneshot(
-            oneshot.original_dst_ip,
-            oneshot.original_dst_port,
-            request,
-        ) {
-            Some(reply) => {
-                eprintln!(
-                    "tcp-gw: slot {idx} OneShot received {} reply bytes, buffering for streaming",
-                    reply.len(),
-                );
-                oneshot.reply_total = reply.len();
-                oneshot.pending_reply = reply.into();
-            }
-            None => {
-                eprintln!("tcp-gw: slot {idx} OneShot fetch returned None, aborting");
-                socket.abort();
-                *should_release = true;
-                state.slots[idx].state = SlotState::OneShot(port, oneshot);
-                return;
-            }
-        }
-    }
-
-    // 3. Drain `pending_reply` into smoltcp's send buffer, but
-    //    only as much as the guest's NIC can currently absorb.
-    //    Two layers of back-pressure stack here:
-    //    a) `SOCKET_TX_BUFFER_BYTES` caps smoltcp's in-flight
-    //       bytes so it can't queue more than the ring holds.
-    //    b) `RING_HEADROOM_BYTES` guards against the steady-state
-    //       case where the ring is *almost* full and smoltcp
-    //       would still emit a segment that gets dropped.  We
-    //       refuse to push more bytes into smoltcp when the ring
-    //       has less than one full Ethernet frame of headroom,
-    //       so smoltcp's next poll cycle can't generate an
-    //       un-receivable segment.
-    const RING_HEADROOM_BYTES: usize = 2 * 1024; // ~1 frame + slack
-    let before_pushed = oneshot.reply_pushed;
-    while oneshot.fetched && !oneshot.pending_reply.is_empty() && socket.may_send() {
-        let space = socket.send_capacity().saturating_sub(socket.send_queue());
-        if space == 0 {
-            break; // try again next tick after the guest ACKs
-        }
-        let ring_free = crate::ne2k_pci::rx_ring_free_bytes();
-        if ring_free < RING_HEADROOM_BYTES {
-            break; // try again next tick after the guest drains the ring
-        }
-        // VecDeque -> contiguous slice via as_slices; drain the
-        // front slice first.
-        let (front, _) = oneshot.pending_reply.as_slices();
-        let take = front.len().min(space);
-        if take == 0 {
-            break;
-        }
-        match socket.send_slice(&front[..take]) {
-            Ok(n) if n > 0 => {
-                oneshot.pending_reply.drain(..n);
-                oneshot.reply_pushed += n;
-            }
-            Ok(_) => break,
-            Err(e) => {
-                eprintln!("tcp-gw: slot {idx} smoltcp send_slice err: {e:?}");
-                break;
-            }
-        }
-    }
-    // Log whenever we push a meaningful amount so the operator
-    // can see the stream draining; first push always logs, then
-    // only at ~every 32 KiB boundary so huge downloads don't
-    // spam the log.
-    if oneshot.fetched
-        && oneshot.reply_pushed > before_pushed
-        && (before_pushed == 0
-            || oneshot.reply_pushed / (32 * 1024) > before_pushed / (32 * 1024))
-    {
-        eprintln!(
-            "tcp-gw: slot {idx} OneShot pushed {} / {} bytes (send_queue={}, pending={})",
-            oneshot.reply_pushed,
-            oneshot.reply_total,
-            socket.send_queue(),
-            oneshot.pending_reply.len(),
-        );
-    }
-
-    // 4. Once we've pushed every pending reply byte into smoltcp
-    //    AND smoltcp has actually flushed them (send_queue back
-    //    to 0), close our side so the guest sees FIN.
-    if oneshot.reply_drained() && !oneshot.closed && socket.send_queue() == 0 {
-        eprintln!(
-            "tcp-gw: slot {idx} OneShot done ({}/{} bytes pushed), closing",
-            oneshot.reply_pushed, oneshot.reply_total,
-        );
-        socket.close();
-        oneshot.closed = true;
-    }
-
-    // 5. Put the state back so the next tick sees updated state.
-    state.slots[idx].state = SlotState::OneShot(port, oneshot);
 }
 
 /// Per-tick driver for the wasip3 streaming proxy.  Walks the
@@ -1740,33 +1404,6 @@ mod tests {
     fn parse_content_length_absent_returns_none() {
         let h = b"GET / HTTP/1.1\r\nHost: example.com\r\n";
         assert_eq!(parse_content_length(h), None);
-    }
-
-    #[test]
-    fn oneshot_request_complete_respects_content_length() {
-        let mut s = OneShotState::new([1, 2, 3, 4], 80);
-        s.request.extend_from_slice(
-            b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 6\r\n\r\nHELL",
-        );
-        s.update_parse();
-        // Headers parsed, but we only have 4 body bytes of 6 —
-        // request should NOT be complete yet.
-        assert_eq!(s.request_content_length, Some(6));
-        assert!(s.request_body_start.is_some());
-        assert!(!s.request_complete());
-        // Add the remaining 2 body bytes.
-        s.request.extend_from_slice(b"O!");
-        assert!(s.request_complete());
-    }
-
-    #[test]
-    fn oneshot_request_complete_fires_on_crlfcrlf_without_body() {
-        let mut s = OneShotState::new([1, 2, 3, 4], 80);
-        s.request
-            .extend_from_slice(b"GET / HTTP/1.0\r\nHost: x\r\n\r\n");
-        s.update_parse();
-        assert_eq!(s.request_content_length, None);
-        assert!(s.request_complete());
     }
 
     #[test]
