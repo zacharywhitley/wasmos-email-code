@@ -10,7 +10,8 @@
 //! See §22.2.4 and §22.9 of the boot component design.
 
 use super::types::{
-    BootError, BootReport, BootRequest, BootStageResult, ProviderMetadata, ValidationResult,
+    BootError, BootReport, BootRequest, BootStageResult, MeasuredBootEvent, ProviderMetadata,
+    ValidationResult,
 };
 
 pub trait BootProvider {
@@ -35,4 +36,19 @@ pub trait BootProvider {
     /// Diagnostic report after `prepare`.  Used by the manager to
     /// populate `BootDiagnostics`.
     fn report(&self) -> BootReport;
+
+    /// §19.3 measured boot hook.  Providers may override this to
+    /// emit a list of `MeasuredBootEvent` records describing the
+    /// exact bytes/regions they consumed or installed.  v1 uses
+    /// this purely as a documented extension point — the manager
+    /// collects the events into `BootDiagnostics::measured_events`
+    /// but does not hash, sign, or attest them.  Future
+    /// attestation hooks can read the collected events without
+    /// changing the provider contract.
+    ///
+    /// The default implementation returns an empty vec, so
+    /// existing providers stay one-method.
+    fn measured_boot_events(&self, _req: &BootRequest) -> Vec<MeasuredBootEvent> {
+        Vec::new()
+    }
 }

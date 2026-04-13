@@ -320,6 +320,35 @@ impl BootProvider for LinuxDirectProvider {
             notes: vec![],
         }
     }
+
+    /// §19.3: record the artifacts this provider consumed and the
+    /// resulting CPU-init state as measured events.  v1 doesn't
+    /// hash anything; the resolver may have attached `content_hash`
+    /// to the artifact already, in which case we pass it through.
+    fn measured_boot_events(&self, req: &BootRequest) -> Vec<super::types::MeasuredBootEvent> {
+        use super::types::{MeasuredBootEvent, MeasuredEventKind};
+        let mut events = Vec::new();
+        for artifact in &req.artifacts {
+            events.push(MeasuredBootEvent {
+                label: artifact.artifact_id.clone(),
+                kind: MeasuredEventKind::Artifact,
+                digest: artifact.content_hash.clone(),
+                size: Some(artifact.bytes().len() as u64),
+                note: artifact
+                    .format_hint
+                    .as_ref()
+                    .map(|h| format!("format={h}")),
+            });
+        }
+        events.push(MeasuredBootEvent {
+            label: "linux-direct-cpu-init".into(),
+            kind: MeasuredEventKind::CpuInit,
+            digest: None,
+            size: None,
+            note: Some("32-bit protected mode, linux boot protocol".into()),
+        });
+        events
+    }
 }
 
 // ---- helpers (pure functions on byte buffers) -----------------------------
@@ -585,6 +614,21 @@ mod tests {
         let req = make_request(vec![kernel_artifact()], &big);
         let result = p.prepare(&req);
         assert!(matches!(result, Err(BootError::ProviderPreparationFailed(_))));
+    }
+
+    #[test]
+    fn measured_boot_events_cover_artifacts_and_cpu_init() {
+        use super::super::types::MeasuredEventKind;
+        let p = LinuxDirectProvider::new();
+        let req = make_request(vec![kernel_artifact()], "");
+        let events = p.measured_boot_events(&req);
+        // One event per artifact + one CpuInit record.
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].kind, MeasuredEventKind::Artifact);
+        assert_eq!(events[0].label, "kernel");
+        assert!(events[0].size.unwrap() > 0);
+        assert_eq!(events[1].kind, MeasuredEventKind::CpuInit);
+        assert_eq!(events[1].label, "linux-direct-cpu-init");
     }
 }
 

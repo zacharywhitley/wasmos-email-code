@@ -202,6 +202,12 @@ fn run_stage(
             let report = provider.report();
             diag.inner.warnings.extend(report.warnings);
             diag.inner.notes.extend(report.notes);
+            // §19.3 measured boot hook.  Collect whatever the
+            // provider wants to record — v1 default is empty so
+            // most providers contribute nothing.
+            diag.inner
+                .measured_events
+                .extend(provider.measured_boot_events(request));
             Ok(handoff)
         }
         BootStageResult::Chain(next) => {
@@ -211,6 +217,9 @@ fn run_stage(
             let report = provider.report();
             diag.inner.warnings.extend(report.warnings);
             diag.inner.notes.extend(report.notes);
+            diag.inner
+                .measured_events
+                .extend(provider.measured_boot_events(request));
             drop(provider);
 
             if hop + 1 > MAX_CHAIN_HOPS {
@@ -482,6 +491,84 @@ mod tests {
             .iter()
             .any(|p| p.phase == BootPhase::HandoffReady));
         assert_eq!(diag.artifacts.len(), 2);
+    }
+
+    #[test]
+    fn run_collects_measured_events_from_linux_direct() {
+        use super::super::linux_direct::PROVIDER_ID as LINUX_DIRECT;
+        use super::super::types::{MachineProfile, MeasuredEventKind};
+        // Synthesize a tiny "valid-enough" bzImage header so the
+        // provider's prepare path happily constructs a handoff.
+        let mut kernel = vec![0u8; 8192];
+        // Legacy PC boot flag at 0x1fe — 0xAA55.
+        kernel[0x1fe] = 0x55;
+        kernel[0x1ff] = 0xAA;
+        // Linux boot protocol header signature at 0x202: "HdrS".
+        kernel[0x202..0x206].copy_from_slice(b"HdrS");
+        // setup_sects at 0x1f1 — one sector (512 bytes) minimum.
+        kernel[0x1f1] = 1;
+        // version at 0x206 = 0x020f (boot protocol 2.15), the newest
+        // the provider still accepts.
+        kernel[0x206] = 0x0f;
+        kernel[0x207] = 0x02;
+        // loadflags at 0x211 — LOADED_HIGH bit set, marks this as
+        // a bzImage instead of a zImage.
+        kernel[0x211] = 0x01;
+        // cmdline_size at 0x238 — max length of the command line.
+        kernel[0x238..0x23c].copy_from_slice(&0x800u32.to_le_bytes());
+        // code32_start at 0x214 — canonical for bzImage.
+        kernel[0x214..0x218].copy_from_slice(&0x00100000u32.to_le_bytes());
+        // init_size (0x260) — large enough to reserve a sensible block.
+        kernel[0x260..0x264].copy_from_slice(&0x00400000u32.to_le_bytes());
+        // payload_length (0x248) — something non-zero.
+        kernel[0x248..0x24c].copy_from_slice(&0x1000u32.to_le_bytes());
+        // kernel_alignment (0x230) — 2 MiB.
+        kernel[0x230..0x234].copy_from_slice(&(2 * 1024 * 1024u32).to_le_bytes());
+
+        let req = BootRequest {
+            machine_profile: MachineProfile::linux_direct_v1(),
+            provider_id: LINUX_DIRECT.into(),
+            artifacts: vec![BootArtifact {
+                artifact_id: "kernel".into(),
+                artifact_type: ArtifactType::LinuxKernel,
+                source: ArtifactSource::Bytes(kernel),
+                content_hash: Some("sha256:deadbeef".into()),
+                format_hint: Some("bzImage".into()),
+                trust_state: TrustState::Verified,
+            }],
+            config: BootConfig { cmdline: "console=ttyS0".into() },
+            capabilities: CapabilitySet {
+                artifact_read: true,
+                ..Default::default()
+            },
+            fallback_policy: FallbackPolicy::Strict,
+            determinism: DeterminismMode::BestEffort,
+        };
+        let (result, diag) = run(&req);
+        assert!(
+            result.is_ok(),
+            "linux-direct run failed: {:?}",
+            result.err()
+        );
+        // Exactly the two events linux_direct emits: one Artifact
+        // (the kernel) + one CpuInit marker.
+        assert_eq!(
+            diag.measured_events.len(),
+            2,
+            "expected 2 measured events, got {:?}",
+            diag.measured_events,
+        );
+        let kinds: Vec<_> = diag.measured_events.iter().map(|e| e.kind).collect();
+        assert!(kinds.contains(&MeasuredEventKind::Artifact));
+        assert!(kinds.contains(&MeasuredEventKind::CpuInit));
+        // And the content hash we set on the request should flow
+        // through into the measured event unmodified.
+        let artifact_event = diag
+            .measured_events
+            .iter()
+            .find(|e| e.kind == MeasuredEventKind::Artifact)
+            .unwrap();
+        assert_eq!(artifact_event.digest.as_deref(), Some("sha256:deadbeef"));
     }
 
     #[test]

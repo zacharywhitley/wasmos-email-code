@@ -509,6 +509,11 @@ pub struct BootDiagnostics {
     pub errors: Vec<BootError>,
     pub timeline: Vec<TimedCheckpoint>,
     pub determinism_notes: Vec<String>,
+    /// §19.3 measured boot events emitted by the provider's
+    /// `measured_boot_events` hook.  The manager never looks at
+    /// these; they're passthrough data for a future attestation
+    /// consumer to read from.
+    pub measured_events: Vec<MeasuredBootEvent>,
 }
 
 #[derive(Debug, Clone)]
@@ -645,6 +650,65 @@ pub struct BootReport {
     pub provider_id: String,
     pub warnings: Vec<String>,
     pub notes: Vec<String>,
+}
+
+// ----------------------------------------------------------------------
+// MeasuredBootEvent — §19.3 of the boot component design, no-op by
+// default.  A measured-boot event is a record "this boot step
+// observed these exact bytes at this exact address", the kind of
+// thing TPM-backed attestation systems extend into PCRs.  Providers
+// can optionally emit events describing the artifacts they consumed
+// and the memory regions they populated; the manager collects them
+// into `BootDiagnostics::measured_events` without otherwise
+// interpreting them.
+//
+// v1 does *not* hash anything, sign anything, or talk to a TPM.  The
+// events exist so that a future attestation hook has a stable place
+// to read from, and so that the spec arc (§19.3) has a concrete
+// anchor rather than a TODO.
+// ----------------------------------------------------------------------
+
+/// A single observation recorded by a provider during `prepare`.
+#[derive(Debug, Clone)]
+pub struct MeasuredBootEvent {
+    /// Human-readable label for the thing being measured
+    /// (e.g. "kernel", "initrd", "ovmf", "cpu-init").
+    pub label: String,
+    /// What kind of measurement this is.  v1 ships two kinds;
+    /// future versions can add more.
+    pub kind: MeasuredEventKind,
+    /// Content-addressed digest of the measured bytes, if any.
+    /// `None` means the provider wanted to mark the event without
+    /// actually hashing (either because the artifact is already
+    /// hashed by the resolver, or because hashing is deferred).
+    /// The format is a hex string prefixed by algorithm name,
+    /// e.g. `"sha256:abcdef…"`.
+    pub digest: Option<String>,
+    /// Byte size of the measured content.  `None` if not applicable
+    /// (e.g. a CPU-init record has no natural size).
+    pub size: Option<u64>,
+    /// Provider-specific free-form note.  Not interpreted by the
+    /// manager; useful for a human reading `BootDiagnostics`.
+    pub note: Option<String>,
+}
+
+/// Discriminates the different kinds of measurement a provider
+/// might want to record.  Kept intentionally small in v1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeasuredEventKind {
+    /// A boot artifact was consumed — firmware, kernel, initrd,
+    /// OVMF image, etc.  Typically carries a content digest.
+    Artifact,
+    /// A CPU-initial-state record — the handoff's
+    /// `CpuInit` fields, or equivalent.
+    CpuInit,
+    /// A memory-map entry — the handoff installed content at
+    /// a particular guest-physical address.
+    MemorySegment,
+    /// A catch-all for provider-specific events that don't fit
+    /// into the above.  The `label` and `note` fields carry the
+    /// meaning.
+    Other,
 }
 
 #[cfg(test)]
