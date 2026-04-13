@@ -188,10 +188,21 @@ enum SlotState {
     /// Smoltcp socket is in LISTEN on `port`, waiting for a SYN.
     Listening(u16),
     /// Guest SYN accepted; waiting for the outbound wasi-tcp
-    /// connect to complete.
+    /// connect to complete (wasip2 path).
     Connecting(u16, PendingConnect),
-    /// Both halves established; bytes flow in both directions.
+    /// Both halves established; bytes flow in both directions
+    /// through the wasip2 byte-shuffle.
     Active(u16, ActiveConnection),
+    /// Wasip3 one-shot mode: smoltcp accepted the SYN and we're
+    /// buffering guest request bytes in-memory.  When we detect
+    /// a complete HTTP request (CRLFCRLF terminator) or the guest
+    /// half-closes its write side, we invoke
+    /// `tcp_gateway_p3::fetch_oneshot` with the buffered bytes,
+    /// stream the response back through smoltcp's send buffer,
+    /// and close our end.  Only reachable when `target_env="p3"`
+    /// AND `V86_TCP_BACKEND=p3`.
+    #[cfg(target_env = "p3")]
+    OneShot(u16, OneShotState),
 }
 
 impl SlotState {
@@ -204,6 +215,8 @@ impl SlotState {
             SlotState::Listening(p) => Some(*p),
             SlotState::Connecting(p, _) => Some(*p),
             SlotState::Active(p, _) => Some(*p),
+            #[cfg(target_env = "p3")]
+            SlotState::OneShot(p, _) => Some(*p),
         }
     }
 
@@ -213,8 +226,56 @@ impl SlotState {
         match self {
             SlotState::Connecting(_, pc) => Some(pc.remote_ip),
             SlotState::Active(_, conn) => Some(conn.remote_ip),
+            #[cfg(target_env = "p3")]
+            SlotState::OneShot(_, oneshot) => Some(oneshot.original_dst_ip),
             _ => None,
         }
+    }
+}
+
+/// Buffered-request state for the wasip3 one-shot path.
+#[cfg(target_env = "p3")]
+struct OneShotState {
+    /// Original destination IP the guest addressed the SYN to —
+    /// extracted from smoltcp's `local_endpoint()` at accept time
+    /// (thanks to `set_any_ip(true)`).  Used both as the
+    /// `fetch_oneshot` target AND as the egress-rewrite src IP
+    /// on smoltcp's outgoing frames.
+    original_dst_ip: [u8; 4],
+    original_dst_port: u16,
+    /// Request bytes accumulated from smoltcp's recv buffer so
+    /// far.  Capped at 64 KiB — longer requests get the fetch
+    /// fired early with whatever we have.
+    request: Vec<u8>,
+    /// True once we've actually called `fetch_oneshot` — prevents
+    /// firing the request twice for the same connection.
+    fetched: bool,
+}
+
+#[cfg(target_env = "p3")]
+impl OneShotState {
+    const REQUEST_CAP: usize = 64 * 1024;
+
+    fn new(dst_ip: [u8; 4], dst_port: u16) -> Self {
+        Self {
+            original_dst_ip: dst_ip,
+            original_dst_port: dst_port,
+            request: Vec::with_capacity(4096),
+            fetched: false,
+        }
+    }
+
+    /// True if the buffered request looks complete — either we've
+    /// seen the HTTP header terminator or the request buffer is
+    /// at the cap.  Cheap substring search; fine for small HTTP
+    /// requests which is the only case this path handles.
+    fn request_complete(&self) -> bool {
+        if self.request.len() >= Self::REQUEST_CAP {
+            return true;
+        }
+        self.request
+            .windows(4)
+            .any(|w| w == b"\r\n\r\n")
     }
 }
 
@@ -485,8 +546,10 @@ fn post_poll(state: &mut State) {
 }
 
 fn drive_slot(state: &mut State, idx: usize) {
-    // 1. Listening → Connecting: if smoltcp accepted a SYN on this
-    //    slot's listener, start the outbound wasi-tcp connect.
+    // 1. Listening → {Connecting | OneShot}: if smoltcp accepted
+    //    a SYN, decide which outbound path to take.  The wasip3
+    //    one-shot path is opt-in via `V86_TCP_BACKEND=p3` and
+    //    only compiled in when `target_env = "p3"`.
     let should_start_connect = matches!(state.slots[idx].state, SlotState::Listening(_))
         && state
             .sockets
@@ -502,6 +565,28 @@ fn drive_slot(state: &mut State, idx: usize) {
             })
             .unwrap_or(state.bridge_ip);
         let original_dst_port = local.map(|ep| ep.port).unwrap_or(0);
+        let listen_port = match state.slots[idx].state {
+            SlotState::Listening(p) => p,
+            _ => original_dst_port,
+        };
+
+        #[cfg(target_env = "p3")]
+        if std::env::var("V86_TCP_BACKEND").as_deref() == Ok("p3") {
+            eprintln!(
+                "tcp-gw: slot {idx} accepted, entering wasip3 OneShot buffering for {}.{}.{}.{}:{}",
+                original_dst_ip[0],
+                original_dst_ip[1],
+                original_dst_ip[2],
+                original_dst_ip[3],
+                original_dst_port,
+            );
+            state.slots[idx].state = SlotState::OneShot(
+                listen_port,
+                OneShotState::new(original_dst_ip, original_dst_port),
+            );
+            return;
+        }
+
         eprintln!(
             "tcp-gw: slot {idx} accepted, starting wasi-tcp connect to {}.{}.{}.{}:{}",
             original_dst_ip[0],
@@ -512,11 +597,7 @@ fn drive_slot(state: &mut State, idx: usize) {
         );
         match start_wasi_connect(original_dst_ip, original_dst_port) {
             Some(pc) => {
-                let port = match state.slots[idx].state {
-                    SlotState::Listening(p) => p,
-                    _ => original_dst_port,
-                };
-                state.slots[idx].state = SlotState::Connecting(port, pc);
+                state.slots[idx].state = SlotState::Connecting(listen_port, pc);
             }
             None => {
                 state
@@ -564,6 +645,25 @@ fn drive_slot(state: &mut State, idx: usize) {
         }
         if should_release {
             eprintln!("tcp-gw: slot {idx} connection closed, releasing");
+            state.release_slot(idx);
+        }
+    }
+
+    // 4. OneShot (wasip3 path): drain smoltcp recv into the
+    //    request buffer, fire `fetch_oneshot` when the request is
+    //    complete, push response into smoltcp send, and close.
+    #[cfg(target_env = "p3")]
+    if matches!(state.slots[idx].state, SlotState::OneShot(_, _)) {
+        let mut should_release = false;
+        drive_oneshot_slot(state, idx, &mut should_release);
+        if matches!(
+            state.sockets.get::<tcp::Socket>(state.slots[idx].handle).state(),
+            tcp::State::Closed | tcp::State::TimeWait
+        ) {
+            should_release = true;
+        }
+        if should_release {
+            eprintln!("tcp-gw: slot {idx} OneShot closed, releasing");
             state.release_slot(idx);
         }
     }
@@ -776,7 +876,127 @@ fn shuffle_slot(_state: &mut State, _idx: usize, _should_release: &mut bool) {
     // host stub — no wasi side
 }
 
-// ---- Egress rewriting ----
+// ---- OneShot (wasip3) drive ----
+
+/// Drive a slot in `OneShot` state one step forward.  Called
+/// from `drive_slot` each tick while the slot is buffering a
+/// guest request or has just received a wasip3 reply.
+///
+/// On each call we:
+///   1. Drain any new guest bytes from smoltcp's recv buffer
+///      into the per-slot request buffer.
+///   2. If `request_complete()` says we have a full HTTP
+///      request (CRLFCRLF terminator or buffer cap), take the
+///      bytes, call `tcp_gateway_p3::fetch_oneshot` — that
+///      performs a full wasi 0.3 TCP round-trip inside one
+///      `block_on` and returns the peer's response body.
+///   3. Feed the response bytes into smoltcp's send buffer in
+///      chunks (bounded by send_capacity), and call
+///      `socket.close()` to initiate the FIN handshake so the
+///      guest sees EOF on its side.
+///   4. Release the slot once smoltcp finishes its CLOSED /
+///      TimeWait transition (handled by the caller in
+///      `drive_slot`).
+#[cfg(target_env = "p3")]
+fn drive_oneshot_slot(state: &mut State, idx: usize, should_release: &mut bool) {
+    let handle = state.slots[idx].handle;
+
+    // Pull the state out so we can borrow it mutably alongside
+    // the smoltcp socket.
+    let mut state_placeholder = SlotState::Idle;
+    std::mem::swap(&mut state.slots[idx].state, &mut state_placeholder);
+    let (port, mut oneshot) = match state_placeholder {
+        SlotState::OneShot(p, o) => (p, o),
+        other => {
+            state.slots[idx].state = other;
+            return;
+        }
+    };
+
+    let socket = state.sockets.get_mut::<tcp::Socket>(handle);
+
+    // 1. Drain whatever the guest has sent so far.
+    while socket.can_recv() {
+        let mut buf = [0u8; 4096];
+        let n = match socket.recv_slice(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("tcp-gw: slot {idx} smoltcp recv_slice err: {e:?}");
+                break;
+            }
+        };
+        if n == 0 {
+            break;
+        }
+        oneshot.request.extend_from_slice(&buf[..n]);
+        if oneshot.request.len() >= OneShotState::REQUEST_CAP {
+            break;
+        }
+    }
+
+    // 2. If the request looks complete and we haven't already
+    //    issued the fetch, do it now.  The guest "half-closing"
+    //    its side (smoltcp going CloseWait) is also a trigger.
+    let guest_closed = matches!(socket.state(), tcp::State::CloseWait);
+    let fire = !oneshot.fetched && (oneshot.request_complete() || guest_closed);
+    if fire {
+        eprintln!(
+            "tcp-gw: slot {idx} OneShot firing fetch_oneshot ({} request bytes)",
+            oneshot.request.len(),
+        );
+        oneshot.fetched = true;
+        let request = std::mem::take(&mut oneshot.request);
+        match super::tcp_gateway_p3::fetch_oneshot(
+            oneshot.original_dst_ip,
+            oneshot.original_dst_port,
+            request,
+        ) {
+            Some(reply) => {
+                eprintln!(
+                    "tcp-gw: slot {idx} OneShot received {} reply bytes, enqueueing",
+                    reply.len(),
+                );
+                // Push the reply into smoltcp's send buffer in
+                // send_capacity-sized chunks.  If the reply is
+                // larger than the send buffer (64 KiB), we drop
+                // the overflow — the browser got a truncated
+                // page, which is better than a hang.
+                let mut offset = 0;
+                while offset < reply.len() && socket.may_send() {
+                    let space = socket.send_capacity().saturating_sub(socket.send_queue());
+                    if space == 0 {
+                        eprintln!(
+                            "tcp-gw: slot {idx} smoltcp send buffer full, dropping {} remaining reply bytes",
+                            reply.len() - offset,
+                        );
+                        break;
+                    }
+                    let end = (offset + space).min(reply.len());
+                    match socket.send_slice(&reply[offset..end]) {
+                        Ok(n) => offset += n,
+                        Err(e) => {
+                            eprintln!(
+                                "tcp-gw: slot {idx} smoltcp send_slice err: {e:?}"
+                            );
+                            break;
+                        }
+                    }
+                }
+                // Close our end so the guest receives FIN and
+                // the download terminates cleanly.
+                socket.close();
+            }
+            None => {
+                eprintln!("tcp-gw: slot {idx} OneShot fetch returned None, aborting");
+                socket.abort();
+                *should_release = true;
+            }
+        }
+    }
+
+    // 3. Put the state back so the next tick sees updated state.
+    state.slots[idx].state = SlotState::OneShot(port, oneshot);
+}
 
 /// Walk every frame smoltcp emitted and rewrite the IPv4 source
 /// address from smoltcp's bridge IP to the slot's original
