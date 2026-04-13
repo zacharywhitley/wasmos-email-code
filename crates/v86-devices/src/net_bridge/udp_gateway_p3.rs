@@ -38,7 +38,7 @@ use super::udp_gateway::UdpFrame;
 /// round-trip.  5 seconds gives Google/Cloudflare DNS plenty of
 /// room even on slow links; any longer and the guest's own
 /// userspace timeout wins first.
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_env = "p3")]
 const REPLY_TIMEOUT_SECS: u64 = 5;
 
 /// Forward `info` through wasi:sockets/udp@0.3.*.  Returns the
@@ -46,12 +46,17 @@ const REPLY_TIMEOUT_SECS: u64 = 5;
 /// (including reply-timeout).  Errors are logged to stderr so
 /// the operator can see which stage of the pipeline broke.
 pub fn forward_udp(info: &UdpFrame) -> Option<Vec<u8>> {
-    #[cfg(not(target_arch = "wasm32"))]
+    // Stub path for every target *other than* wasm32-wasip3 —
+    // either we're on the host (unit tests), or we're building
+    // the wasip2 binary on this branch where the wasip3 crate
+    // isn't even in the linker input.  Returning `None` makes
+    // the caller fall back to the wasip2 forwarder.
+    #[cfg(not(target_env = "p3"))]
     {
         let _ = info;
         return None;
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_env = "p3")]
     {
         use wasip3::clocks::monotonic_clock::wait_for;
         use wasip3::sockets::types::{

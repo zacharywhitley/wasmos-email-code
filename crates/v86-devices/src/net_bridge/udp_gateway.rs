@@ -193,9 +193,10 @@ pub fn forward_udp(info: &UdpFrame) -> Option<Vec<u8>> {
     // Runtime switch: `V86_UDP_BACKEND=p3` routes through the
     // experimental wasip3 implementation in `udp_gateway_p3`.
     // Default (or any other value) keeps the proven wasip2 path.
-    // Checked on every call so the operator can toggle per-run
-    // without rebuilding — the env read is cheap.
-    #[cfg(target_arch = "wasm32")]
+    // Only compiled into the binary when targeting `wasip3` —
+    // the wasip2 binary doesn't pull in the wasi:sockets@0.3
+    // imports at all.
+    #[cfg(target_env = "p3")]
     if std::env::var("V86_UDP_BACKEND").as_deref() == Ok("p3") {
         return super::udp_gateway_p3::forward_udp(info);
     }

@@ -150,33 +150,41 @@ const STUCK_CYCLE_LIMIT: u32 = 2_000;
 // the async one when `-S p3` is enabled.  The body intentionally
 // does almost nothing — just calls an async wasi import to prove
 // it works from this context — and then returns.
+#[cfg(target_env = "p3")]
 struct V86AsyncRun;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_env = "p3")]
 impl wasip3::exports::cli::run::Guest for V86AsyncRun {
     async fn run() -> Result<(), ()> {
-        eprintln!("v86 wasip3: async-lifted run() entered");
-        // Probe: create a UDP socket inside the async context.
-        // This is the exact call chain that trapped from sync
-        // main — if it works here, async lifting is doing its
-        // job.
-        use wasip3::sockets::types::{IpAddressFamily, UdpSocket};
-        match UdpSocket::create(IpAddressFamily::Ipv4) {
-            Ok(_) => eprintln!("v86 wasip3: UDP socket created in async context"),
-            Err(e) => {
-                eprintln!("v86 wasip3: UDP socket create failed: {e:?}");
-                return Err(());
-            }
-        }
-        eprintln!("v86 wasip3: async probe done, returning Ok");
+        eprintln!("v86 wasip3: async-lifted run() entered — delegating to run_v86()");
+        // Key bet: the canonical-ABI "cannot block a synchronous
+        // task" rule is about the *task's* lift mode, not about
+        // which function on the call stack is holding the
+        // waitable-set.wait.  If that's right, a sync helper
+        // called from an async-lifted task can still call
+        // `block_on` / `waitable-set.wait` via the wasip3 crate
+        // deep inside a synchronous port-I/O handler — because
+        // the containing task is async-lifted.
+        run_v86();
         Ok(())
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_env = "p3")]
 wasip3::cli::command::export!(V86AsyncRun);
 
 fn main() {
+    // Fallback sync entry point.  On the wasip3 branch,
+    // wasmtime's `-S p3 -W component-model-async` picks the
+    // async-lifted `wasi:cli/run@0.3` export above in preference
+    // to this one, so this body normally doesn't run.  It's
+    // kept so a wasip3-unaware wasmtime (or a plain
+    // `wasmtime run` without `-S p3`) can still invoke the
+    // component via the legacy sync `wasi:cli/run@0.2.6#run`.
+    run_v86();
+}
+
+fn run_v86() {
     install_panic_hook();
     v86_host_shim::link_all_stubs();
 
