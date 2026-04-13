@@ -607,6 +607,7 @@ fn main() {
             }
             v86cpu::main_loop();
             v86_devices::uart::tick();
+            v86_devices::net_bridge::tick();
             poll_stdin();
             let ip = *global_pointers::instruction_pointer;
             let insns = *global_pointers::instruction_counter;

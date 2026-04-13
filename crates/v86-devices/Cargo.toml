@@ -10,7 +10,22 @@ crate-type = ["rlib"]
 [dependencies]
 v86-core = { path = "../v86-core" }
 # wasip2 is used for the raw `wasi:sockets` bindings that the
-# `net_bridge::udp_gateway` backend needs — wstd only wraps TCP.
-# The dependency is a host-only linker reference on wasm32-wasip2
-# (rustc's std already imports wasi:cli from the same crate).
+# `net_bridge::udp_gateway` and `net_bridge::tcp_gateway` backends
+# need — wstd only wraps TCP at a high level and we want raw
+# bindings.  The dependency is a host-only linker reference on
+# wasm32-wasip2 (rustc's std already imports wasi:cli from the
+# same crate).
 wasip2 = "1.0"
+# smoltcp drives the in-bridge TCP state machine for the gateway
+# `tcp_gateway` backend — it terminates the guest's TCP segments,
+# tracks sequence numbers / windows / FIN-handshake correctly, and
+# hands us byte streams which we then forward to wasi-sockets.
+# We disable `default-features` to drop the Linux-only phy-* and
+# tuntap_interface adapters and pull in only the protocol layers
+# we actually use.
+smoltcp = { version = "0.13", default-features = false, features = [
+    "std",
+    "medium-ethernet",
+    "proto-ipv4",
+    "socket-tcp",
+] }

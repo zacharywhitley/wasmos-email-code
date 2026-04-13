@@ -28,6 +28,7 @@
 
 use std::sync::Mutex;
 
+pub mod tcp_gateway;
 pub mod udp_gateway;
 
 /// MAC address the bridge pretends to have.  Locally administered,
@@ -116,9 +117,39 @@ pub fn on_tx_with(bridge: &Bridge, frame: &[u8]) -> Vec<Vec<u8>> {
     match bridge.mode {
         BridgeMode::Off => Vec::new(),
         BridgeMode::Loopback => vec![frame.to_vec()],
-        BridgeMode::Responder | BridgeMode::Gateway => respond(bridge, frame)
+        BridgeMode::Responder => respond(bridge, frame)
             .map(|f| vec![f])
             .unwrap_or_default(),
+        BridgeMode::Gateway => {
+            // Fan out: feed the frame to BOTH the simple responder
+            // AND the TCP gateway.  The responder handles ARP /
+            // ICMP / UDP and produces zero or one reply.  The TCP
+            // gateway handles TCP through smoltcp and *also* needs
+            // to see ARP frames so its neighbor cache learns the
+            // guest's MAC (it discards smoltcp's own ARP replies,
+            // since the responder is authoritative).  Both replies
+            // are concatenated and pushed into the RX ring.
+            let mut replies = Vec::new();
+            if let Some(r) = respond(bridge, frame) {
+                replies.push(r);
+            }
+            replies.extend(tcp_gateway::on_frame(bridge, frame));
+            replies
+        }
+    }
+}
+
+/// Periodic tick — drives the TCP gateway between guest TX events
+/// so wasi-sockets reads can flush bytes back to the guest without
+/// waiting for the guest to send something next.  Called once per
+/// main_loop iteration from main.rs.
+pub fn tick() {
+    let bridge = BRIDGE.lock().unwrap().clone();
+    if bridge.mode == BridgeMode::Gateway {
+        let replies = tcp_gateway::tick(&bridge);
+        for f in replies {
+            crate::ne2k_pci::push_rx(&f);
+        }
     }
 }
 
