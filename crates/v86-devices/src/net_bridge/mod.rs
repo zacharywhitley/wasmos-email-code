@@ -30,6 +30,7 @@ use std::sync::Mutex;
 
 pub mod tcp_gateway;
 pub mod udp_gateway;
+pub mod udp_gateway_p3;
 
 /// MAC address the bridge pretends to have.  Locally administered,
 /// distinct from the guest's `ne2k_pci::MAC` so reply packets don't

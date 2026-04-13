@@ -9,13 +9,19 @@ crate-type = ["rlib"]
 
 [dependencies]
 v86-core = { path = "../v86-core" }
-# wasip2 is used for the raw `wasi:sockets` bindings that the
-# `net_bridge::udp_gateway` and `net_bridge::tcp_gateway` backends
-# need — wstd only wraps TCP at a high level and we want raw
-# bindings.  The dependency is a host-only linker reference on
-# wasm32-wasip2 (rustc's std already imports wasi:cli from the
-# same crate).
+# wasip2 provides the stable `wasi:sockets@0.2.x` bindings used by
+# the existing `udp_gateway` / `tcp_gateway` implementations on
+# `main`.  We keep it around even on the `wasip3` branch because
+# wasip3 is still draft and we want to flip gateways over one at
+# a time.
 wasip2 = "1.0"
+# wasip3 provides async bindings to `wasi:sockets@0.3.0-rc-*` via
+# wit-bindgen's async_support runtime.  Experimental — only used
+# on the `wasip3` branch to prototype gateway rewrites.  The
+# sockets module here has a much cleaner API than wasip2's
+# poll-based surface (single `bind` / `connect` calls, stream-
+# based send/receive).
+wasip3 = "0.5"
 # smoltcp drives the in-bridge TCP state machine for the gateway
 # `tcp_gateway` backend — it terminates the guest's TCP segments,
 # tracks sequence numbers / windows / FIN-handshake correctly, and

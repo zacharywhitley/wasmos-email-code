@@ -120,30 +120,95 @@ guest insns), but wall-clock does.  The HALT-fallback arm kicks in.
 That's fine for PIT-tick-style wakeups but may need tuning if the
 async story changes the shape of idle time.
 
+## First live experiment: the probe
+
+`crates/v86-devices/src/net_bridge/udp_gateway_p3.rs` calls
+`wasip3::sockets::types::UdpSocket::create(Ipv4)` and `bind(any)`,
+then drops the socket.  It's unconditionally gated behind the
+`V86_WASIP3_PROBE=1` environment variable so normal runs don't
+touch the codepath.
+
+### Confirmed working
+
+```
+$ scripts/build-wasip3.sh
+$ V86_WASIP3_PROBE=1 wasmtime run -S p3 -S inherit-network \
+    -S http --dir=.::/ \
+    target/wasm32-wasip3/release/v86.wasm
+udp-gw-p3: socket bound and dropped (probe)
+v86 wasip2: V86_MODE=test
+...
+v86 wasip2: run completed without panic
+```
+
+### Key observations from the component's imports
+
+`wasm-tools print --skeleton target/wasm32-wasip3/release/v86.wasm`
+shows the resulting component imports **both** versions of
+`wasi:sockets` side-by-side:
+
+```
+(import "wasi:sockets/udp@0.2.9"        ...)   # wasip2 gateway
+(import "wasi:sockets/tcp@0.2.9"        ...)   # wasip2 gateway
+(import "wasi:sockets/types@0.3.0-rc-*" ...)   # wasip3 probe
+```
+
+The wasi 0.2 / 0.3 namespaces don't collide because they're
+different IDL packages (not different versions of the same
+package).  This means the migration can proceed **per-gateway**
+instead of as a big bang — each gateway can flip from wasip2 to
+wasip3 independently, and the old and new gateways coexist at
+runtime.
+
+### wasmtime -S p3 is the runtime knob
+
+`wasmtime 43.0.0` ships `-S p3` and the knob is doing real work:
+the wasip3 `UdpSocket::create` and `bind` both return `Ok(())`
+from inside the guest and the component drops cleanly.  No host
+setup beyond the flag is needed.
+
 ## What's next
 
-**No code changes yet** — this branch is infrastructure-only:
+### The actual `forward_udp` migration
 
-- `rust-toolchain.toml` pinned to nightly
-- `.cargo/config.toml` documents the wasip3 build workflow
-- `scripts/build-wasip3.sh` invokes cargo with `-Z build-std`
-- `docs/wasip3-migration.md` (this file) captures findings
+Write a real wasip3-based `forward_udp_p3` that sends a datagram
+and receives a reply.  Shape of the work:
 
-**Next experiments** (in suggested order):
+* wasip3's `UdpSocket::send(stream: StreamReader<u8>)` expects a
+  `wit-bindgen` StreamReader, not `&[u8]`.  We'd create a stream
+  via `wasip3::wit_stream::new::<u8>()`, write the payload to the
+  writer, drop the writer to close the stream, and pass the
+  reader to `send(...)`.  The returned `FutureReader<Result<>>`
+  is `.await`-ed inside a `wit_bindgen::rt::async_support::
+  block_on` call to get the result back into sync code.
+* Receive returns `(StreamReader<u8>, FutureReader<Result<>>)`.
+  Read the stream with a `.read(...)` loop, bounded by a timer
+  pollable, until the future resolves.
+* Replace the existing `udp_gateway::forward_udp` call in
+  `respond_ipv4` (gateway mode) with the new variant behind a
+  cargo feature flag or env var so we can A/B them.
 
-1. **Swap `wasip2` → `wasip3` crate in one gateway path** (e.g.
-   `udp_gateway::forward_udp`) to see what the API shape looks
-   like and whether our sync call site can use it via block_on.
-2. **Measure whether `wasmtime -S p3` changes the shipped wasi
-   versions** — maybe it enables `wasi:sockets@0.3` host-side.
-3. **Prototype (a)**: wrap `tcp_gateway::post_poll` in
-   `wstd::runtime::block_on` or similar and see if the async API
-   feels cleaner at all.
-4. **Decide whether (b) is worth the refactor**: compute rough
-   LOC for an async main_loop migration, weigh against what (a)
-   actually delivers.
+### Assumptions to revisit after the migration
 
-Until we get past step 2 we don't really know whether wasip3
-changes the runtime story enough to justify the work.  The
-current TCP gateway on `main` works — this branch is a
-"better future" experiment, not a bug fix.
+1. **Does the instruction-counter clock still suffice?** With
+   wasip3's `block_on` the main_loop is still sync from the
+   interpreter's point of view — during an outbound call no
+   instructions retire, so the insn clock stands still.  The
+   HALT fallback wall-clock arm might behave differently
+   because the wall-clock time spent in `block_on` can be
+   noticeably longer than in the wasip2 polling loop.
+2. **Can we drop `with_clock_frozen` entirely?**  It was there
+   to paper over wall-clock leakage from the old
+   `TIME_SCALE = 10_000` clock.  The insn-counter clock makes
+   it close to a no-op; wasip3 makes it redundant.  Probably
+   keep as intent-documentation then remove in a later pass.
+3. **Does the TCP gateway migration want smoltcp at all?**  If
+   wasip3's `TcpSocket::{listen, send, receive}` expose
+   connection acceptance as an async stream, we could drop
+   smoltcp entirely and let wasmtime do the TCP state machine.
+   Would roughly halve the LOC in `tcp_gateway.rs`.  But the
+   wasip3 `listen()` API returns a `StreamReader<TcpSocket>`
+   of new connections — it's meant for server-side accept, not
+   NAT-style hijacking, and doesn't obviously compose with the
+   "rewrite the original-dst IP into the src field" trick we
+   use today.  Needs an experiment.
