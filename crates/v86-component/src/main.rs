@@ -308,6 +308,7 @@ fn main() {
             // subsystem walks the bus and loads matching drivers.
             v86_devices::pci::register_device(v86_devices::pci::host_bridge());
             v86_devices::pci::register_device(v86_devices::ne2k_pci::pci_device(0, 1, 0));
+            configure_ne2k_from_env();
 
             // Build the BootRequest from the resolved artifacts.
             let request = boot::BootRequest {
@@ -352,6 +353,7 @@ fn main() {
             // boot manager's chain mechanism.
             v86_devices::pci::register_device(v86_devices::pci::host_bridge());
             v86_devices::pci::register_device(v86_devices::ne2k_pci::pci_device(0, 1, 0));
+            configure_ne2k_from_env();
 
             let script_path = env_or("V86_IPXE_SCRIPT", DEFAULT_IPXE_SCRIPT_PATH);
             let script_bytes = load_file("iPXE script", &script_path);
@@ -1080,6 +1082,20 @@ fn strip_url_scheme(name: &str) -> Option<&str> {
     // `/` of the path.  If there's no `/`, the URL has no path and
     // we return None (unreachable in practice for iPXE scripts).
     rest.find('/').map(|i| &rest[i..])
+}
+
+/// Apply NE2000-related environment-variable toggles to the
+/// freshly-registered chip.  Currently handles `V86_NE2K_LOOPBACK`:
+/// set to `1` to bounce every transmitted frame straight back into
+/// the RX ring, so the guest's own ARP / MLDv2 / ping traffic shows
+/// up in its own receive path.  Useful for exercising the RX + IRQ
+/// pipeline end-to-end without needing a real host bridge.
+fn configure_ne2k_from_env() {
+    let loopback = env_or("V86_NE2K_LOOPBACK", "0");
+    if loopback != "0" {
+        v86_devices::ne2k_pci::set_loopback(true);
+        eprintln!("v86 wasip2: NE2000 TX→RX loopback enabled (V86_NE2K_LOOPBACK={loopback})");
+    }
 }
 
 /// Mark stdin (fd 0) non-blocking via a direct WASI call so subsequent

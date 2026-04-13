@@ -1,27 +1,45 @@
-//! NE2000-compatible PCI Ethernet (Realtek RTL8029AS) — PCI device
-//! descriptor + register file stubs.
+//! NE2000-compatible PCI Ethernet (Realtek RTL8029AS).
 //!
 //! Pivoted from rtl8139 because the buildroot kernel we ship has the
 //! `ne2k-pci` driver but not `8139cp` / `8139too`.  Same vendor ID
 //! (0x10EC = Realtek), different device (0x8029 instead of 0x8139),
 //! and a much smaller register file (32 bytes vs 256).
 //!
-//! Phase 1b goal: get Linux's `ne2k-pci` driver to bind.  The driver
-//! needs to:
-//!   1. Read vendor:device from PCI config (works via pci.rs)
-//!   2. Read the BAR-assigned I/O range
-//!   3. Read the MAC address from the device's PROM
-//!   4. Write to the Command Register and start the chip
+//! ## What's modelled
 //!
-//! Even if TX/RX never work, a successful driver bind logs:
-//!     ne2k-pci 0000:00:01.0: enabling device (...)
-//!     eth0: NE2000 Compatible: ...
+//! * PCI config space descriptor (vendor, device, class, BAR0, IRQ)
+//! * PROM with MAC + NE2000 signature (for probe)
+//! * Command Register with page select and Remote DMA commands
+//! * Remote DMA over the data port (0x10) against an internal 16 KiB
+//!   local memory (chip pages 0x40..0x80)
+//! * RX ring buffer (PSTART/PSTOP/BNRY/CURR) — push_rx writes frames
+//!   with the standard 4-byte receive header, advances CURR, sets
+//!   ISR.PRX, and raises IRQ 11 through the PIC (gated by IMR.PRXE)
+//! * TX capture via Remote Write DMA → CR.TXP, with ISR.PTX + IRQ
+//! * Page 0 + page 1 register fronts the driver needs for setup
+//!   (RSAR/RBCR/ISR/IMR/PSTART/PSTOP/BNRY on page 0; PAR0..5/CURR
+//!   on page 1)
+//! * Optional TX → RX loopback — every transmitted frame is bounced
+//!   straight back into the RX ring so the guest sees its own
+//!   packets.  Off by default; enable via `set_loopback(true)` (e.g.
+//!   from `V86_NE2K_LOOPBACK=1`).  Loopback is the first-session
+//!   "bridge" — it lets us validate the whole guest-side RX pipeline
+//!   without depending on a real host network stack.
 //!
-//! and registers a netdev that we can manipulate from userspace.
+//! ## What's not modelled (intentional)
 //!
-//! Phase 2: real ring buffers, MAC address, IRQ, and bridging.
+//! * Multicast hash filters (MAR writes are dropped)
+//! * Receive error counter / bad CRC handling
+//! * Real physical-layer CRC (we fake it: the receive header length
+//!   field pretends a 4-byte FCS trailed the frame)
+//! * A real host bridge — loopback is the only frame source today
+//! * Late driver reconfiguration (PSTART/PSTOP changes after the
+//!   ring has data are undefined; the driver only does this once)
 
 use crate::pci::{bar, PciDevice};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU16, Ordering};
+use std::sync::Mutex;
+use v86_core::cpu::pic;
 
 /// Hardcoded I/O base for the device.  In linux mode we register the
 /// PCI device with this value pre-written into BAR0 so io.rs can
@@ -31,6 +49,10 @@ use crate::pci::{bar, PciDevice};
 /// other devices.
 pub const IO_BASE: u16 = 0xC100;
 pub const IO_SIZE: u16 = 32;
+
+/// IRQ line the NE2000 is wired into.  Has to match the PCI config
+/// byte 0x3C below and the slot Linux's PCI allocator routes us to.
+const IRQ_LINE: u8 = 11;
 
 /// Build the NE2000 PCI device descriptor.
 ///
@@ -54,7 +76,7 @@ pub fn pci_device(bus: u8, device: u8, function: u8) -> PciDevice {
     d.set_u16(0x2C, 0x10EC); // subsystem vendor ID
     d.set_u16(0x2E, 0x8029); // subsystem device ID
 
-    d.set_u8(0x3C, 0x0B); // interrupt line: IRQ 11
+    d.set_u8(0x3C, IRQ_LINE); // interrupt line: IRQ 11
     d.set_u8(0x3D, 0x01); // interrupt pin: INTA#
 
     // BAR0: 32-byte I/O region pre-populated with IO_BASE so io.rs
@@ -66,28 +88,18 @@ pub fn pci_device(bus: u8, device: u8, function: u8) -> PciDevice {
     d
 }
 
-// ---- I/O register file --------------------------------------------------
-//
-// The NE2000 register file is 32 bytes.  Offsets 0x00..0x0F are the
-// command register and the page-selected register window (different
-// register set per page, controlled by CR bits 6-7).  Offsets
-// 0x10..0x17 are the data port (remote DMA), and 0x1F is the reset
-// port.  We model just enough of this to get Linux's ne2k-pci driver
-// past its reset handshake and onto its first ring buffer setup.
-
-use core::sync::atomic::{AtomicU8, AtomicU16, AtomicI32, Ordering};
-use std::sync::Mutex;
+// ---- Register file constants --------------------------------------------
 
 /// Synthetic MAC address — locally administered (bit 1 of first byte
 /// set), unicast (bit 0 clear).
 pub const MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
 
-/// PROM contents the chip exposes via remote DMA reads.  The first
-/// six bytes are the MAC; bytes 14 and 15 are the NE2000 signature
-/// (0x57, 0x57).  Linux's ne2k-pci driver reads 32 bytes from the
-/// data port during probe, copies bytes 0..5 as the MAC, and checks
-/// bytes 14..15 against the signature to confirm it's looking at a
-/// real NE2000.
+/// PROM contents the chip exposes via remote DMA reads at addresses
+/// 0x0000..0x001F.  The first six bytes are the MAC; bytes 14 and 15
+/// are the NE2000 signature (0x57, 0x57).  Linux's ne2k-pci driver
+/// reads 32 bytes from the data port during probe, copies bytes 0..5
+/// as the MAC, and checks bytes 14..15 against the signature to
+/// confirm it's looking at a real NE2000.
 const PROM: [u8; 32] = {
     let mut p = [0u8; 32];
     p[0] = MAC[0];
@@ -109,13 +121,36 @@ const CR_RD_READ: u8 = 0x08; //   001 = remote read
 const CR_RD_WRITE: u8 = 0x10; //  010 = remote write
 const CR_PAGE_MASK: u8 = 0xC0; // bits 6-7
 
-// Interrupt Status Register flags (offset 0x07 on page 0).
+// Interrupt Status Register flags (page 0 offset 0x07 read).
+const ISR_PRX: u8 = 0x01; // packet received
 const ISR_PTX: u8 = 0x02; // packet transmitted
+const ISR_OVW: u8 = 0x10; // ring overwrite / overflow warning
 const ISR_RDC: u8 = 0x40; // remote DMA complete
 const ISR_RESET: u8 = 0x80; // reset state
 
+// ---- Local memory + ring buffer geometry --------------------------------
+//
+// The chip exposes 16 KiB of local DRAM mapped at addresses
+// 0x4000..0x8000 (pages 0x40..0x80 at 256 bytes each).  The driver
+// carves this into two regions via PSTART/PSTOP:
+//   * Pages 0x40..PSTART: TX buffers (Linux uses 0x40..0x46)
+//   * Pages PSTART..PSTOP: RX ring (Linux uses 0x46..0x80)
+// We model local memory as one flat byte array and let the DMA
+// cursor index into it directly.  PROM reads (addresses 0..0x1F)
+// are served out of the separate PROM constant.
+
+const LOCAL_MEM_START: usize = 0x4000;
+const LOCAL_MEM_END: usize = 0x8000;
+const LOCAL_MEM_SIZE: usize = LOCAL_MEM_END - LOCAL_MEM_START;
+const PAGE_SIZE: usize = 256;
+const RX_HEADER_LEN: usize = 4;
+const MIN_ETH_FRAME: usize = 60; // without FCS
+
+// ---- Chip state ---------------------------------------------------------
+
 static COMMAND: AtomicU8 = AtomicU8::new(CR_STOP); // start in STOP mode, page 0
 static ISR: AtomicU8 = AtomicU8::new(ISR_RESET); // chip starts in reset state
+static IMR: AtomicU8 = AtomicU8::new(0);
 
 /// Remote Byte Count Register (RBCR0/RBCR1).  Driver loads this with
 /// the number of bytes the chip should DMA to/from local memory.
@@ -135,18 +170,81 @@ static REMOTE_DMA_REMAINING: AtomicI32 = AtomicI32::new(0);
 /// (uploading bytes from host RAM into the chip's local memory at
 /// the configured TX page).  Used to decide whether to capture
 /// data port writes into the TX buffer.
-static DMA_WRITING: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
+static DMA_WRITING: AtomicBool = AtomicBool::new(false);
+
+/// Ring geometry set by the driver.  Pages count, not byte offsets.
+static PSTART: AtomicU8 = AtomicU8::new(0);
+static PSTOP: AtomicU8 = AtomicU8::new(0);
+static BNRY: AtomicU8 = AtomicU8::new(0);
+
+/// CURR = next ring page the chip will write.  Lives on page 1 at
+/// offset 0x07 as far as the driver is concerned.
+static CURR: AtomicU8 = AtomicU8::new(0);
 
 /// In-flight TX bytes the driver has uploaded via Remote Write DMA
 /// but not yet asked to transmit (TXP).  When TXP is issued we dump
-/// the buffer to stderr and clear it; future work will instead hand
-/// the bytes to the host network bridge.
+/// the buffer to stderr and — if loopback is enabled — bounce it
+/// back into RX.
 static TX_BUFFER: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+/// 16 KiB local memory, lazily resized on first access.  Serves both
+/// as the RX ring buffer (when the data port reads from a ring page)
+/// and as a dumping ground for driver-written TX pages (which we
+/// capture via TX_BUFFER and ignore the memory-layout side of).
+static LOCAL_MEM: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+/// Loopback toggle — when true, every completed TX frame is fed back
+/// through `push_rx`.  Off by default to keep normal runs quiet.
+static LOOPBACK_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Debug flag — when true, `push_rx` eprintln!'s a one-line decode of
+/// each injected frame.  Enabled alongside loopback by default.
+static RX_LOG_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Enable or disable TX → RX loopback.  Called from main.rs at
+/// startup based on `V86_NE2K_LOOPBACK`.
+pub fn set_loopback(on: bool) {
+    LOOPBACK_ENABLED.store(on, Ordering::Relaxed);
+    RX_LOG_ENABLED.store(on, Ordering::Relaxed);
+}
+
+// ---- Register helpers ---------------------------------------------------
 
 fn current_page() -> u8 {
     (COMMAND.load(Ordering::Relaxed) & CR_PAGE_MASK) >> 6
 }
+
+fn with_local_mem<R>(f: impl FnOnce(&mut [u8]) -> R) -> R {
+    let mut guard = LOCAL_MEM.lock().unwrap();
+    if guard.len() != LOCAL_MEM_SIZE {
+        guard.resize(LOCAL_MEM_SIZE, 0);
+    }
+    f(guard.as_mut_slice())
+}
+
+/// Set `bits` in ISR and re-evaluate the IRQ line.  Used wherever the
+/// chip autonomously signals an event (RDC, PTX, PRX, OVW, RESET).
+fn set_isr(bits: u8) {
+    let new = ISR.load(Ordering::Relaxed) | bits;
+    ISR.store(new, Ordering::Relaxed);
+    update_irq();
+}
+
+/// Recompute the IRQ line from (ISR & IMR).  Any unmasked status bit
+/// keeps the line asserted; otherwise it's cleared.  Driven by every
+/// ISR/IMR change.
+///
+/// We use the clear-then-set idiom from uart.rs to get a clean edge on
+/// re-assert (Linux's PIC driver edge-triggers on this controller).
+fn update_irq() {
+    let asserted = ISR.load(Ordering::Relaxed) & IMR.load(Ordering::Relaxed) != 0;
+    pic::clear_irq(IRQ_LINE);
+    if asserted {
+        pic::set_irq(IRQ_LINE);
+    }
+}
+
+// ---- Port I/O -----------------------------------------------------------
 
 /// Read from the device's I/O register file at byte offset `off`
 /// (relative to BAR0, 0..32).
@@ -155,22 +253,33 @@ pub fn read8(off: u16) -> u8 {
         // Command Register (CR).
         0x00 => COMMAND.load(Ordering::Relaxed),
 
-        // Page 0, offset 0x07: Interrupt Status Register.
+        // Page 0 reads.
+        0x01 if current_page() == 0 => PSTART.load(Ordering::Relaxed),
+        0x02 if current_page() == 0 => PSTOP.load(Ordering::Relaxed),
+        0x03 if current_page() == 0 => BNRY.load(Ordering::Relaxed),
         0x07 if current_page() == 0 => ISR.load(Ordering::Relaxed),
+        0x0F if current_page() == 0 => IMR.load(Ordering::Relaxed),
 
-        // Page 1, offset 0x01..0x06: Physical Address Registers
-        // (PAR0..PAR5) — the MAC address as the driver sees it.
+        // Page 1 reads.  PAR0..PAR5 are the MAC; CURR at offset 7 is
+        // the ring cursor the driver compares against BNRY to know
+        // whether RX frames are waiting.
         0x01..=0x06 if current_page() == 1 => MAC[(off - 0x01) as usize],
+        0x07 if current_page() == 1 => CURR.load(Ordering::Relaxed),
 
-        // Data port (offset 0x10..0x17 — usually accessed at 0x10).
-        // Returns the next byte from the PROM/ring under the
-        // remote DMA cursor and increments the cursor.  After
-        // RBCR bytes have been transferred we set ISR.RDC so the
-        // driver's poll loop succeeds.
+        // Data port (0x10..0x17 — usually accessed at 0x10).  Returns
+        // the next byte under the remote DMA cursor and increments it.
+        // The cursor can point into PROM (addresses 0..0x1F) or into
+        // local memory (0x4000..0x8000); anything else returns 0.
         0x10 => {
             let addr = REMOTE_DMA_ADDR.fetch_add(1, Ordering::Relaxed) as usize;
             tick_remote_dma();
-            *PROM.get(addr).unwrap_or(&0)
+            if addr < PROM.len() {
+                PROM[addr]
+            } else if (LOCAL_MEM_START..LOCAL_MEM_END).contains(&addr) {
+                with_local_mem(|mem| mem[addr - LOCAL_MEM_START])
+            } else {
+                0x00
+            }
         }
 
         // Reset port — reading does nothing on real hardware (the
@@ -193,20 +302,19 @@ pub fn write8(off: u16, value: u8) {
             if value & CR_STOP == 0 {
                 let cur = ISR.load(Ordering::Relaxed);
                 ISR.store(cur & !ISR_RESET, Ordering::Relaxed);
+                update_irq();
             }
 
-            // Remote DMA command: arm the byte counter (so the data
-            // port read/write loop can also drive RDC if needed) AND
-            // set ISR.RDC immediately.  The driver always writes
-            // CR-RD then writes/reads bytes then polls ISR; by the
-            // time it polls, our RDC bit is already set, so the
-            // poll succeeds on the first read.
+            // Remote DMA command: arm the byte counter AND set
+            // ISR.RDC immediately.  The driver always writes CR-RD
+            // then writes/reads bytes then polls ISR; by the time
+            // it polls, our RDC bit is already set, so the poll
+            // succeeds on the first read.
             let rd = value & CR_RD_MASK;
             if rd == CR_RD_READ || rd == CR_RD_WRITE {
                 REMOTE_DMA_REMAINING
                     .store(RBCR.load(Ordering::Relaxed) as i32, Ordering::Relaxed);
-                let cur = ISR.load(Ordering::Relaxed);
-                ISR.store(cur | ISR_RDC, Ordering::Relaxed);
+                set_isr(ISR_RDC);
                 DMA_WRITING.store(rd == CR_RD_WRITE, Ordering::Relaxed);
                 if rd == CR_RD_WRITE {
                     TX_BUFFER.lock().unwrap().clear();
@@ -215,28 +323,42 @@ pub fn write8(off: u16, value: u8) {
 
             // Transmit Packet command: pretend the chip read the
             // configured TX page and successfully sent it.  Dump the
-            // captured TX bytes so we can see what the kernel is
-            // trying to send, then clear the buffer.  No actual
-            // frame leaves the host yet (no bridge).
+            // captured TX bytes so a human can see what the kernel
+            // is trying to send, then optionally bounce them back
+            // into the RX ring (loopback mode).
             if value & CR_TXP != 0 {
                 let buf = std::mem::take(&mut *TX_BUFFER.lock().unwrap());
                 if !buf.is_empty() {
                     log_tx_frame(&buf);
+                    if LOOPBACK_ENABLED.load(Ordering::Relaxed) {
+                        push_rx(&buf);
+                    }
                 }
-                let cur = ISR.load(Ordering::Relaxed);
-                ISR.store(cur | ISR_PTX, Ordering::Relaxed);
+                set_isr(ISR_PTX);
             }
         }
+
+        // Page 0 writes.
+        0x01 if current_page() == 0 => PSTART.store(value, Ordering::Relaxed),
+        0x02 if current_page() == 0 => PSTOP.store(value, Ordering::Relaxed),
+        0x03 if current_page() == 0 => BNRY.store(value, Ordering::Relaxed),
+        // TPSR (0x04), TBCR0/1 (0x05/0x06), RCR (0x0C), TCR (0x0D),
+        // DCR (0x0E) — the driver writes all of these during setup,
+        // but our TX path is capture-based rather than page-based so
+        // we can safely accept-and-ignore.
+        0x04..=0x06 if current_page() == 0 => {}
+        0x0C..=0x0E if current_page() == 0 => {}
 
         // Page 0, offset 0x07: write-1-to-clear ISR bits.
         0x07 if current_page() == 0 => {
             let cur = ISR.load(Ordering::Relaxed);
             ISR.store(cur & !value, Ordering::Relaxed);
+            update_irq();
         }
 
         // Page 0, offset 0x08/0x09: RSAR0/RSAR1 — Remote Start
-        // Address.  Driver writes these to point the DMA cursor
-        // at the bytes it wants to read from PROM/ring.
+        // Address.  Driver writes these to point the DMA cursor at
+        // the bytes it wants to read from PROM/ring.
         0x08 if current_page() == 0 => {
             let cur = REMOTE_DMA_ADDR.load(Ordering::Relaxed);
             REMOTE_DMA_ADDR.store((cur & 0xFF00) | (value as u16), Ordering::Relaxed);
@@ -257,25 +379,38 @@ pub fn write8(off: u16, value: u8) {
             RBCR.store((cur & 0x00FF) | ((value as u16) << 8), Ordering::Relaxed);
         }
 
-        // Data port: capture bytes the driver writes during a
-        // Remote Write DMA into the TX buffer.  Outside of a write
-        // DMA cycle (e.g. between reads from the PROM) we silently
-        // ignore them.
+        // Page 0, offset 0x0F: Interrupt Mask Register.
+        0x0F if current_page() == 0 => {
+            IMR.store(value, Ordering::Relaxed);
+            update_irq();
+        }
+
+        // Page 1 writes.  PAR0..PAR5 + MAR0..MAR7 + CURR.  We don't
+        // track MAC / multicast writes (MAC is fixed; multicast is
+        // open); CURR can be written by the driver during init.
+        0x01..=0x06 if current_page() == 1 => {}
+        0x07 if current_page() == 1 => CURR.store(value, Ordering::Relaxed),
+        0x08..=0x0F if current_page() == 1 => {}
+
+        // Data port: capture bytes the driver writes during a Remote
+        // Write DMA into the TX buffer.  Also store into local mem
+        // at the cursor so subsequent reads see the same bytes (this
+        // matters for drivers that read back to verify).
         0x10 => {
             if DMA_WRITING.load(Ordering::Relaxed) {
                 TX_BUFFER.lock().unwrap().push(value);
             }
-            REMOTE_DMA_ADDR.fetch_add(1, Ordering::Relaxed);
+            let addr = REMOTE_DMA_ADDR.fetch_add(1, Ordering::Relaxed) as usize;
+            if (LOCAL_MEM_START..LOCAL_MEM_END).contains(&addr) {
+                with_local_mem(|mem| mem[addr - LOCAL_MEM_START] = value);
+            }
             tick_remote_dma();
         }
 
         // Reset port — trigger a reset.  The driver writes whatever
         // it just read here to "ack" the reset; either way we want
         // ISR_RESET set so the driver's poll loop succeeds.
-        0x1F => {
-            let cur = ISR.load(Ordering::Relaxed);
-            ISR.store(cur | ISR_RESET, Ordering::Relaxed);
-        }
+        0x1F => set_isr(ISR_RESET),
 
         _ => {}
     }
@@ -287,35 +422,164 @@ pub fn write8(off: u16, value: u8) {
 fn tick_remote_dma() {
     let prev = REMOTE_DMA_REMAINING.fetch_sub(1, Ordering::Relaxed);
     if prev <= 1 {
-        let cur = ISR.load(Ordering::Relaxed);
-        ISR.store(cur | ISR_RDC, Ordering::Relaxed);
+        set_isr(ISR_RDC);
     }
+}
+
+// ---- RX path ------------------------------------------------------------
+
+/// Number of free pages between BNRY and CURR in the current ring
+/// geometry.  Standard NE2000 convention: the ring has `pstop-pstart`
+/// total pages but only `pstop-pstart-1` are usable, because one
+/// slot is reserved to distinguish empty (CURR==BNRY+1) from full
+/// (CURR+1==BNRY).
+fn free_pages(bnry: u8, curr: u8, pstart: u8, pstop: u8) -> usize {
+    let ring = (pstop as i32) - (pstart as i32);
+    if ring <= 1 {
+        return 0;
+    }
+    ((bnry as i32 - curr as i32).rem_euclid(ring)) as usize
+}
+
+/// Advance `page` by `pages_needed`, wrapping at PSTOP back to PSTART.
+fn next_page(page: u8, pages_needed: usize, pstart: u8, pstop: u8) -> u8 {
+    let ring = (pstop - pstart) as usize;
+    if ring == 0 {
+        return page;
+    }
+    let rel = (page - pstart) as usize;
+    let next_rel = (rel + pages_needed) % ring;
+    pstart + next_rel as u8
+}
+
+/// Inject an Ethernet frame into the RX ring buffer.  Called from:
+///   * the TXP handler when loopback is enabled (interpreter context)
+///   * a future host bridge's poll function between main_loop
+///     iterations
+///
+/// Only sets the PIC pending bit — never calls `v86cpu::handle_irqs`.
+/// The next main_loop iteration picks the interrupt up at an
+/// instruction boundary, which is the only safe re-entry point.
+pub fn push_rx(frame: &[u8]) {
+    if COMMAND.load(Ordering::Relaxed) & CR_STOP != 0 {
+        return;
+    }
+    let pstart = PSTART.load(Ordering::Relaxed);
+    let pstop = PSTOP.load(Ordering::Relaxed);
+    if pstart == 0 || pstop <= pstart {
+        // Driver hasn't set up the ring yet — silently drop.
+        return;
+    }
+    let bnry = BNRY.load(Ordering::Relaxed);
+    let curr = CURR.load(Ordering::Relaxed);
+
+    // Pad runt frames up to 60 bytes (minimum Ethernet frame without FCS).
+    let body_len = frame.len().max(MIN_ETH_FRAME);
+    let total = RX_HEADER_LEN + body_len;
+    let pages_needed = total.div_ceil(PAGE_SIZE);
+
+    if free_pages(bnry, curr, pstart, pstop) < pages_needed + 1 {
+        // Ring has no room.  Set OVW (overflow warning) and drop.
+        // The `+1` guard is the classic "keep one slot free to
+        // distinguish empty from full" ring invariant.
+        eprintln!(
+            "ne2k rx: ring full ({} bytes), dropping frame, BNRY={:#x} CURR={:#x}",
+            frame.len(),
+            bnry,
+            curr,
+        );
+        set_isr(ISR_OVW);
+        return;
+    }
+
+    let next = next_page(curr, pages_needed, pstart, pstop);
+
+    // Standard NE2000 4-byte receive header.  The length field
+    // describes the length of the *packet as written to the ring*,
+    // including the 4-byte header and a pretend 4-byte FCS trailer.
+    // Linux's ne2k-pci driver subtracts the header but not the FCS,
+    // so we include +4 here to get the right post-driver length.
+    let len_with_fcs = (body_len + RX_HEADER_LEN + 4) as u16;
+    let header = [
+        0x01, // receive status byte (RSR.PRX — good packet)
+        next,
+        (len_with_fcs & 0xFF) as u8,
+        (len_with_fcs >> 8) as u8,
+    ];
+
+    with_local_mem(|mem| {
+        let mut dst_page = curr;
+        let mut dst_off: usize = 0;
+        let write_byte = |mem: &mut [u8], dst_page: u8, dst_off: usize, byte: u8| {
+            let abs = (dst_page as usize) * PAGE_SIZE + dst_off;
+            if (LOCAL_MEM_START..LOCAL_MEM_END).contains(&abs) {
+                mem[abs - LOCAL_MEM_START] = byte;
+            }
+        };
+
+        for &byte in header.iter() {
+            write_byte(mem, dst_page, dst_off, byte);
+            dst_off += 1;
+            if dst_off >= PAGE_SIZE {
+                dst_off = 0;
+                dst_page += 1;
+                if dst_page >= pstop {
+                    dst_page = pstart;
+                }
+            }
+        }
+        // Frame bytes (padded to MIN_ETH_FRAME if short).
+        for i in 0..body_len {
+            let byte = *frame.get(i).unwrap_or(&0);
+            write_byte(mem, dst_page, dst_off, byte);
+            dst_off += 1;
+            if dst_off >= PAGE_SIZE {
+                dst_off = 0;
+                dst_page += 1;
+                if dst_page >= pstop {
+                    dst_page = pstart;
+                }
+            }
+        }
+    });
+
+    CURR.store(next, Ordering::Relaxed);
+    if RX_LOG_ENABLED.load(Ordering::Relaxed) {
+        log_rx_frame(frame);
+    }
+    set_isr(ISR_PRX);
 }
 
 /// Pretty-print a captured TX frame to stderr so a human can see what
 /// the guest network stack is trying to send.  Decodes the Ethernet
-/// header (dst MAC, src MAC, ethertype) and dumps the payload as hex
-/// + ASCII.  Future versions will hand the frame to a host bridge.
+/// header (dst MAC, src MAC, ethertype) and dumps the payload as hex.
 fn log_tx_frame(buf: &[u8]) {
+    log_eth_frame("tx", buf);
+}
+
+fn log_rx_frame(buf: &[u8]) {
+    log_eth_frame("rx", buf);
+}
+
+fn log_eth_frame(dir: &str, buf: &[u8]) {
     if buf.len() < 14 {
-        eprintln!("ne2k tx: short frame, {} bytes", buf.len());
+        eprintln!("ne2k {}: short frame, {} bytes", dir, buf.len());
         return;
     }
     let dst = &buf[0..6];
     let src = &buf[6..12];
     let ethertype = u16::from_be_bytes([buf[12], buf[13]]);
     eprintln!(
-        "ne2k tx: {} bytes  dst={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}  src={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}  type=0x{:04x}",
+        "ne2k {}: {} bytes  dst={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}  src={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}  type=0x{:04x}",
+        dir,
         buf.len(),
         dst[0], dst[1], dst[2], dst[3], dst[4], dst[5],
         src[0], src[1], src[2], src[3], src[4], src[5],
         ethertype,
     );
-    // Hex dump of the first 64 bytes of payload (after the 14-byte
-    // Ethernet header).
     let payload = &buf[14..];
     let n = payload.len().min(64);
-    eprint!("ne2k tx:");
+    eprint!("ne2k {}:", dir);
     for b in &payload[..n] {
         eprint!(" {:02x}", b);
     }
@@ -323,4 +587,201 @@ fn log_tx_frame(buf: &[u8]) {
         eprint!(" ... ({} more)", payload.len() - n);
     }
     eprintln!();
+}
+
+// ---- Tests --------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn free_pages_empty_ring() {
+        // Just after driver setup: BNRY=0x46, CURR=0x47, ring 0x46..0x80.
+        // Ring has 58 pages total, 57 usable for RX data.
+        assert_eq!(free_pages(0x46, 0x47, 0x46, 0x80), 57);
+    }
+
+    #[test]
+    fn free_pages_full_ring() {
+        // Full ring: CURR + 1 == BNRY (mod ring).
+        assert_eq!(free_pages(0x47, 0x46, 0x46, 0x80), 1);
+    }
+
+    #[test]
+    fn free_pages_half_full() {
+        // BNRY at 0x46, CURR at 0x60: 0x60..0x80 unwritten plus
+        // 0x46 (the one reserved slot) → 0x46 - 0x60 mod 58 = 38.
+        let free = free_pages(0x46, 0x60, 0x46, 0x80);
+        // Ring is 58 pages; used = 0x60 - 0x46 = 26 pages between
+        // BNRY+1 (0x47) and CURR (0x60) inclusive-exclusive = 25.
+        // Free = 58 - 25 - 1 = 32.  Our formula computes (0x46 -
+        // 0x60) rem 58 = 32.  Matches.
+        assert_eq!(free, 32);
+    }
+
+    #[test]
+    fn next_page_no_wrap() {
+        assert_eq!(next_page(0x46, 1, 0x46, 0x80), 0x47);
+        assert_eq!(next_page(0x50, 4, 0x46, 0x80), 0x54);
+    }
+
+    #[test]
+    fn next_page_wraps() {
+        // 0x7E + 4 pages in a 0x46..0x80 ring = 0x7E → 0x7F → 0x46
+        // → 0x47 → 0x48 → 0x48?  No: 4 pages after 0x7E = 0x82, mod
+        // 58 (ring size), offset from 0x46 is (0x7E - 0x46 + 4) % 58
+        // = (56 + 4) % 58 = 2, so 0x46 + 2 = 0x48.
+        assert_eq!(next_page(0x7E, 4, 0x46, 0x80), 0x48);
+    }
+
+    /// Test-only reset — wipes the ring state so tests don't bleed
+    /// into each other.  Not marked pub(crate) because it's only
+    /// compiled under `cfg(test)` and only the in-file module uses
+    /// it.
+    fn reset_for_test() {
+        COMMAND.store(0x00, Ordering::Relaxed); // not STOP
+        ISR.store(0, Ordering::Relaxed);
+        IMR.store(0, Ordering::Relaxed);
+        RBCR.store(0, Ordering::Relaxed);
+        REMOTE_DMA_ADDR.store(0, Ordering::Relaxed);
+        REMOTE_DMA_REMAINING.store(0, Ordering::Relaxed);
+        DMA_WRITING.store(false, Ordering::Relaxed);
+        PSTART.store(0x46, Ordering::Relaxed);
+        PSTOP.store(0x80, Ordering::Relaxed);
+        BNRY.store(0x46, Ordering::Relaxed);
+        CURR.store(0x47, Ordering::Relaxed);
+        TX_BUFFER.lock().unwrap().clear();
+        LOCAL_MEM.lock().unwrap().clear();
+        LOOPBACK_ENABLED.store(false, Ordering::Relaxed);
+        RX_LOG_ENABLED.store(false, Ordering::Relaxed);
+    }
+
+    /// Serialize ring-state tests behind a mutex — they share the
+    /// global statics above, and cargo test runs tests in parallel
+    /// by default.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn push_rx_writes_header_and_pads_short_frame() {
+        let _g = TEST_LOCK.lock().unwrap();
+        reset_for_test();
+
+        // 14-byte frame (Ethernet header only, no payload) — gets
+        // padded to 60 bytes, plus 4 for the RX header = 64 bytes
+        // total → 1 page.
+        let frame = vec![0x11; 14];
+        push_rx(&frame);
+
+        assert_eq!(CURR.load(Ordering::Relaxed), 0x48);
+        assert_eq!(ISR.load(Ordering::Relaxed) & ISR_PRX, ISR_PRX);
+
+        // Header at page 0x47, bytes 0..3.
+        with_local_mem(|mem| {
+            let base = (0x47 - 0x40) * PAGE_SIZE;
+            assert_eq!(mem[base + 0], 0x01); // RSR.PRX (good packet)
+            assert_eq!(mem[base + 1], 0x48); // next page
+            // Length includes 4-byte header + 4 fake FCS: 60+8=68.
+            let len = mem[base + 2] as u16 | ((mem[base + 3] as u16) << 8);
+            assert_eq!(len, 68);
+            // First 14 bytes of body match the frame.
+            for i in 0..14 {
+                assert_eq!(mem[base + RX_HEADER_LEN + i], 0x11, "byte {i}");
+            }
+            // Padding zeros after the 14 driver bytes.
+            assert_eq!(mem[base + RX_HEADER_LEN + 14], 0);
+        });
+    }
+
+    #[test]
+    fn push_rx_raises_irq_when_imr_unmasked() {
+        let _g = TEST_LOCK.lock().unwrap();
+        reset_for_test();
+        IMR.store(0x01, Ordering::Relaxed); // PRXE unmasked
+
+        let frame = vec![0xAA; 14];
+        push_rx(&frame);
+
+        // Can't easily observe the PIC state from here without
+        // dragging the whole CPU module in — but we *can* verify
+        // the ISR bit is set and the mask enables it, which is the
+        // guard update_irq() relies on.
+        let isr = ISR.load(Ordering::Relaxed);
+        let imr = IMR.load(Ordering::Relaxed);
+        assert_ne!(isr & imr, 0, "ISR.PRX should be unmasked");
+    }
+
+    #[test]
+    fn push_rx_drops_when_stopped() {
+        let _g = TEST_LOCK.lock().unwrap();
+        reset_for_test();
+        COMMAND.store(CR_STOP, Ordering::Relaxed);
+
+        push_rx(&[0; 14]);
+
+        // CURR didn't move; ISR.PRX not set.
+        assert_eq!(CURR.load(Ordering::Relaxed), 0x47);
+        assert_eq!(ISR.load(Ordering::Relaxed) & ISR_PRX, 0);
+    }
+
+    #[test]
+    fn loopback_off_by_default() {
+        assert!(!LOOPBACK_ENABLED.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn driver_read_flow_sees_injected_frame() {
+        // Full round-trip: push a frame, then simulate the driver's
+        // Remote Read DMA sequence that extracts it (set RSAR to the
+        // ring page, set RBCR, issue CR with RD_READ, drain data
+        // port).  This is exactly what ne2k-pci does after an IRQ.
+        let _g = TEST_LOCK.lock().unwrap();
+        reset_for_test();
+
+        let mut frame = vec![0xAB; 42];
+        frame[0..6].copy_from_slice(&[0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
+        frame[6..12].copy_from_slice(&MAC);
+        frame[12..14].copy_from_slice(&[0x08, 0x00]); // IPv4 ethertype
+        push_rx(&frame);
+
+        // Driver on page 0 sets RSAR=0x4700, RBCR=4 (read header).
+        write8(0x08, 0x00); // RSAR0
+        write8(0x09, 0x47); // RSAR1 (high byte)
+        write8(0x0A, 4); // RBCR0
+        write8(0x0B, 0); // RBCR1
+        write8(0x00, CR_RD_READ); // issue Remote Read
+
+        let status = read8(0x10);
+        let next = read8(0x10);
+        let len_lo = read8(0x10);
+        let len_hi = read8(0x10);
+        let len = len_lo as u16 | ((len_hi as u16) << 8);
+        assert_eq!(status, 0x01, "RSR.PRX good-packet bit");
+        assert_eq!(next, 0x48, "next page after header");
+        // Body padded to 60 bytes + 4 header + 4 fake FCS = 68.
+        assert_eq!(len, 68);
+
+        // Now read the payload (the frame bytes) — driver sets
+        // RSAR=0x4704 and RBCR=len-4.
+        write8(0x08, 0x04); // RSAR0
+        write8(0x09, 0x47); // RSAR1
+        write8(0x0A, (len - 4) as u8); // RBCR0
+        write8(0x0B, 0); // RBCR1
+        write8(0x00, CR_RD_READ);
+
+        let mut received = Vec::new();
+        for _ in 0..(len - 4) {
+            received.push(read8(0x10));
+        }
+        assert_eq!(
+            &received[0..14],
+            &frame[0..14],
+            "ethernet header round-tripped"
+        );
+        assert_eq!(&received[14..42], &frame[14..42], "payload round-tripped");
+        // Padding zeros for bytes 42..60.
+        for i in 42..60 {
+            assert_eq!(received[i], 0, "padding byte {i} is zero");
+        }
+    }
 }
