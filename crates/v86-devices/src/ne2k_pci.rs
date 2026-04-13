@@ -440,6 +440,25 @@ fn free_pages(bnry: u8, curr: u8, pstart: u8, pstop: u8) -> usize {
     ((bnry as i32 - curr as i32).rem_euclid(ring)) as usize
 }
 
+/// How many bytes of RX ring space are currently free for the host
+/// to push frames into.  Used by the TCP gateway to back-pressure
+/// itself: if the ring is already nearly full, smoltcp shouldn't
+/// emit more segments because they'd just get dropped.  Returns 0
+/// if the driver hasn't programmed the ring yet.
+pub fn rx_ring_free_bytes() -> usize {
+    let pstart = PSTART.load(Ordering::Relaxed);
+    let pstop = PSTOP.load(Ordering::Relaxed);
+    if pstart == 0 || pstop <= pstart {
+        return 0;
+    }
+    let bnry = BNRY.load(Ordering::Relaxed);
+    let curr = CURR.load(Ordering::Relaxed);
+    // Reserve one page as the empty/full sentinel — push_rx
+    // requires `free_pages > pages_needed`, not `>=`.
+    let pages = free_pages(bnry, curr, pstart, pstop).saturating_sub(1);
+    pages * PAGE_SIZE
+}
+
 /// Advance `page` by `pages_needed`, wrapping at PSTOP back to PSTART.
 fn next_page(page: u8, pages_needed: usize, pstart: u8, pstop: u8) -> u8 {
     let ring = (pstop - pstart) as usize;

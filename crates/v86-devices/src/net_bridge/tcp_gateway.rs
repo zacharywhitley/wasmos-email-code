@@ -104,14 +104,14 @@ const SOCKET_RX_BUFFER_BYTES: usize = 64 * 1024;
 
 /// Size of each smoltcp Tcp socket's tx buffer (host → guest
 /// direction).  Sized to fit comfortably inside the NE2000 RX
-/// ring (16 KiB, ~10 frames at 1500 bytes), so that smoltcp
-/// physically cannot have more bytes in flight than the guest's
+/// ring (16 KiB, ~9 frames usable after sentinel), so that
+/// smoltcp physically cannot have more bytes in flight than the
 /// NIC can accept.  Without this cap, smoltcp would happily
 /// fill its 64 KiB tx buffer and emit ~44 segments in one poll,
-/// overflowing the NE2000 ring; ~440 frames got dropped on a
-/// 190 KiB download in earlier testing.  12 KiB ≈ 8 segments at
-/// MSS 1460, leaving headroom inside the ring.
-const SOCKET_TX_BUFFER_BYTES: usize = 12 * 1024;
+/// overflowing the ring (~440 dropped frames on a 190 KiB
+/// download in early testing).  6 KiB ≈ 4 segments at MSS 1460,
+/// leaving ample ring headroom for the steady-state pipeline.
+const SOCKET_TX_BUFFER_BYTES: usize = 6 * 1024;
 
 /// Internal smoltcp Device that buffers Ethernet frames in / out.
 /// Frames pushed via `inject` come from the ne2k TXP path; frames
@@ -1126,19 +1126,28 @@ fn drive_oneshot_slot(state: &mut State, idx: usize, should_release: &mut bool) 
         }
     }
 
-    // 3. Drain `pending_reply` into smoltcp's send buffer.
-    //    smoltcp's tx buffer is sized (`SOCKET_TX_BUFFER_BYTES`)
-    //    to fit inside the NE2000 RX ring, so we can safely push
-    //    as much as smoltcp will accept on each tick — the buffer
-    //    itself is the throttle.  The guest ACKs bytes as it
-    //    reads them, freeing space on subsequent ticks, so
-    //    arbitrarily-large responses stream cleanly without
-    //    overflowing the NIC's ring.
+    // 3. Drain `pending_reply` into smoltcp's send buffer, but
+    //    only as much as the guest's NIC can currently absorb.
+    //    Two layers of back-pressure stack here:
+    //    a) `SOCKET_TX_BUFFER_BYTES` caps smoltcp's in-flight
+    //       bytes so it can't queue more than the ring holds.
+    //    b) `RING_HEADROOM_BYTES` guards against the steady-state
+    //       case where the ring is *almost* full and smoltcp
+    //       would still emit a segment that gets dropped.  We
+    //       refuse to push more bytes into smoltcp when the ring
+    //       has less than one full Ethernet frame of headroom,
+    //       so smoltcp's next poll cycle can't generate an
+    //       un-receivable segment.
+    const RING_HEADROOM_BYTES: usize = 2 * 1024; // ~1 frame + slack
     let before_pushed = oneshot.reply_pushed;
     while oneshot.fetched && !oneshot.pending_reply.is_empty() && socket.may_send() {
         let space = socket.send_capacity().saturating_sub(socket.send_queue());
         if space == 0 {
             break; // try again next tick after the guest ACKs
+        }
+        let ring_free = crate::ne2k_pci::rx_ring_free_bytes();
+        if ring_free < RING_HEADROOM_BYTES {
+            break; // try again next tick after the guest drains the ring
         }
         // VecDeque -> contiguous slice via as_slices; drain the
         // front slice first.
