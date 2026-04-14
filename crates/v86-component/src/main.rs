@@ -185,6 +185,137 @@ fn main() {
     run_v86();
 }
 
+/// Per-profile-id device declarations for the Machine Profile
+/// Component validator.  The control plane owns this table
+/// because it's the layer that actually assembles the machine
+/// — each `V86_MODE` arm decides which v86 devices get wired up
+/// (PCI host bridge, NE2000, etc.) and therefore knows which
+/// abstract [`profile::DeviceClass`]es that assembly satisfies.
+///
+/// `legacy_bridge::synthesize_device_decls` duplicates this
+/// mapping today for backwards compatibility; Phase 5 commit 3
+/// deletes the bridge and makes this the single source of truth.
+fn devices_for_mode(mode: &str) -> Vec<profile::DeviceDecl> {
+    use profile::{DeviceClass, DeviceDecl};
+
+    // Every v86 machine has these core classes — the substrate
+    // provides them regardless of mode.
+    let mut out = vec![
+        DeviceDecl::new("cpu", "v86-i686", vec![DeviceClass::CpuCore]),
+        DeviceDecl::new("ram", "linear-mem", vec![DeviceClass::Memory]),
+        DeviceDecl::new(
+            "pic",
+            "i8259-pair",
+            vec![DeviceClass::InterruptController],
+        ),
+        DeviceDecl::new("pit", "i8253", vec![DeviceClass::Timer]),
+        DeviceDecl::new("rtc", "mc146818", vec![DeviceClass::Rtc]),
+    ];
+
+    match mode {
+        "test" => {
+            // The smallest possible machine — test-payload-v1
+            // only requires CpuCore + Memory; the core extras
+            // above are silently ignored by the validator.
+        }
+        "pcitest" => {
+            out.push(DeviceDecl::new(
+                "pci-root",
+                "pci-host",
+                vec![DeviceClass::PciRoot],
+            ));
+        }
+        "linux" => {
+            out.push(DeviceDecl::new(
+                "uart-com1",
+                "uart-16550",
+                vec![DeviceClass::Console],
+            ));
+            out.push(DeviceDecl::new(
+                "ide0",
+                "ide-piix3",
+                vec![DeviceClass::BlockDevice],
+            ));
+            out.push(DeviceDecl::new(
+                "pci-root",
+                "pci-host",
+                vec![DeviceClass::PciRoot],
+            ));
+            out.push(DeviceDecl::new(
+                "ne2k",
+                "ne2k-pci",
+                vec![DeviceClass::NetworkDevice],
+            ));
+        }
+        "seabios" => {
+            out.push(DeviceDecl::new(
+                "uart-com1",
+                "uart-16550",
+                vec![DeviceClass::Console],
+            ));
+            out.push(DeviceDecl::new(
+                "ide0",
+                "ide-piix3",
+                vec![DeviceClass::BlockDevice],
+            ));
+            out.push(DeviceDecl::new("kbd", "i8042", vec![DeviceClass::Input]));
+        }
+        "ovmf" => {
+            out.push(DeviceDecl::new(
+                "uart-com1",
+                "uart-16550",
+                vec![DeviceClass::Console],
+            ));
+            out.push(DeviceDecl::new(
+                "ide0",
+                "ide-piix3",
+                vec![DeviceClass::BlockDevice],
+            ));
+            out.push(DeviceDecl::new(
+                "pci-root",
+                "pci-host",
+                vec![DeviceClass::PciRoot],
+            ));
+            out.push(DeviceDecl::new(
+                "nvram",
+                "ovmf-varstore",
+                vec![DeviceClass::FirmwareVars],
+            ));
+            // Display + Input are deliberately omitted: our OVMF
+            // path runs headless UEFI shell over serial and
+            // uefi-pc-v1 has DegradedModeRules for both.
+        }
+        "netboot" => {
+            out.push(DeviceDecl::new(
+                "uart-com1",
+                "uart-16550",
+                vec![DeviceClass::Console],
+            ));
+            out.push(DeviceDecl::new(
+                "ide0",
+                "ide-piix3",
+                vec![DeviceClass::BlockDevice],
+            ));
+            out.push(DeviceDecl::new(
+                "pci-root",
+                "pci-host",
+                vec![DeviceClass::PciRoot],
+            ));
+            out.push(DeviceDecl::new(
+                "ne2k",
+                "ne2k-pci",
+                vec![DeviceClass::NetworkDevice],
+            ));
+        }
+        _ => {
+            // Unknown mode — the BootRequest builder will fall
+            // through to the default match arm and exit.
+        }
+    }
+
+    out
+}
+
 fn run_v86() {
     install_panic_hook();
     v86_host_shim::link_all_stubs();
@@ -311,7 +442,7 @@ fn run_v86() {
                 },
                 fallback_policy: boot::FallbackPolicy::Strict,
                 determinism: boot::DeterminismMode::BestEffort,
-                devices: Vec::new(),
+                devices: devices_for_mode("test"),
             };
             run_boot_or_exit(&request);
         }
@@ -352,7 +483,7 @@ fn run_v86() {
                 },
                 fallback_policy: boot::FallbackPolicy::Strict,
                 determinism: boot::DeterminismMode::BestEffort,
-                devices: Vec::new(),
+                devices: devices_for_mode("pcitest"),
             };
             run_boot_or_exit(&request);
         }
@@ -399,7 +530,7 @@ fn run_v86() {
                 },
                 fallback_policy: boot::FallbackPolicy::Strict,
                 determinism: boot::DeterminismMode::BestEffort,
-                devices: Vec::new(),
+                devices: devices_for_mode("linux"),
             };
 
             run_boot_or_exit(&request);
@@ -485,7 +616,7 @@ fn run_v86() {
                 },
                 fallback_policy: boot::FallbackPolicy::Strict,
                 determinism: boot::DeterminismMode::BestEffort,
-                devices: Vec::new(),
+                devices: devices_for_mode("netboot"),
             };
             run_boot_or_exit(&request);
         }
@@ -555,7 +686,7 @@ fn run_v86() {
                 },
                 fallback_policy: boot::FallbackPolicy::Strict,
                 determinism: boot::DeterminismMode::BestEffort,
-                devices: Vec::new(),
+                devices: devices_for_mode("ovmf"),
             };
 
             run_boot_or_exit(&request);
@@ -609,7 +740,7 @@ fn run_v86() {
                 },
                 fallback_policy: boot::FallbackPolicy::Strict,
                 determinism: boot::DeterminismMode::BestEffort,
-                devices: Vec::new(),
+                devices: devices_for_mode("seabios"),
             };
 
             run_boot_or_exit(&request);
