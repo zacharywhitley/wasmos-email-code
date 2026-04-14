@@ -23,65 +23,59 @@
 //!     10.0.0.1:80.
 //!   * A **pool of TcpSockets** (default 8), each one able to
 //!     listen on a different destination port.  When a SYN arrives
-//!     on a port that isn't currently covered by a listener, an
-//!     idle slot is pulled out of the pool and `listen`ed on that
-//!     port.  Once the connection closes the slot returns to Idle
-//!     and can be re-used for a fresh port on the next SYN.
+//!     on a port that isn't currently covered by a *listening*
+//!     slot, an idle slot is pulled out of the pool and
+//!     `listen`ed on that port.  Once the connection closes the
+//!     slot returns to Idle and can be re-used.
 //!
-//! ## What this means for concurrency
+//! ## Two upstream backends
 //!
-//! * **Multiple destination ports** work — browser-style "open
-//!   connections to 80, 443, and 53 at the same time" is supported
-//!   up to the pool size.
-//! * **Multiple connections to the same port** are *not* — a slot
-//!   is identified by its listening port, so while slot 3 is
-//!   handling an ongoing :80 connection, a second :80 connection
-//!   has nowhere to land and the SYN is dropped (smoltcp will
-//!   eventually RST the guest).  Revisiting this requires per-
-//!   connection state keyed by the full 4-tuple, not just the
-//!   local port.
+//! Both backends share the smoltcp-facing code above; they differ
+//! in how they push bytes to the host network:
 //!
-//! ## Per-connection flow (unchanged from the previous revision)
+//! * **wasip3 Streaming** (`SlotState::Streaming`) — default on
+//!   builds where `target_env = "p3"`.  Uses a phased state
+//!   machine in [`tcp_gateway_p3`]: one short `block_on` per
+//!   connection for the TCP create/bind/connect, then one short
+//!   `block_on` per gateway tick for each send/recv chunk via
+//!   the wasi 0.3 stream reader/writer handles.  Supports
+//!   unlimited response sizes, bidirectional streaming, and
+//!   parallel connections (8 simultaneous validated).
+//!
+//! * **wasip2 Connecting/Active** (`SlotState::Connecting`,
+//!   `SlotState::Active`) — fallback on non-wasip3 builds and
+//!   under explicit opt-out (`V86_TCP_BACKEND=wasip2`).  Uses
+//!   the wasi 0.2 sync TCP API with `poll_wasi_connect`,
+//!   `PendingConnect`, and `shuffle_slot`.  Simpler but less
+//!   feature-complete (no bidirectional streaming for large
+//!   POST bodies; slower at absorbing bursts).
+//!
+//! ## Per-connection flow (common to both backends)
 //!
 //! 1. Guest sends SYN to (real_ip, port) via the bridge MAC.
 //! 2. `on_frame` parses the destination port from the SYN and
-//!    calls [`State::ensure_listener`] to make sure some slot is
-//!    listening on it.  If no idle slot is available the frame
-//!    falls through — smoltcp drops it.
+//!    calls [`State::ensure_listener`] to make sure some slot
+//!    is *listening* on it.  Active slots on the same port don't
+//!    count — a parallel connection to the same port needs its
+//!    own listener pulled from the idle pool.
 //! 3. The frame is fed into smoltcp's Interface via the
-//!    `BridgeDevice`.  smoltcp picks the matching listener socket
-//!    and drives it LISTEN → SYN_RECEIVED.  A SYN-ACK is queued in
-//!    the device's tx buffer.
-//! 4. `post_poll` walks every slot and, for each Listening slot
-//!    whose smoltcp socket has a remote endpoint, starts a
-//!    `wasi:sockets/tcp` connect to the original destination.
-//!    The slot moves to Connecting with the PendingConnect.
-//! 5. On subsequent ticks, `post_poll` polls each Connecting slot
-//!    non-blockingly with `poll([socket_pollable,
-//!    subscribe_duration(0)])`.  When the pollable is ready,
-//!    `finish_connect` produces InputStream + OutputStream and the
-//!    slot moves to Active.
-//! 6. For every Active slot, `shuffle_slot` shuttles bytes both
-//!    ways each tick: smoltcp recv → wasi output, wasi input →
-//!    smoltcp send.
-//! 7. Outbound TCP frames emitted by smoltcp are rewritten before
-//!    they reach the NE2000: [`rewrite_outbound`] finds the slot
-//!    whose listener port matches the TCP segment's source port
-//!    and swaps the IPv4 source from smoltcp's bridge IP to the
-//!    slot's original destination IP.  Both checksums are
-//!    recomputed.
-//! 8. On orderly close (smoltcp Closed/TimeWait), the slot drops
-//!    its wasi resources and returns to Idle.
-//!
-//! ## Scope limits (still deliberately tight)
-//!
-//! * One connection per destination port at any given time (see
-//!   above).
-//! * No listener for arbitrary ephemeral-port-based services, i.e.
-//!   the slot has to be matched by the SYN's destination port.
-//! * Synchronous wasi I/O.  Bursty downloads feel acceptable
-//!   because each main-loop tick gets one `shuffle_slot` call per
-//!   active slot.
+//!    `BridgeDevice`.  smoltcp picks the matching listener
+//!    socket and drives it LISTEN → SYN_RECEIVED.
+//! 4. `post_poll` walks every slot.  For a freshly-accepted
+//!    Listening slot, it either (a) kicks off a wasip2 connect
+//!    into `SlotState::Connecting`, or (b) opens a wasip3
+//!    `StreamHandle` and enters `SlotState::Streaming`.
+//! 5. Per-tick driver functions (`shuffle_slot` for wasip2,
+//!    `drive_streaming_slot` for wasip3) shuttle bytes both
+//!    ways each tick.
+//! 6. Outbound TCP frames emitted by smoltcp are rewritten
+//!    before they reach the NE2000: [`rewrite_outbound`] finds
+//!    the slot whose listener port matches the TCP segment's
+//!    source port and swaps the IPv4 source from smoltcp's
+//!    bridge IP to the slot's original destination IP.  Both
+//!    checksums are recomputed.
+//! 7. On orderly close (smoltcp Closed/TimeWait), the slot
+//!    drops its per-backend state and returns to Idle.
 
 use std::sync::Mutex;
 
@@ -661,7 +655,7 @@ fn post_poll(state: &mut State) {
 }
 
 fn drive_slot(state: &mut State, idx: usize) {
-    // 1. Listening → {Connecting | OneShot}: if smoltcp accepted
+    // 1. Listening → {Connecting | Streaming}: if smoltcp accepted
     //    a SYN, decide which outbound path to take.  The wasip3
     //    one-shot path is opt-in via `V86_TCP_BACKEND=p3` and
     //    only compiled in when `target_env = "p3"`.
@@ -700,12 +694,12 @@ fn drive_slot(state: &mut State, idx: usize) {
             // src=127.0.0.1 on eth0 because Linux expects that
             // address to arrive on `lo`.  Multicast / broadcast
             // / any-host (0.0.0.0) are similarly bogus.  Refuse
-            // to enter OneShot mode in those cases; the
+            // to enter Streaming mode in those cases; the
             // smoltcp socket gets aborted so the guest sees a
             // connection-refused instead of a silent hang.
             if is_martian_src(original_dst_ip) {
                 eprintln!(
-                    "tcp-gw: slot {idx} refusing wasip3 OneShot to martian dst {}.{}.{}.{}:{} — guest would reject the SYN-ACK via rp_filter",
+                    "tcp-gw: slot {idx} refusing wasip3 streaming to martian dst {}.{}.{}.{}:{} — guest would reject the SYN-ACK via rp_filter",
                     original_dst_ip[0],
                     original_dst_ip[1],
                     original_dst_ip[2],
@@ -1198,7 +1192,7 @@ fn drive_streaming_slot(state: &mut State, idx: usize, should_release: &mut bool
     }
 
     // 4. Wasi → guest: drain handle.recv_buf into smoltcp send.
-    //    Same back-pressure as the OneShot drain — we never push
+    //    Same NE2000-ring back-pressure as other drains — we never push
     //    more bytes into smoltcp than the NE2000 ring can absorb.
     const RING_HEADROOM_BYTES: usize = 2 * 1024;
     while socket.may_send() {
@@ -1269,7 +1263,7 @@ fn drive_streaming_slot(state: &mut State, idx: usize, should_release: &mut bool
 
 /// Is `ip` an address that Linux's rp_filter would reject as a
 /// martian packet if it arrived on eth0?  We use this to refuse
-/// OneShot-mode SYNs destined for loopback, multicast, or
+/// streaming SYNs destined for loopback, multicast, or
 /// 0.0.0.0 — the SYN-ACK would get dropped by the guest kernel
 /// and the guest would wedge retransmitting forever.  Always
 /// compiled so host tests can exercise it.
@@ -1500,7 +1494,7 @@ mod tests {
         assert!(out.is_empty());
     }
 
-    // ---- OneShot helpers (wasip3 path) -----------------
+    // ---- Pure-data helpers (wasip3 streaming path) -----
 
     #[test]
     fn parse_content_length_finds_value_in_standard_header() {
