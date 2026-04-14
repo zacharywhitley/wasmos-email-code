@@ -1117,26 +1117,13 @@ fn drive_streaming_slot(state: &mut State, idx: usize, should_release: &mut bool
             streaming.request_content_length,
             streaming.total_to_forward,
         );
-        // Before the (potentially long) start_send block_on,
-        // force smoltcp to poll once so it can emit ACKs for all
-        // the request bytes we just drained out of its recv
-        // buffer.  Without this, ACKs get deferred until the
-        // next tick AFTER the block_on, and the guest's TCP
-        // retransmit timer can fire before it sees the ACK.
-        let now = state.now();
-        state.iface.poll(now, &mut state.device, &mut state.sockets);
-        // Re-borrow the socket after the iface.poll call.
         if !streaming.handle.start_send() {
             eprintln!("tcp-gw: slot {idx} Streaming start_send failed, aborting");
-            let socket = state.sockets.get_mut::<tcp::Socket>(state.slots[idx].handle);
             socket.abort();
             *should_release = true;
             return;
         }
     }
-    // Re-borrow the socket after start_send (which may have
-    // re-entered the state mutex indirectly).
-    let socket = state.sockets.get_mut::<tcp::Socket>(state.slots[idx].handle);
 
     // 3. Post-start send path: drain smoltcp recv into
     //    `handle.send_buf`, bounded by the soft cap so a slow

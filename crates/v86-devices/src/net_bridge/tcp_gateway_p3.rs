@@ -199,21 +199,13 @@ impl StreamHandle {
         inner.initial_request.extend_from_slice(bytes);
     }
 
-    /// Phase A: open the wasi-tcp connection only, and move the
-    /// buffered initial request bytes into `send_buf` so the
-    /// gateway's regular `progress_send_chunk` loop drains them
-    /// in SEND_CHUNK_BYTES-sized writes.
-    ///
-    /// The earlier version of this function called `write_all`
-    /// on the entire buffered request inside this `block_on`,
-    /// which worked for small POSTs (<30 KiB) but left the
-    /// interpreter frozen for the full duration of a large write.
-    /// That long freeze somehow desynchronized the guest's Linux
-    /// TCP stack from smoltcp's view of the connection: the
-    /// guest would stop ACKing response segments after
-    /// ~50 KiB uploads even though ne2k IRQs were still firing.
-    /// Splitting the initial write into per-tick chunks keeps
-    /// each `block_on` short and eliminates the race.
+    /// Phase A: open the wasi-tcp connection, stash the send
+    /// writer + receive reader for the rest of the streaming
+    /// lifetime, and seed `send_buf` with the buffered initial
+    /// request body.  The same per-tick `progress_send_chunk`
+    /// loop that handles post-start bytes also flushes the
+    /// initial request, so the interpreter only freezes inside
+    /// short `block_on` calls scoped to one chunk at a time.
     ///
     /// Returns `true` on success; transitions to `Failed` on
     /// TCP create/bind/connect error.
