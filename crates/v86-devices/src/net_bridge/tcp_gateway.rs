@@ -685,8 +685,12 @@ fn drive_slot(state: &mut State, idx: usize) {
             _ => original_dst_port,
         };
 
+        // On wasip3 builds the streaming proxy is the default.
+        // Explicit opt-out via `V86_TCP_BACKEND=wasip2` falls
+        // through to the legacy wasi 0.2 Connecting/Active path
+        // below, which still works but is less battle-tested.
         #[cfg(target_env = "p3")]
-        if std::env::var("V86_TCP_BACKEND").as_deref() == Ok("p3") {
+        if std::env::var("V86_TCP_BACKEND").as_deref() != Ok("wasip2") {
             // Martian-packet guard: the guest is running Linux
             // with rp_filter enabled, which rejects any SYN-ACK
             // whose source IP is in a subnet that doesn't match
