@@ -26,173 +26,15 @@
 use std::time::Duration;
 
 // ----------------------------------------------------------------------
-// MachineProfile — typed machine shape (RAM, devices, features).
+// Profile identity fields live directly on [`BootRequest`] after
+// Phase 5 — the old `MachineProfile` + `ProfileFeatures` structs
+// are gone.  The authoritative description of each profile's
+// shape is now [`crate::profile::MachineProfileDescriptor`],
+// looked up from the registry at validation time; the fields on
+// the request carry just enough identity (`profile_id`,
+// `profile_version`, `guest_memory_bytes`) to locate the
+// descriptor plus drive per-boot resource allocation.
 // ----------------------------------------------------------------------
-
-/// A typed description of the guest machine the boot will run on.
-/// Distinct from `BootRequest` because the machine shape is decided
-/// by the control plane independently of which boot intent runs on
-/// it.  Two boots against the same profile produce the same physical
-/// hardware view; differences in artifacts / cmdline / capabilities
-/// belong in `BootRequest`, not here.
-///
-/// In v1 the catalog is a small const-fn list (linux-direct, legacy
-/// PC, test, pcitest).  Future versions may add machine-specific
-/// device class lists, NUMA topology, etc.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MachineProfile {
-    pub id: &'static str,
-    pub version: u32,
-    pub guest_memory_bytes: u64,
-    pub features: ProfileFeatures,
-}
-
-/// Coarse-grained capability flags describing what the machine
-/// profile supports.  v1 keeps these as bools because there's only
-/// one device plane and one CPU substrate; future versions may
-/// replace them with typed device-class enumerations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ProfileFeatures {
-    /// Has a PCI bus exposed at config-space ports 0xCF8 / 0xCFC.
-    pub supports_pci: bool,
-    /// Has an IDE controller at the legacy ISA ports 0x1F0..0x1F7.
-    pub supports_ide: bool,
-    /// Has a 16550-style UART at 0x3F8 (COM1).
-    pub supports_serial: bool,
-    /// Can run a legacy BIOS firmware (SeaBIOS).
-    pub supports_legacy_bios: bool,
-    /// Can run a UEFI firmware (OVMF).
-    pub supports_uefi: bool,
-    /// Supports the Linux 32-bit boot protocol (firmware-bypass entry).
-    pub supports_linux_boot_protocol_32: bool,
-    /// Has a persistent variable store (for OVMF NVRAM, future).
-    pub supports_persistent_vars: bool,
-}
-
-impl MachineProfile {
-    /// Profile for `linux-direct-v1`: a minimal x86 machine with
-    /// PCI, serial, IDE, and the Linux 32-bit boot protocol.  64 MiB
-    /// of RAM (enough for the buildroot kernel + initramfs).
-    pub const fn linux_direct_v1() -> Self {
-        Self {
-            id: "linux-direct-v1",
-            version: 1,
-            guest_memory_bytes: 64 * 1024 * 1024,
-            features: ProfileFeatures {
-                supports_pci: true,
-                supports_ide: true,
-                supports_serial: true,
-                supports_legacy_bios: false,
-                supports_uefi: false,
-                supports_linux_boot_protocol_32: true,
-                supports_persistent_vars: false,
-            },
-        }
-    }
-
-    /// Profile for `legacy-pc-v1`: a SeaBIOS-bootable machine with
-    /// the full set of legacy PC devices.  64 MiB of RAM.
-    pub const fn legacy_pc_v1() -> Self {
-        Self {
-            id: "legacy-pc-v1",
-            version: 1,
-            guest_memory_bytes: 64 * 1024 * 1024,
-            features: ProfileFeatures {
-                supports_pci: false, // PCI is wired in linux mode only
-                supports_ide: true,
-                supports_serial: true,
-                supports_legacy_bios: true,
-                supports_uefi: false,
-                supports_linux_boot_protocol_32: false,
-                supports_persistent_vars: false,
-            },
-        }
-    }
-
-    /// Profile for `test-payload-v1`: minimal machine for the
-    /// tiniest reset-vector payload.  64 MiB of RAM, no devices the
-    /// payload uses (port 0xE9 is part of the substrate, not a
-    /// device).
-    pub const fn test_payload_v1() -> Self {
-        Self {
-            id: "test-payload-v1",
-            version: 1,
-            guest_memory_bytes: 64 * 1024 * 1024,
-            features: ProfileFeatures {
-                supports_pci: false,
-                supports_ide: false,
-                supports_serial: false,
-                supports_legacy_bios: false,
-                supports_uefi: false,
-                supports_linux_boot_protocol_32: false,
-                supports_persistent_vars: false,
-            },
-        }
-    }
-
-    /// Profile for `pcitest-v1`: like test-payload but with the PCI
-    /// bus exposed so the verification payload can read CONFIG_DATA.
-    pub const fn pcitest_v1() -> Self {
-        Self {
-            id: "pcitest-v1",
-            version: 1,
-            guest_memory_bytes: 64 * 1024 * 1024,
-            features: ProfileFeatures {
-                supports_pci: true,
-                supports_ide: false,
-                supports_serial: false,
-                supports_legacy_bios: false,
-                supports_uefi: false,
-                supports_linux_boot_protocol_32: false,
-                supports_persistent_vars: false,
-            },
-        }
-    }
-
-    /// Profile for `uefi-pc-v1`: a UEFI-firmware-bootable machine with
-    /// PCI, serial, and IDE.  Used by the OVMF provider.  64 MiB of
-    /// RAM (expandable once OVMF is proven to POST).
-    pub const fn uefi_pc_v1() -> Self {
-        Self {
-            id: "uefi-pc-v1",
-            version: 1,
-            guest_memory_bytes: 64 * 1024 * 1024,
-            features: ProfileFeatures {
-                supports_pci: true,
-                supports_ide: true,
-                supports_serial: true,
-                supports_legacy_bios: false,
-                supports_uefi: true,
-                supports_linux_boot_protocol_32: false,
-                supports_persistent_vars: false,
-            },
-        }
-    }
-
-    /// Profile for `netboot-v1`: the machine shape the iPXE script
-    /// provider expects to end up running on.  Identical feature set
-    /// to `linux-direct-v1` because iPXE's happy path is to parse a
-    /// script and chain to linux-direct with the downloaded kernel
-    /// and initrd.  A separate profile id keeps the metadata check
-    /// honest — a provider that advertises `netboot-v1` isn't
-    /// claiming to directly support linux-direct boots.
-    pub const fn netboot_v1() -> Self {
-        Self {
-            id: "netboot-v1",
-            version: 1,
-            guest_memory_bytes: 64 * 1024 * 1024,
-            features: ProfileFeatures {
-                supports_pci: true,
-                supports_ide: true,
-                supports_serial: true,
-                supports_legacy_bios: false,
-                supports_uefi: false,
-                supports_linux_boot_protocol_32: true,
-                supports_persistent_vars: false,
-            },
-        }
-    }
-}
 
 // ----------------------------------------------------------------------
 // BootRequest — what the control plane hands to the boot manager.
@@ -201,19 +43,28 @@ impl MachineProfile {
 /// A complete boot intent: which provider, against which machine
 /// profile, with which artifacts and what configuration.
 ///
-/// The `devices` field is the Phase 5 migration anchor: it's the
-/// structured device-declaration list the [`crate::profile`]
-/// validator consumes.  During the transition it coexists with
-/// the legacy `machine_profile` field; once every caller
-/// populates `devices` directly, the legacy field (and the
-/// `MachineProfile` struct itself) gets deleted.
-///
-/// If a caller leaves `devices` empty, the manager falls back to
-/// synthesizing a list from `machine_profile` via the legacy
-/// bridge — behaviour preserved from the pre-Phase-5 world.
+/// Post-Phase-5 shape: the legacy `MachineProfile` struct is
+/// gone.  Profile identity lives directly on the request as
+/// three flat fields (`profile_id`, `profile_version`,
+/// `guest_memory_bytes`), and the authoritative machine shape
+/// is the [`crate::profile::MachineProfileDescriptor`] the
+/// registry returns at validation time.  The `devices` field
+/// carries the control-plane's per-request assembly — required
+/// non-empty; the boot manager validates it against the
+/// descriptor before any provider runs.
 #[derive(Debug, Clone)]
 pub struct BootRequest {
-    pub machine_profile: MachineProfile,
+    /// Profile id to validate against (e.g. `"linux-direct-v1"`).
+    /// Stable string that must match an entry in
+    /// [`crate::profile::registry`].
+    pub profile_id: &'static str,
+    /// Expected profile version — rejected if it doesn't match
+    /// the registry's current version for `profile_id`.
+    pub profile_version: u32,
+    /// Declared guest RAM size.  Used by the provider to size
+    /// its memory segments and by the validator's
+    /// `min_ram_bytes` check.
+    pub guest_memory_bytes: u64,
     pub provider_id: String,
     pub artifacts: Vec<BootArtifact>,
     pub config: BootConfig,
@@ -221,9 +72,9 @@ pub struct BootRequest {
     pub fallback_policy: FallbackPolicy,
     pub determinism: DeterminismMode,
     /// Structured device declarations for the Machine Profile
-    /// Component validator.  New in Phase 5 of the profile
-    /// rollout — see `crate::profile`.  An empty `Vec` triggers
-    /// the manager's legacy-synthesis fallback.
+    /// Component validator.  Populated by the control plane
+    /// from its per-mode assembly knowledge
+    /// (`main.rs::devices_for_mode`).
     pub devices: Vec<crate::profile::DeviceDecl>,
 }
 
@@ -423,7 +274,9 @@ pub struct BootMetadata {
 #[derive(Debug, Clone)]
 pub struct NextStageRequest {
     pub provider_id: String,
-    pub machine_profile: MachineProfile,
+    pub profile_id: &'static str,
+    pub profile_version: u32,
+    pub guest_memory_bytes: u64,
     pub artifacts: Vec<BootArtifact>,
     pub config: BootConfig,
 }
@@ -727,87 +580,3 @@ pub enum MeasuredEventKind {
     Other,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn linux_direct_profile_has_expected_features() {
-        let p = MachineProfile::linux_direct_v1();
-        assert_eq!(p.id, "linux-direct-v1");
-        assert_eq!(p.version, 1);
-        assert_eq!(p.guest_memory_bytes, 64 * 1024 * 1024);
-        assert!(p.features.supports_pci);
-        assert!(p.features.supports_ide);
-        assert!(p.features.supports_serial);
-        assert!(p.features.supports_linux_boot_protocol_32);
-        assert!(!p.features.supports_legacy_bios);
-        assert!(!p.features.supports_uefi);
-        assert!(!p.features.supports_persistent_vars);
-    }
-
-    #[test]
-    fn legacy_pc_profile_targets_seabios() {
-        let p = MachineProfile::legacy_pc_v1();
-        assert_eq!(p.id, "legacy-pc-v1");
-        assert!(p.features.supports_legacy_bios);
-        assert!(p.features.supports_ide);
-        assert!(!p.features.supports_linux_boot_protocol_32);
-    }
-
-    #[test]
-    fn test_payload_profile_has_no_device_features() {
-        let p = MachineProfile::test_payload_v1();
-        assert_eq!(p.id, "test-payload-v1");
-        assert_eq!(p.features, ProfileFeatures::default());
-    }
-
-    #[test]
-    fn pcitest_profile_exposes_pci_only() {
-        let p = MachineProfile::pcitest_v1();
-        assert_eq!(p.id, "pcitest-v1");
-        assert!(p.features.supports_pci);
-        assert!(!p.features.supports_ide);
-        assert!(!p.features.supports_serial);
-    }
-
-    #[test]
-    fn uefi_pc_profile_has_expected_features() {
-        let p = MachineProfile::uefi_pc_v1();
-        assert_eq!(p.id, "uefi-pc-v1");
-        assert!(p.features.supports_uefi);
-        assert!(p.features.supports_pci);
-        assert!(p.features.supports_ide);
-        assert!(p.features.supports_serial);
-        assert!(!p.features.supports_legacy_bios);
-        assert!(!p.features.supports_linux_boot_protocol_32);
-    }
-
-    #[test]
-    fn netboot_profile_mirrors_linux_direct() {
-        let p = MachineProfile::netboot_v1();
-        assert_eq!(p.id, "netboot-v1");
-        assert!(p.features.supports_pci);
-        assert!(p.features.supports_serial);
-        assert!(p.features.supports_linux_boot_protocol_32);
-        assert!(!p.features.supports_uefi);
-        assert!(!p.features.supports_legacy_bios);
-    }
-
-    #[test]
-    fn all_catalog_profiles_have_distinct_ids() {
-        let ids = [
-            MachineProfile::linux_direct_v1().id,
-            MachineProfile::legacy_pc_v1().id,
-            MachineProfile::test_payload_v1().id,
-            MachineProfile::pcitest_v1().id,
-            MachineProfile::uefi_pc_v1().id,
-            MachineProfile::netboot_v1().id,
-        ];
-        for i in 0..ids.len() {
-            for j in (i + 1)..ids.len() {
-                assert_ne!(ids[i], ids[j], "duplicate profile id {}", ids[i]);
-            }
-        }
-    }
-}

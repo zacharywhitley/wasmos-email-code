@@ -30,7 +30,6 @@ use super::types::{
     ProviderMetadata, ResolvedArtifactRecord, TimedCheckpoint, TrustState,
 };
 use crate::profile::{
-    legacy_bridge::synthesize_device_decls,
     types::{ProfileValidationRequest, ProfileValidationResult},
     validator::validate as validate_machine_profile,
 };
@@ -140,7 +139,7 @@ fn run_stage(
         } else {
             Some(format!(
                 "chain hop {}: provider={} profile={}",
-                hop, request.provider_id, request.machine_profile.id,
+                hop, request.provider_id, request.profile_id,
             ))
         },
     );
@@ -157,16 +156,14 @@ fn run_stage(
     check_profile_supported(&metadata, request).inspect_err(|e| diag.record_error(e))?;
     check_capabilities_satisfied(&metadata, request).inspect_err(|e| diag.record_error(e))?;
     check_trust_and_determinism(request).inspect_err(|e| diag.record_error(e))?;
-    // Step 2b: Machine Profile Component validation.  This is
-    // the new profile layer (`crate::profile`), wired in as a
-    // drop-in replacement over the legacy `MachineProfile`
-    // struct.  Synthesize a device-declaration list from the
-    // legacy profile id, run the new validator, and surface the
-    // structured result into diagnostics.  Fatal validation
-    // errors become `BootError::ProfileIncompatibility` so the
-    // manager's existing error path handles them uniformly;
-    // non-fatal warnings flow into `diag.notes` so operators
-    // see degraded-mode notices at run time.
+    // Step 2b: Machine Profile Component validation.  Runs the
+    // new profile layer (`crate::profile`) against the caller's
+    // `request.devices` list and surfaces the structured result
+    // into diagnostics.  Fatal validation errors become
+    // `BootError::ProfileIncompatibility` so the manager's
+    // existing error path handles them uniformly; non-fatal
+    // warnings flow into `diag.notes` so operators see
+    // degraded-mode notices at run time.
     check_machine_profile_component(request, diag).inspect_err(|e| diag.record_error(e))?;
 
     // Step 3: provider-specific validation (artifact presence, format
@@ -257,7 +254,9 @@ fn run_stage(
 /// what the control plane granted up front.
 fn build_chained_request(parent: &BootRequest, next: NextStageRequest) -> BootRequest {
     BootRequest {
-        machine_profile: next.machine_profile,
+        profile_id: next.profile_id,
+        profile_version: next.profile_version,
+        guest_memory_bytes: next.guest_memory_bytes,
         provider_id: next.provider_id,
         artifacts: next.artifacts,
         config: BootConfig { cmdline: next.config.cmdline },
@@ -281,14 +280,14 @@ fn check_profile_supported(
     if metadata
         .supported_profiles
         .iter()
-        .any(|p| *p == request.machine_profile.id)
+        .any(|p| *p == request.profile_id)
     {
         Ok(())
     } else {
         Err(BootError::ProfileIncompatibility(format!(
             "provider {:?} does not support machine profile {:?} \
              (supported: {:?})",
-            metadata.provider_id, request.machine_profile.id, metadata.supported_profiles,
+            metadata.provider_id, request.profile_id, metadata.supported_profiles,
         )))
     }
 }
@@ -317,18 +316,15 @@ fn check_capabilities_satisfied(
 }
 
 /// Run the [`crate::profile`] Machine Profile Component validator
-/// against the boot request.  This is the new-side check that
-/// supplements the legacy `check_profile_supported` — it validates
-/// that the machine the request targets satisfies the declared
-/// profile's required/optional device classes, firmware placement
-/// intent, and minimum RAM.
+/// against the boot request.  This supplements the provider-side
+/// [`check_profile_supported`] check: it validates that the
+/// machine the request targets satisfies the declared profile's
+/// required/optional device classes, firmware placement intent,
+/// and minimum RAM.
 ///
-/// In the Phase 4 "Option A" migration shape, device declarations
-/// are synthesized from the legacy `MachineProfile` via
-/// [`synthesize_device_decls`] rather than being passed in by the
-/// control plane.  When the control plane grows a real
-/// `Vec<DeviceDecl>` surface (Phase 5), this function will read
-/// from it directly and the synthesis helper goes away.
+/// The control plane populates [`BootRequest::devices`] directly
+/// (e.g. `main.rs::devices_for_mode`) so the validator reads the
+/// caller's assembly verbatim.
 ///
 /// Non-fatal diagnostics (degraded-mode notices,
 /// optional-class-absent, chain-transition) are appended to
@@ -338,27 +334,15 @@ fn check_machine_profile_component(
     request: &BootRequest,
     diag: &mut Diagnostics,
 ) -> Result<(), BootError> {
-    // Phase 5 migration: prefer the caller-provided device list
-    // when it's populated.  Fall back to synthesizing from the
-    // legacy profile features when `request.devices` is empty —
-    // keeps pre-Phase-5 callers working through the transition.
-    // After every caller populates `devices` directly, the
-    // legacy bridge and this branch go away.
-    let devices = if !request.devices.is_empty() {
-        request.devices.clone()
-    } else {
-        synthesize_device_decls(&request.machine_profile)
-    };
-    // Profile ids in the legacy struct are `&'static str`, so we
-    // can hand them to the new validator directly.  The boot
-    // provider id is a runtime `String` (it might come from an
-    // iPXE script) so it's passed by clone.
+    // The boot provider id is a runtime `String` (it might come
+    // from an iPXE script) so it's passed by clone.  Profile ids
+    // are `&'static str` on the request and can flow through.
     let val_req = ProfileValidationRequest {
-        profile_id: request.machine_profile.id,
-        profile_version: Some(request.machine_profile.version),
-        devices,
+        profile_id: request.profile_id,
+        profile_version: Some(request.profile_version),
+        devices: request.devices.clone(),
         boot_provider: request.provider_id.clone(),
-        declared_ram_bytes: request.machine_profile.guest_memory_bytes,
+        declared_ram_bytes: request.guest_memory_bytes,
         chain_parent_profile: None,
     };
     let result: ProfileValidationResult = validate_machine_profile(&val_req);
@@ -400,7 +384,7 @@ fn check_machine_profile_component(
     if !fatal_summary.is_empty() {
         return Err(BootError::ProfileIncompatibility(format!(
             "machine profile component rejected request for profile {}: {}",
-            request.machine_profile.id,
+            request.profile_id,
             fatal_summary.join("; "),
         )));
     }
@@ -483,7 +467,7 @@ impl Diagnostics {
     fn new(request: &BootRequest) -> Self {
         let mut inner = BootDiagnostics::default();
         inner.provider_id = request.provider_id.clone();
-        inner.machine_profile_id = request.machine_profile.id.to_string();
+        inner.machine_profile_id = request.profile_id.to_string();
         Self {
             started: Instant::now(),
             inner,
@@ -538,8 +522,51 @@ mod tests {
     use super::*;
     use crate::boot::types::{
         ArtifactSource, ArtifactType, BootArtifact, BootConfig, CapabilitySet, DeterminismMode,
-        FallbackPolicy, MachineProfile, TrustState,
+        FallbackPolicy, TrustState,
     };
+    use crate::profile::DeviceClass;
+    use crate::profile::DeviceDecl;
+
+    /// Core device declarations: CPU + RAM + interrupt
+    /// controller + timer.  Every v86 profile's required class
+    /// list is a subset of this plus a few per-profile extras.
+    fn core_devices() -> Vec<DeviceDecl> {
+        vec![
+            DeviceDecl::new("cpu", "v86-i686", vec![DeviceClass::CpuCore]),
+            DeviceDecl::new("ram", "linear-mem", vec![DeviceClass::Memory]),
+            DeviceDecl::new(
+                "pic",
+                "i8259-pair",
+                vec![DeviceClass::InterruptController],
+            ),
+            DeviceDecl::new("pit", "i8253", vec![DeviceClass::Timer]),
+            DeviceDecl::new("rtc", "mc146818", vec![DeviceClass::Rtc]),
+        ]
+    }
+
+    fn pcitest_devices() -> Vec<DeviceDecl> {
+        let mut v = core_devices();
+        v.push(DeviceDecl::new(
+            "pci-root",
+            "pci-host",
+            vec![DeviceClass::PciRoot],
+        ));
+        v
+    }
+
+    fn linux_direct_devices() -> Vec<DeviceDecl> {
+        let mut v = core_devices();
+        v.push(DeviceDecl::new(
+            "uart-com1",
+            "uart-16550",
+            vec![DeviceClass::Console],
+        ));
+        v
+    }
+
+    fn test_payload_devices() -> Vec<DeviceDecl> {
+        core_devices()
+    }
 
     #[test]
     fn lookup_recognises_all_six_provider_ids() {
@@ -568,7 +595,9 @@ mod tests {
 
     fn build_pcitest_request() -> BootRequest {
         BootRequest {
-            machine_profile: MachineProfile::pcitest_v1(),
+            profile_id: "pcitest-v1",
+            profile_version: 1,
+            guest_memory_bytes: 64 * 1024 * 1024,
             provider_id: PCITEST_ID.into(),
             artifacts: vec![
                 BootArtifact {
@@ -595,7 +624,7 @@ mod tests {
             },
             fallback_policy: FallbackPolicy::Strict,
             determinism: DeterminismMode::BestEffort,
-            devices: Vec::new(),
+            devices: pcitest_devices(),
         }
     }
 
@@ -613,7 +642,7 @@ mod tests {
     #[test]
     fn run_collects_measured_events_from_linux_direct() {
         use super::super::linux_direct::PROVIDER_ID as LINUX_DIRECT;
-        use super::super::types::{MachineProfile, MeasuredEventKind};
+        use super::super::types::MeasuredEventKind;
         // Synthesize a tiny "valid-enough" bzImage header so the
         // provider's prepare path happily constructs a handoff.
         let mut kernel = vec![0u8; 8192];
@@ -643,7 +672,9 @@ mod tests {
         kernel[0x230..0x234].copy_from_slice(&(2 * 1024 * 1024u32).to_le_bytes());
 
         let req = BootRequest {
-            machine_profile: MachineProfile::linux_direct_v1(),
+            profile_id: "linux-direct-v1",
+            profile_version: 1,
+            guest_memory_bytes: 64 * 1024 * 1024,
             provider_id: LINUX_DIRECT.into(),
             artifacts: vec![BootArtifact {
                 artifact_id: "kernel".into(),
@@ -660,7 +691,7 @@ mod tests {
             },
             fallback_policy: FallbackPolicy::Strict,
             determinism: DeterminismMode::BestEffort,
-            devices: Vec::new(),
+            devices: linux_direct_devices(),
         };
         let (result, diag) = run(&req);
         assert!(
@@ -693,7 +724,8 @@ mod tests {
     fn run_rejects_unsupported_profile_via_metadata_check() {
         let mut req = build_pcitest_request();
         // Swap in a profile whose id pcitest-v1 doesn't advertise support for.
-        req.machine_profile = MachineProfile::linux_direct_v1();
+        req.profile_id = "linux-direct-v1";
+        req.devices = linux_direct_devices();
         let (result, diag) = run(&req);
         assert!(matches!(result, Err(BootError::ProfileIncompatibility(_))));
         // The Validated phase should NOT have been recorded — we
@@ -884,7 +916,9 @@ mod tests {
         fn prepare(&self, _req: &BootRequest) -> Result<BootStageResult, BootError> {
             Ok(BootStageResult::Chain(NextStageRequest {
                 provider_id: STAGE_BETA_ID.into(),
-                machine_profile: MachineProfile::test_payload_v1(),
+                profile_id: "test-payload-v1",
+                profile_version: 1,
+                guest_memory_bytes: 64 * 1024 * 1024,
                 artifacts: vec![],
                 config: BootConfig::default(),
             }))
@@ -929,7 +963,7 @@ mod tests {
                 }],
                 metadata: BootMetadata {
                     provider_id: STAGE_BETA_ID.into(),
-                    machine_profile_id: req.machine_profile.id.into(),
+                    machine_profile_id: req.profile_id.into(),
                     entry_point_description: "stage-beta final".into(),
                     notes: vec![],
                 },
@@ -962,7 +996,9 @@ mod tests {
         fn prepare(&self, _req: &BootRequest) -> Result<BootStageResult, BootError> {
             Ok(BootStageResult::Chain(NextStageRequest {
                 provider_id: LOOP_ID.into(),
-                machine_profile: MachineProfile::test_payload_v1(),
+                profile_id: "test-payload-v1",
+                profile_version: 1,
+                guest_memory_bytes: 64 * 1024 * 1024,
                 artifacts: vec![],
                 config: BootConfig::default(),
             }))
@@ -986,7 +1022,9 @@ mod tests {
 
     fn chain_request(provider_id: &str) -> BootRequest {
         BootRequest {
-            machine_profile: MachineProfile::test_payload_v1(),
+            profile_id: "test-payload-v1",
+            profile_version: 1,
+            guest_memory_bytes: 64 * 1024 * 1024,
             provider_id: provider_id.into(),
             artifacts: vec![],
             config: BootConfig::default(),
@@ -996,7 +1034,7 @@ mod tests {
             },
             fallback_policy: FallbackPolicy::Strict,
             determinism: DeterminismMode::BestEffort,
-            devices: Vec::new(),
+            devices: test_payload_devices(),
         }
     }
 

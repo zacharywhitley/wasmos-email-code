@@ -98,7 +98,7 @@ impl BootProvider for TestPayloadProvider {
 
         let metadata = BootMetadata {
             provider_id: PROVIDER_ID.into(),
-            machine_profile_id: req.machine_profile.id.to_string(),
+            machine_profile_id: req.profile_id.to_string(),
             entry_point_description: format!(
                 "test-payload: {} bytes at 0x{:08x} (IP 0x0000) via reset \
                  vector trampoline at 0x{:08x}",
@@ -131,7 +131,7 @@ mod tests {
     use super::*;
     use crate::boot::types::{
         ArtifactSource, BootArtifact, BootConfig, BootRequest, CapabilitySet, DeterminismMode,
-        FallbackPolicy, MachineProfile, TrustState,
+        FallbackPolicy, TrustState,
     };
 
     fn payload_artifact() -> BootArtifact {
@@ -147,7 +147,9 @@ mod tests {
 
     fn make_request(artifacts: Vec<BootArtifact>) -> BootRequest {
         BootRequest {
-            machine_profile: MachineProfile::test_payload_v1(),
+            profile_id: "test-payload-v1",
+            profile_version: 1,
+            guest_memory_bytes: 64 * 1024 * 1024,
             provider_id: PROVIDER_ID.into(),
             artifacts,
             config: BootConfig::default(),

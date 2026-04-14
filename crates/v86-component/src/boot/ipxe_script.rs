@@ -41,7 +41,7 @@
 use super::provider::BootProvider;
 use super::types::{
     ArtifactType, BootArtifact, BootConfig, BootError, BootRequest, BootStageResult,
-    CapabilitySet, MachineProfile, NextStageRequest, ProviderMetadata, ValidationResult,
+    CapabilitySet, NextStageRequest, ProviderMetadata, ValidationResult,
 };
 
 pub const PROVIDER_ID: &str = "ipxe-script-v1";
@@ -159,7 +159,9 @@ impl BootProvider for IpxeScriptProvider {
 
         let next = NextStageRequest {
             provider_id: super::linux_direct::PROVIDER_ID.into(),
-            machine_profile: MachineProfile::linux_direct_v1(),
+            profile_id: "linux-direct-v1",
+            profile_version: 1,
+            guest_memory_bytes: req.guest_memory_bytes,
             artifacts,
             config: BootConfig { cmdline: parsed.cmdline },
         };
@@ -269,7 +271,7 @@ mod tests {
     use super::*;
     use crate::boot::types::{
         ArtifactSource, BootArtifact, BootConfig, BootRequest, CapabilitySet, DeterminismMode,
-        FallbackPolicy, MachineProfile, TrustState,
+        FallbackPolicy, TrustState,
     };
 
     // ---- parser tests ----
@@ -370,7 +372,9 @@ mod tests {
 
     fn make_request(artifacts: Vec<BootArtifact>) -> BootRequest {
         BootRequest {
-            machine_profile: MachineProfile::netboot_v1(),
+            profile_id: "netboot-v1",
+            profile_version: 1,
+            guest_memory_bytes: 64 * 1024 * 1024,
             provider_id: PROVIDER_ID.into(),
             artifacts,
             config: BootConfig::default(),
@@ -440,7 +444,7 @@ mod tests {
         match stage {
             BootStageResult::Chain(next) => {
                 assert_eq!(next.provider_id, super::super::linux_direct::PROVIDER_ID);
-                assert_eq!(next.machine_profile.id, "linux-direct-v1");
+                assert_eq!(next.profile_id, "linux-direct-v1");
                 assert_eq!(next.config.cmdline, "console=ttyS0 panic=-1");
                 // Artifacts should be renamed to canonical ids so
                 // linux-direct's validate() finds them.

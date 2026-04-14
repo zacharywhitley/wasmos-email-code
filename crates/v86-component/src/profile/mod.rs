@@ -46,20 +46,15 @@
 //!
 //! ## Status
 //!
-//! This module is currently additive — no existing code reads it
-//! yet.  The legacy `boot::types::MachineProfile` stays in place
-//! until provider migration (Phase 4 of the design doc) swaps
-//! providers one at a time over to reading `DeviceClass`-based
-//! validation results.
+//! As of Phase 5, the legacy `boot::types::MachineProfile` struct
+//! is gone: `BootRequest` carries `profile_id`/`profile_version`/
+//! `guest_memory_bytes` directly, and the boot manager validates
+//! each request's `devices` list against the descriptor looked up
+//! from [`registry`].
 
-// Phase 1-3: the profile component is additive — no existing
-// provider reads from it yet.  The `allow(unused_imports)` and
-// `allow(dead_code)` attributes keep the build clean until
-// Phase 4 migrates providers to call [`validator::validate`].
 #![allow(dead_code, unused_imports)]
 
 pub mod descriptors;
-pub mod legacy_bridge;
 pub mod registry;
 pub mod types;
 pub mod validator;

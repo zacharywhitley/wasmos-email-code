@@ -102,7 +102,7 @@ impl BootProvider for PciTestProvider {
 
         let metadata = BootMetadata {
             provider_id: PROVIDER_ID.into(),
-            machine_profile_id: req.machine_profile.id.to_string(),
+            machine_profile_id: req.profile_id.to_string(),
             entry_point_description: format!(
                 "pcitest: reset vector 0x{:08x} (ROM) far jumps to \
                  payload at 0x{:08x} (RAM)",
@@ -133,7 +133,7 @@ mod tests {
     use super::*;
     use crate::boot::types::{
         ArtifactSource, BootArtifact, BootConfig, BootRequest, CapabilitySet, DeterminismMode,
-        FallbackPolicy, MachineProfile, TrustState,
+        FallbackPolicy, TrustState,
     };
 
     fn artifact(id: &str, bytes: Vec<u8>) -> BootArtifact {
@@ -149,7 +149,9 @@ mod tests {
 
     fn make_request(artifacts: Vec<BootArtifact>) -> BootRequest {
         BootRequest {
-            machine_profile: MachineProfile::pcitest_v1(),
+            profile_id: "pcitest-v1",
+            profile_version: 1,
+            guest_memory_bytes: 64 * 1024 * 1024,
             provider_id: PROVIDER_ID.into(),
             artifacts,
             config: BootConfig::default(),

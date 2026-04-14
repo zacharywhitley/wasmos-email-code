@@ -111,7 +111,7 @@ impl BootProvider for OvmfProvider {
 
         let metadata = BootMetadata {
             provider_id: PROVIDER_ID.into(),
-            machine_profile_id: req.machine_profile.id.to_string(),
+            machine_profile_id: req.profile_id.to_string(),
             entry_point_description: format!(
                 "ovmf-ia32: {} bytes at 0x{:08x}..0x100000000, \
                  reset vector 0xFFFFFFF0",
@@ -162,7 +162,7 @@ mod tests {
     use super::*;
     use crate::boot::types::{
         ArtifactSource, BootArtifact, BootConfig, BootRequest, CapabilitySet, DeterminismMode,
-        FallbackPolicy, MachineProfile, TrustState,
+        FallbackPolicy, TrustState,
     };
 
     fn ovmf_artifact(size: usize) -> BootArtifact {
@@ -178,7 +178,9 @@ mod tests {
 
     fn make_request(artifacts: Vec<BootArtifact>) -> BootRequest {
         BootRequest {
-            machine_profile: MachineProfile::uefi_pc_v1(),
+            profile_id: "uefi-pc-v1",
+            profile_version: 1,
+            guest_memory_bytes: 64 * 1024 * 1024,
             provider_id: PROVIDER_ID.into(),
             artifacts,
             config: BootConfig::default(),

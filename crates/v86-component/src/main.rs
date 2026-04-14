@@ -191,10 +191,6 @@ fn main() {
 /// — each `V86_MODE` arm decides which v86 devices get wired up
 /// (PCI host bridge, NE2000, etc.) and therefore knows which
 /// abstract [`profile::DeviceClass`]es that assembly satisfies.
-///
-/// `legacy_bridge::synthesize_device_decls` duplicates this
-/// mapping today for backwards compatibility; Phase 5 commit 3
-/// deletes the bridge and makes this the single source of truth.
 fn devices_for_mode(mode: &str) -> Vec<profile::DeviceDecl> {
     use profile::{DeviceClass, DeviceDecl};
 
@@ -423,7 +419,9 @@ fn run_v86() {
         }
         "test" => {
             let request = boot::BootRequest {
-                machine_profile: boot::MachineProfile::test_payload_v1(),
+                profile_id: "test-payload-v1",
+                profile_version: 1,
+                guest_memory_bytes: 64 * 1024 * 1024,
                 provider_id: boot::test_payload::PROVIDER_ID.into(),
                 artifacts: vec![boot::BootArtifact {
                     artifact_id: "payload".into(),
@@ -454,7 +452,9 @@ fn run_v86() {
             // prints it via port 0xE9.  Sub-second runtime.
             v86_devices::pci::register_device(v86_devices::pci::test_device());
             let request = boot::BootRequest {
-                machine_profile: boot::MachineProfile::pcitest_v1(),
+                profile_id: "pcitest-v1",
+                profile_version: 1,
+                guest_memory_bytes: 64 * 1024 * 1024,
                 provider_id: boot::pcitest::PROVIDER_ID.into(),
                 artifacts: vec![
                     boot::BootArtifact {
@@ -501,7 +501,9 @@ fn run_v86() {
 
             // Build the BootRequest from the resolved artifacts.
             let request = boot::BootRequest {
-                machine_profile: boot::MachineProfile::linux_direct_v1(),
+                profile_id: "linux-direct-v1",
+                profile_version: 1,
+                guest_memory_bytes: 64 * 1024 * 1024,
                 provider_id: boot::linux_direct::PROVIDER_ID.into(),
                 artifacts: vec![
                     boot::BootArtifact {
@@ -606,7 +608,9 @@ fn run_v86() {
             }
 
             let request = boot::BootRequest {
-                machine_profile: boot::MachineProfile::netboot_v1(),
+                profile_id: "netboot-v1",
+                profile_version: 1,
+                guest_memory_bytes: 64 * 1024 * 1024,
                 provider_id: boot::ipxe_script::PROVIDER_ID.into(),
                 artifacts,
                 config: boot::BootConfig::default(),
@@ -668,7 +672,9 @@ fn run_v86() {
             }
 
             let request = boot::BootRequest {
-                machine_profile: boot::MachineProfile::uefi_pc_v1(),
+                profile_id: "uefi-pc-v1",
+                profile_version: 1,
+                guest_memory_bytes: 64 * 1024 * 1024,
                 provider_id: boot::ovmf::PROVIDER_ID.into(),
                 artifacts: vec![boot::BootArtifact {
                     artifact_id: "ovmf".into(),
@@ -710,7 +716,9 @@ fn run_v86() {
             let seabios = load_file("SeaBIOS", &seabios_path);
             let vgabios = load_file("VGA BIOS", &vgabios_path);
             let request = boot::BootRequest {
-                machine_profile: boot::MachineProfile::legacy_pc_v1(),
+                profile_id: "legacy-pc-v1",
+                profile_version: 1,
+                guest_memory_bytes: 64 * 1024 * 1024,
                 provider_id: boot::seabios::PROVIDER_ID.into(),
                 artifacts: vec![
                     boot::BootArtifact {
