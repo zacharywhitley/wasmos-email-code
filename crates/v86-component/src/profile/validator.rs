@@ -55,7 +55,7 @@ pub fn validate(req: &ProfileValidationRequest) -> ProfileValidationResult {
     let mut missing_classes: Vec<DeviceClass> = Vec::new();
 
     check_required_classes(&descriptor, &declared_classes, &mut messages, &mut missing_classes);
-    check_boot_provider(&descriptor, req.boot_provider, &mut messages);
+    check_boot_provider(&descriptor, &req.boot_provider, &mut messages);
     check_min_ram(&descriptor, req.declared_ram_bytes, &mut messages);
     note_optional_classes(&descriptor, &declared_classes, &mut messages);
     if let Some(parent) = req.chain_parent_profile {
@@ -156,7 +156,11 @@ fn check_boot_provider(
     requested_provider: &str,
     messages: &mut Vec<ValidationMessage>,
 ) {
-    if !desc.supported_boot_providers.contains(&requested_provider) {
+    if !desc
+        .supported_boot_providers
+        .iter()
+        .any(|p| *p == requested_provider)
+    {
         messages.push(ValidationMessage::fatal(
             "unsupported-provider",
             format!(
@@ -256,7 +260,7 @@ mod tests {
             profile_id: "linux-direct-v1",
             profile_version: Some(1),
             devices: linux_direct_minimal_devices(),
-            boot_provider: "linux-direct-v1",
+            boot_provider: "linux-direct-v1".to_string(),
             declared_ram_bytes: 64 * 1024 * 1024,
             chain_parent_profile: None,
         }
@@ -270,7 +274,7 @@ mod tests {
             profile_id: "nope-v99",
             profile_version: None,
             devices: vec![],
-            boot_provider: "whatever",
+            boot_provider: "whatever".to_string(),
             declared_ram_bytes: 0,
             chain_parent_profile: None,
         };
@@ -354,7 +358,7 @@ mod tests {
     #[test]
     fn linux_direct_rejects_wrong_provider() {
         let mut req = linux_direct_req();
-        req.boot_provider = "ovmf-ia32-v1";
+        req.boot_provider = "ovmf-ia32-v1".to_string();
         let res = validate(&req);
         assert!(!res.ok);
         assert!(res
@@ -366,7 +370,7 @@ mod tests {
     #[test]
     fn linux_direct_accepts_ipxe_script_as_chain_target() {
         let mut req = linux_direct_req();
-        req.boot_provider = "ipxe-script-v1";
+        req.boot_provider = "ipxe-script-v1".to_string();
         let res = validate(&req);
         assert!(res.ok, "messages={:#?}", res.messages);
     }
@@ -418,7 +422,7 @@ mod tests {
             profile_id: "uefi-pc-v1",
             profile_version: Some(1),
             devices: uefi_minimal_devices(),
-            boot_provider: "ovmf-ia32-v1",
+            boot_provider: "ovmf-ia32-v1".to_string(),
             declared_ram_bytes: 64 * 1024 * 1024,
             chain_parent_profile: None,
         };
@@ -464,7 +468,7 @@ mod tests {
             profile_id: "netboot-v1",
             profile_version: Some(1),
             devices,
-            boot_provider: "ipxe-script-v1",
+            boot_provider: "ipxe-script-v1".to_string(),
             declared_ram_bytes: 64 * 1024 * 1024,
             chain_parent_profile: None,
         };

@@ -59,6 +59,7 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod descriptors;
+pub mod legacy_bridge;
 pub mod registry;
 pub mod types;
 pub mod validator;

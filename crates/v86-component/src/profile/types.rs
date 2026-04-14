@@ -269,6 +269,13 @@ impl DeviceDecl {
 
 /// A request to validate a candidate assembled machine against a
 /// named profile.
+///
+/// Built freshly at each validation call; owns the
+/// boot-provider string so the caller can feed it a runtime
+/// `BootRequest::provider_id` (which is a `String`, not a
+/// `'static` literal).  The profile id stays `&'static str`
+/// because it's always looked up from the registry's const
+/// catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileValidationRequest {
     /// Profile id to validate against.
@@ -280,7 +287,7 @@ pub struct ProfileValidationRequest {
     /// Devices the control plane has assembled.
     pub devices: Vec<DeviceDecl>,
     /// Boot provider id the request wants to run.
-    pub boot_provider: &'static str,
+    pub boot_provider: String,
     /// Declared guest RAM size.  Validated against
     /// [`ResourceConstraints::min_ram_bytes`].
     pub declared_ram_bytes: u64,

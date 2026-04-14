@@ -29,6 +29,11 @@ use super::types::{
     BootStageResult, CapabilitySet, DeterminismMode, FallbackPolicy, NextStageRequest,
     ProviderMetadata, ResolvedArtifactRecord, TimedCheckpoint, TrustState,
 };
+use crate::profile::{
+    legacy_bridge::synthesize_device_decls,
+    types::{ProfileValidationRequest, ProfileValidationResult},
+    validator::validate as validate_machine_profile,
+};
 
 /// Maximum depth for `BootStageResult::Chain` dispatch.  Deep chains
 /// are pathological (`ipxe -> seabios -> linux` is only 2 hops); a
@@ -152,6 +157,17 @@ fn run_stage(
     check_profile_supported(&metadata, request).inspect_err(|e| diag.record_error(e))?;
     check_capabilities_satisfied(&metadata, request).inspect_err(|e| diag.record_error(e))?;
     check_trust_and_determinism(request).inspect_err(|e| diag.record_error(e))?;
+    // Step 2b: Machine Profile Component validation.  This is
+    // the new profile layer (`crate::profile`), wired in as a
+    // drop-in replacement over the legacy `MachineProfile`
+    // struct.  Synthesize a device-declaration list from the
+    // legacy profile id, run the new validator, and surface the
+    // structured result into diagnostics.  Fatal validation
+    // errors become `BootError::ProfileIncompatibility` so the
+    // manager's existing error path handles them uniformly;
+    // non-fatal warnings flow into `diag.notes` so operators
+    // see degraded-mode notices at run time.
+    check_machine_profile_component(request, diag).inspect_err(|e| diag.record_error(e))?;
 
     // Step 3: provider-specific validation (artifact presence, format
     // sanity, anything the provider needs beyond the metadata layer).
@@ -295,6 +311,88 @@ fn check_capabilities_satisfied(
     }
 }
 
+/// Run the [`crate::profile`] Machine Profile Component validator
+/// against the boot request.  This is the new-side check that
+/// supplements the legacy `check_profile_supported` — it validates
+/// that the machine the request targets satisfies the declared
+/// profile's required/optional device classes, firmware placement
+/// intent, and minimum RAM.
+///
+/// In the Phase 4 "Option A" migration shape, device declarations
+/// are synthesized from the legacy `MachineProfile` via
+/// [`synthesize_device_decls`] rather than being passed in by the
+/// control plane.  When the control plane grows a real
+/// `Vec<DeviceDecl>` surface (Phase 5), this function will read
+/// from it directly and the synthesis helper goes away.
+///
+/// Non-fatal diagnostics (degraded-mode notices,
+/// optional-class-absent, chain-transition) are appended to
+/// `diag.notes` so the boot manager log reflects them alongside
+/// the existing phase records.
+fn check_machine_profile_component(
+    request: &BootRequest,
+    diag: &mut Diagnostics,
+) -> Result<(), BootError> {
+    let devices = synthesize_device_decls(&request.machine_profile);
+    // Profile ids in the legacy struct are `&'static str`, so we
+    // can hand them to the new validator directly.  The boot
+    // provider id is a runtime `String` (it might come from an
+    // iPXE script) so it's passed by clone.
+    let val_req = ProfileValidationRequest {
+        profile_id: request.machine_profile.id,
+        profile_version: Some(request.machine_profile.version),
+        devices,
+        boot_provider: request.provider_id.clone(),
+        declared_ram_bytes: request.machine_profile.guest_memory_bytes,
+        chain_parent_profile: None,
+    };
+    let result: ProfileValidationResult = validate_machine_profile(&val_req);
+
+    // Walk the result messages once, splitting them into:
+    //   1. Non-fatal warnings — unconditionally surfaced as diag
+    //      notes (degraded-allowed, optional-class-absent,
+    //      chain-transition).
+    //   2. `unsupported-provider` fatals — demoted to warnings
+    //      because the legacy `check_profile_supported` already
+    //      enforced provider-profile matching from the provider
+    //      side (via `ProviderMetadata::supported_profiles`).
+    //      The new validator's `supported_boot_providers` list is
+    //      advisory in v1 while both checks coexist; promoting it
+    //      to a hard gate would require the test-harness
+    //      providers used in `boot::manager::tests` to be listed
+    //      in every descriptor they exercise.  When Phase 5
+    //      deletes the legacy check, this demotion comes out.
+    //   3. Other fatals — collected into the BootError payload.
+    let mut fatal_summary: Vec<String> = Vec::new();
+    for msg in &result.messages {
+        if !msg.fatal {
+            diag.inner
+                .notes
+                .push(format!("profile[{}]: {}", msg.code, msg.message));
+            continue;
+        }
+        if msg.code == "unsupported-provider" {
+            diag.inner.notes.push(format!(
+                "profile[unsupported-provider-demoted]: {} \
+                 (enforced by legacy check_profile_supported instead)",
+                msg.message,
+            ));
+            continue;
+        }
+        fatal_summary.push(format!("[{}] {}", msg.code, msg.message));
+    }
+
+    if !fatal_summary.is_empty() {
+        return Err(BootError::ProfileIncompatibility(format!(
+            "machine profile component rejected request for profile {}: {}",
+            request.machine_profile.id,
+            fatal_summary.join("; "),
+        )));
+    }
+
+    Ok(())
+}
+
 fn missing_capabilities(need: &CapabilitySet, have: &CapabilitySet) -> Vec<&'static str> {
     let mut missing = Vec::new();
     if need.artifact_read && !have.artifact_read {
@@ -347,6 +445,9 @@ pub fn log_diagnostics(diag: &BootDiagnostics) {
             "v86 boot:   artifact {} ({:?}) {} bytes",
             a.artifact_id, a.artifact_type, a.size,
         );
+    }
+    for n in &diag.notes {
+        eprintln!("v86 boot:   note: {}", n);
     }
     for w in &diag.warnings {
         eprintln!("v86 boot:   warning: {}", w);
