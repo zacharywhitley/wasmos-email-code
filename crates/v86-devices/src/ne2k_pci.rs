@@ -512,12 +512,16 @@ pub fn push_rx(frame: &[u8]) {
 
     let next = next_page(curr, pages_needed, pstart, pstop);
 
-    // Standard NE2000 4-byte receive header.  The length field
-    // describes the length of the *packet as written to the ring*,
-    // including the 4-byte header and a pretend 4-byte FCS trailer.
-    // Linux's ne2k-pci driver subtracts the header but not the FCS,
-    // so we include +4 here to get the right post-driver length.
-    let len_with_fcs = (body_len + RX_HEADER_LEN + 4) as u16;
+    // Standard NE2000 4-byte receive header.  Length field is
+    // the frame body length only (no +4 for phantom FCS) — our
+    // ring contents have no FCS trailer and Linux's ne2k-pci
+    // driver reads frame_len = header.count - 4 (header) bytes
+    // directly from the ring as the Ethernet frame.  Earlier
+    // revisions added +4 thinking Linux also subtracted an FCS,
+    // but that caused the driver to read 4 bytes of garbage
+    // past the end of large frames — which works by accident
+    // for small ACKs but corrupts PSH+ACK data segments.
+    let len_with_fcs = (body_len + RX_HEADER_LEN) as u16;
     let header = [
         0x01, // receive status byte (RSR.PRX — good packet)
         next,
@@ -679,9 +683,20 @@ mod tests {
     /// by default.
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
+    /// Acquire `TEST_LOCK`, tolerating poison from a previous
+    /// failed test.  Earlier test runs during a refactor may
+    /// leave the lock poisoned; for these pure-data tests we
+    /// just reset state and continue.
+    fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+        match TEST_LOCK.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        }
+    }
+
     #[test]
     fn push_rx_writes_header_and_pads_short_frame() {
-        let _g = TEST_LOCK.lock().unwrap();
+        let _g = test_lock();
         reset_for_test();
 
         // 14-byte frame (Ethernet header only, no payload) — gets
@@ -698,9 +713,11 @@ mod tests {
             let base = (0x47 - 0x40) * PAGE_SIZE;
             assert_eq!(mem[base + 0], 0x01); // RSR.PRX (good packet)
             assert_eq!(mem[base + 1], 0x48); // next page
-            // Length includes 4-byte header + 4 fake FCS: 60+8=68.
+            // Length = 4-byte header + 60-byte frame body = 64.
+            // No phantom FCS trailer — Linux's ne2k-pci driver
+            // reads frame_len = count - 4 bytes as the frame.
             let len = mem[base + 2] as u16 | ((mem[base + 3] as u16) << 8);
-            assert_eq!(len, 68);
+            assert_eq!(len, 64);
             // First 14 bytes of body match the frame.
             for i in 0..14 {
                 assert_eq!(mem[base + RX_HEADER_LEN + i], 0x11, "byte {i}");
@@ -712,7 +729,7 @@ mod tests {
 
     #[test]
     fn push_rx_raises_irq_when_imr_unmasked() {
-        let _g = TEST_LOCK.lock().unwrap();
+        let _g = test_lock();
         reset_for_test();
         IMR.store(0x01, Ordering::Relaxed); // PRXE unmasked
 
@@ -730,7 +747,7 @@ mod tests {
 
     #[test]
     fn push_rx_drops_when_stopped() {
-        let _g = TEST_LOCK.lock().unwrap();
+        let _g = test_lock();
         reset_for_test();
         COMMAND.store(CR_STOP, Ordering::Relaxed);
 
@@ -753,7 +770,7 @@ mod tests {
         // Remote Read DMA sequence that extracts it (set RSAR to the
         // ring page, set RBCR, issue CR with RD_READ, drain data
         // port).  This is exactly what ne2k-pci does after an IRQ.
-        let _g = TEST_LOCK.lock().unwrap();
+        let _g = test_lock();
         reset_for_test();
 
         let mut frame = vec![0xAB; 42];
@@ -776,8 +793,8 @@ mod tests {
         let len = len_lo as u16 | ((len_hi as u16) << 8);
         assert_eq!(status, 0x01, "RSR.PRX good-packet bit");
         assert_eq!(next, 0x48, "next page after header");
-        // Body padded to 60 bytes + 4 header + 4 fake FCS = 68.
-        assert_eq!(len, 68);
+        // Body padded to 60 bytes + 4 header = 64 (no phantom FCS).
+        assert_eq!(len, 64);
 
         // Now read the payload (the frame bytes) — driver sets
         // RSAR=0x4704 and RBCR=len-4.
