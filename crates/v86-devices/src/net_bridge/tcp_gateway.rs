@@ -288,10 +288,30 @@ struct StreamingState {
     /// our send side).  Derived from Content-Length accounting
     /// + guest half-close + absence of a Content-Length header.
     send_done: bool,
-    /// Running total of request body bytes forwarded to the wasi
-    /// writer — used to compare against Content-Length to decide
-    /// when send is done.
-    body_forwarded: usize,
+    /// Total bytes (headers + body) the gateway expects to
+    /// forward before the request is complete — snapshotted at
+    /// `start_send` fire time from `request_body_start +
+    /// request_content_length` or from `request.len()` when no
+    /// Content-Length is present.  Compared against
+    /// `bytes_forwarded` to decide when to flip `send_done`.
+    total_to_forward: usize,
+    /// Running total of bytes actually drained through the wasi
+    /// writer.  Incremented by the return value of
+    /// `handle.progress_send_chunk()`.
+    bytes_forwarded: usize,
+    /// Ticks since `bytes_to_guest` last moved — watchdog input.
+    /// If the gateway can't push any bytes through to the guest
+    /// for many ticks in a row, something upstream is wedged
+    /// (the guest's TCP stack silently dropped a segment) and
+    /// we need to abort the smoltcp connection so the guest
+    /// sees a RST and stops waiting.  Reset any time a byte
+    /// actually reaches the guest.
+    stuck_ticks: u32,
+    /// Last observed value of `bytes_to_guest` + `socket.send_queue()`
+    /// (i.e. total bytes in flight or delivered).  Used to
+    /// detect whether we're making forward progress on the
+    /// wasi→guest direction.
+    last_progress_marker: usize,
     /// True once we've called `socket.close()` to forward the
     /// peer's FIN to the guest.  Prevents repeat closes.
     smoltcp_closed: bool,
@@ -721,7 +741,10 @@ fn drive_slot(state: &mut State, idx: usize) {
                     started: false,
                     guest_close_signaled: false,
                     send_done: false,
-                    body_forwarded: 0,
+                    total_to_forward: 0,
+                    bytes_forwarded: 0,
+                    stuck_ticks: 0,
+                    last_progress_marker: 0,
                     smoltcp_closed: false,
                     request: Vec::with_capacity(4096),
                     request_content_length: None,
@@ -1075,35 +1098,45 @@ fn drive_streaming_slot(state: &mut State, idx: usize, should_release: &mut bool
     let guest_half_closed = matches!(socket.state(), tcp::State::CloseWait);
     if !streaming.started && (streaming.request_complete() || guest_half_closed) {
         streaming.started = true;
+        // Snapshot the total bytes we need to drain through the
+        // writer before we're done with the request.  For
+        // CRLFCRLF + Content-Length requests that's the header
+        // bytes plus the declared body length; for bodyless
+        // requests it's just whatever is already in
+        // `streaming.request`.
+        streaming.total_to_forward = match (
+            streaming.request_body_start,
+            streaming.request_content_length,
+        ) {
+            (Some(body_start), Some(n)) => body_start + n,
+            _ => streaming.request.len(),
+        };
         eprintln!(
-            "tcp-gw: slot {idx} Streaming firing start_send ({} request bytes, content_length={:?})",
+            "tcp-gw: slot {idx} Streaming firing start_send ({} request bytes, content_length={:?}, total_to_forward={})",
             streaming.request.len(),
             streaming.request_content_length,
+            streaming.total_to_forward,
         );
-        // Account for body bytes sent inside start_send (headers
-        // don't count — only the body past `request_body_start`).
-        if let Some(body_start) = streaming.request_body_start {
-            streaming.body_forwarded =
-                streaming.request.len().saturating_sub(body_start);
-        }
+        // Before the (potentially long) start_send block_on,
+        // force smoltcp to poll once so it can emit ACKs for all
+        // the request bytes we just drained out of its recv
+        // buffer.  Without this, ACKs get deferred until the
+        // next tick AFTER the block_on, and the guest's TCP
+        // retransmit timer can fire before it sees the ACK.
+        let now = state.now();
+        state.iface.poll(now, &mut state.device, &mut state.sockets);
+        // Re-borrow the socket after the iface.poll call.
         if !streaming.handle.start_send() {
             eprintln!("tcp-gw: slot {idx} Streaming start_send failed, aborting");
+            let socket = state.sockets.get_mut::<tcp::Socket>(state.slots[idx].handle);
             socket.abort();
             *should_release = true;
             return;
         }
-        // If there's no Content-Length (bodyless GET, HEAD, or
-        // chunked transfer), or if we've already shipped the full
-        // body inside start_send, mark the send direction done so
-        // the next tick can start reading the response.
-        let full_body_sent = match streaming.request_content_length {
-            None => true,
-            Some(n) => streaming.body_forwarded >= n,
-        };
-        if full_body_sent {
-            streaming.send_done = true;
-        }
     }
+    // Re-borrow the socket after start_send (which may have
+    // re-entered the state mutex indirectly).
+    let socket = state.sockets.get_mut::<tcp::Socket>(state.slots[idx].handle);
 
     // 3. Post-start send path: drain smoltcp recv into
     //    `handle.send_buf`, bounded by the soft cap so a slow
@@ -1135,21 +1168,20 @@ fn drive_streaming_slot(state: &mut State, idx: usize, should_release: &mut bool
             streaming.handle.send_buf.lock().unwrap().extend(&tmp[..n]);
             streaming.bytes_to_peer += n;
         }
-        // Push one chunk to the peer and account for forwarded
-        // body bytes — once we've shipped the full Content-Length
-        // we flip `send_done` and stop calling progress_send_chunk
-        // (except to drop the writer on guest FIN).
+        // Push one chunk to the peer and count bytes drained
+        // through the wasi writer.  Once we've shipped every byte
+        // the initial request expected (headers + Content-Length
+        // worth of body) AND the send buffer is empty, flip
+        // `send_done` so the next tick can start reading the
+        // response.
         if !streaming.send_done {
             let written = streaming.handle.progress_send_chunk();
-            streaming.body_forwarded += written;
-            let full_body_sent = match streaming.request_content_length {
-                None => streaming.handle.send_buf.lock().unwrap().is_empty(),
-                Some(n) => streaming.body_forwarded >= n,
-            };
-            if full_body_sent {
+            streaming.bytes_forwarded += written;
+            let send_buf_empty = streaming.handle.send_buf.lock().unwrap().is_empty();
+            if send_buf_empty && streaming.bytes_forwarded >= streaming.total_to_forward {
                 eprintln!(
-                    "tcp-gw: slot {idx} Streaming send done ({} body bytes forwarded)",
-                    streaming.body_forwarded,
+                    "tcp-gw: slot {idx} Streaming send done ({} / {} bytes forwarded)",
+                    streaming.bytes_forwarded, streaming.total_to_forward,
                 );
                 streaming.send_done = true;
             }
@@ -1244,6 +1276,40 @@ fn drive_streaming_slot(state: &mut State, idx: usize, should_release: &mut bool
         );
         socket.close();
         streaming.smoltcp_closed = true;
+    }
+
+    // Progress watchdog: the gateway-to-guest direction must
+    // make forward progress on every handful of ticks once the
+    // wasi side is done.  We track `bytes_to_guest` (fully
+    // delivered + ACKed) plus `socket.send_queue()` (staged in
+    // smoltcp but not yet ACKed by the guest).  If that
+    // combined marker doesn't move for `STUCK_WATCHDOG` ticks
+    // in a row while the wasi side is already closed, something
+    // upstream is wedged — usually the guest's TCP stack has
+    // silently dropped a response segment — and we abort rather
+    // than spin forever waiting for retransmits that'll never
+    // trigger (the virtual clock barely advances while the
+    // guest is idle).
+    const STUCK_WATCHDOG: u32 = 5_000_000;
+    if wasi_closed && !streaming.smoltcp_closed {
+        let marker = streaming.bytes_to_guest + socket.send_queue();
+        if marker != streaming.last_progress_marker {
+            streaming.last_progress_marker = marker;
+            streaming.stuck_ticks = 0;
+        } else {
+            streaming.stuck_ticks += 1;
+            if streaming.stuck_ticks == STUCK_WATCHDOG {
+                eprintln!(
+                    "tcp-gw: slot {idx} Streaming progress watchdog tripped \
+                     (send_queue={}, recv_pending={}, state={:?}) — aborting",
+                    socket.send_queue(),
+                    streaming.handle.recv_buf.lock().unwrap().len(),
+                    socket.state(),
+                );
+                socket.abort();
+                *should_release = true;
+            }
+        }
     }
 
     // 6. Put the state back so the next tick sees updated state.

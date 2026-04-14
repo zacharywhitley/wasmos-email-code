@@ -199,15 +199,24 @@ impl StreamHandle {
         inner.initial_request.extend_from_slice(bytes);
     }
 
-    /// Phase A: open the wasi-tcp connection, send the buffered
-    /// initial request, and stash the receive stream reader AND
-    /// the send writer for future ticks.  Unlike the previous
-    /// one-shot flavor this does NOT drop the writer — the
-    /// gateway keeps streaming more bytes through it via
-    /// `progress_send_chunk` until the guest half-closes.
-    /// Blocks the interpreter for the round-trip duration +
-    /// initial request-body send — on the order of one RTT
-    /// plus flow-control.  Returns `true` on success.
+    /// Phase A: open the wasi-tcp connection only, and move the
+    /// buffered initial request bytes into `send_buf` so the
+    /// gateway's regular `progress_send_chunk` loop drains them
+    /// in SEND_CHUNK_BYTES-sized writes.
+    ///
+    /// The earlier version of this function called `write_all`
+    /// on the entire buffered request inside this `block_on`,
+    /// which worked for small POSTs (<30 KiB) but left the
+    /// interpreter frozen for the full duration of a large write.
+    /// That long freeze somehow desynchronized the guest's Linux
+    /// TCP stack from smoltcp's view of the connection: the
+    /// guest would stop ACKing response segments after
+    /// ~50 KiB uploads even though ne2k IRQs were still firing.
+    /// Splitting the initial write into per-tick chunks keeps
+    /// each `block_on` short and eliminates the race.
+    ///
+    /// Returns `true` on success; transitions to `Failed` on
+    /// TCP create/bind/connect error.
     pub fn start_send(&self) -> bool {
         let mut inner = self.inner.lock().unwrap();
         if !matches!(inner.phase, StreamPhase::NotStarted) {
@@ -215,14 +224,18 @@ impl StreamHandle {
         }
         let dst_ip = inner.dst_ip;
         let dst_port = inner.dst_port;
-        let request = std::mem::take(&mut inner.initial_request);
+        let initial_request = std::mem::take(&mut inner.initial_request);
         drop(inner);
 
         eprintln!(
             "tcp-gw-p3: streaming start {}.{}.{}.{}:{} ({} initial request bytes)",
-            dst_ip[0], dst_ip[1], dst_ip[2], dst_ip[3], dst_port, request.len(),
+            dst_ip[0], dst_ip[1], dst_ip[2], dst_ip[3], dst_port, initial_request.len(),
         );
 
+        // Short block_on: just TCP create + bind + connect.  The
+        // actual request body bytes go into `send_buf` where they
+        // flow out through regular per-tick `progress_send_chunk`
+        // calls.
         let result = block_on(async move {
             let sock = TcpSocket::create(IpAddressFamily::Ipv4)
                 .map_err(|e| format!("create: {e:?}"))?;
@@ -240,19 +253,10 @@ impl StreamHandle {
                 .map_err(|e| format!("connect: {e:?}"))?;
 
             // Attach a writer + reader pair for the send half.
-            // DON'T drop the writer — we'll keep feeding it on
-            // later ticks.
-            let (mut writer, reader) = wit_stream::new::<u8>();
+            // The writer stays alive in StreamInner and is fed
+            // on each tick by `progress_send_chunk`.
+            let (writer, reader) = wit_stream::new::<u8>();
             let send_future = sock.send(reader);
-            if !request.is_empty() {
-                let leftover = writer.write_all(request).await;
-                if !leftover.is_empty() {
-                    return Err(format!(
-                        "initial write_all left {} bytes",
-                        leftover.len(),
-                    ));
-                }
-            }
 
             // Receive reader for subsequent `read()` calls.
             let (recv_reader, _recv_done) = sock.receive();
@@ -262,12 +266,22 @@ impl StreamHandle {
         let mut inner = self.inner.lock().unwrap();
         match result {
             Ok((sock, writer, send_future, recv_reader)) => {
-                eprintln!("tcp-gw-p3: streaming connected and initial request sent");
+                eprintln!("tcp-gw-p3: streaming connected, ready to stream");
                 inner.sock = Some(sock);
                 inner.send_writer = Some(writer);
                 inner.send_future = Some(send_future);
                 inner.recv_reader = Some(recv_reader);
                 inner.phase = StreamPhase::Streaming;
+                drop(inner);
+                // Seed the send buffer with the buffered request
+                // body.  `progress_send_chunk` will flush it in
+                // chunks over subsequent ticks.
+                if !initial_request.is_empty() {
+                    self.send_buf
+                        .lock()
+                        .unwrap()
+                        .extend(initial_request.into_iter());
+                }
                 true
             }
             Err(e) => {
