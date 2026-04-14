@@ -32,7 +32,6 @@ use super::types::{
 
 pub const PROVIDER_ID: &str = "linux-direct-v1";
 
-const SUPPORTED_PROFILES: &[&str] = &["linux-direct-v1"];
 const REQUIRED_ARTIFACT_TYPES: &[ArtifactType] = &[ArtifactType::LinuxKernel];
 
 const REQUIRED_CAPABILITIES: CapabilitySet = CapabilitySet {
@@ -104,7 +103,6 @@ impl BootProvider for LinuxDirectProvider {
         ProviderMetadata {
             provider_id: PROVIDER_ID,
             provider_version: env!("CARGO_PKG_VERSION"),
-            supported_profiles: SUPPORTED_PROFILES,
             required_artifact_types: REQUIRED_ARTIFACT_TYPES,
             required_capabilities: REQUIRED_CAPABILITIES,
         }
@@ -545,7 +543,6 @@ mod tests {
         let p = LinuxDirectProvider::new();
         let m = p.metadata();
         assert_eq!(m.provider_id, "linux-direct-v1");
-        assert!(m.supported_profiles.contains(&"linux-direct-v1"));
         assert!(m.required_artifact_types.contains(&ArtifactType::LinuxKernel));
         assert!(m.required_capabilities.artifact_read);
     }

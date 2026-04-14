@@ -27,7 +27,6 @@ use super::types::{
 };
 
 pub const PROVIDER_ID: &str = "ovmf-ia32-v1";
-const SUPPORTED_PROFILES: &[&str] = &["uefi-pc-v1"];
 const REQUIRED_ARTIFACT_TYPES: &[ArtifactType] = &[ArtifactType::FirmwareImage];
 
 const REQUIRED_CAPABILITIES: CapabilitySet = CapabilitySet {
@@ -67,7 +66,6 @@ impl BootProvider for OvmfProvider {
         ProviderMetadata {
             provider_id: PROVIDER_ID,
             provider_version: env!("CARGO_PKG_VERSION"),
-            supported_profiles: SUPPORTED_PROFILES,
             required_artifact_types: REQUIRED_ARTIFACT_TYPES,
             required_capabilities: REQUIRED_CAPABILITIES,
         }
@@ -200,7 +198,6 @@ mod tests {
         let p = OvmfProvider::new();
         let m = p.metadata();
         assert_eq!(m.provider_id, "ovmf-ia32-v1");
-        assert!(m.supported_profiles.contains(&"uefi-pc-v1"));
         assert!(m.required_capabilities.storage_read);
     }
 

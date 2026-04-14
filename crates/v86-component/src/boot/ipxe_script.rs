@@ -45,7 +45,6 @@ use super::types::{
 };
 
 pub const PROVIDER_ID: &str = "ipxe-script-v1";
-const SUPPORTED_PROFILES: &[&str] = &["netboot-v1"];
 
 pub struct IpxeScriptProvider;
 
@@ -66,7 +65,6 @@ impl BootProvider for IpxeScriptProvider {
         ProviderMetadata {
             provider_id: PROVIDER_ID,
             provider_version: env!("CARGO_PKG_VERSION"),
-            supported_profiles: SUPPORTED_PROFILES,
             required_artifact_types: &[ArtifactType::BootScript, ArtifactType::LinuxKernel],
             required_capabilities: CapabilitySet {
                 artifact_read: true,

@@ -466,7 +466,6 @@ impl std::error::Error for BootError {}
 pub struct ProviderMetadata {
     pub provider_id: &'static str,
     pub provider_version: &'static str,
-    pub supported_profiles: &'static [&'static str],
     pub required_artifact_types: &'static [ArtifactType],
     pub required_capabilities: CapabilitySet,
 }

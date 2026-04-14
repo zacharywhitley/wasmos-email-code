@@ -226,7 +226,7 @@ pub fn test_payload_v1() -> MachineProfileDescriptor {
         version: 1,
         required_classes: vec![DeviceClass::CpuCore, DeviceClass::Memory],
         optional_classes: vec![],
-        supported_boot_providers: vec!["test-payload-v1"],
+        supported_boot_providers: test_payload_supported_providers(),
         capability_flags: vec!["supports-reset-vector-test"],
         resource_constraints: ResourceConstraints::simple(
             SIXTY_FOUR_MIB,
@@ -234,6 +234,27 @@ pub fn test_payload_v1() -> MachineProfileDescriptor {
         ),
         degraded_mode_rules: vec![],
     }
+}
+
+#[cfg(not(test))]
+fn test_payload_supported_providers() -> Vec<&'static str> {
+    vec!["test-payload-v1"]
+}
+
+/// Under `cfg(test)` the synthetic chain-test providers declared
+/// in `boot::manager::tests` (`test-stage-alpha`, `test-stage-beta`,
+/// `test-loop`) also count as booting `test-payload-v1`.  They
+/// exist purely to exercise the chain dispatch machinery and have
+/// no non-test callers, so keeping them out of the release-build
+/// list keeps production behaviour strict.
+#[cfg(test)]
+fn test_payload_supported_providers() -> Vec<&'static str> {
+    vec![
+        "test-payload-v1",
+        "test-stage-alpha",
+        "test-stage-beta",
+        "test-loop",
+    ]
 }
 
 /// `pcitest-v1` — minimal machine with a PCI root, used to

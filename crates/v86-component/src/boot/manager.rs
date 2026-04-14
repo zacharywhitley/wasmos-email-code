@@ -149,18 +149,16 @@ fn run_stage(
         diag.record_error(e);
     })?;
 
-    // Step 2: metadata-driven compatibility checks.  These run BEFORE
-    // provider.validate() so providers don't have to repeat profile
-    // / capability boilerplate in their own validation logic.
+    // Step 2: pre-provider compatibility checks.  These run BEFORE
+    // provider.validate() so providers don't have to repeat the
+    // capability / trust / profile boilerplate in their own
+    // validation logic.
     let metadata = provider.metadata();
-    check_profile_supported(&metadata, request).inspect_err(|e| diag.record_error(e))?;
     check_capabilities_satisfied(&metadata, request).inspect_err(|e| diag.record_error(e))?;
     check_trust_and_determinism(request).inspect_err(|e| diag.record_error(e))?;
-    // Step 2b: Machine Profile Component validation.  Runs the
-    // new profile layer (`crate::profile`) against the caller's
-    // `request.devices` list and surfaces the structured result
-    // into diagnostics.  Fatal validation errors become
-    // `BootError::ProfileIncompatibility` so the manager's
+    // Machine Profile Component validation — the authoritative
+    // profile/provider/device check.  Fatal validation errors
+    // become `BootError::ProfileIncompatibility` so the manager's
     // existing error path handles them uniformly; non-fatal
     // warnings flow into `diag.notes` so operators see
     // degraded-mode notices at run time.
@@ -271,27 +269,6 @@ fn build_chained_request(parent: &BootRequest, next: NextStageRequest) -> BootRe
     }
 }
 
-/// Confirm that the provider's metadata declares support for the
-/// machine profile in the request.
-fn check_profile_supported(
-    metadata: &ProviderMetadata,
-    request: &BootRequest,
-) -> Result<(), BootError> {
-    if metadata
-        .supported_profiles
-        .iter()
-        .any(|p| *p == request.profile_id)
-    {
-        Ok(())
-    } else {
-        Err(BootError::ProfileIncompatibility(format!(
-            "provider {:?} does not support machine profile {:?} \
-             (supported: {:?})",
-            metadata.provider_id, request.profile_id, metadata.supported_profiles,
-        )))
-    }
-}
-
 /// Confirm that the request's capability set is a superset of every
 /// capability the provider's metadata says it needs.  In v1 the
 /// CapabilitySet is just a record of bools, so the check is
@@ -316,11 +293,14 @@ fn check_capabilities_satisfied(
 }
 
 /// Run the [`crate::profile`] Machine Profile Component validator
-/// against the boot request.  This supplements the provider-side
-/// [`check_profile_supported`] check: it validates that the
-/// machine the request targets satisfies the declared profile's
-/// required/optional device classes, firmware placement intent,
-/// and minimum RAM.
+/// against the boot request.  The authoritative check that:
+///
+///   * the profile id + version resolve,
+///   * the declared device list satisfies the profile's required
+///     classes (with degraded-mode exceptions for optionals),
+///   * the requested boot provider is listed in the profile's
+///     `supported_boot_providers`,
+///   * declared RAM meets the profile minimum.
 ///
 /// The control plane populates [`BootRequest::devices`] directly
 /// (e.g. `main.rs::devices_for_mode`) so the validator reads the
@@ -329,7 +309,8 @@ fn check_capabilities_satisfied(
 /// Non-fatal diagnostics (degraded-mode notices,
 /// optional-class-absent, chain-transition) are appended to
 /// `diag.notes` so the boot manager log reflects them alongside
-/// the existing phase records.
+/// the existing phase records.  Fatal diagnostics are rolled up
+/// into a single [`BootError::ProfileIncompatibility`].
 fn check_machine_profile_component(
     request: &BootRequest,
     diag: &mut Diagnostics,
@@ -347,35 +328,12 @@ fn check_machine_profile_component(
     };
     let result: ProfileValidationResult = validate_machine_profile(&val_req);
 
-    // Walk the result messages once, splitting them into:
-    //   1. Non-fatal warnings — unconditionally surfaced as diag
-    //      notes (degraded-allowed, optional-class-absent,
-    //      chain-transition).
-    //   2. `unsupported-provider` fatals — demoted to warnings
-    //      because the legacy `check_profile_supported` already
-    //      enforced provider-profile matching from the provider
-    //      side (via `ProviderMetadata::supported_profiles`).
-    //      The new validator's `supported_boot_providers` list is
-    //      advisory in v1 while both checks coexist; promoting it
-    //      to a hard gate would require the test-harness
-    //      providers used in `boot::manager::tests` to be listed
-    //      in every descriptor they exercise.  When Phase 5
-    //      deletes the legacy check, this demotion comes out.
-    //   3. Other fatals — collected into the BootError payload.
     let mut fatal_summary: Vec<String> = Vec::new();
     for msg in &result.messages {
         if !msg.fatal {
             diag.inner
                 .notes
                 .push(format!("profile[{}]: {}", msg.code, msg.message));
-            continue;
-        }
-        if msg.code == "unsupported-provider" {
-            diag.inner.notes.push(format!(
-                "profile[unsupported-provider-demoted]: {} \
-                 (enforced by legacy check_profile_supported instead)",
-                msg.message,
-            ));
             continue;
         }
         fatal_summary.push(format!("[{}] {}", msg.code, msg.message));
@@ -721,9 +679,11 @@ mod tests {
     }
 
     #[test]
-    fn run_rejects_unsupported_profile_via_metadata_check() {
+    fn run_rejects_provider_not_listed_on_profile() {
         let mut req = build_pcitest_request();
-        // Swap in a profile whose id pcitest-v1 doesn't advertise support for.
+        // Swap in a profile whose descriptor doesn't list pcitest-v1 as
+        // a supported boot provider.  The Machine Profile Component's
+        // hard gate on supported_boot_providers should reject it.
         req.profile_id = "linux-direct-v1";
         req.devices = linux_direct_devices();
         let (result, diag) = run(&req);
@@ -902,7 +862,6 @@ mod tests {
             ProviderMetadata {
                 provider_id: STAGE_ALPHA_ID,
                 provider_version: "test",
-                supported_profiles: &["test-payload-v1"],
                 required_artifact_types: &[],
                 required_capabilities: CapabilitySet {
                     artifact_read: true,
@@ -939,7 +898,6 @@ mod tests {
             ProviderMetadata {
                 provider_id: STAGE_BETA_ID,
                 provider_version: "test",
-                supported_profiles: &["test-payload-v1"],
                 required_artifact_types: &[],
                 required_capabilities: CapabilitySet {
                     artifact_read: true,
@@ -982,7 +940,6 @@ mod tests {
             ProviderMetadata {
                 provider_id: LOOP_ID,
                 provider_version: "test",
-                supported_profiles: &["test-payload-v1"],
                 required_artifact_types: &[],
                 required_capabilities: CapabilitySet {
                     artifact_read: true,

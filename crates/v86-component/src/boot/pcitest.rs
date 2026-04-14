@@ -20,7 +20,6 @@ use super::types::{
 };
 
 pub const PROVIDER_ID: &str = "pcitest-v1";
-const SUPPORTED_PROFILES: &[&str] = &["pcitest-v1"];
 
 pub struct PciTestProvider;
 
@@ -41,7 +40,6 @@ impl BootProvider for PciTestProvider {
         ProviderMetadata {
             provider_id: PROVIDER_ID,
             provider_version: env!("CARGO_PKG_VERSION"),
-            supported_profiles: SUPPORTED_PROFILES,
             required_artifact_types: &[ArtifactType::ConfigBlob],
             required_capabilities: CapabilitySet {
                 artifact_read: true,
