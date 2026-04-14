@@ -299,19 +299,6 @@ struct StreamingState {
     /// writer.  Incremented by the return value of
     /// `handle.progress_send_chunk()`.
     bytes_forwarded: usize,
-    /// Ticks since `bytes_to_guest` last moved — watchdog input.
-    /// If the gateway can't push any bytes through to the guest
-    /// for many ticks in a row, something upstream is wedged
-    /// (the guest's TCP stack silently dropped a segment) and
-    /// we need to abort the smoltcp connection so the guest
-    /// sees a RST and stops waiting.  Reset any time a byte
-    /// actually reaches the guest.
-    stuck_ticks: u32,
-    /// Last observed value of `bytes_to_guest` + `socket.send_queue()`
-    /// (i.e. total bytes in flight or delivered).  Used to
-    /// detect whether we're making forward progress on the
-    /// wasi→guest direction.
-    last_progress_marker: usize,
     /// True once we've called `socket.close()` to forward the
     /// peer's FIN to the guest.  Prevents repeat closes.
     smoltcp_closed: bool,
@@ -537,8 +524,16 @@ impl State {
     /// `listen(port)` on it.  Returns true if a listener is now in
     /// place for `port`, false if the pool is full.
     fn ensure_listener(&mut self, port: u16) -> bool {
-        // Already covered?
-        if self.slots.iter().any(|s| s.state.port() == Some(port)) {
+        // Only an idle Listening slot covers the port — active
+        // Streaming/Connecting/... slots are busy with an
+        // existing connection and can't accept a new SYN, so a
+        // parallel connection to the same port needs its own
+        // listener pulled from the idle pool.
+        if self
+            .slots
+            .iter()
+            .any(|s| matches!(s.state, SlotState::Listening(p) if p == port))
+        {
             return true;
         }
         // Find an idle slot.
@@ -743,8 +738,6 @@ fn drive_slot(state: &mut State, idx: usize) {
                     send_done: false,
                     total_to_forward: 0,
                     bytes_forwarded: 0,
-                    stuck_ticks: 0,
-                    last_progress_marker: 0,
                     smoltcp_closed: false,
                     request: Vec::with_capacity(4096),
                     request_content_length: None,
@@ -1265,36 +1258,6 @@ fn drive_streaming_slot(state: &mut State, idx: usize, should_release: &mut bool
         streaming.smoltcp_closed = true;
     }
 
-    // Progress watchdog: the gateway-to-guest direction must
-    // make forward progress on every handful of ticks once the
-    // wasi side is done.  Tracks `bytes_to_guest + send_queue`
-    // and aborts the smoltcp connection if that marker stays
-    // flat for `STUCK_WATCHDOG` ticks — a defensive safety net
-    // against any residual edge case where the guest's TCP
-    // stack stops ACKing.  The underlying cause was a phantom
-    // FCS in `ne2k_pci::push_rx` that's been fixed, but the
-    // watchdog is cheap to keep as a belt-and-braces guard.
-    const STUCK_WATCHDOG: u32 = 5_000_000;
-    if wasi_closed && !streaming.smoltcp_closed {
-        let marker = streaming.bytes_to_guest + socket.send_queue();
-        if marker != streaming.last_progress_marker {
-            streaming.last_progress_marker = marker;
-            streaming.stuck_ticks = 0;
-        } else {
-            streaming.stuck_ticks += 1;
-            if streaming.stuck_ticks == STUCK_WATCHDOG {
-                eprintln!(
-                    "tcp-gw: slot {idx} Streaming progress watchdog tripped \
-                     (send_queue={}, recv_pending={}, state={:?}) — aborting",
-                    socket.send_queue(),
-                    streaming.handle.recv_buf.lock().unwrap().len(),
-                    socket.state(),
-                );
-                socket.abort();
-                *should_release = true;
-            }
-        }
-    }
 
     // 6. Put the state back so the next tick sees updated state.
     state.slots[idx].state = SlotState::Streaming(port, streaming);
