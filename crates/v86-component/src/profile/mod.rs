@@ -52,15 +52,9 @@
 //! each request's `devices` list against the descriptor looked up
 //! from [`registry`].
 
-#![allow(dead_code, unused_imports)]
-
 pub mod descriptors;
 pub mod registry;
 pub mod types;
 pub mod validator;
 
-pub use types::{
-    DegradedModeRule, DeviceClass, DeviceDecl, FirmwarePlacement,
-    MachineProfileDescriptor, ProfileValidationRequest,
-    ProfileValidationResult, ResourceConstraints, ValidationMessage,
-};
+pub use types::{DeviceClass, DeviceDecl};

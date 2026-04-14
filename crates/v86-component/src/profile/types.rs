@@ -122,16 +122,6 @@ pub enum FirmwarePlacement {
     UefiFlashTop4G,
 }
 
-impl FirmwarePlacement {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            FirmwarePlacement::None => "none",
-            FirmwarePlacement::LegacyBiosShadow => "legacy-bios-shadow",
-            FirmwarePlacement::UefiFlashTop4G => "uefi-flash-top-4g",
-        }
-    }
-}
-
 // ----------------------------------------------------------------
 // ResourceConstraints — thin v1 resource contract
 // ----------------------------------------------------------------

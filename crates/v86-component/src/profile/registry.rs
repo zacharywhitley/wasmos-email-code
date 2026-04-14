@@ -9,16 +9,6 @@
 use super::descriptors;
 use super::types::MachineProfileDescriptor;
 
-/// Build a fresh snapshot of every built-in profile descriptor.
-///
-/// Profiles are re-constructed on each call so callers that
-/// mutate one (unlikely — descriptors are logically immutable)
-/// can't accidentally affect the registry for other callers.
-/// Cost is tiny: six `Vec::from(&'static [...])` allocations.
-pub fn list_all() -> Vec<MachineProfileDescriptor> {
-    descriptors::all_builtin()
-}
-
 /// Look up a profile descriptor by id.  Returns `None` if no
 /// built-in profile matches.
 pub fn lookup(profile_id: &str) -> Option<MachineProfileDescriptor> {
@@ -43,12 +33,13 @@ pub fn lookup_versioned(
 
 #[cfg(test)]
 mod tests {
+    use super::super::descriptors::all_builtin;
     use super::super::types::DeviceClass;
     use super::*;
 
     #[test]
     fn lists_six_builtin_profiles() {
-        let all = list_all();
+        let all = all_builtin();
         assert_eq!(all.len(), 6);
         let ids: Vec<_> = all.iter().map(|p| p.id).collect();
         assert!(ids.contains(&"linux-direct-v1"));
@@ -80,7 +71,7 @@ mod tests {
 
     #[test]
     fn every_profile_requires_cpu_and_memory() {
-        for p in list_all() {
+        for p in all_builtin() {
             assert!(
                 p.required_classes.contains(&DeviceClass::CpuCore),
                 "{} missing cpu-core",
