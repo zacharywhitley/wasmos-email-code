@@ -1,53 +1,32 @@
 //! Machine Profile Component — declarative, versioned contracts for
 //! the shape of a v86 guest machine.
 //!
-//! A [`MachineProfileDescriptor`] answers the question "what machine
-//! exists?" independently of "what boots on it?" ([`crate::boot`]
-//! owns the latter).  Profiles enumerate required and optional
-//! abstract [`DeviceClass`]es, allowed boot providers, firmware
-//! placement expectations, and minimum RAM; the
+//! A [`types::MachineProfileDescriptor`] answers the question
+//! "what machine exists?" independently of "what boots on it?"
+//! ([`crate::boot`] owns the latter).  Profiles enumerate required
+//! and optional abstract [`DeviceClass`]es, allowed boot providers,
+//! firmware placement expectations, and minimum RAM; the
 //! [`validator::validate`] function produces a structured
-//! [`ProfileValidationResult`] that the control plane can use to
-//! decide whether a candidate assembled machine satisfies the
-//! selected profile.
+//! [`types::ProfileValidationResult`] that the control plane can
+//! use to decide whether a candidate assembled machine satisfies
+//! the selected profile.
 //!
-//! ## Why this exists
+//! ## Shape
 //!
-//! Before this module the project carried an implicit machine
-//! contract inside `boot::types::MachineProfile`: a flat struct of
-//! boolean feature flags (`supports_pci`, `supports_ide`,
-//! `supports_serial`, …).  Providers read those flags directly,
-//! which worked for four built-in profiles but didn't compose:
-//!
-//!   * A new device class couldn't be declared without touching
-//!     every provider that cared about feature gating.
-//!   * There was no single place to ask "does this machine
-//!     satisfy this profile?" — each provider re-derived its
-//!     own answer.
-//!   * Chained boot (netboot → linux-direct) had no story for
-//!     re-validating the target profile against the same machine
-//!     declaration.
-//!   * Diagnostics were scattered across provider `eprintln!`
-//!     lines instead of a structured result.
-//!
-//! This module replaces the boolean flags with:
-//!
-//!   1. An abstract [`DeviceClass`] taxonomy
-//!      ([`types::DeviceClass`]) — 12 stable classes covering
-//!      cpu/memory/interrupt/timer, block/network, console/display
-//!      /input, firmware-vars/pci-root/rtc.
+//!   1. An abstract `DeviceClass` taxonomy ([`types::DeviceClass`])
+//!      — 12 stable classes covering cpu/memory/interrupt/timer,
+//!      block/network, console/display/input,
+//!      firmware-vars/pci-root/rtc.
 //!   2. A [`MachineProfileDescriptor`] per profile listing
 //!      required/optional classes, supported boot providers,
 //!      symbolic firmware placement, and resource constraints.
 //!   3. A [`validator::validate`] function that takes a
-//!      [`ProfileValidationRequest`] (machine declaration + boot
-//!      provider + chain context) and returns a
-//!      [`ProfileValidationResult`] with fatal / warning messages.
+//!      [`types::ProfileValidationRequest`] (machine declaration +
+//!      boot provider + chain context) and returns a
+//!      [`types::ProfileValidationResult`] with fatal / warning
+//!      messages.
 //!
-//! ## Status
-//!
-//! As of Phase 5, the legacy `boot::types::MachineProfile` struct
-//! is gone: `BootRequest` carries `profile_id`/`profile_version`/
+//! `BootRequest` carries `profile_id`/`profile_version`/
 //! `guest_memory_bytes` directly, and the boot manager validates
 //! each request's `devices` list against the descriptor looked up
 //! from [`registry`].

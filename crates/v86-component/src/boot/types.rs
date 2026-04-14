@@ -26,32 +26,18 @@
 use std::time::Duration;
 
 // ----------------------------------------------------------------------
-// Profile identity fields live directly on [`BootRequest`] after
-// Phase 5 — the old `MachineProfile` + `ProfileFeatures` structs
-// are gone.  The authoritative description of each profile's
-// shape is now [`crate::profile::MachineProfileDescriptor`],
-// looked up from the registry at validation time; the fields on
-// the request carry just enough identity (`profile_id`,
-// `profile_version`, `guest_memory_bytes`) to locate the
-// descriptor plus drive per-boot resource allocation.
-// ----------------------------------------------------------------------
-
-// ----------------------------------------------------------------------
 // BootRequest — what the control plane hands to the boot manager.
 // ----------------------------------------------------------------------
 
 /// A complete boot intent: which provider, against which machine
 /// profile, with which artifacts and what configuration.
 ///
-/// Post-Phase-5 shape: the legacy `MachineProfile` struct is
-/// gone.  Profile identity lives directly on the request as
-/// three flat fields (`profile_id`, `profile_version`,
-/// `guest_memory_bytes`), and the authoritative machine shape
-/// is the [`crate::profile::MachineProfileDescriptor`] the
-/// registry returns at validation time.  The `devices` field
-/// carries the control-plane's per-request assembly — required
-/// non-empty; the boot manager validates it against the
-/// descriptor before any provider runs.
+/// Profile identity is three flat fields (`profile_id`,
+/// `profile_version`, `guest_memory_bytes`) used to resolve a
+/// [`crate::profile::MachineProfileDescriptor`] at validation
+/// time.  The `devices` field carries the control plane's
+/// per-request assembly — the boot manager validates it against
+/// the descriptor before any provider runs.
 #[derive(Debug, Clone)]
 pub struct BootRequest {
     /// Profile id to validate against (e.g. `"linux-direct-v1"`).
