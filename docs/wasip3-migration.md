@@ -437,3 +437,95 @@ only real cost is that the wasip3 binary requires nightly rust
 3. Remove `with_clock_frozen` once wasip3 is the only backend
    — the insn counter clock naturally freezes during async
    waits.
+
+## Epilogue: what actually shipped
+
+Written after several follow-up sessions landed the TCP story.
+
+### TCP did NOT use spawn-plus-yield
+
+The "Why TCP is not a one-liner" section above assumed the path
+forward was either (a) async-lift the interpreter main loop so
+spawned tasks could be polled between cycles, or (b) live with
+the ABI wall.  Neither was right.
+
+What actually works: **a phased state machine that runs the wasi
+stream reader/writer across many short `block_on` calls**, each
+scoped to one chunk (4-8 KiB) of work.  The wasi 0.3 stream
+reader/writer are Rust wrappers around wasi handles with
+`'static` vtable references, so a fresh `block_on` on a later
+tick can call `.read()` / `.write_all()` on the same handle and
+pick up where the previous tick left off — the stream's seek
+state lives in the wasi host, not in our Rust wrapper.
+
+Concretely (see `crates/v86-devices/src/net_bridge/tcp_gateway_p3.rs`):
+
+  * `open_streaming(ip, port)` returns a `StreamHandle` holding
+    Arc<Mutex<VecDeque<u8>>> send/recv queues and an inner
+    state struct with the wasi socket, writer, future, reader.
+  * `start_send` does one short `block_on`: create + bind +
+    connect the wasi TCP socket, stash the writer/future/reader.
+  * `progress_send_chunk` runs once per gateway tick: short
+    `block_on` that drains up to SEND_CHUNK_BYTES from the
+    gateway's send queue into the stashed writer via
+    `writer.write_all(chunk).await`.
+  * `progress_recv_chunk` similarly: short `block_on` that
+    reads up to RECV_CHUNK_BYTES via `reader.read(buf).await`.
+  * `signal_guest_closed` drops the writer + awaits the send
+    future when the guest half-closes, giving a clean FIN.
+
+No `spawn`, no `yield_async`, no async-lifted interpreter loop.
+The interpreter stays synchronous and each `block_on` freezes
+it only for the time one chunk takes to cross the wire.
+
+### smoltcp stayed
+
+The "drop smoltcp" idea was tempting but would have meant
+reimplementing the TCP state machine that smoltcp already has:
+seq/ack tracking, retransmission, window handling, FIN/RST
+state transitions, all the corner cases.  Cheaper to keep
+smoltcp as the guest-facing TCP endpoint and just NAT the
+byte stream to wasi at the socket level.  The streaming proxy
+is a ~600-line layer on top of smoltcp + a wasip3 stream reader,
+not a TCP stack.
+
+### `with_clock_frozen` was removed (`88010ff`)
+
+It was already a no-op under the instruction-counter clock —
+virtual time doesn't advance when no instructions retire, which
+is what the function was trying to simulate.
+
+### Non-obvious bugs found along the way
+
+* **The canonical-ABI "cannot block a sync task" rule is
+  per-task, not per-call-stack.**  A sync helper called from
+  within an async-lifted task inherits that task's permission
+  to invoke `waitable-set.wait`, even deep inside a
+  synchronous port-I/O handler with zero `.await` points.
+  That's why the phased state machine works: each
+  `block_on` happens inside a sync port-I/O handler that's
+  transitively inside `V86AsyncRun::run().await`, so the
+  canonical ABI permits the wait.
+
+* **`ne2k_pci::push_rx` added a phantom +4 FCS** to every RX
+  frame's length field, causing Linux's ne2k-pci driver to
+  read 4 bytes of garbage past every frame.  Harmless for
+  small ACKs (the garbage was usually zero), silently dropped
+  medium PSH+ACK segments.  Burned ~2 sessions tracing
+  "why does the guest stop ACKing after a large POST" through
+  PIC/DMA/smoltcp before finding the one-line fix in commit
+  `b4d5d76`.  Pre-dated the wasip3 work by a long time but
+  only surfaced under large TCP responses.
+
+* **`ensure_listener` silently blocked parallel connections
+  to the same port** — it skipped creating a new listener if
+  *any* slot had `state.port() == Some(port)`, including
+  actively-streaming slots on that port.  Fix (`bb47184`):
+  only consider `SlotState::Listening(p)` as already-covered.
+
+### Validated
+
+8 concurrent 649 KiB HTTP GETs through the 8-slot pool, all
+delivering matching MD5s.  100 KiB POST uploads round-trip with
+md5 match.  The phased streaming proxy is the live default
+under `V86_TCP_BACKEND=p3`.
