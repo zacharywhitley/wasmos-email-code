@@ -154,6 +154,7 @@ mod tests {
             capabilities: CapabilitySet { artifact_read: true, ..CapabilitySet::default() },
             fallback_policy: FallbackPolicy::Strict,
             determinism: DeterminismMode::Strict,
+            devices: Vec::new(),
         }
     }
 

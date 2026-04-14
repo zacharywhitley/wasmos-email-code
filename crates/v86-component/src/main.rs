@@ -311,6 +311,7 @@ fn run_v86() {
                 },
                 fallback_policy: boot::FallbackPolicy::Strict,
                 determinism: boot::DeterminismMode::BestEffort,
+                devices: Vec::new(),
             };
             run_boot_or_exit(&request);
         }
@@ -351,6 +352,7 @@ fn run_v86() {
                 },
                 fallback_policy: boot::FallbackPolicy::Strict,
                 determinism: boot::DeterminismMode::BestEffort,
+                devices: Vec::new(),
             };
             run_boot_or_exit(&request);
         }
@@ -397,6 +399,7 @@ fn run_v86() {
                 },
                 fallback_policy: boot::FallbackPolicy::Strict,
                 determinism: boot::DeterminismMode::BestEffort,
+                devices: Vec::new(),
             };
 
             run_boot_or_exit(&request);
@@ -482,6 +485,7 @@ fn run_v86() {
                 },
                 fallback_policy: boot::FallbackPolicy::Strict,
                 determinism: boot::DeterminismMode::BestEffort,
+                devices: Vec::new(),
             };
             run_boot_or_exit(&request);
         }
@@ -551,6 +555,7 @@ fn run_v86() {
                 },
                 fallback_policy: boot::FallbackPolicy::Strict,
                 determinism: boot::DeterminismMode::BestEffort,
+                devices: Vec::new(),
             };
 
             run_boot_or_exit(&request);
@@ -604,6 +609,7 @@ fn run_v86() {
                 },
                 fallback_policy: boot::FallbackPolicy::Strict,
                 determinism: boot::DeterminismMode::BestEffort,
+                devices: Vec::new(),
             };
 
             run_boot_or_exit(&request);

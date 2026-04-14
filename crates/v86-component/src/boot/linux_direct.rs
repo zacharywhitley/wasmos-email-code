@@ -523,6 +523,7 @@ mod tests {
             },
             fallback_policy: FallbackPolicy::Strict,
             determinism: DeterminismMode::BestEffort,
+            devices: Vec::new(),
         }
     }
 

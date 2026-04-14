@@ -264,6 +264,11 @@ fn build_chained_request(parent: &BootRequest, next: NextStageRequest) -> BootRe
         capabilities: parent.capabilities,
         fallback_policy: parent.fallback_policy.clone(),
         determinism: parent.determinism,
+        // Inherit the parent's device declarations — a chained
+        // stage runs on the same assembled machine as its
+        // parent (profile-intersection semantics from §18.4 of
+        // the design doc).
+        devices: parent.devices.clone(),
     }
 }
 
@@ -333,7 +338,17 @@ fn check_machine_profile_component(
     request: &BootRequest,
     diag: &mut Diagnostics,
 ) -> Result<(), BootError> {
-    let devices = synthesize_device_decls(&request.machine_profile);
+    // Phase 5 migration: prefer the caller-provided device list
+    // when it's populated.  Fall back to synthesizing from the
+    // legacy profile features when `request.devices` is empty —
+    // keeps pre-Phase-5 callers working through the transition.
+    // After every caller populates `devices` directly, the
+    // legacy bridge and this branch go away.
+    let devices = if !request.devices.is_empty() {
+        request.devices.clone()
+    } else {
+        synthesize_device_decls(&request.machine_profile)
+    };
     // Profile ids in the legacy struct are `&'static str`, so we
     // can hand them to the new validator directly.  The boot
     // provider id is a runtime `String` (it might come from an
@@ -580,6 +595,7 @@ mod tests {
             },
             fallback_policy: FallbackPolicy::Strict,
             determinism: DeterminismMode::BestEffort,
+            devices: Vec::new(),
         }
     }
 
@@ -644,6 +660,7 @@ mod tests {
             },
             fallback_policy: FallbackPolicy::Strict,
             determinism: DeterminismMode::BestEffort,
+            devices: Vec::new(),
         };
         let (result, diag) = run(&req);
         assert!(
@@ -979,6 +996,7 @@ mod tests {
             },
             fallback_policy: FallbackPolicy::Strict,
             determinism: DeterminismMode::BestEffort,
+            devices: Vec::new(),
         }
     }
 

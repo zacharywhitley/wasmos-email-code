@@ -200,6 +200,17 @@ impl MachineProfile {
 
 /// A complete boot intent: which provider, against which machine
 /// profile, with which artifacts and what configuration.
+///
+/// The `devices` field is the Phase 5 migration anchor: it's the
+/// structured device-declaration list the [`crate::profile`]
+/// validator consumes.  During the transition it coexists with
+/// the legacy `machine_profile` field; once every caller
+/// populates `devices` directly, the legacy field (and the
+/// `MachineProfile` struct itself) gets deleted.
+///
+/// If a caller leaves `devices` empty, the manager falls back to
+/// synthesizing a list from `machine_profile` via the legacy
+/// bridge — behaviour preserved from the pre-Phase-5 world.
 #[derive(Debug, Clone)]
 pub struct BootRequest {
     pub machine_profile: MachineProfile,
@@ -209,6 +220,11 @@ pub struct BootRequest {
     pub capabilities: CapabilitySet,
     pub fallback_policy: FallbackPolicy,
     pub determinism: DeterminismMode,
+    /// Structured device declarations for the Machine Profile
+    /// Component validator.  New in Phase 5 of the profile
+    /// rollout — see `crate::profile`.  An empty `Vec` triggers
+    /// the manager's legacy-synthesis fallback.
+    pub devices: Vec<crate::profile::DeviceDecl>,
 }
 
 impl BootRequest {
