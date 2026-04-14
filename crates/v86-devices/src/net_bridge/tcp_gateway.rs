@@ -1280,16 +1280,13 @@ fn drive_streaming_slot(state: &mut State, idx: usize, should_release: &mut bool
 
     // Progress watchdog: the gateway-to-guest direction must
     // make forward progress on every handful of ticks once the
-    // wasi side is done.  We track `bytes_to_guest` (fully
-    // delivered + ACKed) plus `socket.send_queue()` (staged in
-    // smoltcp but not yet ACKed by the guest).  If that
-    // combined marker doesn't move for `STUCK_WATCHDOG` ticks
-    // in a row while the wasi side is already closed, something
-    // upstream is wedged — usually the guest's TCP stack has
-    // silently dropped a response segment — and we abort rather
-    // than spin forever waiting for retransmits that'll never
-    // trigger (the virtual clock barely advances while the
-    // guest is idle).
+    // wasi side is done.  Tracks `bytes_to_guest + send_queue`
+    // and aborts the smoltcp connection if that marker stays
+    // flat for `STUCK_WATCHDOG` ticks — a defensive safety net
+    // against any residual edge case where the guest's TCP
+    // stack stops ACKing.  The underlying cause was a phantom
+    // FCS in `ne2k_pci::push_rx` that's been fixed, but the
+    // watchdog is cheap to keep as a belt-and-braces guard.
     const STUCK_WATCHDOG: u32 = 5_000_000;
     if wasi_closed && !streaming.smoltcp_closed {
         let marker = streaming.bytes_to_guest + socket.send_queue();
