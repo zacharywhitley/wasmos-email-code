@@ -3,6 +3,7 @@ mod device;
 mod initramfs;
 mod profile;
 mod substrate;
+mod v86_core_backend;
 
 use v86_core::cpu::{cpu as v86cpu, global_pointers, memory};
 use v86_devices::io as devio;
