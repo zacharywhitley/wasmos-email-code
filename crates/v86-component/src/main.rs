@@ -1,4 +1,5 @@
 mod boot;
+mod device;
 mod initramfs;
 mod profile;
 
@@ -328,6 +329,13 @@ fn run_v86() {
 
     v86_devices::init(GUEST_MEMORY_SIZE);
 
+    let mut contract_registry = device::ContractRegistry::new();
+    // Core devices present in every mode.
+    register_core_contracts(&mut contract_registry);
+    // Holds the NetworkDataPlane for the NE2000 when it is present.
+    // Populated by attach_ne2k_contract in linux / netboot modes.
+    let mut ne2k_data_plane: Option<Box<dyn device::NetworkDataPlane>> = None;
+
     let mode = std::env::var("V86_MODE").unwrap_or_else(|_| "seabios".to_string());
     eprintln!("v86 wasip2: V86_MODE={}", mode);
 
@@ -445,6 +453,7 @@ fn run_v86() {
             run_boot_or_exit(&request);
         }
         "pcitest" => {
+            register_ready(&mut contract_registry, Box::new(device::stubs::PciRootDevice));
             // Fast PCI dispatch verification: register the test PCI
             // device (whose config space spells "PCI!") in the device
             // plane BEFORE running the boot manager.  Then run a tiny
@@ -495,9 +504,13 @@ fn run_v86() {
             // Linux mode bypasses SeaBIOS, so we can safely advertise
             // a PCI host bridge plus additional devices.  Linux's PCI
             // subsystem walks the bus and loads matching drivers.
+            register_ready(&mut contract_registry, Box::new(device::stubs::UartDevice));
+            register_ready(&mut contract_registry, Box::new(device::stubs::IdeDevice));
+            register_ready(&mut contract_registry, Box::new(device::stubs::PciRootDevice));
             v86_devices::pci::register_device(v86_devices::pci::host_bridge());
             v86_devices::pci::register_device(v86_devices::ne2k_pci::pci_device(0, 1, 0));
             configure_ne2k_from_env();
+            ne2k_data_plane = Some(attach_ne2k_contract(&mut contract_registry));
 
             // Build the BootRequest from the resolved artifacts.
             let request = boot::BootRequest {
@@ -543,9 +556,13 @@ fn run_v86() {
             // chain into linux-direct with the kernel/initrd named in
             // the script.  This is the first production use of the
             // boot manager's chain mechanism.
+            register_ready(&mut contract_registry, Box::new(device::stubs::UartDevice));
+            register_ready(&mut contract_registry, Box::new(device::stubs::IdeDevice));
+            register_ready(&mut contract_registry, Box::new(device::stubs::PciRootDevice));
             v86_devices::pci::register_device(v86_devices::pci::host_bridge());
             v86_devices::pci::register_device(v86_devices::ne2k_pci::pci_device(0, 1, 0));
             configure_ne2k_from_env();
+            ne2k_data_plane = Some(attach_ne2k_contract(&mut contract_registry));
 
             let script_path = env_or("V86_IPXE_SCRIPT", DEFAULT_IPXE_SCRIPT_PATH);
             let script_bytes = load_file("iPXE script", &script_path);
@@ -625,6 +642,9 @@ fn run_v86() {
             run_boot_or_exit(&request);
         }
         "ovmf" => {
+            register_ready(&mut contract_registry, Box::new(device::stubs::UartDevice));
+            register_ready(&mut contract_registry, Box::new(device::stubs::IdeDevice));
+            register_ready(&mut contract_registry, Box::new(device::stubs::PciRootDevice));
             // Experimental UEFI boot via OVMF IA-32.  Registers a PCI
             // host bridge (OVMF's PCI driver walks the bus) and a
             // serial UART (OVMF uses it for the debug console when a
@@ -698,6 +718,9 @@ fn run_v86() {
             run_boot_or_exit(&request);
         }
         _ => {
+            // SeaBIOS / default mode.
+            register_ready(&mut contract_registry, Box::new(device::stubs::UartDevice));
+            register_ready(&mut contract_registry, Box::new(device::stubs::IdeDevice));
             // Disk is a device-plane resource, not a boot artifact —
             // install it before running the boot manager.
             let disk = match &disk_path {
@@ -755,7 +778,7 @@ fn run_v86() {
         }
     }
 
-    let result = std::panic::catch_unwind(|| unsafe {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         if !skip_reset_log {
             eprintln!("v86 wasip2: reset_cpu()");
             v86cpu::reset_cpu();
@@ -833,7 +856,11 @@ fn run_v86() {
             }
             v86cpu::main_loop();
             v86_devices::uart::tick();
-            v86_devices::net_bridge::tick();
+            for frame in v86_devices::net_bridge::tick() {
+                if let Some(dp) = ne2k_data_plane.as_mut() {
+                    let _ = dp.send_frame(&frame);
+                }
+            }
             poll_stdin();
             let ip = *global_pointers::instruction_pointer;
             let insns = *global_pointers::instruction_counter;
@@ -952,7 +979,7 @@ fn run_v86() {
             last_ip = ip;
             last_insns = insns;
         }
-    });
+    }));
 
     match result {
         Ok(()) => eprintln!("v86 wasip2: run completed without panic"),
@@ -985,6 +1012,7 @@ fn run_v86() {
         }
     }
 
+    dump_contract_diagnostics(&contract_registry);
     dump_io_log();
 }
 
@@ -1317,6 +1345,65 @@ fn strip_url_scheme(name: &str) -> Option<&str> {
     rest.find('/').map(|i| &rest[i..])
 }
 
+/// Register the core device contracts present in every machine mode:
+/// PIT (Timer) and RTC (Rtc).
+///
+/// The PIC (InterruptController), CPU (CpuCore), and RAM (Memory)
+/// are intrinsic to the v86 interpreter and have no standalone
+/// adapter in v1.
+fn register_core_contracts(registry: &mut device::ContractRegistry) {
+    register_ready(registry, Box::new(device::stubs::PitDevice));
+    register_ready(registry, Box::new(device::stubs::RtcDevice));
+}
+
+/// Register a device contract, attach it, and mark it ready.
+///
+/// Panics on failure — a registration error at startup indicates a
+/// programming error (e.g. duplicate id), not a runtime condition.
+fn register_ready(registry: &mut device::ContractRegistry, dev: Box<dyn device::DeviceContract>) {
+    let id = dev.device_id().to_string();
+    registry.register(dev).unwrap_or_else(|e| panic!("register {id}: {e}"));
+    registry.attach(&id).unwrap_or_else(|e| panic!("attach {id}: {e}"));
+    registry.ready(&id).unwrap_or_else(|e| panic!("ready {id}: {e}"));
+}
+
+/// Register the NE2000 contract adapter with the machine's
+/// [`device::ContractRegistry`], advance it to `Ready`, and return
+/// a separate [`device::NetworkDataPlane`] instance for use on the
+/// hot frame-injection path.
+///
+/// Two `Ne2kNetworkDevice` instances are created:
+///
+/// 1. The **registry instance** — owns the lifecycle state machine
+///    (`Declared → Attached → Ready`).  Its stats reflect frames
+///    injected through the registry's diagnostics surface.
+/// 2. The **data-plane instance** — held outside the registry as a
+///    `Box<dyn NetworkDataPlane>`.  Used by the main loop to inject
+///    TCP-gateway tick frames through the contract surface rather
+///    than calling `ne2k_pci::push_rx` directly.
+///
+/// Both wrap the same `ne2k_pci` module-level globals, so they
+/// agree on the underlying chip state.  Link state is tracked
+/// independently; both start `Up`.
+///
+/// Called after `configure_ne2k_from_env()` so the bridge mode is
+/// already set before the lifecycle hooks run.  Panics on failures
+/// (which indicate a programming error, not a runtime condition).
+fn attach_ne2k_contract(
+    registry: &mut device::ContractRegistry,
+) -> Box<dyn device::NetworkDataPlane> {
+    let dev = device::ne2k::Ne2kNetworkDevice::new();
+    registry
+        .register(Box::new(dev))
+        .expect("ne2k-pci-0 contract registration");
+    registry.attach("ne2k-pci-0").expect("ne2k-pci-0 attach");
+    registry.ready("ne2k-pci-0").expect("ne2k-pci-0 ready");
+    eprintln!("v86 wasip2: ne2k-pci-0 contract Ready (MMIO 0xC100+32, IRQ 11)");
+
+    // Data-plane instance: same adapter, link Up from construction.
+    Box::new(device::ne2k::Ne2kNetworkDevice::for_data_plane())
+}
+
 /// Apply NE2000-related environment-variable toggles to the
 /// freshly-registered chip.  Reads:
 ///
@@ -1417,6 +1504,52 @@ fn poll_stdin() {
     if n > 0 {
         v86_devices::uart::push_rx(&buf[..n]);
     }
+}
+
+/// Print a concise contract registry summary at machine teardown.
+///
+/// Emits one line per registered device with: id, class, final
+/// lifecycle state, MMIO ranges, IRQ lines, and DMA hint count.
+/// Helps diagnose lifecycle issues (a device stuck in Attached
+/// indicates an on_ready failure) and confirms the resource
+/// footprint that was declared.
+fn dump_contract_diagnostics(registry: &device::ContractRegistry) {
+    let diags = registry.diagnostics();
+    if diags.is_empty() {
+        return;
+    }
+    eprintln!("v86 wasip2: --- contract registry ---");
+    for d in &diags {
+        let mmio: Vec<String> = d
+            .resources
+            .mmio
+            .iter()
+            .map(|r| format!("0x{:04x}+{}", r.base, r.size))
+            .collect();
+        let irqs: Vec<String> =
+            d.resources.irq.iter().map(|i| format!("IRQ{}", i.irq)).collect();
+        let dma_count = d.resources.dma.len();
+        eprint!(
+            "v86 wasip2:   {:16} [{:20}] {:10}",
+            d.device_id,
+            d.device_class.as_str(),
+            d.state.as_str(),
+        );
+        if !mmio.is_empty() {
+            eprint!("  mmio=[{}]", mmio.join(", "));
+        }
+        if !irqs.is_empty() {
+            eprint!("  irq=[{}]", irqs.join(", "));
+        }
+        if dma_count > 0 {
+            eprint!("  dma={dma_count}");
+        }
+        if let Some(err) = &d.last_error {
+            eprint!("  err={err:?}");
+        }
+        eprintln!();
+    }
+    eprintln!("v86 wasip2: --- end contract registry ---");
 }
 
 fn dump_io_log() {

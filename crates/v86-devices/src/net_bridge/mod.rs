@@ -146,13 +146,17 @@ pub fn on_tx_with(bridge: &Bridge, frame: &[u8]) -> Vec<Vec<u8>> {
 /// so wasi-sockets reads can flush bytes back to the guest without
 /// waiting for the guest to send something next.  Called once per
 /// main_loop iteration from main.rs.
-pub fn tick() {
+///
+/// Returns frames that should be injected into the guest NIC's RX
+/// ring.  The caller (main.rs) is responsible for injecting them —
+/// either directly via `ne2k_pci::push_rx` or through the Device
+/// Plane Contract Layer's `NetworkDataPlane::send_frame`.
+pub fn tick() -> Vec<Vec<u8>> {
     let bridge = BRIDGE.lock().unwrap().clone();
     if bridge.mode == BridgeMode::Gateway {
-        let replies = tcp_gateway::tick(&bridge);
-        for f in replies {
-            crate::ne2k_pci::push_rx(&f);
-        }
+        tcp_gateway::tick(&bridge)
+    } else {
+        Vec::new()
     }
 }
 
