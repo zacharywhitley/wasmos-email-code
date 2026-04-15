@@ -3,6 +3,7 @@ mod device;
 mod initramfs;
 mod profile;
 mod substrate;
+mod substrate_bridge;
 mod v86_core_backend;
 
 use v86_core::cpu::{cpu as v86cpu, global_pointers, memory};
@@ -807,16 +808,24 @@ fn run_v86() {
     // iteration so lifecycle, accounting, and fault classification
     // flow through the substrate's Phase 1-5 machinery.
     //
-    // The instantiation request is intentionally minimal in this
-    // phase: an empty `BootHandoff` (v86-core globals have already
-    // been populated by `run_boot_or_exit`), an empty attached-
-    // device roster (Phase 6 does not mirror the contract registry
-    // into the substrate yet), and a RAM-only resource map sized
-    // to `GUEST_MEMORY_SIZE`.  Future phases will flow the real
-    // handoff and device list through the substrate.
+    // The resource map and attached-device roster are projected
+    // from the live contract registry via substrate_bridge, so the
+    // substrate sees the same device topology the interpreter is
+    // actually running.  Firmware-booting modes get a ROM shadow
+    // window so reset-vector and OVMF memory segments validate
+    // cleanly.  The `BootHandoff` is still empty in this phase —
+    // flowing the real handoff through substrate validation is the
+    // next commit.
     const SUBSTRATE_MACHINE_ID: &str = "v86-machine";
     let mut substrate_ctrl = substrate::ExecutionController::new();
     {
+        let resource_map = substrate_bridge::build_resource_map(
+            &contract_registry,
+            GUEST_MEMORY_SIZE as u64,
+            substrate_bridge::mode_needs_firmware_window(&mode),
+        );
+        let attached_devices =
+            substrate_bridge::build_attached_devices(&contract_registry);
         let inst_req = substrate::MachineInstantiationRequest {
             machine_id: SUBSTRATE_MACHINE_ID.into(),
             profile_id: format!("v86-runtime-{mode}-v1"),
@@ -828,14 +837,8 @@ fn run_v86() {
                 metadata: boot::BootMetadata::default(),
                 next_stage: None,
             },
-            attached_devices: vec![],
-            resource_map: substrate::ResourceMap::new().with_memory_region(
-                substrate::MemoryRegion::ram(
-                    0,
-                    GUEST_MEMORY_SIZE as u64,
-                    "main RAM",
-                ),
-            ),
+            attached_devices,
+            resource_map,
             execution_config: substrate::ExecutionConfig::default(),
         };
         substrate_ctrl
