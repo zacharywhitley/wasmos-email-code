@@ -176,6 +176,15 @@ pub struct LifecyclePolicy {
     pub restart_semantics: RestartSemantics,
     /// Reset policy to hand down to the substrate.
     pub reset_policy: ResetPolicy,
+    /// Phase 5: escalate non-fatal validator diagnostics to fatal.
+    /// When `true`:
+    ///   * optional-class-absent warnings become errors
+    ///   * degraded-allowed notes become errors
+    ///   * resolver warnings (pinned-without-hash, etc.) become errors
+    /// The default (`false`) preserves the permissive behaviour from
+    /// Phase 3, matching §10.2 ("the control plane decides whether
+    /// valid-but-degraded is acceptable").
+    pub strict_validation: bool,
 }
 
 impl Default for LifecyclePolicy {
@@ -184,6 +193,7 @@ impl Default for LifecyclePolicy {
             auto_start: true,
             restart_semantics: RestartSemantics::default(),
             reset_policy: ResetPolicy::default(),
+            strict_validation: false,
         }
     }
 }

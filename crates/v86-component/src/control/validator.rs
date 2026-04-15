@@ -216,6 +216,19 @@ pub fn validate(
         diagnostics.push(ValidationDiagnostic::warning("resolver-warning", w.clone()));
     }
 
+    // Phase 5: strict validation escalates every non-fatal
+    // diagnostic to fatal.  The original non-fatal messages stay
+    // in the report for diagnostics; they just stop being
+    // warnings and start causing ok=false.  §10.2 permits this
+    // as an opt-in control-plane policy.
+    if spec.lifecycle_policy.strict_validation {
+        for d in diagnostics.iter_mut() {
+            if !d.fatal {
+                d.fatal = true;
+            }
+        }
+    }
+
     let ok = diagnostics.iter().all(|d| !d.fatal);
     ValidationReport {
         ok,
