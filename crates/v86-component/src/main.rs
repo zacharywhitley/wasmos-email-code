@@ -1073,7 +1073,6 @@ fn run_v86() {
         // loop — we can't use that as a progress signal. Instead, look at
         // both: if neither the instruction counter nor the EIP has moved,
         // the guest is genuinely wedged.
-        use std::sync::atomic::Ordering;
         let mut last_ip: i32 = -1;
         let mut last_insns: u32 = 0;
         let mut stuck_cycles: u32 = 0;

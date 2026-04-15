@@ -374,11 +374,8 @@ impl LifecycleManager {
 
         let mut subrequest = plan.substrate_request.clone();
         subrequest.boot_handoff = handoff.clone();
-
-        // Mutable borrows of controller + record are disjoint.
-        // Release rec before calling controller methods.
-        drop(plan);
-        drop(rec);
+        // `plan` / `rec` borrows end here; NLL releases them
+        // before the disjoint self.controller borrow below.
 
         self.controller
             .instantiate(subrequest)
