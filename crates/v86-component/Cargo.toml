@@ -24,6 +24,11 @@ v86-host-shim = { path = "../v86-host-shim" }
 # SHA-256 for the control plane's content-hash verification path.
 # Pure Rust, no extra deps; compiles cleanly on wasm32-wasip2.
 sha2 = "0.10"
+# Serde derives for MachineSpecification / MachineManifest so
+# control-plane records can round-trip through JSON for cross-
+# launch replay and audit.  `derive` pulls in the proc-macro.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [package.metadata.component]
 package = "v86:platform"

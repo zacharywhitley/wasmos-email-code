@@ -48,7 +48,9 @@ pub const DEFAULT_BACKEND_ID: &str = "v86-core";
 /// diagnostics snapshot into a `Vec<AttachedDevice>` before handing
 /// it to [`InstanceManager::instantiate`].  Phase 2 accepts the list
 /// directly so it can be tested independently of the device plane.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
 pub struct AttachedDevice {
     pub device_id: String,
     pub device_class: DeviceClass,

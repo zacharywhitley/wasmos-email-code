@@ -27,7 +27,10 @@ use std::fmt;
 /// a class (e.g. `BlockDevice` → `BlockDevice` + `StorageController`
 /// in v2 for AHCI) also bumps every profile that referenced the
 /// coarser class.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord,
+    serde::Serialize, serde::Deserialize,
+)]
 pub enum DeviceClass {
     /// A CPU core the execution substrate can drive.
     CpuCore,

@@ -36,7 +36,10 @@
 /// `Stopped` is terminal; no further transitions are allowed.
 /// `Faulted` is not a direct entry to `Resetting` in v1 — a faulted
 /// machine must be `Stopped` and a new instance created (§12.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash,
+    serde::Serialize, serde::Deserialize,
+)]
 pub enum LifecycleState {
     /// Instantiation request received; no runtime objects yet.
     Declared,
@@ -113,7 +116,9 @@ impl std::fmt::Display for LifecycleState {
 // ----------------------------------------------------------------
 
 /// How an execution budget is expressed.  See §14.1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
 pub enum BudgetKind {
     /// No budget limit; run until halt, fault, event, or pause.
     None,
@@ -443,7 +448,10 @@ impl AccountingState {
 /// * [`ResetPolicy::Rebuild`] re-invokes the boot manager — picks
 ///   up any changes to external artifacts (iPXE chain targets,
 ///   disk image modifications).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default,
+    serde::Serialize, serde::Deserialize,
+)]
 pub enum ResetPolicy {
     /// Reapply the stored boot handoff without re-running boot.
     #[default]

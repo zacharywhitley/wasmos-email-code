@@ -148,7 +148,10 @@ impl std::fmt::Display for ControlState {
 ///   resolution + validation pipeline from the original
 ///   [`MachineSpecification`].  Picks up changes to external
 ///   artifacts (iPXE script chain targets, disk image contents).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default,
+    serde::Serialize, serde::Deserialize,
+)]
 pub enum RestartSemantics {
     #[default]
     ReusePlan,
@@ -167,7 +170,7 @@ impl RestartSemantics {
 }
 
 /// Control-plane-level lifecycle policy.  See §4.4 and §13.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LifecyclePolicy {
     /// Whether the control plane should call `start` automatically
     /// after a successful `launch`.
@@ -203,7 +206,7 @@ impl Default for LifecyclePolicy {
 // ----------------------------------------------------------------
 
 /// Declarative selection of a machine profile.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProfileSelection {
     /// Profile id (e.g. `"linux-direct-v1"`).
     pub profile_id: String,
@@ -230,7 +233,7 @@ impl ProfileSelection {
 }
 
 /// Declarative selection of a boot provider.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BootSelection {
     /// Provider id (e.g. `"linux-direct-v1"`, `"seabios-v1"`).
     pub provider_id: String,
@@ -254,7 +257,7 @@ impl BootSelection {
 /// owned-string equivalent of [`crate::profile::types::DeviceDecl`];
 /// the resolver translates this into a `DeviceDecl` when calling
 /// the profile validator.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeviceSpec {
     /// Stable id used in diagnostics and manifest records.
     pub id: String,
@@ -280,7 +283,7 @@ impl DeviceSpec {
 
 /// Where the raw bytes of an artifact come from, at specification
 /// time (i.e. before resolution fetches / reads them).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ArtifactSourceRef {
     /// Inline bytes supplied by the caller.
     Inline(Vec<u8>),
@@ -302,7 +305,7 @@ impl ArtifactSourceRef {
 
 /// Unresolved artifact reference in a [`MachineSpecification`].
 /// Turned into a [`ResolvedArtifact`] by the Phase 2 resolver.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ArtifactRef {
     /// Stable id the provider uses to look the artifact up
     /// (e.g. `"kernel"`, `"initrd"`, `"script"`).
@@ -320,7 +323,10 @@ pub struct ArtifactRef {
 /// [`crate::boot::CapabilitySet`] but reserved on the control
 /// plane so future versions can add policy metadata without
 /// changing the lower-layer contract.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq,
+    serde::Serialize, serde::Deserialize,
+)]
 pub struct CapabilityPolicy {
     pub artifact_read: bool,
     pub storage_read: bool,
@@ -345,7 +351,10 @@ impl CapabilityPolicy {
 }
 
 /// Persistence policy — what state survives a restart.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq,
+    serde::Serialize, serde::Deserialize,
+)]
 pub struct PersistencePolicy {
     /// Whether disk-image writes persist across restarts.
     pub disk_images_writable: bool,
@@ -355,7 +364,9 @@ pub struct PersistencePolicy {
 
 /// Determinism policy.  Bundles the substrate + boot determinism
 /// surface so the spec has one place to pin reproducibility.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
 pub struct DeterminismPolicy {
     pub mode: DeterminismMode,
     /// Default budget handed to the substrate's `RunRequest` when
@@ -392,7 +403,7 @@ pub const SPEC_VERSION: u32 = 1;
 pub const DEFAULT_GUEST_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The declarative input to the control plane.  See §7.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MachineSpecification {
     /// Specification schema version.  Currently [`SPEC_VERSION`].
     pub spec_version: u32,
@@ -458,6 +469,19 @@ impl MachineSpecification {
     /// Look up an artifact by id.
     pub fn artifact(&self, id: &str) -> Option<&ArtifactRef> {
         self.artifacts.iter().find(|a| a.artifact_id == id)
+    }
+
+    /// Serialize this specification to pretty-printed JSON.  Used
+    /// by tooling that wants to persist a spec for later replay.
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    /// Deserialize a specification from a JSON string.  The
+    /// resolver will catch any schema-version mismatch via the
+    /// normal Phase 2 [`super::resolver::validate_schema`] path.
+    pub fn from_json(s: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(s)
     }
 }
 
@@ -536,7 +560,7 @@ pub struct AssemblyPlan {
 // ----------------------------------------------------------------
 
 /// One entry in a manifest's artifact hash list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ArtifactHashEntry {
     pub artifact_id: String,
     pub artifact_type: ArtifactType,
@@ -553,7 +577,7 @@ pub struct ArtifactHashEntry {
 /// artifact hashes, effective capability set, and any degraded-mode
 /// warnings.  Suitable for diagnostics, reproducibility, and
 /// eventual signing / attestation workflows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MachineManifest {
     pub machine_id: String,
     pub spec_version: u32,
@@ -574,6 +598,20 @@ pub struct MachineManifest {
     /// machine id.  Allows replay tooling to distinguish
     /// manifests for the same id across time.
     pub logical_version: u64,
+}
+
+impl MachineManifest {
+    /// Serialize this manifest to pretty-printed JSON.  Suitable
+    /// for audit logs, reproducibility records, and future
+    /// signing / attestation workflows (§17.3).
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    /// Deserialize a manifest from a JSON string.
+    pub fn from_json(s: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(s)
+    }
 }
 
 // ----------------------------------------------------------------
@@ -803,5 +841,79 @@ mod tests {
     #[test]
     fn spec_version_is_one() {
         assert_eq!(SPEC_VERSION, 1);
+    }
+
+    // ---- serde roundtrip ----
+
+    #[test]
+    fn spec_json_roundtrip_preserves_fields() {
+        let spec = MachineSpecification::new(
+            ProfileSelection::pinned("linux-direct-v1", 1),
+            BootSelection::new("linux-direct-v1"),
+        )
+        .with_machine_id("m0")
+        .with_guest_memory_bytes(128 * 1024 * 1024)
+        .with_device(DeviceSpec::new(
+            "pit",
+            "8253",
+            vec![DeviceClass::Timer],
+        ))
+        .with_artifact(ArtifactRef {
+            artifact_id: "kernel".into(),
+            artifact_type: ArtifactType::LinuxKernel,
+            source: ArtifactSourceRef::Path("/assets/bzImage".into()),
+            expected_hash: Some("sha256:deadbeef".into()),
+            format_hint: Some("bzImage".into()),
+        });
+        let json = spec.to_json().unwrap();
+        let parsed = MachineSpecification::from_json(&json).unwrap();
+        assert_eq!(parsed, spec);
+    }
+
+    #[test]
+    fn spec_json_output_is_pretty_and_readable() {
+        let spec = MachineSpecification::new(
+            ProfileSelection::new("linux-direct-v1"),
+            BootSelection::new("linux-direct-v1"),
+        );
+        let json = spec.to_json().unwrap();
+        // Pretty-printed JSON has newlines and the field names we expect.
+        assert!(json.contains("\n"));
+        assert!(json.contains("\"spec_version\""));
+        assert!(json.contains("\"profile\""));
+        assert!(json.contains("\"boot\""));
+    }
+
+    #[test]
+    fn manifest_json_roundtrip() {
+        let manifest = MachineManifest {
+            machine_id: "m0".into(),
+            spec_version: SPEC_VERSION,
+            resolved_profile_id: "linux-direct-v1".into(),
+            resolved_profile_version: 1,
+            resolved_provider_id: "linux-direct-v1".into(),
+            artifact_hashes: vec![ArtifactHashEntry {
+                artifact_id: "kernel".into(),
+                artifact_type: ArtifactType::LinuxKernel,
+                size_bytes: 4096,
+                content_hash: Some("sha256:abc".into()),
+                trust_state: TrustState::Verified,
+            }],
+            attached_devices: vec![],
+            effective_capabilities: crate::boot::CapabilitySet::default(),
+            persistence_summary: PersistencePolicy::default(),
+            determinism_summary: DeterminismMode::BestEffort,
+            warnings: vec!["test warning".into()],
+            logical_version: 3,
+        };
+        let json = manifest.to_json().unwrap();
+        let parsed = MachineManifest::from_json(&json).unwrap();
+        assert_eq!(parsed, manifest);
+    }
+
+    #[test]
+    fn spec_from_json_rejects_malformed_input() {
+        let err = MachineSpecification::from_json("not valid json").unwrap_err();
+        let _ = err; // we just care that from_json returns Err.
     }
 }

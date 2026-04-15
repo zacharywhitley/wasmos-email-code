@@ -117,7 +117,7 @@ pub enum ArtifactSource {
     // Future: Path(PathBuf), Url(String), Stream(...)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ArtifactType {
     /// Linux kernel bzImage.
     LinuxKernel,
@@ -135,7 +135,7 @@ pub enum ArtifactType {
     ConfigBlob,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TrustState {
     Unknown,
     Unverified,
@@ -150,7 +150,7 @@ pub enum TrustState {
 /// Configuration values the boot manager passes through to the
 /// provider.  Top-level fields are common to all providers; the
 /// `provider_specific` map is the per-provider extension point.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BootConfig {
     /// Kernel / firmware command line.  Empty if not used.
     pub cmdline: String,
@@ -163,7 +163,9 @@ pub struct BootConfig {
 /// Coarse-grained capability flags.  v1 uses booleans because there's
 /// only one resolver and one substrate; v2 will replace these with
 /// typed handles for per-artifact least-privilege.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
 pub struct CapabilitySet {
     pub artifact_read: bool,
     pub storage_read: bool,
@@ -173,7 +175,9 @@ pub struct CapabilitySet {
     pub persistent_vars: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize,
+)]
 pub enum FallbackPolicy {
     /// Fail immediately if the chosen provider fails.
     #[default]
@@ -186,7 +190,9 @@ pub enum FallbackPolicy {
     TrySecondary { provider_id: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize,
+)]
 pub enum DeterminismMode {
     /// No additional determinism enforcement.  v1 default.
     #[default]
