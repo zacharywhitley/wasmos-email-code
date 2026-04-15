@@ -877,15 +877,40 @@ fn run_v86() {
         // `controller.pio_read/write` to the corresponding
         // `v86-devices` module — a parallel path to v86-core's
         // direct port dispatch, used by host-side diagnostics and
-        // tests.  PIT is the first adapter; more will follow as
-        // device modules gain substrate-facing dispatch shapes.
-        substrate_ctrl
-            .register_dispatch(
-                SUBSTRATE_MACHINE_ID,
-                "pit",
-                Box::new(substrate_dispatch::PitDispatchAdapter::new()),
-            )
-            .expect("substrate: register_dispatch pit");
+        // tests.  Only register adapters for devices that are
+        // actually in this mode's contract registry, otherwise the
+        // substrate's register_device guard would reject them.
+        let attached_ids: std::collections::HashSet<String> = contract_registry
+            .diagnostics()
+            .into_iter()
+            .map(|d| d.device_id)
+            .collect();
+        let adapters: Vec<(&str, Box<dyn substrate::DeviceDispatch>)> = vec![
+            ("pit", Box::new(substrate_dispatch::PitDispatchAdapter::new())),
+            ("rtc", Box::new(substrate_dispatch::RtcDispatchAdapter::new())),
+            (
+                "uart-com1",
+                Box::new(substrate_dispatch::UartDispatchAdapter::new()),
+            ),
+            ("ide0", Box::new(substrate_dispatch::IdeDispatchAdapter::new())),
+            (
+                "pci-root",
+                Box::new(substrate_dispatch::PciRootDispatchAdapter::new()),
+            ),
+            (
+                "ne2k-pci-0",
+                Box::new(substrate_dispatch::Ne2kDispatchAdapter::new()),
+            ),
+        ];
+        for (device_id, adapter) in adapters {
+            if attached_ids.contains(device_id) {
+                substrate_ctrl
+                    .register_dispatch(SUBSTRATE_MACHINE_ID, device_id, adapter)
+                    .unwrap_or_else(|e| {
+                        panic!("substrate: register_dispatch {device_id}: {e}")
+                    });
+            }
+        }
     }
 
     // Apply the prepared handoff to v86-core's globals.  Must run
