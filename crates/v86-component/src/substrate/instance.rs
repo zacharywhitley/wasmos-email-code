@@ -334,6 +334,31 @@ impl InstanceManager {
             .map(|e| e.attached_devices.as_slice())
     }
 
+    /// Mutable access to the instance record.  Used by Phase 3+
+    /// code (execution controller) to update accounting and fault
+    /// state in place.  Returns `None` for unknown machines.
+    pub fn record_mut(
+        &mut self,
+        machine_id: &str,
+    ) -> Option<&mut MachineInstanceRecord> {
+        self.instances.get_mut(machine_id).map(|e| &mut e.record)
+    }
+
+    /// Transition the machine's lifecycle state, validating against
+    /// §12.2.  Used by the execution controller for run-entry and
+    /// command transitions (`pause`, `resume`).
+    pub fn transition_to(
+        &mut self,
+        machine_id: &str,
+        next: LifecycleState,
+    ) -> Result<LifecycleState, SubstrateError> {
+        let entry = self.instances.get_mut(machine_id).ok_or_else(|| {
+            SubstrateError::NotFound { machine_id: machine_id.into() }
+        })?;
+        transition(&mut entry.record, next)?;
+        Ok(next)
+    }
+
     /// Reset a machine back to `BootReady`.  Clears fault state and
     /// zeros the accounting counters so the next `run` starts fresh.
     /// Phase 2 only validates transition legality; Phase 3 will wire

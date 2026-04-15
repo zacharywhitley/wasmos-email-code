@@ -53,10 +53,14 @@
 //!   [`FaultReport`] / [`RunResult`] (always 0 in v1).  Implementation
 //!   stays strictly single-core.
 
+pub mod backend;
+pub mod executor;
 pub mod instance;
 pub mod resource_map;
 pub mod types;
 
+pub use backend::{BackendOutcome, BackendStopReason, ExecutionBackend, NullBackend};
+pub use executor::ExecutionController;
 pub use instance::{
     AttachedDevice, InstanceManager, MachineInstantiationRequest, SubstrateError,
 };
