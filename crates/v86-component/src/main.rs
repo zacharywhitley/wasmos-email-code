@@ -972,6 +972,13 @@ fn run_v86() {
                     "v86 wasip2: cycle {}: post-panic reset loop detected (EIP {:#010x}) — stopping",
                     cycle, last_ip,
                 );
+                substrate_ctrl.record_note(
+                    SUBSTRATE_MACHINE_ID,
+                    format!(
+                        "post-panic reset loop at cycle {} eip={:#010x}",
+                        cycle, last_ip,
+                    ),
+                );
                 break;
             }
             // Drive one interpreter tick through the substrate.
@@ -1042,6 +1049,13 @@ fn run_v86() {
                     eprintln!(
                         "v86 wasip2: cycle {}: wedged at EIP={:#010x}, insns={} ({} cycles no progress)",
                         cycle, ip, insns, stuck_cycles,
+                    );
+                    substrate_ctrl.record_note(
+                        SUBSTRATE_MACHINE_ID,
+                        format!(
+                            "wedged at cycle {} eip={:#010x} insns={} ({} cycles no progress)",
+                            cycle, ip, insns, stuck_cycles,
+                        ),
                     );
                     let dump_start = (ip as u32).saturating_sub(8);
                     eprint!("v86 wasip2: bytes @ {:#010x} :", dump_start);
@@ -1199,6 +1213,15 @@ fn run_v86() {
                 t.to,
                 t.note.as_deref().unwrap_or(""),
             );
+        }
+        if !report.recent_notes.is_empty() {
+            eprintln!(
+                "v86 wasip2: substrate diagnostic notes: {} entries",
+                report.recent_notes.len(),
+            );
+            for note in &report.recent_notes {
+                eprintln!("  - {}", note);
+            }
         }
     }
 

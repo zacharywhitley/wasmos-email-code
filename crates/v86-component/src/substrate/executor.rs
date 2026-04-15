@@ -42,7 +42,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use super::accounting::{
-    AccountingReport, LifecycleTransition, TRANSITION_LOG_CAPACITY,
+    AccountingReport, LifecycleTransition, NOTE_LOG_CAPACITY, TRANSITION_LOG_CAPACITY,
 };
 use super::backend::{BackendOutcome, BackendStopReason, ExecutionBackend};
 use super::dispatch::{AccessWidth, DeviceDispatch, DispatchFault, DispatchRouter};
@@ -71,6 +71,7 @@ pub struct ExecutionController {
     backends: HashMap<String, Box<dyn ExecutionBackend>>,
     routers: HashMap<String, DispatchRouter>,
     transition_logs: HashMap<String, VecDeque<LifecycleTransition>>,
+    note_logs: HashMap<String, VecDeque<String>>,
 }
 
 impl Default for ExecutionController {
@@ -86,6 +87,7 @@ impl ExecutionController {
             backends: HashMap::new(),
             routers: HashMap::new(),
             transition_logs: HashMap::new(),
+            note_logs: HashMap::new(),
         }
     }
 
@@ -109,6 +111,8 @@ impl ExecutionController {
         self.routers
             .insert(rec.machine_id.clone(), DispatchRouter::new(resource_map));
         self.transition_logs
+            .insert(rec.machine_id.clone(), VecDeque::new());
+        self.note_logs
             .insert(rec.machine_id.clone(), VecDeque::new());
         // Instance manager already moved us Declared → Instantiated
         // internally; synthesize the transition so the log captures
@@ -427,6 +431,42 @@ impl ExecutionController {
             })
     }
 
+    /// Record a free-form diagnostic note for `machine_id`.  Used by
+    /// host-side observers (wedge detectors, OVMF spin-patchers) to
+    /// surface observations through the substrate's accounting layer
+    /// without needing new first-class fields.  Bounded at
+    /// [`super::accounting::NOTE_LOG_CAPACITY`] entries per machine;
+    /// notes beyond the capacity displace the oldest.  Silently
+    /// drops notes for machines that don't have a log (e.g. already
+    /// stopped and dropped).
+    pub fn record_note(
+        &mut self,
+        machine_id: &str,
+        note: impl Into<String>,
+    ) {
+        let Some(log) = self.note_logs.get_mut(machine_id) else {
+            return;
+        };
+        log.push_back(note.into());
+        while log.len() > NOTE_LOG_CAPACITY {
+            log.pop_front();
+        }
+    }
+
+    /// Return the recorded diagnostic notes for `machine_id`,
+    /// oldest first.
+    pub fn recent_notes(
+        &self,
+        machine_id: &str,
+    ) -> Result<Vec<String>, SubstrateError> {
+        self.note_logs
+            .get(machine_id)
+            .map(|q| q.iter().cloned().collect())
+            .ok_or_else(|| SubstrateError::NotFound {
+                machine_id: machine_id.into(),
+            })
+    }
+
     /// Produce an [`AccountingReport`] snapshot of the machine's
     /// cumulative execution metrics.  See §14.3 and §23.2.7.
     pub fn accounting_report(
@@ -441,6 +481,11 @@ impl ExecutionController {
             .get(machine_id)
             .map(|q| q.iter().cloned().collect())
             .unwrap_or_default();
+        let notes = self
+            .note_logs
+            .get(machine_id)
+            .map(|q| q.iter().cloned().collect())
+            .unwrap_or_default();
         Ok(AccountingReport {
             machine_id: rec.machine_id.clone(),
             backend_id: rec.backend_id.clone(),
@@ -451,6 +496,7 @@ impl ExecutionController {
             virtual_ticks: rec.accounting_state.elapsed_virtual_ticks,
             last_stop_reason: rec.accounting_state.last_stop_reason,
             recent_transitions: transitions,
+            recent_notes: notes,
         })
     }
 
@@ -1549,6 +1595,49 @@ mod tests {
         }
         let log = ctrl.recent_transitions("m0").unwrap();
         assert_eq!(log.len(), TRANSITION_LOG_CAPACITY);
+    }
+
+    // ---- Diagnostic notes ----
+
+    #[test]
+    fn record_note_appends_to_log() {
+        let mut ctrl = controller_with(Box::new(NullBackend));
+        ctrl.record_note("m0", "stuck at eip=0xDEADBEEF");
+        ctrl.record_note("m0", "post-reset loop observed");
+        let notes = ctrl.recent_notes("m0").unwrap();
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0], "stuck at eip=0xDEADBEEF");
+        assert_eq!(notes[1], "post-reset loop observed");
+    }
+
+    #[test]
+    fn record_note_bounded_to_capacity() {
+        use crate::substrate::accounting::NOTE_LOG_CAPACITY;
+        let mut ctrl = controller_with(Box::new(NullBackend));
+        for i in 0..(NOTE_LOG_CAPACITY + 20) {
+            ctrl.record_note("m0", format!("note-{}", i));
+        }
+        let notes = ctrl.recent_notes("m0").unwrap();
+        assert_eq!(notes.len(), NOTE_LOG_CAPACITY);
+        // Oldest entries should have been evicted.
+        assert_eq!(notes[0], format!("note-{}", 20));
+    }
+
+    #[test]
+    fn record_note_for_unknown_machine_is_silent_noop() {
+        let mut ctrl = ExecutionController::new();
+        // No panic, no error — just a silent drop.
+        ctrl.record_note("ghost", "should be ignored");
+    }
+
+    #[test]
+    fn accounting_report_includes_recent_notes() {
+        let mut ctrl = controller_with(Box::new(NullBackend));
+        ctrl.record_note("m0", "first observation");
+        ctrl.record_note("m0", "second observation");
+        let report = ctrl.accounting_report("m0").unwrap();
+        assert_eq!(report.recent_notes.len(), 2);
+        assert_eq!(report.recent_notes[0], "first observation");
     }
 
     // ---- AccountingReport ----

@@ -34,6 +34,13 @@ use super::types::{LifecycleState, StopReason};
 /// without unbounded memory growth.
 pub const TRANSITION_LOG_CAPACITY: usize = 64;
 
+/// Maximum number of free-form diagnostic notes the controller keeps
+/// per machine.  Host-side observers (wedge detectors, post-panic
+/// loops, OVMF spin-patchers) use `record_note` to deposit structured
+/// observations here without needing new first-class fields in
+/// [`crate::substrate::AccountingState`].
+pub const NOTE_LOG_CAPACITY: usize = 32;
+
 // ----------------------------------------------------------------
 // LifecycleTransition
 // ----------------------------------------------------------------
@@ -92,6 +99,10 @@ pub struct AccountingReport {
     /// (oldest first).  Bounded by
     /// [`TRANSITION_LOG_CAPACITY`] entries.
     pub recent_transitions: Vec<LifecycleTransition>,
+    /// Free-form diagnostic notes recorded by host-side observers
+    /// (wedge detectors, OVMF spin-patchers, etc.).  Oldest first;
+    /// bounded by [`NOTE_LOG_CAPACITY`] entries.
+    pub recent_notes: Vec<String>,
 }
 
 // ----------------------------------------------------------------
