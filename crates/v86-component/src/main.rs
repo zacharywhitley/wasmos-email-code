@@ -1036,6 +1036,84 @@ fn run_v86() {
             .unwrap_or_else(|e| format!("<error: {}>", e)),
     );
 
+    // §19.4 boot-ready boundary — after load_handoff + register_backend +
+    // apply_handoff, before the first run_slice call, zero guest instructions
+    // retired.  Capture a BootReady snapshot here so the state component is
+    // actually load-bearing in the running pipeline and every boot run ends
+    // up with a reproducibility anchor in the in-memory snapshot store.
+    //
+    // Device participation for Phase 2 is derived from the spec roster:
+    // each attached device is declared as NoSnapshotSupport until per-device
+    // snapshot adapters arrive in a later phase.  That's the honest reading —
+    // a Phase 2 boot-ready anchor doesn't cover per-device runtime state,
+    // and §19.2 says the manifest must say so out loud.
+    let mut snapshot_manager = state::SnapshotManager::new();
+    let boot_ready_descriptor = {
+        let captured_manifest = lifecycle
+            .manifest(&machine_id)
+            .expect("lifecycle: manifest present after launch_with_handoff")
+            .clone();
+        let captured_handoff = boot_handoff.clone().unwrap_or_else(|| {
+            boot::BootHandoff {
+                cpu: boot::CpuStartState::Reset,
+                memory: vec![],
+                metadata: boot::BootMetadata::default(),
+                next_stage: None,
+            }
+        });
+        let participation: Vec<state::DeviceParticipationEntry> = captured_manifest
+            .attached_devices
+            .iter()
+            .map(|d| {
+                state::DeviceParticipationEntry::new(
+                    &d.device_id,
+                    state::DeviceStateParticipation::NoSnapshotSupport,
+                )
+            })
+            .collect();
+        let desc = snapshot_manager
+            .capture_boot_ready(
+                &machine_id,
+                v86_core_backend::BACKEND_ID,
+                captured_manifest,
+                captured_handoff,
+                participation,
+            )
+            .expect("state: capture_boot_ready");
+        eprintln!(
+            "v86 wasip2: boot-ready snapshot captured (id={}, class={}, backend={})",
+            desc.snapshot_id, desc.snapshot_class, desc.backend_id,
+        );
+        desc
+    };
+
+    // Immediate restore-diagnostics pass against the captured snapshot using
+    // the live manifest — proves the compare + diagnostics paths are wired
+    // end-to-end and surfaces any drift between the captured manifest and
+    // what the lifecycle manager sees right now.  Expected to be identical
+    // at the boot-ready boundary; any diff here would be a bug.
+    let diagnostics = snapshot_manager.restore_diagnostics(
+        &boot_ready_descriptor.snapshot_id,
+        state::SnapshotClass::BootReady,
+        &machine_id,
+        v86_core_backend::BACKEND_ID,
+        lifecycle.manifest(&machine_id),
+    );
+    eprintln!("v86 wasip2: restore diagnostics — {}", diagnostics.summary());
+    if let Some(cmp) = diagnostics.manifest_comparison.as_ref() {
+        if !cmp.is_identical() {
+            eprintln!(
+                "v86 wasip2: WARN manifest drift at boot-ready boundary — {}",
+                cmp.summary(),
+            );
+        }
+    }
+    if !diagnostics.is_ready() {
+        for err in diagnostics.blocking_errors() {
+            eprintln!("v86 wasip2: ERR restore-diagnostics — {}", err);
+        }
+    }
+
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         if !skip_reset_log {
             eprintln!("v86 wasip2: reset_cpu()");
