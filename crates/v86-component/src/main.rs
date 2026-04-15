@@ -1012,7 +1012,7 @@ fn run_v86() {
         }
     }
 
-    dump_contract_diagnostics(&contract_registry);
+    dump_contract_diagnostics(&contract_registry, boot::DeterminismMode::BestEffort);
     dump_io_log();
 }
 
@@ -1513,7 +1513,10 @@ fn poll_stdin() {
 /// Helps diagnose lifecycle issues (a device stuck in Attached
 /// indicates an on_ready failure) and confirms the resource
 /// footprint that was declared.
-fn dump_contract_diagnostics(registry: &device::ContractRegistry) {
+fn dump_contract_diagnostics(
+    registry: &device::ContractRegistry,
+    determinism: boot::DeterminismMode,
+) {
     let diags = registry.diagnostics();
     if diags.is_empty() {
         return;
@@ -1550,6 +1553,31 @@ fn dump_contract_diagnostics(registry: &device::ContractRegistry) {
         eprintln!();
     }
     eprintln!("v86 wasip2: --- end contract registry ---");
+
+    for v in registry.determinism_violations() {
+        let sources: Vec<&str> =
+            v.sources.iter().map(|s| s.as_str()).collect();
+        let (tag, detail) = match determinism {
+            boot::DeterminismMode::BestEffort => (
+                "note",
+                "non-determinism present but BestEffort mode allows it",
+            ),
+            boot::DeterminismMode::Pinned => (
+                "warning",
+                "Pinned mode: non-determinism may break reproducibility",
+            ),
+            boot::DeterminismMode::Strict => (
+                "ERROR",
+                "Strict mode: non-deterministic device is not allowed",
+            ),
+        };
+        eprintln!(
+            "v86 wasip2: DETERMINISM {tag}: {} [{}] sources=[{}] — {detail}",
+            v.device_id,
+            v.device_class.as_str(),
+            sources.join(", "),
+        );
+    }
 
     for c in registry.mmio_conflicts() {
         eprintln!(

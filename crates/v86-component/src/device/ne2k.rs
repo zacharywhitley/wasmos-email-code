@@ -117,6 +117,10 @@ impl DeviceContract for Ne2kNetworkDevice {
         // No DMA hints — NE2000 local memory is not guest-PA DMA.
     }
 
+    fn non_determinism_sources(&self) -> Vec<super::types::NonDeterminismSource> {
+        vec![super::types::NonDeterminismSource::HostNetwork]
+    }
+
     fn on_attach(&mut self) -> Result<(), String> {
         self.link = LinkState::Up;
         Ok(())

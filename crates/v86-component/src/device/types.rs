@@ -229,6 +229,70 @@ pub struct ContractDiagnostics {
 }
 
 // ----------------------------------------------------------------
+// Determinism hooks
+// ----------------------------------------------------------------
+
+/// A category of host-side non-determinism a device introduces.
+///
+/// Declared via [`super::contract::DeviceContract::non_determinism_sources`].
+/// The contract registry collects these and surfaces them through
+/// [`super::registry::ContractRegistry::determinism_violations`] so
+/// the caller can apply mode-dependent severity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NonDeterminismSource {
+    /// The device reads wall-clock time from the host (e.g. RTC/CMOS).
+    /// Two runs with different host times produce different guest state.
+    WallClock,
+    /// The device sends or receives real traffic on the host network.
+    /// Packet timing and content vary between runs.
+    HostNetwork,
+    /// The device reads from storage whose contents are not fixed —
+    /// the disk image path is an external input that may change
+    /// between runs.
+    HostStorage,
+    /// The device reads or produces host-sourced entropy.
+    HostEntropy,
+}
+
+impl NonDeterminismSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            NonDeterminismSource::WallClock => "wall-clock",
+            NonDeterminismSource::HostNetwork => "host-network",
+            NonDeterminismSource::HostStorage => "host-storage",
+            NonDeterminismSource::HostEntropy => "host-entropy",
+        }
+    }
+}
+
+impl std::fmt::Display for NonDeterminismSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A device that introduces non-determinism into the machine.
+///
+/// Produced by
+/// [`super::registry::ContractRegistry::determinism_violations`].
+/// The caller applies mode-dependent severity:
+///
+/// | [`crate::boot::types::DeterminismMode`] | Suggested handling |
+/// |-----------------------------------------|--------------------|
+/// | `BestEffort`                            | Log as info/note   |
+/// | `Pinned`                                | Log as warning     |
+/// | `Strict`                                | Treat as fatal     |
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeterminismViolation {
+    /// Device id as registered.
+    pub device_id: String,
+    /// Abstract class.
+    pub device_class: super::super::profile::types::DeviceClass,
+    /// The sources of non-determinism this device introduces.
+    pub sources: Vec<NonDeterminismSource>,
+}
+
+// ----------------------------------------------------------------
 // Resource conflict types
 // ----------------------------------------------------------------
 

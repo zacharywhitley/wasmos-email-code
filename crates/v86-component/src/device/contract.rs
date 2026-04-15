@@ -52,6 +52,19 @@ pub trait DeviceContract: Send + Sync {
         Vec::new()
     }
 
+    /// Sources of host-side non-determinism this device introduces.
+    ///
+    /// Defaults to empty (fully deterministic).  Override for
+    /// devices that read wall-clock time, use the host network,
+    /// depend on variable storage, or consume host entropy.
+    ///
+    /// Queried by
+    /// [`super::registry::ContractRegistry::determinism_violations`]
+    /// to build the machine's non-determinism profile.
+    fn non_determinism_sources(&self) -> Vec<super::types::NonDeterminismSource> {
+        Vec::new()
+    }
+
     // ---- Resource declaration ------------------------------------
 
     /// Declare the address-space resources this device owns.

@@ -23,7 +23,7 @@
 //! | [`RtcDevice`]     | Rtc                  | 0x070–0x071  (2 B)  | 8   |
 
 use super::contract::DeviceContract;
-use super::types::{IrqLine, MmioRange, ResourceDeclaration};
+use super::types::{IrqLine, MmioRange, NonDeterminismSource, ResourceDeclaration};
 use crate::profile::types::DeviceClass;
 
 // ----------------------------------------------------------------
@@ -108,6 +108,11 @@ impl DeviceContract for IdeDevice {
     fn device_class(&self) -> DeviceClass {
         DeviceClass::BlockDevice
     }
+    fn non_determinism_sources(&self) -> Vec<NonDeterminismSource> {
+        // Disk image is an external path whose contents may vary
+        // between runs; the device is not self-contained.
+        vec![NonDeterminismSource::HostStorage]
+    }
     fn resources(&self) -> ResourceDeclaration {
         ResourceDeclaration::new()
             .with_mmio(MmioRange {
@@ -175,6 +180,11 @@ impl DeviceContract for RtcDevice {
     fn device_class(&self) -> DeviceClass {
         DeviceClass::Rtc
     }
+    fn non_determinism_sources(&self) -> Vec<NonDeterminismSource> {
+        // CMOS time registers reflect the host clock; two runs at
+        // different wall-clock times produce different guest state.
+        vec![NonDeterminismSource::WallClock]
+    }
     fn resources(&self) -> ResourceDeclaration {
         ResourceDeclaration::new()
             .with_mmio(MmioRange {
@@ -226,12 +236,13 @@ pub fn populate_for_mode(
             r(registry, Box::new(IdeDevice));
             r(registry, Box::new(PciRootDevice));
         }
-        "seabios" | _ => {
-            r(registry, Box::new(UartDevice));
-            r(registry, Box::new(IdeDevice));
-        }
         "pcitest" => {
             r(registry, Box::new(PciRootDevice));
+        }
+        _ => {
+            // seabios and any unknown mode.
+            r(registry, Box::new(UartDevice));
+            r(registry, Box::new(IdeDevice));
         }
     }
 }

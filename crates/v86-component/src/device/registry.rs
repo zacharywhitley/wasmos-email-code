@@ -215,6 +215,45 @@ impl ContractRegistry {
         })
     }
 
+    // ---- Determinism hooks ---------------------------------------
+
+    /// Return all devices that introduce host-side non-determinism.
+    ///
+    /// Queries [`super::contract::DeviceContract::non_determinism_sources`]
+    /// on every registered device and collects those with at least
+    /// one source.  The result is sorted by `device_id`.
+    ///
+    /// The caller applies mode-dependent severity; this method is
+    /// policy-free:
+    ///
+    /// | [`crate::boot::types::DeterminismMode`] | Suggested handling |
+    /// |-----------------------------------------|--------------------|
+    /// | `BestEffort`                            | Log as info/note   |
+    /// | `Pinned`                                | Log as warning     |
+    /// | `Strict`                                | Treat as fatal     |
+    pub fn determinism_violations(
+        &self,
+    ) -> Vec<super::types::DeterminismViolation> {
+        let mut out: Vec<super::types::DeterminismViolation> = self
+            .entries
+            .values()
+            .filter_map(|e| {
+                let sources = e.contract.non_determinism_sources();
+                if sources.is_empty() {
+                    None
+                } else {
+                    Some(super::types::DeterminismViolation {
+                        device_id: e.contract.device_id().to_string(),
+                        device_class: e.contract.device_class(),
+                        sources,
+                    })
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+        out
+    }
+
     // ---- Conflict detection --------------------------------------
 
     /// Scan all attached devices' MMIO declarations for overlapping
@@ -543,6 +582,92 @@ mod tests {
         let mut reg = ContractRegistry::new();
         let err = reg.attach("ghost").unwrap_err();
         assert!(matches!(err, ContractError::NotFound { .. }));
+    }
+
+    // ---- Determinism tests ----
+
+    struct NonDetDevice {
+        id: &'static str,
+        sources: Vec<crate::device::types::NonDeterminismSource>,
+    }
+
+    impl DeviceContract for NonDetDevice {
+        fn device_id(&self) -> &str { self.id }
+        fn device_class(&self) -> DeviceClass { DeviceClass::Timer }
+        fn resources(&self) -> ResourceDeclaration { ResourceDeclaration::new() }
+        fn non_determinism_sources(
+            &self,
+        ) -> Vec<crate::device::types::NonDeterminismSource> {
+            self.sources.clone()
+        }
+    }
+
+    fn nd_dev(
+        id: &'static str,
+        sources: &[crate::device::types::NonDeterminismSource],
+    ) -> Box<dyn DeviceContract> {
+        Box::new(NonDetDevice { id, sources: sources.to_vec() })
+    }
+
+    use crate::device::types::NonDeterminismSource;
+
+    #[test]
+    fn determinism_violations_empty_for_all_deterministic() {
+        let mut reg = ContractRegistry::new();
+        reg.register(stub("timer0")).unwrap();
+        reg.attach("timer0").unwrap();
+        assert!(reg.determinism_violations().is_empty());
+    }
+
+    #[test]
+    fn determinism_violations_reports_nondeterministic_device() {
+        let mut reg = ContractRegistry::new();
+        reg.register(nd_dev("rtc", &[NonDeterminismSource::WallClock]))
+            .unwrap();
+        reg.attach("rtc").unwrap();
+        let v = reg.determinism_violations();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].device_id, "rtc");
+        assert_eq!(v[0].sources, vec![NonDeterminismSource::WallClock]);
+    }
+
+    #[test]
+    fn determinism_violations_multi_source() {
+        let mut reg = ContractRegistry::new();
+        reg.register(nd_dev(
+            "nic",
+            &[NonDeterminismSource::HostNetwork, NonDeterminismSource::HostEntropy],
+        ))
+        .unwrap();
+        reg.attach("nic").unwrap();
+        let v = reg.determinism_violations();
+        assert_eq!(v[0].sources.len(), 2);
+    }
+
+    #[test]
+    fn determinism_violations_sorted_by_id() {
+        let mut reg = ContractRegistry::new();
+        reg.register(nd_dev("z-dev", &[NonDeterminismSource::HostNetwork]))
+            .unwrap();
+        reg.register(nd_dev("a-dev", &[NonDeterminismSource::WallClock]))
+            .unwrap();
+        reg.attach("z-dev").unwrap();
+        reg.attach("a-dev").unwrap();
+        let v = reg.determinism_violations();
+        assert_eq!(v[0].device_id, "a-dev");
+        assert_eq!(v[1].device_id, "z-dev");
+    }
+
+    #[test]
+    fn declared_but_not_attached_device_still_checked() {
+        // non_determinism_sources is queried regardless of lifecycle
+        // state — a device in Declared state is still part of the machine.
+        let mut reg = ContractRegistry::new();
+        reg.register(nd_dev("rtc", &[NonDeterminismSource::WallClock]))
+            .unwrap();
+        // Do NOT attach — device stays in Declared.
+        let v = reg.determinism_violations();
+        assert_eq!(v.len(), 1);
     }
 
     // ---- Conflict detection tests ----
