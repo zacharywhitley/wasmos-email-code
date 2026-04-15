@@ -47,8 +47,9 @@ use crate::control;
 use crate::substrate;
 
 use super::types::{
-    CompatibilityDecision, DeviceParticipationEntry, SnapshotClass,
-    SnapshotDescriptor, StateManifest, STATE_SCHEMA_VERSION,
+    CompatibilityDecision, DeterminismClass, DeviceParticipationEntry,
+    ReplayEligibility, SnapshotClass, SnapshotDescriptor, StateManifest,
+    STATE_SCHEMA_VERSION,
 };
 
 // ----------------------------------------------------------------
@@ -185,6 +186,14 @@ pub struct PausedRuntimeInputs {
     /// and pass them through so the state manifest records an
     /// honest picture of what the snapshot actually covers.
     pub device_participation: Vec<DeviceParticipationEntry>,
+    /// Optional id of a finalized [`super::input_log::InputLog`]
+    /// that covers the inputs consumed up to the capture point.
+    /// When `Some`, the resulting state manifest records the
+    /// reference and upgrades its replay eligibility from
+    /// `CheckpointOnly` to `ReplayableWithInputLog` and its
+    /// determinism class from `BestEffort` to
+    /// `ReplayableWithCapturedInputs`.
+    pub input_log_ref: Option<String>,
 }
 
 /// The stored payload of a paused-runtime snapshot.
@@ -346,6 +355,7 @@ impl SnapshotManager {
             pending_events,
             backend_state,
             device_participation,
+            input_log_ref,
         } = inputs;
 
         let mut state_manifest = StateManifest::new(
@@ -355,6 +365,17 @@ impl SnapshotManager {
         );
         for entry in device_participation {
             state_manifest = state_manifest.with_device_participation(entry);
+        }
+
+        // If an input log is attached at capture time, record it
+        // on the manifest and upgrade eligibility + determinism
+        // class per the §19.3 Phase 4 lock-in.
+        if let Some(log_id) = input_log_ref {
+            state_manifest.input_log_refs.push(log_id);
+            state_manifest.replay_eligibility =
+                ReplayEligibility::ReplayableWithInputLog;
+            state_manifest.determinism_class =
+                DeterminismClass::ReplayableWithCapturedInputs;
         }
 
         let descriptor = SnapshotDescriptor {
@@ -521,6 +542,40 @@ impl SnapshotManager {
             .ok_or_else(|| SnapshotError::NotFound {
                 snapshot_id: snapshot_id.into(),
             })
+    }
+
+    /// Attach an input log to an already-captured snapshot.
+    /// Idempotent — attaching the same log id twice is a no-op.
+    ///
+    /// For runtime snapshot classes this upgrades both the
+    /// replay eligibility (to `ReplayableWithInputLog`) and the
+    /// determinism class (to `ReplayableWithCapturedInputs`).
+    /// For pre-execution classes (`ManifestOnly` / `BootReady`)
+    /// the log reference is recorded but eligibility stays
+    /// unchanged — there's no runtime interval for the log to
+    /// cover.  Callers that need the runtime-level upgrade
+    /// should capture against a runtime class instead.
+    pub fn attach_input_log(
+        &mut self,
+        snapshot_id: &str,
+        log_id: impl Into<String>,
+    ) -> Result<(), SnapshotError> {
+        let descriptor = self.descriptors.get_mut(snapshot_id).ok_or_else(|| {
+            SnapshotError::NotFound {
+                snapshot_id: snapshot_id.into(),
+            }
+        })?;
+        let log_id = log_id.into();
+        if !descriptor.state_manifest.input_log_refs.contains(&log_id) {
+            descriptor.state_manifest.input_log_refs.push(log_id);
+        }
+        if descriptor.snapshot_class.is_runtime() {
+            descriptor.state_manifest.replay_eligibility =
+                ReplayEligibility::ReplayableWithInputLog;
+            descriptor.state_manifest.determinism_class =
+                DeterminismClass::ReplayableWithCapturedInputs;
+        }
+        Ok(())
     }
 
     /// Forget a stored snapshot.  Returns `true` if the snapshot
@@ -844,6 +899,7 @@ mod tests {
                     DeviceStateParticipation::RuntimeSnapshotSupported,
                 ),
             ],
+            input_log_ref: None,
         }
     }
 
@@ -990,6 +1046,113 @@ mod tests {
         }
     }
 
+    // ---- Phase 4: input log integration ----
+
+    use super::super::types::ReplayEligibility;
+
+    #[test]
+    fn paused_runtime_capture_without_log_stays_checkpoint_only() {
+        let mut mgr = SnapshotManager::new();
+        let desc = mgr
+            .capture_paused_runtime(
+                "m0",
+                "v86-core",
+                sample_paused_inputs("m0"),
+            )
+            .unwrap();
+        assert_eq!(
+            desc.state_manifest.replay_eligibility,
+            ReplayEligibility::CheckpointOnly
+        );
+        assert!(desc.state_manifest.input_log_refs.is_empty());
+    }
+
+    #[test]
+    fn paused_runtime_capture_with_log_upgrades_eligibility() {
+        let mut mgr = SnapshotManager::new();
+        let mut inputs = sample_paused_inputs("m0");
+        inputs.input_log_ref = Some("input-log-m0-0001".into());
+        let desc = mgr
+            .capture_paused_runtime("m0", "v86-core", inputs)
+            .unwrap();
+        assert_eq!(
+            desc.state_manifest.replay_eligibility,
+            ReplayEligibility::ReplayableWithInputLog
+        );
+        assert_eq!(
+            desc.state_manifest.determinism_class,
+            super::super::types::DeterminismClass::ReplayableWithCapturedInputs
+        );
+        assert_eq!(desc.state_manifest.input_log_refs.len(), 1);
+        assert_eq!(
+            desc.state_manifest.input_log_refs[0],
+            "input-log-m0-0001"
+        );
+    }
+
+    #[test]
+    fn attach_input_log_upgrades_runtime_snapshot() {
+        let mut mgr = SnapshotManager::new();
+        let desc = mgr
+            .capture_paused_runtime(
+                "m0",
+                "v86-core",
+                sample_paused_inputs("m0"),
+            )
+            .unwrap();
+        assert_eq!(
+            desc.state_manifest.replay_eligibility,
+            ReplayEligibility::CheckpointOnly
+        );
+        mgr.attach_input_log(&desc.snapshot_id, "input-log-m0-0001")
+            .unwrap();
+        let upgraded = mgr.descriptor(&desc.snapshot_id).unwrap();
+        assert_eq!(
+            upgraded.state_manifest.replay_eligibility,
+            ReplayEligibility::ReplayableWithInputLog
+        );
+        assert_eq!(upgraded.state_manifest.input_log_refs.len(), 1);
+    }
+
+    #[test]
+    fn attach_input_log_on_boot_ready_records_ref_without_upgrading() {
+        let mut mgr = SnapshotManager::new();
+        let desc = captured_snapshot(&mut mgr, "m0", "v86-core");
+        mgr.attach_input_log(&desc.snapshot_id, "input-log-m0-0001")
+            .unwrap();
+        let updated = mgr.descriptor(&desc.snapshot_id).unwrap();
+        assert_eq!(updated.state_manifest.input_log_refs.len(), 1);
+        // Boot-ready eligibility stays CheckpointOnly — no
+        // runtime interval for the log to cover.
+        assert_eq!(
+            updated.state_manifest.replay_eligibility,
+            ReplayEligibility::CheckpointOnly
+        );
+    }
+
+    #[test]
+    fn attach_input_log_unknown_snapshot_fails() {
+        let mut mgr = SnapshotManager::new();
+        let err = mgr.attach_input_log("ghost", "log-1").unwrap_err();
+        assert!(matches!(err, SnapshotError::NotFound { .. }));
+    }
+
+    #[test]
+    fn attach_input_log_idempotent() {
+        let mut mgr = SnapshotManager::new();
+        let desc = mgr
+            .capture_paused_runtime(
+                "m0",
+                "v86-core",
+                sample_paused_inputs("m0"),
+            )
+            .unwrap();
+        mgr.attach_input_log(&desc.snapshot_id, "log-1").unwrap();
+        mgr.attach_input_log(&desc.snapshot_id, "log-1").unwrap();
+        let updated = mgr.descriptor(&desc.snapshot_id).unwrap();
+        assert_eq!(updated.state_manifest.input_log_refs.len(), 1);
+    }
+
     // ---- device participation propagates into state manifest ----
 
     #[test]
@@ -1019,5 +1182,22 @@ mod tests {
             desc.state_manifest.device_participation[0].device_id,
             "pit"
         );
+    }
+
+    // ---- Phase 4: captured snapshot with input log round-trips ----
+
+    #[test]
+    fn state_manifest_with_input_log_roundtrips_json() {
+        let mut mgr = SnapshotManager::new();
+        let mut inputs = sample_paused_inputs("m0");
+        inputs.input_log_ref = Some("input-log-m0-0042".into());
+        let desc = mgr
+            .capture_paused_runtime("m0", "v86-core", inputs)
+            .unwrap();
+        let json = desc.state_manifest.to_json().unwrap();
+        assert!(json.contains("replayable-with-input-log"));
+        assert!(json.contains("input-log-m0-0042"));
+        let parsed = super::super::StateManifest::from_json(&json).unwrap();
+        assert_eq!(parsed, desc.state_manifest);
     }
 }

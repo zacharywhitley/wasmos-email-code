@@ -55,10 +55,18 @@
 //!   [`SnapshotDescriptor::backend_id`] pins the backend; restore
 //!   refuses mismatches.
 
+pub mod input_log;
 pub mod snapshot;
 pub mod types;
 
-pub use snapshot::{BootReadyPayload, SnapshotError, SnapshotManager};
+pub use input_log::{
+    InputEntry, InputLog, InputLogError, InputLogManager, InputPayload,
+    InputSource, InputSourceKind,
+};
+pub use snapshot::{
+    BootReadyPayload, PausedRuntimeInputs, PausedRuntimePayload, SnapshotError,
+    SnapshotManager,
+};
 pub use types::{
     CompatibilityDecision, CompatibilityOutcome, DeterminismClass,
     DeviceParticipationEntry, DeviceStateParticipation, ReplayEligibility,
