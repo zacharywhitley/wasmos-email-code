@@ -39,8 +39,11 @@
 //! * MMIO/PIO dispatch — Phase 4.
 //! * Accounting exposure to WIT / external callers — Phase 5.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
+use super::accounting::{
+    AccountingReport, LifecycleTransition, TRANSITION_LOG_CAPACITY,
+};
 use super::backend::{BackendOutcome, BackendStopReason, ExecutionBackend};
 use super::dispatch::{AccessWidth, DeviceDispatch, DispatchFault, DispatchRouter};
 use super::events::PendingEvent;
@@ -48,6 +51,7 @@ use super::instance::{
     InstanceManager, MachineInstantiationRequest, SubstrateError,
 };
 use super::resource_map::IoKind;
+use super::snapshot::{SnapshotError, SnapshotHandle, SnapshotMetadata};
 use super::types::{
     FaultClass, FaultReport, LifecycleState, MachineInstanceRecord, RunRequest,
     RunResult, StopReason,
@@ -58,13 +62,15 @@ use super::types::{
 // ----------------------------------------------------------------
 
 /// The execution control surface.  Owns an [`InstanceManager`], a
-/// per-machine backend registry (Phase 3), and a per-machine
+/// per-machine backend registry (Phase 3), a per-machine
 /// [`DispatchRouter`] (Phase 4) for MMIO/PIO dispatch and event
-/// collection.
+/// collection, and a per-machine lifecycle transition log (Phase 5)
+/// for accounting and diagnostics.
 pub struct ExecutionController {
     instances: InstanceManager,
     backends: HashMap<String, Box<dyn ExecutionBackend>>,
     routers: HashMap<String, DispatchRouter>,
+    transition_logs: HashMap<String, VecDeque<LifecycleTransition>>,
 }
 
 impl Default for ExecutionController {
@@ -79,6 +85,7 @@ impl ExecutionController {
             instances: InstanceManager::new(),
             backends: HashMap::new(),
             routers: HashMap::new(),
+            transition_logs: HashMap::new(),
         }
     }
 
@@ -101,6 +108,17 @@ impl ExecutionController {
         let rec = self.instances.instantiate(req)?;
         self.routers
             .insert(rec.machine_id.clone(), DispatchRouter::new(resource_map));
+        self.transition_logs
+            .insert(rec.machine_id.clone(), VecDeque::new());
+        // Instance manager already moved us Declared → Instantiated
+        // internally; synthesize the transition so the log captures
+        // the whole lifecycle from creation onwards.
+        self.record_transition(
+            &rec.machine_id,
+            LifecycleState::Declared,
+            LifecycleState::Instantiated,
+            Some("instantiated"),
+        );
         Ok(rec)
     }
 
@@ -108,7 +126,14 @@ impl ExecutionController {
         &mut self,
         machine_id: &str,
     ) -> Result<MachineInstanceRecord, SubstrateError> {
-        self.instances.load_handoff(machine_id)
+        let rec = self.instances.load_handoff(machine_id)?;
+        self.record_transition(
+            machine_id,
+            LifecycleState::Instantiated,
+            LifecycleState::BootReady,
+            Some("handoff-loaded"),
+        );
+        Ok(rec)
     }
 
     // ---- backend registry ----------------------------------------
@@ -175,9 +200,13 @@ impl ExecutionController {
     ) -> Result<LifecycleState, SubstrateError> {
         let current = self.lifecycle(machine_id)?;
         match current {
-            LifecycleState::Running => self
-                .instances
-                .transition_to(machine_id, LifecycleState::Paused),
+            LifecycleState::Running => {
+                let to = self
+                    .instances
+                    .transition_to(machine_id, LifecycleState::Paused)?;
+                self.record_transition(machine_id, current, to, Some("pause"));
+                Ok(to)
+            }
             LifecycleState::Paused => Ok(LifecycleState::Paused),
             other => Err(SubstrateError::InvalidState {
                 machine_id: machine_id.into(),
@@ -194,9 +223,13 @@ impl ExecutionController {
     ) -> Result<LifecycleState, SubstrateError> {
         let current = self.lifecycle(machine_id)?;
         match current {
-            LifecycleState::Paused => self
-                .instances
-                .transition_to(machine_id, LifecycleState::Running),
+            LifecycleState::Paused => {
+                let to = self
+                    .instances
+                    .transition_to(machine_id, LifecycleState::Running)?;
+                self.record_transition(machine_id, current, to, Some("resume"));
+                Ok(to)
+            }
             LifecycleState::Running => Ok(LifecycleState::Running),
             other => Err(SubstrateError::InvalidState {
                 machine_id: machine_id.into(),
@@ -208,7 +241,9 @@ impl ExecutionController {
 
     /// Reset a machine back to `BootReady`.  Drives the backend's
     /// `reset` hook and then clears accounting + fault state via
-    /// [`InstanceManager::mark_reset`].
+    /// [`InstanceManager::mark_reset`].  Logged as a single
+    /// transition in the Phase 5 log (the intermediate `Resetting`
+    /// state is not recorded separately).
     pub fn reset(
         &mut self,
         machine_id: &str,
@@ -217,17 +252,33 @@ impl ExecutionController {
         if let Some(b) = self.backends.get_mut(machine_id) {
             b.reset();
         }
+        let from = self.lifecycle(machine_id)?;
         let rec = self.instances.mark_reset(machine_id)?;
+        self.record_transition(
+            machine_id,
+            from,
+            rec.lifecycle_state,
+            Some("reset"),
+        );
         Ok(rec.lifecycle_state)
     }
 
     /// Stop a machine.  Terminal transition; backend and dispatch
-    /// router are dropped to release any resources they held.
+    /// router are dropped to release any resources they held.  The
+    /// transition log is kept so the control plane can still call
+    /// [`ExecutionController::accounting_report`] after stop.
     pub fn stop(
         &mut self,
         machine_id: &str,
     ) -> Result<LifecycleState, SubstrateError> {
+        let from = self.lifecycle(machine_id)?;
         let rec = self.instances.mark_stopped(machine_id)?;
+        self.record_transition(
+            machine_id,
+            from,
+            rec.lifecycle_state,
+            Some("stop"),
+        );
         // Drop the backend and router once we're confident the
         // machine is terminal — no further run / step / dispatch
         // calls can reach it.
@@ -359,6 +410,143 @@ impl ExecutionController {
             })
     }
 
+    // ---- Phase 5: accounting + snapshot --------------------------
+
+    /// Return the recorded lifecycle transitions for `machine_id`,
+    /// oldest first.  Up to
+    /// [`super::accounting::TRANSITION_LOG_CAPACITY`] entries.
+    pub fn recent_transitions(
+        &self,
+        machine_id: &str,
+    ) -> Result<Vec<LifecycleTransition>, SubstrateError> {
+        self.transition_logs
+            .get(machine_id)
+            .map(|q| q.iter().cloned().collect())
+            .ok_or_else(|| SubstrateError::NotFound {
+                machine_id: machine_id.into(),
+            })
+    }
+
+    /// Produce an [`AccountingReport`] snapshot of the machine's
+    /// cumulative execution metrics.  See §14.3 and §23.2.7.
+    pub fn accounting_report(
+        &self,
+        machine_id: &str,
+    ) -> Result<AccountingReport, SubstrateError> {
+        let rec = self.instances.get(machine_id).ok_or_else(|| {
+            SubstrateError::NotFound { machine_id: machine_id.into() }
+        })?;
+        let transitions = self
+            .transition_logs
+            .get(machine_id)
+            .map(|q| q.iter().cloned().collect())
+            .unwrap_or_default();
+        Ok(AccountingReport {
+            machine_id: rec.machine_id.clone(),
+            backend_id: rec.backend_id.clone(),
+            lifecycle_state: rec.lifecycle_state,
+            total_steps: rec.accounting_state.steps_executed,
+            total_interrupts: rec.accounting_state.interrupts_delivered,
+            total_faults: rec.accounting_state.faults_raised,
+            virtual_ticks: rec.accounting_state.elapsed_virtual_ticks,
+            last_stop_reason: rec.accounting_state.last_stop_reason,
+            recent_transitions: transitions,
+        })
+    }
+
+    /// Take a snapshot of the machine's backend state.  Phase 5
+    /// ships as a stub — backends default to
+    /// [`SnapshotError::UnsupportedByBackend`].
+    ///
+    /// Machines must be in a non-running, non-terminal state
+    /// (`BootReady`, `Paused`, or `Halted`) before snapshotting —
+    /// live `Running` snapshots would require thread interlocks we
+    /// don't have yet.
+    pub fn snapshot(
+        &mut self,
+        machine_id: &str,
+        snapshot_id: impl Into<String>,
+    ) -> Result<SnapshotHandle, SnapshotError> {
+        let rec = self.instances.get(machine_id).ok_or_else(|| {
+            SnapshotError::BackendError {
+                reason: format!("machine '{machine_id}' not found"),
+            }
+        })?;
+        let state = rec.lifecycle_state;
+        if !matches!(
+            state,
+            LifecycleState::BootReady
+                | LifecycleState::Paused
+                | LifecycleState::Halted
+        ) {
+            return Err(SnapshotError::InvalidState {
+                machine_id: machine_id.into(),
+                state,
+            });
+        }
+        let total_steps = rec.accounting_state.steps_executed;
+        let backend = self.backends.get_mut(machine_id).ok_or_else(|| {
+            SnapshotError::BackendError {
+                reason: format!("no backend registered for '{machine_id}'"),
+            }
+        })?;
+        let backend_id = backend.backend_id().to_string();
+        let bytes = backend.snapshot()?;
+        Ok(SnapshotHandle {
+            metadata: SnapshotMetadata {
+                machine_id: machine_id.into(),
+                snapshot_id: snapshot_id.into(),
+                lifecycle_state: state,
+                total_steps,
+                backend_id,
+                notes: Vec::new(),
+            },
+            bytes,
+        })
+    }
+
+    /// Restore a machine from a previously-captured snapshot.  Same
+    /// stub behaviour as [`ExecutionController::snapshot`].  Refuses
+    /// cross-backend restores.
+    pub fn restore(
+        &mut self,
+        machine_id: &str,
+        handle: &SnapshotHandle,
+    ) -> Result<(), SnapshotError> {
+        let rec = self.instances.get(machine_id).ok_or_else(|| {
+            SnapshotError::BackendError {
+                reason: format!("machine '{machine_id}' not found"),
+            }
+        })?;
+        let state = rec.lifecycle_state;
+        if !matches!(
+            state,
+            LifecycleState::BootReady
+                | LifecycleState::Paused
+                | LifecycleState::Halted
+        ) {
+            return Err(SnapshotError::InvalidState {
+                machine_id: machine_id.into(),
+                state,
+            });
+        }
+        let backend = self.backends.get_mut(machine_id).ok_or_else(|| {
+            SnapshotError::BackendError {
+                reason: format!("no backend registered for '{machine_id}'"),
+            }
+        })?;
+        if backend.backend_id() != handle.metadata.backend_id {
+            return Err(SnapshotError::InvalidSnapshot {
+                reason: format!(
+                    "snapshot backend '{}' does not match registered backend '{}'",
+                    handle.metadata.backend_id,
+                    backend.backend_id(),
+                ),
+            });
+        }
+        backend.restore(&handle.bytes)
+    }
+
     /// Return a snapshot of the machine's current record.
     pub fn query_state(
         &self,
@@ -439,6 +627,36 @@ impl ExecutionController {
         Ok(())
     }
 
+    /// Append a lifecycle transition to the per-machine ring buffer.
+    /// Silently drops transitions for machines that don't have a log
+    /// (e.g. stopped machines whose log was already cleared) — the
+    /// common path always has a log because `instantiate` creates
+    /// one.
+    fn record_transition(
+        &mut self,
+        machine_id: &str,
+        from: LifecycleState,
+        to: LifecycleState,
+        note: Option<&str>,
+    ) {
+        let at_step = self
+            .instances
+            .get(machine_id)
+            .map(|r| r.accounting_state.steps_executed)
+            .unwrap_or(0);
+        let Some(log) = self.transition_logs.get_mut(machine_id) else {
+            return;
+        };
+        let mut tx = LifecycleTransition::new(from, to, at_step);
+        if let Some(n) = note {
+            tx = tx.with_note(n);
+        }
+        log.push_back(tx);
+        while log.len() > TRANSITION_LOG_CAPACITY {
+            log.pop_front();
+        }
+    }
+
     /// Transition into `Running` from `BootReady` / `Paused`, or
     /// accept that the machine is already `Running` (continuation
     /// of a prior yielded run).
@@ -447,8 +665,15 @@ impl ExecutionController {
         match current {
             LifecycleState::Running => Ok(()),
             LifecycleState::BootReady | LifecycleState::Paused => {
-                self.instances
+                let to = self
+                    .instances
                     .transition_to(machine_id, LifecycleState::Running)?;
+                self.record_transition(
+                    machine_id,
+                    current,
+                    to,
+                    Some("run-entry"),
+                );
                 Ok(())
             }
             other => Err(SubstrateError::InvalidState {
@@ -525,6 +750,7 @@ impl ExecutionController {
         }
 
         // Lifecycle transition (only if different from current).
+        let mut transition_log_entry: Option<(LifecycleState, LifecycleState, &'static str)> = None;
         if rec.lifecycle_state != target_state {
             if !rec.lifecycle_state.can_transition_to(target_state) {
                 return Err(SubstrateError::InvalidTransition {
@@ -533,10 +759,18 @@ impl ExecutionController {
                     to: target_state,
                 });
             }
+            let from = rec.lifecycle_state;
             rec.lifecycle_state = target_state;
+            let note = match stop_reason {
+                StopReason::GuestShutdown => "shutdown",
+                StopReason::GuestReboot => "reboot",
+                StopReason::Faulted => "fault",
+                _ => "transition",
+            };
+            transition_log_entry = Some((from, target_state, note));
         }
 
-        Ok(RunResult {
+        let result = RunResult {
             machine_id: machine_id.into(),
             cpu_id: 0,
             stop_reason,
@@ -544,7 +778,14 @@ impl ExecutionController {
             events_processed: outcome.events_processed,
             new_state: rec.lifecycle_state,
             fault,
-        })
+        };
+
+        // Record the transition after dropping the record borrow.
+        if let Some((from, to, note)) = transition_log_entry {
+            self.record_transition(machine_id, from, to, Some(note));
+        }
+
+        Ok(result)
     }
 }
 
@@ -1201,6 +1442,204 @@ mod tests {
             ctrl.pio_read("m0", 0x40, AccessWidth::Byte),
             Err(SubstrateError::NotFound { .. })
         ));
+    }
+
+    // ---- Phase 5: accounting + transition log + snapshot stubs ----
+
+    use crate::substrate::accounting::TRANSITION_LOG_CAPACITY;
+    use crate::substrate::snapshot::{SnapshotError, SnapshotHandle, SnapshotMetadata};
+
+    #[test]
+    fn transition_log_captures_full_boot_sequence() {
+        let mut ctrl = controller_with(Box::new(ScriptedBackend::with(vec![
+            BackendOutcome::waiting(),
+        ])));
+        ctrl.run(RunRequest::unbounded("m0")).unwrap();
+        let log = ctrl.recent_transitions("m0").unwrap();
+        assert_eq!(log.len(), 3);
+        assert_eq!(log[0].from, LifecycleState::Declared);
+        assert_eq!(log[0].to, LifecycleState::Instantiated);
+        assert_eq!(log[0].note.as_deref(), Some("instantiated"));
+        assert_eq!(log[1].from, LifecycleState::Instantiated);
+        assert_eq!(log[1].to, LifecycleState::BootReady);
+        assert_eq!(log[1].note.as_deref(), Some("handoff-loaded"));
+        assert_eq!(log[2].from, LifecycleState::BootReady);
+        assert_eq!(log[2].to, LifecycleState::Running);
+        assert_eq!(log[2].note.as_deref(), Some("run-entry"));
+    }
+
+    #[test]
+    fn transition_log_captures_pause_resume_cycle() {
+        let mut ctrl = controller_with(Box::new(ScriptedBackend::with(vec![
+            BackendOutcome::waiting(),
+            BackendOutcome::waiting(),
+        ])));
+        ctrl.run(RunRequest::unbounded("m0")).unwrap();
+        ctrl.pause("m0").unwrap();
+        ctrl.resume("m0").unwrap();
+        ctrl.run(RunRequest::unbounded("m0")).unwrap();
+        let notes: Vec<_> = ctrl
+            .recent_transitions("m0")
+            .unwrap()
+            .into_iter()
+            .filter_map(|t| t.note)
+            .collect();
+        assert!(notes.contains(&"pause".to_string()));
+        assert!(notes.contains(&"resume".to_string()));
+    }
+
+    #[test]
+    fn transition_log_captures_shutdown() {
+        let mut ctrl = controller_with(Box::new(ScriptedBackend::with(vec![
+            BackendOutcome::guest_shutdown(),
+        ])));
+        ctrl.run(RunRequest::unbounded("m0")).unwrap();
+        let log = ctrl.recent_transitions("m0").unwrap();
+        let last = log.last().unwrap();
+        assert_eq!(last.from, LifecycleState::Running);
+        assert_eq!(last.to, LifecycleState::Halted);
+        assert_eq!(last.note.as_deref(), Some("shutdown"));
+    }
+
+    #[test]
+    fn transition_log_captures_fault() {
+        let fr = FaultReport::new(
+            FaultClass::IllegalInstruction,
+            "m0",
+            LifecycleState::Running,
+            "opcode 0xFF",
+        );
+        let mut ctrl = controller_with(Box::new(ScriptedBackend::with(vec![
+            BackendOutcome::fault(fr),
+        ])));
+        ctrl.run(RunRequest::unbounded("m0")).unwrap();
+        let log = ctrl.recent_transitions("m0").unwrap();
+        let last = log.last().unwrap();
+        assert_eq!(last.to, LifecycleState::Faulted);
+        assert_eq!(last.note.as_deref(), Some("fault"));
+    }
+
+    #[test]
+    fn transition_log_captures_reset_as_single_entry() {
+        let mut ctrl = controller_with(Box::new(ScriptedBackend::with(vec![
+            BackendOutcome::waiting(),
+        ])));
+        ctrl.run(RunRequest::unbounded("m0")).unwrap();
+        ctrl.pause("m0").unwrap();
+        ctrl.reset("m0").unwrap();
+        let log = ctrl.recent_transitions("m0").unwrap();
+        let reset_entries: Vec<_> = log
+            .iter()
+            .filter(|t| t.note.as_deref() == Some("reset"))
+            .collect();
+        assert_eq!(reset_entries.len(), 1);
+        assert_eq!(reset_entries[0].to, LifecycleState::BootReady);
+    }
+
+    #[test]
+    fn transition_log_bounded_to_capacity() {
+        let outcomes: Vec<_> = (0..250)
+            .map(|_| BackendOutcome::waiting())
+            .collect();
+        let mut ctrl = controller_with(Box::new(ScriptedBackend::with(outcomes)));
+        ctrl.run(RunRequest::unbounded("m0")).unwrap();
+        for _ in 0..100 {
+            ctrl.pause("m0").unwrap();
+            ctrl.run(RunRequest::unbounded("m0")).unwrap();
+        }
+        let log = ctrl.recent_transitions("m0").unwrap();
+        assert_eq!(log.len(), TRANSITION_LOG_CAPACITY);
+    }
+
+    // ---- AccountingReport ----
+
+    #[test]
+    fn accounting_report_projects_record_state() {
+        let mut ctrl = controller_with(Box::new(ScriptedBackend::with(vec![
+            BackendOutcome::budget_exhausted(1500),
+        ])));
+        ctrl.run(RunRequest::with_steps("m0", 1500)).unwrap();
+
+        let report = ctrl.accounting_report("m0").unwrap();
+        assert_eq!(report.machine_id, "m0");
+        assert_eq!(report.backend_id, "v86-core");
+        assert_eq!(report.lifecycle_state, LifecycleState::Running);
+        assert_eq!(report.total_steps, 1500);
+        assert_eq!(
+            report.last_stop_reason,
+            Some(StopReason::BudgetExhausted)
+        );
+        assert!(report
+            .recent_transitions
+            .iter()
+            .any(|t| t.note.as_deref() == Some("run-entry")));
+    }
+
+    #[test]
+    fn accounting_report_unknown_machine_fails() {
+        let ctrl = ExecutionController::new();
+        assert!(matches!(
+            ctrl.accounting_report("ghost"),
+            Err(SubstrateError::NotFound { .. })
+        ));
+    }
+
+    // ---- Snapshot stubs ----
+
+    #[test]
+    fn snapshot_returns_unsupported_for_null_backend() {
+        let mut ctrl = controller_with(Box::new(NullBackend));
+        let err = ctrl.snapshot("m0", "snap0").unwrap_err();
+        match err {
+            SnapshotError::UnsupportedByBackend { backend_id } => {
+                assert_eq!(backend_id, "null");
+            }
+            other => panic!("expected UnsupportedByBackend, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn snapshot_refuses_running_state() {
+        let mut ctrl = controller_with(Box::new(ScriptedBackend::with(vec![
+            BackendOutcome::waiting(),
+        ])));
+        ctrl.run(RunRequest::unbounded("m0")).unwrap();
+        let err = ctrl.snapshot("m0", "snap0").unwrap_err();
+        assert!(matches!(err, SnapshotError::InvalidState { .. }));
+    }
+
+    #[test]
+    fn snapshot_accepts_paused_state() {
+        let mut ctrl = controller_with(Box::new(ScriptedBackend::with(vec![
+            BackendOutcome::waiting(),
+        ])));
+        ctrl.run(RunRequest::unbounded("m0")).unwrap();
+        ctrl.pause("m0").unwrap();
+        let err = ctrl.snapshot("m0", "snap0").unwrap_err();
+        assert!(matches!(err, SnapshotError::UnsupportedByBackend { .. }));
+    }
+
+    #[test]
+    fn restore_refuses_cross_backend_handle() {
+        let mut ctrl = controller_with(Box::new(NullBackend));
+        let bogus = SnapshotHandle {
+            metadata: SnapshotMetadata {
+                machine_id: "m0".into(),
+                snapshot_id: "snap0".into(),
+                lifecycle_state: LifecycleState::BootReady,
+                total_steps: 0,
+                backend_id: "v86-core".into(),
+                notes: vec![],
+            },
+            bytes: vec![],
+        };
+        let err = ctrl.restore("m0", &bogus).unwrap_err();
+        match err {
+            SnapshotError::InvalidSnapshot { reason } => {
+                assert!(reason.contains("does not match"));
+            }
+            other => panic!("expected InvalidSnapshot, got {other:?}"),
+        }
     }
 
     // ---- deterministic run request ----

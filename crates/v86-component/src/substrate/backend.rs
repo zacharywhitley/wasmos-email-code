@@ -21,6 +21,7 @@
 //!   the controller contract.
 
 use super::events::PendingEvent;
+use super::snapshot::SnapshotError;
 use super::types::{FaultReport, RunRequest};
 
 // ----------------------------------------------------------------
@@ -204,6 +205,37 @@ pub trait ExecutionBackend: Send {
     fn deliver_events(&mut self, events: Vec<PendingEvent>) {
         let _ = events;
     }
+
+    /// Stable id of this backend (e.g. `"v86-core"`).  Used for
+    /// diagnostics, snapshot metadata, and cross-backend
+    /// compatibility checks.  Default implementation returns
+    /// `"unknown"` — Phase 5+ backends should override.
+    fn backend_id(&self) -> &'static str {
+        "unknown"
+    }
+
+    /// Produce a backend-defined snapshot of current machine state.
+    ///
+    /// Default implementation returns
+    /// [`SnapshotError::UnsupportedByBackend`] — snapshot support
+    /// is opt-in per backend and entirely deferred in v1 (§16).
+    fn snapshot(&mut self) -> Result<Vec<u8>, SnapshotError> {
+        Err(SnapshotError::UnsupportedByBackend {
+            backend_id: self.backend_id().to_string(),
+        })
+    }
+
+    /// Restore backend state from bytes previously produced by
+    /// [`ExecutionBackend::snapshot`].
+    ///
+    /// Default implementation returns
+    /// [`SnapshotError::UnsupportedByBackend`].
+    fn restore(&mut self, bytes: &[u8]) -> Result<(), SnapshotError> {
+        let _ = bytes;
+        Err(SnapshotError::UnsupportedByBackend {
+            backend_id: self.backend_id().to_string(),
+        })
+    }
 }
 
 // ----------------------------------------------------------------
@@ -229,6 +261,10 @@ impl ExecutionBackend for NullBackend {
     }
 
     fn reset(&mut self) {}
+
+    fn backend_id(&self) -> &'static str {
+        "null"
+    }
 }
 
 // ----------------------------------------------------------------

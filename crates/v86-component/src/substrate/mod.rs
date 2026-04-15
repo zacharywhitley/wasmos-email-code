@@ -53,14 +53,17 @@
 //!   [`FaultReport`] / [`RunResult`] (always 0 in v1).  Implementation
 //!   stays strictly single-core.
 
+pub mod accounting;
 pub mod backend;
 pub mod dispatch;
 pub mod events;
 pub mod executor;
 pub mod instance;
 pub mod resource_map;
+pub mod snapshot;
 pub mod types;
 
+pub use accounting::{AccountingReport, LifecycleTransition, TRANSITION_LOG_CAPACITY};
 pub use backend::{BackendOutcome, BackendStopReason, ExecutionBackend, NullBackend};
 pub use dispatch::{
     AccessWidth, DeviceDispatch, DispatchContext, DispatchError, DispatchFault,
@@ -74,6 +77,7 @@ pub use instance::{
 pub use resource_map::{
     IoKind, IoRange, IrqBinding, MemoryRegion, MemoryRegionKind, ResourceMap,
 };
+pub use snapshot::{SnapshotError, SnapshotHandle, SnapshotMetadata};
 pub use types::{
     AccountingState, BudgetKind, ExecutionConfig, FaultClass, FaultReport,
     LifecycleState, MachineInstanceRecord, ResetPolicy, RunRequest, RunResult,
