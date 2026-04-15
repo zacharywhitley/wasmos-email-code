@@ -55,8 +55,10 @@
 //!   [`SnapshotDescriptor::backend_id`] pins the backend; restore
 //!   refuses mismatches.
 
+pub mod snapshot;
 pub mod types;
 
+pub use snapshot::{BootReadyPayload, SnapshotError, SnapshotManager};
 pub use types::{
     CompatibilityDecision, CompatibilityOutcome, DeterminismClass,
     DeviceParticipationEntry, DeviceStateParticipation, ReplayEligibility,
