@@ -57,8 +57,14 @@
 //! * **19.5 Multi-machine**: API shape takes `machine_id`
 //!   everywhere; v1 behaviour is single-machine.
 
+pub mod resolver;
 pub mod types;
 
+pub use resolver::{
+    resolve, resolve_artifacts, resolve_machine_id, resolve_profile, resolve_provider,
+    validate_schema, normalize_devices, NormalizedDevice, ResolvedProvider,
+    ResolvedSpec, ResolverError,
+};
 pub use types::{
     ArtifactHashEntry, ArtifactRef, ArtifactSourceRef, AssemblyPlan,
     BootSelection, CapabilityPolicy, ControlState, DeterminismPolicy, DeviceSpec,
