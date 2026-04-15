@@ -198,6 +198,14 @@ enum SlotState {
     /// Both halves established; bytes flow in both directions
     /// through the wasip2 byte-shuffle.
     Active(u16, ActiveConnection),
+    /// wasi:http fast-path for plaintext HTTP (port 80).  No
+    /// upstream TCP connection is opened.  The gateway buffers
+    /// the guest's request bytes until the HTTP header block is
+    /// complete, issues a single `wasi:http/outgoing-handler`
+    /// call, then drains the serialised HTTP/1.1 response into
+    /// smoltcp's send buffer.  Falls back to `Streaming` (or
+    /// wasip2 `Active`) if the fast-path returns `None`.
+    HttpFastPath(u16, HttpFastPathState),
     /// Wasip3 streaming proxy mode: the gateway walks the phased
     /// state machine in `tcp_gateway_p3::StreamHandle` one tick
     /// at a time.  `drive_streaming_slot` buffers guest request
@@ -212,6 +220,24 @@ enum SlotState {
     Streaming(u16, StreamingState),
 }
 
+/// Per-slot state for the wasi:http fast-path.
+struct HttpFastPathState {
+    original_dst_ip: [u8; 4],
+    /// Accumulated request bytes from smoltcp.
+    request: Vec<u8>,
+    /// Serialised HTTP/1.1 response bytes, populated after the
+    /// wasi:http call completes.  Drained into smoltcp on each tick.
+    response: std::collections::VecDeque<u8>,
+    /// True once the response has been populated (or the fast-path
+    /// gave up and we need to abort).
+    response_ready: bool,
+    /// True if the fast-path failed — slot will abort the smoltcp
+    /// socket and release on the next tick.
+    failed: bool,
+    /// True once we've called `socket.close()` to forward FIN.
+    smoltcp_closed: bool,
+}
+
 impl SlotState {
     /// Listening port, if the slot is currently handling a
     /// destination port.  Used by the egress rewriter to map
@@ -222,6 +248,7 @@ impl SlotState {
             SlotState::Listening(p) => Some(*p),
             SlotState::Connecting(p, _) => Some(*p),
             SlotState::Active(p, _) => Some(*p),
+            SlotState::HttpFastPath(p, _) => Some(*p),
             #[cfg(target_env = "p3")]
             SlotState::Streaming(p, _) => Some(*p),
         }
@@ -233,6 +260,7 @@ impl SlotState {
         match self {
             SlotState::Connecting(_, pc) => Some(pc.remote_ip),
             SlotState::Active(_, conn) => Some(conn.remote_ip),
+            SlotState::HttpFastPath(_, s) => Some(s.original_dst_ip),
             #[cfg(target_env = "p3")]
             SlotState::Streaming(_, s) => Some(s.original_dst_ip),
             _ => None,
@@ -679,6 +707,34 @@ fn drive_slot(state: &mut State, idx: usize) {
             _ => original_dst_port,
         };
 
+        // HTTP fast-path: port 80, plaintext HTTP/1.x.  Buffer the
+        // request first; the actual wasi:http call happens inside
+        // `drive_http_fast_path_slot` once the header block is
+        // complete.  Disabled by `V86_TCP_HTTP_FAST_PATH=0`.
+        if original_dst_port == 80
+            && std::env::var("V86_TCP_HTTP_FAST_PATH").as_deref() != Ok("0")
+        {
+            eprintln!(
+                "tcp-gw: slot {idx} accepted, entering HTTP fast-path for {}.{}.{}.{}:80",
+                original_dst_ip[0],
+                original_dst_ip[1],
+                original_dst_ip[2],
+                original_dst_ip[3],
+            );
+            state.slots[idx].state = SlotState::HttpFastPath(
+                listen_port,
+                HttpFastPathState {
+                    original_dst_ip,
+                    request: Vec::with_capacity(4096),
+                    response: std::collections::VecDeque::new(),
+                    response_ready: false,
+                    failed: false,
+                    smoltcp_closed: false,
+                },
+            );
+            return;
+        }
+
         // On wasip3 builds the streaming proxy is the default.
         // Explicit opt-out via `V86_TCP_BACKEND=wasip2` falls
         // through to the legacy wasi 0.2 Connecting/Active path
@@ -810,7 +866,24 @@ fn drive_slot(state: &mut State, idx: usize) {
         }
     }
 
-    // 4. Streaming (wasip3 path): drive the phased state machine
+    // 4. HttpFastPath: buffer request bytes, call wasi:http once
+    //    the headers are complete, then drain the response.
+    if matches!(state.slots[idx].state, SlotState::HttpFastPath(_, _)) {
+        let mut should_release = false;
+        drive_http_fast_path_slot(state, idx, &mut should_release);
+        if matches!(
+            state.sockets.get::<tcp::Socket>(state.slots[idx].handle).state(),
+            tcp::State::Closed | tcp::State::TimeWait
+        ) {
+            should_release = true;
+        }
+        if should_release {
+            eprintln!("tcp-gw: slot {idx} HttpFastPath closed, releasing");
+            state.release_slot(idx);
+        }
+    }
+
+    // 5. Streaming (wasip3 path): drive the phased state machine
     //    in StreamHandle one tick at a time — buffer request
     //    bytes, fire start_send, then stream response chunks
     //    into smoltcp.  See `drive_streaming_slot` for details.
@@ -1036,6 +1109,110 @@ fn shuffle_slot(state: &mut State, idx: usize, should_release: &mut bool) {
 #[cfg(not(target_arch = "wasm32"))]
 fn shuffle_slot(_state: &mut State, _idx: usize, _should_release: &mut bool) {
     // host stub — no wasi side
+}
+
+/// Per-tick driver for the wasi:http fast-path.
+///
+/// Three phases per slot:
+///
+///   1. **Buffering**: drain smoltcp's recv buffer into
+///      `fp.request` until `http_fast_path::detect` returns
+///      `Some(_)` (headers complete) or the guest half-closes.
+///   2. **Execute**: call `http_fast_path::execute` once to issue
+///      the wasi:http request and serialize the response.  If the
+///      fast-path returns `None` (unsupported request, network
+///      error) the slot is marked `failed` and the socket is
+///      aborted so the guest sees RST.
+///   3. **Drain**: push bytes from `fp.response` into smoltcp's
+///      send buffer with the usual NE2000 ring back-pressure, then
+///      close when the last byte is flushed.
+fn drive_http_fast_path_slot(state: &mut State, idx: usize, should_release: &mut bool) {
+    let (port, mut fp) =
+        match std::mem::replace(&mut state.slots[idx].state, SlotState::Idle) {
+            SlotState::HttpFastPath(p, s) => (p, s),
+            other => {
+                state.slots[idx].state = other;
+                return;
+            }
+        };
+
+    let socket = state.sockets.get_mut::<tcp::Socket>(state.slots[idx].handle);
+
+    // Phase 1: buffer request bytes until the header block is complete.
+    if !fp.response_ready && !fp.failed && socket.can_recv() {
+        let mut tmp = [0u8; 4096];
+        if let Ok(n) = socket.recv_slice(&mut tmp) {
+            if n > 0 {
+                fp.request.extend_from_slice(&tmp[..n]);
+            }
+        }
+    }
+
+    // Phase 2: once detect() fires (or guest half-closes), execute.
+    let guest_half_closed = matches!(socket.state(), tcp::State::CloseWait);
+    if !fp.response_ready && !fp.failed {
+        let ready = super::http_fast_path::detect(&fp.request).is_some() || guest_half_closed;
+        if ready {
+            match super::http_fast_path::detect(&fp.request) {
+                Some(req) => {
+                    match super::http_fast_path::execute(&req) {
+                        Some(resp_bytes) => {
+                            fp.response.extend(resp_bytes.into_iter());
+                            fp.response_ready = true;
+                        }
+                        None => {
+                            eprintln!(
+                                "tcp-gw: slot {idx} HTTP fast-path returned None, aborting"
+                            );
+                            fp.failed = true;
+                        }
+                    }
+                }
+                None => {
+                    // Guest half-closed but request wasn't valid HTTP — abort.
+                    eprintln!(
+                        "tcp-gw: slot {idx} HTTP fast-path: request not HTTP after guest close, aborting"
+                    );
+                    fp.failed = true;
+                }
+            }
+        }
+    }
+
+    if fp.failed {
+        socket.abort();
+        *should_release = true;
+        return;
+    }
+
+    // Phase 3: drain response into smoltcp send buffer.
+    const RING_HEADROOM_BYTES: usize = 2 * 1024;
+    if fp.response_ready {
+        while socket.may_send() && !fp.response.is_empty() {
+            let space = socket.send_capacity().saturating_sub(socket.send_queue());
+            if space == 0 {
+                break;
+            }
+            if crate::ne2k_pci::rx_ring_free_bytes() < RING_HEADROOM_BYTES {
+                break;
+            }
+            let n = fp.response.len().min(space);
+            let chunk: Vec<u8> = fp.response.drain(..n).collect();
+            if let Err(e) = socket.send_slice(&chunk) {
+                eprintln!("tcp-gw: slot {idx} HTTP fast-path send_slice err: {e:?}");
+                break;
+            }
+        }
+
+        // Close once all bytes are flushed into the send queue.
+        if fp.response.is_empty() && !fp.smoltcp_closed && socket.send_queue() == 0 {
+            eprintln!("tcp-gw: slot {idx} HTTP fast-path response drained, closing");
+            socket.close();
+            fp.smoltcp_closed = true;
+        }
+    }
+
+    state.slots[idx].state = SlotState::HttpFastPath(port, fp);
 }
 
 /// Per-tick driver for the wasip3 streaming proxy.  Walks the

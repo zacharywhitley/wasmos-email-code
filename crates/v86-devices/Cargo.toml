@@ -45,3 +45,10 @@ smoltcp = { version = "0.13", default-features = false, features = [
     "proto-ipv4",
     "socket-tcp",
 ] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# wstd is used by http_fast_path.rs to issue wasi:http requests from
+# the TCP gateway when the guest opens a plaintext HTTP connection.
+# Only available on wasm32 — the non-wasm stub in http_fast_path.rs
+# returns None without calling any wstd functions.
+wstd = "0.6"
