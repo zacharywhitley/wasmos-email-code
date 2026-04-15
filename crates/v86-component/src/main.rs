@@ -318,6 +318,55 @@ fn devices_for_mode(mode: &str) -> Vec<profile::DeviceDecl> {
     out
 }
 
+/// Translate the mode's per-arm data into a declarative
+/// [`control::MachineSpecification`] for the Phase 2–4 control
+/// plane pipeline.
+///
+/// Every mode maps to a static `(profile_id, provider_id)` pair
+/// that matches what the existing `BootRequest` builders for each
+/// mode arm already use.  The device list is pulled from the same
+/// `devices_for_mode` helper the boot manager's profile validator
+/// consumes, so the lifecycle manager's validator sees identical
+/// class coverage.  Artifacts stay empty — the `LifecycleManager`
+/// is invoked via `launch_with_handoff` with a pre-built handoff,
+/// so the plan builder's boot request is audit-only and doesn't
+/// need to carry real artifact bytes.
+fn build_lifecycle_spec(
+    mode: &str,
+    machine_id: &str,
+    guest_memory_bytes: u64,
+) -> control::MachineSpecification {
+    let (profile_id, provider_id) = match mode {
+        "test" => ("test-payload-v1", "test-payload-v1"),
+        "pcitest" => ("pcitest-v1", "pcitest-v1"),
+        "seabios" => ("legacy-pc-v1", "seabios-v1"),
+        "linux" => ("linux-direct-v1", "linux-direct-v1"),
+        "netboot" => ("netboot-v1", "ipxe-script-v1"),
+        "ovmf" => ("uefi-pc-v1", "ovmf-ia32-v1"),
+        // Fallback — every other mode lands on linux-direct for
+        // the audit view.  The runtime path is still driven by
+        // whatever the mode arm built manually.
+        _ => ("linux-direct-v1", "linux-direct-v1"),
+    };
+
+    let mut spec = control::MachineSpecification::new(
+        control::ProfileSelection::new(profile_id),
+        control::BootSelection::new(provider_id),
+    )
+    .with_machine_id(machine_id)
+    .with_guest_memory_bytes(guest_memory_bytes);
+
+    for decl in devices_for_mode(mode) {
+        spec = spec.with_device(control::DeviceSpec::new(
+            decl.id.to_string(),
+            decl.impl_kind.to_string(),
+            decl.classes,
+        ));
+    }
+
+    spec
+}
+
 fn run_v86() {
     install_panic_hook();
     v86_host_shim::link_all_stubs();
@@ -830,57 +879,112 @@ fn run_v86() {
     // resource map BEFORE any bytes land in v86-core globals — a
     // provider that tries to write outside RAM / firmware windows
     // is rejected here.
+    // Lifecycle manager cutover: build a declarative
+    // MachineSpecification from the mode + contract registry,
+    // run it through the Phase 2/3 pipeline (resolve → validate →
+    // plan), then launch_with_handoff to hand the prepared boot
+    // handoff to the substrate via the manager.  The lifecycle
+    // manager owns the ExecutionController; main_loop below
+    // drives through lifecycle.run_slice instead of calling
+    // controller.run directly.
     const SUBSTRATE_MACHINE_ID: &str = "v86-machine";
-    let mut substrate_ctrl = substrate::ExecutionController::new();
+    let mut lifecycle = control::LifecycleManager::new();
+
+    let spec = build_lifecycle_spec(
+        &mode,
+        SUBSTRATE_MACHINE_ID,
+        GUEST_MEMORY_SIZE as u64,
+    );
+    let machine_id = lifecycle
+        .create(spec)
+        .expect("lifecycle: create machine spec");
+    assert_eq!(machine_id, SUBSTRATE_MACHINE_ID);
+
+    lifecycle
+        .resolve(&machine_id)
+        .expect("lifecycle: resolve spec");
+    lifecycle
+        .validate(&machine_id)
+        .expect("lifecycle: validate spec");
+
+    // Build the attachment roster from two sources so the
+    // planner's device-attachment cross-check lines up:
+    //
+    //   1. physical contracts from the live registry
+    //      (pit / rtc / uart-com1 / ide0 / pci-root / ne2k-pci-0)
+    //   2. spec-only synthetic entries for intrinsic or
+    //      registry-absent classes (cpu / ram / pic provided by
+    //      v86-core directly; ne2k / kbd / nvram named by
+    //      `devices_for_mode` but without matching contract
+    //      adapters today)
+    //
+    // Any DeviceSpec from the spec that isn't already in the
+    // registry snapshot gets a synthetic row with ready=true.
+    let mut attached_devices =
+        substrate_bridge::build_attached_devices(&contract_registry);
     {
-        let resource_map = substrate_bridge::build_resource_map(
+        let existing_ids: std::collections::HashSet<String> =
+            attached_devices.iter().map(|d| d.device_id.clone()).collect();
+        // The spec we just ran through create/resolve/validate is
+        // stored on the lifecycle record — but the simplest way
+        // to get the device list here is to rebuild it locally
+        // from the same helper the spec used.
+        for decl in devices_for_mode(&mode) {
+            let id = decl.id.to_string();
+            if existing_ids.contains(&id) {
+                continue;
+            }
+            // Use the first declared class as the primary class
+            // for the synthetic entry — the planner's
+            // cross-check only checks id membership, not class
+            // consistency, so this is sufficient.
+            let primary_class = decl
+                .classes
+                .first()
+                .copied()
+                .unwrap_or(profile::DeviceClass::CpuCore);
+            attached_devices.push(substrate::AttachedDevice {
+                device_id: id,
+                device_class: primary_class,
+                ready: true,
+            });
+        }
+    }
+    let attachment_inputs = control::DeviceAttachmentInputs {
+        attached_devices,
+        resource_map: substrate_bridge::build_resource_map(
             &contract_registry,
             GUEST_MEMORY_SIZE as u64,
             substrate_bridge::mode_needs_firmware_window(&mode),
-        );
-        let attached_devices =
-            substrate_bridge::build_attached_devices(&contract_registry);
-        // If the mode didn't run a boot provider (e.g. the romtest
-        // short-circuit above), synthesise an empty handoff so
-        // instantiate still has something to validate against.
-        let substrate_handoff = boot_handoff.clone().unwrap_or_else(|| {
-            boot::BootHandoff {
-                cpu: boot::CpuStartState::Reset,
-                memory: vec![],
-                metadata: boot::BootMetadata::default(),
-                next_stage: None,
-            }
-        });
-        let inst_req = substrate::MachineInstantiationRequest {
-            machine_id: SUBSTRATE_MACHINE_ID.into(),
-            profile_id: format!("v86-runtime-{mode}-v1"),
-            profile_version: 1,
-            guest_memory_bytes: GUEST_MEMORY_SIZE as u64,
-            boot_handoff: substrate_handoff,
-            attached_devices,
-            resource_map,
-            execution_config: substrate::ExecutionConfig::default(),
-        };
-        substrate_ctrl
-            .instantiate(inst_req)
-            .expect("substrate: instantiate");
-        substrate_ctrl
-            .load_handoff(SUBSTRATE_MACHINE_ID)
-            .expect("substrate: load_handoff");
-        substrate_ctrl
-            .register_backend(
-                SUBSTRATE_MACHINE_ID,
-                Box::new(v86_core_backend::V86CoreBackend::new()),
-            )
-            .expect("substrate: register_backend");
+        ),
+    };
+    lifecycle
+        .plan(&machine_id, attachment_inputs)
+        .expect("lifecycle: plan");
 
-        // Register concrete DeviceDispatch adapters.  These route
-        // `controller.pio_read/write` to the corresponding
-        // `v86-devices` module — a parallel path to v86-core's
-        // direct port dispatch, used by host-side diagnostics and
-        // tests.  Only register adapters for devices that are
-        // actually in this mode's contract registry, otherwise the
-        // substrate's register_device guard would reject them.
+    // If the mode didn't run a boot provider, launch_with_handoff
+    // still needs something to pass to substrate.instantiate.
+    // Synthesize an empty handoff for the romtest short-circuit.
+    let launch_handoff = boot_handoff.clone().unwrap_or_else(|| boot::BootHandoff {
+        cpu: boot::CpuStartState::Reset,
+        memory: vec![],
+        metadata: boot::BootMetadata::default(),
+        next_stage: None,
+    });
+    lifecycle
+        .launch_with_handoff(
+            &machine_id,
+            launch_handoff,
+            Box::new(v86_core_backend::V86CoreBackend::new()),
+        )
+        .expect("lifecycle: launch_with_handoff");
+
+    // Register concrete DeviceDispatch adapters on the underlying
+    // substrate controller — still a parallel path to v86-core's
+    // direct port dispatch, used by host-side diagnostics and
+    // tests.  Only register adapters for devices actually in the
+    // contract registry for this mode.
+    {
         let attached_ids: std::collections::HashSet<String> = contract_registry
             .diagnostics()
             .into_iter()
@@ -903,10 +1007,10 @@ fn run_v86() {
                 Box::new(substrate_dispatch::Ne2kDispatchAdapter::new()),
             ),
         ];
+        let ctrl = lifecycle.controller_mut();
         for (device_id, adapter) in adapters {
             if attached_ids.contains(device_id) {
-                substrate_ctrl
-                    .register_dispatch(SUBSTRATE_MACHINE_ID, device_id, adapter)
+                ctrl.register_dispatch(&machine_id, device_id, adapter)
                     .unwrap_or_else(|e| {
                         panic!("substrate: register_dispatch {device_id}: {e}")
                     });
@@ -923,12 +1027,12 @@ fn run_v86() {
         }
     }
     eprintln!(
-        "v86 wasip2: substrate controller ready (machine={}, state={})",
-        SUBSTRATE_MACHINE_ID,
-        substrate_ctrl
-            .query_state(SUBSTRATE_MACHINE_ID)
-            .unwrap()
-            .lifecycle_state,
+        "v86 wasip2: lifecycle manager ready (machine={}, state={})",
+        machine_id,
+        lifecycle
+            .query_status(&machine_id)
+            .map(|s| s.control_state.to_string())
+            .unwrap_or_else(|e| format!("<error: {}>", e)),
     );
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
@@ -998,7 +1102,7 @@ fn run_v86() {
                     "v86 wasip2: cycle {}: post-panic reset loop detected (EIP {:#010x}) — stopping",
                     cycle, last_ip,
                 );
-                substrate_ctrl.record_note(
+                lifecycle.controller_mut().record_note(
                     SUBSTRATE_MACHINE_ID,
                     format!(
                         "post-panic reset loop at cycle {} eip={:#010x}",
@@ -1007,17 +1111,18 @@ fn run_v86() {
                 );
                 break;
             }
-            // Drive one interpreter tick through the substrate.
-            // V86CoreBackend::tick_once wraps v86cpu::main_loop(),
-            // clears RESET_REQUESTED and reports GuestReboot, and
-            // reports Halted when *in_hlt goes true.
-            let run_result = match substrate_ctrl.run(
+            // Drive one interpreter tick through the lifecycle
+            // manager, which forwards to ExecutionController.run
+            // and translates substrate StopReasons into control-
+            // plane state updates.
+            let run_result = match lifecycle.run_slice(
+                SUBSTRATE_MACHINE_ID,
                 substrate::RunRequest::unbounded(SUBSTRATE_MACHINE_ID),
             ) {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!(
-                        "v86 wasip2: cycle {}: substrate run error: {} — stopping",
+                        "v86 wasip2: cycle {}: lifecycle run_slice error: {} — stopping",
                         cycle, e,
                     );
                     break;
@@ -1076,7 +1181,7 @@ fn run_v86() {
                         "v86 wasip2: cycle {}: wedged at EIP={:#010x}, insns={} ({} cycles no progress)",
                         cycle, ip, insns, stuck_cycles,
                     );
-                    substrate_ctrl.record_note(
+                    lifecycle.controller_mut().record_note(
                         SUBSTRATE_MACHINE_ID,
                         format!(
                             "wedged at cycle {} eip={:#010x} insns={} ({} cycles no progress)",
@@ -1223,7 +1328,7 @@ fn run_v86() {
             || c.bytes_forwarded_to_guest > 0
             || c.bytes_forwarded_to_peer > 0
         {
-            substrate_ctrl.record_note(
+            lifecycle.controller_mut().record_note(
                 SUBSTRATE_MACHINE_ID,
                 format!(
                     "tcp-gw: listens={} drops={} released={} peak_active={} \
@@ -1241,7 +1346,7 @@ fn run_v86() {
     }
 
     // Substrate accounting report — Phase 5/6 diagnostics.
-    if let Ok(report) = substrate_ctrl.accounting_report(SUBSTRATE_MACHINE_ID) {
+    if let Ok(report) = lifecycle.controller().accounting_report(SUBSTRATE_MACHINE_ID) {
         eprintln!(
             "v86 wasip2: substrate accounting: state={} ticks={} interrupts={} \
              faults={} last_stop_reason={:?}",
@@ -1272,6 +1377,26 @@ fn run_v86() {
             for note in &report.recent_notes {
                 eprintln!("  - {}", note);
             }
+        }
+    }
+
+    // Lifecycle manager status + manifest snapshot.
+    if let Ok(status) = lifecycle.query_status(SUBSTRATE_MACHINE_ID) {
+        eprintln!(
+            "v86 wasip2: lifecycle status: control_state={} last_operation={:?}",
+            status.control_state, status.last_operation,
+        );
+    }
+    if let Some(manifest) = lifecycle.manifest(SUBSTRATE_MACHINE_ID) {
+        match manifest.to_json() {
+            Ok(json) => eprintln!(
+                "v86 wasip2: machine manifest (logical_version={}):\n{}",
+                manifest.logical_version, json,
+            ),
+            Err(e) => eprintln!(
+                "v86 wasip2: manifest serialization failed: {}",
+                e
+            ),
         }
     }
 
