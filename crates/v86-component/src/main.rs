@@ -3,6 +3,7 @@ mod control;
 mod device;
 mod initramfs;
 mod profile;
+mod state;
 mod substrate;
 mod substrate_bridge;
 mod substrate_dispatch;
