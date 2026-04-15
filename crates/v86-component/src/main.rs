@@ -1,4 +1,5 @@
 mod boot;
+mod control;
 mod device;
 mod initramfs;
 mod profile;

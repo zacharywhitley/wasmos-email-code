@@ -36,4 +36,4 @@ pub mod registry;
 pub mod types;
 pub mod validator;
 
-pub use types::{DeviceClass, DeviceDecl};
+pub use types::{DeviceClass, DeviceDecl, MachineProfileDescriptor};

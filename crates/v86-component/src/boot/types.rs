@@ -150,7 +150,7 @@ pub enum TrustState {
 /// Configuration values the boot manager passes through to the
 /// provider.  Top-level fields are common to all providers; the
 /// `provider_specific` map is the per-provider extension point.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BootConfig {
     /// Kernel / firmware command line.  Empty if not used.
     pub cmdline: String,
@@ -163,7 +163,7 @@ pub struct BootConfig {
 /// Coarse-grained capability flags.  v1 uses booleans because there's
 /// only one resolver and one substrate; v2 will replace these with
 /// typed handles for per-artifact least-privilege.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CapabilitySet {
     pub artifact_read: bool,
     pub storage_read: bool,
