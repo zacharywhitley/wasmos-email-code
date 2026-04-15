@@ -800,6 +800,66 @@ fn run_v86() {
         }
     }
 
+    // Build the execution substrate controller.  It is the outer
+    // runtime driver for the `for cycle in ... { ... }` loop below:
+    // instead of calling `v86cpu::main_loop()` inline, we register
+    // a `V86CoreBackend` and call `controller.run(...)` on every
+    // iteration so lifecycle, accounting, and fault classification
+    // flow through the substrate's Phase 1-5 machinery.
+    //
+    // The instantiation request is intentionally minimal in this
+    // phase: an empty `BootHandoff` (v86-core globals have already
+    // been populated by `run_boot_or_exit`), an empty attached-
+    // device roster (Phase 6 does not mirror the contract registry
+    // into the substrate yet), and a RAM-only resource map sized
+    // to `GUEST_MEMORY_SIZE`.  Future phases will flow the real
+    // handoff and device list through the substrate.
+    const SUBSTRATE_MACHINE_ID: &str = "v86-machine";
+    let mut substrate_ctrl = substrate::ExecutionController::new();
+    {
+        let inst_req = substrate::MachineInstantiationRequest {
+            machine_id: SUBSTRATE_MACHINE_ID.into(),
+            profile_id: format!("v86-runtime-{mode}-v1"),
+            profile_version: 1,
+            guest_memory_bytes: GUEST_MEMORY_SIZE as u64,
+            boot_handoff: boot::BootHandoff {
+                cpu: boot::CpuStartState::Reset,
+                memory: vec![],
+                metadata: boot::BootMetadata::default(),
+                next_stage: None,
+            },
+            attached_devices: vec![],
+            resource_map: substrate::ResourceMap::new().with_memory_region(
+                substrate::MemoryRegion::ram(
+                    0,
+                    GUEST_MEMORY_SIZE as u64,
+                    "main RAM",
+                ),
+            ),
+            execution_config: substrate::ExecutionConfig::default(),
+        };
+        substrate_ctrl
+            .instantiate(inst_req)
+            .expect("substrate: instantiate");
+        substrate_ctrl
+            .load_handoff(SUBSTRATE_MACHINE_ID)
+            .expect("substrate: load_handoff");
+        substrate_ctrl
+            .register_backend(
+                SUBSTRATE_MACHINE_ID,
+                Box::new(v86_core_backend::V86CoreBackend::new()),
+            )
+            .expect("substrate: register_backend");
+    }
+    eprintln!(
+        "v86 wasip2: substrate controller ready (machine={}, state={})",
+        SUBSTRATE_MACHINE_ID,
+        substrate_ctrl
+            .query_state(SUBSTRATE_MACHINE_ID)
+            .unwrap()
+            .lifecycle_state,
+    );
+
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         if !skip_reset_log {
             eprintln!("v86 wasip2: reset_cpu()");
@@ -854,18 +914,11 @@ fn run_v86() {
         const KERNEL_MIN: i32 = 0xc000_0000u32 as i32;
         const POST_RESET_MAX: i32 = 0x0100_0000;
         for cycle in 0..max_main_loop_cycles() {
-            if v86_devices::stubs::RESET_REQUESTED.load(Ordering::Relaxed) {
-                eprintln!(
-                    "v86 wasip2: cycle {}: guest requested reset (port 0xCF9) — stopping",
-                    cycle,
-                );
-                break;
-            }
             // Detect post-panic BIOS-shadow loop: the kernel triple-
             // faulted / `panic=-1`'d back to reset, the CPU jumped
             // to the reset vector, and we're now cycling through
             // 0xf1000..0x100000 forever.  The instruction counter
-            // still advances, so the stuck-cycle detector above
+            // still advances, so the stuck-cycle detector below
             // doesn't catch it.  Bail as soon as we see EIP drop
             // back below the "anything could be user/kernel" line
             // after having executed real kernel code.
@@ -876,7 +929,49 @@ fn run_v86() {
                 );
                 break;
             }
-            v86cpu::main_loop();
+            // Drive one interpreter tick through the substrate.
+            // V86CoreBackend::tick_once wraps v86cpu::main_loop(),
+            // clears RESET_REQUESTED and reports GuestReboot, and
+            // reports Halted when *in_hlt goes true.
+            let run_result = match substrate_ctrl.run(
+                substrate::RunRequest::unbounded(SUBSTRATE_MACHINE_ID),
+            ) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!(
+                        "v86 wasip2: cycle {}: substrate run error: {} — stopping",
+                        cycle, e,
+                    );
+                    break;
+                }
+            };
+            match run_result.stop_reason {
+                substrate::StopReason::GuestReboot => {
+                    eprintln!(
+                        "v86 wasip2: cycle {}: guest requested reset (port 0xCF9) — stopping",
+                        cycle,
+                    );
+                    break;
+                }
+                substrate::StopReason::GuestShutdown => {
+                    eprintln!(
+                        "v86 wasip2: cycle {}: guest shutdown — stopping",
+                        cycle,
+                    );
+                    break;
+                }
+                substrate::StopReason::Faulted => {
+                    eprintln!(
+                        "v86 wasip2: cycle {}: substrate fault — stopping",
+                        cycle,
+                    );
+                    if let Some(f) = run_result.fault.as_ref() {
+                        eprintln!("  fault: {:?}", f);
+                    }
+                    break;
+                }
+                _ => {}
+            }
             v86_devices::uart::tick();
             for frame in v86_devices::net_bridge::tick() {
                 if let Some(dp) = ne2k_data_plane.as_mut() {
@@ -1035,6 +1130,33 @@ fn run_v86() {
     }
 
     dump_contract_diagnostics(&contract_registry, boot::DeterminismMode::BestEffort);
+
+    // Substrate accounting report — Phase 5/6 diagnostics.
+    if let Ok(report) = substrate_ctrl.accounting_report(SUBSTRATE_MACHINE_ID) {
+        eprintln!(
+            "v86 wasip2: substrate accounting: state={} ticks={} interrupts={} \
+             faults={} last_stop_reason={:?}",
+            report.lifecycle_state,
+            report.total_steps,
+            report.total_interrupts,
+            report.total_faults,
+            report.last_stop_reason,
+        );
+        eprintln!(
+            "v86 wasip2: substrate lifecycle log: {} transitions",
+            report.recent_transitions.len(),
+        );
+        for t in report.recent_transitions.iter().take(8) {
+            eprintln!(
+                "  [{}] {} -> {} ({})",
+                t.at_step,
+                t.from,
+                t.to,
+                t.note.as_deref().unwrap_or(""),
+            );
+        }
+    }
+
     dump_io_log();
 }
 
