@@ -463,6 +463,42 @@ struct PendingConnect {
     remote_port: u16,
 }
 
+// ---- Diagnostic counters ----
+
+/// Cumulative gateway counters surfaced for post-run diagnostics.
+///
+/// Populated on the fly by the slot lifecycle paths (ensure_listener,
+/// release_slot, shuffle_slot / drive_streaming_slot) and read out
+/// via the public [`counters_snapshot`] entry point.  Useful for
+/// stress-test triage: e.g. `pool_full_drops > 0` means the slot
+/// pool is undersized for the workload, and a rising
+/// `backpressure_events` trend means the NE2000 ring / wasi output
+/// stream can't keep up with the guest's TX rate.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GatewayCounters {
+    /// Number of times `ensure_listener` successfully pulled an
+    /// idle slot and moved it to `Listening`.
+    pub total_listens_opened: u64,
+    /// Number of SYNs dropped because the slot pool was full.
+    pub pool_full_drops: u64,
+    /// Number of times a slot transitioned back to `Idle` via
+    /// `release_slot` (one per completed connection).
+    pub connections_released: u64,
+    /// Peak observed number of non-idle slots during post-poll.
+    pub max_concurrent_active: u64,
+    /// Cumulative bytes read off the peer (wasi input) and pushed
+    /// into smoltcp's send queue toward the guest.
+    pub bytes_forwarded_to_guest: u64,
+    /// Cumulative bytes read off smoltcp's recv queue (guest TX)
+    /// and pushed into wasi output toward the peer.
+    pub bytes_forwarded_to_peer: u64,
+    /// Number of times a slot broke out of its drain loop because
+    /// downstream couldn't absorb more bytes — NE2000 RX ring near
+    /// full, smoltcp send buffer near full, wasi output stream
+    /// without write permit, etc.  Counts events, not bytes.
+    pub bytes_forwarded_to_peer_stalls: u64,
+}
+
 // ---- Top-level gateway state ----
 
 struct State {
@@ -476,6 +512,7 @@ struct State {
     device: BridgeDevice,
     slots: Vec<Slot>,
     boot: std::time::Instant,
+    counters: GatewayCounters,
 }
 
 impl State {
@@ -533,6 +570,21 @@ impl State {
             device,
             slots,
             boot: std::time::Instant::now(),
+            counters: GatewayCounters::default(),
+        }
+    }
+
+    /// Snapshot the current maximum of active (non-idle) slots into
+    /// `max_concurrent_active`.  Called from `post_poll` so the peak
+    /// tracks the fully-settled state after every dispatch pass.
+    fn update_max_active(&mut self) {
+        let active = self
+            .slots
+            .iter()
+            .filter(|s| !matches!(s.state, SlotState::Idle))
+            .count() as u64;
+        if active > self.counters.max_concurrent_active {
+            self.counters.max_concurrent_active = active;
         }
     }
 
@@ -567,6 +619,8 @@ impl State {
             eprintln!(
                 "tcp-gw: pool full, dropping SYN for port {port} (all {SLOT_POOL_SIZE} slots busy)",
             );
+            self.counters.pool_full_drops =
+                self.counters.pool_full_drops.saturating_add(1);
             return false;
         };
         let socket = self.sockets.get_mut::<tcp::Socket>(self.slots[idx].handle);
@@ -576,6 +630,8 @@ impl State {
         match socket.listen(port) {
             Ok(()) => {
                 self.slots[idx].state = SlotState::Listening(port);
+                self.counters.total_listens_opened =
+                    self.counters.total_listens_opened.saturating_add(1);
                 eprintln!("tcp-gw: slot {idx} listening on port {port}");
                 true
             }
@@ -596,6 +652,8 @@ impl State {
         self.slots[idx].state = SlotState::Idle;
         let socket = self.sockets.get_mut::<tcp::Socket>(self.slots[idx].handle);
         socket.abort();
+        self.counters.connections_released =
+            self.counters.connections_released.saturating_add(1);
     }
 }
 
@@ -665,6 +723,23 @@ pub fn tick(bridge: &Bridge) -> Vec<Vec<u8>> {
     })
 }
 
+/// Snapshot the gateway's cumulative diagnostic counters.
+///
+/// Returns `None` if the gateway has never been initialised
+/// (i.e. no `on_frame` or `tick` call has landed yet — typical for
+/// non-Gateway bridge modes).  Otherwise returns a clone of the
+/// current [`GatewayCounters`].
+///
+/// Intended for post-run diagnostics; the read doesn't touch the
+/// network slots and is safe to call from outside the main loop.
+pub fn counters_snapshot() -> Option<GatewayCounters> {
+    STATE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|s| s.counters.clone())
+}
+
 // ---- Post-poll housekeeping ----
 
 /// Walk every slot and drive its state forward.  Each slot is
@@ -674,6 +749,11 @@ fn post_poll(state: &mut State) {
     for idx in 0..state.slots.len() {
         drive_slot(state, idx);
     }
+
+    // Snapshot the peak-active slot count once the dispatch pass
+    // has settled so the counter reflects steady-state, not
+    // mid-drive transients.
+    state.update_max_active();
 
     // A second iface.poll after shuffling lets smoltcp emit any
     // TCP segments that were freshly enqueued by `shuffle_slot`'s
@@ -1047,6 +1127,8 @@ fn shuffle_slot(state: &mut State, idx: usize, should_release: &mut bool) {
     let socket = state.sockets.get_mut::<tcp::Socket>(handle);
 
     // 1. smoltcp recv → wasi output.
+    let mut bytes_to_peer_this_slot: u64 = 0;
+    let mut stall_observed = false;
     while socket.can_recv() {
         let mut buf = [0u8; 4096];
         let n = match socket.recv_slice(&mut buf) {
@@ -1062,6 +1144,7 @@ fn shuffle_slot(state: &mut State, idx: usize, should_release: &mut bool) {
         let permit = active.output.check_write().unwrap_or(0);
         if permit == 0 {
             eprintln!("tcp-gw: slot {idx} wasi out not ready, dropping {n} bytes");
+            stall_observed = true;
             break;
         }
         let to_write = (permit as usize).min(n);
@@ -1070,15 +1153,26 @@ fn shuffle_slot(state: &mut State, idx: usize, should_release: &mut bool) {
             *should_release = true;
             break;
         }
+        bytes_to_peer_this_slot =
+            bytes_to_peer_this_slot.saturating_add(to_write as u64);
     }
 
     // 2. wasi input → smoltcp send.
+    let mut bytes_to_guest_this_slot: u64 = 0;
     let space = socket.send_capacity().saturating_sub(socket.send_queue());
     if space > 0 && socket.may_send() {
         match active.input.read(space.min(4096) as u64) {
             Ok(bytes) if !bytes.is_empty() => {
-                if let Err(e) = socket.send_slice(&bytes) {
-                    eprintln!("tcp-gw: slot {idx} smoltcp send_slice err: {e:?}");
+                match socket.send_slice(&bytes) {
+                    Ok(sent) => {
+                        bytes_to_guest_this_slot =
+                            bytes_to_guest_this_slot.saturating_add(sent as u64);
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "tcp-gw: slot {idx} smoltcp send_slice err: {e:?}"
+                        );
+                    }
                 }
             }
             Ok(_) => {}
@@ -1094,6 +1188,22 @@ fn shuffle_slot(state: &mut State, idx: usize, should_release: &mut bool) {
                 *should_release = true;
             }
         }
+    }
+
+    // Commit per-slot deltas into the gateway-wide counters.
+    state.counters.bytes_forwarded_to_peer = state
+        .counters
+        .bytes_forwarded_to_peer
+        .saturating_add(bytes_to_peer_this_slot);
+    state.counters.bytes_forwarded_to_guest = state
+        .counters
+        .bytes_forwarded_to_guest
+        .saturating_add(bytes_to_guest_this_slot);
+    if stall_observed {
+        state.counters.bytes_forwarded_to_peer_stalls = state
+            .counters
+            .bytes_forwarded_to_peer_stalls
+            .saturating_add(1);
     }
 
     // 3. If smoltcp is half-closed, note it for diagnostics.
@@ -1613,6 +1723,28 @@ fn tcp_has_syn(frame: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gateway_counters_default_is_zero() {
+        let c = GatewayCounters::default();
+        assert_eq!(c.total_listens_opened, 0);
+        assert_eq!(c.pool_full_drops, 0);
+        assert_eq!(c.connections_released, 0);
+        assert_eq!(c.max_concurrent_active, 0);
+        assert_eq!(c.bytes_forwarded_to_guest, 0);
+        assert_eq!(c.bytes_forwarded_to_peer, 0);
+        assert_eq!(c.bytes_forwarded_to_peer_stalls, 0);
+    }
+
+    #[test]
+    fn gateway_counters_clone_preserves_all_fields() {
+        let mut a = GatewayCounters::default();
+        a.total_listens_opened = 7;
+        a.bytes_forwarded_to_guest = 12_345;
+        a.bytes_forwarded_to_peer_stalls = 3;
+        let b = a.clone();
+        assert_eq!(a, b);
+    }
 
     #[test]
     fn is_tcp_recognises_tcp_frames() {

@@ -1215,6 +1215,30 @@ fn run_v86() {
 
     dump_contract_diagnostics(&contract_registry, boot::DeterminismMode::BestEffort);
 
+    // TCP gateway counters — record via substrate so they surface
+    // alongside the rest of the substrate's diagnostic notes.
+    if let Some(c) = v86_devices::net_bridge::gateway_counters() {
+        if c.total_listens_opened > 0
+            || c.bytes_forwarded_to_guest > 0
+            || c.bytes_forwarded_to_peer > 0
+        {
+            substrate_ctrl.record_note(
+                SUBSTRATE_MACHINE_ID,
+                format!(
+                    "tcp-gw: listens={} drops={} released={} peak_active={} \
+                     to_guest={} to_peer={} peer_stalls={}",
+                    c.total_listens_opened,
+                    c.pool_full_drops,
+                    c.connections_released,
+                    c.max_concurrent_active,
+                    c.bytes_forwarded_to_guest,
+                    c.bytes_forwarded_to_peer,
+                    c.bytes_forwarded_to_peer_stalls,
+                ),
+            );
+        }
+    }
+
     // Substrate accounting report — Phase 5/6 diagnostics.
     if let Ok(report) = substrate_ctrl.accounting_report(SUBSTRATE_MACHINE_ID) {
         eprintln!(

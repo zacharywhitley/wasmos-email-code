@@ -161,6 +161,14 @@ pub fn tick() -> Vec<Vec<u8>> {
     }
 }
 
+/// Snapshot the TCP gateway's cumulative diagnostic counters for
+/// post-run reporting.  Returns `None` when the gateway has never
+/// been initialised (e.g. a run that stayed in the Off / Loopback /
+/// Responder mode without ever touching the TCP path).
+pub fn gateway_counters() -> Option<tcp_gateway::GatewayCounters> {
+    tcp_gateway::counters_snapshot()
+}
+
 // ---- Responder implementation -------------------------------------------
 
 pub(crate) const ETHERTYPE_ARP: u16 = 0x0806;
