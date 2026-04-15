@@ -356,6 +356,15 @@ fn run_v86() {
     // don't need the legacy real-mode reset trampoline that the
     // seabios / test / pcitest modes rely on.
     let skip_reset_log = mode == "linux" || mode == "netboot";
+
+    // Collected by every mode arm that runs a boot provider.  The
+    // handoff flows through substrate validation (see below) before
+    // being applied to v86-core's globals — so a provider that
+    // places a memory segment outside the declared resource map is
+    // caught at instantiate time instead of silently corrupting
+    // guest memory.
+    let mut boot_handoff: Option<boot::BootHandoff> = None;
+
     match mode.as_str() {
         "romtest" => {
             // Substrate smoke test for the firmware-window path.  Installs
@@ -453,7 +462,7 @@ fn run_v86() {
                 determinism: boot::DeterminismMode::BestEffort,
                 devices: devices_for_mode("test"),
             };
-            run_boot_or_exit(&request);
+            boot_handoff = Some(prepare_boot_or_exit(&request));
         }
         "pcitest" => {
             register_ready(&mut contract_registry, Box::new(device::stubs::PciRootDevice));
@@ -497,7 +506,7 @@ fn run_v86() {
                 determinism: boot::DeterminismMode::BestEffort,
                 devices: devices_for_mode("pcitest"),
             };
-            run_boot_or_exit(&request);
+            boot_handoff = Some(prepare_boot_or_exit(&request));
         }
         "linux" => {
             let bzimage = load_file("bzImage", &bzimage_path);
@@ -551,7 +560,7 @@ fn run_v86() {
                 devices: devices_for_mode("linux"),
             };
 
-            run_boot_or_exit(&request);
+            boot_handoff = Some(prepare_boot_or_exit(&request));
         }
         "netboot" => {
             // iPXE-style netboot: read a script from V86_IPXE_SCRIPT
@@ -662,7 +671,7 @@ fn run_v86() {
                 determinism: boot::DeterminismMode::BestEffort,
                 devices: devices_for_mode("netboot"),
             };
-            run_boot_or_exit(&request);
+            boot_handoff = Some(prepare_boot_or_exit(&request));
         }
         "ovmf" => {
             register_ready(&mut contract_registry, Box::new(device::stubs::UartDevice));
@@ -738,7 +747,7 @@ fn run_v86() {
                 devices: devices_for_mode("ovmf"),
             };
 
-            run_boot_or_exit(&request);
+            boot_handoff = Some(prepare_boot_or_exit(&request));
         }
         _ => {
             // SeaBIOS / default mode.
@@ -797,7 +806,7 @@ fn run_v86() {
                 devices: devices_for_mode("seabios"),
             };
 
-            run_boot_or_exit(&request);
+            boot_handoff = Some(prepare_boot_or_exit(&request));
         }
     }
 
@@ -813,9 +822,12 @@ fn run_v86() {
     // substrate sees the same device topology the interpreter is
     // actually running.  Firmware-booting modes get a ROM shadow
     // window so reset-vector and OVMF memory segments validate
-    // cleanly.  The `BootHandoff` is still empty in this phase —
-    // flowing the real handoff through substrate validation is the
-    // next commit.
+    // cleanly.  The real `BootHandoff` returned by
+    // `prepare_boot_or_exit` is passed into instantiate so the
+    // substrate can validate every placed segment against the
+    // resource map BEFORE any bytes land in v86-core globals — a
+    // provider that tries to write outside RAM / firmware windows
+    // is rejected here.
     const SUBSTRATE_MACHINE_ID: &str = "v86-machine";
     let mut substrate_ctrl = substrate::ExecutionController::new();
     {
@@ -826,17 +838,23 @@ fn run_v86() {
         );
         let attached_devices =
             substrate_bridge::build_attached_devices(&contract_registry);
+        // If the mode didn't run a boot provider (e.g. the romtest
+        // short-circuit above), synthesise an empty handoff so
+        // instantiate still has something to validate against.
+        let substrate_handoff = boot_handoff.clone().unwrap_or_else(|| {
+            boot::BootHandoff {
+                cpu: boot::CpuStartState::Reset,
+                memory: vec![],
+                metadata: boot::BootMetadata::default(),
+                next_stage: None,
+            }
+        });
         let inst_req = substrate::MachineInstantiationRequest {
             machine_id: SUBSTRATE_MACHINE_ID.into(),
             profile_id: format!("v86-runtime-{mode}-v1"),
             profile_version: 1,
             guest_memory_bytes: GUEST_MEMORY_SIZE as u64,
-            boot_handoff: boot::BootHandoff {
-                cpu: boot::CpuStartState::Reset,
-                memory: vec![],
-                metadata: boot::BootMetadata::default(),
-                next_stage: None,
-            },
+            boot_handoff: substrate_handoff,
             attached_devices,
             resource_map,
             execution_config: substrate::ExecutionConfig::default(),
@@ -853,6 +871,15 @@ fn run_v86() {
                 Box::new(v86_core_backend::V86CoreBackend::new()),
             )
             .expect("substrate: register_backend");
+    }
+
+    // Apply the prepared handoff to v86-core's globals.  Must run
+    // AFTER substrate instantiate so any placement error is caught
+    // by substrate validation before the bytes actually land.
+    if let Some(handoff) = boot_handoff.as_ref() {
+        unsafe {
+            boot::apply::apply_handoff(handoff);
+        }
     }
     eprintln!(
         "v86 wasip2: substrate controller ready (machine={}, state={})",
@@ -1266,9 +1293,20 @@ fn env_or(key: &str, default: &str) -> String {
 
 /// Run a `BootRequest` through the manager, apply the resulting
 /// handoff to the substrate, log diagnostics, and exit on failure.
-/// Centralises the "manager + apply_handoff + diagnostics + bail"
-/// pattern that every V86_MODE arm uses now.
-fn run_boot_or_exit(request: &boot::BootRequest) {
+/// Run the boot manager for `request`, log diagnostics, and return
+/// the prepared [`boot::BootHandoff`].  Aborts the process with
+/// `exit(1)` on any boot error so caller code never has to
+/// unwrap-or-exit manually.
+///
+/// Unlike the previous `run_boot_or_exit` shape, this function does
+/// **not** apply the handoff to v86-core.  The caller is responsible
+/// for running `unsafe { boot::apply::apply_handoff(&handoff) }`
+/// after substrate validation has accepted the handoff's memory
+/// segment placement.  This keeps the ordering
+/// `prepare → substrate instantiate → apply → run` explicit and
+/// lets the substrate's resource map reject out-of-range segments
+/// before any bytes land in guest memory.
+fn prepare_boot_or_exit(request: &boot::BootRequest) -> boot::BootHandoff {
     let (result, diagnostics) = boot::manager::run(request);
     boot::manager::log_diagnostics(&diagnostics);
     let handoff = match result {
@@ -1281,9 +1319,7 @@ fn run_boot_or_exit(request: &boot::BootRequest) {
     for note in &handoff.metadata.notes {
         eprintln!("v86 boot:   handoff note: {}", note);
     }
-    unsafe {
-        boot::apply::apply_handoff(&handoff);
-    }
+    handoff
 }
 
 /// Synthesize a tiny default disk image: a single 512-byte MBR
