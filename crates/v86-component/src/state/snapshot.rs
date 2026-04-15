@@ -44,6 +44,7 @@ use std::collections::HashMap;
 
 use crate::boot;
 use crate::control;
+use crate::substrate;
 
 use super::types::{
     CompatibilityDecision, DeviceParticipationEntry, SnapshotClass,
@@ -144,6 +145,59 @@ pub struct BootReadyPayload {
 }
 
 // ----------------------------------------------------------------
+// PausedRuntime payload + capture inputs
+// ----------------------------------------------------------------
+
+/// Caller-supplied runtime state for a paused-runtime capture.
+///
+/// Structured as a plain struct so the caller can collect the
+/// pieces from multiple layers (substrate accounting, dispatch
+/// router pending events, backend-serialized state) and hand
+/// them to the snapshot manager in one call.
+///
+/// ## Per §19.2 (device quiescence)
+///
+/// The caller must ensure the machine is at a pause boundary
+/// before collecting these values.  The snapshot manager trusts
+/// the caller to have called `pause` on the lifecycle manager
+/// first — attempting to capture a Running machine's state will
+/// produce a torn snapshot with no safety net at this layer.
+#[derive(Debug, Clone)]
+pub struct PausedRuntimeInputs {
+    /// Machine manifest in effect at capture time.
+    pub manifest: control::MachineManifest,
+    /// Cumulative substrate-level accounting (steps executed,
+    /// events processed, faults raised, ...) at capture time.
+    pub accounting: substrate::AccountingState,
+    /// Snapshot of the dispatch router's pending event queue —
+    /// interrupts and custom callbacks that haven't been
+    /// delivered yet.  Cloned so the live router's queue stays
+    /// intact for the running machine.
+    pub pending_events: Vec<substrate::PendingEvent>,
+    /// Opaque backend-serialized bytes produced by
+    /// [`substrate::ExecutionBackend::snapshot`].  The state
+    /// layer treats these as a black box; only the same backend
+    /// at restore time can interpret them.  Empty for mock /
+    /// test backends.
+    pub backend_state: Vec<u8>,
+    /// Per-device snapshot participation categories.  Callers
+    /// read these from each device's contract at capture time
+    /// and pass them through so the state manifest records an
+    /// honest picture of what the snapshot actually covers.
+    pub device_participation: Vec<DeviceParticipationEntry>,
+}
+
+/// The stored payload of a paused-runtime snapshot.
+#[derive(Debug, Clone)]
+pub struct PausedRuntimePayload {
+    pub manifest: control::MachineManifest,
+    pub backend_id: String,
+    pub accounting: substrate::AccountingState,
+    pub pending_events: Vec<substrate::PendingEvent>,
+    pub backend_state: Vec<u8>,
+}
+
+// ----------------------------------------------------------------
 // SnapshotManager
 // ----------------------------------------------------------------
 
@@ -153,7 +207,8 @@ pub struct BootReadyPayload {
 #[derive(Default)]
 pub struct SnapshotManager {
     descriptors: HashMap<String, SnapshotDescriptor>,
-    payloads: HashMap<String, BootReadyPayload>,
+    boot_ready_payloads: HashMap<String, BootReadyPayload>,
+    paused_runtime_payloads: HashMap<String, PausedRuntimePayload>,
     /// Monotonic id counter used to synthesize unique snapshot
     /// ids when the caller doesn't supply one.
     next_id: u64,
@@ -179,13 +234,21 @@ impl SnapshotManager {
     }
 
     /// Return the stored payload (boot-ready variant) for a
-    /// snapshot id, if any.  Phase 3 will add
-    /// `runtime_payload` alongside this.
+    /// snapshot id, if any.
     pub fn boot_ready_payload(
         &self,
         snapshot_id: &str,
     ) -> Option<&BootReadyPayload> {
-        self.payloads.get(snapshot_id)
+        self.boot_ready_payloads.get(snapshot_id)
+    }
+
+    /// Return the stored paused-runtime payload for a snapshot
+    /// id, if any.
+    pub fn paused_runtime_payload(
+        &self,
+        snapshot_id: &str,
+    ) -> Option<&PausedRuntimePayload> {
+        self.paused_runtime_payloads.get(snapshot_id)
     }
 
     /// Iterate over stored snapshot ids in insertion-agnostic
@@ -249,24 +312,110 @@ impl SnapshotManager {
 
         self.descriptors
             .insert(snapshot_id.clone(), descriptor.clone());
-        self.payloads.insert(snapshot_id, payload);
+        self.boot_ready_payloads.insert(snapshot_id, payload);
+        Ok(descriptor)
+    }
+
+    /// Capture a paused-runtime snapshot from caller-supplied
+    /// runtime state.  Per §19.2 the caller is responsible for
+    /// putting the machine at a pause boundary first; this method
+    /// doesn't guard against torn captures.
+    ///
+    /// `inputs` carries everything that's layer-visible: the
+    /// substrate's accounting state, the dispatch router's
+    /// pending event queue, the backend's opaque serialized
+    /// state, and the device participation declarations.
+    /// Returns the freshly built descriptor with a manager-
+    /// generated snapshot id.  The payload is stored internally
+    /// and retrievable via
+    /// [`SnapshotManager::paused_runtime_payload`].
+    pub fn capture_paused_runtime(
+        &mut self,
+        machine_id: &str,
+        backend_id: &str,
+        inputs: PausedRuntimeInputs,
+    ) -> Result<SnapshotDescriptor, SnapshotError> {
+        let snapshot_id = self.next_snapshot_id(machine_id);
+        if self.descriptors.contains_key(&snapshot_id) {
+            return Err(SnapshotError::AlreadyExists { snapshot_id });
+        }
+
+        let PausedRuntimeInputs {
+            manifest,
+            accounting,
+            pending_events,
+            backend_state,
+            device_participation,
+        } = inputs;
+
+        let mut state_manifest = StateManifest::new(
+            machine_id,
+            format!("logical_version={}", manifest.logical_version),
+            SnapshotClass::PausedRuntime,
+        );
+        for entry in device_participation {
+            state_manifest = state_manifest.with_device_participation(entry);
+        }
+
+        let descriptor = SnapshotDescriptor {
+            snapshot_id: snapshot_id.clone(),
+            machine_id: machine_id.into(),
+            snapshot_class: SnapshotClass::PausedRuntime,
+            created_at: format!("logical_version={}", manifest.logical_version),
+            state_manifest,
+            storage_ref: format!("mem://{}", snapshot_id),
+            backend_id: backend_id.into(),
+        };
+
+        let payload = PausedRuntimePayload {
+            manifest,
+            backend_id: backend_id.into(),
+            accounting,
+            pending_events,
+            backend_state,
+        };
+
+        self.descriptors
+            .insert(snapshot_id.clone(), descriptor.clone());
+        self.paused_runtime_payloads.insert(snapshot_id, payload);
         Ok(descriptor)
     }
 
     /// Check whether a stored snapshot is compatible with the
-    /// specified target machine + backend.  Returns a
-    /// [`CompatibilityDecision`] describing exactly what's wrong
-    /// (or nothing, if compatible).
-    ///
-    /// Checks performed (§9 subset relevant to boot-ready):
-    ///   * snapshot exists
-    ///   * schema version matches [`STATE_SCHEMA_VERSION`]
-    ///   * backend id matches (§19.5 lock-in)
-    ///   * snapshot class is `BootReady`
-    ///   * machine id matches the target
+    /// specified target machine + backend via the **boot-ready**
+    /// restore path.  Thin wrapper over
+    /// [`SnapshotManager::check_compatibility_for_class`] that
+    /// hard-codes `SnapshotClass::BootReady` — kept as a named
+    /// entry point for callers migrated from Phase 2.
     pub fn check_compatibility(
         &self,
         snapshot_id: &str,
+        target_machine_id: &str,
+        target_backend_id: &str,
+    ) -> CompatibilityDecision {
+        self.check_compatibility_for_class(
+            snapshot_id,
+            SnapshotClass::BootReady,
+            target_machine_id,
+            target_backend_id,
+        )
+    }
+
+    /// Generic compatibility check.  Verifies that a stored
+    /// snapshot matches the given class, matches the target
+    /// machine + backend, and uses the current
+    /// [`STATE_SCHEMA_VERSION`].
+    ///
+    /// Checks performed (§9 subset relevant to Phase 2 + 3):
+    ///   * snapshot exists
+    ///   * schema version matches [`STATE_SCHEMA_VERSION`]
+    ///   * backend id matches (§19.5 lock-in)
+    ///   * snapshot class matches `expected_class`
+    ///   * machine id matches the target
+    pub fn check_compatibility_for_class(
+        &self,
+        snapshot_id: &str,
+        expected_class: SnapshotClass,
         target_machine_id: &str,
         target_backend_id: &str,
     ) -> CompatibilityDecision {
@@ -291,10 +440,10 @@ impl SnapshotManager {
             ));
         }
 
-        if descriptor.snapshot_class != SnapshotClass::BootReady {
+        if descriptor.snapshot_class != expected_class {
             decision = decision.with_error(format!(
-                "snapshot class {} is not restorable via boot-ready path",
-                descriptor.snapshot_class,
+                "snapshot class {} does not match expected {}",
+                descriptor.snapshot_class, expected_class,
             ));
         }
 
@@ -326,8 +475,9 @@ impl SnapshotManager {
         target_machine_id: &str,
         target_backend_id: &str,
     ) -> Result<&BootReadyPayload, SnapshotError> {
-        let decision = self.check_compatibility(
+        let decision = self.check_compatibility_for_class(
             snapshot_id,
+            SnapshotClass::BootReady,
             target_machine_id,
             target_backend_id,
         );
@@ -335,7 +485,38 @@ impl SnapshotManager {
             return Err(compatibility_decision_to_error(snapshot_id, &decision));
         }
 
-        self.payloads
+        self.boot_ready_payloads
+            .get(snapshot_id)
+            .ok_or_else(|| SnapshotError::NotFound {
+                snapshot_id: snapshot_id.into(),
+            })
+    }
+
+    /// Retrieve the paused-runtime payload for restoration.
+    ///
+    /// Same gating shape as [`SnapshotManager::restore_boot_ready`]
+    /// — compatibility check on the way in, stored payload
+    /// reference on the way out.  The caller applies the
+    /// payload's `backend_state` via the backend-specific
+    /// [`substrate::ExecutionBackend::restore`] path and replays
+    /// the `pending_events` queue and accounting on top.
+    pub fn restore_paused_runtime(
+        &self,
+        snapshot_id: &str,
+        target_machine_id: &str,
+        target_backend_id: &str,
+    ) -> Result<&PausedRuntimePayload, SnapshotError> {
+        let decision = self.check_compatibility_for_class(
+            snapshot_id,
+            SnapshotClass::PausedRuntime,
+            target_machine_id,
+            target_backend_id,
+        );
+        if !decision.is_ok() {
+            return Err(compatibility_decision_to_error(snapshot_id, &decision));
+        }
+
+        self.paused_runtime_payloads
             .get(snapshot_id)
             .ok_or_else(|| SnapshotError::NotFound {
                 snapshot_id: snapshot_id.into(),
@@ -343,11 +524,15 @@ impl SnapshotManager {
     }
 
     /// Forget a stored snapshot.  Returns `true` if the snapshot
-    /// was present.
+    /// was present in any payload store.
     pub fn forget(&mut self, snapshot_id: &str) -> bool {
         let had_desc = self.descriptors.remove(snapshot_id).is_some();
-        let had_payload = self.payloads.remove(snapshot_id).is_some();
-        had_desc || had_payload
+        let had_boot = self.boot_ready_payloads.remove(snapshot_id).is_some();
+        let had_paused = self
+            .paused_runtime_payloads
+            .remove(snapshot_id)
+            .is_some();
+        had_desc || had_boot || had_paused
     }
 
     // ---- internals ----
@@ -380,6 +565,12 @@ fn compatibility_decision_to_error(
             };
         }
         if first.contains("snapshot class") {
+            // We don't retain the expected/found class here —
+            // callers that need that detail should read
+            // `decision.errors` directly instead of the
+            // destructured SnapshotError.  Phase 3 keeps the
+            // fields populated as best-effort so callers can
+            // still pattern-match on the variant.
             return SnapshotError::IncompatibleClass {
                 expected: SnapshotClass::BootReady,
                 found: SnapshotClass::ManifestOnly,
@@ -627,6 +818,176 @@ mod tests {
         let mut ids: Vec<_> = mgr.snapshot_ids().cloned().collect();
         ids.sort();
         assert_eq!(ids.len(), 3);
+    }
+
+    // ---- Phase 3: paused-runtime capture + restore ----
+
+    fn sample_paused_inputs(machine_id: &str) -> PausedRuntimeInputs {
+        use super::super::types::DeviceStateParticipation;
+        PausedRuntimeInputs {
+            manifest: sample_manifest(machine_id, 2),
+            accounting: substrate::AccountingState {
+                steps_executed: 100_000,
+                interrupts_delivered: 42,
+                faults_raised: 0,
+                elapsed_virtual_ticks: 1000,
+                last_stop_reason: Some(substrate::StopReason::Paused),
+            },
+            pending_events: vec![
+                substrate::PendingEvent::interrupt(11),
+                substrate::PendingEvent::custom("ide0", "media-changed"),
+            ],
+            backend_state: vec![0xDE, 0xAD, 0xBE, 0xEF],
+            device_participation: vec![
+                DeviceParticipationEntry::new(
+                    "pit",
+                    DeviceStateParticipation::RuntimeSnapshotSupported,
+                ),
+            ],
+        }
+    }
+
+    #[test]
+    fn paused_runtime_capture_populates_descriptor_and_payload() {
+        use super::super::types::ReplayEligibility;
+        let mut mgr = SnapshotManager::new();
+        let desc = mgr
+            .capture_paused_runtime(
+                "m0",
+                "v86-core",
+                sample_paused_inputs("m0"),
+            )
+            .unwrap();
+        assert_eq!(desc.snapshot_class, SnapshotClass::PausedRuntime);
+        assert_eq!(desc.machine_id, "m0");
+        assert_eq!(desc.backend_id, "v86-core");
+        // Default eligibility for runtime snapshots is CheckpointOnly
+        // (§19.3 — no v1 snapshot claims DeterministicReplayable).
+        assert_eq!(
+            desc.state_manifest.replay_eligibility,
+            ReplayEligibility::CheckpointOnly
+        );
+        assert_eq!(desc.state_manifest.device_participation.len(), 1);
+
+        let payload = mgr.paused_runtime_payload(&desc.snapshot_id).unwrap();
+        assert_eq!(payload.backend_id, "v86-core");
+        assert_eq!(payload.accounting.steps_executed, 100_000);
+        assert_eq!(payload.pending_events.len(), 2);
+        assert_eq!(payload.backend_state, vec![0xDE, 0xAD, 0xBE, 0xEF]);
+    }
+
+    #[test]
+    fn paused_runtime_restore_happy_path() {
+        let mut mgr = SnapshotManager::new();
+        let desc = mgr
+            .capture_paused_runtime(
+                "m0",
+                "v86-core",
+                sample_paused_inputs("m0"),
+            )
+            .unwrap();
+        let payload = mgr
+            .restore_paused_runtime(&desc.snapshot_id, "m0", "v86-core")
+            .unwrap();
+        assert_eq!(payload.accounting.interrupts_delivered, 42);
+    }
+
+    #[test]
+    fn paused_runtime_restore_refuses_backend_mismatch() {
+        let mut mgr = SnapshotManager::new();
+        let desc = mgr
+            .capture_paused_runtime(
+                "m0",
+                "v86-core",
+                sample_paused_inputs("m0"),
+            )
+            .unwrap();
+        let err = mgr
+            .restore_paused_runtime(&desc.snapshot_id, "m0", "other-core")
+            .unwrap_err();
+        assert!(matches!(err, SnapshotError::BackendMismatch { .. }));
+    }
+
+    #[test]
+    fn restore_boot_ready_refuses_paused_runtime_snapshot() {
+        // Cross-class restore must fail: a paused-runtime
+        // snapshot can't be restored via the boot-ready path.
+        let mut mgr = SnapshotManager::new();
+        let desc = mgr
+            .capture_paused_runtime(
+                "m0",
+                "v86-core",
+                sample_paused_inputs("m0"),
+            )
+            .unwrap();
+        let err = mgr
+            .restore_boot_ready(&desc.snapshot_id, "m0", "v86-core")
+            .unwrap_err();
+        assert!(matches!(err, SnapshotError::IncompatibleClass { .. }));
+    }
+
+    #[test]
+    fn restore_paused_runtime_refuses_boot_ready_snapshot() {
+        let mut mgr = SnapshotManager::new();
+        let desc = captured_snapshot(&mut mgr, "m0", "v86-core");
+        let err = mgr
+            .restore_paused_runtime(&desc.snapshot_id, "m0", "v86-core")
+            .unwrap_err();
+        assert!(matches!(err, SnapshotError::IncompatibleClass { .. }));
+    }
+
+    #[test]
+    fn forget_removes_paused_runtime_snapshot() {
+        let mut mgr = SnapshotManager::new();
+        let desc = mgr
+            .capture_paused_runtime(
+                "m0",
+                "v86-core",
+                sample_paused_inputs("m0"),
+            )
+            .unwrap();
+        assert!(mgr.forget(&desc.snapshot_id));
+        assert!(mgr.paused_runtime_payload(&desc.snapshot_id).is_none());
+        assert!(mgr.descriptor(&desc.snapshot_id).is_none());
+    }
+
+    #[test]
+    fn check_compatibility_for_class_rejects_class_mismatch() {
+        let mut mgr = SnapshotManager::new();
+        let desc = captured_snapshot(&mut mgr, "m0", "v86-core");
+        let decision = mgr.check_compatibility_for_class(
+            &desc.snapshot_id,
+            SnapshotClass::PausedRuntime,
+            "m0",
+            "v86-core",
+        );
+        assert!(!decision.is_ok());
+        assert!(decision.errors[0].contains("snapshot class"));
+    }
+
+    #[test]
+    fn paused_runtime_payload_preserves_pending_events_order() {
+        let mut mgr = SnapshotManager::new();
+        let desc = mgr
+            .capture_paused_runtime(
+                "m0",
+                "v86-core",
+                sample_paused_inputs("m0"),
+            )
+            .unwrap();
+        let payload = mgr.paused_runtime_payload(&desc.snapshot_id).unwrap();
+        // First event should be the interrupt; second should be the custom.
+        match &payload.pending_events[0] {
+            substrate::PendingEvent::Interrupt(pi) => assert_eq!(pi.irq, 11),
+            _ => panic!("expected Interrupt first"),
+        }
+        match &payload.pending_events[1] {
+            substrate::PendingEvent::Custom { source, kind } => {
+                assert_eq!(source, "ide0");
+                assert_eq!(kind, "media-changed");
+            }
+            _ => panic!("expected Custom second"),
+        }
     }
 
     // ---- device participation propagates into state manifest ----
