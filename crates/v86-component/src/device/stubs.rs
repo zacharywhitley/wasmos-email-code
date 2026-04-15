@@ -194,6 +194,48 @@ impl DeviceContract for RtcDevice {
 // Tests
 // ----------------------------------------------------------------
 
+/// Populate a [`super::registry::ContractRegistry`] with the device
+/// set for a given v86 mode — mirroring what `main.rs` wires up.
+///
+/// Used in tests to verify that the real machine layout has no MMIO
+/// or IRQ conflicts.  The Ne2kNetworkDevice is omitted here because
+/// its adapter lives in a separate module; callers that want to
+/// include it should register it manually.
+#[cfg(test)]
+pub fn populate_for_mode(
+    mode: &str,
+    registry: &mut super::registry::ContractRegistry,
+) {
+    fn r(reg: &mut super::registry::ContractRegistry, dev: Box<dyn super::contract::DeviceContract>) {
+        let id = dev.device_id().to_string();
+        reg.register(dev).unwrap();
+        reg.attach(&id).unwrap();
+        reg.ready(&id).unwrap();
+    }
+    // Core devices present in every mode.
+    r(registry, Box::new(PitDevice));
+    r(registry, Box::new(RtcDevice));
+    match mode {
+        "linux" | "netboot" => {
+            r(registry, Box::new(UartDevice));
+            r(registry, Box::new(IdeDevice));
+            r(registry, Box::new(PciRootDevice));
+        }
+        "ovmf" => {
+            r(registry, Box::new(UartDevice));
+            r(registry, Box::new(IdeDevice));
+            r(registry, Box::new(PciRootDevice));
+        }
+        "seabios" | _ => {
+            r(registry, Box::new(UartDevice));
+            r(registry, Box::new(IdeDevice));
+        }
+        "pcitest" => {
+            r(registry, Box::new(PciRootDevice));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,5 +317,29 @@ mod tests {
         let r = RtcDevice.resources();
         assert_eq!(r.mmio[0].base, 0x70);
         assert_eq!(r.irq[0].irq, 8);
+    }
+
+    #[test]
+    fn linux_mode_device_set_has_no_conflicts() {
+        let mut reg = ContractRegistry::new();
+        populate_for_mode("linux", &mut reg);
+        assert!(
+            reg.mmio_conflicts().is_empty(),
+            "unexpected MMIO conflicts: {:?}",
+            reg.mmio_conflicts()
+        );
+        assert!(
+            reg.irq_conflicts().is_empty(),
+            "unexpected IRQ conflicts: {:?}",
+            reg.irq_conflicts()
+        );
+    }
+
+    #[test]
+    fn seabios_mode_device_set_has_no_conflicts() {
+        let mut reg = ContractRegistry::new();
+        populate_for_mode("seabios", &mut reg);
+        assert!(reg.mmio_conflicts().is_empty());
+        assert!(reg.irq_conflicts().is_empty());
     }
 }

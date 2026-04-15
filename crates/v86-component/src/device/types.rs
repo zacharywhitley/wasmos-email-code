@@ -229,6 +229,54 @@ pub struct ContractDiagnostics {
 }
 
 // ----------------------------------------------------------------
+// Resource conflict types
+// ----------------------------------------------------------------
+
+/// An overlap between two devices' declared MMIO ranges.
+///
+/// Produced by [`super::registry::ContractRegistry::mmio_conflicts`].
+/// In v1 conflicts are reported but not rejected — the underlying
+/// PC emulator allocates I/O ports statically and the overlap may
+/// be intentional (e.g. the IDE alt-status register at 0x3F6
+/// is technically inside the floppy controller's window on real
+/// hardware, but we only model IDE).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MmioConflict {
+    /// First device id (lexicographically lower).
+    pub device_a: String,
+    /// Label of the MMIO range from device_a that overlaps.
+    pub range_a_label: &'static str,
+    /// Second device id.
+    pub device_b: String,
+    /// Label of the MMIO range from device_b that overlaps.
+    pub range_b_label: &'static str,
+    /// Start of the overlapping region.
+    pub overlap_base: u64,
+    /// Length of the overlapping region in bytes.
+    pub overlap_size: u64,
+}
+
+/// Two devices claiming the same IRQ line.
+///
+/// Produced by [`super::registry::ContractRegistry::irq_conflicts`].
+/// Edge-triggered IRQ sharing is not valid on the 8259 PIC; any
+/// two distinct devices on the same edge-triggered IRQ line are
+/// flagged.  Level-triggered conflicts (PCI INTx) are also
+/// reported but are less critical.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrqConflict {
+    /// First device id (lexicographically lower).
+    pub device_a: String,
+    /// Second device id.
+    pub device_b: String,
+    /// The shared IRQ number.
+    pub irq: u8,
+    /// `true` if both lines are level-triggered (PCI INTx
+    /// sharing — less severe).
+    pub both_level_triggered: bool,
+}
+
+// ----------------------------------------------------------------
 // ContractError
 // ----------------------------------------------------------------
 

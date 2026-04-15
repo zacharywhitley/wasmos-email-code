@@ -215,6 +215,100 @@ impl ContractRegistry {
         })
     }
 
+    // ---- Conflict detection --------------------------------------
+
+    /// Scan all attached devices' MMIO declarations for overlapping
+    /// ranges.  Returns one [`MmioConflict`] per overlapping pair.
+    ///
+    /// Only devices that have been attached (resource snapshot
+    /// populated) are included.  The result is sorted by
+    /// `(device_a, device_b)` for deterministic output.
+    pub fn mmio_conflicts(&self) -> Vec<super::types::MmioConflict> {
+        // Collect (device_id, MmioRange) pairs from all attached devices.
+        let mut ranges: Vec<(&str, &super::types::MmioRange)> = self
+            .entries
+            .values()
+            .flat_map(|e| e.resources.mmio.iter().map(move |r| (e.contract.device_id(), r)))
+            .collect();
+        // Sort for deterministic pair generation.
+        ranges.sort_by_key(|(id, r)| (*id, r.base));
+
+        let mut out = Vec::new();
+        for i in 0..ranges.len() {
+            for j in (i + 1)..ranges.len() {
+                let (id_a, ra) = ranges[i];
+                let (id_b, rb) = ranges[j];
+                if id_a == id_b {
+                    continue; // same device, skip
+                }
+                // Overlap check: [base_a, base_a+size_a) ∩ [base_b, base_b+size_b)
+                let start = ra.base.max(rb.base);
+                let end_a = ra.base.saturating_add(ra.size);
+                let end_b = rb.base.saturating_add(rb.size);
+                let end = end_a.min(end_b);
+                if start < end {
+                    // Canonical order: lexicographically lower id first.
+                    let (da, la, db, lb) = if id_a <= id_b {
+                        (id_a, ra.label, id_b, rb.label)
+                    } else {
+                        (id_b, rb.label, id_a, ra.label)
+                    };
+                    out.push(super::types::MmioConflict {
+                        device_a: da.to_string(),
+                        range_a_label: la,
+                        device_b: db.to_string(),
+                        range_b_label: lb,
+                        overlap_base: start,
+                        overlap_size: end - start,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| {
+            a.device_a.cmp(&b.device_a).then(a.device_b.cmp(&b.device_b))
+        });
+        out
+    }
+
+    /// Scan all attached devices' IRQ declarations for lines claimed
+    /// by more than one device.  Returns one [`IrqConflict`] per
+    /// conflicting pair.
+    ///
+    /// The result is sorted by `(irq, device_a, device_b)`.
+    pub fn irq_conflicts(&self) -> Vec<super::types::IrqConflict> {
+        let mut lines: Vec<(&str, &super::types::IrqLine)> = self
+            .entries
+            .values()
+            .flat_map(|e| e.resources.irq.iter().map(move |l| (e.contract.device_id(), l)))
+            .collect();
+        lines.sort_by_key(|(id, l)| (l.irq, *id));
+
+        let mut out = Vec::new();
+        for i in 0..lines.len() {
+            for j in (i + 1)..lines.len() {
+                let (id_a, la) = lines[i];
+                let (id_b, lb) = lines[j];
+                if la.irq != lb.irq {
+                    continue;
+                }
+                if id_a == id_b {
+                    continue;
+                }
+                let (da, db) = if id_a <= id_b { (id_a, id_b) } else { (id_b, id_a) };
+                out.push(super::types::IrqConflict {
+                    device_a: da.to_string(),
+                    device_b: db.to_string(),
+                    irq: la.irq,
+                    both_level_triggered: la.level_triggered && lb.level_triggered,
+                });
+            }
+        }
+        out.sort_by(|a, b| {
+            a.irq.cmp(&b.irq).then(a.device_a.cmp(&b.device_a))
+        });
+        out
+    }
+
     // ---- Internals -----------------------------------------------
 
     fn get_entry_mut(
@@ -449,5 +543,155 @@ mod tests {
         let mut reg = ContractRegistry::new();
         let err = reg.attach("ghost").unwrap_err();
         assert!(matches!(err, ContractError::NotFound { .. }));
+    }
+
+    // ---- Conflict detection tests ----
+
+    struct MmioDevice {
+        id: &'static str,
+        class: DeviceClass,
+        base: u64,
+        size: u64,
+        irq: Option<u8>,
+    }
+
+    impl DeviceContract for MmioDevice {
+        fn device_id(&self) -> &str { self.id }
+        fn device_class(&self) -> DeviceClass { self.class }
+        fn resources(&self) -> ResourceDeclaration {
+            let mut r = ResourceDeclaration::new()
+                .with_mmio(crate::device::types::MmioRange {
+                    base: self.base,
+                    size: self.size,
+                    label: "test-range",
+                });
+            if let Some(irq) = self.irq {
+                r = r.with_irq(crate::device::types::IrqLine {
+                    irq,
+                    level_triggered: false,
+                    label: "test-irq",
+                });
+            }
+            r
+        }
+    }
+
+    fn mmio_dev(
+        id: &'static str,
+        base: u64,
+        size: u64,
+        irq: Option<u8>,
+    ) -> Box<dyn DeviceContract> {
+        Box::new(MmioDevice { id, class: DeviceClass::Timer, base, size, irq })
+    }
+
+    fn attach_all(reg: &mut ContractRegistry, devs: Vec<Box<dyn DeviceContract>>) {
+        for d in devs {
+            let id = d.device_id().to_string();
+            reg.register(d).unwrap();
+            reg.attach(&id).unwrap();
+            reg.ready(&id).unwrap();
+        }
+    }
+
+    #[test]
+    fn no_conflicts_when_ranges_are_disjoint() {
+        let mut reg = ContractRegistry::new();
+        attach_all(&mut reg, vec![
+            mmio_dev("a", 0x100, 8, None),
+            mmio_dev("b", 0x200, 8, None),
+        ]);
+        assert!(reg.mmio_conflicts().is_empty());
+        assert!(reg.irq_conflicts().is_empty());
+    }
+
+    #[test]
+    fn detects_exact_overlap() {
+        let mut reg = ContractRegistry::new();
+        attach_all(&mut reg, vec![
+            mmio_dev("a", 0x3F8, 8, None),
+            mmio_dev("b", 0x3F8, 8, None),
+        ]);
+        let c = reg.mmio_conflicts();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].overlap_base, 0x3F8);
+        assert_eq!(c[0].overlap_size, 8);
+    }
+
+    #[test]
+    fn detects_partial_overlap() {
+        let mut reg = ContractRegistry::new();
+        // a: 0x100..0x108, b: 0x104..0x10C → overlap 0x104..0x108 (4 bytes)
+        attach_all(&mut reg, vec![
+            mmio_dev("a", 0x100, 8, None),
+            mmio_dev("b", 0x104, 8, None),
+        ]);
+        let c = reg.mmio_conflicts();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].overlap_base, 0x104);
+        assert_eq!(c[0].overlap_size, 4);
+    }
+
+    #[test]
+    fn detects_containment_overlap() {
+        let mut reg = ContractRegistry::new();
+        // a: 0x100..0x120 contains b: 0x104..0x108
+        attach_all(&mut reg, vec![
+            mmio_dev("large", 0x100, 0x20, None),
+            mmio_dev("small", 0x104, 4, None),
+        ]);
+        let c = reg.mmio_conflicts();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].overlap_base, 0x104);
+        assert_eq!(c[0].overlap_size, 4);
+    }
+
+    #[test]
+    fn adjacent_ranges_do_not_conflict() {
+        let mut reg = ContractRegistry::new();
+        // a ends exactly where b starts — no overlap.
+        attach_all(&mut reg, vec![
+            mmio_dev("a", 0x100, 8, None), // 0x100..0x108
+            mmio_dev("b", 0x108, 8, None), // 0x108..0x110
+        ]);
+        assert!(reg.mmio_conflicts().is_empty());
+    }
+
+    #[test]
+    fn detects_irq_conflict() {
+        let mut reg = ContractRegistry::new();
+        attach_all(&mut reg, vec![
+            mmio_dev("uart", 0x3F8, 8, Some(4)),
+            mmio_dev("other", 0x300, 8, Some(4)),
+        ]);
+        let c = reg.irq_conflicts();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].irq, 4);
+    }
+
+    #[test]
+    fn distinct_irqs_no_conflict() {
+        let mut reg = ContractRegistry::new();
+        attach_all(&mut reg, vec![
+            mmio_dev("a", 0x100, 8, Some(3)),
+            mmio_dev("b", 0x200, 8, Some(4)),
+        ]);
+        assert!(reg.irq_conflicts().is_empty());
+    }
+
+    #[test]
+    fn conflict_result_canonical_order() {
+        let mut reg = ContractRegistry::new();
+        // Register b before a — result should still have a first.
+        attach_all(&mut reg, vec![
+            mmio_dev("beta", 0x100, 8, Some(5)),
+            mmio_dev("alpha", 0x100, 8, Some(5)),
+        ]);
+        let mc = reg.mmio_conflicts();
+        assert_eq!(mc[0].device_a, "alpha");
+        assert_eq!(mc[0].device_b, "beta");
+        let ic = reg.irq_conflicts();
+        assert_eq!(ic[0].device_a, "alpha");
+        assert_eq!(ic[0].device_b, "beta");
     }
 }

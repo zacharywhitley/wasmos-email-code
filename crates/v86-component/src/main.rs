@@ -1550,6 +1550,23 @@ fn dump_contract_diagnostics(registry: &device::ContractRegistry) {
         eprintln!();
     }
     eprintln!("v86 wasip2: --- end contract registry ---");
+
+    for c in registry.mmio_conflicts() {
+        eprintln!(
+            "v86 wasip2: MMIO CONFLICT: {} ({}) overlaps {} ({}) at \
+             0x{:04x}+{} bytes",
+            c.device_a, c.range_a_label,
+            c.device_b, c.range_b_label,
+            c.overlap_base, c.overlap_size,
+        );
+    }
+    for c in registry.irq_conflicts() {
+        eprintln!(
+            "v86 wasip2: IRQ CONFLICT: {} and {} both claim IRQ{}{}",
+            c.device_a, c.device_b, c.irq,
+            if c.both_level_triggered { " (level-triggered, sharing may be intentional)" } else { "" },
+        );
+    }
 }
 
 fn dump_io_log() {

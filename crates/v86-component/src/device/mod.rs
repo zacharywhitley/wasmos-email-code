@@ -52,6 +52,6 @@ pub use network::{
 };
 pub use registry::ContractRegistry;
 pub use types::{
-    ContractDiagnostics, ContractError, DmaDirection, DmaHint, IrqLine,
-    LifecycleState, MmioRange, ResourceDeclaration,
+    ContractDiagnostics, ContractError, DmaDirection, DmaHint, IrqConflict,
+    IrqLine, LifecycleState, MmioConflict, MmioRange, ResourceDeclaration,
 };
