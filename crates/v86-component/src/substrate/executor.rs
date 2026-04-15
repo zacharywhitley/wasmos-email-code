@@ -42,9 +42,12 @@
 use std::collections::HashMap;
 
 use super::backend::{BackendOutcome, BackendStopReason, ExecutionBackend};
+use super::dispatch::{AccessWidth, DeviceDispatch, DispatchFault, DispatchRouter};
+use super::events::PendingEvent;
 use super::instance::{
     InstanceManager, MachineInstantiationRequest, SubstrateError,
 };
+use super::resource_map::IoKind;
 use super::types::{
     FaultClass, FaultReport, LifecycleState, MachineInstanceRecord, RunRequest,
     RunResult, StopReason,
@@ -54,11 +57,14 @@ use super::types::{
 // ExecutionController
 // ----------------------------------------------------------------
 
-/// The execution control surface.  Owns an [`InstanceManager`] and
-/// a map of registered backends keyed by `machine_id`.
+/// The execution control surface.  Owns an [`InstanceManager`], a
+/// per-machine backend registry (Phase 3), and a per-machine
+/// [`DispatchRouter`] (Phase 4) for MMIO/PIO dispatch and event
+/// collection.
 pub struct ExecutionController {
     instances: InstanceManager,
     backends: HashMap<String, Box<dyn ExecutionBackend>>,
+    routers: HashMap<String, DispatchRouter>,
 }
 
 impl Default for ExecutionController {
@@ -72,6 +78,7 @@ impl ExecutionController {
         Self {
             instances: InstanceManager::new(),
             backends: HashMap::new(),
+            routers: HashMap::new(),
         }
     }
 
@@ -83,11 +90,18 @@ impl ExecutionController {
 
     // ---- Phase 2 passthroughs ------------------------------------
 
+    /// Delegate to the underlying instance manager AND build a
+    /// [`DispatchRouter`] from the request's resource map so Phase 4
+    /// MMIO/PIO dispatch has somewhere to route to.
     pub fn instantiate(
         &mut self,
         req: MachineInstantiationRequest,
     ) -> Result<MachineInstanceRecord, SubstrateError> {
-        self.instances.instantiate(req)
+        let resource_map = req.resource_map.clone();
+        let rec = self.instances.instantiate(req)?;
+        self.routers
+            .insert(rec.machine_id.clone(), DispatchRouter::new(resource_map));
+        Ok(rec)
     }
 
     pub fn load_handoff(
@@ -124,27 +138,31 @@ impl ExecutionController {
 
     /// Run the guest up to the budget carried by `req`.  Returns
     /// the structured [`RunResult`] plus the updated lifecycle state.
+    ///
+    /// Phase 4 addition: pending events in the per-machine
+    /// [`DispatchRouter`] are drained and delivered to the backend
+    /// via [`ExecutionBackend::deliver_events`] right before the
+    /// backend's `run` is invoked.
     pub fn run(
         &mut self,
         req: RunRequest,
     ) -> Result<RunResult, SubstrateError> {
         let machine_id = req.machine_id.clone();
         self.enter_running(&machine_id)?;
+        self.deliver_pending_events(&machine_id)?;
         let backend = self.backend_mut(&machine_id)?;
         let outcome = backend.run(&req);
         self.apply_outcome(&machine_id, outcome)
     }
 
-    /// Execute exactly one atomic step.  Equivalent to `run` with a
-    /// single-step budget, but dispatches through the backend's
-    /// `step` entry so implementations can use a separate code path
-    /// when it matters (e.g. for a JIT that wants to fall back to
-    /// the interpreter for single-stepping).
+    /// Execute exactly one atomic step.  Events are delivered first,
+    /// same as for `run`.
     pub fn step(
         &mut self,
         machine_id: &str,
     ) -> Result<RunResult, SubstrateError> {
         self.enter_running(machine_id)?;
+        self.deliver_pending_events(machine_id)?;
         let backend = self.backend_mut(machine_id)?;
         let outcome = backend.step();
         self.apply_outcome(machine_id, outcome)
@@ -203,17 +221,142 @@ impl ExecutionController {
         Ok(rec.lifecycle_state)
     }
 
-    /// Stop a machine.  Terminal transition; backend is dropped to
-    /// release any resources it was holding.
+    /// Stop a machine.  Terminal transition; backend and dispatch
+    /// router are dropped to release any resources they held.
     pub fn stop(
         &mut self,
         machine_id: &str,
     ) -> Result<LifecycleState, SubstrateError> {
         let rec = self.instances.mark_stopped(machine_id)?;
-        // Drop the backend once we're confident the machine is
-        // terminal — no further run / step calls can reach it.
+        // Drop the backend and router once we're confident the
+        // machine is terminal — no further run / step / dispatch
+        // calls can reach it.
         self.backends.remove(machine_id);
+        self.routers.remove(machine_id);
         Ok(rec.lifecycle_state)
+    }
+
+    // ---- Phase 4: dispatch + events ------------------------------
+
+    /// Register a device dispatch handler for `machine_id`.  The
+    /// device id must be referenced by the machine's resource map.
+    pub fn register_dispatch(
+        &mut self,
+        machine_id: &str,
+        device_id: &str,
+        dispatch: Box<dyn DeviceDispatch>,
+    ) -> Result<(), SubstrateError> {
+        let router = self.router_mut(machine_id)?;
+        router
+            .register_device(device_id, dispatch)
+            .map_err(|f| SubstrateError::DispatchFault {
+                machine_id: machine_id.into(),
+                reason: f.to_string(),
+            })
+    }
+
+    /// Returns `true` if `device_id` has a dispatch handler
+    /// registered for `machine_id`.
+    pub fn has_dispatch(&self, machine_id: &str, device_id: &str) -> bool {
+        self.routers
+            .get(machine_id)
+            .map(|r| r.has_device(device_id))
+            .unwrap_or(false)
+    }
+
+    /// Read `width` bytes from the MMIO space of `machine_id`.
+    pub fn mmio_read(
+        &mut self,
+        machine_id: &str,
+        addr: u64,
+        width: AccessWidth,
+    ) -> Result<u64, SubstrateError> {
+        let router = self.router_mut(machine_id)?;
+        router
+            .read(addr, IoKind::Mmio, width)
+            .map_err(|f| Self::wrap_dispatch_fault(machine_id, f))
+    }
+
+    /// Write `width` bytes to the MMIO space of `machine_id`.
+    pub fn mmio_write(
+        &mut self,
+        machine_id: &str,
+        addr: u64,
+        width: AccessWidth,
+        value: u64,
+    ) -> Result<(), SubstrateError> {
+        let router = self.router_mut(machine_id)?;
+        router
+            .write(addr, IoKind::Mmio, width, value)
+            .map_err(|f| Self::wrap_dispatch_fault(machine_id, f))
+    }
+
+    /// Read `width` bytes from the PIO port space of `machine_id`.
+    pub fn pio_read(
+        &mut self,
+        machine_id: &str,
+        port: u16,
+        width: AccessWidth,
+    ) -> Result<u64, SubstrateError> {
+        let router = self.router_mut(machine_id)?;
+        router
+            .read(port as u64, IoKind::Pio, width)
+            .map_err(|f| Self::wrap_dispatch_fault(machine_id, f))
+    }
+
+    /// Write `width` bytes to the PIO port space of `machine_id`.
+    pub fn pio_write(
+        &mut self,
+        machine_id: &str,
+        port: u16,
+        width: AccessWidth,
+        value: u64,
+    ) -> Result<(), SubstrateError> {
+        let router = self.router_mut(machine_id)?;
+        router
+            .write(port as u64, IoKind::Pio, width, value)
+            .map_err(|f| Self::wrap_dispatch_fault(machine_id, f))
+    }
+
+    /// Inject an edge-triggered host-side interrupt.  The event
+    /// queues on the router until the next `run` / `step` call,
+    /// which drains it into the backend via `deliver_events`.
+    pub fn inject_interrupt(
+        &mut self,
+        machine_id: &str,
+        irq: u8,
+    ) -> Result<(), SubstrateError> {
+        let router = self.router_mut(machine_id)?;
+        router.inject_interrupt(irq);
+        Ok(())
+    }
+
+    /// Inject an arbitrary pending event (custom device callback,
+    /// level-triggered IRQ, etc.).
+    pub fn inject_event(
+        &mut self,
+        machine_id: &str,
+        event: PendingEvent,
+    ) -> Result<(), SubstrateError> {
+        let router = self.router_mut(machine_id)?;
+        router.inject_event(event);
+        Ok(())
+    }
+
+    /// Peek at host-injected events without draining.  Intended for
+    /// diagnostics; does not include device-originated events
+    /// (those only materialise at `drain_events` time, inside
+    /// `run`/`step`).
+    pub fn peek_pending_events(
+        &self,
+        machine_id: &str,
+    ) -> Result<Vec<PendingEvent>, SubstrateError> {
+        self.routers
+            .get(machine_id)
+            .map(|r| r.peek_injected_events())
+            .ok_or_else(|| SubstrateError::NotFound {
+                machine_id: machine_id.into(),
+            })
     }
 
     /// Return a snapshot of the machine's current record.
@@ -252,6 +395,48 @@ impl ExecutionController {
                 reason: format!("no backend registered for '{machine_id}'"),
             }
         })
+    }
+
+    fn router_mut(
+        &mut self,
+        machine_id: &str,
+    ) -> Result<&mut DispatchRouter, SubstrateError> {
+        self.routers.get_mut(machine_id).ok_or_else(|| {
+            SubstrateError::NotFound { machine_id: machine_id.into() }
+        })
+    }
+
+    fn wrap_dispatch_fault(
+        machine_id: &str,
+        fault: DispatchFault,
+    ) -> SubstrateError {
+        SubstrateError::DispatchFault {
+            machine_id: machine_id.into(),
+            reason: fault.to_string(),
+        }
+    }
+
+    /// Drain the per-machine dispatch router's pending-event queue
+    /// and hand the collected events to the backend.  Called at the
+    /// start of every `run` / `step`.  A missing router is not an
+    /// error (machine may have been instantiated before the router
+    /// existed in older code paths).
+    fn deliver_pending_events(
+        &mut self,
+        machine_id: &str,
+    ) -> Result<(), SubstrateError> {
+        let events = self
+            .routers
+            .get_mut(machine_id)
+            .map(|r| r.drain_events())
+            .unwrap_or_default();
+        if events.is_empty() {
+            return Ok(());
+        }
+        if let Some(backend) = self.backends.get_mut(machine_id) {
+            backend.deliver_events(events);
+        }
+        Ok(())
     }
 
     /// Transition into `Running` from `BootReady` / `Paused`, or
@@ -744,6 +929,276 @@ mod tests {
         let ctrl = ExecutionController::new();
         assert!(matches!(
             ctrl.query_state("nope"),
+            Err(SubstrateError::NotFound { .. })
+        ));
+    }
+
+    // ---- Phase 4: dispatch + events ----
+
+    use crate::substrate::dispatch::{
+        AccessWidth, DeviceDispatch, DispatchContext, DispatchError,
+    };
+    use crate::substrate::events::PendingEvent;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::collections::VecDeque as StdVecDeque;
+
+    /// Minimal dispatch mock used by Phase 4 tests.  Holds a
+    /// byte store and records every call.
+    struct DispatchMock {
+        state: Rc<RefCell<DispatchMockState>>,
+    }
+
+    struct DispatchMockState {
+        reads: u32,
+        writes: u32,
+        last_write_value: u64,
+        events_to_emit: StdVecDeque<PendingEvent>,
+    }
+
+    impl DispatchMock {
+        fn new() -> (Self, Rc<RefCell<DispatchMockState>>) {
+            let state = Rc::new(RefCell::new(DispatchMockState {
+                reads: 0,
+                writes: 0,
+                last_write_value: 0,
+                events_to_emit: StdVecDeque::new(),
+            }));
+            (Self { state: state.clone() }, state)
+        }
+    }
+
+    unsafe impl Send for DispatchMock {}
+
+    impl DeviceDispatch for DispatchMock {
+        fn read(&mut self, _ctx: &DispatchContext) -> Result<u64, DispatchError> {
+            self.state.borrow_mut().reads += 1;
+            Ok(0xAB)
+        }
+        fn write(
+            &mut self,
+            _ctx: &DispatchContext,
+            value: u64,
+        ) -> Result<(), DispatchError> {
+            let mut s = self.state.borrow_mut();
+            s.writes += 1;
+            s.last_write_value = value;
+            Ok(())
+        }
+        fn poll_events(&mut self) -> Vec<PendingEvent> {
+            self.state.borrow_mut().events_to_emit.drain(..).collect()
+        }
+    }
+
+    /// Backend that records every event it received.
+    struct EventCapturingBackend {
+        captured: Rc<RefCell<Vec<PendingEvent>>>,
+    }
+
+    unsafe impl Send for EventCapturingBackend {}
+
+    impl ExecutionBackend for EventCapturingBackend {
+        fn run(&mut self, _req: &RunRequest) -> BackendOutcome {
+            BackendOutcome::waiting()
+        }
+        fn step(&mut self) -> BackendOutcome {
+            BackendOutcome::waiting()
+        }
+        fn reset(&mut self) {}
+        fn deliver_events(&mut self, events: Vec<PendingEvent>) {
+            self.captured.borrow_mut().extend(events);
+        }
+    }
+
+    // ---- instantiate wires up a router ----
+
+    #[test]
+    fn instantiate_creates_router() {
+        let mut ctrl = ExecutionController::new();
+        ctrl.instantiate(basic_request("m0")).unwrap();
+        // Router exists: we can call mmio_read and get an UnmappedIo error
+        // rather than NotFound.
+        let err = ctrl
+            .mmio_read("m0", 0xDEAD_BEEF, AccessWidth::Byte)
+            .unwrap_err();
+        match err {
+            SubstrateError::DispatchFault { reason, .. } => {
+                assert!(reason.contains("unmapped"));
+            }
+            other => panic!("expected DispatchFault, got {other:?}"),
+        }
+    }
+
+    // ---- register_dispatch ----
+
+    #[test]
+    fn register_dispatch_unknown_machine_fails() {
+        let mut ctrl = ExecutionController::new();
+        let (mock, _state) = DispatchMock::new();
+        let err = ctrl
+            .register_dispatch("nope", "pit", Box::new(mock))
+            .unwrap_err();
+        assert!(matches!(err, SubstrateError::NotFound { .. }));
+    }
+
+    #[test]
+    fn register_dispatch_unknown_device_fails() {
+        let mut ctrl = ExecutionController::new();
+        ctrl.instantiate(basic_request("m0")).unwrap();
+        let (mock, _state) = DispatchMock::new();
+        let err = ctrl
+            .register_dispatch("m0", "mystery", Box::new(mock))
+            .unwrap_err();
+        match err {
+            SubstrateError::DispatchFault { reason, .. } => {
+                assert!(reason.contains("mystery"));
+            }
+            other => panic!("expected DispatchFault, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn register_dispatch_happy_path() {
+        let mut ctrl = ExecutionController::new();
+        ctrl.instantiate(basic_request("m0")).unwrap();
+        let (mock, _state) = DispatchMock::new();
+        ctrl.register_dispatch("m0", "pit", Box::new(mock)).unwrap();
+        assert!(ctrl.has_dispatch("m0", "pit"));
+    }
+
+    // ---- MMIO / PIO dispatch ----
+
+    #[test]
+    fn pio_read_delegates_to_registered_device() {
+        let mut ctrl = ExecutionController::new();
+        ctrl.instantiate(basic_request("m0")).unwrap();
+        let (mock, state) = DispatchMock::new();
+        ctrl.register_dispatch("m0", "pit", Box::new(mock)).unwrap();
+        let value = ctrl.pio_read("m0", 0x40, AccessWidth::Byte).unwrap();
+        assert_eq!(value, 0xAB);
+        assert_eq!(state.borrow().reads, 1);
+    }
+
+    #[test]
+    fn pio_write_delegates_to_registered_device() {
+        let mut ctrl = ExecutionController::new();
+        ctrl.instantiate(basic_request("m0")).unwrap();
+        let (mock, state) = DispatchMock::new();
+        ctrl.register_dispatch("m0", "pit", Box::new(mock)).unwrap();
+        ctrl.pio_write("m0", 0x40, AccessWidth::Byte, 0x5A).unwrap();
+        assert_eq!(state.borrow().writes, 1);
+        assert_eq!(state.borrow().last_write_value, 0x5A);
+    }
+
+    #[test]
+    fn mmio_read_on_unmapped_addr_returns_dispatch_fault() {
+        let mut ctrl = ExecutionController::new();
+        ctrl.instantiate(basic_request("m0")).unwrap();
+        let err = ctrl
+            .mmio_read("m0", 0xFEED_FACE, AccessWidth::Long)
+            .unwrap_err();
+        assert!(matches!(err, SubstrateError::DispatchFault { .. }));
+    }
+
+    #[test]
+    fn pio_on_unknown_machine_returns_not_found() {
+        let mut ctrl = ExecutionController::new();
+        let err = ctrl
+            .pio_read("ghost", 0x40, AccessWidth::Byte)
+            .unwrap_err();
+        assert!(matches!(err, SubstrateError::NotFound { .. }));
+    }
+
+    // ---- inject_interrupt + deliver_events ----
+
+    #[test]
+    fn inject_interrupt_delivered_to_backend_on_next_run() {
+        let captured = Rc::new(RefCell::new(Vec::new()));
+        let backend = Box::new(EventCapturingBackend {
+            captured: captured.clone(),
+        });
+        let mut ctrl = ExecutionController::new();
+        ctrl.instantiate(basic_request("m0")).unwrap();
+        ctrl.load_handoff("m0").unwrap();
+        ctrl.register_backend("m0", backend).unwrap();
+
+        ctrl.inject_interrupt("m0", 11).unwrap();
+        // Peek before running.
+        let peeked = ctrl.peek_pending_events("m0").unwrap();
+        assert_eq!(peeked.len(), 1);
+
+        ctrl.run(RunRequest::unbounded("m0")).unwrap();
+
+        // Backend should have seen the interrupt.
+        let events = captured.borrow();
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            PendingEvent::Interrupt(pi) => assert_eq!(pi.irq, 11),
+            _ => panic!("expected Interrupt"),
+        }
+
+        // And the peek queue is drained.
+        assert!(ctrl.peek_pending_events("m0").unwrap().is_empty());
+    }
+
+    #[test]
+    fn device_events_flow_through_to_backend() {
+        let captured = Rc::new(RefCell::new(Vec::new()));
+        let mut ctrl = ExecutionController::new();
+        ctrl.instantiate(basic_request("m0")).unwrap();
+        ctrl.load_handoff("m0").unwrap();
+        ctrl.register_backend(
+            "m0",
+            Box::new(EventCapturingBackend { captured: captured.clone() }),
+        )
+        .unwrap();
+
+        let (mock, state) = DispatchMock::new();
+        state
+            .borrow_mut()
+            .events_to_emit
+            .push_back(PendingEvent::interrupt_from(0, "pit"));
+        ctrl.register_dispatch("m0", "pit", Box::new(mock)).unwrap();
+
+        ctrl.run(RunRequest::unbounded("m0")).unwrap();
+
+        let events = captured.borrow();
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            PendingEvent::Interrupt(pi) => {
+                assert_eq!(pi.irq, 0);
+                assert_eq!(pi.device_id.as_deref(), Some("pit"));
+            }
+            _ => panic!("expected Interrupt"),
+        }
+    }
+
+    #[test]
+    fn inject_event_accepts_custom_events() {
+        let mut ctrl = ExecutionController::new();
+        ctrl.instantiate(basic_request("m0")).unwrap();
+        ctrl.inject_event("m0", PendingEvent::custom("ide0", "media-changed"))
+            .unwrap();
+        let peeked = ctrl.peek_pending_events("m0").unwrap();
+        assert_eq!(peeked.len(), 1);
+        assert!(matches!(peeked[0], PendingEvent::Custom { .. }));
+    }
+
+    // ---- stop drops router ----
+
+    #[test]
+    fn stop_drops_router() {
+        let mut ctrl = ExecutionController::new();
+        ctrl.instantiate(basic_request("m0")).unwrap();
+        ctrl.load_handoff("m0").unwrap();
+        ctrl.register_backend("m0", Box::new(NullBackend)).unwrap();
+        let (mock, _state) = DispatchMock::new();
+        ctrl.register_dispatch("m0", "pit", Box::new(mock)).unwrap();
+        ctrl.stop("m0").unwrap();
+        assert!(!ctrl.has_dispatch("m0", "pit"));
+        // And dispatch calls now return NotFound.
+        assert!(matches!(
+            ctrl.pio_read("m0", 0x40, AccessWidth::Byte),
             Err(SubstrateError::NotFound { .. })
         ));
     }

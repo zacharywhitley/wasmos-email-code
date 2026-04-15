@@ -20,6 +20,7 @@
 //!   interpreter, compiled JIT, replay driver) without reopening
 //!   the controller contract.
 
+use super::events::PendingEvent;
 use super::types::{FaultReport, RunRequest};
 
 // ----------------------------------------------------------------
@@ -185,6 +186,24 @@ pub trait ExecutionBackend: Send {
     /// should discard all runtime state derived since `load_handoff`
     /// and come back ready to re-execute from the start.
     fn reset(&mut self);
+
+    /// Deliver pending events to the backend before the next `run`
+    /// / `step` call.
+    ///
+    /// The controller drains the per-machine
+    /// [`super::dispatch::DispatchRouter`] immediately before each
+    /// backend invocation and passes the collected events here.
+    /// The default implementation discards the events — fine for
+    /// backends that don't model interrupts (e.g. `NullBackend` and
+    /// test doubles) — so adding this hook in Phase 4 doesn't break
+    /// existing implementations.
+    ///
+    /// Phase 4+ backends (`V86CoreBackend`) override this to push
+    /// interrupts through the 8259 PIC model and translate custom
+    /// events into device-specific callbacks.
+    fn deliver_events(&mut self, events: Vec<PendingEvent>) {
+        let _ = events;
+    }
 }
 
 // ----------------------------------------------------------------

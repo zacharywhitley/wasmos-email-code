@@ -54,12 +54,19 @@
 //!   stays strictly single-core.
 
 pub mod backend;
+pub mod dispatch;
+pub mod events;
 pub mod executor;
 pub mod instance;
 pub mod resource_map;
 pub mod types;
 
 pub use backend::{BackendOutcome, BackendStopReason, ExecutionBackend, NullBackend};
+pub use dispatch::{
+    AccessWidth, DeviceDispatch, DispatchContext, DispatchError, DispatchFault,
+    DispatchRouter,
+};
+pub use events::{PendingEvent, PendingInterrupt};
 pub use executor::ExecutionController;
 pub use instance::{
     AttachedDevice, InstanceManager, MachineInstantiationRequest, SubstrateError,

@@ -118,6 +118,14 @@ pub enum SubstrateError {
         device_id: String,
         reason: String,
     },
+    /// Dispatch against the resource map failed — unmapped address,
+    /// unregistered handler, or device-side error.  Raised by
+    /// Phase 4 [`super::executor::ExecutionController::mmio_read`]
+    /// and friends; carries the stringified [`super::dispatch::DispatchFault`].
+    DispatchFault {
+        machine_id: String,
+        reason: String,
+    },
 }
 
 impl std::fmt::Display for SubstrateError {
@@ -149,6 +157,10 @@ impl std::fmt::Display for SubstrateError {
             Self::MissingDevice { device_id, reason } => write!(
                 f,
                 "attached device '{device_id}' missing or not ready: {reason}"
+            ),
+            Self::DispatchFault { machine_id, reason } => write!(
+                f,
+                "machine '{machine_id}' dispatch fault: {reason}"
             ),
         }
     }
