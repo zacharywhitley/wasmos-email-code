@@ -374,6 +374,13 @@ impl Default for DeterminismPolicy {
 /// schema changes; breaking changes require a new top-level type.
 pub const SPEC_VERSION: u32 = 1;
 
+/// Default guest memory — 64 MiB — applied by
+/// [`MachineSpecification::new`] when callers don't set it
+/// explicitly.  Matches v86-component/main.rs's `GUEST_MEMORY_SIZE`
+/// so the control plane's defaults line up with the existing
+/// runtime.
+pub const DEFAULT_GUEST_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
+
 /// The declarative input to the control plane.  See §7.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachineSpecification {
@@ -384,6 +391,12 @@ pub struct MachineSpecification {
     pub machine_id: Option<String>,
     pub profile: ProfileSelection,
     pub boot: BootSelection,
+    /// Declared guest RAM in bytes.  The Phase 3 validator checks
+    /// this against the profile descriptor's
+    /// `resource_constraints.min_ram_bytes`.  Defaults to
+    /// [`DEFAULT_GUEST_MEMORY_BYTES`] when built via
+    /// [`MachineSpecification::new`].
+    pub guest_memory_bytes: u64,
     pub devices: Vec<DeviceSpec>,
     pub artifacts: Vec<ArtifactRef>,
     pub capabilities: CapabilityPolicy,
@@ -394,13 +407,15 @@ pub struct MachineSpecification {
 
 impl MachineSpecification {
     /// Build a minimal specification with the required fields.
-    /// All policy fields default to the conservative setting.
+    /// All policy fields default to the conservative setting;
+    /// `guest_memory_bytes` defaults to [`DEFAULT_GUEST_MEMORY_BYTES`].
     pub fn new(profile: ProfileSelection, boot: BootSelection) -> Self {
         Self {
             spec_version: SPEC_VERSION,
             machine_id: None,
             profile,
             boot,
+            guest_memory_bytes: DEFAULT_GUEST_MEMORY_BYTES,
             devices: Vec::new(),
             artifacts: Vec::new(),
             capabilities: CapabilityPolicy::default(),
@@ -408,6 +423,11 @@ impl MachineSpecification {
             determinism: DeterminismPolicy::default(),
             lifecycle_policy: LifecyclePolicy::default(),
         }
+    }
+
+    pub fn with_guest_memory_bytes(mut self, bytes: u64) -> Self {
+        self.guest_memory_bytes = bytes;
+        self
     }
 
     pub fn with_machine_id(mut self, id: impl Into<String>) -> Self {

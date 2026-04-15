@@ -57,18 +57,24 @@
 //! * **19.5 Multi-machine**: API shape takes `machine_id`
 //!   everywhere; v1 behaviour is single-machine.
 
+pub mod planner;
 pub mod resolver;
 pub mod types;
+pub mod validator;
 
+pub use planner::{
+    build_manifest, build_plan, DeviceAttachmentInputs, PlannerError,
+};
 pub use resolver::{
-    resolve, resolve_artifacts, resolve_machine_id, resolve_profile, resolve_provider,
-    validate_schema, normalize_devices, NormalizedDevice, ResolvedProvider,
+    normalize_devices, resolve, resolve_artifacts, resolve_machine_id, resolve_profile,
+    resolve_provider, validate_schema, NormalizedDevice, ResolvedProvider,
     ResolvedSpec, ResolverError,
 };
 pub use types::{
-    ArtifactHashEntry, ArtifactRef, ArtifactSourceRef, AssemblyPlan,
-    BootSelection, CapabilityPolicy, ControlState, DeterminismPolicy, DeviceSpec,
+    ArtifactHashEntry, ArtifactRef, ArtifactSourceRef, AssemblyPlan, BootSelection,
+    CapabilityPolicy, ControlState, DeterminismPolicy, DeviceSpec,
     LifecyclePolicy, MachineManifest, MachineSpecification, MachineStatus,
     PersistencePolicy, PolicySummary, ProfileSelection, ResolvedArtifact,
-    RestartSemantics, SPEC_VERSION,
+    RestartSemantics, DEFAULT_GUEST_MEMORY_BYTES, SPEC_VERSION,
 };
+pub use validator::{validate, ValidationDiagnostic, ValidationReport};
