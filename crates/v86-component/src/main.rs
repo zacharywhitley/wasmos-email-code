@@ -4,6 +4,7 @@ mod initramfs;
 mod profile;
 mod substrate;
 mod substrate_bridge;
+mod substrate_dispatch;
 mod v86_core_backend;
 
 use v86_core::cpu::{cpu as v86cpu, global_pointers, memory};
@@ -871,6 +872,20 @@ fn run_v86() {
                 Box::new(v86_core_backend::V86CoreBackend::new()),
             )
             .expect("substrate: register_backend");
+
+        // Register concrete DeviceDispatch adapters.  These route
+        // `controller.pio_read/write` to the corresponding
+        // `v86-devices` module — a parallel path to v86-core's
+        // direct port dispatch, used by host-side diagnostics and
+        // tests.  PIT is the first adapter; more will follow as
+        // device modules gain substrate-facing dispatch shapes.
+        substrate_ctrl
+            .register_dispatch(
+                SUBSTRATE_MACHINE_ID,
+                "pit",
+                Box::new(substrate_dispatch::PitDispatchAdapter::new()),
+            )
+            .expect("substrate: register_dispatch pit");
     }
 
     // Apply the prepared handoff to v86-core's globals.  Must run
