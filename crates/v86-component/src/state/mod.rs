@@ -55,17 +55,22 @@
 //!   [`SnapshotDescriptor::backend_id`] pins the backend; restore
 //!   refuses mismatches.
 
+pub mod compare;
 pub mod input_log;
 pub mod snapshot;
 pub mod types;
 
+pub use compare::{
+    compare_input_logs, compare_machine_manifests, compare_snapshot_descriptors,
+    compare_state_manifests, ComparisonReport, DiffEntry, DiffSeverity,
+};
 pub use input_log::{
     InputEntry, InputLog, InputLogError, InputLogManager, InputPayload,
     InputSource, InputSourceKind,
 };
 pub use snapshot::{
-    BootReadyPayload, PausedRuntimeInputs, PausedRuntimePayload, SnapshotError,
-    SnapshotManager,
+    BootReadyPayload, PausedRuntimeInputs, PausedRuntimePayload,
+    RestoreDiagnostics, SnapshotError, SnapshotManager,
 };
 pub use types::{
     CompatibilityDecision, CompatibilityOutcome, DeterminismClass,

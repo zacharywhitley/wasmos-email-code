@@ -46,6 +46,7 @@ use crate::boot;
 use crate::control;
 use crate::substrate;
 
+use super::compare::{compare_machine_manifests, ComparisonReport, DiffSeverity};
 use super::types::{
     CompatibilityDecision, DeterminismClass, DeviceParticipationEntry,
     ReplayEligibility, SnapshotClass, SnapshotDescriptor, StateManifest,
@@ -204,6 +205,91 @@ pub struct PausedRuntimePayload {
     pub accounting: substrate::AccountingState,
     pub pending_events: Vec<substrate::PendingEvent>,
     pub backend_state: Vec<u8>,
+}
+
+// ----------------------------------------------------------------
+// RestoreDiagnostics
+// ----------------------------------------------------------------
+
+/// Rich restore diagnostic report — Phase 5 addition.
+///
+/// Produced by [`SnapshotManager::restore_diagnostics`].  Where
+/// [`CompatibilityDecision`] gives the pass/fail gate for the
+/// restore path, `RestoreDiagnostics` is the explain-why wrapper
+/// that carries the full picture of what's stored, what's
+/// expected, and how the two differ.  Consumed by control plane
+/// dumps, CLI diagnostics, and replay tooling.
+#[derive(Debug, Clone)]
+pub struct RestoreDiagnostics {
+    pub snapshot_id: String,
+    pub target_machine_id: String,
+    pub target_backend_id: String,
+    pub expected_class: SnapshotClass,
+    /// `true` when the snapshot exists in the manager.  `false`
+    /// means `decision` will also carry a "not found" error.
+    pub present: bool,
+    pub decision: CompatibilityDecision,
+    /// Observed snapshot class — `None` when the snapshot is
+    /// missing.
+    pub class_observed: Option<SnapshotClass>,
+    pub replay_eligibility: Option<ReplayEligibility>,
+    pub determinism_class: Option<DeterminismClass>,
+    pub input_log_refs: Vec<String>,
+    /// Optional manifest-level comparison between the captured
+    /// manifest and the caller-supplied target manifest.  `None`
+    /// when the caller didn't pass a target manifest, or when
+    /// the snapshot is missing.
+    pub manifest_comparison: Option<ComparisonReport>,
+}
+
+impl RestoreDiagnostics {
+    /// `true` when the snapshot is both present and the
+    /// compatibility decision is clean — restore is safe to
+    /// proceed.
+    pub fn is_ready(&self) -> bool {
+        self.present && self.decision.is_ok()
+    }
+
+    /// Flat list of blocking errors from the compatibility
+    /// decision.  Empty when `is_ready()` is `true`.
+    pub fn blocking_errors(&self) -> &[String] {
+        &self.decision.errors
+    }
+
+    /// `true` when the manifest comparison, if present, has any
+    /// error-severity diffs.  These are drifts that by themselves
+    /// don't fail compatibility (machine id is already checked by
+    /// the decision) but flag that the captured manifest no
+    /// longer matches the live machine manifest closely enough
+    /// for faithful restore.
+    pub fn has_manifest_errors(&self) -> bool {
+        self.manifest_comparison
+            .as_ref()
+            .map(|c| c.highest_severity() == Some(DiffSeverity::Error))
+            .unwrap_or(false)
+    }
+
+    /// Human-readable one-line summary for diagnostics dumps.
+    pub fn summary(&self) -> String {
+        if !self.present {
+            return format!(
+                "snapshot '{}' not found (target machine '{}', backend '{}')",
+                self.snapshot_id, self.target_machine_id, self.target_backend_id,
+            );
+        }
+        if self.is_ready() {
+            return format!(
+                "snapshot '{}' ready to restore as {} on backend '{}'",
+                self.snapshot_id, self.expected_class, self.target_backend_id,
+            );
+        }
+        format!(
+            "snapshot '{}' not ready: {} errors, {} warnings",
+            self.snapshot_id,
+            self.decision.errors.len(),
+            self.decision.warnings.len(),
+        )
+    }
 }
 
 // ----------------------------------------------------------------
@@ -576,6 +662,88 @@ impl SnapshotManager {
                 DeterminismClass::ReplayableWithCapturedInputs;
         }
         Ok(())
+    }
+
+    /// Produce a rich, structured restore diagnostic report for a
+    /// stored snapshot.  Phase 5 addition — the plain
+    /// [`SnapshotManager::check_compatibility_for_class`] check
+    /// gives a pass/fail with a flat error list, but diagnostics
+    /// surfaces everything downstream tooling needs to explain a
+    /// restore refusal:
+    ///
+    ///   * whether the snapshot exists at all,
+    ///   * the compatibility decision (errors + warnings),
+    ///   * the observed snapshot class, replay eligibility, and
+    ///     determinism class,
+    ///   * the input-log refs attached to the snapshot,
+    ///   * an optional manifest-level comparison between the
+    ///     snapshot's captured manifest and a caller-supplied
+    ///     current machine manifest (populated when
+    ///     `target_manifest` is `Some`).
+    ///
+    /// Never errors — a missing snapshot just populates a
+    /// `present: false` report with a "not found" compat error so
+    /// callers that want to dump diagnostics for any id (including
+    /// already-forgotten snapshots) can do so without branching.
+    pub fn restore_diagnostics(
+        &self,
+        snapshot_id: &str,
+        expected_class: SnapshotClass,
+        target_machine_id: &str,
+        target_backend_id: &str,
+        target_manifest: Option<&control::MachineManifest>,
+    ) -> RestoreDiagnostics {
+        let decision = self.check_compatibility_for_class(
+            snapshot_id,
+            expected_class,
+            target_machine_id,
+            target_backend_id,
+        );
+        let descriptor = self.descriptors.get(snapshot_id);
+        let present = descriptor.is_some();
+
+        let (class_observed, replay_eligibility, determinism_class, input_log_refs) =
+            if let Some(d) = descriptor {
+                (
+                    Some(d.snapshot_class),
+                    Some(d.state_manifest.replay_eligibility),
+                    Some(d.state_manifest.determinism_class),
+                    d.state_manifest.input_log_refs.clone(),
+                )
+            } else {
+                (None, None, None, Vec::new())
+            };
+
+        // If the caller provided a current target manifest and we
+        // have a stored payload with a manifest, emit a manifest
+        // comparison so diagnostics show exactly which machine
+        // fields drifted since capture.
+        let manifest_comparison = target_manifest.and_then(|target| {
+            let captured = self
+                .boot_ready_payloads
+                .get(snapshot_id)
+                .map(|p| &p.manifest)
+                .or_else(|| {
+                    self.paused_runtime_payloads
+                        .get(snapshot_id)
+                        .map(|p| &p.manifest)
+                })?;
+            Some(compare_machine_manifests(captured, target))
+        });
+
+        RestoreDiagnostics {
+            snapshot_id: snapshot_id.into(),
+            target_machine_id: target_machine_id.into(),
+            target_backend_id: target_backend_id.into(),
+            expected_class,
+            present,
+            decision,
+            class_observed,
+            replay_eligibility,
+            determinism_class,
+            input_log_refs,
+            manifest_comparison,
+        }
     }
 
     /// Forget a stored snapshot.  Returns `true` if the snapshot
@@ -1185,6 +1353,108 @@ mod tests {
     }
 
     // ---- Phase 4: captured snapshot with input log round-trips ----
+
+    // ---- Phase 5: RestoreDiagnostics ----
+
+    #[test]
+    fn restore_diagnostics_missing_snapshot_is_not_present() {
+        let mgr = SnapshotManager::new();
+        let diag = mgr.restore_diagnostics(
+            "ghost",
+            SnapshotClass::BootReady,
+            "m0",
+            "v86-core",
+            None,
+        );
+        assert!(!diag.present);
+        assert!(!diag.is_ready());
+        assert!(diag.summary().contains("not found"));
+        assert!(diag.class_observed.is_none());
+        assert!(diag.manifest_comparison.is_none());
+    }
+
+    #[test]
+    fn restore_diagnostics_happy_path_is_ready() {
+        let mut mgr = SnapshotManager::new();
+        let desc = captured_snapshot(&mut mgr, "m0", "v86-core");
+        let diag = mgr.restore_diagnostics(
+            &desc.snapshot_id,
+            SnapshotClass::BootReady,
+            "m0",
+            "v86-core",
+            None,
+        );
+        assert!(diag.present);
+        assert!(diag.is_ready());
+        assert_eq!(diag.class_observed, Some(SnapshotClass::BootReady));
+        assert!(diag.blocking_errors().is_empty());
+        assert!(diag.summary().contains("ready"));
+    }
+
+    #[test]
+    fn restore_diagnostics_backend_mismatch_records_errors() {
+        let mut mgr = SnapshotManager::new();
+        let desc = captured_snapshot(&mut mgr, "m0", "v86-core");
+        let diag = mgr.restore_diagnostics(
+            &desc.snapshot_id,
+            SnapshotClass::BootReady,
+            "m0",
+            "other-core",
+            None,
+        );
+        assert!(diag.present);
+        assert!(!diag.is_ready());
+        assert!(diag
+            .blocking_errors()
+            .iter()
+            .any(|e| e.contains("backend mismatch")));
+    }
+
+    #[test]
+    fn restore_diagnostics_with_target_manifest_emits_comparison() {
+        let mut mgr = SnapshotManager::new();
+        let desc = captured_snapshot(&mut mgr, "m0", "v86-core");
+        // Drift the target manifest: bump logical version + change
+        // profile version.  Profile version is an Error diff;
+        // logical version is Info.
+        let mut target = sample_manifest("m0", 2);
+        target.resolved_profile_version = 7;
+        let diag = mgr.restore_diagnostics(
+            &desc.snapshot_id,
+            SnapshotClass::BootReady,
+            "m0",
+            "v86-core",
+            Some(&target),
+        );
+        let cmp = diag.manifest_comparison.as_ref().unwrap();
+        assert!(!cmp.is_identical());
+        assert!(cmp.diffs.iter().any(|d| d.kind == "profile-version"));
+        assert!(cmp.diffs.iter().any(|d| d.kind == "logical-version"));
+        assert!(diag.has_manifest_errors());
+    }
+
+    #[test]
+    fn restore_diagnostics_records_input_log_refs() {
+        let mut mgr = SnapshotManager::new();
+        let mut inputs = sample_paused_inputs("m0");
+        inputs.input_log_ref = Some("input-log-m0-0042".into());
+        let desc = mgr
+            .capture_paused_runtime("m0", "v86-core", inputs)
+            .unwrap();
+        let diag = mgr.restore_diagnostics(
+            &desc.snapshot_id,
+            SnapshotClass::PausedRuntime,
+            "m0",
+            "v86-core",
+            None,
+        );
+        assert!(diag.is_ready());
+        assert_eq!(diag.input_log_refs, vec!["input-log-m0-0042".to_string()]);
+        assert_eq!(
+            diag.replay_eligibility,
+            Some(ReplayEligibility::ReplayableWithInputLog),
+        );
+    }
 
     #[test]
     fn state_manifest_with_input_log_roundtrips_json() {
