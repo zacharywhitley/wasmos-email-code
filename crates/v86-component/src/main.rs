@@ -575,54 +575,73 @@ fn run_v86() {
             .expect("iPXE script parse");
 
             // Resolve artifact paths using the shared netboot resolver.
-            // Supports three shapes:
-            //   * `bzImage`      → V86_BZIMAGE (local preopen)
-            //   * `initramfs`    → in-process build from V86_BUSYBOX
-            //   * any other name → preopen-relative OR a cache lookup
-            //     for http:// / https:// URLs
-            let kernel_bytes = resolve_netboot_artifact(
-                "kernel",
-                &parsed.kernel_path,
-                &bzimage_path,
-                &busybox_path,
-            )
-            .expect("kernel resolution failed");
-            let initrd_bytes = parsed
-                .initrd_path
-                .as_deref()
-                .map(|p| {
-                    resolve_netboot_artifact("initrd", p, &bzimage_path, &busybox_path)
-                        .expect("initrd resolution failed")
-                });
+            // URL-shaped kernel / initrd paths (http:// / https://)
+            // are left for the IpxeScriptProvider to fetch itself via
+            // wasi:http in its prepare() step.  Non-URL names are still
+            // pre-resolved here so the existing cache / local-file paths
+            // continue to work for the common `bzImage` + `initramfs`
+            // case.
+            let kernel_bytes = if boot::ipxe_script::is_url(&parsed.kernel_path) {
+                None // provider fetches
+            } else {
+                Some(
+                    resolve_netboot_artifact(
+                        "kernel",
+                        &parsed.kernel_path,
+                        &bzimage_path,
+                        &busybox_path,
+                    )
+                    .expect("kernel resolution failed"),
+                )
+            };
+            let initrd_bytes = parsed.initrd_path.as_deref().and_then(|p| {
+                if boot::ipxe_script::is_url(p) {
+                    None // provider fetches
+                } else {
+                    Some(
+                        resolve_netboot_artifact("initrd", p, &bzimage_path, &busybox_path)
+                            .expect("initrd resolution failed"),
+                    )
+                }
+            });
 
-            let mut artifacts = vec![
-                boot::BootArtifact {
-                    artifact_id: "script".into(),
-                    artifact_type: boot::ArtifactType::BootScript,
-                    source: boot::ArtifactSource::Bytes(script_bytes),
-                    content_hash: None,
-                    format_hint: Some("ipxe".into()),
-                    trust_state: boot::TrustState::Verified,
-                },
-                boot::BootArtifact {
+            // The script artifact is always pre-loaded (it's tiny).
+            let mut artifacts = vec![boot::BootArtifact {
+                artifact_id: "script".into(),
+                artifact_type: boot::ArtifactType::BootScript,
+                source: boot::ArtifactSource::Bytes(script_bytes),
+                content_hash: None,
+                format_hint: Some("ipxe".into()),
+                trust_state: boot::TrustState::Verified,
+            }];
+            if let Some(bytes) = kernel_bytes {
+                artifacts.push(boot::BootArtifact {
                     artifact_id: "kernel".into(),
                     artifact_type: boot::ArtifactType::LinuxKernel,
-                    source: boot::ArtifactSource::Bytes(kernel_bytes),
+                    source: boot::ArtifactSource::Bytes(bytes),
                     content_hash: None,
                     format_hint: Some("bzImage".into()),
                     trust_state: boot::TrustState::Unverified,
-                },
-            ];
-            if let Some(initrd) = initrd_bytes {
+                });
+            }
+            if let Some(bytes) = initrd_bytes {
                 artifacts.push(boot::BootArtifact {
                     artifact_id: "initrd".into(),
                     artifact_type: boot::ArtifactType::Initrd,
-                    source: boot::ArtifactSource::Bytes(initrd),
+                    source: boot::ArtifactSource::Bytes(bytes),
                     content_hash: None,
                     format_hint: Some("cpio newc".into()),
                     trust_state: boot::TrustState::Verified,
                 });
             }
+
+            // Grant network_read when any URL artifact needs fetching.
+            let needs_network = boot::ipxe_script::is_url(&parsed.kernel_path)
+                || parsed
+                    .initrd_path
+                    .as_deref()
+                    .map(boot::ipxe_script::is_url)
+                    .unwrap_or(false);
 
             let request = boot::BootRequest {
                 profile_id: "netboot-v1",
@@ -633,6 +652,7 @@ fn run_v86() {
                 config: boot::BootConfig::default(),
                 capabilities: boot::CapabilitySet {
                     artifact_read: true,
+                    network_read: needs_network,
                     ..boot::CapabilitySet::default()
                 },
                 fallback_policy: boot::FallbackPolicy::Strict,

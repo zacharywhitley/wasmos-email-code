@@ -17,31 +17,46 @@
 //!
 //! - `kernel <path> [cmdline...]` — selects the Linux kernel and the
 //!   rest of the line becomes the kernel command line.  Required.
-//! - `initrd <path>` — selects the initrd.  Optional.
+//!   The path may be an `http://` or `https://` URL; if so, the
+//!   provider fetches it directly via `wasi:http/outgoing-handler`
+//!   when `capabilities.network_read` is set (see *URL fetch path*
+//!   below).
+//! - `initrd <path>` — selects the initrd.  Optional.  Also accepts
+//!   URLs when `network_read` is granted.
 //! - `boot` — terminates parsing.  Anything after `boot` is ignored.
 //!
-//! Explicitly **not** supported in v1: HTTP URLs (paths are treated
-//! as opaque identifiers — the caller's artifact resolver reads the
-//! bytes and passes them in the `BootRequest`), `imgfetch`, `chain`,
-//! `dhcp`, `set`, conditional flow control, and most other iPXE
-//! features.  These land when the network bridge does.
+//! Explicitly **not** supported: `imgfetch`, `chain`, `dhcp`, `set`,
+//! conditional flow control, and most other iPXE features.
+//!
+//! # URL fetch path
+//!
+//! When a `kernel` or `initrd` directive names a URL
+//! (`http://` / `https://`) and the caller grants
+//! `capabilities.network_read`, the provider fetches the bytes itself
+//! inside `prepare()` rather than requiring the caller to pre-resolve
+//! them.  This makes `IpxeScriptProvider` self-contained for
+//! URL-based scripts: the caller only needs to supply the `script`
+//! artifact; kernel and initrd are fetched on demand.
+//!
+//! Non-URL paths still require the caller to have resolved the
+//! artifact into the `BootRequest` before calling `prepare()`.
 //!
 //! # Chain flow
 //!
 //! The provider itself doesn't run any guest code.  It parses the
-//! script, looks for matching `kernel` / `initrd` artifacts in the
-//! request (already resolved to bytes by the caller), and returns
-//! `BootStageResult::Chain(NextStageRequest)` targeting
-//! `linux-direct-v1`.  The boot manager picks up the chain, runs
-//! linux-direct against the synthesised request, and Linux boots.
+//! script, resolves kernel / initrd (via request artifact or URL
+//! fetch), and returns `BootStageResult::Chain(NextStageRequest)`
+//! targeting `linux-direct-v1`.  The boot manager picks up the chain,
+//! runs linux-direct against the synthesised request, and Linux boots.
 //!
 //! This is the first production use of the chain mechanism from
 //! §22.9 of the design doc.
 
 use super::provider::BootProvider;
 use super::types::{
-    ArtifactType, BootArtifact, BootConfig, BootError, BootRequest, BootStageResult,
-    CapabilitySet, NextStageRequest, ProviderMetadata, ValidationResult,
+    ArtifactSource, ArtifactType, BootArtifact, BootConfig, BootError, BootRequest,
+    BootStageResult, CapabilitySet, NextStageRequest, ProviderMetadata, TrustState,
+    ValidationResult,
 };
 
 pub const PROVIDER_ID: &str = "ipxe-script-v1";
@@ -91,13 +106,21 @@ impl BootProvider for IpxeScriptProvider {
         };
         match parse_script(text) {
             Ok(parsed) => {
-                // The script named a kernel; the caller must have
-                // resolved it into the request as an artifact named
-                // after the script's `kernel` directive OR as a
-                // well-known id `kernel`.
-                if req.artifact("kernel").is_none()
+                if is_url(&parsed.kernel_path) {
+                    // URL kernel: the provider will fetch it in
+                    // prepare(), but only if the caller granted
+                    // network_read.
+                    if !req.capabilities.network_read {
+                        return ValidationResult::fail(format!(
+                            "iPXE script references URL kernel '{}' but \
+                             capabilities.network_read is not granted",
+                            parsed.kernel_path,
+                        ));
+                    }
+                } else if req.artifact("kernel").is_none()
                     && req.artifact(&parsed.kernel_path).is_none()
                 {
+                    // Non-URL kernel: must be pre-resolved by caller.
                     return ValidationResult::fail(format!(
                         "iPXE script references kernel '{}' but no matching \
                          artifact was resolved",
@@ -119,40 +142,25 @@ impl BootProvider for IpxeScriptProvider {
         let parsed = parse_script(text)
             .map_err(BootError::ProviderPreparationFailed)?;
 
-        // Resolve the kernel + optional initrd.  Check by the
-        // script's path first, then fall back to the conventional
-        // ids `kernel` / `initrd`.
-        let kernel = req
-            .artifact(&parsed.kernel_path)
-            .or_else(|| req.artifact("kernel"))
-            .ok_or_else(|| {
-                BootError::ArtifactMissing { artifact_id: parsed.kernel_path.clone() }
-            })?;
-        let initrd = parsed.initrd_path.as_deref().and_then(|p| {
-            req.artifact(p).or_else(|| req.artifact("initrd"))
-        });
+        // Resolve kernel: fetch from URL or look up in the request.
+        let kernel = resolve_artifact(
+            "kernel",
+            &parsed.kernel_path,
+            ArtifactType::LinuxKernel,
+            Some("bzImage"),
+            req,
+        )?;
 
-        // Build the NextStageRequest.  We rebuild the artifact list
-        // with canonical ids (`kernel`, `initrd`) so linux-direct's
-        // validate() finds them under the names it expects.
-        let mut artifacts: Vec<BootArtifact> = Vec::new();
-        artifacts.push(BootArtifact {
-            artifact_id: "kernel".into(),
-            artifact_type: ArtifactType::LinuxKernel,
-            source: kernel.source.clone(),
-            content_hash: kernel.content_hash.clone(),
-            format_hint: kernel.format_hint.clone(),
-            trust_state: kernel.trust_state,
-        });
-        if let Some(initrd) = initrd {
-            artifacts.push(BootArtifact {
-                artifact_id: "initrd".into(),
-                artifact_type: ArtifactType::Initrd,
-                source: initrd.source.clone(),
-                content_hash: initrd.content_hash.clone(),
-                format_hint: initrd.format_hint.clone(),
-                trust_state: initrd.trust_state,
-            });
+        // Resolve optional initrd.
+        let initrd = parsed.initrd_path.as_deref()
+            .map(|p| resolve_artifact("initrd", p, ArtifactType::Initrd, Some("cpio newc"), req))
+            .transpose()?;
+
+        // Build the NextStageRequest.  Canonical ids (`kernel`,
+        // `initrd`) so linux-direct's validate() finds them.
+        let mut artifacts = vec![kernel];
+        if let Some(ia) = initrd {
+            artifacts.push(ia);
         }
 
         let next = NextStageRequest {
@@ -173,6 +181,111 @@ impl BootProvider for IpxeScriptProvider {
             warnings: vec![],
             notes: vec![],
         }
+    }
+}
+
+// ---- URL detection and artifact resolution --------------------------------
+
+/// Returns `true` if `s` is an `http://` or `https://` URL.
+///
+/// Exported so callers (e.g. `main.rs`) can skip pre-resolving URL
+/// artifacts and rely on the provider to fetch them instead.
+pub fn is_url(s: &str) -> bool {
+    s.starts_with("http://") || s.starts_with("https://")
+}
+
+/// Resolve an artifact by looking it up in the request, or — when the
+/// path is a URL — fetching it via `wasi:http/outgoing-handler`.
+///
+/// `canonical_id` is the artifact id the next-stage provider expects
+/// (e.g. `"kernel"`).  `path` is what the iPXE script named.
+fn resolve_artifact(
+    canonical_id: &str,
+    path: &str,
+    artifact_type: ArtifactType,
+    format_hint: Option<&str>,
+    req: &BootRequest,
+) -> Result<BootArtifact, BootError> {
+    if is_url(path) {
+        // URL path: fetch bytes via wasi:http.  Only reachable when
+        // validate() already confirmed network_read is granted.
+        eprintln!("ipxe-script: fetching {} from {}", canonical_id, path);
+        let bytes = fetch_artifact_url(path)?;
+        eprintln!("ipxe-script: fetched {} bytes for {}", bytes.len(), canonical_id);
+        return Ok(BootArtifact {
+            artifact_id: canonical_id.into(),
+            artifact_type,
+            source: ArtifactSource::Bytes(bytes),
+            content_hash: None,
+            format_hint: format_hint.map(String::from),
+            trust_state: TrustState::Unverified,
+        });
+    }
+    // Non-URL: look up in request by script path, then canonical id.
+    let a = req
+        .artifact(path)
+        .or_else(|| req.artifact(canonical_id))
+        .ok_or_else(|| BootError::ArtifactMissing { artifact_id: path.to_string() })?;
+    Ok(BootArtifact {
+        artifact_id: canonical_id.into(),
+        artifact_type,
+        source: a.source.clone(),
+        content_hash: a.content_hash.clone(),
+        format_hint: a.format_hint.clone(),
+        trust_state: a.trust_state,
+    })
+}
+
+/// Fetch a URL via `wasi:http/outgoing-handler` (wstd).
+///
+/// Only compiled on wasm32 — on native targets this returns an error
+/// so unit tests that don't exercise the URL path continue to compile
+/// and pass.
+fn fetch_artifact_url(url: &str) -> Result<Vec<u8>, BootError> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wstd::http::{Body, BodyExt, Client, Request};
+        wstd::runtime::block_on(async {
+            let client = Client::new();
+            let uri: wstd::http::Uri = url
+                .parse()
+                .map_err(|e| BootError::ProviderPreparationFailed(
+                    format!("invalid URL {url}: {e}"),
+                ))?;
+            let req = Request::builder()
+                .uri(uri)
+                .body(Body::empty())
+                .map_err(|e| BootError::ProviderPreparationFailed(
+                    format!("build request {url}: {e}"),
+                ))?;
+            let resp = client
+                .send(req)
+                .await
+                .map_err(|e| BootError::ProviderPreparationFailed(
+                    format!("fetch {url}: {e}"),
+                ))?;
+            let status = resp.status();
+            if !status.is_success() {
+                return Err(BootError::ProviderPreparationFailed(
+                    format!("HTTP {status} fetching {url}"),
+                ));
+            }
+            let body = resp
+                .into_body()
+                .into_boxed_body()
+                .collect()
+                .await
+                .map_err(|e| BootError::ProviderPreparationFailed(
+                    format!("collect body {url}: {e}"),
+                ))?;
+            Ok(body.to_bytes().to_vec())
+        })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Err(BootError::ProviderPreparationFailed(format!(
+            "wasi:http not available on this target; cannot fetch {url}"
+        )))
     }
 }
 
@@ -384,6 +497,42 @@ mod tests {
             determinism: DeterminismMode::BestEffort,
             devices: Vec::new(),
         }
+    }
+
+    // ---- is_url tests ----
+
+    #[test]
+    fn is_url_recognises_http_and_https() {
+        assert!(is_url("http://example.com/bzImage"));
+        assert!(is_url("https://example.com/bzImage"));
+        assert!(!is_url("bzImage"));
+        assert!(!is_url("initramfs"));
+        assert!(!is_url("/assets/bzImage"));
+    }
+
+    // ---- URL kernel validation tests ----
+
+    #[test]
+    fn validate_url_kernel_requires_network_read() {
+        let p = IpxeScriptProvider::new();
+        let req = make_request(vec![
+            script_artifact("kernel http://example.com/bzImage\nboot\n"),
+        ]);
+        // network_read defaults to false in make_request
+        let v = p.validate(&req);
+        assert!(!v.ok);
+        assert!(v.messages[0].message.contains("network_read"));
+    }
+
+    #[test]
+    fn validate_url_kernel_passes_when_network_read_granted() {
+        let p = IpxeScriptProvider::new();
+        let mut req = make_request(vec![
+            script_artifact("kernel http://example.com/bzImage\nboot\n"),
+        ]);
+        req.capabilities.network_read = true;
+        let v = p.validate(&req);
+        assert!(v.ok, "unexpected failure: {:?}", v.messages);
     }
 
     #[test]
