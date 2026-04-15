@@ -75,6 +75,21 @@ pub enum ResolverError {
         source_kind: &'static str,
         reason: String,
     },
+    /// The spec declared `expected_hash` for an artifact but the
+    /// computed hash over the loaded bytes didn't match.  Dropped
+    /// in as part of the Phase 5 deferred content-hash work.
+    ArtifactHashMismatch {
+        artifact_id: String,
+        expected: String,
+        actual: String,
+    },
+    /// The spec declared `expected_hash` with an algorithm prefix
+    /// the resolver doesn't implement.  Currently only `sha256:`
+    /// is supported.
+    UnsupportedHashAlgorithm {
+        artifact_id: String,
+        prefix: String,
+    },
 }
 
 impl std::fmt::Display for ResolverError {
@@ -126,6 +141,19 @@ impl std::fmt::Display for ResolverError {
                 f,
                 "artifact '{}' source kind '{}' unsupported: {}",
                 artifact_id, source_kind, reason
+            ),
+            Self::ArtifactHashMismatch { artifact_id, expected, actual } => {
+                write!(
+                    f,
+                    "artifact '{}' hash mismatch: expected {}, computed {}",
+                    artifact_id, expected, actual
+                )
+            }
+            Self::UnsupportedHashAlgorithm { artifact_id, prefix } => write!(
+                f,
+                "artifact '{}' uses unsupported hash algorithm prefix '{}' \
+                 (supported: sha256:)",
+                artifact_id, prefix
             ),
         }
     }
@@ -312,6 +340,14 @@ pub fn resolve_provider(provider_id: &str) -> Result<ResolvedProvider, ResolverE
 /// Read every artifact's bytes and assemble a
 /// `Vec<ResolvedArtifact>`.  Returns resolved artifacts and any
 /// non-fatal warnings collected along the way.
+///
+/// Phase 5 content-hash work: every loaded artifact gets a freshly
+/// computed SHA-256 hash stored in `content_hash`.  If the spec
+/// declared `expected_hash`, the resolver compares and returns
+/// [`ResolverError::ArtifactHashMismatch`] on any mismatch.  A
+/// verified artifact is promoted to [`TrustState::Verified`];
+/// unverified (no expected hash) ones land as
+/// [`TrustState::Unknown`].
 pub fn resolve_artifacts(
     refs: &[ArtifactRef],
 ) -> Result<(Vec<ResolvedArtifact>, Vec<String>), ResolverError> {
@@ -326,32 +362,78 @@ pub fn resolve_artifacts(
     }
 
     let mut resolved = Vec::with_capacity(refs.len());
-    let mut warnings = Vec::new();
+    let warnings = Vec::new();
     for r in refs {
         let bytes = load_bytes(r)?;
-        if r.expected_hash.is_some() {
-            warnings.push(format!(
-                "artifact '{}' requested hash verification (expected_hash set) \
-                 but the resolver has no hash implementation in this build — \
-                 value will be recorded as unverified",
-                r.artifact_id,
-            ));
-        }
+        let computed = sha256_hash(&bytes);
+        let trust_state = match r.expected_hash.as_deref() {
+            Some(expected) => {
+                verify_hash(&r.artifact_id, expected, &computed)?;
+                TrustState::Verified
+            }
+            None => TrustState::Unknown,
+        };
         resolved.push(ResolvedArtifact {
             artifact_id: r.artifact_id.clone(),
             artifact_type: r.artifact_type,
             bytes,
-            content_hash: r.expected_hash.clone(),
+            content_hash: Some(computed),
             format_hint: r.format_hint.clone(),
-            trust_state: if r.expected_hash.is_some() {
-                TrustState::Unverified
-            } else {
-                TrustState::Unknown
-            },
+            trust_state,
             source_kind: r.source.kind_str(),
         });
     }
     Ok((resolved, warnings))
+}
+
+/// Compute the SHA-256 hash of `bytes` as a `"sha256:<hex>"`
+/// string — the canonical content-hash format used by the
+/// manifest and the Pinned / Strict determinism modes.
+pub fn sha256_hash(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(7 + digest.len() * 2);
+    out.push_str("sha256:");
+    for b in digest.iter() {
+        use std::fmt::Write;
+        write!(&mut out, "{:02x}", b).expect("write to String");
+    }
+    out
+}
+
+/// Compare a computed hash against a declared expected value.
+///
+/// Returns `Ok(())` on match.  A mismatch produces
+/// [`ResolverError::ArtifactHashMismatch`]; an unsupported
+/// algorithm prefix produces
+/// [`ResolverError::UnsupportedHashAlgorithm`].
+fn verify_hash(
+    artifact_id: &str,
+    expected: &str,
+    actual: &str,
+) -> Result<(), ResolverError> {
+    // Only sha256: is implemented in v1.
+    if !expected.starts_with("sha256:") {
+        let prefix = expected
+            .split_once(':')
+            .map(|(p, _)| format!("{}:", p))
+            .unwrap_or_else(|| expected.to_string());
+        return Err(ResolverError::UnsupportedHashAlgorithm {
+            artifact_id: artifact_id.into(),
+            prefix,
+        });
+    }
+    if expected.eq_ignore_ascii_case(actual) {
+        Ok(())
+    } else {
+        Err(ResolverError::ArtifactHashMismatch {
+            artifact_id: artifact_id.into(),
+            expected: expected.into(),
+            actual: actual.into(),
+        })
+    }
 }
 
 /// Dispatch artifact byte loading based on the source variant.
@@ -598,14 +680,84 @@ mod tests {
     }
 
     #[test]
-    fn artifacts_expected_hash_adds_warning_but_not_error() {
+    fn artifacts_unhashed_resolve_sets_unknown_trust() {
+        let (resolved, warnings) =
+            resolve_artifacts(&[kernel_inline()]).unwrap();
+        assert_eq!(resolved.len(), 1);
+        // No expected_hash on the input but we still compute one.
+        assert_eq!(resolved[0].trust_state, TrustState::Unknown);
+        assert!(resolved[0]
+            .content_hash
+            .as_ref()
+            .unwrap()
+            .starts_with("sha256:"));
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn artifacts_matching_expected_hash_promotes_to_verified() {
+        let bytes = vec![0x12, 0x34, 0x56, 0x78];
+        let digest = sha256_hash(&bytes);
+        let a = ArtifactRef {
+            artifact_id: "kernel".into(),
+            artifact_type: ArtifactType::LinuxKernel,
+            source: ArtifactSourceRef::Inline(bytes),
+            expected_hash: Some(digest.clone()),
+            format_hint: None,
+        };
+        let (resolved, _warnings) = resolve_artifacts(&[a]).unwrap();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].trust_state, TrustState::Verified);
+        assert_eq!(resolved[0].content_hash.as_deref(), Some(digest.as_str()));
+    }
+
+    #[test]
+    fn artifacts_expected_hash_mismatch_rejects_load() {
         let mut a = kernel_inline();
         a.expected_hash = Some("sha256:deadbeef".into());
-        let (resolved, warnings) = resolve_artifacts(&[a]).unwrap();
-        assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[0].trust_state, TrustState::Unverified);
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("hash verification"));
+        let err = resolve_artifacts(&[a]).unwrap_err();
+        match err {
+            ResolverError::ArtifactHashMismatch {
+                artifact_id,
+                expected,
+                actual,
+            } => {
+                assert_eq!(artifact_id, "kernel");
+                assert_eq!(expected, "sha256:deadbeef");
+                assert!(actual.starts_with("sha256:"));
+                assert_ne!(expected, actual);
+            }
+            other => panic!("expected ArtifactHashMismatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn artifacts_unsupported_hash_algorithm_rejected() {
+        let mut a = kernel_inline();
+        a.expected_hash = Some("md5:0123".into());
+        let err = resolve_artifacts(&[a]).unwrap_err();
+        match err {
+            ResolverError::UnsupportedHashAlgorithm { prefix, .. } => {
+                assert_eq!(prefix, "md5:");
+            }
+            other => panic!("expected UnsupportedHashAlgorithm, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sha256_hash_is_stable_for_empty_input() {
+        // Well-known SHA-256 of the empty byte string.
+        assert_eq!(
+            sha256_hash(&[]),
+            "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+
+    #[test]
+    fn sha256_hash_differs_by_one_byte() {
+        let a = sha256_hash(&[0u8]);
+        let b = sha256_hash(&[1u8]);
+        assert_ne!(a, b);
     }
 
     #[test]

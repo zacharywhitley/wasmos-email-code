@@ -21,6 +21,9 @@ wasip3 = "0.5"
 v86-core = { path = "../v86-core" }
 v86-devices = { path = "../v86-devices" }
 v86-host-shim = { path = "../v86-host-shim" }
+# SHA-256 for the control plane's content-hash verification path.
+# Pure Rust, no extra deps; compiles cleanly on wasm32-wasip2.
+sha2 = "0.10"
 
 [package.metadata.component]
 package = "v86:platform"

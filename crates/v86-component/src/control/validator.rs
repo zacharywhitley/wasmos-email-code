@@ -421,6 +421,9 @@ mod tests {
     fn validate_propagates_resolver_warnings() {
         use crate::boot::{ArtifactType, DeterminismMode};
         use crate::control::types::{ArtifactRef, ArtifactSourceRef};
+        // Pinned determinism with an artifact that has no
+        // expected_hash → resolver emits a warning that the
+        // validator should carry forward.
         let mut spec = spec_with_provider("linux-direct-v1", "linux-direct-v1")
             .with_device(DeviceSpec::new(
                 "cpu0",
@@ -446,7 +449,7 @@ mod tests {
                 artifact_id: "kernel".into(),
                 artifact_type: ArtifactType::LinuxKernel,
                 source: ArtifactSourceRef::Inline(vec![0u8; 4]),
-                expected_hash: Some("sha256:deadbeef".into()),
+                expected_hash: None,
                 format_hint: None,
             });
         spec.determinism.mode = DeterminismMode::Pinned;
