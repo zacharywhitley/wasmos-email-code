@@ -53,8 +53,16 @@
 //!   [`FaultReport`] / [`RunResult`] (always 0 in v1).  Implementation
 //!   stays strictly single-core.
 
+pub mod instance;
+pub mod resource_map;
 pub mod types;
 
+pub use instance::{
+    AttachedDevice, InstanceManager, MachineInstantiationRequest, SubstrateError,
+};
+pub use resource_map::{
+    IoKind, IoRange, IrqBinding, MemoryRegion, MemoryRegionKind, ResourceMap,
+};
 pub use types::{
     AccountingState, BudgetKind, ExecutionConfig, FaultClass, FaultReport,
     LifecycleState, MachineInstanceRecord, ResetPolicy, RunRequest, RunResult,
