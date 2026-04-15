@@ -57,11 +57,13 @@
 //! * **19.5 Multi-machine**: API shape takes `machine_id`
 //!   everywhere; v1 behaviour is single-machine.
 
+pub mod lifecycle;
 pub mod planner;
 pub mod resolver;
 pub mod types;
 pub mod validator;
 
+pub use lifecycle::{LaunchOutcome, LifecycleError, LifecycleManager};
 pub use planner::{
     build_manifest, build_plan, DeviceAttachmentInputs, PlannerError,
 };
