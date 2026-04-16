@@ -449,6 +449,155 @@ impl DiskSnapshotManager {
         Ok(ids)
     }
 
+    /// Produce a structured inspection report for a snapshot.
+    /// Reads the manifest and computes verification status without
+    /// modifying any state.
+    pub fn inspect_snapshot(
+        &self,
+        machine_id: &str,
+        snapshot_id: &str,
+    ) -> Result<SnapshotInspectReport, DiskSnapshotError> {
+        let snap_dir = self
+            .snapshot_root
+            .join(machine_id)
+            .join(snapshot_id);
+        let manifest = self.read_manifest(&snap_dir)?;
+        let verify = self.verify_snapshot(machine_id, snapshot_id)?;
+
+        let total_segment_bytes: u64 = manifest
+            .segments
+            .cpu
+            .iter()
+            .map(|s| s.size)
+            .sum::<u64>()
+            + manifest.segments.memory.iter().map(|s| s.size).sum::<u64>()
+            + manifest
+                .segments
+                .devices
+                .iter()
+                .map(|s| s.size)
+                .sum::<u64>()
+            + manifest
+                .segments
+                .storage
+                .iter()
+                .map(|s| s.size)
+                .sum::<u64>();
+
+        Ok(SnapshotInspectReport {
+            snapshot_id: snapshot_id.into(),
+            machine_id: machine_id.into(),
+            parent_snapshot_id: manifest.parent_snapshot_id.clone(),
+            created_at: manifest.created_at.clone(),
+            snapshot_kind: manifest.snapshot_kind,
+            schema_version: manifest.schema_version,
+            guest_arch: manifest.machine_shape.guest_arch.clone(),
+            cpu_model: manifest.machine_shape.cpu_model.clone(),
+            vcpu_count: manifest.machine_shape.vcpu_count,
+            memory_bytes: manifest.machine_shape.memory_bytes,
+            firmware_kind: manifest.machine_shape.firmware.kind.clone(),
+            device_count: manifest.machine_shape.devices.len(),
+            device_ids: manifest
+                .machine_shape
+                .devices
+                .iter()
+                .map(|d| d.device_id.clone())
+                .collect(),
+            cpu_segments: manifest.segments.cpu.len(),
+            memory_chunks: manifest.segments.memory.len(),
+            device_segments: manifest.segments.devices.len(),
+            storage_segments: manifest.segments.storage.len(),
+            total_segment_bytes,
+            integrity_root: manifest.integrity.root.clone(),
+            includes_storage_overlay: manifest.flags.includes_storage_overlay,
+            signed: manifest.flags.signed,
+            compressed: manifest.flags.compressed,
+            integrity_valid: verify.valid,
+            integrity_mismatches: verify.mismatches,
+        })
+    }
+
+    /// Verify that the manifest's integrity root matches the
+    /// re-derived root from all segment hashes.
+    pub fn verify_integrity_root(
+        &self,
+        machine_id: &str,
+        snapshot_id: &str,
+    ) -> Result<bool, DiskSnapshotError> {
+        let snap_dir = self
+            .snapshot_root
+            .join(machine_id)
+            .join(snapshot_id);
+        let manifest = self.read_manifest(&snap_dir)?;
+
+        let mut hasher = Sha256::new();
+        for seg in &manifest.segments.cpu {
+            hasher.update(seg.sha256.as_bytes());
+        }
+        for seg in &manifest.segments.memory {
+            hasher.update(seg.sha256.as_bytes());
+        }
+        for seg in &manifest.segments.devices {
+            hasher.update(seg.sha256.as_bytes());
+        }
+        for seg in &manifest.segments.storage {
+            hasher.update(seg.sha256.as_bytes());
+        }
+        let hash = hasher.finalize();
+        let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
+        let derived = format!("sha256:{}", hex);
+
+        Ok(derived == manifest.integrity.root)
+    }
+
+    /// Walk the parent chain on disk from `snapshot_id` back to the
+    /// root (a snapshot with no parent).  Returns the chain ordered
+    /// from root to tip, plus a flag indicating whether the chain
+    /// is complete.
+    pub fn walk_parent_chain(
+        &self,
+        machine_id: &str,
+        snapshot_id: &str,
+    ) -> Result<ParentChainResult, DiskSnapshotError> {
+        let mut chain = Vec::new();
+        let mut current = snapshot_id.to_string();
+        let mut complete = false;
+        let mut missing_parent = None;
+
+        loop {
+            let snap_dir = self
+                .snapshot_root
+                .join(machine_id)
+                .join(&current);
+            let manifest = match self.read_manifest(&snap_dir) {
+                Ok(m) => m,
+                Err(_) => {
+                    missing_parent = Some(current);
+                    break;
+                }
+            };
+            chain.push(ParentChainEntry {
+                snapshot_id: current.clone(),
+                parent_snapshot_id: manifest.parent_snapshot_id.clone(),
+                created_at: manifest.created_at.clone(),
+                integrity_root: manifest.integrity.root.clone(),
+            });
+            match manifest.parent_snapshot_id {
+                Some(parent) => current = parent,
+                None => {
+                    complete = true;
+                    break;
+                }
+            }
+        }
+        chain.reverse();
+        Ok(ParentChainResult {
+            chain,
+            complete,
+            missing_parent,
+        })
+    }
+
     /// Delete a snapshot from disk.
     pub fn delete_snapshot(
         &self,
@@ -540,6 +689,119 @@ pub struct SnapshotVerifyReport {
 }
 
 // ----------------------------------------------------------------
+// SnapshotInspectReport
+// ----------------------------------------------------------------
+
+/// Structured inspection output for a snapshot — everything a
+/// CLI `inspect` command would show.
+#[derive(Debug, Clone)]
+pub struct SnapshotInspectReport {
+    pub snapshot_id: String,
+    pub machine_id: String,
+    pub parent_snapshot_id: Option<String>,
+    pub created_at: String,
+    pub snapshot_kind: super::types::SnapshotKind,
+    pub schema_version: u32,
+    pub guest_arch: String,
+    pub cpu_model: String,
+    pub vcpu_count: u32,
+    pub memory_bytes: u64,
+    pub firmware_kind: String,
+    pub device_count: usize,
+    pub device_ids: Vec<String>,
+    pub cpu_segments: usize,
+    pub memory_chunks: usize,
+    pub device_segments: usize,
+    pub storage_segments: usize,
+    pub total_segment_bytes: u64,
+    pub integrity_root: String,
+    pub includes_storage_overlay: bool,
+    pub signed: bool,
+    pub compressed: bool,
+    pub integrity_valid: bool,
+    pub integrity_mismatches: Vec<String>,
+}
+
+impl SnapshotInspectReport {
+    /// Human-readable summary for CLI output.
+    pub fn summary(&self) -> String {
+        let mut lines = Vec::new();
+        lines.push(format!("Snapshot:  {}", self.snapshot_id));
+        lines.push(format!("Machine:   {}", self.machine_id));
+        if let Some(p) = &self.parent_snapshot_id {
+            lines.push(format!("Parent:    {}", p));
+        }
+        lines.push(format!("Created:   {}", self.created_at));
+        lines.push(format!("Kind:      {}", self.snapshot_kind));
+        lines.push(format!("Schema:    v{}", self.schema_version));
+        lines.push(format!(
+            "Shape:     {} {} vCPU={} RAM={}",
+            self.guest_arch, self.cpu_model, self.vcpu_count, self.memory_bytes,
+        ));
+        lines.push(format!("Firmware:  {}", self.firmware_kind));
+        lines.push(format!(
+            "Devices:   {} [{}]",
+            self.device_count,
+            self.device_ids.join(", "),
+        ));
+        lines.push(format!(
+            "Segments:  {} cpu, {} memory, {} device, {} storage ({} bytes total)",
+            self.cpu_segments,
+            self.memory_chunks,
+            self.device_segments,
+            self.storage_segments,
+            self.total_segment_bytes,
+        ));
+        lines.push(format!("Root:      {}", self.integrity_root));
+        let mut flags = Vec::new();
+        if self.includes_storage_overlay {
+            flags.push("overlay");
+        }
+        if self.signed {
+            flags.push("signed");
+        }
+        if self.compressed {
+            flags.push("compressed");
+        }
+        if flags.is_empty() {
+            flags.push("none");
+        }
+        lines.push(format!("Flags:     {}", flags.join(", ")));
+        let status = if self.integrity_valid {
+            "VALID"
+        } else {
+            "INVALID"
+        };
+        lines.push(format!("Integrity: {}", status));
+        if !self.integrity_mismatches.is_empty() {
+            for m in &self.integrity_mismatches {
+                lines.push(format!("  MISMATCH: {}", m));
+            }
+        }
+        lines.join("\n")
+    }
+}
+
+// ----------------------------------------------------------------
+// ParentChainResult
+// ----------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct ParentChainResult {
+    pub chain: Vec<ParentChainEntry>,
+    pub complete: bool,
+    pub missing_parent: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParentChainEntry {
+    pub snapshot_id: String,
+    pub parent_snapshot_id: Option<String>,
+    pub created_at: String,
+    pub integrity_root: String,
+}
+
+// ----------------------------------------------------------------
 // Tests
 // ----------------------------------------------------------------
 
@@ -547,13 +809,218 @@ pub struct SnapshotVerifyReport {
 mod tests {
     use super::*;
 
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("v86-snap-test-{}", name));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
     #[test]
     fn disk_snapshot_manager_list_empty() {
-        let dir = std::env::temp_dir().join("v86-snap-test-empty");
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = test_dir("list-empty");
         let mgr = DiskSnapshotManager::new(&dir);
         let list = mgr.list_snapshots("m0").unwrap();
         assert!(list.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn write_fake_snapshot(
+        root: &Path,
+        machine_id: &str,
+        snapshot_id: &str,
+        parent: Option<&str>,
+    ) -> SnapshotManifest {
+        use super::super::snapshot_format::*;
+        use super::super::types::*;
+
+        let snap_dir = root.join(machine_id).join(snapshot_id);
+        std::fs::create_dir_all(snap_dir.join("cpu")).unwrap();
+        std::fs::create_dir_all(snap_dir.join("memory")).unwrap();
+        std::fs::create_dir_all(snap_dir.join("devices")).unwrap();
+
+        let cpu_data = vec![0u8; 64];
+        let cpu_hash = digest_raw(&cpu_data);
+        std::fs::write(snap_dir.join("cpu/vcpu0.bin"), &cpu_data).unwrap();
+
+        let manifest = SnapshotManifest {
+            schema_version: TRUST_SCHEMA_VERSION,
+            snapshot_id: snapshot_id.into(),
+            machine_id: machine_id.into(),
+            parent_snapshot_id: parent.map(String::from),
+            created_at: "test".into(),
+            snapshot_kind: SnapshotKind::Quiesced,
+            runtime: RuntimeInfo::default(),
+            machine_shape: MachineShapeDescriptor {
+                guest_arch: "x86_32".into(),
+                cpu_model: "v86-compatible-v1".into(),
+                vcpu_count: 1,
+                memory_bytes: 64 * 1024,
+                firmware: FirmwareRef {
+                    kind: "test".into(),
+                    sha256: "sha256:fw".into(),
+                },
+                devices: vec![
+                    DeviceSnapshotDescriptor {
+                        device_id: "rtc".into(),
+                        kind: "cmos-rtc".into(),
+                        serialization_version: 1,
+                    },
+                ],
+            },
+            segments: SegmentIndex {
+                cpu: vec![CpuSegmentRef {
+                    vcpu_id: 0,
+                    path: "cpu/vcpu0.bin".into(),
+                    size: 64,
+                    sha256: cpu_hash.clone(),
+                }],
+                memory: vec![],
+                devices: vec![],
+                storage: vec![],
+            },
+            integrity: IntegrityRecord {
+                hash_algorithm: DigestAlgorithm::Sha256,
+                root_algorithm: "sha256-linear-v1".into(),
+                root: {
+                    let mut h = Sha256::new();
+                    h.update(cpu_hash.as_bytes());
+                    let hash = h.finalize();
+                    let hex: String =
+                        hash.iter().map(|b| format!("{:02x}", b)).collect();
+                    format!("sha256:{}", hex)
+                },
+            },
+            measurement: MeasurementRefs::default(),
+            flags: SnapshotFlags::default(),
+        };
+
+        let json = manifest.to_json().unwrap();
+        std::fs::write(snap_dir.join("manifest.json"), &json).unwrap();
+        manifest
+    }
+
+    #[test]
+    fn verify_snapshot_valid() {
+        let dir = test_dir("verify-valid");
+        let mgr = DiskSnapshotManager::new(&dir);
+        write_fake_snapshot(&dir, "m0", "snap-1", None);
+        let report = mgr.verify_snapshot("m0", "snap-1").unwrap();
+        assert!(report.valid);
+        assert!(report.mismatches.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_snapshot_corrupt_detects_mismatch() {
+        let dir = test_dir("verify-corrupt");
+        let mgr = DiskSnapshotManager::new(&dir);
+        write_fake_snapshot(&dir, "m0", "snap-1", None);
+        // Corrupt the CPU segment
+        std::fs::write(
+            dir.join("m0/snap-1/cpu/vcpu0.bin"),
+            b"corrupted!",
+        )
+        .unwrap();
+        let report = mgr.verify_snapshot("m0", "snap-1").unwrap();
+        assert!(!report.valid);
+        assert_eq!(report.mismatches.len(), 1);
+        assert!(report.mismatches[0].contains("cpu/vcpu0.bin"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_integrity_root_valid() {
+        let dir = test_dir("root-valid");
+        let mgr = DiskSnapshotManager::new(&dir);
+        write_fake_snapshot(&dir, "m0", "snap-1", None);
+        assert!(mgr.verify_integrity_root("m0", "snap-1").unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspect_snapshot_produces_report() {
+        let dir = test_dir("inspect");
+        let mgr = DiskSnapshotManager::new(&dir);
+        write_fake_snapshot(&dir, "m0", "snap-1", None);
+        let report = mgr.inspect_snapshot("m0", "snap-1").unwrap();
+        assert_eq!(report.snapshot_id, "snap-1");
+        assert_eq!(report.machine_id, "m0");
+        assert_eq!(report.vcpu_count, 1);
+        assert_eq!(report.cpu_segments, 1);
+        assert!(report.integrity_valid);
+        let summary = report.summary();
+        assert!(summary.contains("snap-1"));
+        assert!(summary.contains("VALID"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspect_summary_shows_invalid_on_corruption() {
+        let dir = test_dir("inspect-corrupt");
+        let mgr = DiskSnapshotManager::new(&dir);
+        write_fake_snapshot(&dir, "m0", "snap-1", None);
+        std::fs::write(
+            dir.join("m0/snap-1/cpu/vcpu0.bin"),
+            b"bad",
+        )
+        .unwrap();
+        let report = mgr.inspect_snapshot("m0", "snap-1").unwrap();
+        assert!(!report.integrity_valid);
+        assert!(report.summary().contains("INVALID"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn walk_parent_chain_single() {
+        let dir = test_dir("chain-single");
+        let mgr = DiskSnapshotManager::new(&dir);
+        write_fake_snapshot(&dir, "m0", "snap-1", None);
+        let result = mgr.walk_parent_chain("m0", "snap-1").unwrap();
+        assert!(result.complete);
+        assert_eq!(result.chain.len(), 1);
+        assert_eq!(result.chain[0].snapshot_id, "snap-1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn walk_parent_chain_linked() {
+        let dir = test_dir("chain-linked");
+        let mgr = DiskSnapshotManager::new(&dir);
+        write_fake_snapshot(&dir, "m0", "snap-1", None);
+        write_fake_snapshot(&dir, "m0", "snap-2", Some("snap-1"));
+        write_fake_snapshot(&dir, "m0", "snap-3", Some("snap-2"));
+        let result = mgr.walk_parent_chain("m0", "snap-3").unwrap();
+        assert!(result.complete);
+        assert_eq!(result.chain.len(), 3);
+        assert_eq!(result.chain[0].snapshot_id, "snap-1");
+        assert_eq!(result.chain[1].snapshot_id, "snap-2");
+        assert_eq!(result.chain[2].snapshot_id, "snap-3");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn walk_parent_chain_broken() {
+        let dir = test_dir("chain-broken");
+        let mgr = DiskSnapshotManager::new(&dir);
+        // snap-2 points to snap-1 which doesn't exist
+        write_fake_snapshot(&dir, "m0", "snap-2", Some("snap-1"));
+        let result = mgr.walk_parent_chain("m0", "snap-2").unwrap();
+        assert!(!result.complete);
+        assert_eq!(result.missing_parent.as_deref(), Some("snap-1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_and_delete() {
+        let dir = test_dir("list-delete");
+        let mgr = DiskSnapshotManager::new(&dir);
+        write_fake_snapshot(&dir, "m0", "snap-1", None);
+        write_fake_snapshot(&dir, "m0", "snap-2", Some("snap-1"));
+        let list = mgr.list_snapshots("m0").unwrap();
+        assert_eq!(list, vec!["snap-1", "snap-2"]);
+        mgr.delete_snapshot("m0", "snap-1").unwrap();
+        let list = mgr.list_snapshots("m0").unwrap();
+        assert_eq!(list, vec!["snap-2"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
