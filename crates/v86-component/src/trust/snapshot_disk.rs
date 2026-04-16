@@ -130,13 +130,21 @@ impl DiskSnapshotManager {
                 reason: format!("write firmware window: {}", e),
             })?;
 
-        // Step 2b: memory chunks (with zero-page elimination)
+        // Step 2b: memory chunks (with zero-page elimination +
+        // incremental dedup against parent snapshot)
         let chunk_plan = memory_snapshot::chunk_plan(memory_bytes);
+        let parent_chunk_hashes = self.load_parent_chunk_hashes(
+            machine_id,
+            parent_snapshot_id,
+            &chunk_plan,
+        );
         let mut mem_refs = Vec::with_capacity(chunk_plan.len());
-        let mut elided_chunks = 0u64;
+        let mut elided_zero = 0u64;
+        let mut elided_unchanged = 0u64;
         for (idx, (start, size)) in chunk_plan.iter().enumerate() {
+            // Zero-page elimination (cheapest check first)
             if memory_snapshot::is_chunk_zero(*start, *size) {
-                elided_chunks += 1;
+                elided_zero += 1;
                 mem_refs.push(MemorySegmentRef {
                     index: idx as u64,
                     guest_phys_start: *start,
@@ -146,6 +154,7 @@ impl DiskSnapshotManager {
                 });
                 continue;
             }
+            // Serialize the chunk
             let mut raw_buf = Vec::with_capacity(*size as usize);
             memory_snapshot::save_memory_chunk(&mut raw_buf, *start, *size)
                 .map_err(|e| {
@@ -154,6 +163,25 @@ impl DiskSnapshotManager {
                         reason: e.to_string(),
                     }
                 })?;
+            // Compute hash for dedup comparison
+            let raw_hash = digest_raw(&raw_buf);
+            // Incremental dedup: if this chunk is unchanged from
+            // the parent, skip writing — the restore path will
+            // read it from the parent instead.
+            if let Some(parent_hash) = parent_chunk_hashes.get(&(idx as u64)) {
+                if *parent_hash == raw_hash {
+                    elided_unchanged += 1;
+                    mem_refs.push(MemorySegmentRef {
+                        index: idx as u64,
+                        guest_phys_start: *start,
+                        size: *size,
+                        path: String::new(),
+                        sha256: raw_hash,
+                    });
+                    continue;
+                }
+            }
+            // Write the chunk (optionally compressed)
             let (path, write_buf) = if compress_memory {
                 let compressed = memory_snapshot::compress_chunk(&raw_buf);
                 (format!("memory/chunk-{:06}.bin.gz", idx), compressed)
@@ -173,11 +201,14 @@ impl DiskSnapshotManager {
                 sha256: hash,
             });
         }
-        if elided_chunks > 0 {
+        if elided_zero > 0 || elided_unchanged > 0 {
             eprintln!(
-                "snapshot: elided {} zero-page chunks ({} MiB saved)",
-                elided_chunks,
-                elided_chunks * (super::snapshot_format::DEFAULT_MEMORY_CHUNK_BYTES / (1024 * 1024)),
+                "snapshot: elided {} zero + {} unchanged chunks ({} MiB saved)",
+                elided_zero,
+                elided_unchanged,
+                (elided_zero + elided_unchanged)
+                    * (super::snapshot_format::DEFAULT_MEMORY_CHUNK_BYTES
+                        / (1024 * 1024)),
             );
         }
 
@@ -430,10 +461,37 @@ impl DiskSnapshotManager {
             }
         }
 
-        // Restore memory (elided zero-page chunks are skipped —
-        // allocate_memory already zeros the buffer)
+        // Restore memory.  Three cases per chunk:
+        //   1. path is empty + hash is empty → zero page, skip
+        //      (allocate_memory already zeros)
+        //   2. path is empty + hash is non-empty → inherited from
+        //      parent, read from the parent snapshot chain
+        //   3. path is non-empty → read from this snapshot
         for seg in &manifest.segments.memory {
-            if seg.path.is_empty() {
+            if seg.path.is_empty() && seg.sha256.is_empty() {
+                continue; // zero page
+            }
+            if seg.path.is_empty() && !seg.sha256.is_empty() {
+                // Inherited from parent — walk chain to find
+                // the chunk on disk.
+                let chunk_bytes = self.read_inherited_chunk(
+                    machine_id,
+                    manifest.parent_snapshot_id.as_deref(),
+                    seg.index,
+                    seg.guest_phys_start,
+                    seg.size,
+                )?;
+                memory_snapshot::load_memory_chunk(
+                    &mut chunk_bytes.as_slice(),
+                    seg.guest_phys_start,
+                    seg.size,
+                )
+                .map_err(|e| DiskSnapshotError::RestoreFailed {
+                    reason: format!(
+                        "load inherited chunk {}: {}",
+                        seg.index, e,
+                    ),
+                })?;
                 continue;
             }
             let raw_bytes = std::fs::read(snap_dir.join(&seg.path))
@@ -839,6 +897,86 @@ impl DiskSnapshotManager {
             }
         })?;
         Ok(())
+    }
+
+    /// Walk the parent chain to find and read an inherited chunk.
+    fn read_inherited_chunk(
+        &self,
+        machine_id: &str,
+        parent_id: Option<&str>,
+        chunk_index: u64,
+        _guest_phys_start: u64,
+        _size: u64,
+    ) -> Result<Vec<u8>, DiskSnapshotError> {
+        let mut current_parent = parent_id.map(String::from);
+        while let Some(pid) = current_parent {
+            let pdir = self.snapshot_root.join(machine_id).join(&pid);
+            let pmanifest = self.read_manifest(&pdir)?;
+            if let Some(seg) = pmanifest
+                .segments
+                .memory
+                .iter()
+                .find(|s| s.index == chunk_index)
+            {
+                if !seg.path.is_empty() {
+                    let raw = std::fs::read(pdir.join(&seg.path))
+                        .map_err(|e| DiskSnapshotError::RestoreFailed {
+                            reason: format!(
+                                "read inherited chunk {} from {}: {}",
+                                chunk_index, pid, e,
+                            ),
+                        })?;
+                    return if seg.path.ends_with(".gz") {
+                        memory_snapshot::decompress_chunk(&raw).map_err(
+                            |e| DiskSnapshotError::RestoreFailed {
+                                reason: format!("decompress: {}", e),
+                            },
+                        )
+                    } else {
+                        Ok(raw)
+                    };
+                }
+                // This parent also inherited it — keep walking
+            }
+            current_parent = pmanifest.parent_snapshot_id;
+        }
+        Err(DiskSnapshotError::RestoreFailed {
+            reason: format!(
+                "inherited chunk {} not found in any parent",
+                chunk_index,
+            ),
+        })
+    }
+
+    /// Load parent snapshot's per-chunk content hashes for
+    /// incremental dedup.  Returns a map of chunk_index → raw
+    /// content hash (hash of uncompressed bytes, NOT the on-disk
+    /// compressed hash).
+    ///
+    /// For chunks that were elided in the parent (empty path +
+    /// non-empty hash = inherited from grandparent), we include
+    /// the hash so the current snapshot can also skip writing if
+    /// the content hasn't changed.
+    fn load_parent_chunk_hashes(
+        &self,
+        machine_id: &str,
+        parent_id: Option<&str>,
+        _chunk_plan: &[(u64, u64)],
+    ) -> BTreeMap<u64, String> {
+        let mut hashes = BTreeMap::new();
+        let Some(pid) = parent_id else {
+            return hashes;
+        };
+        let parent_dir = self.snapshot_root.join(machine_id).join(pid);
+        let Ok(manifest) = self.read_manifest(&parent_dir) else {
+            return hashes;
+        };
+        for seg in &manifest.segments.memory {
+            if !seg.sha256.is_empty() {
+                hashes.insert(seg.index, seg.sha256.clone());
+            }
+        }
+        hashes
     }
 
     fn read_manifest(
