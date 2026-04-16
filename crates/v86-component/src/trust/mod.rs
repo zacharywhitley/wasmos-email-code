@@ -67,6 +67,7 @@ pub mod report_builder;
 pub mod signing;
 pub mod snapshot_format;
 pub mod types;
+pub mod verify;
 
 pub use attestation::AttestationReport;
 pub use canonicalize::{
@@ -80,6 +81,9 @@ pub use measurement::{
 pub use policy::{SignatureRequirement, TrustDecision, TrustPolicy};
 pub use report_builder::{ChainWalkResult, ChainWalker, ReportBuilder};
 pub use signing::{SignatureEntry, SignedEnvelope};
+pub use verify::{
+    EnvelopeBuilder, NullVerifier, SignatureVerifier, SignatureVerifyResult,
+};
 pub use snapshot_format::{
     CpuSegmentRef, DeviceSegmentRef, DeviceSnapshotDescriptor,
     DiskSnapshotError, FirmwareRef, IntegrityRecord, MachineShapeDescriptor,
