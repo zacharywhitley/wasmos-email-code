@@ -39,6 +39,7 @@ futures-lite = "1"
 # We disable `default-features` to drop the Linux-only phy-* and
 # tuntap_interface adapters and pull in only the protocol layers
 # we actually use.
+sha2 = "0.10"
 smoltcp = { version = "0.13", default-features = false, features = [
     "std",
     "medium-ethernet",

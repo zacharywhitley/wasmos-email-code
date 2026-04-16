@@ -22,9 +22,12 @@ use sha2::{Digest, Sha256};
 
 use super::canonicalize::digest_raw;
 use super::cpu_snapshot::{self, CPU_SERIALIZATION_VERSION, CPU_SNAPSHOT_SIZE};
+use super::device_wrappers;
 use super::memory_snapshot;
 use super::snapshot_format::*;
-use super::types::{DigestAlgorithm, SnapshotKind, TRUST_SCHEMA_VERSION};
+use super::types::{
+    DigestAlgorithm, SnapshotKind, StorageAttachmentMode, TRUST_SCHEMA_VERSION,
+};
 
 // ----------------------------------------------------------------
 // DiskSnapshotManager
@@ -59,6 +62,7 @@ impl DiskSnapshotManager {
         firmware_sha256: &str,
         device_serializers: &[&dyn DeviceSnapshotWriter],
         parent_snapshot_id: Option<&str>,
+        include_storage_overlay: bool,
     ) -> Result<SnapshotRef, DiskSnapshotError> {
         self.next_id += 1;
         let snapshot_id = format!("snap-{}-{:04}", machine_id, self.next_id);
@@ -162,6 +166,40 @@ impl DiskSnapshotManager {
             });
         }
 
+        // Step 2d: storage overlay (Phase S2)
+        let mut storage_refs = Vec::new();
+        let mut includes_overlay = false;
+        if include_storage_overlay {
+            std::fs::create_dir_all(temp_dir.join("storage"))
+                .map_err(|e| DiskSnapshotError::AtomicPublishFailed {
+                    reason: format!("mkdir storage: {}", e),
+                })?;
+            let base_hash = device_wrappers::disk_content_hash();
+            let overlay_path = "storage/overlay-0.bin";
+            let mut buf = Vec::new();
+            let size = device_wrappers::save_disk_overlay(&mut buf)
+                .map_err(|e| DiskSnapshotError::SerializationFailed {
+                    device_id: "ide0-disk".into(),
+                    reason: e.to_string(),
+                })?;
+            if size > 0 {
+                let hash = digest_raw(&buf);
+                std::fs::write(temp_dir.join(overlay_path), &buf)
+                    .map_err(|e| DiskSnapshotError::AtomicPublishFailed {
+                        reason: format!("write overlay: {}", e),
+                    })?;
+                storage_refs.push(StorageSegmentRef {
+                    attachment_id: "disk0".into(),
+                    mode: StorageAttachmentMode::Overlay,
+                    base_image_sha256: base_hash,
+                    path: overlay_path.into(),
+                    size,
+                    sha256: hash,
+                });
+                includes_overlay = true;
+            }
+        }
+
         // Step 3: compute integrity root over all segment hashes
         let root_hash = {
             let mut hasher = Sha256::new();
@@ -171,6 +209,9 @@ impl DiskSnapshotManager {
             }
             for dr in &device_refs {
                 hasher.update(dr.sha256.as_bytes());
+            }
+            for sr in &storage_refs {
+                hasher.update(sr.sha256.as_bytes());
             }
             let hash = hasher.finalize();
             let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
@@ -206,7 +247,7 @@ impl DiskSnapshotManager {
                 }],
                 memory: mem_refs,
                 devices: device_refs,
-                storage: vec![],
+                storage: storage_refs,
             },
             integrity: IntegrityRecord {
                 hash_algorithm: DigestAlgorithm::Sha256,
@@ -214,7 +255,10 @@ impl DiskSnapshotManager {
                 root: root_hash.clone(),
             },
             measurement: MeasurementRefs::default(),
-            flags: SnapshotFlags::default(),
+            flags: SnapshotFlags {
+                includes_storage_overlay: includes_overlay,
+                ..SnapshotFlags::default()
+            },
         };
 
         // Step 5: write manifest last (commit point)
@@ -274,6 +318,10 @@ impl DiskSnapshotManager {
         for seg in &manifest.segments.devices {
             self.verify_segment(&snap_dir, &seg.path, &seg.sha256, &mut mismatches)?;
         }
+        // Verify storage segments
+        for seg in &manifest.segments.storage {
+            self.verify_segment(&snap_dir, &seg.path, &seg.sha256, &mut mismatches)?;
+        }
 
         Ok(SnapshotVerifyReport {
             snapshot_id: snapshot_id.into(),
@@ -327,6 +375,23 @@ impl DiskSnapshotManager {
             .map_err(|e| DiskSnapshotError::RestoreFailed {
                 reason: format!("load memory chunk {}: {}", seg.index, e),
             })?;
+        }
+
+        // Restore storage overlays
+        for seg in &manifest.segments.storage {
+            if seg.mode == StorageAttachmentMode::Overlay {
+                let bytes = std::fs::read(snap_dir.join(&seg.path))
+                    .map_err(|e| DiskSnapshotError::RestoreFailed {
+                        reason: format!("read {}: {}", seg.path, e),
+                    })?;
+                device_wrappers::load_disk_overlay(
+                    &mut bytes.as_slice(),
+                    seg.size,
+                )
+                .map_err(|e| DiskSnapshotError::RestoreFailed {
+                    reason: format!("load overlay {}: {}", seg.attachment_id, e),
+                })?;
+            }
         }
 
         // Restore devices

@@ -3,7 +3,7 @@
 //! v86-devices module that has save/load support.
 
 use super::snapshot_disk::{DeviceSnapshotLoader, DeviceSnapshotWriter};
-use v86_devices::{cmos, pci, pit, uart};
+use v86_devices::{cmos, ide, pci, pit, uart};
 
 // ---- CMOS ----
 
@@ -83,4 +83,38 @@ impl DeviceSnapshotLoader for PciSnapshotAdapter {
     fn load(&mut self, r: &mut dyn std::io::Read) -> std::io::Result<()> {
         pci::load_snapshot(r)
     }
+}
+
+// ---- IDE (controller state only — disk overlay is separate) ----
+
+pub struct IdeSnapshotAdapter;
+
+impl DeviceSnapshotWriter for IdeSnapshotAdapter {
+    fn device_id(&self) -> &str { "ide0" }
+    fn kind(&self) -> &str { "ide" }
+    fn serialization_version(&self) -> u32 { ide::IDE_SERIALIZATION_VERSION }
+    fn save(&self, w: &mut dyn std::io::Write) -> std::io::Result<()> {
+        ide::save_snapshot(w)
+    }
+}
+
+impl DeviceSnapshotLoader for IdeSnapshotAdapter {
+    fn device_id(&self) -> &str { "ide0" }
+    fn load(&mut self, r: &mut dyn std::io::Read) -> std::io::Result<()> {
+        ide::load_snapshot(r)
+    }
+}
+
+// ---- IDE storage overlay helpers ----
+
+pub fn save_disk_overlay(writer: &mut dyn std::io::Write) -> std::io::Result<u64> {
+    ide::save_disk_overlay(writer)
+}
+
+pub fn load_disk_overlay(reader: &mut dyn std::io::Read, size: u64) -> std::io::Result<()> {
+    ide::load_disk_overlay(reader, size)
+}
+
+pub fn disk_content_hash() -> String {
+    ide::disk_content_hash()
 }

@@ -409,3 +409,96 @@ fn put_ata_string(data: &mut [u16], ofs: usize, len_words: usize, src: &[u8]) {
         data[ofs + i] = ((a as u16) << 8) | (b as u16);
     }
 }
+
+pub const IDE_SERIALIZATION_VERSION: u32 = 1;
+
+/// Save IDE controller state (task-file registers + buffer +
+/// active READ state).  Does NOT save the disk image — that's
+/// handled separately as a storage overlay.
+pub fn save_snapshot(writer: &mut dyn std::io::Write) -> std::io::Result<()> {
+    let ide = IDE.lock().unwrap();
+    writer.write_all(&IDE_SERIALIZATION_VERSION.to_le_bytes())?;
+    writer.write_all(&[
+        ide.features,
+        ide.sector_count,
+        ide.lba_low,
+        ide.lba_mid,
+        ide.lba_high,
+        ide.drive_head,
+        ide.status,
+        ide.error,
+    ])?;
+    writer.write_all(&ide.buffer)?;
+    writer.write_all(&(ide.buffer_pos as u32).to_le_bytes())?;
+    writer.write_all(&(ide.buffer_len as u32).to_le_bytes())?;
+    writer.write_all(&ide.current_lba.to_le_bytes())?;
+    writer.write_all(&ide.sectors_left.to_le_bytes())?;
+    Ok(())
+}
+
+pub fn load_snapshot(reader: &mut dyn std::io::Read) -> std::io::Result<()> {
+    let mut buf4 = [0u8; 4];
+    reader.read_exact(&mut buf4)?;
+    let ver = u32::from_le_bytes(buf4);
+    if ver != IDE_SERIALIZATION_VERSION {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("IDE version mismatch: expected {}, found {}", IDE_SERIALIZATION_VERSION, ver),
+        ));
+    }
+    let mut regs = [0u8; 8];
+    reader.read_exact(&mut regs)?;
+    let mut buffer = [0u8; SECTOR_BYTES];
+    reader.read_exact(&mut buffer)?;
+    reader.read_exact(&mut buf4)?;
+    let buffer_pos = u32::from_le_bytes(buf4) as usize;
+    reader.read_exact(&mut buf4)?;
+    let buffer_len = u32::from_le_bytes(buf4) as usize;
+    reader.read_exact(&mut buf4)?;
+    let current_lba = u32::from_le_bytes(buf4);
+    reader.read_exact(&mut buf4)?;
+    let sectors_left = u32::from_le_bytes(buf4);
+
+    let mut ide = IDE.lock().unwrap();
+    ide.features = regs[0];
+    ide.sector_count = regs[1];
+    ide.lba_low = regs[2];
+    ide.lba_mid = regs[3];
+    ide.lba_high = regs[4];
+    ide.drive_head = regs[5];
+    ide.status = regs[6];
+    ide.error = regs[7];
+    ide.buffer = buffer;
+    ide.buffer_pos = buffer_pos;
+    ide.buffer_len = buffer_len;
+    ide.current_lba = current_lba;
+    ide.sectors_left = sectors_left;
+    Ok(())
+}
+
+/// Save the entire disk image as a storage overlay segment.
+pub fn save_disk_overlay(writer: &mut dyn std::io::Write) -> std::io::Result<u64> {
+    let disk = DISK.lock().unwrap();
+    let size = disk.len() as u64;
+    writer.write_all(&disk)?;
+    Ok(size)
+}
+
+/// Restore the disk image from a storage overlay segment.
+pub fn load_disk_overlay(reader: &mut dyn std::io::Read, size: u64) -> std::io::Result<()> {
+    let mut data = vec![0u8; size as usize];
+    reader.read_exact(&mut data)?;
+    let mut disk = DISK.lock().unwrap();
+    *disk = data;
+    Ok(())
+}
+
+/// Compute SHA-256 of the current disk image for base-image
+/// pinning.  Returns hex-encoded hash.
+pub fn disk_content_hash() -> String {
+    use sha2::{Digest, Sha256};
+    let disk = DISK.lock().unwrap();
+    let hash = Sha256::digest(&*disk);
+    let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
+    format!("sha256:{}", hex)
+}
