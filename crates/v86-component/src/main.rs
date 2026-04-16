@@ -1318,6 +1318,30 @@ fn run_v86() {
         if boot_report.is_trusted() { "trusted" } else { "untrusted" },
     );
 
+    // vTPM Phase 6: extend the measurement chain into PCRs.
+    // Uses NullTpmBackend (in-memory) for now; a real vtpm-wasm
+    // backend would be wired in via a host-side WASI import.
+    let mut vtpm = trust::NullTpmBackend::new();
+    #[allow(unused_imports)]
+    use trust::TpmBackend as _;
+    match trust::extend_measurement_chain(
+        &mut vtpm,
+        &[
+            spec_measurement.clone(),
+            manifest_measurement.clone(),
+            boot_ready_measurement.clone(),
+        ],
+    ) {
+        Ok(()) => {
+            let pcr0 = vtpm.pcr_read(trust::tpm::PCR_SPECIFICATION).unwrap_or([0; 32]);
+            eprintln!(
+                "v86 wasip2: vTPM PCRs extended — PCR[0]={:02x}{:02x}{:02x}{:02x}...",
+                pcr0[0], pcr0[1], pcr0[2], pcr0[3],
+            );
+        }
+        Err(e) => eprintln!("v86 wasip2: vTPM extend failed: {}", e),
+    }
+
     // Disk snapshot at the boot-ready boundary.  Captures CPU + guest
     // memory + all device state to the local filesystem so the machine
     // can be restored later without re-running firmware/boot init.

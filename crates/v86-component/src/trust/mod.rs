@@ -73,6 +73,7 @@ pub mod serializable;
 pub mod signing;
 pub mod snapshot_disk;
 pub mod snapshot_format;
+pub mod tpm;
 pub mod types;
 pub mod verify;
 
@@ -97,6 +98,10 @@ pub use policy::{SignatureRequirement, TrustDecision, TrustPolicy};
 pub use report_builder::{ChainWalkResult, ChainWalker, ReportBuilder};
 pub use serializable::{SnapshotSerializable, SnapshotSerializeError};
 pub use signing::{SignatureEntry, SignedEnvelope};
+pub use tpm::{
+    extend_measurement_chain, NullTpmBackend, TpmBackend, TpmError,
+    TpmQuote, TpmSignature,
+};
 pub use snapshot_disk::{
     DeviceSnapshotLoader, DeviceSnapshotWriter, DiskSnapshotManager,
     ParentChainEntry, ParentChainResult, SnapshotInspectReport,

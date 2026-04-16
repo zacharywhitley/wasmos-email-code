@@ -155,12 +155,18 @@ impl std::fmt::Display for CanonicalizationMethod {
 #[serde(rename_all = "kebab-case")]
 pub enum SignatureAlgorithm {
     Ed25519,
+    /// ECDSA with P-256 curve — TPM 2.0 native.
+    EcdsaP256,
+    /// RSA 2048 with PSS padding — TPM 2.0 native.
+    Rsa2048Pss,
 }
 
 impl SignatureAlgorithm {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Ed25519 => "ed25519",
+            Self::EcdsaP256 => "ecdsa-p256",
+            Self::Rsa2048Pss => "rsa2048-pss",
         }
     }
 }
