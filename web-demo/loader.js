@@ -2,15 +2,9 @@
  * WasmMachine component loader — bridges jco-transpiled v86
  * component with WASI imports backed by an in-memory filesystem.
  *
- * Usage:
- *   import { loadMachine } from './loader.js'
- *   const machine = await loadMachine({
- *     genDir: './gen',
- *     env: { V86_MODE: 'test' },
- *     filesystem: { '/path': bytes },
- *     onStdout: (text) => terminal.write(text),
- *   })
- *   await machine.run()
+ * jco convention: resource methods return raw values on success
+ * and throw ComponentError for WASI error codes.  jco's
+ * trampolines wrap returns in {tag:'ok'}/{tag:'err'} internally.
  */
 
 export async function loadMachine(options) {
@@ -51,129 +45,109 @@ export async function loadMachine(options) {
 }
 
 // ----------------------------------------------------------------
-// In-memory WASI filesystem
-// ----------------------------------------------------------------
 
 function buildMemoryFs(entries) {
   const files = new Map()
   const dirs = new Map()
   dirs.set('/', { children: new Set() })
-
   for (const [path, content] of Object.entries(entries)) {
-    files.set(path, {
-      content: content instanceof Uint8Array ? content : new Uint8Array(content),
-      modified: Date.now(),
-    })
+    const buf = content instanceof Uint8Array ? content : new Uint8Array(content.buffer || content)
+    files.set(path, { content: buf })
     const parts = path.split('/').filter(Boolean)
     for (let i = 0; i < parts.length; i++) {
-      const dir = '/' + parts.slice(0, i).join('/')
-      const normalized = dir === '' ? '/' : dir
-      if (!dirs.has(normalized)) {
-        dirs.set(normalized, { children: new Set() })
-      }
-      if (i < parts.length - 1) {
-        dirs.get(normalized).children.add(parts[i])
-      } else {
-        dirs.get(normalized).children.add(parts[i])
-      }
+      const dir = i === 0 ? '/' : '/' + parts.slice(0, i).join('/')
+      if (!dirs.has(dir)) dirs.set(dir, { children: new Set() })
     }
-    const parentDir = '/' + parts.slice(0, -1).join('/')
-    const normalParent = parentDir === '/' ? '/' : parentDir
-    if (!dirs.has(normalParent)) {
-      dirs.set(normalParent, { children: new Set() })
-    }
+    const parent = parts.length <= 1 ? '/' : '/' + parts.slice(0, -1).join('/')
+    if (!dirs.has(parent)) dirs.set(parent, { children: new Set() })
+    dirs.get(parent).children.add(parts[parts.length - 1])
   }
-
   return {
-    isFile(path) { return files.has(path) },
-    isDir(path) { return dirs.has(path) },
-    readFile(path) { return files.get(path)?.content ?? null },
-    readDir(path) {
-      const d = dirs.get(path)
-      return d ? [...d.children] : []
-    },
-    stat(path) {
-      if (files.has(path)) {
-        const f = files.get(path)
-        return { type: 'file', size: BigInt(f.content.length) }
-      }
-      if (dirs.has(path)) return { type: 'directory', size: 0n }
+    isFile: p => files.has(p),
+    isDir: p => dirs.has(p),
+    readFile: p => files.get(p)?.content ?? null,
+    readDir: p => [...(dirs.get(p)?.children ?? [])],
+    stat: p => {
+      if (files.has(p)) return { type: 'file', size: BigInt(files.get(p).content.length) }
+      if (dirs.has(p)) return { type: 'directory', size: 0n }
       return null
     },
-    writeFile(path, content) {
-      files.set(path, { content, modified: Date.now() })
-      const parts = path.split('/').filter(Boolean)
-      const parentDir = '/' + parts.slice(0, -1).join('/')
-      const parent = parentDir === '/' ? '/' : parentDir
+    writeFile: (p, c) => {
+      files.set(p, { content: c })
+      const parts = p.split('/').filter(Boolean)
+      const parent = parts.length <= 1 ? '/' : '/' + parts.slice(0, -1).join('/')
       if (!dirs.has(parent)) dirs.set(parent, { children: new Set() })
       dirs.get(parent).children.add(parts[parts.length - 1])
     },
-    createDir(path) {
-      if (!dirs.has(path)) dirs.set(path, { children: new Set() })
-      const parts = path.split('/').filter(Boolean)
-      if (parts.length > 1) {
-        const parent = '/' + parts.slice(0, -1).join('/')
-        if (!dirs.has(parent)) dirs.set(parent, { children: new Set() })
-        dirs.get(parent).children.add(parts[parts.length - 1])
-      }
-    },
-    resolvePath(basePath, relative) {
-      if (relative.startsWith('/')) return relative
-      const base = basePath.endsWith('/') ? basePath : basePath + '/'
-      const parts = (base + relative).split('/').filter(Boolean)
+    createDir: p => { if (!dirs.has(p)) dirs.set(p, { children: new Set() }) },
+    resolvePath: (base, rel) => {
+      if (rel.startsWith('/')) return rel
+      const parts = ((base.endsWith('/') ? base : base + '/') + rel).split('/').filter(Boolean)
       const resolved = []
-      for (const p of parts) {
-        if (p === '..') resolved.pop()
-        else if (p !== '.') resolved.push(p)
-      }
+      for (const p of parts) { if (p === '..') resolved.pop(); else if (p !== '.') resolved.push(p) }
       return '/' + resolved.join('/')
     },
   }
 }
 
-// ----------------------------------------------------------------
-// WASI import builder
-// ----------------------------------------------------------------
+class ComponentError extends Error {
+  constructor(payload) {
+    super(typeof payload === 'string' ? payload : JSON.stringify(payload))
+    this.payload = payload
+  }
+}
 
-function buildWasiImports(env, filesystem, onStdout, onStderr) {
+function buildWasiImports(envVars, filesystem, onStdout, onStderr) {
   const fs = buildMemoryFs(filesystem)
   let nextHandle = 1
-  const enc = new TextEncoder()
   const dec = new TextDecoder()
-
-  // ---- Streams ----
-
+  const descriptorRegistry = new Map()
   const streamRegistry = new Map()
+  const symbolRscHandle = Symbol.for('cabiRep')
 
-  class FileReadStream {
-    constructor(data) {
+  let nextPollable = 1000
+  class Pollable { constructor() { this.handle = nextPollable++ } }
+
+  class OutputStream {
+    constructor(writeFn) {
       this.handle = nextHandle++
-      this.data = data
-      this.offset = 0
+      this._writeFn = writeFn || (() => {})
       streamRegistry.set(this.handle, this)
     }
+    checkWrite() { return 65536n }
+    write(bytes) { this._writeFn(bytes) }
+    blockingWriteAndFlush(bytes) { this.write(bytes) }
+    flush() {}
+    blockingFlush() {}
+    subscribe() { return new Pollable() }
+  }
+
+  class InputStream {
+    constructor() { this.handle = nextHandle++; streamRegistry.set(this.handle, this) }
+    read() { throw new ComponentError({ tag: 'closed' }) }
+    blockingRead(len) { return this.read(len) }
+    subscribe() { return new Pollable() }
+  }
+
+  class FileReadStream extends InputStream {
+    constructor(data) {
+      super()
+      this.data = data instanceof Uint8Array ? data : new Uint8Array(data.buffer || data)
+      this.offset = 0
+    }
     read(len) {
-      if (this.offset >= this.data.length) return { tag: 'err', val: { tag: 'closed' } }
+      if (this.offset >= this.data.length) throw new ComponentError({ tag: 'closed' })
       const end = Math.min(this.offset + Number(len), this.data.length)
       const chunk = this.data.slice(this.offset, end)
       this.offset = end
-      return { tag: 'ok', val: chunk }
+      return chunk
     }
     blockingRead(len) { return this.read(len) }
   }
 
-  class FileWriteStream {
-    constructor(path) {
-      this.handle = nextHandle++
-      this.path = path
-      this.buf = []
-      streamRegistry.set(this.handle, this)
-    }
-    checkWrite() { return 65536n }
-    write(bytes) {
-      this.buf.push(new Uint8Array(bytes))
-    }
-    blockingWriteAndFlush(bytes) { this.write(bytes); this.flush() }
+  class FileWriteStream extends OutputStream {
+    constructor(path) { super(); this.path = path; this.buf = [] }
+    write(bytes) { this.buf.push(new Uint8Array(bytes)) }
     flush() {
       if (this.buf.length > 0) {
         const total = this.buf.reduce((s, b) => s + b.length, 0)
@@ -184,242 +158,125 @@ function buildWasiImports(env, filesystem, onStdout, onStderr) {
         this.buf = []
       }
     }
+    blockingWriteAndFlush(bytes) { this.write(bytes); this.flush() }
     blockingFlush() { this.flush() }
   }
 
-  class StdoutStream {
-    constructor() { this.handle = nextHandle++; streamRegistry.set(this.handle, this) }
-    checkWrite() { return 65536n }
-    write(bytes) { if (onStdout) onStdout(dec.decode(bytes, { stream: true })) }
-    blockingWriteAndFlush(bytes) { this.write(bytes) }
-    flush() {}
-    blockingFlush() {}
-  }
-
-  class StderrStream {
-    constructor() { this.handle = nextHandle++; streamRegistry.set(this.handle, this) }
-    checkWrite() { return 65536n }
-    write(bytes) { if (onStderr) onStderr(dec.decode(bytes, { stream: true })) }
-    blockingWriteAndFlush(bytes) { this.write(bytes) }
-    flush() {}
-    blockingFlush() {}
-  }
-
-  class StdinStream {
-    constructor() { this.handle = nextHandle++; streamRegistry.set(this.handle, this) }
-    read(_len) { return { tag: 'err', val: { tag: 'closed' } } }
-    blockingRead(len) { return this.read(len) }
-  }
-
-  const stdoutStream = new StdoutStream()
-  const stderrStream = new StderrStream()
-  const stdinStream = new StdinStream()
-
-  // ---- Descriptors ----
-
-  const descriptorRegistry = new Map()
+  const stdoutStream = new OutputStream(bytes => { if (onStdout) onStdout(dec.decode(bytes, { stream: true })) })
+  const stderrStream = new OutputStream(bytes => { if (onStderr) onStderr(dec.decode(bytes, { stream: true })) })
+  const stdinStream = new InputStream()
 
   function makeDescriptor(path, type) {
     const fd = nextHandle++
     descriptorRegistry.set(fd, { path, type })
     return fd
   }
-
   const rootFd = makeDescriptor('/', 'directory')
 
-  // ---- Pollable ----
-
-  let nextPollable = 1000
-  class Pollable { constructor() { this.handle = nextPollable++ } }
-
-  // ---- Descriptor class for jco ----
+  function getInfo(self) {
+    const rep = self[Symbol.for('cabiRep')]
+    return descriptorRegistry.get(rep) ?? descriptorRegistry.get(self[symbolRscHandle])
+  }
+  function makeStat(s) {
+    const now = { seconds: BigInt(Math.floor(Date.now() / 1000)), nanoseconds: 0 }
+    return { type: s.type === 'directory' ? 'directory' : 'regular-file', linkCount: 1n, size: s.size, dataAccessTimestamp: now, dataModificationTimestamp: now, statusChangeTimestamp: now }
+  }
+  function makeDesc(path, type) {
+    const fd = makeDescriptor(path, type)
+    const d = Object.create(Descriptor.prototype)
+    d[symbolRscHandle] = fd
+    return d
+  }
 
   class Descriptor {
-    // jco creates instances via Object.create(Descriptor.prototype)
-    // and sets a rep_ field internally. We intercept method calls
-    // via the prototype.
-
     readViaStream(offset) {
-      const info = descriptorRegistry.get(this[symbolRscHandle])
-      if (!info) return { tag: 'err', val: 'bad-descriptor' }
-      const content = fs.readFile(info.path)
-      if (!content) return { tag: 'err', val: 'no-entry' }
-      const stream = new FileReadStream(content)
-      stream.offset = Number(offset)
-      return { tag: 'ok', val: stream }
+      const info = getInfo(this); if (!info) throw new ComponentError('bad-descriptor')
+      const content = fs.readFile(info.path); if (!content) throw new ComponentError('no-entry')
+      const stream = new FileReadStream(content); stream.offset = Number(offset)
+      return stream
     }
-
     writeViaStream(_offset) {
-      const info = descriptorRegistry.get(this[symbolRscHandle])
-      if (!info) return { tag: 'err', val: 'bad-descriptor' }
-      return { tag: 'ok', val: new FileWriteStream(info.path) }
+      const info = getInfo(this); if (!info) throw new ComponentError('bad-descriptor')
+      return new FileWriteStream(info.path)
     }
-
-    appendViaStream() {
-      return this.writeViaStream(0n)
-    }
-
+    appendViaStream() { return this.writeViaStream(0n) }
     getType() {
-      const info = descriptorRegistry.get(this[symbolRscHandle])
-      if (!info) return { tag: 'err', val: 'bad-descriptor' }
-      return { tag: 'ok', val: info.type === 'directory' ? 'directory' : 'regular-file' }
+      const info = getInfo(this); if (!info) throw new ComponentError('bad-descriptor')
+      return info.type === 'directory' ? 'directory' : 'regular-file'
     }
-
-    getFlags() {
-      return { tag: 'ok', val: { read: true, write: true, mutateDirectory: true } }
-    }
-
+    getFlags() { return { read: true, write: true, mutateDirectory: true } }
     stat() {
-      const info = descriptorRegistry.get(this[symbolRscHandle])
-      if (!info) return { tag: 'err', val: 'bad-descriptor' }
-      const s = fs.stat(info.path)
-      if (!s) return { tag: 'err', val: 'no-entry' }
-      const now = { seconds: BigInt(Math.floor(Date.now() / 1000)), nanoseconds: 0 }
-      return {
-        tag: 'ok',
-        val: {
-          type: s.type === 'directory' ? 'directory' : 'regular-file',
-          linkCount: 1n,
-          size: s.size,
-          dataAccessTimestamp: now,
-          dataModificationTimestamp: now,
-          statusChangeTimestamp: now,
-        },
-      }
+      const info = getInfo(this); if (!info) throw new ComponentError('bad-descriptor')
+      const s = fs.stat(info.path); if (!s) throw new ComponentError('no-entry')
+      return makeStat(s)
     }
-
     statAt(_flags, path) {
-      const info = descriptorRegistry.get(this[symbolRscHandle])
-      if (!info) return { tag: 'err', val: 'bad-descriptor' }
-      const resolved = fs.resolvePath(info.path, path)
-      const s = fs.stat(resolved)
-      if (!s) return { tag: 'err', val: 'no-entry' }
-      const now = { seconds: BigInt(Math.floor(Date.now() / 1000)), nanoseconds: 0 }
-      return {
-        tag: 'ok',
-        val: {
-          type: s.type === 'directory' ? 'directory' : 'regular-file',
-          linkCount: 1n,
-          size: s.size,
-          dataAccessTimestamp: now,
-          dataModificationTimestamp: now,
-          statusChangeTimestamp: now,
-        },
-      }
+      const info = getInfo(this); if (!info) throw new ComponentError('bad-descriptor')
+      const s = fs.stat(fs.resolvePath(info.path, path)); if (!s) throw new ComponentError('no-entry')
+      return makeStat(s)
     }
-
     openAt(_dirFlags, path, openFlags, _descFlags) {
-      const info = descriptorRegistry.get(this[symbolRscHandle])
-      if (!info) return { tag: 'err', val: 'bad-descriptor' }
+      const info = getInfo(this); if (!info) throw new ComponentError('bad-descriptor')
       const resolved = fs.resolvePath(info.path, path)
-
-      if (openFlags?.create && !fs.isFile(resolved) && !fs.isDir(resolved)) {
+      if (openFlags?.create && !fs.isFile(resolved) && !fs.isDir(resolved))
         fs.writeFile(resolved, new Uint8Array(0))
-      }
       if (openFlags?.directory || fs.isDir(resolved)) {
         if (!fs.isDir(resolved)) {
           if (openFlags?.create) fs.createDir(resolved)
-          else return { tag: 'err', val: 'no-entry' }
+          else throw new ComponentError('no-entry')
         }
-        const fd = makeDescriptor(resolved, 'directory')
-        const desc = Object.create(Descriptor.prototype)
-        desc[symbolRscHandle] = fd
-        return { tag: 'ok', val: desc }
+        return makeDesc(resolved, 'directory')
       }
-      if (!fs.isFile(resolved)) return { tag: 'err', val: 'no-entry' }
-      const fd = makeDescriptor(resolved, 'file')
-      const desc = Object.create(Descriptor.prototype)
-      desc[symbolRscHandle] = fd
-      return { tag: 'ok', val: desc }
+      if (!fs.isFile(resolved)) throw new ComponentError('no-entry')
+      return makeDesc(resolved, 'file')
     }
-
     readDirectory() {
-      const info = descriptorRegistry.get(this[symbolRscHandle])
-      if (!info) return { tag: 'err', val: 'bad-descriptor' }
-      const entries = fs.readDir(info.path)
-      const dirStream = {
-        handle: nextHandle++,
-        entries: entries.map(name => {
-          const childPath = info.path === '/' ? `/${name}` : `${info.path}/${name}`
-          const s = fs.stat(childPath)
-          return {
-            name,
-            type: s?.type === 'directory' ? 'directory' : 'regular-file',
-          }
-        }),
-        index: 0,
-      }
-      streamRegistry.set(dirStream.handle, dirStream)
-      return { tag: 'ok', val: dirStream }
+      const info = getInfo(this); if (!info) throw new ComponentError('bad-descriptor')
+      return { handle: nextHandle++, entries: fs.readDir(info.path).map(name => {
+        const p = info.path === '/' ? `/${name}` : `${info.path}/${name}`
+        const s = fs.stat(p)
+        return { name, type: s?.type === 'directory' ? 'directory' : 'regular-file' }
+      }), index: 0 }
     }
-
     read(length, offset) {
-      const info = descriptorRegistry.get(this[symbolRscHandle])
-      if (!info) return { tag: 'err', val: 'bad-descriptor' }
-      const content = fs.readFile(info.path)
-      if (!content) return { tag: 'err', val: 'no-entry' }
-      const start = Number(offset)
-      const end = Math.min(start + Number(length), content.length)
-      const chunk = content.slice(start, end)
-      const done = end >= content.length
-      return { tag: 'ok', val: [chunk, done] }
+      const info = getInfo(this); if (!info) throw new ComponentError('bad-descriptor')
+      const content = fs.readFile(info.path); if (!content) throw new ComponentError('no-entry')
+      const start = Number(offset); const end = Math.min(start + Number(length), content.length)
+      return [content.slice(start, end), end >= content.length]
     }
-
     write(buffer, offset) {
-      const info = descriptorRegistry.get(this[symbolRscHandle])
-      if (!info) return { tag: 'err', val: 'bad-descriptor' }
+      const info = getInfo(this); if (!info) throw new ComponentError('bad-descriptor')
       const existing = fs.readFile(info.path) || new Uint8Array(0)
-      const start = Number(offset)
-      const end = start + buffer.length
-      const newContent = new Uint8Array(Math.max(existing.length, end))
-      newContent.set(existing)
-      newContent.set(buffer, start)
-      fs.writeFile(info.path, newContent)
-      return { tag: 'ok', val: BigInt(buffer.length) }
+      const start = Number(offset); const end = start + buffer.length
+      const nc = new Uint8Array(Math.max(existing.length, end)); nc.set(existing); nc.set(buffer, start)
+      fs.writeFile(info.path, nc)
+      return BigInt(buffer.length)
     }
-
     createDirectoryAt(path) {
-      const info = descriptorRegistry.get(this[symbolRscHandle])
-      if (!info) return { tag: 'err', val: 'bad-descriptor' }
-      const resolved = fs.resolvePath(info.path, path)
-      fs.createDir(resolved)
-      return { tag: 'ok', val: undefined }
+      const info = getInfo(this); if (!info) throw new ComponentError('bad-descriptor')
+      fs.createDir(fs.resolvePath(info.path, path))
     }
-
-    renameAt(_oldFlags, oldPath, _newDesc, newPath) {
-      return { tag: 'ok', val: undefined }
-    }
-
-    sync() { return { tag: 'ok', val: undefined } }
-    syncData() { return { tag: 'ok', val: undefined } }
-    advise() { return { tag: 'ok', val: undefined } }
-    setSize() { return { tag: 'ok', val: undefined } }
-    setTimes() { return { tag: 'ok', val: undefined } }
-    setTimesAt() { return { tag: 'ok', val: undefined } }
-    linkAt() { return { tag: 'err', val: 'unsupported' } }
-    symlinkAt() { return { tag: 'err', val: 'unsupported' } }
-    readlinkAt() { return { tag: 'err', val: 'no-entry' } }
-    removeDirectoryAt() { return { tag: 'ok', val: undefined } }
+    renameAt() {}
+    sync() {}
+    syncData() {}
+    advise() {}
+    setSize() {}
+    setTimes() {}
+    setTimesAt() {}
+    linkAt() { throw new ComponentError('unsupported') }
+    symlinkAt() { throw new ComponentError('unsupported') }
+    readlinkAt() { throw new ComponentError('no-entry') }
+    removeDirectoryAt() {}
+    metadataHash() { return { upper: 0n, lower: 0n } }
+    metadataHashAt() { return { upper: 0n, lower: 0n } }
   }
 
-  // jco uses a symbol to store the resource handle
-  const symbolRscHandle = Symbol.for('cabiRep')
-
-  // The root descriptor for preopens
   const rootDesc = Object.create(Descriptor.prototype)
   rootDesc[symbolRscHandle] = rootFd
 
-  // ---- Build import object ----
-
   return {
-    'wasi:cli/environment': {
-      getEnvironment: () => Object.entries(env),
-      getArguments: () => [],
-      initialCwd: () => '/',
-    },
-    'wasi:cli/exit': {
-      exit: (status) => { console.log(`[v86] exit(${JSON.stringify(status)})`) },
-    },
+    'wasi:cli/environment': { getEnvironment: () => Object.entries(envVars), getArguments: () => [], initialCwd: () => '/' },
+    'wasi:cli/exit': { exit: s => console.log(`[v86] exit(${JSON.stringify(s)})`) },
     'wasi:cli/stdin': { getStdin: () => stdinStream },
     'wasi:cli/stdout': { getStdout: () => stdoutStream },
     'wasi:cli/stderr': { getStderr: () => stderrStream },
@@ -430,80 +287,29 @@ function buildWasiImports(env, filesystem, onStdout, onStderr) {
     'wasi:cli/terminal-stderr': { getTerminalStderr: () => undefined },
     'wasi:clocks/monotonic-clock': {
       now: () => BigInt(Math.floor(performance.now() * 1_000_000)),
-      subscribeDuration: (_ns) => new Pollable(),
+      subscribeDuration: () => new Pollable(),
     },
     'wasi:clocks/wall-clock': {
-      now: () => ({
-        seconds: BigInt(Math.floor(Date.now() / 1000)),
-        nanoseconds: (Date.now() % 1000) * 1_000_000,
-      }),
+      now: () => ({ seconds: BigInt(Math.floor(Date.now() / 1000)), nanoseconds: (Date.now() % 1000) * 1_000_000 }),
     },
-    'wasi:io/error': {
-      Error: class {
-        handle = nextHandle++
-        toDebugString() { return 'io-error' }
-      },
-    },
-    'wasi:io/poll': {
-      Pollable,
-      poll: (_list) => new Uint32Array([0]),
-    },
-    'wasi:io/streams': {
-      InputStream: class {
-        constructor() { this.handle = nextHandle++ }
-        read(len) { return { tag: 'err', val: { tag: 'closed' } } }
-        blockingRead(len) { return this.read(len) }
-      },
-      OutputStream: class {
-        constructor() { this.handle = nextHandle++ }
-        checkWrite() { return 65536n }
-        write(_bytes) {}
-        blockingWriteAndFlush(bytes) { this.write(bytes) }
-        flush() {}
-        blockingFlush() {}
-      },
-    },
-    'wasi:filesystem/preopens': {
-      getDirectories: () => [[rootDesc, '/']],
-    },
-    'wasi:filesystem/types': {
-      Descriptor,
-      filesystemErrorCode: (_err) => undefined,
-    },
-    'wasi:http/outgoing-handler': {
-      handle: () => { throw new Error('HTTP not available in browser demo') },
-    },
+    'wasi:io/error': { Error: class { handle = nextHandle++; toDebugString() { return 'io-error' } } },
+    'wasi:io/poll': { Pollable, poll: () => new Uint32Array([0]) },
+    'wasi:io/streams': { InputStream, OutputStream },
+    'wasi:filesystem/preopens': { getDirectories: () => [[rootDesc, '/']] },
+    'wasi:filesystem/types': { Descriptor, filesystemErrorCode: () => undefined },
+    'wasi:http/outgoing-handler': { handle: () => { throw new Error('no HTTP') } },
     'wasi:http/types': {
-      Fields: class { handle = nextHandle++ },
-      FutureIncomingResponse: class { handle = nextHandle++ },
-      FutureTrailers: class { handle = nextHandle++ },
-      IncomingBody: class { handle = nextHandle++ },
-      IncomingResponse: class { handle = nextHandle++ },
-      OutgoingBody: class { handle = nextHandle++ },
-      OutgoingRequest: class { handle = nextHandle++ },
-      RequestOptions: class { handle = nextHandle++ },
+      Fields: class { handle = nextHandle++ }, FutureIncomingResponse: class { handle = nextHandle++ },
+      FutureTrailers: class { handle = nextHandle++ }, IncomingBody: class { handle = nextHandle++ },
+      IncomingResponse: class { handle = nextHandle++ }, OutgoingBody: class { handle = nextHandle++ },
+      OutgoingRequest: class { handle = nextHandle++ }, RequestOptions: class { handle = nextHandle++ },
     },
-    'wasi:random/insecure-seed': {
-      insecureSeed: () => [
-        BigInt(Math.floor(Math.random() * 2 ** 64)),
-        BigInt(Math.floor(Math.random() * 2 ** 64)),
-      ],
-    },
-    'wasi:sockets/instance-network': {
-      instanceNetwork: () => ({ handle: nextHandle++ }),
-    },
+    'wasi:random/insecure-seed': { insecureSeed: () => [BigInt(Math.floor(Math.random() * 2**64)), BigInt(Math.floor(Math.random() * 2**64))] },
+    'wasi:sockets/instance-network': { instanceNetwork: () => ({ handle: nextHandle++ }) },
     'wasi:sockets/network': { Network: class { handle = nextHandle++ } },
     'wasi:sockets/tcp': { TcpSocket: class { handle = nextHandle++ } },
-    'wasi:sockets/tcp-create-socket': {
-      createTcpSocket: () => { throw new Error('TCP not available') },
-    },
-    'wasi:sockets/udp': {
-      IncomingDatagramStream: class { handle = nextHandle++ },
-      OutgoingDatagramStream: class { handle = nextHandle++ },
-      UdpSocket: class { handle = nextHandle++ },
-    },
-    'wasi:sockets/udp-create-socket': {
-      createUdpSocket: () => { throw new Error('UDP not available') },
-    },
+    'wasi:sockets/tcp-create-socket': { createTcpSocket: () => { throw new Error('no TCP') } },
+    'wasi:sockets/udp': { IncomingDatagramStream: class { handle = nextHandle++ }, OutgoingDatagramStream: class { handle = nextHandle++ }, UdpSocket: class { handle = nextHandle++ } },
+    'wasi:sockets/udp-create-socket': { createUdpSocket: () => { throw new Error('no UDP') } },
   }
 }
