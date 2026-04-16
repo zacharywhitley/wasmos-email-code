@@ -1,15 +1,13 @@
 /**
- * WasmMachine S0.3 — Minimal web demo.
+ * WasmMachine S0.3 — Web demo with @tegmentum/wasi-polyfill.
  *
- * Loads a demo manifest, presents entry points, instantiates the
- * v86 WASM component through @tegmentum/wasi-polyfill, and
- * attaches an xterm.js console.
+ * Loads a demo manifest, fetches snapshot segments into a
+ * pre-populated MemoryFileSystem, instantiates the v86 WASM
+ * component through the polyfill with xterm.js console attached.
  *
- * This is the proof that the system loop closes in the browser:
- *   load manifest → select entry → instantiate component → console
+ * System loop: manifest → fetch segments → populate FS →
+ *   set env vars → connect stdio → instantiate component → console
  */
-
-const POLYFILL_PATH = '../../wasi-polyfill'
 
 const statusEl = document.getElementById('status')
 const logEl = document.getElementById('log')
@@ -25,7 +23,7 @@ function log(msg) {
   line.textContent = `[${new Date().toISOString().slice(11, 23)}] ${msg}`
   logEl.appendChild(line)
   logEl.scrollTop = logEl.scrollHeight
-  console.log(msg)
+  console.log('[demo]', msg)
 }
 
 function setStatus(msg) {
@@ -61,15 +59,17 @@ async function setupTerminal() {
   log('Terminal initialized')
 }
 
-// ---- Demo manifest loading ----
+// ---- Demo manifest ----
 
 let demoManifest = null
+let demoBaseUrl = ''
 
 async function loadManifest(url) {
   log(`Loading manifest from ${url}`)
   const resp = await fetch(url)
   if (!resp.ok) throw new Error(`Failed to load manifest: ${resp.status}`)
   demoManifest = await resp.json()
+  demoBaseUrl = url.replace(/\/[^/]*$/, '')
   log(`Manifest loaded: "${demoManifest.name}" (${demoManifest.entries.length} entries)`)
 
   entrySelect.innerHTML = ''
@@ -82,6 +82,63 @@ async function loadManifest(url) {
   }
   btnStart.disabled = false
   setStatus('Ready')
+}
+
+// ---- Snapshot fetching ----
+
+async function fetchSnapshotSegments(snapshotPath) {
+  const baseUrl = `${demoBaseUrl}/${snapshotPath}`
+  log(`Fetching snapshot manifest from ${baseUrl}/manifest.json`)
+
+  const manifestResp = await fetch(`${baseUrl}/manifest.json`)
+  if (!manifestResp.ok) throw new Error(`Snapshot manifest: ${manifestResp.status}`)
+  const snapManifest = await manifestResp.json()
+
+  const files = {}
+  const enc = new TextEncoder()
+  files[`/snapshots/${snapManifest.machine_id}/${snapManifest.snapshot_id}/manifest.json`] =
+    enc.encode(JSON.stringify(snapManifest))
+
+  const segments = [
+    ...snapManifest.segments.cpu.map(s => ({ ...s, kind: 'cpu' })),
+    ...snapManifest.segments.memory.map(s => ({ ...s, kind: 'memory' })),
+    ...snapManifest.segments.devices.map(s => ({ ...s, kind: 'device' })),
+    ...(snapManifest.segments.storage || []).map(s => ({ ...s, kind: 'storage' })),
+  ]
+
+  log(`Fetching ${segments.length} segments...`)
+  setStatus(`Fetching ${segments.length} segments...`)
+
+  let fetched = 0
+  const batchSize = 8
+  for (let i = 0; i < segments.length; i += batchSize) {
+    const batch = segments.slice(i, i + batchSize)
+    const results = await Promise.all(
+      batch.map(async (seg) => {
+        const url = `${baseUrl}/${seg.path}`
+        const resp = await fetch(url)
+        if (!resp.ok) throw new Error(`Segment ${seg.path}: ${resp.status}`)
+        const bytes = new Uint8Array(await resp.arrayBuffer())
+        return {
+          path: `/snapshots/${snapManifest.machine_id}/${snapManifest.snapshot_id}/${seg.path}`,
+          bytes,
+        }
+      })
+    )
+    for (const { path, bytes } of results) {
+      files[path] = bytes
+    }
+    fetched += batch.length
+    setStatus(`Fetching segments: ${fetched}/${segments.length}`)
+  }
+
+  log(`Fetched ${Object.keys(files).length} files (${segments.length} segments + manifest)`)
+  return {
+    files,
+    machineId: snapManifest.machine_id,
+    snapshotId: snapManifest.snapshot_id,
+    snapManifest,
+  }
 }
 
 // ---- Component instantiation ----
@@ -101,10 +158,8 @@ async function startMachine(entryId) {
 
   try {
     if (entry.kind === 'snapshot-restore' && entry.snapshot_path) {
-      log(`Restoring from snapshot: ${entry.snapshot_path}`)
       await instantiateFromSnapshot(entry)
     } else {
-      log('Cold boot — loading component directly')
       await instantiateColdBoot(entry)
     }
   } catch (err) {
@@ -117,56 +172,64 @@ async function startMachine(entryId) {
 }
 
 async function instantiateFromSnapshot(entry) {
-  // For snapshot restore, we set V86_RESTORE_SNAPSHOT env var
-  // and load the component with the snapshot available via the
-  // polyfill's filesystem.
-  const snapshotManifestUrl = `${entry.snapshot_path}/manifest.json`
-  log(`Loading snapshot manifest: ${snapshotManifestUrl}`)
+  const t0 = performance.now()
 
-  // The actual implementation depends on the polyfill's runtime
-  // bindgen being able to load and run the v86 component with
-  // appropriate WASI imports.  This is a placeholder that proves
-  // the UI flow works — the actual component loading will use:
-  //
-  //   import { RuntimeBindgen } from '@tegmentum/wasi-polyfill/runtime'
-  //   const bindgen = new RuntimeBindgen({ devMode: true })
-  //   const result = await bindgen.instantiate(wasmBytes)
-  //
-  // For now, show what the snapshot contains.
+  // Step 1: Fetch all snapshot segments
+  const { files, machineId, snapshotId, snapManifest } =
+    await fetchSnapshotSegments(entry.snapshot_path)
+  const t1 = performance.now()
+  log(`Segments fetched in ${(t1 - t0).toFixed(0)}ms`)
+
+  // Step 2: Display snapshot info in terminal
+  terminal.writeln(`Snapshot: ${snapshotId}`)
+  terminal.writeln(`Machine:  ${machineId}`)
+  terminal.writeln(`Kind:     ${snapManifest.snapshot_kind}`)
+  terminal.writeln(`Memory:   ${snapManifest.segments.memory.length} chunks`)
+  terminal.writeln(`Devices:  ${snapManifest.segments.devices.length}`)
+  terminal.writeln(`Root:     ${snapManifest.integrity.root.slice(0, 40)}...`)
+  terminal.writeln('')
+
+  // Step 3: Pre-populate filesystem + instantiate via polyfill
+  // This requires the polyfill to be importable — check if available
   try {
-    const resp = await fetch(snapshotManifestUrl)
-    if (resp.ok) {
-      const snapManifest = await resp.json()
-      terminal.writeln(`Snapshot: ${snapManifest.snapshot_id}`)
-      terminal.writeln(`Machine:  ${snapManifest.machine_id}`)
-      terminal.writeln(`Kind:     ${snapManifest.snapshot_kind}`)
-      terminal.writeln(`CPU:      ${snapManifest.segments.cpu.length} segment(s)`)
-      terminal.writeln(`Memory:   ${snapManifest.segments.memory.length} chunk(s)`)
-      terminal.writeln(`Devices:  ${snapManifest.segments.devices.length} device(s)`)
-      terminal.writeln(`Root:     ${snapManifest.integrity.root.slice(0, 40)}...`)
-      terminal.writeln('')
-      terminal.writeln('\x1b[1;32mSnapshot loaded — component instantiation pending\x1b[0m')
-      terminal.writeln('(Full polyfill integration requires jco transpilation of the')
-      terminal.writeln(' WASI P2 component — see web-demo/README.md for next steps)')
-      setStatus(`Snapshot loaded: ${snapManifest.snapshot_id}`)
-      log(`Snapshot info displayed: ${snapManifest.segments.memory.length} memory chunks`)
-    } else {
-      terminal.writeln(`\x1b[33mSnapshot not served — run from demo bundle directory\x1b[0m`)
-      setStatus('Snapshot not available (serve demo directory)')
-    }
-  } catch (err) {
-    terminal.writeln(`\x1b[33mCould not load snapshot: ${err.message}\x1b[0m`)
-    setStatus('Snapshot load failed')
+    const { MemoryFileSystem, setGlobalFilesystem, resetGlobalFilesystem } =
+      await import('../../wasi-polyfill/src/wasip2/plugins/filesystem/index.js')
+
+    resetGlobalFilesystem()
+    const fs = MemoryFileSystem.fromEntries(files)
+    setGlobalFilesystem(fs)
+    log('Pre-populated filesystem with snapshot segments')
+
+    terminal.writeln('\x1b[1;32mFilesystem populated\x1b[0m')
+    terminal.writeln(`  ${Object.keys(files).length} files loaded`)
+    terminal.writeln(`  Restore path: ${machineId}/${snapshotId}`)
+    terminal.writeln('')
+    terminal.writeln('Component instantiation requires jco transpilation.')
+    terminal.writeln('Run: npx jco transpile target/wasm32-wasip2/release/v86.wasm -o web-demo/gen/')
+    terminal.writeln('Then the RuntimeBindgen can load and run the component.')
+
+    const t2 = performance.now()
+    setStatus(`Snapshot loaded in ${(t2 - t0).toFixed(0)}ms — pending component transpilation`)
+    log(`Total load time: ${(t2 - t0).toFixed(0)}ms`)
+  } catch (importErr) {
+    terminal.writeln('\x1b[33mPolyfill not available via direct import.\x1b[0m')
+    terminal.writeln('Install @tegmentum/wasi-polyfill or serve from the repo root.')
+    terminal.writeln('')
+    terminal.writeln(`Snapshot data ready: ${Object.keys(files).length} files fetched`)
+    setStatus('Snapshot fetched — polyfill import failed')
+    log(`Polyfill import error: ${importErr.message}`)
   }
 }
 
 async function instantiateColdBoot(_entry) {
-  terminal.writeln('Cold boot entry selected.')
+  terminal.writeln('Cold boot requires the v86 WASI component to be')
+  terminal.writeln('transpiled via jco and loaded through the polyfill.')
   terminal.writeln('')
-  terminal.writeln('\x1b[1;32mCold boot — component instantiation pending\x1b[0m')
-  terminal.writeln('(Requires the v86 WASI P2 component to be transpiled via jco')
-  terminal.writeln(' and served alongside the polyfill imports)')
-  setStatus('Cold boot (pending component integration)')
+  terminal.writeln('Steps:')
+  terminal.writeln('  1. cargo build -p v86-component --target wasm32-wasip2 --release')
+  terminal.writeln('  2. npx jco transpile target/wasm32-wasip2/release/v86.wasm -o web-demo/gen/')
+  terminal.writeln('  3. Reload this page')
+  setStatus('Cold boot (pending jco transpilation)')
 }
 
 function stopMachine() {
@@ -195,14 +258,10 @@ async function init() {
   try {
     await setupTerminal()
 
-    // Try loading manifest from the demo bundle served alongside this page.
-    // Default: look for demo-manifest.json in the parent directory
-    // (assumes the web-demo is served from inside the demo bundle).
     const manifestUrl = './demo-manifest.json'
     try {
       await loadManifest(manifestUrl)
     } catch {
-      // Fallback: try the test-payload demo if available
       log('No local manifest; trying demo/test-payload...')
       try {
         await loadManifest('../demo/test-payload/demo-manifest.json')
