@@ -26,6 +26,7 @@
 //! one notification triggers processing of many descriptors.
 
 pub mod bridge;
+pub mod config_io;
 pub mod console;
 pub mod net;
 pub mod queue;

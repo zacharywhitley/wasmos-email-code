@@ -76,7 +76,7 @@ impl VirtioNet {
             config: VirtioDeviceConfig::new(
                 VIRTIO_DEVICE_NET,
                 2,
-                VIRTIO_NET_F_MAC | VIRTIO_NET_F_STATUS | VIRTIO_F_VERSION_1,
+                VIRTIO_NET_F_MAC | VIRTIO_NET_F_STATUS,
             ),
             queues: [Virtqueue::new(QUEUE_SIZE), Virtqueue::new(QUEUE_SIZE)],
             mac,

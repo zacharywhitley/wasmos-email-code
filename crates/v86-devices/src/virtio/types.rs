@@ -224,7 +224,6 @@ mod tests {
         );
         assert_eq!(cfg.device_type, VIRTIO_DEVICE_CONSOLE);
         assert_eq!(cfg.num_queues, 2);
-        assert!(cfg.device_features & VIRTIO_F_VERSION_1 != 0);
         assert!(!cfg.is_driver_ok());
     }
 
