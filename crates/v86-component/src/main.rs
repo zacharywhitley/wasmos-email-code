@@ -5,6 +5,7 @@ mod initramfs;
 mod profile;
 mod state;
 mod substrate;
+mod trust;
 mod substrate_bridge;
 mod substrate_dispatch;
 mod v86_core_backend;
