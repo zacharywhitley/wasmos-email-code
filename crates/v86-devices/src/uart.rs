@@ -240,3 +240,85 @@ pub fn write8(port: u16, value: u8) {
         _ => {}
     }
 }
+
+pub const UART_SERIALIZATION_VERSION: u32 = 1;
+
+/// Save UART state: version(4) + IER(1) + LCR(1) + MCR(1) +
+/// SCRATCH(1) + TX_IRQ_PENDING(1) + RX_IRQ_PENDING(1) +
+/// DRIVER_READY(1) + rx_fifo_len(4) + rx_fifo_bytes +
+/// rx_staging_len(4) + rx_staging_bytes.
+pub fn save_snapshot(writer: &mut dyn std::io::Write) -> std::io::Result<()> {
+    writer.write_all(&UART_SERIALIZATION_VERSION.to_le_bytes())?;
+    writer.write_all(&[IER.load(Ordering::Relaxed)])?;
+    writer.write_all(&[LCR.load(Ordering::Relaxed)])?;
+    writer.write_all(&[MCR.load(Ordering::Relaxed)])?;
+    writer.write_all(&[SCRATCH.load(Ordering::Relaxed)])?;
+    writer.write_all(&[TX_IRQ_PENDING.load(Ordering::Relaxed) as u8])?;
+    writer.write_all(&[RX_IRQ_PENDING.load(Ordering::Relaxed) as u8])?;
+    writer.write_all(&[DRIVER_READY.load(Ordering::Relaxed) as u8])?;
+    {
+        let fifo = RX_FIFO.lock().unwrap();
+        let len = fifo.len() as u32;
+        writer.write_all(&len.to_le_bytes())?;
+        let (a, b) = fifo.as_slices();
+        writer.write_all(a)?;
+        writer.write_all(b)?;
+    }
+    {
+        let staging = RX_STAGING.lock().unwrap();
+        let len = staging.len() as u32;
+        writer.write_all(&len.to_le_bytes())?;
+        let (a, b) = staging.as_slices();
+        writer.write_all(a)?;
+        writer.write_all(b)?;
+    }
+    Ok(())
+}
+
+pub fn load_snapshot(reader: &mut dyn std::io::Read) -> std::io::Result<()> {
+    let mut ver = [0u8; 4];
+    reader.read_exact(&mut ver)?;
+    let ver = u32::from_le_bytes(ver);
+    if ver != UART_SERIALIZATION_VERSION {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("UART version mismatch: expected {}, found {}", UART_SERIALIZATION_VERSION, ver),
+        ));
+    }
+    let mut b1 = [0u8; 1];
+    reader.read_exact(&mut b1)?;
+    IER.store(b1[0], Ordering::Relaxed);
+    reader.read_exact(&mut b1)?;
+    LCR.store(b1[0], Ordering::Relaxed);
+    reader.read_exact(&mut b1)?;
+    MCR.store(b1[0], Ordering::Relaxed);
+    reader.read_exact(&mut b1)?;
+    SCRATCH.store(b1[0], Ordering::Relaxed);
+    reader.read_exact(&mut b1)?;
+    TX_IRQ_PENDING.store(b1[0] != 0, Ordering::Relaxed);
+    reader.read_exact(&mut b1)?;
+    RX_IRQ_PENDING.store(b1[0] != 0, Ordering::Relaxed);
+    reader.read_exact(&mut b1)?;
+    DRIVER_READY.store(b1[0] != 0, Ordering::Relaxed);
+    {
+        let mut len_buf = [0u8; 4];
+        reader.read_exact(&mut len_buf)?;
+        let len = u32::from_le_bytes(len_buf) as usize;
+        let mut data = vec![0u8; len];
+        reader.read_exact(&mut data)?;
+        let mut fifo = RX_FIFO.lock().unwrap();
+        fifo.clear();
+        fifo.extend(data.iter());
+    }
+    {
+        let mut len_buf = [0u8; 4];
+        reader.read_exact(&mut len_buf)?;
+        let len = u32::from_le_bytes(len_buf) as usize;
+        let mut data = vec![0u8; len];
+        reader.read_exact(&mut data)?;
+        let mut staging = RX_STAGING.lock().unwrap();
+        staging.clear();
+        staging.extend(data.iter());
+    }
+    Ok(())
+}

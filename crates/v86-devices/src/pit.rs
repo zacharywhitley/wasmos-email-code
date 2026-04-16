@@ -299,3 +299,69 @@ pub fn read_port_61(now_ms: f64) -> u8 {
 pub fn write_port_61(_value: u8) {
     // PC speaker on/off — nothing to do headlessly.
 }
+
+pub const PIT_SERIALIZATION_VERSION: u32 = 1;
+
+/// Save PIT state.  Per counter: reload(2) + next_low(1) +
+/// read_mode(1) + mode(1) + start_time_ms(8) + start_value(2) +
+/// enabled(1) + latch_state(1) + latch_value(2) = 19 bytes.
+/// Total: version(4) + armed(1) + 3×19 = 62 bytes.
+pub fn save_snapshot(writer: &mut dyn std::io::Write) -> std::io::Result<()> {
+    let pit = PIT.lock().unwrap();
+    writer.write_all(&PIT_SERIALIZATION_VERSION.to_le_bytes())?;
+    writer.write_all(&[pit.armed as u8])?;
+    for c in &pit.counters {
+        writer.write_all(&c.reload.to_le_bytes())?;
+        writer.write_all(&[c.next_low as u8])?;
+        writer.write_all(&[c.read_mode])?;
+        writer.write_all(&[c.mode])?;
+        writer.write_all(&c.start_time_ms.to_le_bytes())?;
+        writer.write_all(&c.start_value.to_le_bytes())?;
+        writer.write_all(&[c.enabled as u8])?;
+        writer.write_all(&[c.latch_state])?;
+        writer.write_all(&c.latch_value.to_le_bytes())?;
+    }
+    Ok(())
+}
+
+pub fn load_snapshot(reader: &mut dyn std::io::Read) -> std::io::Result<()> {
+    let mut ver = [0u8; 4];
+    reader.read_exact(&mut ver)?;
+    let ver = u32::from_le_bytes(ver);
+    if ver != PIT_SERIALIZATION_VERSION {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("PIT version mismatch: expected {}, found {}", PIT_SERIALIZATION_VERSION, ver),
+        ));
+    }
+    let mut armed = [0u8; 1];
+    reader.read_exact(&mut armed)?;
+    let mut counters = [Counter::default(); 3];
+    for c in &mut counters {
+        let mut buf2 = [0u8; 2];
+        let mut buf1 = [0u8; 1];
+        let mut buf8 = [0u8; 8];
+        reader.read_exact(&mut buf2)?;
+        c.reload = u16::from_le_bytes(buf2);
+        reader.read_exact(&mut buf1)?;
+        c.next_low = buf1[0] != 0;
+        reader.read_exact(&mut buf1)?;
+        c.read_mode = buf1[0];
+        reader.read_exact(&mut buf1)?;
+        c.mode = buf1[0];
+        reader.read_exact(&mut buf8)?;
+        c.start_time_ms = f64::from_le_bytes(buf8);
+        reader.read_exact(&mut buf2)?;
+        c.start_value = u16::from_le_bytes(buf2);
+        reader.read_exact(&mut buf1)?;
+        c.enabled = buf1[0] != 0;
+        reader.read_exact(&mut buf1)?;
+        c.latch_state = buf1[0];
+        reader.read_exact(&mut buf2)?;
+        c.latch_value = u16::from_le_bytes(buf2);
+    }
+    let mut pit = PIT.lock().unwrap();
+    pit.armed = armed[0] != 0;
+    pit.counters = counters;
+    Ok(())
+}

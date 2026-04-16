@@ -61,6 +61,7 @@
 pub mod attestation;
 pub mod canonicalize;
 pub mod cpu_snapshot;
+pub mod device_wrappers;
 pub mod evaluate;
 pub mod input_log_integrity;
 pub mod measurement;
@@ -69,6 +70,7 @@ pub mod policy;
 pub mod report_builder;
 pub mod serializable;
 pub mod signing;
+pub mod snapshot_disk;
 pub mod snapshot_format;
 pub mod types;
 pub mod verify;
@@ -94,6 +96,10 @@ pub use policy::{SignatureRequirement, TrustDecision, TrustPolicy};
 pub use report_builder::{ChainWalkResult, ChainWalker, ReportBuilder};
 pub use serializable::{SnapshotSerializable, SnapshotSerializeError};
 pub use signing::{SignatureEntry, SignedEnvelope};
+pub use snapshot_disk::{
+    DeviceSnapshotLoader, DeviceSnapshotWriter, DiskSnapshotManager,
+    SnapshotVerifyReport,
+};
 pub use snapshot_format::{
     CpuSegmentRef, DeviceSegmentRef, DeviceSnapshotDescriptor,
     DiskSnapshotError, FirmwareRef, IntegrityRecord, MachineShapeDescriptor,

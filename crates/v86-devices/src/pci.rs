@@ -348,3 +348,70 @@ pub fn config_data_write32(value: u32) {
     config_data_write8(2, ((value >> 16) & 0xFF) as u8);
     config_data_write8(3, ((value >> 24) & 0xFF) as u8);
 }
+
+pub const PCI_SERIALIZATION_VERSION: u32 = 1;
+
+/// Save PCI bus state: version(4) + CONFIG_ADDRESS(4) +
+/// device_count(4) + per-device: bus(1) + device(1) + function(1)
+/// + config(256) + bar_sizes(24) + bar_type_bits(24) = 307 each.
+pub fn save_snapshot(writer: &mut dyn std::io::Write) -> std::io::Result<()> {
+    let devices = DEVICES.lock().unwrap();
+    writer.write_all(&PCI_SERIALIZATION_VERSION.to_le_bytes())?;
+    writer.write_all(&CONFIG_ADDRESS.load(core::sync::atomic::Ordering::Relaxed).to_le_bytes())?;
+    let count = devices.len() as u32;
+    writer.write_all(&count.to_le_bytes())?;
+    for dev in devices.iter() {
+        writer.write_all(&[dev.bus, dev.device, dev.function])?;
+        writer.write_all(&dev.config)?;
+        for s in &dev.bar_sizes {
+            writer.write_all(&s.to_le_bytes())?;
+        }
+        for t in &dev.bar_type_bits {
+            writer.write_all(&t.to_le_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+pub fn load_snapshot(reader: &mut dyn std::io::Read) -> std::io::Result<()> {
+    let mut buf4 = [0u8; 4];
+    reader.read_exact(&mut buf4)?;
+    let ver = u32::from_le_bytes(buf4);
+    if ver != PCI_SERIALIZATION_VERSION {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("PCI version mismatch: expected {}, found {}", PCI_SERIALIZATION_VERSION, ver),
+        ));
+    }
+    reader.read_exact(&mut buf4)?;
+    CONFIG_ADDRESS.store(u32::from_le_bytes(buf4), core::sync::atomic::Ordering::Relaxed);
+    reader.read_exact(&mut buf4)?;
+    let count = u32::from_le_bytes(buf4) as usize;
+    let mut devices = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut bdf = [0u8; 3];
+        reader.read_exact(&mut bdf)?;
+        let mut config = [0u8; 256];
+        reader.read_exact(&mut config)?;
+        let mut bar_sizes = [0u32; 6];
+        for s in &mut bar_sizes {
+            reader.read_exact(&mut buf4)?;
+            *s = u32::from_le_bytes(buf4);
+        }
+        let mut bar_type_bits = [0u32; 6];
+        for t in &mut bar_type_bits {
+            reader.read_exact(&mut buf4)?;
+            *t = u32::from_le_bytes(buf4);
+        }
+        devices.push(PciDevice {
+            bus: bdf[0],
+            device: bdf[1],
+            function: bdf[2],
+            config,
+            bar_sizes,
+            bar_type_bits,
+        });
+    }
+    *DEVICES.lock().unwrap() = devices;
+    Ok(())
+}
