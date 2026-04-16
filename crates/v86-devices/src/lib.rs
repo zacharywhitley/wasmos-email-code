@@ -40,4 +40,16 @@ pub fn init(guest_memory_size: u32) {
     cmos::init(guest_memory_size);
     stubs::fwcfg_set_ram_size(guest_memory_size);
     pci::init();
+    virtio::init();
+    virtio::register_pci_devices();
+}
+
+/// Process virtio queues.  Called once per main_loop iteration
+/// alongside tick_timers.
+///
+/// # Safety
+///
+/// `mem` must point to valid guest RAM.
+pub unsafe fn tick_virtio(mem: *mut u8) {
+    virtio::tick(mem);
 }

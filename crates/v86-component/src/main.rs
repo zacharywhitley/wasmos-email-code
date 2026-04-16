@@ -498,8 +498,8 @@ fn run_v86() {
                     v86_devices::clock::now_ms(),
                 );
                 v86_devices::uart::tick();
+                v86_devices::tick_virtio(memory::mem8);
 
-                // stdin → guest console
                 poll_stdin();
 
                 let ip = *global_pointers::instruction_pointer;
@@ -1367,6 +1367,12 @@ fn run_v86() {
         }
     }
 
+    // Wire virtio-console TX to stderr so guest output via the
+    // virtio console device shows up alongside UART output.
+    v86_devices::virtio::console_set_tx_callback(|bytes| {
+        eprint!("{}", String::from_utf8_lossy(bytes));
+    });
+
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         if !skip_reset_log {
             eprintln!("v86 wasip2: reset_cpu()");
@@ -1487,6 +1493,7 @@ fn run_v86() {
                 _ => {}
             }
             v86_devices::uart::tick();
+            v86_devices::tick_virtio(memory::mem8);
             for frame in v86_devices::net_bridge::tick() {
                 if let Some(dp) = ne2k_data_plane.as_mut() {
                     let _ = dp.send_frame(&frame);

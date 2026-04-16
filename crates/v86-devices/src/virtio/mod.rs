@@ -25,11 +25,13 @@
 //! one IN/OUT instruction per byte with a ring-based model where
 //! one notification triggers processing of many descriptors.
 
+pub mod bridge;
 pub mod console;
 pub mod net;
 pub mod queue;
 pub mod types;
 
+pub use bridge::*;
 pub use console::VirtioConsole;
 pub use net::VirtioNet;
 pub use queue::Virtqueue;

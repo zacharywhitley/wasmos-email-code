@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use v86_core::cpu::pic;
 
-use crate::{clock, cmos, ide, ne2k_pci, pci, pit, stubs, uart};
+use crate::{clock, cmos, ide, ne2k_pci, pci, pit, stubs, uart, virtio};
 
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
 pub enum Width {
@@ -92,6 +92,12 @@ pub fn read8(port: u16) -> u8 {
         p if p >= ne2k_pci::IO_BASE && p < ne2k_pci::IO_BASE + ne2k_pci::IO_SIZE => {
             ne2k_pci::read8(p - ne2k_pci::IO_BASE)
         }
+        p if p >= virtio::VIRTIO_CONSOLE_IO_BASE && p < virtio::VIRTIO_CONSOLE_IO_BASE + virtio::VIRTIO_CONSOLE_IO_SIZE => {
+            virtio::console_read8(p - virtio::VIRTIO_CONSOLE_IO_BASE)
+        }
+        p if p >= virtio::VIRTIO_NET_IO_BASE && p < virtio::VIRTIO_NET_IO_BASE + virtio::VIRTIO_NET_IO_SIZE => {
+            virtio::net_read8(p - virtio::VIRTIO_NET_IO_BASE)
+        }
         0x04D0 => pic::port4D0_read() as u8,
         0x04D1 => pic::port4D1_read() as u8,
         0x0400..=0x0403 => stubs::acpi_pm1_read16(port - 0x0400) as u8,
@@ -128,7 +134,6 @@ pub fn read16(port: u16) -> u16 {
         p if p >= ne2k_pci::IO_BASE && p + 1 < ne2k_pci::IO_BASE + ne2k_pci::IO_SIZE => {
             let off = p - ne2k_pci::IO_BASE;
             if off == 0x10 {
-                // Data port is a FIFO — both bytes pop from offset 0x10.
                 let lo = ne2k_pci::read8(off) as u16;
                 let hi = ne2k_pci::read8(off) as u16;
                 lo | (hi << 8)
@@ -137,6 +142,12 @@ pub fn read16(port: u16) -> u16 {
                 let hi = ne2k_pci::read8(off + 1) as u16;
                 lo | (hi << 8)
             }
+        }
+        p if p >= virtio::VIRTIO_CONSOLE_IO_BASE && p + 1 < virtio::VIRTIO_CONSOLE_IO_BASE + virtio::VIRTIO_CONSOLE_IO_SIZE => {
+            virtio::console_read16(p - virtio::VIRTIO_CONSOLE_IO_BASE)
+        }
+        p if p >= virtio::VIRTIO_NET_IO_BASE && p + 1 < virtio::VIRTIO_NET_IO_BASE + virtio::VIRTIO_NET_IO_SIZE => {
+            virtio::net_read16(p - virtio::VIRTIO_NET_IO_BASE)
         }
         _ => {
             log(Width::Word, Dir::Read, port, None);
@@ -152,10 +163,15 @@ pub fn read32(port: u16) -> u32 {
         0xB008 => stubs::acpi_pm_timer_read32(),
         0x0CF8 => pci::config_address_read32(),
         0x0CFC => pci::config_data_read32(),
+        p if p >= virtio::VIRTIO_CONSOLE_IO_BASE && p + 3 < virtio::VIRTIO_CONSOLE_IO_BASE + virtio::VIRTIO_CONSOLE_IO_SIZE => {
+            virtio::console_read32(p - virtio::VIRTIO_CONSOLE_IO_BASE)
+        }
+        p if p >= virtio::VIRTIO_NET_IO_BASE && p + 3 < virtio::VIRTIO_NET_IO_BASE + virtio::VIRTIO_NET_IO_SIZE => {
+            virtio::net_read32(p - virtio::VIRTIO_NET_IO_BASE)
+        }
         p if p >= ne2k_pci::IO_BASE && p + 3 < ne2k_pci::IO_BASE + ne2k_pci::IO_SIZE => {
             let off = p - ne2k_pci::IO_BASE;
             if off == 0x10 {
-                // Data port is a FIFO — all 4 bytes pop from offset 0x10.
                 (ne2k_pci::read8(off) as u32)
                     | ((ne2k_pci::read8(off) as u32) << 8)
                     | ((ne2k_pci::read8(off) as u32) << 16)
@@ -193,6 +209,12 @@ pub fn write8(port: u16, value: u8) {
         0x03F8..=0x03FF => uart::write8(port, value),
         p if p >= ne2k_pci::IO_BASE && p < ne2k_pci::IO_BASE + ne2k_pci::IO_SIZE => {
             ne2k_pci::write8(p - ne2k_pci::IO_BASE, value)
+        }
+        p if p >= virtio::VIRTIO_CONSOLE_IO_BASE && p < virtio::VIRTIO_CONSOLE_IO_BASE + virtio::VIRTIO_CONSOLE_IO_SIZE => {
+            virtio::console_write8(p - virtio::VIRTIO_CONSOLE_IO_BASE, value)
+        }
+        p if p >= virtio::VIRTIO_NET_IO_BASE && p < virtio::VIRTIO_NET_IO_BASE + virtio::VIRTIO_NET_IO_SIZE => {
+            virtio::net_write8(p - virtio::VIRTIO_NET_IO_BASE, value)
         }
         0x00E9 => {
             // QEMU debug console: bytes written here are printed verbatim.
@@ -233,13 +255,18 @@ pub fn write16(port: u16, value: u16) {
         p if p >= ne2k_pci::IO_BASE && p + 1 < ne2k_pci::IO_BASE + ne2k_pci::IO_SIZE => {
             let off = p - ne2k_pci::IO_BASE;
             if off == 0x10 {
-                // Data port FIFO — both bytes go to offset 0x10.
                 ne2k_pci::write8(off, (value & 0xFF) as u8);
                 ne2k_pci::write8(off, (value >> 8) as u8);
             } else {
                 ne2k_pci::write8(off, (value & 0xFF) as u8);
                 ne2k_pci::write8(off + 1, (value >> 8) as u8);
             }
+        }
+        p if p >= virtio::VIRTIO_CONSOLE_IO_BASE && p + 1 < virtio::VIRTIO_CONSOLE_IO_BASE + virtio::VIRTIO_CONSOLE_IO_SIZE => {
+            virtio::console_write16(p - virtio::VIRTIO_CONSOLE_IO_BASE, value)
+        }
+        p if p >= virtio::VIRTIO_NET_IO_BASE && p + 1 < virtio::VIRTIO_NET_IO_BASE + virtio::VIRTIO_NET_IO_SIZE => {
+            virtio::net_write16(p - virtio::VIRTIO_NET_IO_BASE, value)
         }
         _ => log(Width::Word, Dir::Write, port, Some(value as u32)),
     }
@@ -248,7 +275,6 @@ pub fn write16(port: u16, value: u16) {
 pub fn write32(port: u16, value: u32) {
     match port {
         0x01F0 => {
-            // IDE data port — 4 bytes into the PIO buffer.
             ide::write8(0x01F0, (value & 0xFF) as u8);
             ide::write8(0x01F0, ((value >> 8) & 0xFF) as u8);
             ide::write8(0x01F0, ((value >> 16) & 0xFF) as u8);
@@ -256,6 +282,12 @@ pub fn write32(port: u16, value: u32) {
         }
         0x0CF8 => pci::config_address_write32(value),
         0x0CFC => pci::config_data_write32(value),
+        p if p >= virtio::VIRTIO_CONSOLE_IO_BASE && p + 3 < virtio::VIRTIO_CONSOLE_IO_BASE + virtio::VIRTIO_CONSOLE_IO_SIZE => {
+            virtio::console_write32(p - virtio::VIRTIO_CONSOLE_IO_BASE, value)
+        }
+        p if p >= virtio::VIRTIO_NET_IO_BASE && p + 3 < virtio::VIRTIO_NET_IO_BASE + virtio::VIRTIO_NET_IO_SIZE => {
+            virtio::net_write32(p - virtio::VIRTIO_NET_IO_BASE, value)
+        }
         p if p >= ne2k_pci::IO_BASE && p + 3 < ne2k_pci::IO_BASE + ne2k_pci::IO_SIZE => {
             let off = p - ne2k_pci::IO_BASE;
             if off == 0x10 {
