@@ -61,6 +61,7 @@
 pub mod attestation;
 pub mod canonicalize;
 pub mod cpu_snapshot;
+pub mod demo_manifest;
 pub mod device_wrappers;
 pub mod evaluate;
 pub mod input_log_integrity;
@@ -98,6 +99,7 @@ pub use serializable::{SnapshotSerializable, SnapshotSerializeError};
 pub use signing::{SignatureEntry, SignedEnvelope};
 pub use snapshot_disk::{
     DeviceSnapshotLoader, DeviceSnapshotWriter, DiskSnapshotManager,
+    ParentChainEntry, ParentChainResult, SnapshotInspectReport,
     SnapshotVerifyReport,
 };
 pub use snapshot_format::{
