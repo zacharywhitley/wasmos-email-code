@@ -615,6 +615,7 @@ name = "v86-devices"
 version = "0.1.0"
 dependencies = [
  "futures-lite",
+ "sha2",
  "smoltcp",
  "v86-core",
  "wasip2",
