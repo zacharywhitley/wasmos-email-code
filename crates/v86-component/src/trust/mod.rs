@@ -59,6 +59,8 @@
 //! 9. **Phase S4** — optional snapshot signatures.
 
 pub mod attestation;
+pub mod canonicalize;
+pub mod evaluate;
 pub mod measurement;
 pub mod policy;
 pub mod signing;
@@ -66,6 +68,11 @@ pub mod snapshot_format;
 pub mod types;
 
 pub use attestation::AttestationReport;
+pub use canonicalize::{
+    canonical_json, digest_json, digest_raw, extend_input_log_chain,
+    measure_json, measure_raw, INPUT_LOG_CHAIN_SEED,
+};
+pub use evaluate::{evaluate, EvidenceSet};
 pub use measurement::{
     InputLogChainEntry, InputLogIntegrityManifest, MeasurementRecord,
 };
