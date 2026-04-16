@@ -61,6 +61,7 @@
 pub mod attestation;
 pub mod canonicalize;
 pub mod evaluate;
+pub mod input_log_integrity;
 pub mod measurement;
 pub mod policy;
 pub mod report_builder;
@@ -75,6 +76,9 @@ pub use canonicalize::{
     measure_json, measure_raw, INPUT_LOG_CHAIN_SEED,
 };
 pub use evaluate::{evaluate, EvidenceSet};
+pub use input_log_integrity::{
+    InputLogIntegrityError, InputLogIntegrityManager,
+};
 pub use measurement::{
     InputLogChainEntry, InputLogIntegrityManifest, MeasurementRecord,
 };
