@@ -66,6 +66,7 @@ impl DiskSnapshotManager {
         device_serializers: &[&dyn DeviceSnapshotWriter],
         parent_snapshot_id: Option<&str>,
         include_storage_overlay: bool,
+        compress_memory: bool,
     ) -> Result<SnapshotRef, DiskSnapshotError> {
         self.next_id += 1;
         let snapshot_id = format!("snap-{}-{:04}", machine_id, self.next_id);
@@ -145,17 +146,22 @@ impl DiskSnapshotManager {
                 });
                 continue;
             }
-            let path = format!("memory/chunk-{:06}.bin", idx);
-            let mut buf = Vec::with_capacity(*size as usize);
-            memory_snapshot::save_memory_chunk(&mut buf, *start, *size)
+            let mut raw_buf = Vec::with_capacity(*size as usize);
+            memory_snapshot::save_memory_chunk(&mut raw_buf, *start, *size)
                 .map_err(|e| {
                     DiskSnapshotError::SerializationFailed {
                         device_id: "memory".into(),
                         reason: e.to_string(),
                     }
                 })?;
-            let hash = digest_raw(&buf);
-            std::fs::write(temp_dir.join(&path), &buf)
+            let (path, write_buf) = if compress_memory {
+                let compressed = memory_snapshot::compress_chunk(&raw_buf);
+                (format!("memory/chunk-{:06}.bin.gz", idx), compressed)
+            } else {
+                (format!("memory/chunk-{:06}.bin", idx), raw_buf)
+            };
+            let hash = digest_raw(&write_buf);
+            std::fs::write(temp_dir.join(&path), &write_buf)
                 .map_err(|e| DiskSnapshotError::AtomicPublishFailed {
                     reason: format!("write {}: {}", path, e),
                 })?;
@@ -307,6 +313,7 @@ impl DiskSnapshotManager {
             },
             measurement: MeasurementRefs::default(),
             flags: SnapshotFlags {
+                compressed: compress_memory,
                 includes_storage_overlay: includes_overlay,
                 ..SnapshotFlags::default()
             },
@@ -429,10 +436,19 @@ impl DiskSnapshotManager {
             if seg.path.is_empty() {
                 continue;
             }
-            let bytes = std::fs::read(snap_dir.join(&seg.path))
+            let raw_bytes = std::fs::read(snap_dir.join(&seg.path))
                 .map_err(|e| DiskSnapshotError::RestoreFailed {
                     reason: format!("read {}: {}", seg.path, e),
                 })?;
+            let bytes = if seg.path.ends_with(".gz") {
+                memory_snapshot::decompress_chunk(&raw_bytes).map_err(
+                    |e| DiskSnapshotError::RestoreFailed {
+                        reason: format!("decompress {}: {}", seg.path, e),
+                    },
+                )?
+            } else {
+                raw_bytes
+            };
             memory_snapshot::load_memory_chunk(
                 &mut bytes.as_slice(),
                 seg.guest_phys_start,

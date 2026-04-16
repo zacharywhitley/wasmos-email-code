@@ -1352,6 +1352,7 @@ fn run_v86() {
             &writer_refs,
             None,
             false,
+            std::env::var("V86_SNAPSHOT_COMPRESS").is_ok(),
         )
     } {
         Ok(snap_ref) => {

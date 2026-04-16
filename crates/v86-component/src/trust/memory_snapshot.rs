@@ -7,6 +7,9 @@
 
 use std::io::{Read, Write};
 
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use v86_core::cpu::memory;
 
 use super::serializable::SnapshotSerializeError;
@@ -126,6 +129,23 @@ pub unsafe fn load_firmware_window(
     reader.read_exact(&mut data)?;
     memory::install_firmware_window(base, data, writable);
     Ok(())
+}
+
+/// Compress a raw memory chunk with gzip.
+pub fn compress_chunk(data: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(data).expect("gzip write");
+    encoder.finish().expect("gzip finish")
+}
+
+/// Decompress a gzip-compressed memory chunk.
+pub fn decompress_chunk(compressed: &[u8]) -> Result<Vec<u8>, SnapshotSerializeError> {
+    let mut decoder = GzDecoder::new(compressed);
+    let mut out = Vec::new();
+    decoder.read_to_end(&mut out).map_err(|e| {
+        SnapshotSerializeError::DataCorrupt(format!("gzip decompress: {}", e))
+    })?;
+    Ok(out)
 }
 
 /// Check whether a memory region is entirely zeros.

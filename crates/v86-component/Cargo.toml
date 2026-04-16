@@ -29,6 +29,7 @@ sha2 = "0.10"
 # launch replay and audit.  `derive` pulls in the proc-macro.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+flate2 = "1"
 
 [package.metadata.component]
 package = "v86:platform"
