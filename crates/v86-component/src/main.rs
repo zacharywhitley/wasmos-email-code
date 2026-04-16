@@ -547,6 +547,7 @@ fn run_v86() {
     // places a memory segment outside the declared resource map is
     // caught at instantiate time instead of silently corrupting
     // guest memory.
+    #[allow(unused_assignments)]
     let mut boot_handoff: Option<boot::BootHandoff> = None;
 
     match mode.as_str() {

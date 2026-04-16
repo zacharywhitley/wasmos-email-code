@@ -76,7 +76,8 @@ pub unsafe fn save_firmware_window(
     writer: &mut dyn Write,
 ) -> Result<(), SnapshotSerializeError> {
     writer.write_all(&FIRMWARE_WINDOW_SERIALIZATION_VERSION.to_le_bytes())?;
-    match &memory::firmware_window {
+    let fw_ptr = &raw const memory::firmware_window;
+    match &*fw_ptr {
         Some(fw) => {
             writer.write_all(&[1u8])?; // present
             writer.write_all(&fw.base.to_le_bytes())?;
