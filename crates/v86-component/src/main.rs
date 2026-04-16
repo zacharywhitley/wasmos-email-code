@@ -1123,6 +1123,77 @@ fn run_v86() {
         }
     }
 
+    // Trust integration: build the measurement chain at the §19.4
+    // boot-ready boundary.  This makes the trust layer load-bearing.
+    //
+    // Chain: spec → manifest → boot-ready (plan measurement skipped
+    // in v1 because LifecycleManager doesn't expose the plan; the
+    // manifest already reflects the plan's structural decisions).
+    let spec_for_measurement = build_lifecycle_spec(
+        &mode,
+        SUBSTRATE_MACHINE_ID,
+        GUEST_MEMORY_SIZE as u64,
+    );
+    let spec_measurement = trust::measure_json(
+        trust::MeasuredObjectType::Specification,
+        &machine_id,
+        &spec_for_measurement,
+        None,
+    )
+    .expect("trust: measure spec");
+
+    let manifest_measurement = trust::measure_json(
+        trust::MeasuredObjectType::Manifest,
+        &machine_id,
+        lifecycle.manifest(&machine_id).expect("manifest present"),
+        Some(&spec_measurement.digest),
+    )
+    .expect("trust: measure manifest");
+
+    let boot_ready_measurement = trust::measure_json(
+        trust::MeasuredObjectType::BootReady,
+        &boot_ready_descriptor.snapshot_id,
+        &boot_ready_descriptor.state_manifest,
+        Some(&manifest_measurement.digest),
+    )
+    .expect("trust: measure boot-ready");
+
+    // Evaluate trust policy (permissive default for dev/test).
+    let trust_policy = trust::TrustPolicy::permissive();
+    let evidence = trust::EvidenceSet::new()
+        .with_measurement(spec_measurement.clone())
+        .with_measurement(manifest_measurement.clone())
+        .with_measurement(boot_ready_measurement.clone());
+    let trust_decision = trust::evaluate(&trust_policy, &evidence);
+    eprintln!(
+        "v86 wasip2: trust evaluation — {} (chain: {} → {} → {})",
+        trust_decision.outcome,
+        spec_measurement.object_type,
+        manifest_measurement.object_type,
+        boot_ready_measurement.object_type,
+    );
+    if !trust_decision.is_allowed() {
+        for reason in &trust_decision.reasons {
+            eprintln!("v86 wasip2: DENY — {}", reason);
+        }
+    }
+    for w in &trust_decision.warnings {
+        eprintln!("v86 wasip2: WARN — {}", w);
+    }
+
+    // Build attestation report for the boot-ready boundary.
+    let mut report_builder = trust::ReportBuilder::new();
+    let boot_report = report_builder.build(
+        &boot_ready_measurement,
+        &trust_decision,
+        Some(&spec_measurement.digest),
+    );
+    eprintln!(
+        "v86 wasip2: attestation report {} — {}",
+        boot_report.report_id,
+        if boot_report.is_trusted() { "trusted" } else { "untrusted" },
+    );
+
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         if !skip_reset_log {
             eprintln!("v86 wasip2: reset_cpu()");
