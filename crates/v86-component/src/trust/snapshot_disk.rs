@@ -111,6 +111,24 @@ impl DiskSnapshotManager {
                 reason: format!("write cpu: {}", e),
             })?;
 
+        // Step 2a-bis: firmware window (ROM overlay above RAM)
+        let fw_path = "cpu/firmware-window.bin";
+        let fw_bytes = {
+            let mut buf = Vec::new();
+            memory_snapshot::save_firmware_window(&mut buf).map_err(|e| {
+                DiskSnapshotError::SerializationFailed {
+                    device_id: "firmware-window".into(),
+                    reason: e.to_string(),
+                }
+            })?;
+            buf
+        };
+        let fw_hash = digest_raw(&fw_bytes);
+        std::fs::write(temp_dir.join(fw_path), &fw_bytes)
+            .map_err(|e| DiskSnapshotError::AtomicPublishFailed {
+                reason: format!("write firmware window: {}", e),
+            })?;
+
         // Step 2b: memory chunks
         let chunk_plan = memory_snapshot::chunk_plan(memory_bytes);
         let mut mem_refs = Vec::with_capacity(chunk_plan.len());
@@ -207,6 +225,7 @@ impl DiskSnapshotManager {
         let root_hash = {
             let mut hasher = Sha256::new();
             hasher.update(cpu_hash.as_bytes());
+            hasher.update(fw_hash.as_bytes());
             for mr in &mem_refs {
                 hasher.update(mr.sha256.as_bytes());
             }
@@ -242,12 +261,20 @@ impl DiskSnapshotManager {
                 devices: device_descs,
             },
             segments: SegmentIndex {
-                cpu: vec![CpuSegmentRef {
-                    vcpu_id: 0,
-                    path: cpu_path.into(),
-                    size: cpu_bytes.len() as u64,
-                    sha256: cpu_hash,
-                }],
+                cpu: vec![
+                    CpuSegmentRef {
+                        vcpu_id: 0,
+                        path: cpu_path.into(),
+                        size: cpu_bytes.len() as u64,
+                        sha256: cpu_hash,
+                    },
+                    CpuSegmentRef {
+                        vcpu_id: 0,
+                        path: fw_path.into(),
+                        size: fw_bytes.len() as u64,
+                        sha256: fw_hash,
+                    },
+                ],
                 memory: mem_refs,
                 devices: device_refs,
                 storage: storage_refs,
@@ -351,17 +378,25 @@ impl DiskSnapshotManager {
             .join(snapshot_id);
         let manifest = self.read_manifest(&snap_dir)?;
 
-        // Restore CPU
+        // Restore CPU + firmware window
         for seg in &manifest.segments.cpu {
             let bytes = std::fs::read(snap_dir.join(&seg.path))
                 .map_err(|e| DiskSnapshotError::RestoreFailed {
                     reason: format!("read {}: {}", seg.path, e),
                 })?;
-            cpu_snapshot::load_cpu_state(&mut bytes.as_slice()).map_err(
-                |e| DiskSnapshotError::RestoreFailed {
-                    reason: format!("load cpu: {}", e),
-                },
-            )?;
+            if seg.path.contains("firmware-window") {
+                memory_snapshot::load_firmware_window(
+                    &mut bytes.as_slice(),
+                )
+                .map_err(|e| DiskSnapshotError::RestoreFailed {
+                    reason: format!("load firmware window: {}", e),
+                })?;
+            } else {
+                cpu_snapshot::load_cpu_state(&mut bytes.as_slice())
+                    .map_err(|e| DiskSnapshotError::RestoreFailed {
+                        reason: format!("load cpu: {}", e),
+                    })?;
+            }
         }
 
         // Restore memory

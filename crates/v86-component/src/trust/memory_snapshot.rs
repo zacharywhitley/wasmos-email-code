@@ -12,6 +12,8 @@ use v86_core::cpu::memory;
 use super::serializable::SnapshotSerializeError;
 use super::snapshot_format::DEFAULT_MEMORY_CHUNK_BYTES;
 
+pub const FIRMWARE_WINDOW_SERIALIZATION_VERSION: u32 = 1;
+
 /// Save a single memory chunk from guest RAM.
 ///
 /// # Safety
@@ -59,6 +61,69 @@ pub unsafe fn load_memory_chunk(
         size as usize,
     );
     reader.read_exact(slice)?;
+    Ok(())
+}
+
+/// Save the firmware window (ROM overlay above RAM).
+///
+/// Binary layout: version(4) + present(1).  If present:
+/// base(4) + writable(1) + data_len(4) + data bytes.
+///
+/// # Safety
+///
+/// Must be called while the vCPU is quiesced.
+pub unsafe fn save_firmware_window(
+    writer: &mut dyn Write,
+) -> Result<(), SnapshotSerializeError> {
+    writer.write_all(&FIRMWARE_WINDOW_SERIALIZATION_VERSION.to_le_bytes())?;
+    match &memory::firmware_window {
+        Some(fw) => {
+            writer.write_all(&[1u8])?; // present
+            writer.write_all(&fw.base.to_le_bytes())?;
+            writer.write_all(&[fw.writable as u8])?;
+            let len = fw.data.len() as u32;
+            writer.write_all(&len.to_le_bytes())?;
+            writer.write_all(&fw.data)?;
+        }
+        None => {
+            writer.write_all(&[0u8])?; // not present
+        }
+    }
+    Ok(())
+}
+
+/// Restore the firmware window from a previously saved segment.
+///
+/// # Safety
+///
+/// Must be called while the vCPU is quiesced.
+pub unsafe fn load_firmware_window(
+    reader: &mut dyn Read,
+) -> Result<(), SnapshotSerializeError> {
+    let mut buf4 = [0u8; 4];
+    let mut buf1 = [0u8; 1];
+    reader.read_exact(&mut buf4)?;
+    let ver = u32::from_le_bytes(buf4);
+    if ver != FIRMWARE_WINDOW_SERIALIZATION_VERSION {
+        return Err(SnapshotSerializeError::VersionMismatch {
+            expected: FIRMWARE_WINDOW_SERIALIZATION_VERSION,
+            found: ver,
+        });
+    }
+    reader.read_exact(&mut buf1)?;
+    if buf1[0] == 0 {
+        memory::firmware_window = None;
+        return Ok(());
+    }
+    reader.read_exact(&mut buf4)?;
+    let base = u32::from_le_bytes(buf4);
+    reader.read_exact(&mut buf1)?;
+    let writable = buf1[0] != 0;
+    reader.read_exact(&mut buf4)?;
+    let len = u32::from_le_bytes(buf4) as usize;
+    let mut data = vec![0u8; len];
+    reader.read_exact(&mut data)?;
+    memory::install_firmware_window(base, data, writable);
     Ok(())
 }
 

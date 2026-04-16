@@ -403,6 +403,129 @@ fn run_v86() {
     let mode = std::env::var("V86_MODE").unwrap_or_else(|_| "seabios".to_string());
     eprintln!("v86 wasip2: V86_MODE={}", mode);
 
+    // ---- Snapshot restore fast-path ----
+    // V86_RESTORE_SNAPSHOT=machine-id/snapshot-id skips the entire boot
+    // provider / lifecycle setup and restores CPU + memory + device state
+    // from a previously captured disk snapshot.  This is the S0.2 restore
+    // fidelity gate path — a restored machine must be indistinguishable
+    // from the pre-snapshot machine.
+    if let Ok(restore_ref) = std::env::var("V86_RESTORE_SNAPSHOT") {
+        let snapshot_root = std::env::var("V86_SNAPSHOT_DIR")
+            .unwrap_or_else(|_| "/snapshots".into());
+        let parts: Vec<&str> = restore_ref.splitn(2, '/').collect();
+        if parts.len() != 2 {
+            eprintln!(
+                "v86 wasip2: V86_RESTORE_SNAPSHOT must be machine-id/snapshot-id, got '{}'",
+                restore_ref,
+            );
+            std::process::exit(1);
+        }
+        let (restore_machine_id, restore_snapshot_id) = (parts[0], parts[1]);
+        eprintln!(
+            "v86 wasip2: restoring from snapshot {}/{}",
+            restore_machine_id, restore_snapshot_id,
+        );
+        let disk_mgr = trust::DiskSnapshotManager::new(&snapshot_root);
+
+        // Verify integrity before restore.
+        match disk_mgr.verify_snapshot(restore_machine_id, restore_snapshot_id) {
+            Ok(report) if report.valid => {
+                eprintln!("v86 wasip2: snapshot integrity verified");
+            }
+            Ok(report) => {
+                eprintln!("v86 wasip2: snapshot INTEGRITY FAILURE:");
+                for m in &report.mismatches {
+                    eprintln!("  {}", m);
+                }
+                std::process::exit(1);
+            }
+            Err(e) => {
+                eprintln!("v86 wasip2: snapshot verify failed: {}", e);
+                std::process::exit(1);
+            }
+        }
+
+        // Restore CPU + memory + all device state.
+        let mut cmos_l = trust::device_wrappers::CmosSnapshotAdapter;
+        let mut pit_l = trust::device_wrappers::PitSnapshotAdapter;
+        let mut uart_l = trust::device_wrappers::UartSnapshotAdapter;
+        let mut pci_l = trust::device_wrappers::PciSnapshotAdapter;
+        let mut ide_l = trust::device_wrappers::IdeSnapshotAdapter;
+        let mut ne2k_l = trust::device_wrappers::Ne2kSnapshotAdapter;
+        let mut loader_refs: Vec<&mut dyn trust::DeviceSnapshotLoader> = vec![
+            &mut cmos_l, &mut pit_l, &mut uart_l,
+            &mut pci_l, &mut ide_l, &mut ne2k_l,
+        ];
+        let manifest = unsafe {
+            disk_mgr.restore_snapshot(
+                restore_machine_id,
+                restore_snapshot_id,
+                &mut loader_refs,
+            )
+        };
+        match manifest {
+            Ok(m) => {
+                eprintln!(
+                    "v86 wasip2: restored — {} vCPU, {} MiB RAM, {} devices",
+                    m.machine_shape.vcpu_count,
+                    m.machine_shape.memory_bytes >> 20,
+                    m.machine_shape.devices.len(),
+                );
+            }
+            Err(e) => {
+                eprintln!("v86 wasip2: restore failed: {}", e);
+                std::process::exit(1);
+            }
+        }
+
+        // Skip boot — go straight to the run loop.
+        unsafe {
+            let ip = *global_pointers::instruction_pointer;
+            let insns = *global_pointers::instruction_counter;
+            eprintln!(
+                "v86 wasip2: restored EIP={:#010x} insns={} — entering run loop",
+                ip, insns,
+            );
+        }
+
+        // Minimal run loop for restored machine — no lifecycle manager,
+        // no boot provider, just the interpreter driving the restored
+        // CPU state.  The guest picks up exactly where it left off.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            for cycle in 0..max_main_loop_cycles() {
+                v86cpu::main_loop();
+                v86_devices::pit::tick(
+                    v86_devices::clock::now_ms(),
+                );
+                v86_devices::uart::tick();
+
+                // stdin → guest console
+                poll_stdin();
+
+                let ip = *global_pointers::instruction_pointer;
+                let insns = *global_pointers::instruction_counter;
+                if cycle > 0 && cycle % 100_000 == 0 {
+                    eprintln!(
+                        "v86 wasip2: [restore] cycle {} EIP={:#010x} insns={}",
+                        cycle, ip, insns,
+                    );
+                }
+            }
+        }));
+
+        match result {
+            Ok(()) => eprintln!("v86 wasip2: restored machine exited normally"),
+            Err(e) => {
+                if let Some(s) = e.downcast_ref::<&str>() {
+                    eprintln!("v86 wasip2: restored machine panicked: {}", s);
+                } else {
+                    eprintln!("v86 wasip2: restored machine panicked (unknown)");
+                }
+            }
+        }
+        return;
+    }
+
     // Put stdin into non-blocking mode so poll_stdin() between main_loop
     // iterations can drain any waiting bytes without stalling the CPU.
     set_stdin_nonblocking();
