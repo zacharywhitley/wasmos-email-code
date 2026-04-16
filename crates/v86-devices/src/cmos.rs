@@ -108,3 +108,39 @@ pub fn write_data(value: u8) {
     let index = cmos.index as usize;
     cmos.data[index] = value;
 }
+
+pub const CMOS_SERIALIZATION_VERSION: u32 = 1;
+
+/// Save CMOS state: version (4 bytes LE) + index (1 byte) +
+/// data (128 bytes) = 133 bytes total.
+pub fn save_snapshot(writer: &mut dyn std::io::Write) -> std::io::Result<()> {
+    let cmos = CMOS.lock().unwrap();
+    writer.write_all(&CMOS_SERIALIZATION_VERSION.to_le_bytes())?;
+    writer.write_all(&[cmos.index])?;
+    writer.write_all(&cmos.data)?;
+    Ok(())
+}
+
+/// Restore CMOS state from a previously saved segment.
+pub fn load_snapshot(reader: &mut dyn std::io::Read) -> std::io::Result<()> {
+    let mut ver = [0u8; 4];
+    reader.read_exact(&mut ver)?;
+    let ver = u32::from_le_bytes(ver);
+    if ver != CMOS_SERIALIZATION_VERSION {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "CMOS serialization version mismatch: expected {}, found {}",
+                CMOS_SERIALIZATION_VERSION, ver,
+            ),
+        ));
+    }
+    let mut index = [0u8; 1];
+    reader.read_exact(&mut index)?;
+    let mut data = [0u8; 128];
+    reader.read_exact(&mut data)?;
+    let mut cmos = CMOS.lock().unwrap();
+    cmos.index = index[0];
+    cmos.data = data;
+    Ok(())
+}

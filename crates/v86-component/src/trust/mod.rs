@@ -60,11 +60,14 @@
 
 pub mod attestation;
 pub mod canonicalize;
+pub mod cpu_snapshot;
 pub mod evaluate;
 pub mod input_log_integrity;
 pub mod measurement;
+pub mod memory_snapshot;
 pub mod policy;
 pub mod report_builder;
+pub mod serializable;
 pub mod signing;
 pub mod snapshot_format;
 pub mod types;
@@ -75,6 +78,10 @@ pub use canonicalize::{
     canonical_json, digest_json, digest_raw, extend_input_log_chain,
     measure_json, measure_raw, INPUT_LOG_CHAIN_SEED,
 };
+pub use cpu_snapshot::{
+    load_cpu_state, save_cpu_state, CPU_SERIALIZATION_VERSION,
+    CPU_SNAPSHOT_SIZE,
+};
 pub use evaluate::{evaluate, EvidenceSet};
 pub use input_log_integrity::{
     InputLogIntegrityError, InputLogIntegrityManager,
@@ -82,12 +89,11 @@ pub use input_log_integrity::{
 pub use measurement::{
     InputLogChainEntry, InputLogIntegrityManifest, MeasurementRecord,
 };
+pub use memory_snapshot::{chunk_plan, load_memory_chunk, save_memory_chunk};
 pub use policy::{SignatureRequirement, TrustDecision, TrustPolicy};
 pub use report_builder::{ChainWalkResult, ChainWalker, ReportBuilder};
+pub use serializable::{SnapshotSerializable, SnapshotSerializeError};
 pub use signing::{SignatureEntry, SignedEnvelope};
-pub use verify::{
-    EnvelopeBuilder, NullVerifier, SignatureVerifier, SignatureVerifyResult,
-};
 pub use snapshot_format::{
     CpuSegmentRef, DeviceSegmentRef, DeviceSnapshotDescriptor,
     DiskSnapshotError, FirmwareRef, IntegrityRecord, MachineShapeDescriptor,
@@ -99,4 +105,7 @@ pub use types::{
     CanonicalizationMethod, DigestAlgorithm, MeasuredObjectType,
     SignatureAlgorithm, SnapshotKind, StorageAttachmentMode, TrustOutcome,
     TRUST_SCHEMA_VERSION,
+};
+pub use verify::{
+    EnvelopeBuilder, NullVerifier, SignatureVerifier, SignatureVerifyResult,
 };
