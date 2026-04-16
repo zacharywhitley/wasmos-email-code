@@ -189,35 +189,49 @@ async function instantiateFromSnapshot(entry) {
   terminal.writeln(`Root:     ${snapManifest.integrity.root.slice(0, 40)}...`)
   terminal.writeln('')
 
-  // Step 3: Pre-populate filesystem + instantiate via polyfill
-  // This requires the polyfill to be importable — check if available
+  // Step 3: Instantiate via loader
+  terminal.writeln(`\x1b[1;32m${Object.keys(files).length} files fetched\x1b[0m`)
+  terminal.writeln('')
+
   try {
-    const { MemoryFileSystem, setGlobalFilesystem, resetGlobalFilesystem } =
-      await import('../../wasi-polyfill/src/wasip2/plugins/filesystem/index.js')
+    const { loadMachine } = await import('./loader.js')
+    const decoder = new TextDecoder()
 
-    resetGlobalFilesystem()
-    const fs = MemoryFileSystem.fromEntries(files)
-    setGlobalFilesystem(fs)
-    log('Pre-populated filesystem with snapshot segments')
-
-    terminal.writeln('\x1b[1;32mFilesystem populated\x1b[0m')
-    terminal.writeln(`  ${Object.keys(files).length} files loaded`)
-    terminal.writeln(`  Restore path: ${machineId}/${snapshotId}`)
-    terminal.writeln('')
-    terminal.writeln('Component instantiation requires jco transpilation.')
-    terminal.writeln('Run: npx jco transpile target/wasm32-wasip2/release/v86.wasm -o web-demo/gen/')
-    terminal.writeln('Then the RuntimeBindgen can load and run the component.')
-
+    terminal.writeln('Loading component via jco-generated bindings...')
     const t2 = performance.now()
-    setStatus(`Snapshot loaded in ${(t2 - t0).toFixed(0)}ms — pending component transpilation`)
-    log(`Total load time: ${(t2 - t0).toFixed(0)}ms`)
-  } catch (importErr) {
-    terminal.writeln('\x1b[33mPolyfill not available via direct import.\x1b[0m')
-    terminal.writeln('Install @tegmentum/wasi-polyfill or serve from the repo root.')
+
+    const machine = await loadMachine({
+      genDir: './gen',
+      env: {
+        V86_MODE: 'restore',
+        V86_RESTORE_SNAPSHOT: `${machineId}/${snapshotId}`,
+        V86_SNAPSHOT_DIR: '/snapshots',
+      },
+      filesystem: files,
+      onStdout: (bytes) => {
+        terminal.write(decoder.decode(bytes, { stream: true }))
+      },
+      onStderr: (bytes) => {
+        terminal.write(decoder.decode(bytes, { stream: true }))
+      },
+    })
+
+    const t3 = performance.now()
+    log(`Component loaded in ${(t3 - t2).toFixed(0)}ms`)
+    terminal.writeln(`\r\n\x1b[1;32mComponent instantiated in ${(t3 - t2).toFixed(0)}ms\x1b[0m`)
+    terminal.writeln('Running...\r\n')
+    setStatus(`Running — loaded in ${(t3 - t0).toFixed(0)}ms`)
+
+    currentInstance = machine
+    await machine.run()
+    setStatus('Machine exited')
+  } catch (loadErr) {
+    log(`Component load error: ${loadErr.message}`)
+    terminal.writeln(`\r\n\x1b[33mComponent load: ${loadErr.message}\x1b[0m`)
     terminal.writeln('')
-    terminal.writeln(`Snapshot data ready: ${Object.keys(files).length} files fetched`)
-    setStatus('Snapshot fetched — polyfill import failed')
-    log(`Polyfill import error: ${importErr.message}`)
+    terminal.writeln('If gen/ directory is missing, run:')
+    terminal.writeln('  scripts/demo-build.sh test-payload')
+    setStatus(`Load failed: ${loadErr.message.slice(0, 50)}`)
   }
 }
 

@@ -155,8 +155,30 @@ if [ "$V86_MODE" = "test" ]; then
     fi
 fi
 
-# ---- Step 5: Emit demo bundle ----
-echo "--- Step 5: Emit demo bundle ---"
+# ---- Step 5: jco transpile ----
+echo "--- Step 5: Transpile component for browser ---"
+
+if command -v jco &>/dev/null; then
+    JCO_DIR="$DEMO_DIR/gen"
+    jco transpile "$WASM" -o "$JCO_DIR" --instantiation --quiet 2>&1 || {
+        echo "WARN: jco transpile failed (non-fatal)" >&2
+    }
+    if [ -f "$JCO_DIR/v86.js" ]; then
+        echo "  transpiled: $JCO_DIR/v86.js ($(du -h "$JCO_DIR/v86.js" | cut -f1))"
+        echo "  core wasm:  $(ls "$JCO_DIR"/*.wasm 2>/dev/null | wc -l | tr -d ' ') modules"
+    fi
+    # Copy web demo files into the bundle
+    cp "$REPO_ROOT/web-demo/index.html" "$DEMO_DIR/"
+    cp "$REPO_ROOT/web-demo/demo.js" "$DEMO_DIR/"
+    cp "$REPO_ROOT/web-demo/loader.js" "$DEMO_DIR/"
+    echo "  web demo:   index.html + demo.js + loader.js"
+else
+    echo "  jco not found — skipping browser transpilation"
+    echo "  install: npm install -g @bytecodealliance/jco"
+fi
+
+# ---- Step 6: Emit demo bundle ----
+echo "--- Step 6: Emit demo bundle ---"
 
 # Move snapshot into demo directory
 mv "$SNAP_DIR/$SNAPSHOT_ID" "$DEMO_DIR/snapshots/boot-ready"
@@ -208,8 +230,11 @@ echo "  snapshot: $DEMO_DIR/snapshots/boot-ready/"
 echo "  segments: $CPU_SEGS cpu, $MEM_CHUNKS memory, $DEV_SEGS device"
 echo "  size:     $TOTAL_BYTES bytes"
 echo ""
-echo "To restore:"
+echo "To restore (wasmtime):"
 echo "  V86_RESTORE_SNAPSHOT=$MACHINE_ID/$SNAPSHOT_ID scripts/run.sh"
+echo ""
+echo "To serve web demo:"
+echo "  cd $DEMO_DIR && python3 -m http.server 8080"
 
 # Cleanup temp snapshot dir
 rm -rf "$SNAPSHOT_DIR"
