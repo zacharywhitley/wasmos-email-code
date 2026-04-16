@@ -3,7 +3,7 @@
 //! v86-devices module that has save/load support.
 
 use super::snapshot_disk::{DeviceSnapshotLoader, DeviceSnapshotWriter};
-use v86_devices::{cmos, ide, pci, pit, uart};
+use v86_devices::{cmos, ide, ne2k_pci, pci, pit, uart};
 
 // ---- CMOS ----
 
@@ -117,4 +117,24 @@ pub fn load_disk_overlay(reader: &mut dyn std::io::Read, size: u64) -> std::io::
 
 pub fn disk_content_hash() -> String {
     ide::disk_content_hash()
+}
+
+// ---- NE2000 ----
+
+pub struct Ne2kSnapshotAdapter;
+
+impl DeviceSnapshotWriter for Ne2kSnapshotAdapter {
+    fn device_id(&self) -> &str { "ne2k-pci-0" }
+    fn kind(&self) -> &str { "ne2000" }
+    fn serialization_version(&self) -> u32 { ne2k_pci::NE2K_SERIALIZATION_VERSION }
+    fn save(&self, w: &mut dyn std::io::Write) -> std::io::Result<()> {
+        ne2k_pci::save_snapshot(w)
+    }
+}
+
+impl DeviceSnapshotLoader for Ne2kSnapshotAdapter {
+    fn device_id(&self) -> &str { "ne2k-pci-0" }
+    fn load(&mut self, r: &mut dyn std::io::Read) -> std::io::Result<()> {
+        ne2k_pci::load_snapshot(r)
+    }
 }

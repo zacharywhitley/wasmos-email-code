@@ -1194,6 +1194,54 @@ fn run_v86() {
         if boot_report.is_trusted() { "trusted" } else { "untrusted" },
     );
 
+    // Disk snapshot at the boot-ready boundary.  Captures CPU + guest
+    // memory + all device state to the local filesystem so the machine
+    // can be restored later without re-running firmware/boot init.
+    //
+    // The snapshot root defaults to /snapshots (inside the WASI preopen).
+    // Each snapshot is an atomically published directory with a manifest,
+    // binary segments, and integrity hashes.
+    let snapshot_root = std::env::var("V86_SNAPSHOT_DIR")
+        .unwrap_or_else(|_| "/snapshots".into());
+    let mut disk_snapshot_mgr = trust::DiskSnapshotManager::new(&snapshot_root);
+    let device_writers: Vec<Box<dyn trust::DeviceSnapshotWriter>> = vec![
+        Box::new(trust::device_wrappers::CmosSnapshotAdapter),
+        Box::new(trust::device_wrappers::PitSnapshotAdapter),
+        Box::new(trust::device_wrappers::UartSnapshotAdapter),
+        Box::new(trust::device_wrappers::PciSnapshotAdapter),
+        Box::new(trust::device_wrappers::IdeSnapshotAdapter),
+        Box::new(trust::device_wrappers::Ne2kSnapshotAdapter),
+    ];
+    let writer_refs: Vec<&dyn trust::DeviceSnapshotWriter> =
+        device_writers.iter().map(|b| b.as_ref()).collect();
+    let firmware_kind = match mode.as_str() {
+        "ovmf" => "ovmf",
+        "seabios" | "test" | "pcitest" => "seabios",
+        _ => "unknown",
+    };
+    match unsafe {
+        disk_snapshot_mgr.create_snapshot(
+            &machine_id,
+            GUEST_MEMORY_SIZE as u64,
+            firmware_kind,
+            "sha256:boot-ready",
+            &writer_refs,
+            None,
+            false,
+        )
+    } {
+        Ok(snap_ref) => {
+            eprintln!(
+                "v86 wasip2: disk snapshot created — id={} root={}",
+                snap_ref.snapshot_id,
+                &snap_ref.root_hash[..30],
+            );
+        }
+        Err(e) => {
+            eprintln!("v86 wasip2: disk snapshot skipped — {}", e);
+        }
+    }
+
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         if !skip_reset_log {
             eprintln!("v86 wasip2: reset_cpu()");

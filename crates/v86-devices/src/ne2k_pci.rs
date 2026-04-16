@@ -198,6 +198,8 @@ static LOCAL_MEM: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 /// bridge mode so the operator can see what the responder is doing.
 static RX_LOG_ENABLED: AtomicBool = AtomicBool::new(false);
 
+pub const NE2K_SERIALIZATION_VERSION: u32 = 1;
+
 /// Enable or disable the per-frame RX log line.  Called from main.rs
 /// whenever the bridge is put into a non-Off mode.
 pub fn set_rx_logging(on: bool) {
@@ -609,6 +611,93 @@ fn log_eth_frame(dir: &str, buf: &[u8]) {
         eprint!(" ... ({} more)", payload.len() - n);
     }
     eprintln!();
+}
+
+// ---- Snapshot save/load -------------------------------------------------
+
+/// Save NE2000 state: version(4) + COMMAND(1) + ISR(1) + IMR(1) +
+/// RBCR(2) + REMOTE_DMA_ADDR(2) + REMOTE_DMA_REMAINING(4) +
+/// DMA_WRITING(1) + PSTART(1) + PSTOP(1) + BNRY(1) + CURR(1) +
+/// tx_buf_len(4) + tx_buf_bytes + local_mem(16384).
+pub fn save_snapshot(writer: &mut dyn std::io::Write) -> std::io::Result<()> {
+    writer.write_all(&NE2K_SERIALIZATION_VERSION.to_le_bytes())?;
+    writer.write_all(&[COMMAND.load(Ordering::Relaxed)])?;
+    writer.write_all(&[ISR.load(Ordering::Relaxed)])?;
+    writer.write_all(&[IMR.load(Ordering::Relaxed)])?;
+    writer.write_all(&RBCR.load(Ordering::Relaxed).to_le_bytes())?;
+    writer.write_all(&REMOTE_DMA_ADDR.load(Ordering::Relaxed).to_le_bytes())?;
+    writer.write_all(&REMOTE_DMA_REMAINING.load(Ordering::Relaxed).to_le_bytes())?;
+    writer.write_all(&[DMA_WRITING.load(Ordering::Relaxed) as u8])?;
+    writer.write_all(&[PSTART.load(Ordering::Relaxed)])?;
+    writer.write_all(&[PSTOP.load(Ordering::Relaxed)])?;
+    writer.write_all(&[BNRY.load(Ordering::Relaxed)])?;
+    writer.write_all(&[CURR.load(Ordering::Relaxed)])?;
+    {
+        let tx = TX_BUFFER.lock().unwrap();
+        let len = tx.len() as u32;
+        writer.write_all(&len.to_le_bytes())?;
+        writer.write_all(&tx)?;
+    }
+    {
+        let mut mem = LOCAL_MEM.lock().unwrap();
+        if mem.len() != LOCAL_MEM_SIZE {
+            mem.resize(LOCAL_MEM_SIZE, 0);
+        }
+        writer.write_all(&mem)?;
+    }
+    Ok(())
+}
+
+pub fn load_snapshot(reader: &mut dyn std::io::Read) -> std::io::Result<()> {
+    let mut buf4 = [0u8; 4];
+    let mut buf2 = [0u8; 2];
+    let mut buf1 = [0u8; 1];
+
+    reader.read_exact(&mut buf4)?;
+    let ver = u32::from_le_bytes(buf4);
+    if ver != NE2K_SERIALIZATION_VERSION {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("NE2000 version mismatch: expected {}, found {}", NE2K_SERIALIZATION_VERSION, ver),
+        ));
+    }
+    reader.read_exact(&mut buf1)?;
+    COMMAND.store(buf1[0], Ordering::Relaxed);
+    reader.read_exact(&mut buf1)?;
+    ISR.store(buf1[0], Ordering::Relaxed);
+    reader.read_exact(&mut buf1)?;
+    IMR.store(buf1[0], Ordering::Relaxed);
+    reader.read_exact(&mut buf2)?;
+    RBCR.store(u16::from_le_bytes(buf2), Ordering::Relaxed);
+    reader.read_exact(&mut buf2)?;
+    REMOTE_DMA_ADDR.store(u16::from_le_bytes(buf2), Ordering::Relaxed);
+    reader.read_exact(&mut buf4)?;
+    REMOTE_DMA_REMAINING.store(i32::from_le_bytes(buf4), Ordering::Relaxed);
+    reader.read_exact(&mut buf1)?;
+    DMA_WRITING.store(buf1[0] != 0, Ordering::Relaxed);
+    reader.read_exact(&mut buf1)?;
+    PSTART.store(buf1[0], Ordering::Relaxed);
+    reader.read_exact(&mut buf1)?;
+    PSTOP.store(buf1[0], Ordering::Relaxed);
+    reader.read_exact(&mut buf1)?;
+    BNRY.store(buf1[0], Ordering::Relaxed);
+    reader.read_exact(&mut buf1)?;
+    CURR.store(buf1[0], Ordering::Relaxed);
+    {
+        reader.read_exact(&mut buf4)?;
+        let len = u32::from_le_bytes(buf4) as usize;
+        let mut data = vec![0u8; len];
+        reader.read_exact(&mut data)?;
+        let mut tx = TX_BUFFER.lock().unwrap();
+        *tx = data;
+    }
+    {
+        let mut mem_data = vec![0u8; LOCAL_MEM_SIZE];
+        reader.read_exact(&mut mem_data)?;
+        let mut mem = LOCAL_MEM.lock().unwrap();
+        *mem = mem_data;
+    }
+    Ok(())
 }
 
 // ---- Tests --------------------------------------------------------------
