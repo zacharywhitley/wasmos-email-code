@@ -1,13 +1,21 @@
+#[allow(dead_code, unused_imports)]
 mod boot;
+#[allow(dead_code, unused_imports)]
 mod control;
+#[allow(dead_code, unused_imports)]
 mod device;
 mod initramfs;
+#[allow(dead_code, unused_imports)]
 mod profile;
+#[allow(dead_code, unused_imports)]
 mod state;
+#[allow(dead_code, unused_imports)]
 mod substrate;
+#[allow(dead_code, unused_imports)]
 mod trust;
 mod substrate_bridge;
 mod substrate_dispatch;
+#[allow(dead_code)]
 mod v86_core_backend;
 
 use v86_core::cpu::{cpu as v86cpu, global_pointers, memory};
