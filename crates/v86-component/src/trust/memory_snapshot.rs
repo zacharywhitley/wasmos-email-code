@@ -127,6 +127,28 @@ pub unsafe fn load_firmware_window(
     Ok(())
 }
 
+/// Check whether a memory region is entirely zeros.
+///
+/// # Safety
+///
+/// Must be called while the vCPU is quiesced and `memory::mem8`
+/// is valid.
+pub unsafe fn is_chunk_zero(guest_phys_start: u64, size: u64) -> bool {
+    let ptr = memory::mem8;
+    if ptr.is_null() {
+        return true;
+    }
+    let slice = std::slice::from_raw_parts(
+        ptr.add(guest_phys_start as usize),
+        size as usize,
+    );
+    // Check 8 bytes at a time for speed
+    let (prefix, aligned, suffix) = slice.align_to::<u64>();
+    prefix.iter().all(|&b| b == 0)
+        && aligned.iter().all(|&w| w == 0)
+        && suffix.iter().all(|&b| b == 0)
+}
+
 /// Compute the list of chunk descriptors for a given memory size.
 /// Returns `(guest_phys_start, chunk_size)` pairs.
 pub fn chunk_plan(memory_bytes: u64) -> Vec<(u64, u64)> {

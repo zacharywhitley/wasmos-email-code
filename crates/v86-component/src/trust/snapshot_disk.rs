@@ -129,10 +129,22 @@ impl DiskSnapshotManager {
                 reason: format!("write firmware window: {}", e),
             })?;
 
-        // Step 2b: memory chunks
+        // Step 2b: memory chunks (with zero-page elimination)
         let chunk_plan = memory_snapshot::chunk_plan(memory_bytes);
         let mut mem_refs = Vec::with_capacity(chunk_plan.len());
+        let mut elided_chunks = 0u64;
         for (idx, (start, size)) in chunk_plan.iter().enumerate() {
+            if memory_snapshot::is_chunk_zero(*start, *size) {
+                elided_chunks += 1;
+                mem_refs.push(MemorySegmentRef {
+                    index: idx as u64,
+                    guest_phys_start: *start,
+                    size: *size,
+                    path: String::new(),
+                    sha256: String::new(),
+                });
+                continue;
+            }
             let path = format!("memory/chunk-{:06}.bin", idx);
             let mut buf = Vec::with_capacity(*size as usize);
             memory_snapshot::save_memory_chunk(&mut buf, *start, *size)
@@ -154,6 +166,13 @@ impl DiskSnapshotManager {
                 path,
                 sha256: hash,
             });
+        }
+        if elided_chunks > 0 {
+            eprintln!(
+                "snapshot: elided {} zero-page chunks ({} MiB saved)",
+                elided_chunks,
+                elided_chunks * (super::snapshot_format::DEFAULT_MEMORY_CHUNK_BYTES / (1024 * 1024)),
+            );
         }
 
         // Step 2c: device state
@@ -227,7 +246,9 @@ impl DiskSnapshotManager {
             hasher.update(cpu_hash.as_bytes());
             hasher.update(fw_hash.as_bytes());
             for mr in &mem_refs {
-                hasher.update(mr.sha256.as_bytes());
+                if !mr.sha256.is_empty() {
+                    hasher.update(mr.sha256.as_bytes());
+                }
             }
             for dr in &device_refs {
                 hasher.update(dr.sha256.as_bytes());
@@ -340,8 +361,11 @@ impl DiskSnapshotManager {
         for seg in &manifest.segments.cpu {
             self.verify_segment(&snap_dir, &seg.path, &seg.sha256, &mut mismatches)?;
         }
-        // Verify memory segments
+        // Verify memory segments (skip elided zero-page chunks)
         for seg in &manifest.segments.memory {
+            if seg.path.is_empty() {
+                continue;
+            }
             self.verify_segment(&snap_dir, &seg.path, &seg.sha256, &mut mismatches)?;
         }
         // Verify device segments
@@ -399,8 +423,12 @@ impl DiskSnapshotManager {
             }
         }
 
-        // Restore memory
+        // Restore memory (elided zero-page chunks are skipped —
+        // allocate_memory already zeros the buffer)
         for seg in &manifest.segments.memory {
+            if seg.path.is_empty() {
+                continue;
+            }
             let bytes = std::fs::read(snap_dir.join(&seg.path))
                 .map_err(|e| DiskSnapshotError::RestoreFailed {
                     reason: format!("read {}: {}", seg.path, e),
