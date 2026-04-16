@@ -24,10 +24,13 @@ use super::canonicalize::digest_raw;
 use super::cpu_snapshot::{self, CPU_SERIALIZATION_VERSION, CPU_SNAPSHOT_SIZE};
 use super::device_wrappers;
 use super::memory_snapshot;
+use super::signing::{SignatureEntry, SignedEnvelope};
 use super::snapshot_format::*;
 use super::types::{
-    DigestAlgorithm, SnapshotKind, StorageAttachmentMode, TRUST_SCHEMA_VERSION,
+    DigestAlgorithm, SignatureAlgorithm, SnapshotKind, StorageAttachmentMode,
+    TRUST_SCHEMA_VERSION,
 };
+use super::verify::{EnvelopeBuilder, SignatureVerifier, SignatureVerifyResult};
 
 // ----------------------------------------------------------------
 // DiskSnapshotManager
@@ -598,6 +601,146 @@ impl DiskSnapshotManager {
         })
     }
 
+    /// Sign an already-published snapshot.  Builds a
+    /// [`SignedEnvelope`] over the integrity root + manifest
+    /// metadata, writes it to `integrity/signature.json`, and
+    /// updates the manifest's `flags.signed` field.
+    ///
+    /// The `signature_bytes` are opaque to this function — the
+    /// caller is responsible for computing them with the
+    /// appropriate crypto (Ed25519, TPM quote, etc.).  This
+    /// function just packages them into the on-disk format.
+    ///
+    /// Signing is post-hoc and orthogonal to creation per §4.1
+    /// of the trust design.
+    pub fn sign_snapshot(
+        &self,
+        machine_id: &str,
+        snapshot_id: &str,
+        signer_id: &str,
+        algorithm: SignatureAlgorithm,
+        signature_bytes: &str,
+    ) -> Result<(), DiskSnapshotError> {
+        let snap_dir = self
+            .snapshot_root
+            .join(machine_id)
+            .join(snapshot_id);
+        let mut manifest = self.read_manifest(&snap_dir)?;
+
+        let mut metadata = std::collections::BTreeMap::new();
+        metadata.insert("machine_id".into(), machine_id.into());
+        metadata.insert("snapshot_id".into(), snapshot_id.into());
+        metadata.insert("integrity_root".into(), manifest.integrity.root.clone());
+
+        let envelope = EnvelopeBuilder::build_unsigned(
+            "snapshot-signature",
+            vec![manifest.integrity.root.clone()],
+            metadata,
+        )
+        .map_err(|e| DiskSnapshotError::ManifestInvalid {
+            reason: format!("build envelope: {}", e),
+        })?
+        .with_signature(SignatureEntry {
+            signer_id: signer_id.into(),
+            algorithm,
+            signature: signature_bytes.into(),
+        });
+
+        // Write signature file
+        let integrity_dir = snap_dir.join("integrity");
+        std::fs::create_dir_all(&integrity_dir).map_err(|e| {
+            DiskSnapshotError::AtomicPublishFailed {
+                reason: format!("mkdir integrity: {}", e),
+            }
+        })?;
+        let sig_json = envelope.to_json().map_err(|e| {
+            DiskSnapshotError::ManifestInvalid {
+                reason: format!("serialize signature: {}", e),
+            }
+        })?;
+        std::fs::write(integrity_dir.join("signature.json"), &sig_json)
+            .map_err(|e| DiskSnapshotError::AtomicPublishFailed {
+                reason: format!("write signature: {}", e),
+            })?;
+
+        // Update manifest flags
+        manifest.flags.signed = true;
+        manifest.measurement.operator_statement_ref =
+            Some(envelope.content_digest.clone());
+        let manifest_json = manifest.to_json().map_err(|e| {
+            DiskSnapshotError::ManifestInvalid {
+                reason: format!("re-serialize manifest: {}", e),
+            }
+        })?;
+        std::fs::write(snap_dir.join("manifest.json"), &manifest_json)
+            .map_err(|e| DiskSnapshotError::AtomicPublishFailed {
+                reason: format!("write manifest: {}", e),
+            })?;
+
+        Ok(())
+    }
+
+    /// Verify the signature on a signed snapshot using the
+    /// provided [`SignatureVerifier`].
+    ///
+    /// Returns `None` if the snapshot has no signature file.
+    /// Returns `Some(results)` with one entry per signature in
+    /// the envelope.
+    pub fn verify_snapshot_signature(
+        &self,
+        machine_id: &str,
+        snapshot_id: &str,
+        verifier: &dyn SignatureVerifier,
+    ) -> Result<Option<Vec<SignatureVerifyResult>>, DiskSnapshotError> {
+        let snap_dir = self
+            .snapshot_root
+            .join(machine_id)
+            .join(snapshot_id);
+        let sig_path = snap_dir.join("integrity/signature.json");
+        if !sig_path.exists() {
+            return Ok(None);
+        }
+        let sig_json = std::fs::read_to_string(&sig_path).map_err(|e| {
+            DiskSnapshotError::ManifestInvalid {
+                reason: format!("read signature: {}", e),
+            }
+        })?;
+        let envelope = SignedEnvelope::from_json(&sig_json).map_err(|e| {
+            DiskSnapshotError::ManifestInvalid {
+                reason: format!("parse signature: {}", e),
+            }
+        })?;
+        let results = verifier.verify_envelope(&envelope);
+        Ok(Some(results))
+    }
+
+    /// Read the signed envelope from a snapshot, if present.
+    pub fn read_signature_envelope(
+        &self,
+        machine_id: &str,
+        snapshot_id: &str,
+    ) -> Result<Option<SignedEnvelope>, DiskSnapshotError> {
+        let snap_dir = self
+            .snapshot_root
+            .join(machine_id)
+            .join(snapshot_id);
+        let sig_path = snap_dir.join("integrity/signature.json");
+        if !sig_path.exists() {
+            return Ok(None);
+        }
+        let sig_json = std::fs::read_to_string(&sig_path).map_err(|e| {
+            DiskSnapshotError::ManifestInvalid {
+                reason: format!("read signature: {}", e),
+            }
+        })?;
+        let envelope = SignedEnvelope::from_json(&sig_json).map_err(|e| {
+            DiskSnapshotError::ManifestInvalid {
+                reason: format!("parse signature: {}", e),
+            }
+        })?;
+        Ok(Some(envelope))
+    }
+
     /// Delete a snapshot from disk.
     pub fn delete_snapshot(
         &self,
@@ -1007,6 +1150,129 @@ mod tests {
         let result = mgr.walk_parent_chain("m0", "snap-2").unwrap();
         assert!(!result.complete);
         assert_eq!(result.missing_parent.as_deref(), Some("snap-1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- Phase S4: signing ----
+
+    #[test]
+    fn sign_snapshot_writes_signature_file() {
+        let dir = test_dir("sign-write");
+        let mgr = DiskSnapshotManager::new(&dir);
+        write_fake_snapshot(&dir, "m0", "snap-1", None);
+
+        mgr.sign_snapshot(
+            "m0",
+            "snap-1",
+            "operator-1",
+            super::super::types::SignatureAlgorithm::Ed25519,
+            "deadbeefcafebabe",
+        )
+        .unwrap();
+
+        // Signature file exists
+        let sig_path = dir.join("m0/snap-1/integrity/signature.json");
+        assert!(sig_path.exists());
+
+        // Manifest updated
+        let manifest_json =
+            std::fs::read_to_string(dir.join("m0/snap-1/manifest.json")).unwrap();
+        let manifest: SnapshotManifest =
+            serde_json::from_str(&manifest_json).unwrap();
+        assert!(manifest.flags.signed);
+        assert!(manifest.measurement.operator_statement_ref.is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_signature_with_null_verifier() {
+        let dir = test_dir("verify-sig-null");
+        let mgr = DiskSnapshotManager::new(&dir);
+        write_fake_snapshot(&dir, "m0", "snap-1", None);
+        mgr.sign_snapshot(
+            "m0",
+            "snap-1",
+            "op-1",
+            super::super::types::SignatureAlgorithm::Ed25519,
+            "sig-bytes",
+        )
+        .unwrap();
+
+        let verifier = super::super::verify::NullVerifier;
+        let results = mgr
+            .verify_snapshot_signature("m0", "snap-1", &verifier)
+            .unwrap();
+        assert!(results.is_some());
+        let results = results.unwrap();
+        assert_eq!(results.len(), 1);
+        assert!(results[0].is_valid());
+        assert_eq!(results[0].signer_id(), "op-1");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_signature_returns_none_when_unsigned() {
+        let dir = test_dir("verify-sig-none");
+        let mgr = DiskSnapshotManager::new(&dir);
+        write_fake_snapshot(&dir, "m0", "snap-1", None);
+
+        let verifier = super::super::verify::NullVerifier;
+        let results = mgr
+            .verify_snapshot_signature("m0", "snap-1", &verifier)
+            .unwrap();
+        assert!(results.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_signature_envelope_roundtrip() {
+        let dir = test_dir("sig-envelope-rt");
+        let mgr = DiskSnapshotManager::new(&dir);
+        write_fake_snapshot(&dir, "m0", "snap-1", None);
+        mgr.sign_snapshot(
+            "m0",
+            "snap-1",
+            "op-1",
+            super::super::types::SignatureAlgorithm::Ed25519,
+            "cafebabe",
+        )
+        .unwrap();
+
+        let envelope = mgr
+            .read_signature_envelope("m0", "snap-1")
+            .unwrap()
+            .unwrap();
+        assert!(envelope.is_signed());
+        assert_eq!(envelope.signatures[0].signer_id, "op-1");
+        assert_eq!(envelope.signatures[0].signature, "cafebabe");
+        assert_eq!(envelope.envelope_type, "snapshot-signature");
+        assert!(envelope.measurement_refs[0].starts_with("sha256:"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspect_shows_signed_flag() {
+        let dir = test_dir("inspect-signed");
+        let mgr = DiskSnapshotManager::new(&dir);
+        write_fake_snapshot(&dir, "m0", "snap-1", None);
+        mgr.sign_snapshot(
+            "m0",
+            "snap-1",
+            "op-1",
+            super::super::types::SignatureAlgorithm::Ed25519,
+            "sig",
+        )
+        .unwrap();
+
+        let report = mgr.inspect_snapshot("m0", "snap-1").unwrap();
+        assert!(report.signed);
+        let summary = report.summary();
+        assert!(summary.contains("signed"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
