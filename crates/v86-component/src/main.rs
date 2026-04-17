@@ -1409,6 +1409,14 @@ fn run_v86() {
         }
     }
 
+    // Runtime snapshot trigger: V86_SNAPSHOT_AFTER=string causes a
+    // disk snapshot to be captured when the guest's debug port (0xE9)
+    // output contains the trigger string.  Used to capture shell-ready
+    // snapshots after the guest has fully booted.
+    let snapshot_trigger = std::env::var("V86_SNAPSHOT_AFTER").ok();
+    let mut trigger_buf = String::new();
+    let mut runtime_snapshot_taken = false;
+
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         if !skip_reset_log {
             eprintln!("v86 wasip2: reset_cpu()");
@@ -1537,6 +1545,44 @@ fn run_v86() {
                 v86_devices::virtio::net_push_rx_frame(&frame);
             }
             poll_stdin();
+
+            // Runtime snapshot trigger: check UART TX output for
+            // the trigger string and capture a snapshot when found.
+            if !runtime_snapshot_taken {
+                if let Some(ref trigger) = snapshot_trigger {
+                    let tx_bytes = v86_devices::uart::take_tx_log();
+                    if !tx_bytes.is_empty() {
+                        trigger_buf.push_str(&String::from_utf8_lossy(&tx_bytes));
+                        if trigger_buf.contains(trigger.as_str()) {
+                            eprintln!(
+                                "v86 wasip2: snapshot trigger '{}' matched — capturing runtime snapshot",
+                                trigger,
+                            );
+                            match disk_snapshot_mgr.create_snapshot(
+                                &machine_id,
+                                GUEST_MEMORY_SIZE as u64,
+                                firmware_kind,
+                                "sha256:runtime",
+                                &writer_refs,
+                                None,
+                                false,
+                                std::env::var("V86_SNAPSHOT_COMPRESS").is_ok(),
+                            ) {
+                                Ok(snap_ref) => {
+                                    eprintln!(
+                                        "v86 wasip2: runtime snapshot captured — id={} root={}",
+                                        snap_ref.snapshot_id,
+                                        &snap_ref.root_hash[..30],
+                                    );
+                                }
+                                Err(e) => eprintln!("v86 wasip2: runtime snapshot failed: {}", e),
+                            }
+                            runtime_snapshot_taken = true;
+                        }
+                    }
+                }
+            }
+
             let ip = *global_pointers::instruction_pointer;
             let insns = *global_pointers::instruction_counter;
 

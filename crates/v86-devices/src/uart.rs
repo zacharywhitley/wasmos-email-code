@@ -204,6 +204,7 @@ pub fn write8(port: u16, value: u8) {
                 eprint!("{}", value as char);
                 use std::io::Write;
                 let _ = std::io::stderr().flush();
+                TX_LOG.lock().unwrap().push_back(value);
 
                 // THR was consumed → THRE is immediately true.  If TX
                 // interrupts are enabled, latch a pending edge and raise
@@ -239,6 +240,14 @@ pub fn write8(port: u16, value: u8) {
         0x3FF => SCRATCH.store(value, Ordering::Relaxed),
         _ => {}
     }
+}
+
+pub static TX_LOG: Mutex<VecDeque<u8>> = Mutex::new(VecDeque::new());
+
+/// Get recent TX bytes (drains the log).
+pub fn take_tx_log() -> Vec<u8> {
+    let mut log = TX_LOG.lock().unwrap();
+    log.drain(..).collect()
 }
 
 pub const UART_SERIALIZATION_VERSION: u32 = 1;

@@ -27,6 +27,10 @@ pub fn init() {
     let mut console = VirtioConsole::new(VIRTIO_CONSOLE_IRQ);
     console.set_tx_callback(|bytes| {
         eprint!("{}", String::from_utf8_lossy(bytes));
+        // Also log to UART TX buffer so snapshot triggers see
+        // virtio console output.
+        let mut log = crate::uart::TX_LOG.lock().unwrap();
+        log.extend(bytes);
     });
     *CONSOLE.lock().unwrap() = Some(console);
 
