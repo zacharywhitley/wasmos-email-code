@@ -488,11 +488,19 @@ fn run_v86() {
             );
         }
 
-        // Minimal run loop for restored machine — no lifecycle manager,
-        // no boot provider, just the interpreter driving the restored
-        // CPU state.  The guest picks up exactly where it left off.
+        // Run loop for restored machine.  Uses the same cycle limit
+        // as the main boot path but defaults to u32::MAX (effectively
+        // unlimited) so Linux has time to boot and the guest runs
+        // until reset/shutdown.
+        let restore_max = std::env::var("V86_MAX_CYCLES")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(u32::MAX);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            for cycle in 0..max_main_loop_cycles() {
+            let mut last_ip: i32 = -1;
+            let mut last_insns: u32 = 0;
+            let mut stuck_cycles: u32 = 0;
+            for cycle in 0..restore_max {
                 v86cpu::main_loop();
                 v86_devices::pit::tick(
                     v86_devices::clock::now_ms(),
@@ -504,12 +512,22 @@ fn run_v86() {
 
                 let ip = *global_pointers::instruction_pointer;
                 let insns = *global_pointers::instruction_counter;
-                if cycle > 0 && cycle % 100_000 == 0 {
-                    eprintln!(
-                        "v86 wasip2: [restore] cycle {} EIP={:#010x} insns={}",
-                        cycle, ip, insns,
-                    );
+
+                // Stuck detection — same as the main loop
+                if ip == last_ip && insns == last_insns {
+                    stuck_cycles += 1;
+                    if stuck_cycles >= STUCK_CYCLE_LIMIT {
+                        eprintln!(
+                            "v86 wasip2: [restore] wedge detected at EIP={:#010x} — stopping",
+                            ip,
+                        );
+                        break;
+                    }
+                } else {
+                    stuck_cycles = 0;
                 }
+                last_ip = ip;
+                last_insns = insns;
             }
         }));
 
