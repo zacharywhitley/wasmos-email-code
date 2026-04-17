@@ -485,6 +485,7 @@ fn run_v86() {
         // start_time_ms (set during boot) is unreachable because
         // the clock starts at 0 after restore.
         v86_devices::clock::reset_from_pit();
+        set_stdin_nonblocking();
 
         // Skip boot — go straight to the run loop.
         unsafe {
@@ -509,7 +510,12 @@ fn run_v86() {
             let mut last_insns: u32 = 0;
             let mut stuck_cycles: u32 = 0;
             for cycle in 0..restore_max {
-                for _ in 0..8 {
+                // Pump clock aggressively before main_loop so its
+                // internal run_hardware_timers sees enough time
+                // has passed for the PIT to fire.  50 calls ≈ 50ms
+                // of virtual time advance, enough for one PIT
+                // period (4ms at 250 Hz).
+                for _ in 0..50 {
                     v86_devices::clock::now_ms();
                 }
                 v86cpu::main_loop();
@@ -519,14 +525,12 @@ fn run_v86() {
                 v86_devices::uart::tick();
                 v86_devices::tick_virtio(memory::mem8);
 
-                // Inject newlines periodically to keep the shell
-                // alive and prompt it.  The shell needs many cycles
-                // to exec before it's ready to read UART data.
-                if cycle % 500 == 0 && cycle <= 5000 {
+                // Deliver stdin to UART and wake guest if needed.
+                poll_stdin();
+                // Also inject a newline early to prompt the shell.
+                if cycle == 100 || cycle == 1000 {
                     v86_devices::uart::push_rx(b"\n");
                 }
-
-                poll_stdin();
 
                 let ip = *global_pointers::instruction_pointer;
                 let insns = *global_pointers::instruction_counter;
