@@ -33,7 +33,7 @@ timeout 300 wasmtime run \
     --dir="$REPO_ROOT::/" \
     --env "V86_MODE=linux" \
     --env "V86_MAX_CYCLES=50000000" \
-    --env "V86_SNAPSHOT_AFTER=# " \
+    --env "V86_SNAPSHOT_AFTER="Run /bin/sh" \ \
     "$WASM" 2>&1 | tee /dev/stderr | tail -5
 
 echo ""
