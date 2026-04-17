@@ -10,6 +10,8 @@ mod profile;
 #[allow(dead_code, unused_imports)]
 mod state;
 #[allow(dead_code, unused_imports)]
+mod storage;
+#[allow(dead_code, unused_imports)]
 mod substrate;
 #[allow(dead_code, unused_imports)]
 mod trust;
