@@ -151,36 +151,53 @@ function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue, s
     subscribe() { return new Pollable() }
   }
 
+  function readStdinRing(maxLen) {
+    if (!stdinRing) return null
+    const view = new Int32Array(stdinRing)
+    const buf = new Uint8Array(stdinRing, 8, 4088)
+    const ri = Atomics.load(view, 1)
+    const wi = Atomics.load(view, 0)
+    if (ri === wi) return null
+    const avail = ri < wi ? wi - ri : 4088 - ri + wi
+    const n = Math.min(maxLen, avail)
+    const chunk = new Uint8Array(n)
+    for (let i = 0; i < n; i++) chunk[i] = buf[(ri + i) % 4088]
+    Atomics.store(view, 1, (ri + n) % 4088)
+    return chunk
+  }
+
   class InputStream {
     constructor() { this.handle = nextHandle++; streamRegistry.set(this.handle, this) }
     read(len) {
-      // Try SharedArrayBuffer ring first
-      if (stdinRing) {
-        const view = new Int32Array(stdinRing)
-        const buf = new Uint8Array(stdinRing, 8, 4088)
-        const ri = Atomics.load(view, 1)
-        const wi = Atomics.load(view, 0)
-        if (ri !== wi) {
-          const avail = ri < wi ? wi - ri : 4088 - ri + wi
-          const n = Math.min(Number(len), avail)
-          const chunk = new Uint8Array(n)
-          for (let i = 0; i < n; i++) {
-            chunk[i] = buf[(ri + i) % 4088]
-          }
-          Atomics.store(view, 1, (ri + n) % 4088)
-          return chunk
-        }
-      }
-      // Fallback to regular queue
+      const ring = readStdinRing(Number(len))
+      if (ring) return ring
       if (stdinQueue.length > 0) {
         const n = Math.min(Number(len), stdinQueue.length)
         const chunk = new Uint8Array(n)
         for (let i = 0; i < n; i++) chunk[i] = stdinQueue.shift()
         return chunk
       }
+      // No data — must NOT return empty (signals EOF).
+      // Throw a stream error that the WASI adapter treats as EAGAIN.
+      throw new ComponentError({ tag: 'last-operation-failed', val: { handle: 0 } })
+    }
+    blockingRead(len) {
+      // Spin-wait on the SAB ring for data (blocks the worker thread)
+      if (stdinRing) {
+        const view = new Int32Array(stdinRing)
+        // Wait up to 50ms for data, then return what we have
+        const deadline = performance.now() + 50
+        while (performance.now() < deadline) {
+          const ring = readStdinRing(Number(len))
+          if (ring) return ring
+          // Busy-wait with short Atomics.wait
+          Atomics.wait(view, 0, Atomics.load(view, 0), 1)
+        }
+      }
+      // Timeout with no data — return empty to let the run loop continue
+      // The WASI adapter should treat 0-length read as "try again"
       return new Uint8Array(0)
     }
-    blockingRead(len) { return this.read(len) }
     subscribe() { return new Pollable() }
   }
 
