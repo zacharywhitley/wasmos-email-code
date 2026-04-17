@@ -516,7 +516,10 @@ fn run_v86() {
                 v86_devices::uart::tick();
                 v86_devices::tick_virtio(memory::mem8);
 
-                if cycle == 0 {
+                // Inject newlines periodically to keep the shell
+                // alive and prompt it.  The shell needs many cycles
+                // to exec before it's ready to read UART data.
+                if cycle % 500 == 0 && cycle <= 5000 {
                     v86_devices::uart::push_rx(b"\n");
                 }
 
