@@ -207,9 +207,9 @@ function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue, s
         if (ring) return ring
         Atomics.wait(view, 0, Atomics.load(view, 0), 1)
       }
-      // No data — return single zero-length read.
-      // The WASI adapter retries on next poll_stdin call.
-      return new Uint8Array(0)
+      // No data — must NOT return empty (adapter interprets as EOF).
+      // Throw to signal "would block" instead.
+      throw new ComponentError({ tag: 'last-operation-failed', val: { handle: 0 } })
     }
     subscribe() { return new Pollable() }
   }
