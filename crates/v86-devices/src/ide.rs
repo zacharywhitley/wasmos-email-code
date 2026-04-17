@@ -80,6 +80,9 @@ impl IdeBlockDevice for VecDisk {
 
 static DISK: Mutex<Option<Box<dyn IdeBlockDevice>>> = Mutex::new(None);
 
+/// Public accessor for the total sector count.
+pub fn total_sectors() -> u32 { disk_total_sectors() }
+
 fn disk_total_sectors() -> u32 {
     let disk = DISK.lock().unwrap();
     disk.as_ref().map(|d| (d.size_bytes() / SECTOR_BYTES as u64) as u32).unwrap_or(0)
