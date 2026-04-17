@@ -203,11 +203,9 @@ function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue, s
       // loop can continue processing guest execution.
       if (stdinRing) {
         const view = new Int32Array(stdinRing)
-        // One quick check + short wait
         const ring = readStdinRing(Number(len))
         if (ring) return ring
         Atomics.wait(view, 0, Atomics.load(view, 0), 1)
-        }
       }
       // No data — return single zero-length read.
       // The WASI adapter retries on next poll_stdin call.

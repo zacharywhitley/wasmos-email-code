@@ -8,6 +8,10 @@
 let stdinRing = null
 let pushStdinFn = null
 
+self.onerror = (e) => {
+  self.postMessage({ type: 'error', message: `Worker parse error: ${e.message} at ${e.filename}:${e.lineno}:${e.colno}` })
+}
+
 self.onmessage = async (e) => {
   const msg = e.data
   if (msg.type === 'start') {
@@ -55,6 +59,6 @@ async function startMachine({ genDir, env, filesystem, initialStdin }) {
       }
     }
   } catch (err) {
-    self.postMessage({ type: 'error', message: `${err.message}\n${err.stack || ''}` })
+    self.postMessage({ type: 'error', message: `${err.message}\n${err.stack || ''}\nFile: ${err.sourceURL || err.fileName || 'unknown'}:${err.line || err.lineNumber || '?'}` })
   }
 }
