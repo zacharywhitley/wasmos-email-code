@@ -261,12 +261,14 @@ async function instantiateComponent(opts, t0) {
   // Connect xterm.js input → stdin (via SAB or message)
   terminal.onData((data) => writeStdin(data))
 
-  // Start the machine in the worker
+  // Start the machine in the worker.  Pre-load stdin with a
+  // newline so fd_read doesn't block (jco has no non-blocking IO).
   worker.postMessage({
     type: 'start',
     genDir: './gen',
     env: opts.env,
     filesystem: fsEntries,
+    initialStdin: '\n',
   })
 
   setStatus(`Loading — ${Object.keys(fsEntries).length} files`)

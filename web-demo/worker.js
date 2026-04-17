@@ -18,7 +18,7 @@ self.onmessage = async (e) => {
   }
 }
 
-async function startMachine({ genDir, env, filesystem }) {
+async function startMachine({ genDir, env, filesystem, initialStdin }) {
   try {
     self.postMessage({ type: 'status', msg: 'Loading component...' })
 
@@ -37,6 +37,7 @@ async function startMachine({ genDir, env, filesystem }) {
       env,
       filesystem,
       stdinRing,
+      initialStdin,
       onStdout: (text) => self.postMessage({ type: 'stdout', text }),
       onStderr: (text) => self.postMessage({ type: 'stderr', text }),
       onStdinReady: (fn) => { pushStdinFn = fn },

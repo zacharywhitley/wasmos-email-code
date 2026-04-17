@@ -36,6 +36,16 @@ export async function loadMachine(options) {
   // Main thread writes, worker reads — no message passing needed.
   const stdinRing = options.stdinRing || null
   const stdinQueue = []  // fallback for non-SAB environments
+
+  // Pre-load stdin so the first fd_read doesn't block in jco.
+  // jco doesn't support non-blocking stdin, so without initial
+  // data the run loop blocks on the first poll_stdin call.
+  if (options.initialStdin) {
+    const bytes = typeof options.initialStdin === 'string'
+      ? new TextEncoder().encode(options.initialStdin) : options.initialStdin
+    for (const b of bytes) stdinQueue.push(b)
+  }
+
   const imports = buildWasiImports(env, filesystem, onStdout, onStderr, stdinQueue, stdinRing)
   const { instantiate } = await import(`${genDir}/v86.js`)
   const instance = await instantiate(getCoreModule, imports)
@@ -182,20 +192,25 @@ function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue, s
       throw new ComponentError({ tag: 'last-operation-failed', val: { handle: 0 } })
     }
     blockingRead(len) {
-      // Spin-wait on the SAB ring for data (blocks the worker thread)
+      // Check stdinQueue first (has pre-loaded initial bytes)
+      if (stdinQueue.length > 0) {
+        const n = Math.min(Number(len), stdinQueue.length)
+        const chunk = new Uint8Array(n)
+        for (let i = 0; i < n; i++) chunk[i] = stdinQueue.shift()
+        return chunk
+      }
+      // Spin-wait on the SAB ring for data
       if (stdinRing) {
         const view = new Int32Array(stdinRing)
-        // Wait up to 50ms for data, then return what we have
-        const deadline = performance.now() + 50
+        const deadline = performance.now() + 10
         while (performance.now() < deadline) {
           const ring = readStdinRing(Number(len))
           if (ring) return ring
-          // Busy-wait with short Atomics.wait
           Atomics.wait(view, 0, Atomics.load(view, 0), 1)
         }
       }
-      // Timeout with no data — return empty to let the run loop continue
-      // The WASI adapter should treat 0-length read as "try again"
+      // No data — return single zero-length read.
+      // The WASI adapter retries on next poll_stdin call.
       return new Uint8Array(0)
     }
     subscribe() { return new Pollable() }

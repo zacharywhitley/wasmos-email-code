@@ -25,7 +25,12 @@ console.log(`Entries: ${manifest.entries.map(e => e.id).join(', ')}`)
 
 // ---- Step 2: Load snapshot files into memory ----
 
-const snapshotDir = join(demoDir, 'snapshots', 'boot-ready')
+// Find the first snapshot directory that exists
+const snapshotName = ['shell-ready', 'boot-ready'].find(n =>
+  existsSync(join(demoDir, 'snapshots', n, 'manifest.json'))
+) || 'boot-ready'
+const snapshotDir = join(demoDir, 'snapshots', snapshotName)
+console.log(`Using snapshot: ${snapshotName}`)
 const snapManifest = JSON.parse(readFileSync(join(snapshotDir, 'manifest.json'), 'utf8'))
 console.log(`Snapshot: ${snapManifest.snapshot_id}`)
 
