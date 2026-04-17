@@ -528,8 +528,11 @@ fn run_v86() {
                 let ip = *global_pointers::instruction_pointer;
                 let insns = *global_pointers::instruction_counter;
 
-                // Stuck detection — same as the main loop
-                if ip == last_ip && insns == last_insns {
+                // Stuck detection — but skip HLT (normal idle).
+                // The guest HLTs waiting for PIT/UART interrupts;
+                // that's not a wedge, it's the idle loop.
+                let in_hlt = *global_pointers::in_hlt;
+                if ip == last_ip && insns == last_insns && !in_hlt {
                     stuck_cycles += 1;
                     if stuck_cycles >= STUCK_CYCLE_LIMIT {
                         eprintln!(
