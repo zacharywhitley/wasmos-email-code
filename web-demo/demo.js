@@ -196,15 +196,27 @@ async function instantiateComponent(opts, t0) {
   const worker = new Worker('./worker.js', { type: 'module' })
   currentInstance = { worker }
 
+  let machineRunning = false
   worker.onmessage = (e) => {
     const msg = e.data
     switch (msg.type) {
       case 'stdout':
         terminal.write(msg.text.replace(/\n/g, '\r\n'))
         break
-      case 'stderr':
+      case 'stderr': {
         terminal.write(msg.text.replace(/\n/g, '\r\n'))
+        // When we see "entering run loop" from a snapshot restore,
+        // send a newline to trigger a fresh shell prompt.
+        if (!machineRunning && msg.text.includes('entering run loop')) {
+          machineRunning = true
+          setStatus('Running')
+          // Small delay then send Enter to get a prompt
+          setTimeout(() => {
+            worker.postMessage({ type: 'stdin', data: '\n' })
+          }, 100)
+        }
         break
+      }
       case 'status':
         setStatus(msg.msg)
         log(msg.msg)
