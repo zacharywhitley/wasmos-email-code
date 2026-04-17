@@ -44,18 +44,48 @@ const SECTORS_PER_TRACK: u32 = 63;
 const SECTOR_BYTES: usize = 512;
 const SECTOR_WORDS: usize = 256;
 
-/// Disk image bytes installed by `install_disk`.  Empty until set, in
-/// which case the controller reports zero sectors and SeaBIOS sees no
-/// drive.  Sized to be at least one sector once installed.
-static DISK: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+/// Block device trait for IDE disk backing.
+///
+/// The storage boundary exposes this interface; the IDE controller
+/// only does sector reads/writes/size queries through it.
+pub trait IdeBlockDevice: Send {
+    fn size_bytes(&self) -> u64;
+    fn read_sector(&self, lba: u32, buf: &mut [u8; SECTOR_BYTES]);
+    fn write_sector(&mut self, lba: u32, data: &[u8; SECTOR_BYTES]);
+    fn flush(&mut self) {}
+    fn as_bytes(&self) -> Option<&[u8]> { None }
+}
+
+/// Default in-memory disk backing (backward compatible).
+struct VecDisk(Vec<u8>);
+
+impl IdeBlockDevice for VecDisk {
+    fn size_bytes(&self) -> u64 { self.0.len() as u64 }
+    fn read_sector(&self, lba: u32, buf: &mut [u8; SECTOR_BYTES]) {
+        let offset = (lba as usize) * SECTOR_BYTES;
+        if offset + SECTOR_BYTES <= self.0.len() {
+            buf.copy_from_slice(&self.0[offset..offset + SECTOR_BYTES]);
+        } else {
+            *buf = [0u8; SECTOR_BYTES];
+        }
+    }
+    fn write_sector(&mut self, lba: u32, data: &[u8; SECTOR_BYTES]) {
+        let offset = (lba as usize) * SECTOR_BYTES;
+        if offset + SECTOR_BYTES <= self.0.len() {
+            self.0[offset..offset + SECTOR_BYTES].copy_from_slice(data);
+        }
+    }
+    fn as_bytes(&self) -> Option<&[u8]> { Some(&self.0) }
+}
+
+static DISK: Mutex<Option<Box<dyn IdeBlockDevice>>> = Mutex::new(None);
 
 fn disk_total_sectors() -> u32 {
     let disk = DISK.lock().unwrap();
-    (disk.len() / SECTOR_BYTES) as u32
+    disk.as_ref().map(|d| (d.size_bytes() / SECTOR_BYTES as u64) as u32).unwrap_or(0)
 }
 
 fn disk_cylinders() -> u32 {
-    // Avoid division by zero when no disk is installed.
     let total = disk_total_sectors();
     if total == 0 {
         0
@@ -65,11 +95,17 @@ fn disk_cylinders() -> u32 {
     }
 }
 
-/// Install a disk image.  Call from `v86_devices::init` (or wherever
-/// the embedder builds the disk) before the guest CPU starts running.
+/// Install a disk image (backward-compatible Vec<u8> path).
 pub fn install_disk(bytes: Vec<u8>) {
     let mut disk = DISK.lock().unwrap();
-    *disk = bytes;
+    *disk = Some(Box::new(VecDisk(bytes)));
+}
+
+/// Install a block device as the IDE disk backing.
+/// This is the storage boundary integration point.
+pub fn install_block_device(dev: Box<dyn IdeBlockDevice>) {
+    let mut disk = DISK.lock().unwrap();
+    *disk = Some(dev);
 }
 
 // ---- Controller state ------------------------------------------------------
@@ -333,11 +369,12 @@ fn maybe_advance(ide: &mut Ide) {
 }
 
 fn flush_write_buffer(ide: &mut Ide) {
-    let offset = (ide.current_lba as usize) * SECTOR_BYTES;
     {
         let mut disk = DISK.lock().unwrap();
-        if offset + SECTOR_BYTES <= disk.len() {
-            disk[offset..offset + SECTOR_BYTES].copy_from_slice(&ide.buffer);
+        if let Some(dev) = disk.as_mut() {
+            let mut sector = [0u8; SECTOR_BYTES];
+            sector.copy_from_slice(&ide.buffer);
+            dev.write_sector(ide.current_lba, &sector);
         }
     }
     ide.current_lba = ide.current_lba.wrapping_add(1);
@@ -354,13 +391,10 @@ fn flush_write_buffer(ide: &mut Ide) {
 
 fn read_disk_sector(lba: u32, buf: &mut [u8; SECTOR_BYTES]) {
     *buf = [0u8; SECTOR_BYTES];
-    let offset = (lba as usize) * SECTOR_BYTES;
     let disk = DISK.lock().unwrap();
-    if offset + SECTOR_BYTES <= disk.len() {
-        buf.copy_from_slice(&disk[offset..offset + SECTOR_BYTES]);
+    if let Some(dev) = disk.as_ref() {
+        dev.read_sector(lba, buf);
     }
-    // Reads past end of disk return zeroes — same as a real drive
-    // returning the LBA above MaxLBA.
 }
 
 // ---- IDENTIFY DEVICE payload ----------------------------------------------
@@ -479,26 +513,42 @@ pub fn load_snapshot(reader: &mut dyn std::io::Read) -> std::io::Result<()> {
 /// Save the entire disk image as a storage overlay segment.
 pub fn save_disk_overlay(writer: &mut dyn std::io::Write) -> std::io::Result<u64> {
     let disk = DISK.lock().unwrap();
-    let size = disk.len() as u64;
-    writer.write_all(&disk)?;
-    Ok(size)
+    if let Some(dev) = disk.as_ref() {
+        if let Some(bytes) = dev.as_bytes() {
+            let size = bytes.len() as u64;
+            writer.write_all(bytes)?;
+            return Ok(size);
+        }
+        // Fall back to sector-by-sector read
+        let total = (dev.size_bytes() / SECTOR_BYTES as u64) as u32;
+        let mut buf = [0u8; SECTOR_BYTES];
+        for lba in 0..total {
+            dev.read_sector(lba, &mut buf);
+            writer.write_all(&buf)?;
+        }
+        return Ok(dev.size_bytes());
+    }
+    Ok(0)
 }
 
 /// Restore the disk image from a storage overlay segment.
 pub fn load_disk_overlay(reader: &mut dyn std::io::Read, size: u64) -> std::io::Result<()> {
     let mut data = vec![0u8; size as usize];
     reader.read_exact(&mut data)?;
-    let mut disk = DISK.lock().unwrap();
-    *disk = data;
+    install_disk(data);
     Ok(())
 }
 
-/// Compute SHA-256 of the current disk image for base-image
-/// pinning.  Returns hex-encoded hash.
+/// Compute SHA-256 of the current disk image for base-image pinning.
 pub fn disk_content_hash() -> String {
     use sha2::{Digest, Sha256};
     let disk = DISK.lock().unwrap();
-    let hash = Sha256::digest(&*disk);
-    let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
-    format!("sha256:{}", hex)
+    if let Some(dev) = disk.as_ref() {
+        if let Some(bytes) = dev.as_bytes() {
+            let hash = Sha256::digest(bytes);
+            let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
+            return format!("sha256:{}", hex);
+        }
+    }
+    "sha256:empty".into()
 }
