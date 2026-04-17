@@ -28,26 +28,43 @@ def patch(path):
                 in_class = False
                 continue
             if brace_depth == 1:
-                if re.match(r'^[a-zA-Z_]\w*\s*=\s*.+;$', s) and not s.startswith('#'):
+                # Match both public and private field initializers
+                if re.match(r'^#?[a-zA-Z_]\w*\s*=\s*.+;$', s):
                     class_fields.setdefault(class_name, []).append((i, s))
                 if 'constructor(' in s and '{' in s:
                     class_ctors[class_name] = i
 
-    # Apply patches: remove field lines, add to constructor
-    remove_lines = set()
-    insert_after = {}  # line_idx -> [lines to insert]
+    # Apply patches: replace field init lines, add to constructor
+    replace_lines = {}  # line_idx -> replacement (empty or declaration)
+    insert_after = {}   # line_idx -> [lines to insert]
 
     for cls, fields in class_fields.items():
-        for idx, _ in fields:
-            remove_lines.add(idx)
+        for idx, field_text in fields:
+            if field_text.startswith('#'):
+                # Private: keep declaration without initializer
+                name = field_text.split('=')[0].strip()
+                replace_lines[idx] = f'    {name};\n'
+            else:
+                # Public: remove entirely
+                replace_lines[idx] = ''
         if cls in class_ctors:
             ctor_idx = class_ctors[cls]
-            inits = [f'      this.{f}\n' for _, f in fields]
+            inits = []
+            for _, f in fields:
+                if f.startswith('#'):
+                    name = f.split('=')[0].strip()
+                    value = '='.join(f.split('=')[1:]).strip().rstrip(';')
+                    inits.append(f'      this.{name} = {value};\n')
+                else:
+                    inits.append(f'      this.{f}\n')
             insert_after[ctor_idx] = inits
 
     result = []
     for i, line in enumerate(lines):
-        if i in remove_lines:
+        if i in replace_lines:
+            r = replace_lines[i]
+            if r:
+                result.append(r)
             continue
         result.append(line)
         if i in insert_after:
