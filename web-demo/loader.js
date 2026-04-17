@@ -199,14 +199,14 @@ function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue, s
         for (let i = 0; i < n; i++) chunk[i] = stdinQueue.shift()
         return chunk
       }
-      // Spin-wait on the SAB ring for data
+      // Quick check of SAB ring — don't block long so the run
+      // loop can continue processing guest execution.
       if (stdinRing) {
         const view = new Int32Array(stdinRing)
-        const deadline = performance.now() + 10
-        while (performance.now() < deadline) {
-          const ring = readStdinRing(Number(len))
-          if (ring) return ring
-          Atomics.wait(view, 0, Atomics.load(view, 0), 1)
+        // One quick check + short wait
+        const ring = readStdinRing(Number(len))
+        if (ring) return ring
+        Atomics.wait(view, 0, Atomics.load(view, 0), 1)
         }
       }
       // No data — return single zero-length read.
