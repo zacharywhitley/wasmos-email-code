@@ -24,12 +24,14 @@
 
 pub mod blob_store;
 pub mod block_device;
+pub mod ide_adapter;
 pub mod overlay;
 pub mod overlay_manager;
 pub mod types;
 
 pub use blob_store::{digest_of, BlobStore, MemoryBlobStore};
 pub use block_device::{BlockDevice, MemoryBlockDevice};
+pub use ide_adapter::{install_storage_device, IdeStorageAdapter, StorageOrchestrator};
 pub use overlay::OverlayBlockDevice;
 pub use overlay_manager::OverlayManager;
 pub use types::*;
