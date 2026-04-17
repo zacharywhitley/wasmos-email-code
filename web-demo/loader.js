@@ -32,17 +32,35 @@ export async function loadMachine(options) {
       .map(n => getCoreModule(n).catch(() => {}))
   )
 
-  const stdinQueue = []
-  const imports = buildWasiImports(env, filesystem, onStdout, onStderr, stdinQueue)
+  // SharedArrayBuffer stdin ring: [writeIdx(4), readIdx(4), data(4088)]
+  // Main thread writes, worker reads — no message passing needed.
+  const stdinRing = options.stdinRing || null
+  const stdinQueue = []  // fallback for non-SAB environments
+  const imports = buildWasiImports(env, filesystem, onStdout, onStderr, stdinQueue, stdinRing)
   const { instantiate } = await import(`${genDir}/v86.js`)
   const instance = await instantiate(getCoreModule, imports)
 
   const enc = new TextEncoder()
   const machine = {
     instance,
+    stdinRing,
     pushStdin(data) {
       const bytes = typeof data === 'string' ? enc.encode(data) : data
-      for (const b of bytes) stdinQueue.push(b)
+      if (stdinRing) {
+        // Write to SharedArrayBuffer ring
+        const view = new Int32Array(stdinRing)
+        const buf = new Uint8Array(stdinRing, 8, 4088)
+        for (const b of bytes) {
+          const wi = Atomics.load(view, 0)
+          const ri = Atomics.load(view, 1)
+          const next = (wi + 1) % 4088
+          if (next === ri) continue // full, drop
+          buf[wi] = b
+          Atomics.store(view, 0, next)
+        }
+      } else {
+        for (const b of bytes) stdinQueue.push(b)
+      }
     },
     async run() {
       if (instance.run?.run) return instance.run.run()
@@ -107,7 +125,7 @@ class ComponentError extends Error {
   }
 }
 
-function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue) {
+function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue, stdinRing) {
   const fs = buildMemoryFs(filesystem)
   let nextHandle = 1
   const dec = new TextDecoder()
@@ -136,6 +154,24 @@ function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue) {
   class InputStream {
     constructor() { this.handle = nextHandle++; streamRegistry.set(this.handle, this) }
     read(len) {
+      // Try SharedArrayBuffer ring first
+      if (stdinRing) {
+        const view = new Int32Array(stdinRing)
+        const buf = new Uint8Array(stdinRing, 8, 4088)
+        const ri = Atomics.load(view, 1)
+        const wi = Atomics.load(view, 0)
+        if (ri !== wi) {
+          const avail = ri < wi ? wi - ri : 4088 - ri + wi
+          const n = Math.min(Number(len), avail)
+          const chunk = new Uint8Array(n)
+          for (let i = 0; i < n; i++) {
+            chunk[i] = buf[(ri + i) % 4088]
+          }
+          Atomics.store(view, 1, (ri + n) % 4088)
+          return chunk
+        }
+      }
+      // Fallback to regular queue
       if (stdinQueue.length > 0) {
         const n = Math.min(Number(len), stdinQueue.length)
         const chunk = new Uint8Array(n)

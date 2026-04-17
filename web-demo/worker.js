@@ -1,40 +1,42 @@
 /**
- * Web Worker that runs the v86 WASM component off the main thread.
+ * Web Worker for the v86 WASM component.
  *
- * Messages:
- *   main → worker: { type: 'start', genDir, env, filesystem }
- *   main → worker: { type: 'stdin', data }  (Uint8Array or string)
- *   worker → main: { type: 'stdout', text }
- *   worker → main: { type: 'stderr', text }
- *   worker → main: { type: 'status', msg }
- *   worker → main: { type: 'exit', code }
- *   worker → main: { type: 'error', message }
+ * Uses SharedArrayBuffer for stdin so the main thread can write
+ * keystrokes while the synchronous run loop blocks this thread.
  */
+
+let stdinRing = null
+let pushStdinFn = null
 
 self.onmessage = async (e) => {
   const msg = e.data
   if (msg.type === 'start') {
     await startMachine(msg)
   } else if (msg.type === 'stdin') {
-    if (pushStdinFn) {
-      pushStdinFn(msg.data)
-    }
+    // Fallback for environments without SAB
+    if (pushStdinFn) pushStdinFn(msg.data)
   }
 }
-
-let pushStdinFn = null
 
 async function startMachine({ genDir, env, filesystem }) {
   try {
     self.postMessage({ type: 'status', msg: 'Loading component...' })
 
-    // Import loader.js
+    // Create SharedArrayBuffer for stdin ring
+    if (typeof SharedArrayBuffer !== 'undefined') {
+      stdinRing = new SharedArrayBuffer(4096)
+      // Zero the indices
+      new Int32Array(stdinRing).fill(0)
+      self.postMessage({ type: 'stdin-ring', ring: stdinRing })
+    }
+
     const { loadMachine } = await import('./loader.js')
 
     const machine = await loadMachine({
       genDir,
       env,
       filesystem,
+      stdinRing,
       onStdout: (text) => self.postMessage({ type: 'stdout', text }),
       onStderr: (text) => self.postMessage({ type: 'stderr', text }),
       onStdinReady: (fn) => { pushStdinFn = fn },
@@ -52,6 +54,6 @@ async function startMachine({ genDir, env, filesystem }) {
       }
     }
   } catch (err) {
-    self.postMessage({ type: 'error', message: err.message })
+    self.postMessage({ type: 'error', message: `${err.message}\n${err.stack || ''}` })
   }
 }

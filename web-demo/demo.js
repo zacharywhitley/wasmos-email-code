@@ -197,6 +197,25 @@ async function instantiateComponent(opts, t0) {
   currentInstance = { worker }
 
   let machineRunning = false
+  let stdinRing = null
+
+  function writeStdin(data) {
+    const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data
+    if (stdinRing) {
+      const view = new Int32Array(stdinRing)
+      const buf = new Uint8Array(stdinRing, 8, 4088)
+      for (const b of bytes) {
+        const wi = Atomics.load(view, 0)
+        const next = (wi + 1) % 4088
+        if (next === Atomics.load(view, 1)) continue
+        buf[wi] = b
+        Atomics.store(view, 0, next)
+      }
+    } else {
+      worker.postMessage({ type: 'stdin', data })
+    }
+  }
+
   worker.onmessage = (e) => {
     const msg = e.data
     switch (msg.type) {
@@ -211,12 +230,14 @@ async function instantiateComponent(opts, t0) {
           machineRunning = true
           setStatus('Running')
           // Small delay then send Enter to get a prompt
-          setTimeout(() => {
-            worker.postMessage({ type: 'stdin', data: '\n' })
-          }, 100)
+          setTimeout(() => writeStdin('\n'), 500)
         }
         break
       }
+      case 'stdin-ring':
+        stdinRing = msg.ring
+        log('SharedArrayBuffer stdin ring connected')
+        break
       case 'status':
         setStatus(msg.msg)
         log(msg.msg)
@@ -237,10 +258,8 @@ async function instantiateComponent(opts, t0) {
     }
   }
 
-  // Connect xterm.js input → worker stdin
-  terminal.onData((data) => {
-    worker.postMessage({ type: 'stdin', data })
-  })
+  // Connect xterm.js input → stdin (via SAB or message)
+  terminal.onData((data) => writeStdin(data))
 
   // Start the machine in the worker
   worker.postMessage({
