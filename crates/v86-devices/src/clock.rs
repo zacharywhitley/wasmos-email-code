@@ -61,6 +61,25 @@ static STATE: Mutex<State> = Mutex::new(State {
     last_wall: None,
 });
 
+/// Reset the virtual clock after snapshot restore.
+///
+/// The virtual clock at capture included both instruction-driven
+/// and HLT wall-clock advances.  The instruction counter alone
+/// undershoots the true virtual time (HLT idle time is missing).
+/// We derive the minimum time from the PIT's start_time_ms —
+/// the clock must be past the PIT's next firing point or the
+/// guest stays in HLT forever.
+pub fn reset_from_pit() {
+    let current_insns = unsafe { *global_pointers::instruction_counter };
+    let pit_time = crate::pit::max_start_time();
+    let insn_time = (current_insns as f64) / INSNS_PER_MS;
+    let mut state = STATE.lock().unwrap();
+    // Use whichever is larger + a small margin
+    state.virt_ms = if pit_time > insn_time { pit_time + 10.0 } else { insn_time };
+    state.last_insns = Some(current_insns);
+    state.last_wall = Some(Instant::now());
+}
+
 /// Current virtual milliseconds.  See module doc for the dual
 /// instruction-counter / wall-clock-fallback scheme.
 pub fn now_ms() -> f64 {

@@ -1,1 +1,0 @@
-{"schema_version":1,"name":"Linux Shell","description":"Instant Linux shell","machine":{"memory_bytes":67108864,"firmware":"linux-direct","guest_arch":"x86_32","cpu_model":"v86-compatible-v1"},"entries":[{"id":"shell-ready","label":"Linux Shell (instant)","kind":"snapshot-restore","snapshot_path":"snapshots/shell-ready","default":true}],"base_artifacts":[]}

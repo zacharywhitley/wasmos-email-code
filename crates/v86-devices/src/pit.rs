@@ -296,6 +296,18 @@ pub fn read_port_61(now_ms: f64) -> u8 {
     (refresh << 4) | (c2_out << 5)
 }
 
+/// Return the maximum start_time_ms across all enabled counters.
+/// Used by clock::reset_from_pit to set the virtual clock past
+/// the PIT's next firing point after snapshot restore.
+pub fn max_start_time() -> f64 {
+    let pit = PIT.lock().unwrap();
+    pit.counters
+        .iter()
+        .filter(|c| c.enabled)
+        .map(|c| c.start_time_ms)
+        .fold(0.0f64, f64::max)
+}
+
 pub fn write_port_61(_value: u8) {
     // PC speaker on/off — nothing to do headlessly.
 }

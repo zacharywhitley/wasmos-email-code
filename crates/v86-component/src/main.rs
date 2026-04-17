@@ -478,6 +478,12 @@ fn run_v86() {
             }
         }
 
+        // Reset the virtual clock to match the instruction counter
+        // from the snapshot.  Without this, the PIT timer's
+        // start_time_ms (set during boot) is unreachable because
+        // the clock starts at 0 after restore.
+        v86_devices::clock::reset_from_pit();
+
         // Skip boot — go straight to the run loop.
         unsafe {
             let ip = *global_pointers::instruction_pointer;
@@ -501,15 +507,10 @@ fn run_v86() {
             let mut last_insns: u32 = 0;
             let mut stuck_cycles: u32 = 0;
             for cycle in 0..restore_max {
-                v86cpu::main_loop();
-                // Force virtual time to advance during HLT idle —
-                // each now_ms() call in HLT mode adds up to 1ms.
-                // Without this, the PIT never fires because
-                // wall-clock deltas between tight loop iterations
-                // are sub-microsecond.
                 for _ in 0..8 {
                     v86_devices::clock::now_ms();
                 }
+                v86cpu::main_loop();
                 v86_devices::pit::tick(
                     v86_devices::clock::now_ms(),
                 );
