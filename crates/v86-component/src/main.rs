@@ -23,7 +23,7 @@ use v86_devices::io as devio;
 
 const GUEST_MEMORY_SIZE: u32 = 64 * 1024 * 1024;
 
-const LINUX_CMDLINE: &str = "console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=-1";
+const LINUX_CMDLINE: &str = "console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=-1 devtmpfs.mount=1";
 
 // File paths (inside the guest's WASI preopen namespace).  Set via
 // V86_* env vars; defaults assume the component is run with something
