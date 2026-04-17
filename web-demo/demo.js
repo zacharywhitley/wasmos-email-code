@@ -185,44 +185,67 @@ async function doColdBoot(entry) {
 }
 
 async function instantiateComponent(opts, t0) {
-  const { loadMachine } = await import('./loader.js')
+  terminal.writeln('Starting worker...')
 
-  terminal.writeln('Loading component...')
-  const t2 = performance.now()
+  // Serialize filesystem entries for transfer to worker
+  const fsEntries = {}
+  for (const [path, bytes] of Object.entries(opts.filesystem || {})) {
+    fsEntries[path] = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+  }
 
-  const machine = await loadMachine({
-    genDir: './gen',
-    env: opts.env,
-    filesystem: opts.filesystem || {},
-    onStdout: (text) => terminal.write(text.replace(/\n/g, '\r\n')),
-    onStderr: (text) => terminal.write(text.replace(/\n/g, '\r\n')),
-    onStdinReady: (pushStdin) => {
-      terminal.onData((data) => pushStdin(data))
-    },
-  })
+  const worker = new Worker('./worker.js', { type: 'module' })
+  currentInstance = { worker }
 
-  const t3 = performance.now()
-  log(`Component loaded in ${(t3 - t2).toFixed(0)}ms`)
-  terminal.writeln(`\x1b[1;32mInstantiated in ${(t3 - t2).toFixed(0)}ms\x1b[0m`)
-  terminal.writeln('Running...\r\n')
-  setStatus(`Running — loaded in ${(t3 - t0).toFixed(0)}ms`)
-
-  currentInstance = machine
-  try {
-    await machine.run()
-    setStatus('Machine exited')
-  } catch (runErr) {
-    if (runErr.message?.includes('unreachable')) {
-      setStatus('Machine exited (trap)')
-      log('Machine exited via wasm trap (normal for exit/reset)')
-    } else {
-      throw runErr
+  worker.onmessage = (e) => {
+    const msg = e.data
+    switch (msg.type) {
+      case 'stdout':
+        terminal.write(msg.text.replace(/\n/g, '\r\n'))
+        break
+      case 'stderr':
+        terminal.write(msg.text.replace(/\n/g, '\r\n'))
+        break
+      case 'status':
+        setStatus(msg.msg)
+        log(msg.msg)
+        break
+      case 'exit':
+        setStatus('Machine exited')
+        log(`Machine exited (code ${msg.code})`)
+        btnStart.disabled = false
+        btnStop.disabled = true
+        break
+      case 'error':
+        log(`Worker error: ${msg.message}`)
+        terminal.writeln(`\r\n\x1b[31mError: ${msg.message}\x1b[0m`)
+        setStatus('Error')
+        btnStart.disabled = false
+        btnStop.disabled = true
+        break
     }
   }
+
+  // Connect xterm.js input → worker stdin
+  terminal.onData((data) => {
+    worker.postMessage({ type: 'stdin', data })
+  })
+
+  // Start the machine in the worker
+  worker.postMessage({
+    type: 'start',
+    genDir: './gen',
+    env: opts.env,
+    filesystem: fsEntries,
+  })
+
+  setStatus(`Loading — ${Object.keys(fsEntries).length} files`)
 }
 
 function stopMachine() {
-  if (currentInstance) { currentInstance.destroy?.(); currentInstance = null }
+  if (currentInstance?.worker) {
+    currentInstance.worker.terminate()
+  }
+  currentInstance = null
   setStatus('Stopped')
   btnStart.disabled = false
   btnStop.disabled = true

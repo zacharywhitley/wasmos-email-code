@@ -171,7 +171,8 @@ if command -v jco &>/dev/null; then
     cp "$REPO_ROOT/web-demo/index.html" "$DEMO_DIR/"
     cp "$REPO_ROOT/web-demo/demo.js" "$DEMO_DIR/"
     cp "$REPO_ROOT/web-demo/loader.js" "$DEMO_DIR/"
-    echo "  web demo:   index.html + demo.js + loader.js"
+    cp "$REPO_ROOT/web-demo/worker.js" "$DEMO_DIR/"
+    echo "  web demo:   index.html + demo.js + loader.js + worker.js"
 else
     echo "  jco not found — skipping browser transpilation"
     echo "  install: npm install -g @bytecodealliance/jco"
