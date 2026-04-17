@@ -14,6 +14,7 @@ export async function loadMachine(options) {
     filesystem = {},
     onStdout = null,
     onStderr = null,
+    onStdinReady = null,
   } = options
 
   const coreModules = {}
@@ -31,17 +32,26 @@ export async function loadMachine(options) {
       .map(n => getCoreModule(n).catch(() => {}))
   )
 
-  const imports = buildWasiImports(env, filesystem, onStdout, onStderr)
+  const stdinQueue = []
+  const imports = buildWasiImports(env, filesystem, onStdout, onStderr, stdinQueue)
   const { instantiate } = await import(`${genDir}/v86.js`)
   const instance = await instantiate(getCoreModule, imports)
 
-  return {
+  const enc = new TextEncoder()
+  const machine = {
     instance,
+    pushStdin(data) {
+      const bytes = typeof data === 'string' ? enc.encode(data) : data
+      for (const b of bytes) stdinQueue.push(b)
+    },
     async run() {
       if (instance.run?.run) return instance.run.run()
       throw new Error('Component has no wasi:cli/run export')
     },
   }
+
+  if (onStdinReady) onStdinReady(machine.pushStdin)
+  return machine
 }
 
 // ----------------------------------------------------------------
@@ -97,10 +107,11 @@ class ComponentError extends Error {
   }
 }
 
-function buildWasiImports(envVars, filesystem, onStdout, onStderr) {
+function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue) {
   const fs = buildMemoryFs(filesystem)
   let nextHandle = 1
   const dec = new TextDecoder()
+  const enc = new TextEncoder()
   const descriptorRegistry = new Map()
   const streamRegistry = new Map()
   const symbolRscHandle = Symbol.for('cabiRep')
@@ -124,7 +135,15 @@ function buildWasiImports(envVars, filesystem, onStdout, onStderr) {
 
   class InputStream {
     constructor() { this.handle = nextHandle++; streamRegistry.set(this.handle, this) }
-    read() { throw new ComponentError({ tag: 'closed' }) }
+    read(len) {
+      if (stdinQueue.length > 0) {
+        const n = Math.min(Number(len), stdinQueue.length)
+        const chunk = new Uint8Array(n)
+        for (let i = 0; i < n; i++) chunk[i] = stdinQueue.shift()
+        return chunk
+      }
+      return new Uint8Array(0)
+    }
     blockingRead(len) { return this.read(len) }
     subscribe() { return new Pollable() }
   }

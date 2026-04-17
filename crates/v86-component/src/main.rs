@@ -2256,6 +2256,7 @@ fn poll_stdin() {
     };
     if n > 0 {
         v86_devices::uart::push_rx(&buf[..n]);
+        v86_devices::virtio::console_push_rx(&buf[..n]);
     }
 }
 

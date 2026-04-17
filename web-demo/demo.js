@@ -1,12 +1,6 @@
 /**
- * WasmMachine S0.3 — Web demo with @tegmentum/wasi-polyfill.
- *
- * Loads a demo manifest, fetches snapshot segments into a
- * pre-populated MemoryFileSystem, instantiates the v86 WASM
- * component through the polyfill with xterm.js console attached.
- *
- * System loop: manifest → fetch segments → populate FS →
- *   set env vars → connect stdio → instantiate component → console
+ * WasmMachine web demo — loads demo manifest, fetches snapshot
+ * segments, and instantiates the v86 WASM component via loader.js.
  */
 
 const statusEl = document.getElementById('status')
@@ -26,40 +20,28 @@ function log(msg) {
   console.log('[demo]', msg)
 }
 
-function setStatus(msg) {
-  statusEl.textContent = msg
-}
+function setStatus(msg) { statusEl.textContent = msg }
 
-// ---- Terminal setup ----
+// ---- Terminal ----
 
 async function setupTerminal() {
   const { Terminal } = await import('https://cdn.jsdelivr.net/npm/xterm@5.3.0/+esm')
   const { FitAddon } = await import('https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/+esm')
-  const container = document.getElementById('terminal-container')
-
   terminal = new Terminal({
-    cursorBlink: true,
-    fontSize: 14,
+    cursorBlink: true, fontSize: 14,
     fontFamily: '"JetBrains Mono", "Fira Code", monospace',
-    theme: {
-      background: '#1a1a2e',
-      foreground: '#e0e0e0',
-      cursor: '#533483',
-    },
+    theme: { background: '#1a1a2e', foreground: '#e0e0e0', cursor: '#533483' },
   })
-
   const fitAddon = new FitAddon()
   terminal.loadAddon(fitAddon)
-  terminal.open(container)
+  terminal.open(document.getElementById('terminal-container'))
   fitAddon.fit()
   window.addEventListener('resize', () => fitAddon.fit())
-
-  terminal.writeln('\x1b[1;36mWasmMachine\x1b[0m v0.1.0')
-  terminal.writeln('Waiting for demo selection...\r\n')
+  terminal.writeln('\x1b[1;36mWasmMachine\x1b[0m v0.1.0\r\n')
   log('Terminal initialized')
 }
 
-// ---- Demo manifest ----
+// ---- Manifest ----
 
 let demoManifest = null
 let demoBaseUrl = ''
@@ -67,11 +49,10 @@ let demoBaseUrl = ''
 async function loadManifest(url) {
   log(`Loading manifest from ${url}`)
   const resp = await fetch(url)
-  if (!resp.ok) throw new Error(`Failed to load manifest: ${resp.status}`)
+  if (!resp.ok) throw new Error(`Manifest: ${resp.status}`)
   demoManifest = await resp.json()
   demoBaseUrl = url.replace(/\/[^/]*$/, '')
-  log(`Manifest loaded: "${demoManifest.name}" (${demoManifest.entries.length} entries)`)
-
+  log(`Manifest: "${demoManifest.name}" (${demoManifest.entries.length} entries)`)
   entrySelect.innerHTML = ''
   for (const entry of demoManifest.entries) {
     const opt = document.createElement('option')
@@ -84,72 +65,61 @@ async function loadManifest(url) {
   setStatus('Ready')
 }
 
-// ---- Snapshot fetching ----
+// ---- Snapshot fetch ----
 
-async function fetchSnapshotSegments(snapshotPath) {
+async function fetchSnapshotFiles(snapshotPath) {
   const baseUrl = `${demoBaseUrl}/${snapshotPath}`
-  log(`Fetching snapshot manifest from ${baseUrl}/manifest.json`)
-
   const manifestResp = await fetch(`${baseUrl}/manifest.json`)
   if (!manifestResp.ok) throw new Error(`Snapshot manifest: ${manifestResp.status}`)
   const snapManifest = await manifestResp.json()
-
   const files = {}
   const enc = new TextEncoder()
-  files[`/snapshots/${snapManifest.machine_id}/${snapManifest.snapshot_id}/manifest.json`] =
-    enc.encode(JSON.stringify(snapManifest))
+  const prefix = `/snapshots/${snapManifest.machine_id}/${snapManifest.snapshot_id}`
+  files[`${prefix}/manifest.json`] = enc.encode(JSON.stringify(snapManifest))
 
   const segments = [
-    ...snapManifest.segments.cpu.map(s => ({ ...s, kind: 'cpu' })),
-    ...snapManifest.segments.memory.map(s => ({ ...s, kind: 'memory' })),
-    ...snapManifest.segments.devices.map(s => ({ ...s, kind: 'device' })),
-    ...(snapManifest.segments.storage || []).map(s => ({ ...s, kind: 'storage' })),
+    ...snapManifest.segments.cpu.map(s => s),
+    ...snapManifest.segments.memory.filter(s => s.path).map(s => s),
+    ...snapManifest.segments.devices.map(s => s),
+    ...(snapManifest.segments.storage || []).map(s => s),
   ]
-
   log(`Fetching ${segments.length} segments...`)
   setStatus(`Fetching ${segments.length} segments...`)
 
-  let fetched = 0
-  const batchSize = 8
-  for (let i = 0; i < segments.length; i += batchSize) {
-    const batch = segments.slice(i, i + batchSize)
-    const results = await Promise.all(
-      batch.map(async (seg) => {
-        const url = `${baseUrl}/${seg.path}`
-        const resp = await fetch(url)
-        if (!resp.ok) throw new Error(`Segment ${seg.path}: ${resp.status}`)
-        const bytes = new Uint8Array(await resp.arrayBuffer())
-        return {
-          path: `/snapshots/${snapManifest.machine_id}/${snapManifest.snapshot_id}/${seg.path}`,
-          bytes,
-        }
-      })
-    )
-    for (const { path, bytes } of results) {
-      files[path] = bytes
-    }
-    fetched += batch.length
-    setStatus(`Fetching segments: ${fetched}/${segments.length}`)
+  const batch = 8
+  for (let i = 0; i < segments.length; i += batch) {
+    const chunk = segments.slice(i, i + batch)
+    const results = await Promise.all(chunk.map(async seg => {
+      const resp = await fetch(`${baseUrl}/${seg.path}`)
+      if (!resp.ok) throw new Error(`Segment ${seg.path}: ${resp.status}`)
+      return { path: `${prefix}/${seg.path}`, bytes: new Uint8Array(await resp.arrayBuffer()) }
+    }))
+    for (const { path, bytes } of results) files[path] = bytes
+    setStatus(`Fetching: ${Math.min(i + batch, segments.length)}/${segments.length}`)
   }
-
-  log(`Fetched ${Object.keys(files).length} files (${segments.length} segments + manifest)`)
-  return {
-    files,
-    machineId: snapManifest.machine_id,
-    snapshotId: snapManifest.snapshot_id,
-    snapManifest,
-  }
+  return { files, machineId: snapManifest.machine_id, snapshotId: snapManifest.snapshot_id, snapManifest }
 }
 
-// ---- Component instantiation ----
+// ---- Base artifact fetch (for cold boot) ----
+
+async function fetchBaseArtifacts() {
+  const files = {}
+  if (demoManifest.base_artifacts) {
+    for (const art of demoManifest.base_artifacts) {
+      const resp = await fetch(`${demoBaseUrl}/${art.path}`)
+      if (!resp.ok) { log(`Artifact ${art.id} not available (${resp.status})`); continue }
+      files[`/${art.path}`] = new Uint8Array(await resp.arrayBuffer())
+      log(`Loaded artifact: ${art.id} (${art.path})`)
+    }
+  }
+  return files
+}
+
+// ---- Machine start ----
 
 async function startMachine(entryId) {
-  const entry = demoManifest.entries.find((e) => e.id === entryId)
-  if (!entry) {
-    log(`Entry ${entryId} not found`)
-    return
-  }
-
+  const entry = demoManifest.entries.find(e => e.id === entryId)
+  if (!entry) { log(`Entry ${entryId} not found`); return }
   setStatus(`Starting: ${entry.label}...`)
   btnStart.disabled = true
   btnStop.disabled = false
@@ -158,12 +128,13 @@ async function startMachine(entryId) {
 
   try {
     if (entry.kind === 'snapshot-restore' && entry.snapshot_path) {
-      await instantiateFromSnapshot(entry)
+      await doSnapshotRestore(entry)
     } else {
-      await instantiateColdBoot(entry)
+      await doColdBoot(entry)
     }
   } catch (err) {
     log(`Error: ${err.message}`)
+    console.error(err)
     terminal.writeln(`\r\n\x1b[1;31mError: ${err.message}\x1b[0m`)
     setStatus('Error')
     btnStart.disabled = false
@@ -171,99 +142,99 @@ async function startMachine(entryId) {
   }
 }
 
-async function instantiateFromSnapshot(entry) {
+async function doSnapshotRestore(entry) {
   const t0 = performance.now()
-
-  // Step 1: Fetch all snapshot segments
   const { files, machineId, snapshotId, snapManifest } =
-    await fetchSnapshotSegments(entry.snapshot_path)
-  const t1 = performance.now()
-  log(`Segments fetched in ${(t1 - t0).toFixed(0)}ms`)
+    await fetchSnapshotFiles(entry.snapshot_path)
+  log(`${Object.keys(files).length} files fetched in ${(performance.now() - t0).toFixed(0)}ms`)
 
-  // Step 2: Display snapshot info in terminal
   terminal.writeln(`Snapshot: ${snapshotId}`)
-  terminal.writeln(`Machine:  ${machineId}`)
-  terminal.writeln(`Kind:     ${snapManifest.snapshot_kind}`)
-  terminal.writeln(`Memory:   ${snapManifest.segments.memory.length} chunks`)
   terminal.writeln(`Devices:  ${snapManifest.segments.devices.length}`)
   terminal.writeln(`Root:     ${snapManifest.integrity.root.slice(0, 40)}...`)
   terminal.writeln('')
 
-  // Step 3: Instantiate via loader
-  terminal.writeln(`\x1b[1;32m${Object.keys(files).length} files fetched\x1b[0m`)
-  terminal.writeln('')
-
-  try {
-    const { loadMachine } = await import('./loader.js')
-    const decoder = new TextDecoder()
-
-    terminal.writeln('Loading component via jco-generated bindings...')
-    const t2 = performance.now()
-
-    const machine = await loadMachine({
-      genDir: './gen',
-      env: {
-        V86_MODE: 'restore',
-        V86_RESTORE_SNAPSHOT: `${machineId}/${snapshotId}`,
-        V86_SNAPSHOT_DIR: '/snapshots',
-      },
-      filesystem: files,
-      onStdout: (bytes) => {
-        terminal.write(decoder.decode(bytes, { stream: true }))
-      },
-      onStderr: (bytes) => {
-        terminal.write(decoder.decode(bytes, { stream: true }))
-      },
-    })
-
-    const t3 = performance.now()
-    log(`Component loaded in ${(t3 - t2).toFixed(0)}ms`)
-    terminal.writeln(`\r\n\x1b[1;32mComponent instantiated in ${(t3 - t2).toFixed(0)}ms\x1b[0m`)
-    terminal.writeln('Running...\r\n')
-    setStatus(`Running — loaded in ${(t3 - t0).toFixed(0)}ms`)
-
-    currentInstance = machine
-    await machine.run()
-    setStatus('Machine exited')
-  } catch (loadErr) {
-    log(`Component load error: ${loadErr.message}`)
-    terminal.writeln(`\r\n\x1b[33mComponent load: ${loadErr.message}\x1b[0m`)
-    terminal.writeln('')
-    terminal.writeln('If gen/ directory is missing, run:')
-    terminal.writeln('  scripts/demo-build.sh test-payload')
-    setStatus(`Load failed: ${loadErr.message.slice(0, 50)}`)
-  }
+  await instantiateComponent({
+    env: {
+      V86_MODE: 'test',
+      V86_RESTORE_SNAPSHOT: `${machineId}/${snapshotId}`,
+      V86_SNAPSHOT_DIR: '/snapshots',
+    },
+    filesystem: files,
+  }, t0)
 }
 
-async function instantiateColdBoot(_entry) {
-  terminal.writeln('Cold boot requires the v86 WASI component to be')
-  terminal.writeln('transpiled via jco and loaded through the polyfill.')
+async function doColdBoot(entry) {
+  const t0 = performance.now()
+  terminal.writeln('Preparing cold boot...')
+
+  // Determine V86_MODE from the demo name/manifest
+  let mode = 'test'
+  if (demoManifest.name.toLowerCase().includes('seabios')) mode = 'seabios'
+  else if (demoManifest.name.toLowerCase().includes('linux')) mode = 'linux'
+
+  // Fetch any base artifacts (firmware, kernel, etc.)
+  const files = await fetchBaseArtifacts()
+  terminal.writeln(`Mode: ${mode}`)
+  terminal.writeln(`Artifacts: ${Object.keys(files).length}`)
   terminal.writeln('')
-  terminal.writeln('Steps:')
-  terminal.writeln('  1. cargo build -p v86-component --target wasm32-wasip2 --release')
-  terminal.writeln('  2. npx jco transpile target/wasm32-wasip2/release/v86.wasm -o web-demo/gen/')
-  terminal.writeln('  3. Reload this page')
-  setStatus('Cold boot (pending jco transpilation)')
+
+  await instantiateComponent({
+    env: { V86_MODE: mode },
+    filesystem: files,
+  }, t0)
+}
+
+async function instantiateComponent(opts, t0) {
+  const { loadMachine } = await import('./loader.js')
+
+  terminal.writeln('Loading component...')
+  const t2 = performance.now()
+
+  const machine = await loadMachine({
+    genDir: './gen',
+    env: opts.env,
+    filesystem: opts.filesystem || {},
+    onStdout: (text) => terminal.write(text.replace(/\n/g, '\r\n')),
+    onStderr: (text) => terminal.write(text.replace(/\n/g, '\r\n')),
+    onStdinReady: (pushStdin) => {
+      terminal.onData((data) => pushStdin(data))
+    },
+  })
+
+  const t3 = performance.now()
+  log(`Component loaded in ${(t3 - t2).toFixed(0)}ms`)
+  terminal.writeln(`\x1b[1;32mInstantiated in ${(t3 - t2).toFixed(0)}ms\x1b[0m`)
+  terminal.writeln('Running...\r\n')
+  setStatus(`Running — loaded in ${(t3 - t0).toFixed(0)}ms`)
+
+  currentInstance = machine
+  try {
+    await machine.run()
+    setStatus('Machine exited')
+  } catch (runErr) {
+    if (runErr.message?.includes('unreachable')) {
+      setStatus('Machine exited (trap)')
+      log('Machine exited via wasm trap (normal for exit/reset)')
+    } else {
+      throw runErr
+    }
+  }
 }
 
 function stopMachine() {
-  if (currentInstance) {
-    currentInstance.destroy?.()
-    currentInstance = null
-  }
+  if (currentInstance) { currentInstance.destroy?.(); currentInstance = null }
   setStatus('Stopped')
   btnStart.disabled = false
   btnStop.disabled = true
   log('Machine stopped')
 }
 
-// ---- Event handlers ----
+// ---- Events ----
 
 btnStart.addEventListener('click', () => {
-  const entryId = entrySelect.value
-  if (entryId) startMachine(entryId)
+  const id = entrySelect.value
+  if (id) startMachine(id)
 })
-
 btnStop.addEventListener('click', stopMachine)
 
 // ---- Init ----
@@ -271,20 +242,14 @@ btnStop.addEventListener('click', stopMachine)
 async function init() {
   try {
     await setupTerminal()
-
-    const manifestUrl = './demo-manifest.json'
     try {
-      await loadManifest(manifestUrl)
+      await loadManifest('./demo-manifest.json')
     } catch {
-      log('No local manifest; trying demo/test-payload...')
-      try {
-        await loadManifest('../demo/test-payload/demo-manifest.json')
-      } catch {
+      log('No local manifest, trying demo/test-payload...')
+      try { await loadManifest('../demo/test-payload/demo-manifest.json') }
+      catch {
         setStatus('No demo manifest found')
-        log('Serve a demo bundle or run scripts/demo-build.sh first')
-        terminal.writeln('\x1b[33mNo demo manifest found.\x1b[0m')
-        terminal.writeln('Run: scripts/demo-build.sh test-payload')
-        terminal.writeln('Then serve from the demo directory.')
+        terminal.writeln('\x1b[33mNo demo manifest. Run: scripts/demo-build.sh\x1b[0m')
       }
     }
   } catch (err) {
