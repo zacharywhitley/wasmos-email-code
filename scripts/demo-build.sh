@@ -164,27 +164,8 @@ if command -v jco &>/dev/null; then
         echo "WARN: jco transpile failed (non-fatal)" >&2
     }
     if [ -f "$JCO_DIR/v86.js" ]; then
-        # Patch jco output for Safari compatibility:
-        # 1. Move public class fields to constructors
-        # 2. Move Promise.withResolvers polyfill before class defs
-        python3 -c "
-import re
-with open('$JCO_DIR/v86.js', 'r') as f:
-    c = f.read()
-# Fix ComponentAsyncState public fields
-c = c.replace('waitableSets = new RepTable();', '')
-c = c.replace('waitables = new RepTable();', '')
-c = c.replace('mayLeave = true;', '')
-c = c.replace('callingSyncImport(val) {',
-    'constructor() { this.mayLeave=true; this.waitableSets=new RepTable(); this.waitables=new RepTable(); }\n    callingSyncImport(val) {', 1)
-# Move Promise.withResolvers polyfill before class definitions
-pf = 'if (!Promise.withResolvers) {\n  Promise.withResolvers = () => {\n    let resolve;\n    let reject;\n    const promise = new Promise((res, rej) => {\n      resolve = res;\n      reject = rej;\n    });\n    return { promise, resolve, reject };\n  };\n}'
-c = c.replace(pf, '')
-c = c.replace('export function instantiate(getCoreModule, imports, instantiateCore = WebAssembly.instantiate) {',
-    'export function instantiate(getCoreModule, imports, instantiateCore = WebAssembly.instantiate) {\n' + pf + '\n', 1)
-with open('$JCO_DIR/v86.js', 'w') as f:
-    f.write(c)
-" 2>/dev/null
+        # Patch jco output for Safari compatibility
+        python3 "$REPO_ROOT/scripts/patch-jco-safari.py" "$JCO_DIR/v86.js"
         echo "  transpiled: $JCO_DIR/v86.js ($(du -h "$JCO_DIR/v86.js" | cut -f1))"
         echo "  core wasm:  $(ls "$JCO_DIR"/*.wasm 2>/dev/null | wc -l | tr -d ' ') modules"
     fi
