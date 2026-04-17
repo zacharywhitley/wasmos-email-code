@@ -917,11 +917,25 @@ fn run_v86() {
             let uefi_disk_path = env_or("V86_UEFI_DISK", DEFAULT_UEFI_DISK_PATH);
             if let Some(disk) = try_load_file("UEFI disk", &uefi_disk_path) {
                 eprintln!(
-                    "v86 wasip2: installing UEFI IDE disk ({} sectors / {} KiB)",
+                    "v86 wasip2: installing UEFI IDE disk via storage boundary ({} sectors / {} KiB)",
                     disk.len() / 512,
                     disk.len() / 1024,
                 );
-                v86_devices::ide::install_disk(disk);
+                let mut blob_store = storage::MemoryBlobStore::new();
+                let manifest = storage::import_raw_image(
+                    &disk, &mut blob_store, Default::default(),
+                ).expect("import UEFI disk");
+                let image_data = storage::load_image_from_store(
+                    &manifest, &blob_store,
+                ).expect("load UEFI image");
+                let mut orch = storage::StorageOrchestrator::new(
+                    Box::new(blob_store),
+                );
+                orch.bind_machine(
+                    SUBSTRATE_MACHINE_ID,
+                    &manifest.image_ref,
+                    image_data,
+                ).expect("bind UEFI disk");
             }
 
 
@@ -984,11 +998,31 @@ fn run_v86() {
                 None => default_disk_image(),
             };
             eprintln!(
-                "v86 wasip2: installing IDE disk ({} sectors / {} KiB)",
+                "v86 wasip2: installing IDE disk via storage boundary ({} sectors / {} KiB)",
                 disk.len() / 512,
                 disk.len() / 1024,
             );
-            v86_devices::ide::install_disk(disk);
+            {
+                let mut blob_store = storage::MemoryBlobStore::new();
+                let manifest = storage::import_raw_image(
+                    &disk, &mut blob_store, Default::default(),
+                ).expect("import disk image");
+                eprintln!(
+                    "v86 wasip2: disk image imported — ref={}",
+                    &manifest.image_ref[..30],
+                );
+                let image_data = storage::load_image_from_store(
+                    &manifest, &blob_store,
+                ).expect("load image from store");
+                let mut orch = storage::StorageOrchestrator::new(
+                    Box::new(blob_store),
+                );
+                orch.bind_machine(
+                    SUBSTRATE_MACHINE_ID,
+                    &manifest.image_ref,
+                    image_data,
+                ).expect("bind disk to machine");
+            }
 
             // Resolve firmware artifacts and run them through the
             // SeaBIOS provider.
