@@ -1548,6 +1548,12 @@ fn run_v86() {
                 }
                 _ => {}
             }
+            // Pump virtual clock during HLT idle — same fix as
+            // the restore loop.  Without this, the PIT never fires
+            // in jco because wall-clock deltas are sub-microsecond.
+            for _ in 0..8 {
+                v86_devices::clock::now_ms();
+            }
             v86_devices::uart::tick();
             v86_devices::tick_virtio(memory::mem8);
             for frame in v86_devices::net_bridge::tick() {
