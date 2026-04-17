@@ -2374,6 +2374,18 @@ fn set_stdin_nonblocking() {
 /// once per main_loop iteration.  Reads up to 64 bytes per call —
 /// enough to keep up with a human typist without starving the CPU.
 fn poll_stdin() {
+    // In browser/jco environments, fd_read on stdin blocks the
+    // entire WASM execution (no non-blocking IO support).  Skip
+    // it when V86_NO_STDIN is set — stdin delivery happens via
+    // the SharedArrayBuffer ring in loader.js instead.
+    static SKIP_FD_READ: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let skip = *SKIP_FD_READ.get_or_init(|| {
+        std::env::var("V86_NO_STDIN").is_ok()
+    });
+    if skip {
+        return;
+    }
+
     let mut buf = [0u8; 64];
     let iov = wasi::Iovec {
         buf: buf.as_mut_ptr(),
@@ -2381,7 +2393,7 @@ fn poll_stdin() {
     };
     let n = match unsafe { wasi::fd_read(0, &[iov]) } {
         Ok(n) => n,
-        Err(_) => return, // EAGAIN / EBADF / whatever — nothing to do
+        Err(_) => return,
     };
     if n > 0 {
         // Filter out null bytes — the browser stdin shim returns

@@ -156,6 +156,7 @@ async function doSnapshotRestore(entry) {
   await instantiateComponent({
     env: {
       V86_MODE: 'test',
+      V86_NO_STDIN: '1',
       V86_RESTORE_SNAPSHOT: `${machineId}/${snapshotId}`,
       V86_SNAPSHOT_DIR: '/snapshots',
     },
@@ -179,7 +180,7 @@ async function doColdBoot(entry) {
   terminal.writeln('')
 
   await instantiateComponent({
-    env: { V86_MODE: mode },
+    env: { V86_MODE: mode, V86_NO_STDIN: '1' },
     filesystem: files,
   }, t0)
 }
