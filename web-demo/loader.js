@@ -361,7 +361,17 @@ function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue, s
   rootDesc[symbolRscHandle] = rootFd
 
   return {
-    'wasi:cli/environment': { getEnvironment: () => Object.entries(envVars), getArguments: () => [], initialCwd: () => '/' },
+    'wasi:cli/environment': {
+      getEnvironment: () => {
+        // Inject V86_STDIN_SAB=1 when SAB ring is available so the
+        // component knows to check the SAB for stdin instead of fd_read.
+        const entries = Object.entries(envVars)
+        if (stdinRing) entries.push(['V86_STDIN_SAB', '1'])
+        return entries
+      },
+      getArguments: () => [],
+      initialCwd: () => '/',
+    },
     'wasi:cli/exit': { exit: s => console.log(`[v86] exit(${JSON.stringify(s)})`) },
     'wasi:cli/stdin': { getStdin: () => stdinStream },
     'wasi:cli/stdout': { getStdout: () => stdoutStream },
