@@ -2337,8 +2337,14 @@ fn poll_stdin() {
         Err(_) => return, // EAGAIN / EBADF / whatever — nothing to do
     };
     if n > 0 {
-        v86_devices::uart::push_rx(&buf[..n]);
-        v86_devices::virtio::console_push_rx(&buf[..n]);
+        // Filter out null bytes — the browser stdin shim returns
+        // 0x00 as a keepalive to prevent fd_read from returning
+        // EOF (which kills the shell).
+        let real: Vec<u8> = buf[..n].iter().copied().filter(|&b| b != 0).collect();
+        if !real.is_empty() {
+            v86_devices::uart::push_rx(&real);
+            v86_devices::virtio::console_push_rx(&real);
+        }
     }
 }
 
