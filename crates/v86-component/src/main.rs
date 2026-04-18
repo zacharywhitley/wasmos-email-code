@@ -22,6 +22,7 @@ mod block_restore;
 mod capture_contract;
 mod hotset_policy;
 mod lazy_memory;
+mod restore_surface;
 mod restore_telemetry;
 mod restore_timing;
 #[allow(dead_code)]
@@ -440,17 +441,49 @@ fn run_v86() {
         let disk_mgr = trust::DiskSnapshotManager::new(&snapshot_root);
         timer.end();
 
-        // R0.2b: Activation-first verification — verify only the
-        // activation manifest + CPU + device segments synchronously.
-        // Memory and storage segments are verified on-demand by
-        // the lazy providers (verify-before-hydrate).
+        // R1.1: Determine restore mode and print banner.
+        let restore_mode = restore_surface::RestoreMode::from_env();
+
+        // Read manifest for banner info.
+        let snap_dir = std::path::PathBuf::from(&snapshot_root)
+            .join(restore_machine_id)
+            .join(restore_snapshot_id);
+        let manifest_for_banner: Option<trust::snapshot_format::SnapshotManifest> =
+            std::fs::read_to_string(snap_dir.join("manifest.json"))
+                .ok()
+                .and_then(|json| serde_json::from_str(&json).ok());
+
+        if let Some(ref m) = manifest_for_banner {
+            let non_zero = m.segments.memory.iter()
+                .filter(|s| !s.path.is_empty())
+                .count() as u32;
+            let zero = m.segments.memory.iter()
+                .filter(|s| s.path.is_empty() && s.sha256.is_empty())
+                .count() as u32;
+            let digest_alg = m.segments.memory.iter()
+                .find(|s| !s.sha256.is_empty())
+                .and_then(|s| trust::types::DigestAlgorithm::from_digest_prefix(&s.sha256))
+                .map_or("unknown".to_string(), |a| a.as_str().to_string());
+
+            let info = restore_surface::SnapshotInfo {
+                snapshot_ref: restore_ref.clone(),
+                capture_class: m.flags.capture_class.clone(),
+                activation_safe: m.flags.activation_safe,
+                paging_enabled: m.flags.capture_class == "shell-ready",
+                digest_algorithm: digest_alg,
+                memory_chunks: non_zero,
+                zero_chunks: zero,
+                memory_bytes: m.machine_shape.memory_bytes,
+            };
+            restore_surface::print_restore_banner(&info, restore_mode);
+        }
+
+        // Activation-first verification.
         timer.begin("verify-activation-set");
         match disk_mgr.verify_activation_set(restore_machine_id, restore_snapshot_id) {
-            Ok(report) if report.valid => {
-                eprintln!("v86 wasip2: activation set verified (CPU + devices)");
-            }
+            Ok(report) if report.valid => {}
             Ok(report) => {
-                eprintln!("v86 wasip2: ACTIVATION VERIFICATION FAILURE:");
+                eprintln!("v86 restore: ACTIVATION VERIFICATION FAILURE:");
                 for m in &report.mismatches {
                     eprintln!("  {}", m);
                 }
@@ -506,18 +539,7 @@ fn run_v86() {
                     m.machine_shape.memory_bytes >> 20,
                     m.machine_shape.devices.len(),
                 );
-                if !m.flags.capture_class.is_empty() {
-                    eprintln!(
-                        "v86 wasip2: capture class: {} (activation-safe: {})",
-                        m.flags.capture_class, m.flags.activation_safe,
-                    );
-                    if !m.flags.activation_safe {
-                        eprintln!(
-                            "v86 wasip2: WARNING: snapshot is not activation-safe — \
-                             post-resume execution may fail due to unhydrated dependencies",
-                        );
-                    }
-                }
+                // (capture class and activation-safe shown in restore banner)
                 (mem_prov, blk_prov)
             }
             Err(e) => {
@@ -601,23 +623,27 @@ fn run_v86() {
         census.report();
 
         // Skip boot — go straight to the run loop.
-        unsafe {
-            let ip = *global_pointers::instruction_pointer;
-            let insns = *global_pointers::instruction_counter;
-            eprintln!(
-                "v86 wasip2: restored EIP={:#010x} insns={} — entering run loop",
-                ip, insns,
+        // R1.1: Print structured restore summary.
+        {
+            // Find the verify and hydrate span times.
+            let verify_us = timer.spans().iter()
+                .filter(|s| s.name == "verify-activation-set")
+                .map(|s| s.duration_us)
+                .sum::<u64>();
+            let hydrate_us = timer.spans().iter()
+                .filter(|s| s.name == "hot-page-prefetch")
+                .map(|s| s.duration_us)
+                .sum::<u64>();
+
+            restore_surface::print_restore_summary(
+                timer.wall_elapsed_us(),
+                timer.total_bytes(),
+                verify_us,
+                hydrate_us,
+                restore_mode,
+                false,
             );
         }
-
-        // Emit the restore latency report (total wall time = time-to-resume).
-        eprintln!(
-            "v86 restore-timing: time-to-resume: {:.2}ms  total bytes: {} ({:.1} KiB)",
-            timer.wall_elapsed_us() as f64 / 1000.0,
-            timer.total_bytes(),
-            timer.total_bytes() as f64 / 1024.0,
-        );
-        timer.report();
 
         // Run loop for restored machine.  Uses the same cycle limit
         // as the main boot path but defaults to u32::MAX (effectively
