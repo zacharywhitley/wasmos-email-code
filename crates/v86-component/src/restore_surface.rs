@@ -49,77 +49,86 @@ pub struct SnapshotInfo {
     pub memory_bytes: u64,
 }
 
+/// Print a box with lines padded to uniform width.
+fn print_box(title: &str, sections: &[Vec<String>]) {
+    // Collect all content lines and find max width.
+    let all_lines: Vec<&str> = std::iter::once(title)
+        .chain(sections.iter().flat_map(|s| s.iter().map(|l| l.as_str())))
+        .collect();
+    let max_content = all_lines.iter().map(|l| l.len()).max().unwrap_or(0);
+    let width = max_content + 2; // 1 space padding on each side
+
+    let h_bar: String = "─".repeat(width);
+    let prefix = "v86 restore: ";
+
+    eprintln!("{}┌{}┐", prefix, h_bar);
+    eprintln!("{}│ {:<w$} │", prefix, title, w = width - 2);
+
+    for (i, section) in sections.iter().enumerate() {
+        eprintln!("{}├{}┤", prefix, h_bar);
+        for line in section {
+            eprintln!("{}│ {:<w$} │", prefix, line, w = width - 2);
+        }
+        // No separator after last section.
+        let _ = i;
+    }
+
+    eprintln!("{}└{}┘", prefix, h_bar);
+}
+
 /// Print the restore banner at the start of restore.
-///
-/// This tells the user:
-///   - what snapshot is being restored
-///   - what class it is
-///   - what trust mode is active
-///   - what will be verified
-///   - what to expect
 pub fn print_restore_banner(
     info: &SnapshotInfo,
     mode: RestoreMode,
 ) {
-    eprintln!("v86 restore: ┌─────────────────────────────────────────────┐");
-    eprintln!("v86 restore: │ Snapshot Restore                            │");
-    eprintln!("v86 restore: ├─────────────────────────────────────────────┤");
-    eprintln!(
-        "v86 restore: │ snapshot:  {}",
-        info.snapshot_ref,
-    );
-    eprintln!(
-        "v86 restore: │ class:     {} {}",
-        info.capture_class,
-        if info.activation_safe { "(activation-safe)" } else { "(NOT activation-safe)" },
-    );
-    eprintln!(
-        "v86 restore: │ paging:    {}",
-        if info.paging_enabled { "enabled" } else { "disabled" },
-    );
-    eprintln!(
-        "v86 restore: │ digest:    {}",
-        info.digest_algorithm,
-    );
-    eprintln!(
-        "v86 restore: │ trust:     {}",
-        mode,
-    );
-    eprintln!(
-        "v86 restore: │ memory:    {} chunks ({} zero, {} MiB total)",
-        info.memory_chunks,
-        info.zero_chunks,
-        info.memory_bytes / (1024 * 1024),
-    );
-    eprintln!("v86 restore: ├─────────────────────────────────────────────┤");
+    let mut info_lines = vec![
+        format!("snapshot:  {}", info.snapshot_ref),
+        format!(
+            "class:     {} {}",
+            info.capture_class,
+            if info.activation_safe { "(activation-safe)" } else { "(NOT activation-safe)" },
+        ),
+        format!(
+            "paging:    {}",
+            if info.paging_enabled { "enabled" } else { "disabled" },
+        ),
+        format!("digest:    {}", info.digest_algorithm),
+        format!("trust:     {}", mode),
+        format!(
+            "memory:    {} chunks ({} zero, {} MiB total)",
+            info.memory_chunks,
+            info.zero_chunks,
+            info.memory_bytes / (1024 * 1024),
+        ),
+    ];
 
-    // Explain what will be verified.
+    let mut policy_lines = Vec::new();
     match mode {
         RestoreMode::Strict => {
-            eprintln!("v86 restore: │ verify:    ALL segments (activation + cold)");
+            policy_lines.push("verify:    ALL segments (activation + cold)".into());
             if info.paging_enabled {
-                eprintln!("v86 restore: │ hydrate:   eager full (paging requires it)");
+                policy_lines.push("hydrate:   eager full (paging requires it)".into());
             } else {
-                eprintln!("v86 restore: │ hydrate:   lazy T0/T1 + deferred T2");
+                policy_lines.push("hydrate:   lazy T0/T1 + deferred T2".into());
             }
         }
         RestoreMode::TrustedLocal => {
-            eprintln!("v86 restore: │ verify:    activation set ONLY (CPU + devices)");
-            eprintln!("v86 restore: │ trust:     cold memory loaded without hash check");
+            policy_lines.push("verify:    activation set ONLY (CPU + devices)".into());
+            policy_lines.push("trust:     cold memory loaded without hash check".into());
             if info.paging_enabled {
-                eprintln!("v86 restore: │ hydrate:   eager full (paging requires it)");
+                policy_lines.push("hydrate:   eager full (paging requires it)".into());
             } else {
-                eprintln!("v86 restore: │ hydrate:   lazy T0/T1 + deferred T2");
+                policy_lines.push("hydrate:   lazy T0/T1 + deferred T2".into());
             }
         }
     }
 
     if !info.activation_safe {
-        eprintln!("v86 restore: │ WARNING:   snapshot not activation-safe");
-        eprintln!("v86 restore: │            post-resume execution may fail");
+        info_lines.push("WARNING:   snapshot not activation-safe".into());
+        info_lines.push("           post-resume execution may fail".into());
     }
 
-    eprintln!("v86 restore: └─────────────────────────────────────────────┘");
+    print_box("Snapshot Restore", &[info_lines, policy_lines]);
 }
 
 /// Print the restore completion summary.
@@ -141,27 +150,20 @@ pub fn print_restore_summary(
         0.0
     };
 
-    eprintln!("v86 restore: ┌─────────────────────────────────────────────┐");
-    eprintln!("v86 restore: │ Restore Complete                            │");
-    eprintln!("v86 restore: ├─────────────────────────────────────────────┤");
-    eprintln!(
-        "v86 restore: │ time-to-resume:  {:.1}ms",
-        resume_ms,
-    );
-    eprintln!(
-        "v86 restore: │ verify:          {:.1}ms ({})",
-        verify_ms, mode,
-    );
-    eprintln!(
-        "v86 restore: │ hydrate:         {:.1}ms ({:.1} MiB @ {:.0} MiB/s)",
-        hydrate_ms, mib, throughput,
-    );
-    if stable {
-        eprintln!("v86 restore: │ status:          running");
-    } else {
-        eprintln!("v86 restore: │ status:          entering run loop");
-    }
-    eprintln!("v86 restore: └─────────────────────────────────────────────┘");
+    let lines = vec![
+        format!("time-to-resume:  {:.1}ms", resume_ms),
+        format!("verify:          {:.1}ms ({})", verify_ms, mode),
+        format!(
+            "hydrate:         {:.1}ms ({:.1} MiB @ {:.0} MiB/s)",
+            hydrate_ms, mib, throughput,
+        ),
+        format!(
+            "status:          {}",
+            if stable { "running" } else { "entering run loop" },
+        ),
+    ];
+
+    print_box("Restore Complete", &[lines]);
 }
 
 // ----------------------------------------------------------------
