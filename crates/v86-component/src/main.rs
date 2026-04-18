@@ -438,21 +438,24 @@ fn run_v86() {
         let disk_mgr = trust::DiskSnapshotManager::new(&snapshot_root);
         timer.end();
 
-        // Verify integrity before restore.
-        timer.begin("integrity-verify");
-        match disk_mgr.verify_snapshot(restore_machine_id, restore_snapshot_id) {
+        // R0.2b: Activation-first verification — verify only the
+        // activation manifest + CPU + device segments synchronously.
+        // Memory and storage segments are verified on-demand by
+        // the lazy providers (verify-before-hydrate).
+        timer.begin("verify-activation-set");
+        match disk_mgr.verify_activation_set(restore_machine_id, restore_snapshot_id) {
             Ok(report) if report.valid => {
-                eprintln!("v86 wasip2: snapshot integrity verified");
+                eprintln!("v86 wasip2: activation set verified (CPU + devices)");
             }
             Ok(report) => {
-                eprintln!("v86 wasip2: snapshot INTEGRITY FAILURE:");
+                eprintln!("v86 wasip2: ACTIVATION VERIFICATION FAILURE:");
                 for m in &report.mismatches {
                     eprintln!("  {}", m);
                 }
                 std::process::exit(1);
             }
             Err(e) => {
-                eprintln!("v86 wasip2: snapshot verify failed: {}", e);
+                eprintln!("v86 wasip2: activation verify failed: {}", e);
                 std::process::exit(1);
             }
         }
@@ -508,6 +511,10 @@ fn run_v86() {
                 std::process::exit(1);
             }
         };
+
+        // Mark T0 chunks as activation-verified (they were covered
+        // by the activation manifest's memory_state.digest).
+        mem_provider.mark_activation_verified();
 
         // Initialize restore telemetry.
         let mem_total = mem_provider.tier_counts();
@@ -675,6 +682,12 @@ fn run_v86() {
                                 e,
                             );
                             hydration_done = true;
+                            if mem_provider.is_tainted() {
+                                eprintln!(
+                                    "v86 restore: FAIL-STOP — machine tainted by verification failure"
+                                );
+                                break;
+                            }
                         }
                     }
                 }

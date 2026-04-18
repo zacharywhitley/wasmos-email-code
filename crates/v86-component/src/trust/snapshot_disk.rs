@@ -577,6 +577,57 @@ impl DiskSnapshotManager {
         })
     }
 
+    /// Verify only the activation-critical set: activation manifest,
+    /// CPU segments, and device segments.  Memory and storage
+    /// segments are deferred to verify-before-hydrate.
+    ///
+    /// Returns the same report structure as `verify_snapshot` but
+    /// only covers the activation-critical subset.
+    pub fn verify_activation_set(
+        &self,
+        machine_id: &str,
+        snapshot_id: &str,
+    ) -> Result<SnapshotVerifyReport, DiskSnapshotError> {
+        let snap_dir = self
+            .snapshot_root
+            .join(machine_id)
+            .join(snapshot_id);
+
+        // Verify activation manifest integrity first.
+        let activation = self.read_activation(&snap_dir)?;
+        if !Self::verify_activation(&activation) {
+            return Ok(SnapshotVerifyReport {
+                snapshot_id: snapshot_id.into(),
+                valid: false,
+                mismatches: vec![
+                    "activation manifest integrity root mismatch".into(),
+                ],
+            });
+        }
+
+        // Read the full manifest for segment paths.
+        let manifest = self.read_manifest(&snap_dir)?;
+        let mut mismatches = Vec::new();
+
+        // Verify CPU segments (activation-critical).
+        for seg in &manifest.segments.cpu {
+            self.verify_segment(&snap_dir, &seg.path, &seg.sha256, &mut mismatches)?;
+        }
+        // Verify device segments (activation-critical).
+        for seg in &manifest.segments.devices {
+            self.verify_segment(&snap_dir, &seg.path, &seg.sha256, &mut mismatches)?;
+        }
+
+        // Memory and storage segments are NOT verified here.
+        // They will be verified on-demand by the lazy providers.
+
+        Ok(SnapshotVerifyReport {
+            snapshot_id: snapshot_id.into(),
+            valid: mismatches.is_empty(),
+            mismatches,
+        })
+    }
+
     /// Restore CPU + memory state from a verified snapshot.
     ///
     /// # Safety

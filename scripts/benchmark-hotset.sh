@@ -5,15 +5,24 @@
 # collects telemetry from stderr, and produces a comparison table.
 #
 # Usage:
-#   scripts/benchmark-hotset.sh <snapshot-dir> <machine-id/snapshot-id>
+#   scripts/benchmark-hotset.sh <guest-snapshot-dir> <machine-id/snapshot-id>
 #
 # Example:
-#   scripts/benchmark-hotset.sh /tmp/snapshots m0/snap-m0-0001
+#   scripts/benchmark-hotset.sh /.bench-snapshots v86-machine/snap-v86-machine-0001
+#
+# Arguments:
+#   guest-snapshot-dir:  GUEST-visible path to snapshot root (relative to repo root mapped as /)
+#   restore-ref:         machine-id/snapshot-id to restore
 #
 # The script runs wasmtime with V86_MAX_CYCLES=5000 (short run) to
 # collect restore telemetry without waiting for full guest execution.
+# The guest may panic after resume if lazy memory leaves critical
+# pages unhydrated — this is expected and does not affect the
+# pre-resume telemetry.
 #
 # Output: TSV table to stdout with one row per policy combination.
+# All telemetry is extracted from pre-resume lines that are always
+# emitted before the run loop begins.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -25,10 +34,10 @@ if [[ ! -f "$WASM" ]]; then
 fi
 
 if [[ $# -lt 2 ]]; then
-    echo "Usage: $0 <snapshot-dir> <machine-id/snapshot-id>" >&2
+    echo "Usage: $0 <guest-snapshot-dir> <machine-id/snapshot-id>" >&2
     echo "" >&2
-    echo "  snapshot-dir:  directory containing the snapshot tree" >&2
-    echo "  restore-ref:   machine-id/snapshot-id to restore" >&2
+    echo "  guest-snapshot-dir:  guest-visible path (e.g. /.bench-snapshots)" >&2
+    echo "  restore-ref:         machine-id/snapshot-id to restore" >&2
     echo "" >&2
     echo "Memory policies:  bootstrap, cpu-state, cpu-state-plus-neighbors" >&2
     echo "Block policies:   first-2, first-4, boot-metadata" >&2
@@ -43,18 +52,20 @@ MEMORY_POLICIES=(bootstrap cpu-state cpu-state-plus-neighbors)
 BLOCK_POLICIES=(first-2 first-4 boot-metadata)
 
 RESULTS_DIR="$(mktemp -d)"
-trap 'rm -rf "$RESULTS_DIR"' EXIT
+echo "Raw logs: $RESULTS_DIR" >&2
 
 # Header
-printf "mem_policy\tblk_policy\ttime_to_resume_ms\tprefetch_chunks\tprefetch_bytes\thlt_chunks\thlt_bytes\tmem_state\tblk_state\n"
+printf "mem_policy\tblk_policy\tresume_ms\tt0\tt1\tt2\tzero\tprefetch_chunks\tprefetch_bytes\tverify_ms\thot_prefetch_ms\n"
 
 run_one() {
     local mem_policy="$1"
     local blk_policy="$2"
     local logfile="$RESULTS_DIR/${mem_policy}_${blk_policy}.log"
 
+    echo "  running: mem=$mem_policy blk=$blk_policy" >&2
+
     # Run with a short cycle limit to collect telemetry.
-    wasmtime run \
+    timeout 30 wasmtime run \
         -S http \
         -S inherit-network \
         --dir="$REPO_ROOT::/" \
@@ -67,37 +78,47 @@ run_one() {
         "$WASM" \
         2>"$logfile" || true
 
-    # Extract metrics from telemetry lines.
-    local time_to_resume
-    time_to_resume=$(grep 'time-to-resume:' "$logfile" | \
-        sed 's/.*time-to-resume: \([0-9.]*\)ms.*/\1/' || echo "N/A")
+    # Extract from pre-resume lines (always emitted before run loop).
 
-    local mem_prefetch_chunks mem_prefetch_bytes
-    mem_prefetch_chunks=$(grep 'v86 telemetry:   prefetch:' "$logfile" | \
-        head -1 | sed 's/.*prefetch: \([0-9]*\) chunks.*/\1/' || echo "0")
-    mem_prefetch_bytes=$(grep 'v86 telemetry:   prefetch:' "$logfile" | \
-        head -1 | sed 's/.* \([0-9]*\) bytes/\1/' || echo "0")
+    # time-to-resume: from "v86 restore-timing: time-to-resume: X.XXms"
+    local resume_ms
+    resume_ms=$(grep 'time-to-resume:' "$logfile" | \
+        sed 's/.*time-to-resume: \([0-9.]*\)ms.*/\1/' 2>/dev/null || echo "N/A")
 
-    local mem_hlt_chunks mem_hlt_bytes
-    mem_hlt_chunks=$(grep 'v86 telemetry:   hlt-idle:' "$logfile" | \
-        head -1 | sed 's/.*hlt-idle: \([0-9]*\) chunks.*/\1/' || echo "0")
-    mem_hlt_bytes=$(grep 'v86 telemetry:   hlt-idle:' "$logfile" | \
-        head -1 | sed 's/.* \([0-9]*\) bytes/\1/' || echo "0")
+    # Memory tiers: from "v86 restore: memory tiers — T0=X T1=Y T2=Z zero=W"
+    local t0 t1 t2 zero
+    local tier_line
+    tier_line=$(grep 'memory tiers' "$logfile" 2>/dev/null || echo "")
+    t0=$(echo "$tier_line" | sed 's/.*T0=\([0-9]*\).*/\1/' 2>/dev/null || echo "0")
+    t1=$(echo "$tier_line" | sed 's/.*T1=\([0-9]*\).*/\1/' 2>/dev/null || echo "0")
+    t2=$(echo "$tier_line" | sed 's/.*T2=\([0-9]*\).*/\1/' 2>/dev/null || echo "0")
+    zero=$(echo "$tier_line" | sed 's/.*zero=\([0-9]*\).*/\1/' 2>/dev/null || echo "0")
 
-    local mem_state
-    mem_state=$(grep 'v86 telemetry:   state:' "$logfile" | \
-        head -1 | sed 's/.*state: //' || echo "unknown")
+    # Hot prefetch: from "v86 restore: hot prefetch — T0: X chunks/Y bytes, T1: ..."
+    local prefetch_chunks prefetch_bytes
+    local prefetch_line
+    prefetch_line=$(grep 'hot prefetch' "$logfile" 2>/dev/null || echo "")
+    local t0_chunks t0_bytes t1_chunks t1_bytes
+    t0_chunks=$(echo "$prefetch_line" | sed 's/.*T0: \([0-9]*\) chunks.*/\1/' 2>/dev/null || echo "0")
+    t0_bytes=$(echo "$prefetch_line" | sed 's/.*T0: [0-9]* chunks\/\([0-9]*\) bytes.*/\1/' 2>/dev/null || echo "0")
+    t1_chunks=$(echo "$prefetch_line" | sed 's/.*T1: \([0-9]*\) chunks.*/\1/' 2>/dev/null || echo "0")
+    t1_bytes=$(echo "$prefetch_line" | sed 's/.*T1: [0-9]* chunks\/\([0-9]*\) bytes.*/\1/' 2>/dev/null || echo "0")
+    prefetch_chunks=$((t0_chunks + t1_chunks))
+    prefetch_bytes=$((t0_bytes + t1_bytes))
 
-    local blk_state
-    blk_state=$(grep 'v86 telemetry:   state:' "$logfile" | \
-        tail -1 | sed 's/.*state: //' || echo "N/A")
+    # Span timings: integrity-verify and hot-page-prefetch
+    local verify_ms hot_ms
+    verify_ms=$(grep 'integrity-verify' "$logfile" | \
+        sed 's/.*integrity-verify[[:space:]]*\([0-9.]*\)ms.*/\1/' 2>/dev/null || echo "N/A")
+    hot_ms=$(grep 'hot-page-prefetch' "$logfile" | \
+        sed 's/.*hot-page-prefetch[[:space:]]*\([0-9.]*\)ms.*/\1/' 2>/dev/null || echo "N/A")
 
-    printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" \
+    printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" \
         "$mem_policy" "$blk_policy" \
-        "$time_to_resume" \
-        "$mem_prefetch_chunks" "$mem_prefetch_bytes" \
-        "$mem_hlt_chunks" "$mem_hlt_bytes" \
-        "$mem_state" "$blk_state"
+        "$resume_ms" \
+        "$t0" "$t1" "$t2" "$zero" \
+        "$prefetch_chunks" "$prefetch_bytes" \
+        "$verify_ms" "$hot_ms"
 }
 
 # Run the matrix.
@@ -108,5 +129,4 @@ for mem_pol in "${MEMORY_POLICIES[@]}"; do
 done
 
 echo "" >&2
-echo "Benchmark complete. Raw logs in: $RESULTS_DIR" >&2
-echo "To keep logs, copy them before this script exits." >&2
+echo "Benchmark complete." >&2

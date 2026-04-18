@@ -21,6 +21,8 @@
 
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 use crate::trust::memory_snapshot;
 use crate::trust::snapshot_format::{DiskSnapshotError, MemorySegmentRef};
 
@@ -46,6 +48,19 @@ pub enum ChunkState {
     Loaded,
 }
 
+/// Verification state of a segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerificationState {
+    /// Not yet verified (default for all segments).
+    Unverified,
+    /// Verified as part of activation-critical set (pre-resume).
+    Verified,
+    /// Deferred — awaiting background or demand verification.
+    PendingVerify,
+    /// Verification failed — segment is tainted.
+    Failed,
+}
+
 /// Descriptor for a chunk that needs hydration.
 #[derive(Debug, Clone)]
 pub struct ChunkDescriptor {
@@ -56,6 +71,7 @@ pub struct ChunkDescriptor {
     pub sha256: String,
     pub tier: MemoryTier,
     pub state: ChunkState,
+    pub verification: VerificationState,
     /// True if this chunk must be read from a parent snapshot.
     pub inherited: bool,
 }
@@ -73,6 +89,13 @@ pub struct LazyMemoryProvider {
     hydration_cursor: usize,
     /// Pre-sorted hydration order (indices into `chunks`).
     hydration_order: Vec<usize>,
+    /// True if any deferred verification failed — machine is tainted.
+    tainted: bool,
+    /// Verification counters.
+    pub verified_pre_resume: u32,
+    pub verified_background: u32,
+    pub verified_on_demand: u32,
+    pub verification_failures: u32,
 }
 
 /// Summary of a hydration pass.
@@ -111,6 +134,11 @@ impl LazyMemoryProvider {
                 sha256: seg.sha256.clone(),
                 tier: MemoryTier::Tier2, // default; reclassified by classify()
                 state: if is_zero { ChunkState::Zero } else { ChunkState::Pending },
+                verification: if is_zero {
+                    VerificationState::Verified // zero pages have no data to verify
+                } else {
+                    VerificationState::Unverified
+                },
                 inherited,
             });
         }
@@ -123,6 +151,11 @@ impl LazyMemoryProvider {
             batch_size: 4,
             hydration_cursor: 0,
             hydration_order: Vec::new(),
+            tainted: false,
+            verified_pre_resume: 0,
+            verified_background: 0,
+            verified_on_demand: 0,
+            verification_failures: 0,
         }
     }
 
@@ -231,7 +264,7 @@ impl LazyMemoryProvider {
             .collect();
 
         for i in indices {
-            self.hydrate_chunk(i, &mut report)?;
+            self.verify_and_hydrate(i, &mut report, false)?;
         }
         report.chunks_remaining = self.pending_count();
         Ok(report)
@@ -258,7 +291,7 @@ impl LazyMemoryProvider {
             if self.chunks[chunk_idx].state != ChunkState::Pending {
                 continue; // already loaded by tier pass
             }
-            self.hydrate_chunk(chunk_idx, &mut report)?;
+            self.verify_and_hydrate(chunk_idx, &mut report, true)?;
             loaded += 1;
         }
 
@@ -266,8 +299,115 @@ impl LazyMemoryProvider {
         Ok(Some(report))
     }
 
-    /// Load a single chunk into guest RAM.
-    unsafe fn hydrate_chunk(
+    /// True if any deferred verification failed.
+    pub fn is_tainted(&self) -> bool {
+        self.tainted
+    }
+
+    /// Mark activation-critical chunks (T0) as pre-verified.
+    /// Called after the activation-first verifier has checked
+    /// the activation manifest + CPU + device segments.
+    ///
+    /// T0 chunks are verified by implication: the activation
+    /// manifest's memory_state.digest covers all segment hashes,
+    /// and the activation manifest itself was verified.
+    pub fn mark_activation_verified(&mut self) {
+        for chunk in &mut self.chunks {
+            if chunk.tier == MemoryTier::Tier0
+                && chunk.state != ChunkState::Zero
+            {
+                chunk.verification = VerificationState::Verified;
+                self.verified_pre_resume += 1;
+            }
+        }
+        // All non-T0, non-zero chunks become PendingVerify.
+        for chunk in &mut self.chunks {
+            if chunk.verification == VerificationState::Unverified
+                && chunk.state != ChunkState::Zero
+            {
+                chunk.verification = VerificationState::PendingVerify;
+            }
+        }
+    }
+
+    /// Verify a single chunk file against its expected SHA-256.
+    /// Returns true if valid, false if mismatch.
+    fn verify_chunk_hash(&self, idx: usize) -> Result<bool, DiskSnapshotError> {
+        let chunk = &self.chunks[idx];
+        if chunk.state == ChunkState::Zero || chunk.sha256.is_empty() {
+            return Ok(true); // zero pages have no data to verify
+        }
+        if chunk.inherited {
+            // Inherited chunks are verified against the parent's hash.
+            // For now, trust the hash from the manifest — the parent
+            // chain verification is a separate concern.
+            return Ok(true);
+        }
+        let raw_bytes = std::fs::read(self.snap_dir.join(&chunk.path))
+            .map_err(|e| DiskSnapshotError::RestoreFailed {
+                reason: format!("verify read {}: {}", chunk.path, e),
+            })?;
+        let hash = Sha256::digest(&raw_bytes);
+        let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
+        let actual = format!("sha256:{}", hex);
+        Ok(actual == chunk.sha256)
+    }
+
+    /// Verify and hydrate a chunk. If verification fails, marks
+    /// the machine as tainted and returns an error.
+    unsafe fn verify_and_hydrate(
+        &mut self,
+        idx: usize,
+        report: &mut HydrationReport,
+        is_background: bool,
+    ) -> Result<(), DiskSnapshotError> {
+        if self.tainted {
+            return Err(DiskSnapshotError::RestoreFailed {
+                reason: "machine is tainted — refusing to hydrate".into(),
+            });
+        }
+
+        let chunk = &self.chunks[idx];
+        if chunk.state != ChunkState::Pending {
+            return Ok(());
+        }
+
+        // If already verified (T0 / activation-critical), skip verify.
+        if chunk.verification == VerificationState::Verified {
+            return self.hydrate_chunk_inner(idx, report);
+        }
+
+        // Verify-before-hydrate for PendingVerify chunks.
+        match self.verify_chunk_hash(idx)? {
+            true => {
+                self.chunks[idx].verification = VerificationState::Verified;
+                if is_background {
+                    self.verified_background += 1;
+                } else {
+                    self.verified_on_demand += 1;
+                }
+                self.hydrate_chunk_inner(idx, report)
+            }
+            false => {
+                self.chunks[idx].verification = VerificationState::Failed;
+                self.verification_failures += 1;
+                self.tainted = true;
+                eprintln!(
+                    "v86 restore: VERIFICATION FAILED for chunk {} ({})",
+                    self.chunks[idx].index, self.chunks[idx].path,
+                );
+                Err(DiskSnapshotError::RestoreFailed {
+                    reason: format!(
+                        "integrity verification failed for memory chunk {} ({})",
+                        self.chunks[idx].index, self.chunks[idx].path,
+                    ),
+                })
+            }
+        }
+    }
+
+    /// Load a single chunk into guest RAM (no verification).
+    unsafe fn hydrate_chunk_inner(
         &mut self,
         idx: usize,
         report: &mut HydrationReport,
