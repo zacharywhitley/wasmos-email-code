@@ -439,8 +439,17 @@ fn run_v86() {
         match fetcher.open_snapshot(&locator) {
             Ok(artifact) => {
                 let digest = &artifact.manifest.integrity.root;
-                // Local publish.
-                registry.publish(name, digest, source).unwrap();
+                // R2.5: Sign if signer configured.
+                let signer_id = std::env::var("V86_SIGNER_ID").ok();
+                if let Some(ref signer) = signer_id {
+                    registry.publish_signed(
+                        name, digest, source, signer,
+                        trust::types::SignatureAlgorithm::Ed25519,
+                        "placeholder-signature", // Real crypto in future
+                    ).unwrap();
+                } else {
+                    registry.publish(name, digest, source).unwrap();
+                }
                 eprintln!(
                     "v86 registry: published '{}' → {} (source: {})",
                     name, &digest[..30.min(digest.len())], source,

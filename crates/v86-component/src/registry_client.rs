@@ -23,6 +23,12 @@ pub struct RemoteRegistry {
 pub struct RemoteAliasResponse {
     pub digest: String,
     pub source: String,
+    /// R2.5: Optional signature on the alias record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<crate::trust::signing::SignatureEntry>,
+    /// R2.5: Content digest that was signed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_digest: Option<String>,
 }
 
 impl RemoteRegistry {
@@ -162,6 +168,8 @@ mod tests {
         let resp = RemoteAliasResponse {
             digest: "blake3:abc123".into(),
             source: "http://example.com/snap".into(),
+            signature: None,
+            content_digest: None,
         };
         let json = serde_json::to_string(&resp).unwrap();
         let parsed: RemoteAliasResponse = serde_json::from_str(&json).unwrap();
