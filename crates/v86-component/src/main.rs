@@ -26,6 +26,7 @@ mod restore_surface;
 mod restore_telemetry;
 mod snapshot_artifact;
 mod snapshot_provenance;
+mod snapshot_transport;
 mod restore_timing;
 #[allow(dead_code)]
 mod v86_core_backend;
@@ -416,12 +417,43 @@ fn run_v86() {
     eprintln!("v86 wasip2: V86_MODE={}", mode);
 
     // ---- Snapshot inspect ----
-    // V86_INSPECT_SNAPSHOT=path prints snapshot metadata and
-    // restore decision matrix, then exits.
-    if let Ok(inspect_path) = std::env::var("V86_INSPECT_SNAPSHOT") {
-        let snap_dir = std::path::PathBuf::from(&inspect_path);
-        match snapshot_artifact::inspect_snapshot(&snap_dir) {
-            Ok(()) => {}
+    // V86_INSPECT_SNAPSHOT=<path-or-url> prints snapshot metadata
+    // and restore decision matrix, then exits.
+    if let Ok(inspect_ref) = std::env::var("V86_INSPECT_SNAPSHOT") {
+        let locator = snapshot_transport::SnapshotLocator::parse(&inspect_ref);
+        let mut fetcher = snapshot_transport::SnapshotFetcher::new();
+        match fetcher.open_snapshot(&locator) {
+            Ok(artifact) => {
+                let meta = artifact.metadata();
+                let decision = artifact.restore_decision();
+                let provenance = snapshot_provenance::SnapshotProvenance::load(
+                    &artifact.snapshot_dir,
+                );
+
+                eprintln!("=== Snapshot Inspection ===");
+                eprintln!();
+                eprintln!("{}", meta.summary());
+                eprintln!();
+                eprintln!("--- Provenance ---");
+                eprintln!("{}", provenance.summary());
+                eprintln!();
+                eprintln!("--- Restore Decision ---");
+                eprintln!("{}", decision.summary());
+                eprintln!();
+
+                if locator.is_remote() {
+                    snapshot_transport::print_transport_banner(
+                        &locator, &fetcher, "inspect (metadata only)",
+                    );
+                }
+
+                let output = serde_json::json!({
+                    "metadata": meta,
+                    "provenance": provenance,
+                    "restore_decision": decision,
+                });
+                println!("{}", serde_json::to_string_pretty(&output).unwrap_or_default());
+            }
             Err(e) => eprintln!("v86 inspect: error: {}", e),
         }
         return;
