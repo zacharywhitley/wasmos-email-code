@@ -17,6 +17,7 @@ mod substrate;
 mod trust;
 mod substrate_bridge;
 mod substrate_dispatch;
+mod activation_analysis;
 mod block_restore;
 mod hotset_policy;
 mod lazy_memory;
@@ -581,6 +582,11 @@ fn run_v86() {
         set_stdin_nonblocking();
         timer.end();
 
+        // R0.2c: Activation set ground truth analysis.
+        // Runs after CPU + T0 memory are restored, before run loop.
+        let census = unsafe { activation_analysis::analyze_activation_set() };
+        census.report();
+
         // Skip boot — go straight to the run loop.
         unsafe {
             let ip = *global_pointers::instruction_pointer;
@@ -619,6 +625,7 @@ fn run_v86() {
                 .map_or(true, |p| p.is_fully_hydrated());
             let mut block_batches: u32 = 0;
             let mut block_bytes: u64 = 0;
+            let mut access_trace = activation_analysis::RuntimeAccessTrace::new(200);
             for cycle in 0..restore_max {
                 // Pump clock aggressively before main_loop so its
                 // internal run_hardware_timers sees enough time
@@ -741,6 +748,14 @@ fn run_v86() {
 
                 let ip = *global_pointers::instruction_pointer;
                 let insns = *global_pointers::instruction_counter;
+
+                // R0.2c: record EIP for temporal access trace.
+                if !access_trace.is_full() {
+                    access_trace.record(cycle as u32, ip as u64);
+                    if access_trace.is_full() {
+                        access_trace.report();
+                    }
+                }
 
                 // Stuck detection — but skip HLT (normal idle).
                 // The guest HLTs waiting for PIT/UART interrupts;
