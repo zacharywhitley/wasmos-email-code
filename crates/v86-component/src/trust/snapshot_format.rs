@@ -262,6 +262,82 @@ impl Default for SnapshotFlags {
 }
 
 // ----------------------------------------------------------------
+// ActivationManifest
+// ----------------------------------------------------------------
+
+/// Compact restore entry root — the first and only object read on the
+/// critical restore path before CPU/memory/device sequencing begins.
+///
+/// Contains just enough information to bind restore: refs to each
+/// state category, integrity for the activation object itself, and
+/// optional forward pointers for future lazy-restore indices.
+///
+/// Materially smaller than the full [`SnapshotManifest`] because it
+/// carries refs (paths + hashes), not the full segment indices.
+#[derive(
+    Debug, Clone, PartialEq, Eq,
+    serde::Serialize, serde::Deserialize,
+)]
+pub struct ActivationManifest {
+    /// Schema version for the activation manifest format.
+    pub format_version: u32,
+    /// Snapshot identity.
+    pub snapshot_ref: String,
+    /// Machine identity.
+    pub machine_id: String,
+    /// Parent snapshot (for incremental chain walking).
+    pub parent_ref: Option<String>,
+    /// Hash of the machine shape descriptor (arch + memory + devices).
+    /// Restore can reject mismatches before loading any state.
+    pub machine_config_hash: String,
+    /// References to each state category — path + digest pairs.
+    pub cpu_state: ActivationStateRef,
+    pub memory_state: ActivationStateRef,
+    pub storage_state: ActivationStateRef,
+    pub device_state: ActivationStateRef,
+    /// Optional: block-level restore index for lazy block loading.
+    /// Populated by R0.1d or later; absent in R0.1b.
+    pub block_restore_index_ref: Option<String>,
+    /// Optional: memory page restore index for lazy page loading.
+    /// Populated by R0.1f or later; absent in R0.1b.
+    pub memory_restore_index_ref: Option<String>,
+    /// Optional: hot-set profile for prefetch hints.
+    pub hotset_profile_ref: Option<String>,
+    /// Integrity: SHA-256 over the concatenation of all state ref
+    /// digests, so the activation object can be verified independently.
+    pub integrity_root: String,
+    /// ISO-8601 creation timestamp.
+    pub created_at: String,
+}
+
+/// A reference to one state category's data within the snapshot.
+#[derive(
+    Debug, Clone, PartialEq, Eq,
+    serde::Serialize, serde::Deserialize,
+)]
+pub struct ActivationStateRef {
+    /// Number of segments in this category.
+    pub segment_count: u32,
+    /// Total bytes across all segments (before decompression).
+    pub total_bytes: u64,
+    /// Combined digest over all segment hashes in this category.
+    pub digest: String,
+}
+
+impl ActivationManifest {
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    pub fn from_json(s: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(s)
+    }
+}
+
+/// Current activation manifest format version.
+pub const ACTIVATION_FORMAT_VERSION: u32 = 1;
+
+// ----------------------------------------------------------------
 // SnapshotCreatePolicy
 // ----------------------------------------------------------------
 
@@ -513,5 +589,88 @@ mod tests {
         let json = serde_json::to_string(&r).unwrap();
         let parsed: SnapshotRef = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, r);
+    }
+
+    fn sample_activation() -> ActivationManifest {
+        ActivationManifest {
+            format_version: ACTIVATION_FORMAT_VERSION,
+            snapshot_ref: "snap-001".into(),
+            machine_id: "m0".into(),
+            parent_ref: None,
+            machine_config_hash: "sha256:config-hash".into(),
+            cpu_state: ActivationStateRef {
+                segment_count: 2,
+                total_bytes: 8192,
+                digest: "sha256:cpu-digest".into(),
+            },
+            memory_state: ActivationStateRef {
+                segment_count: 64,
+                total_bytes: 50 * 1024 * 1024,
+                digest: "sha256:mem-digest".into(),
+            },
+            storage_state: ActivationStateRef {
+                segment_count: 0,
+                total_bytes: 0,
+                digest: "sha256:stor-digest".into(),
+            },
+            device_state: ActivationStateRef {
+                segment_count: 6,
+                total_bytes: 2048,
+                digest: "sha256:dev-digest".into(),
+            },
+            block_restore_index_ref: None,
+            memory_restore_index_ref: None,
+            hotset_profile_ref: None,
+            integrity_root: "sha256:activation-root".into(),
+            created_at: "2026-04-17T12:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn activation_manifest_json_roundtrip() {
+        let a = sample_activation();
+        let json = a.to_json().unwrap();
+        assert!(json.contains("\"snap-001\""));
+        assert!(json.contains("\"m0\""));
+        let parsed = ActivationManifest::from_json(&json).unwrap();
+        assert_eq!(parsed, a);
+    }
+
+    #[test]
+    fn activation_manifest_format_version() {
+        let a = sample_activation();
+        assert_eq!(a.format_version, ACTIVATION_FORMAT_VERSION);
+    }
+
+    #[test]
+    fn activation_manifest_optional_fields_absent() {
+        let a = sample_activation();
+        assert!(a.block_restore_index_ref.is_none());
+        assert!(a.memory_restore_index_ref.is_none());
+        assert!(a.hotset_profile_ref.is_none());
+    }
+
+    #[test]
+    fn activation_manifest_with_parent() {
+        let mut a = sample_activation();
+        a.parent_ref = Some("snap-000".into());
+        let json = a.to_json().unwrap();
+        assert!(json.contains("snap-000"));
+        let parsed = ActivationManifest::from_json(&json).unwrap();
+        assert_eq!(parsed.parent_ref, Some("snap-000".into()));
+    }
+
+    #[test]
+    fn activation_manifest_smaller_than_snapshot_manifest() {
+        let snap = sample_manifest();
+        let act = sample_activation();
+        let snap_json = snap.to_json().unwrap();
+        let act_json = act.to_json().unwrap();
+        assert!(
+            act_json.len() < snap_json.len(),
+            "activation ({}) should be smaller than snapshot ({})",
+            act_json.len(),
+            snap_json.len(),
+        );
     }
 }

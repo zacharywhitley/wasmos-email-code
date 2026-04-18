@@ -17,6 +17,11 @@ mod substrate;
 mod trust;
 mod substrate_bridge;
 mod substrate_dispatch;
+mod block_restore;
+mod hotset_policy;
+mod lazy_memory;
+mod restore_telemetry;
+mod restore_timing;
 #[allow(dead_code)]
 mod v86_core_backend;
 
@@ -412,6 +417,9 @@ fn run_v86() {
     // fidelity gate path — a restored machine must be indistinguishable
     // from the pre-snapshot machine.
     if let Ok(restore_ref) = std::env::var("V86_RESTORE_SNAPSHOT") {
+        let mut timer = restore_timing::RestoreTimer::new();
+
+        timer.begin("env-resolve");
         let snapshot_root = std::env::var("V86_SNAPSHOT_DIR")
             .unwrap_or_else(|_| "/snapshots".into());
         let parts: Vec<&str> = restore_ref.splitn(2, '/').collect();
@@ -428,8 +436,10 @@ fn run_v86() {
             restore_machine_id, restore_snapshot_id,
         );
         let disk_mgr = trust::DiskSnapshotManager::new(&snapshot_root);
+        timer.end();
 
         // Verify integrity before restore.
+        timer.begin("integrity-verify");
         match disk_mgr.verify_snapshot(restore_machine_id, restore_snapshot_id) {
             Ok(report) if report.valid => {
                 eprintln!("v86 wasip2: snapshot integrity verified");
@@ -446,8 +456,23 @@ fn run_v86() {
                 std::process::exit(1);
             }
         }
+        timer.end();
 
-        // Restore CPU + memory + all device state.
+        // Select hot-set policies (configurable via env for A/B comparison).
+        let mem_policy = std::env::var("V86_HOTSET_MEMORY")
+            .ok()
+            .and_then(|s| hotset_policy::MemoryHotSetPolicy::from_name(&s))
+            .unwrap_or(hotset_policy::MemoryHotSetPolicy::CpuState);
+        let blk_policy = std::env::var("V86_HOTSET_BLOCK")
+            .ok()
+            .and_then(|s| hotset_policy::BlockHotSetPolicy::from_name(&s))
+            .unwrap_or(hotset_policy::BlockHotSetPolicy::BootMetadata);
+        eprintln!(
+            "v86 wasip2: hot-set policies — memory={} block={}",
+            mem_policy.name(), blk_policy.name(),
+        );
+
+        // Restore CPU + memory + all device state (timed internally).
         let mut cmos_l = trust::device_wrappers::CmosSnapshotAdapter;
         let mut pit_l = trust::device_wrappers::PitSnapshotAdapter;
         let mut uart_l = trust::device_wrappers::UartSnapshotAdapter;
@@ -458,34 +483,96 @@ fn run_v86() {
             &mut cmos_l, &mut pit_l, &mut uart_l,
             &mut pci_l, &mut ide_l, &mut ne2k_l,
         ];
-        let manifest = unsafe {
-            disk_mgr.restore_snapshot(
+        let restore_result = unsafe {
+            disk_mgr.restore_snapshot_timed(
                 restore_machine_id,
                 restore_snapshot_id,
                 &mut loader_refs,
+                &mut timer,
+                mem_policy,
+                blk_policy,
             )
         };
-        match manifest {
-            Ok(m) => {
+        let (mut mem_provider, mut block_provider) = match restore_result {
+            Ok((m, mem_prov, blk_prov)) => {
                 eprintln!(
                     "v86 wasip2: restored — {} vCPU, {} MiB RAM, {} devices",
                     m.machine_shape.vcpu_count,
                     m.machine_shape.memory_bytes >> 20,
                     m.machine_shape.devices.len(),
                 );
+                (mem_prov, blk_prov)
             }
             Err(e) => {
                 eprintln!("v86 wasip2: restore failed: {}", e);
                 std::process::exit(1);
             }
+        };
+
+        // Initialize restore telemetry.
+        let mem_total = mem_provider.tier_counts();
+        let blk_total = block_provider.as_ref().map_or(0, |p| {
+            p.pending_count() + if p.is_fully_hydrated() { 0 } else { 0 }
+        });
+        let mut telemetry = restore_telemetry::RestoreTelemetry::new(
+            mem_total.0 + mem_total.1 + mem_total.2 + mem_total.3,
+            block_provider.as_ref().map_or(0, |_| blk_total),
+        );
+        telemetry.memory_policy = mem_policy.name().into();
+        telemetry.block_policy = blk_policy.name().into();
+        // Record prefetch stats from the providers.
+        let (t0, t1, _t2, zero) = mem_provider.tier_counts();
+        // T0+T1 were prefetched, zero were zero-filled.
+        // Count how many T0+T1 are already loaded (non-pending).
+        let mem_prefetched = mem_total.0 + mem_total.1 + mem_total.2 + mem_total.3
+            - mem_provider.pending_count() - zero;
+        for _ in 0..mem_prefetched {
+            telemetry.memory.record_fetch(
+                restore_telemetry::FetchContext::Prefetch,
+                restore_telemetry::ProviderSource::Current,
+                // Approximate: 1 MiB per chunk.
+                1024 * 1024,
+            );
+        }
+        telemetry.memory.record_zero_fills(zero);
+        telemetry.memory.transition_to(
+            restore_telemetry::HydrationState::MinimallyResumable,
+        );
+        if mem_provider.pending_count() == 0 {
+            telemetry.memory.transition_to(
+                restore_telemetry::HydrationState::FullyHydrated,
+            );
+        } else {
+            telemetry.memory.transition_to(
+                restore_telemetry::HydrationState::OperationallyWarm,
+            );
+        }
+
+        if let Some(ref provider) = block_provider {
+            let blk_loaded = telemetry.block.total_chunks - provider.pending_count();
+            for _ in 0..blk_loaded {
+                telemetry.block.record_fetch(
+                    restore_telemetry::FetchContext::Prefetch,
+                    restore_telemetry::ProviderSource::Current,
+                    64 * 1024,
+                );
+            }
+            telemetry.block.transition_to(
+                restore_telemetry::HydrationState::MinimallyResumable,
+            );
         }
 
         // Reset the virtual clock to match the instruction counter
         // from the snapshot.  Without this, the PIT timer's
         // start_time_ms (set during boot) is unreachable because
         // the clock starts at 0 after restore.
+        timer.begin("clock-reset");
         v86_devices::clock::reset_from_pit();
+        timer.end();
+
+        timer.begin("stdin-setup");
         set_stdin_nonblocking();
+        timer.end();
 
         // Skip boot — go straight to the run loop.
         unsafe {
@@ -496,6 +583,15 @@ fn run_v86() {
                 ip, insns,
             );
         }
+
+        // Emit the restore latency report (total wall time = time-to-resume).
+        eprintln!(
+            "v86 restore-timing: time-to-resume: {:.2}ms  total bytes: {} ({:.1} KiB)",
+            timer.wall_elapsed_us() as f64 / 1000.0,
+            timer.total_bytes(),
+            timer.total_bytes() as f64 / 1024.0,
+        );
+        timer.report();
 
         // Run loop for restored machine.  Uses the same cycle limit
         // as the main boot path but defaults to u32::MAX (effectively
@@ -509,6 +605,13 @@ fn run_v86() {
             let mut last_ip: i32 = -1;
             let mut last_insns: u32 = 0;
             let mut stuck_cycles: u32 = 0;
+            let mut hydration_done = mem_provider.is_fully_hydrated();
+            let mut hydration_batches: u32 = 0;
+            let mut hydration_bytes: u64 = 0;
+            let mut block_hydration_done = block_provider.as_ref()
+                .map_or(true, |p| p.is_fully_hydrated());
+            let mut block_batches: u32 = 0;
+            let mut block_bytes: u64 = 0;
             for cycle in 0..restore_max {
                 // Pump clock aggressively before main_loop so its
                 // internal run_hardware_timers sees enough time
@@ -532,13 +635,103 @@ fn run_v86() {
                     v86_devices::uart::push_rx(b"\n");
                 }
 
+                // Background memory hydration: load cold pages
+                // during HLT idle windows when the guest is waiting
+                // for interrupts.  This amortizes the remaining
+                // memory restore cost across idle time.
+                let in_hlt = *global_pointers::in_hlt;
+                if !hydration_done && in_hlt {
+                    match mem_provider.hydrate_next_batch() {
+                        Ok(Some(report)) => {
+                            hydration_batches += 1;
+                            hydration_bytes += report.bytes_loaded;
+                            for _ in 0..report.chunks_loaded {
+                                telemetry.memory.record_fetch(
+                                    restore_telemetry::FetchContext::HltIdle,
+                                    restore_telemetry::ProviderSource::Current,
+                                    report.bytes_loaded as u64 / report.chunks_loaded.max(1) as u64,
+                                );
+                            }
+                            if mem_provider.is_fully_hydrated() {
+                                hydration_done = true;
+                                telemetry.memory.transition_to(
+                                    restore_telemetry::HydrationState::FullyHydrated,
+                                );
+                                eprintln!(
+                                    "v86 restore: memory hydration complete — {} batches, {} bytes",
+                                    hydration_batches, hydration_bytes,
+                                );
+                            }
+                        }
+                        Ok(None) => {
+                            hydration_done = true;
+                            telemetry.memory.transition_to(
+                                restore_telemetry::HydrationState::FullyHydrated,
+                            );
+                        }
+                        Err(e) => {
+                            eprintln!(
+                                "v86 restore: memory hydration error: {}",
+                                e,
+                            );
+                            hydration_done = true;
+                        }
+                    }
+                }
+
+                // Background block hydration: load cold storage
+                // chunks during HLT idle.
+                if !block_hydration_done && in_hlt {
+                    if let Some(ref mut provider) = block_provider {
+                        match provider.hydrate_next_batch() {
+                            Ok(Some(report)) => {
+                                block_batches += 1;
+                                block_bytes += report.bytes_loaded;
+                                for _ in 0..report.chunks_loaded {
+                                    telemetry.block.record_fetch(
+                                        restore_telemetry::FetchContext::HltIdle,
+                                        restore_telemetry::ProviderSource::Current,
+                                        report.bytes_loaded as u64 / report.chunks_loaded.max(1) as u64,
+                                    );
+                                }
+                                if provider.is_fully_hydrated() {
+                                    block_hydration_done = true;
+                                    telemetry.block.transition_to(
+                                        restore_telemetry::HydrationState::FullyHydrated,
+                                    );
+                                    eprintln!(
+                                        "v86 restore: block hydration complete — {} batches, {} bytes",
+                                        block_batches, block_bytes,
+                                    );
+                                } else {
+                                    telemetry.block.transition_to(
+                                        restore_telemetry::HydrationState::OperationallyWarm,
+                                    );
+                                }
+                            }
+                            Ok(None) => {
+                                block_hydration_done = true;
+                                telemetry.block.transition_to(
+                                    restore_telemetry::HydrationState::FullyHydrated,
+                                );
+                            }
+                            Err(e) => {
+                                eprintln!(
+                                    "v86 restore: block hydration error: {}",
+                                    e,
+                                );
+                                block_hydration_done = true;
+                            }
+                        }
+                    }
+                }
+
                 let ip = *global_pointers::instruction_pointer;
                 let insns = *global_pointers::instruction_counter;
 
                 // Stuck detection — but skip HLT (normal idle).
                 // The guest HLTs waiting for PIT/UART interrupts;
                 // that's not a wedge, it's the idle loop.
-                let in_hlt = *global_pointers::in_hlt;
                 if ip == last_ip && insns == last_insns && !in_hlt {
                     stuck_cycles += 1;
                     if stuck_cycles >= STUCK_CYCLE_LIMIT {
@@ -566,6 +759,9 @@ fn run_v86() {
                 }
             }
         }
+
+        // Emit restore telemetry report.
+        telemetry.report();
         return;
     }
 

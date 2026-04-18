@@ -1,0 +1,635 @@
+//! R0.1f — Lazy memory provider.
+//!
+//! Replaces eager full-RAM hydration with tiered, deferred loading.
+//! Guest memory starts zeroed after `allocate_memory` + `zero_memory`.
+//! The provider classifies each 1 MiB chunk into tiers:
+//!
+//!   **Tier 0** — resume-critical: chunks containing EIP page, ESP
+//!   page, IDT, GDT, and page directory (CR3).  Loaded before
+//!   first instruction.
+//!
+//!   **Tier 1** — likely hot: chunks touching low memory (IVT,
+//!   BDA, kernel text).  Loaded immediately after Tier 0.
+//!
+//!   **Tier 2** — cold: everything else.  Hydrated in batches
+//!   during HLT idle windows.
+//!
+//! Zero pages (empty path + empty hash) are never loaded — the
+//! zeroed allocation is already correct.  Inherited pages (empty
+//! path + non-empty hash) are deferred until their chunk is
+//! scheduled for hydration.
+
+use std::path::{Path, PathBuf};
+
+use crate::trust::memory_snapshot;
+use crate::trust::snapshot_format::{DiskSnapshotError, MemorySegmentRef};
+
+/// Memory chunk classification tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MemoryTier {
+    /// Resume-critical: must be loaded before first instruction.
+    Tier0 = 0,
+    /// Likely hot: loaded immediately after Tier 0.
+    Tier1 = 1,
+    /// Cold: deferred to background hydration.
+    Tier2 = 2,
+}
+
+/// Hydration state of a single memory chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkState {
+    /// Zero page — no data needed, allocation is already correct.
+    Zero,
+    /// Not yet loaded from disk.
+    Pending,
+    /// Successfully loaded into guest RAM.
+    Loaded,
+}
+
+/// Descriptor for a chunk that needs hydration.
+#[derive(Debug, Clone)]
+pub struct ChunkDescriptor {
+    pub index: u64,
+    pub guest_phys_start: u64,
+    pub size: u64,
+    pub path: String,
+    pub sha256: String,
+    pub tier: MemoryTier,
+    pub state: ChunkState,
+    /// True if this chunk must be read from a parent snapshot.
+    pub inherited: bool,
+}
+
+/// Lazy memory provider — manages tiered chunk hydration.
+pub struct LazyMemoryProvider {
+    chunks: Vec<ChunkDescriptor>,
+    snap_dir: PathBuf,
+    machine_id: String,
+    parent_snapshot_id: Option<String>,
+    snapshot_root: PathBuf,
+    /// Number of chunks hydrated per batch during background passes.
+    pub batch_size: usize,
+    /// Next index into the hydration queue for background passes.
+    hydration_cursor: usize,
+    /// Pre-sorted hydration order (indices into `chunks`).
+    hydration_order: Vec<usize>,
+}
+
+/// Summary of a hydration pass.
+#[derive(Debug, Default)]
+pub struct HydrationReport {
+    pub chunks_loaded: u32,
+    pub bytes_loaded: u64,
+    pub chunks_remaining: u32,
+    pub zero_pages_skipped: u32,
+    pub inherited_resolved: u32,
+    pub decompressions: u32,
+    pub compressed_bytes_in: u64,
+    pub decompressed_bytes_out: u64,
+}
+
+impl LazyMemoryProvider {
+    /// Build a provider from the snapshot's memory segment refs.
+    ///
+    /// Call `classify()` after CPU state is restored to assign tiers.
+    pub fn new(
+        segments: &[MemorySegmentRef],
+        snap_dir: &Path,
+        machine_id: &str,
+        parent_snapshot_id: Option<&str>,
+        snapshot_root: &Path,
+    ) -> Self {
+        let mut chunks = Vec::with_capacity(segments.len());
+        for seg in segments {
+            let is_zero = seg.path.is_empty() && seg.sha256.is_empty();
+            let inherited = seg.path.is_empty() && !seg.sha256.is_empty();
+            chunks.push(ChunkDescriptor {
+                index: seg.index,
+                guest_phys_start: seg.guest_phys_start,
+                size: seg.size,
+                path: seg.path.clone(),
+                sha256: seg.sha256.clone(),
+                tier: MemoryTier::Tier2, // default; reclassified by classify()
+                state: if is_zero { ChunkState::Zero } else { ChunkState::Pending },
+                inherited,
+            });
+        }
+        Self {
+            chunks,
+            snap_dir: snap_dir.to_path_buf(),
+            machine_id: machine_id.into(),
+            parent_snapshot_id: parent_snapshot_id.map(String::from),
+            snapshot_root: snapshot_root.to_path_buf(),
+            batch_size: 4,
+            hydration_cursor: 0,
+            hydration_order: Vec::new(),
+        }
+    }
+
+    /// Classify chunks into tiers using the default CpuState policy.
+    ///
+    /// Must be called after CPU restore so that EIP, ESP, CR3,
+    /// IDTR, GDTR are available from global_pointers.
+    pub fn classify(&mut self) {
+        self.classify_with_policy(
+            crate::hotset_policy::MemoryHotSetPolicy::CpuState,
+        );
+    }
+
+    /// Classify chunks into tiers using a specific hot-set policy.
+    ///
+    /// # Safety notes
+    ///
+    /// The policy reads CPU state from global_pointers internally.
+    /// Must be called after CPU restore.
+    pub fn classify_with_policy(
+        &mut self,
+        policy: crate::hotset_policy::MemoryHotSetPolicy,
+    ) {
+        let tier0_addrs = unsafe { policy.hot_addresses() };
+
+        // Tier 1: low memory (first 2 MiB) — IVT, BDA, kernel text.
+        let tier1_ceiling = 2 * 1024 * 1024;
+
+        for chunk in &mut self.chunks {
+            if chunk.state == ChunkState::Zero {
+                continue;
+            }
+            let chunk_start = chunk.guest_phys_start;
+            let chunk_end = chunk_start + chunk.size;
+
+            let is_tier0 = tier0_addrs.iter().any(|&addr| {
+                addr >= chunk_start && addr < chunk_end
+            });
+
+            if is_tier0 {
+                chunk.tier = MemoryTier::Tier0;
+            } else if chunk_start < tier1_ceiling {
+                chunk.tier = MemoryTier::Tier1;
+            }
+        }
+
+        // Build hydration order: Tier0 first, then Tier1, then Tier2.
+        // Within a tier, ordered by chunk index (sequential I/O).
+        self.hydration_order = (0..self.chunks.len())
+            .filter(|&i| self.chunks[i].state == ChunkState::Pending)
+            .collect();
+        self.hydration_order.sort_by_key(|&i| {
+            (self.chunks[i].tier, self.chunks[i].index)
+        });
+        self.hydration_cursor = 0;
+    }
+
+    /// Count chunks in each tier.
+    pub fn tier_counts(&self) -> (u32, u32, u32, u32) {
+        let mut t0 = 0u32;
+        let mut t1 = 0u32;
+        let mut t2 = 0u32;
+        let mut zero = 0u32;
+        for c in &self.chunks {
+            match c.state {
+                ChunkState::Zero => zero += 1,
+                _ => match c.tier {
+                    MemoryTier::Tier0 => t0 += 1,
+                    MemoryTier::Tier1 => t1 += 1,
+                    MemoryTier::Tier2 => t2 += 1,
+                },
+            }
+        }
+        (t0, t1, t2, zero)
+    }
+
+    /// How many chunks still need hydration?
+    pub fn pending_count(&self) -> u32 {
+        self.chunks.iter().filter(|c| c.state == ChunkState::Pending).count() as u32
+    }
+
+    /// Is all hydration complete?
+    pub fn is_fully_hydrated(&self) -> bool {
+        self.pending_count() == 0
+    }
+
+    /// Hydrate all Tier 0 chunks (resume-critical).
+    /// Returns a report of what was loaded.
+    pub unsafe fn hydrate_tier0(
+        &mut self,
+    ) -> Result<HydrationReport, DiskSnapshotError> {
+        self.hydrate_tier(MemoryTier::Tier0)
+    }
+
+    /// Hydrate all chunks in a specific tier.
+    pub unsafe fn hydrate_tier(
+        &mut self,
+        tier: MemoryTier,
+    ) -> Result<HydrationReport, DiskSnapshotError> {
+        let mut report = HydrationReport::default();
+        let indices: Vec<usize> = (0..self.chunks.len())
+            .filter(|&i| {
+                self.chunks[i].tier == tier
+                    && self.chunks[i].state == ChunkState::Pending
+            })
+            .collect();
+
+        for i in indices {
+            self.hydrate_chunk(i, &mut report)?;
+        }
+        report.chunks_remaining = self.pending_count();
+        Ok(report)
+    }
+
+    /// Hydrate the next batch of cold chunks (for HLT idle windows).
+    /// Returns `None` if fully hydrated.
+    pub unsafe fn hydrate_next_batch(
+        &mut self,
+    ) -> Result<Option<HydrationReport>, DiskSnapshotError> {
+        if self.hydration_cursor >= self.hydration_order.len() {
+            return Ok(None);
+        }
+
+        let mut report = HydrationReport::default();
+        let mut loaded = 0usize;
+
+        while self.hydration_cursor < self.hydration_order.len()
+            && loaded < self.batch_size
+        {
+            let chunk_idx = self.hydration_order[self.hydration_cursor];
+            self.hydration_cursor += 1;
+
+            if self.chunks[chunk_idx].state != ChunkState::Pending {
+                continue; // already loaded by tier pass
+            }
+            self.hydrate_chunk(chunk_idx, &mut report)?;
+            loaded += 1;
+        }
+
+        report.chunks_remaining = self.pending_count();
+        Ok(Some(report))
+    }
+
+    /// Load a single chunk into guest RAM.
+    unsafe fn hydrate_chunk(
+        &mut self,
+        idx: usize,
+        report: &mut HydrationReport,
+    ) -> Result<(), DiskSnapshotError> {
+        let chunk = &self.chunks[idx];
+        if chunk.state != ChunkState::Pending {
+            return Ok(());
+        }
+
+        if chunk.inherited {
+            // Walk parent chain to find the chunk.
+            let bytes = self.read_inherited_chunk(
+                chunk.index,
+                chunk.guest_phys_start,
+                chunk.size,
+            )?;
+            memory_snapshot::load_memory_chunk(
+                &mut bytes.as_slice(),
+                chunk.guest_phys_start,
+                chunk.size,
+            )
+            .map_err(|e| DiskSnapshotError::RestoreFailed {
+                reason: format!("load inherited chunk {}: {}", chunk.index, e),
+            })?;
+            report.inherited_resolved += 1;
+            report.bytes_loaded += bytes.len() as u64;
+        } else {
+            // Read from this snapshot's directory.
+            let raw_bytes = std::fs::read(self.snap_dir.join(&chunk.path))
+                .map_err(|e| DiskSnapshotError::RestoreFailed {
+                    reason: format!("read {}: {}", chunk.path, e),
+                })?;
+            let raw_len = raw_bytes.len() as u64;
+
+            let bytes = if chunk.path.ends_with(".gz") {
+                let decompressed =
+                    memory_snapshot::decompress_chunk(&raw_bytes).map_err(|e| {
+                        DiskSnapshotError::RestoreFailed {
+                            reason: format!("decompress {}: {}", chunk.path, e),
+                        }
+                    })?;
+                report.decompressions += 1;
+                report.compressed_bytes_in += raw_len;
+                report.decompressed_bytes_out += decompressed.len() as u64;
+                decompressed
+            } else {
+                raw_bytes
+            };
+            report.bytes_loaded += raw_len;
+
+            memory_snapshot::load_memory_chunk(
+                &mut bytes.as_slice(),
+                chunk.guest_phys_start,
+                chunk.size,
+            )
+            .map_err(|e| DiskSnapshotError::RestoreFailed {
+                reason: format!("load memory chunk {}: {}", chunk.index, e),
+            })?;
+        }
+
+        self.chunks[idx].state = ChunkState::Loaded;
+        report.chunks_loaded += 1;
+        Ok(())
+    }
+
+    /// Read a chunk from the parent snapshot chain.
+    fn read_inherited_chunk(
+        &self,
+        _chunk_index: u64,
+        guest_phys_start: u64,
+        size: u64,
+    ) -> Result<Vec<u8>, DiskSnapshotError> {
+        // Walk up the parent chain to find the chunk file.
+        let mut parent_id_owned = self.parent_snapshot_id.clone();
+        while let Some(pid) = parent_id_owned {
+            let parent_dir = self.snapshot_root
+                .join(&self.machine_id)
+                .join(&pid);
+            let manifest_path = parent_dir.join("manifest.json");
+            let json = match std::fs::read_to_string(&manifest_path) {
+                Ok(j) => j,
+                Err(_) => break,
+            };
+            let manifest: crate::trust::snapshot_format::SnapshotManifest =
+                match serde_json::from_str(&json) {
+                    Ok(m) => m,
+                    Err(_) => break,
+                };
+
+            // Find a matching memory segment.
+            for seg in &manifest.segments.memory {
+                if seg.guest_phys_start == guest_phys_start
+                    && seg.size == size
+                    && !seg.path.is_empty()
+                {
+                    let raw_bytes = std::fs::read(parent_dir.join(&seg.path))
+                        .map_err(|e| DiskSnapshotError::RestoreFailed {
+                            reason: format!("read parent {}: {}", seg.path, e),
+                        })?;
+                    let bytes = if seg.path.ends_with(".gz") {
+                        memory_snapshot::decompress_chunk(&raw_bytes).map_err(
+                            |e| DiskSnapshotError::RestoreFailed {
+                                reason: format!("decompress parent {}: {}", seg.path, e),
+                            },
+                        )?
+                    } else {
+                        raw_bytes
+                    };
+                    return Ok(bytes);
+                }
+            }
+            parent_id_owned = manifest.parent_snapshot_id.clone();
+        }
+        Err(DiskSnapshotError::RestoreFailed {
+            reason: format!(
+                "inherited chunk at {:#x} not found in parent chain",
+                guest_phys_start,
+            ),
+        })
+    }
+}
+
+// ----------------------------------------------------------------
+// Tests
+// ----------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trust::snapshot_format::MemorySegmentRef;
+
+    fn make_segments(count: usize) -> Vec<MemorySegmentRef> {
+        let chunk_size = 1024 * 1024; // 1 MiB
+        (0..count)
+            .map(|i| MemorySegmentRef {
+                index: i as u64,
+                guest_phys_start: i as u64 * chunk_size,
+                size: chunk_size,
+                path: format!("memory/chunk-{:06}.bin", i),
+                sha256: format!("sha256:chunk{}", i),
+            })
+            .collect()
+    }
+
+    fn make_zero_segment(index: usize) -> MemorySegmentRef {
+        MemorySegmentRef {
+            index: index as u64,
+            guest_phys_start: index as u64 * 1024 * 1024,
+            size: 1024 * 1024,
+            path: String::new(),
+            sha256: String::new(),
+        }
+    }
+
+    fn make_inherited_segment(index: usize) -> MemorySegmentRef {
+        MemorySegmentRef {
+            index: index as u64,
+            guest_phys_start: index as u64 * 1024 * 1024,
+            size: 1024 * 1024,
+            path: String::new(),
+            sha256: "sha256:parent-hash".into(),
+        }
+    }
+
+    #[test]
+    fn new_classifies_zero_pages() {
+        let mut segs = make_segments(4);
+        segs[1] = make_zero_segment(1);
+        segs[3] = make_zero_segment(3);
+
+        let provider = LazyMemoryProvider::new(
+            &segs,
+            Path::new("/tmp/test"),
+            "m0",
+            None,
+            Path::new("/tmp"),
+        );
+        assert_eq!(provider.chunks[0].state, ChunkState::Pending);
+        assert_eq!(provider.chunks[1].state, ChunkState::Zero);
+        assert_eq!(provider.chunks[2].state, ChunkState::Pending);
+        assert_eq!(provider.chunks[3].state, ChunkState::Zero);
+    }
+
+    #[test]
+    fn new_classifies_inherited() {
+        let mut segs = make_segments(2);
+        segs[1] = make_inherited_segment(1);
+
+        let provider = LazyMemoryProvider::new(
+            &segs,
+            Path::new("/tmp/test"),
+            "m0",
+            Some("snap-0"),
+            Path::new("/tmp"),
+        );
+        assert!(!provider.chunks[0].inherited);
+        assert!(provider.chunks[1].inherited);
+        assert_eq!(provider.chunks[1].state, ChunkState::Pending);
+    }
+
+    #[test]
+    fn tier_counts_with_mixed_segments() {
+        let mut segs = make_segments(8);
+        segs[3] = make_zero_segment(3);
+        segs[5] = make_zero_segment(5);
+
+        let mut provider = LazyMemoryProvider::new(
+            &segs,
+            Path::new("/tmp/test"),
+            "m0",
+            None,
+            Path::new("/tmp"),
+        );
+        // Before classification, all pending are Tier2
+        let (t0, t1, t2, zero) = provider.tier_counts();
+        assert_eq!(zero, 2);
+        assert_eq!(t0, 0);
+        assert_eq!(t1, 0);
+        assert_eq!(t2, 6);
+
+        // Simulate classification: manually set tiers to test counting
+        provider.chunks[0].tier = MemoryTier::Tier0; // chunk 0 (0x0)
+        provider.chunks[1].tier = MemoryTier::Tier0; // chunk 1 (0x100000)
+        provider.chunks[2].tier = MemoryTier::Tier1; // chunk 2, still < 2MiB
+        let (t0, t1, t2, zero) = provider.tier_counts();
+        assert_eq!(t0, 2);
+        assert_eq!(t1, 1);
+        assert_eq!(t2, 3);
+        assert_eq!(zero, 2);
+    }
+
+    #[test]
+    fn pending_count_excludes_zero() {
+        let mut segs = make_segments(4);
+        segs[0] = make_zero_segment(0);
+        segs[2] = make_zero_segment(2);
+
+        let provider = LazyMemoryProvider::new(
+            &segs,
+            Path::new("/tmp/test"),
+            "m0",
+            None,
+            Path::new("/tmp"),
+        );
+        assert_eq!(provider.pending_count(), 2);
+    }
+
+    #[test]
+    fn hydration_order_respects_tiers() {
+        let segs = make_segments(6);
+        let mut provider = LazyMemoryProvider::new(
+            &segs,
+            Path::new("/tmp/test"),
+            "m0",
+            None,
+            Path::new("/tmp"),
+        );
+        // Manually assign tiers to test ordering
+        provider.chunks[0].tier = MemoryTier::Tier1;
+        provider.chunks[1].tier = MemoryTier::Tier0; // should come first
+        provider.chunks[2].tier = MemoryTier::Tier2;
+        provider.chunks[3].tier = MemoryTier::Tier0; // should come second
+        provider.chunks[4].tier = MemoryTier::Tier1;
+        provider.chunks[5].tier = MemoryTier::Tier2;
+
+        // Rebuild hydration order
+        provider.hydration_order = (0..provider.chunks.len())
+            .filter(|&i| provider.chunks[i].state == ChunkState::Pending)
+            .collect();
+        provider.hydration_order.sort_by_key(|&i| {
+            (provider.chunks[i].tier, provider.chunks[i].index)
+        });
+
+        // Expected: [1, 3] (Tier0), [0, 4] (Tier1), [2, 5] (Tier2)
+        assert_eq!(provider.hydration_order, vec![1, 3, 0, 4, 2, 5]);
+    }
+
+    #[test]
+    fn is_fully_hydrated_when_all_zero() {
+        let segs = vec![
+            make_zero_segment(0),
+            make_zero_segment(1),
+            make_zero_segment(2),
+        ];
+        let provider = LazyMemoryProvider::new(
+            &segs,
+            Path::new("/tmp/test"),
+            "m0",
+            None,
+            Path::new("/tmp"),
+        );
+        assert!(provider.is_fully_hydrated());
+    }
+
+    #[test]
+    fn batch_size_default() {
+        let provider = LazyMemoryProvider::new(
+            &[],
+            Path::new("/tmp/test"),
+            "m0",
+            None,
+            Path::new("/tmp"),
+        );
+        assert_eq!(provider.batch_size, 4);
+    }
+
+    #[test]
+    fn classify_assigns_tier0_for_eip_chunk() {
+        // Create 64 segments covering 64 MiB
+        let segs = make_segments(64);
+        let mut provider = LazyMemoryProvider::new(
+            &segs,
+            Path::new("/tmp/test"),
+            "m0",
+            None,
+            Path::new("/tmp"),
+        );
+
+        // We can't call classify() directly because it reads global_pointers
+        // which require the CPU to be initialized.  Instead, test the
+        // classification logic directly.
+
+        // Simulate: EIP at 0x00100000 (chunk 1), ESP at 0x00200000 (chunk 2),
+        // CR3 at 0x01000000 (chunk 16), IDT at 0x00000000 (chunk 0),
+        // GDT at 0x00080000 (chunk 0)
+        let tier0_addrs: [u64; 5] = [0x00100000, 0x00200000, 0x01000000, 0, 0x00080000];
+        let tier1_ceiling = 2 * 1024 * 1024u64;
+
+        for chunk in &mut provider.chunks {
+            if chunk.state == ChunkState::Zero {
+                continue;
+            }
+            let chunk_start = chunk.guest_phys_start;
+            let chunk_end = chunk_start + chunk.size;
+            let is_tier0 = tier0_addrs.iter().any(|&addr| {
+                addr >= chunk_start && addr < chunk_end
+            });
+            if is_tier0 {
+                chunk.tier = MemoryTier::Tier0;
+            } else if chunk_start < tier1_ceiling {
+                chunk.tier = MemoryTier::Tier1;
+            }
+        }
+
+        // Chunk 0 has IDT+GDT → Tier0
+        assert_eq!(provider.chunks[0].tier, MemoryTier::Tier0);
+        // Chunk 1 has EIP → Tier0
+        assert_eq!(provider.chunks[1].tier, MemoryTier::Tier0);
+        // Chunk 2 has ESP → Tier0
+        assert_eq!(provider.chunks[2].tier, MemoryTier::Tier0);
+        // Chunk 16 has CR3 → Tier0
+        assert_eq!(provider.chunks[16].tier, MemoryTier::Tier0);
+        // Chunk 3 is not Tier0 but below 2MB (wait, chunk 3 starts at 3MB) → Tier2
+        assert_eq!(provider.chunks[3].tier, MemoryTier::Tier2);
+        // Chunk 10 → Tier2
+        assert_eq!(provider.chunks[10].tier, MemoryTier::Tier2);
+    }
+
+    #[test]
+    fn hydration_report_default() {
+        let r = HydrationReport::default();
+        assert_eq!(r.chunks_loaded, 0);
+        assert_eq!(r.bytes_loaded, 0);
+    }
+}

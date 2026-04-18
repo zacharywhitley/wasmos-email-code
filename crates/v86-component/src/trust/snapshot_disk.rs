@@ -51,6 +51,126 @@ impl DiskSnapshotManager {
         }
     }
 
+    /// Build an [`ActivationManifest`] from a fully constructed
+    /// [`SnapshotManifest`].  The activation manifest is a compact
+    /// restore entry root that carries only refs and digests — no
+    /// full segment indices.
+    fn build_activation(
+        manifest: &SnapshotManifest,
+    ) -> ActivationManifest {
+        Self::build_activation_with_refs(manifest, None)
+    }
+
+    fn build_activation_with_refs(
+        manifest: &SnapshotManifest,
+        block_restore_index_ref: Option<String>,
+    ) -> ActivationManifest {
+        // CPU state ref: hash over all CPU segment hashes.
+        let cpu_state = {
+            let mut hasher = Sha256::new();
+            let mut total: u64 = 0;
+            for seg in &manifest.segments.cpu {
+                hasher.update(seg.sha256.as_bytes());
+                total += seg.size;
+            }
+            let hex: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+            ActivationStateRef {
+                segment_count: manifest.segments.cpu.len() as u32,
+                total_bytes: total,
+                digest: format!("sha256:{}", hex),
+            }
+        };
+
+        // Memory state ref: hash over all non-zero memory segment hashes.
+        let memory_state = {
+            let mut hasher = Sha256::new();
+            let mut total: u64 = 0;
+            for seg in &manifest.segments.memory {
+                if !seg.sha256.is_empty() {
+                    hasher.update(seg.sha256.as_bytes());
+                }
+                if !seg.path.is_empty() {
+                    total += seg.size;
+                }
+            }
+            let hex: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+            ActivationStateRef {
+                segment_count: manifest.segments.memory.len() as u32,
+                total_bytes: total,
+                digest: format!("sha256:{}", hex),
+            }
+        };
+
+        // Storage state ref.
+        let storage_state = {
+            let mut hasher = Sha256::new();
+            let mut total: u64 = 0;
+            for seg in &manifest.segments.storage {
+                hasher.update(seg.sha256.as_bytes());
+                total += seg.size;
+            }
+            let hex: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+            ActivationStateRef {
+                segment_count: manifest.segments.storage.len() as u32,
+                total_bytes: total,
+                digest: format!("sha256:{}", hex),
+            }
+        };
+
+        // Device state ref.
+        let device_state = {
+            let mut hasher = Sha256::new();
+            let mut total: u64 = 0;
+            for seg in &manifest.segments.devices {
+                hasher.update(seg.sha256.as_bytes());
+                total += seg.size;
+            }
+            let hex: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+            ActivationStateRef {
+                segment_count: manifest.segments.devices.len() as u32,
+                total_bytes: total,
+                digest: format!("sha256:{}", hex),
+            }
+        };
+
+        // Machine config hash — digest of the machine shape JSON.
+        let machine_config_hash = {
+            let shape_json = serde_json::to_string(&manifest.machine_shape)
+                .unwrap_or_default();
+            let hash = Sha256::digest(shape_json.as_bytes());
+            let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
+            format!("sha256:{}", hex)
+        };
+
+        // Activation integrity root — hash over all state ref digests.
+        let integrity_root = {
+            let mut hasher = Sha256::new();
+            hasher.update(cpu_state.digest.as_bytes());
+            hasher.update(memory_state.digest.as_bytes());
+            hasher.update(storage_state.digest.as_bytes());
+            hasher.update(device_state.digest.as_bytes());
+            let hex: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+            format!("sha256:{}", hex)
+        };
+
+        ActivationManifest {
+            format_version: ACTIVATION_FORMAT_VERSION,
+            snapshot_ref: manifest.snapshot_id.clone(),
+            machine_id: manifest.machine_id.clone(),
+            parent_ref: manifest.parent_snapshot_id.clone(),
+            machine_config_hash,
+            cpu_state,
+            memory_state,
+            storage_state,
+            device_state,
+            block_restore_index_ref,
+            memory_restore_index_ref: None,
+            hotset_profile_ref: None,
+            integrity_root,
+            created_at: manifest.created_at.clone(),
+        }
+    }
+
     /// Create a quiesced snapshot of the current machine state.
     ///
     /// # Safety
@@ -246,6 +366,7 @@ impl DiskSnapshotManager {
         // Step 2d: storage overlay (Phase S2)
         let mut storage_refs = Vec::new();
         let mut includes_overlay = false;
+        let mut block_index_ref: Option<String> = None;
         if include_storage_overlay {
             std::fs::create_dir_all(temp_dir.join("storage"))
                 .map_err(|e| DiskSnapshotError::AtomicPublishFailed {
@@ -265,6 +386,28 @@ impl DiskSnapshotManager {
                     .map_err(|e| DiskSnapshotError::AtomicPublishFailed {
                         reason: format!("write overlay: {}", e),
                     })?;
+
+                // R0.1c: build and write block restore index
+                let block_index = crate::block_restore::BlockRestoreIndex::build(
+                    "disk0",
+                    &buf,
+                    crate::storage::types::DEFAULT_CHUNK_SIZE as u64,
+                    &base_hash,
+                );
+                let block_index_json = block_index.to_json().map_err(|e| {
+                    DiskSnapshotError::ManifestInvalid {
+                        reason: format!("block restore index: {}", e),
+                    }
+                })?;
+                std::fs::write(
+                    temp_dir.join("block-restore-index.json"),
+                    &block_index_json,
+                )
+                .map_err(|e| DiskSnapshotError::AtomicPublishFailed {
+                    reason: format!("write block restore index: {}", e),
+                })?;
+                block_index_ref = Some(block_index.integrity_digest.clone());
+
                 storage_refs.push(StorageSegmentRef {
                     attachment_id: "disk0".into(),
                     mode: StorageAttachmentMode::Overlay,
@@ -350,7 +493,19 @@ impl DiskSnapshotManager {
             },
         };
 
-        // Step 5: write manifest last (commit point)
+        // Step 5a: write activation manifest (compact restore root)
+        let activation = Self::build_activation_with_refs(&manifest, block_index_ref);
+        let activation_json = activation.to_json().map_err(|e| {
+            DiskSnapshotError::ManifestInvalid {
+                reason: format!("activation manifest: {}", e),
+            }
+        })?;
+        std::fs::write(temp_dir.join("activation.json"), &activation_json)
+            .map_err(|e| DiskSnapshotError::AtomicPublishFailed {
+                reason: format!("write activation: {}", e),
+            })?;
+
+        // Step 5b: write full manifest last (commit point)
         let manifest_json = manifest.to_json().map_err(|e| {
             DiskSnapshotError::ManifestInvalid {
                 reason: e.to_string(),
@@ -560,6 +715,235 @@ impl DiskSnapshotManager {
         }
 
         Ok(manifest)
+    }
+
+    /// Timed variant of [`restore_snapshot`] that records per-phase
+    /// latency and byte counts into a [`RestoreTimer`].
+    ///
+    /// # Safety
+    ///
+    /// Same requirements as `restore_snapshot`.
+    pub unsafe fn restore_snapshot_timed(
+        &self,
+        machine_id: &str,
+        snapshot_id: &str,
+        device_loaders: &mut [&mut dyn DeviceSnapshotLoader],
+        timer: &mut crate::restore_timing::RestoreTimer,
+        memory_policy: crate::hotset_policy::MemoryHotSetPolicy,
+        block_policy: crate::hotset_policy::BlockHotSetPolicy,
+    ) -> Result<(
+        SnapshotManifest,
+        crate::lazy_memory::LazyMemoryProvider,
+        Option<crate::block_restore::LazyBlockProvider>,
+    ), DiskSnapshotError> {
+        let snap_dir = self
+            .snapshot_root
+            .join(machine_id)
+            .join(snapshot_id);
+
+        // Phase 1: load the compact activation manifest (sole entry root).
+        timer.begin("activation-read");
+        let activation = self.read_activation(&snap_dir);
+        timer.end();
+
+        if let Ok(ref act) = activation {
+            // Verify activation integrity before proceeding.
+            timer.begin("activation-verify");
+            if !Self::verify_activation(act) {
+                timer.end();
+                return Err(DiskSnapshotError::RestoreFailed {
+                    reason: "activation manifest integrity check failed".into(),
+                });
+            }
+            timer.end();
+            eprintln!(
+                "v86 restore: activation manifest OK — cpu={} mem={} stor={} dev={} segments",
+                act.cpu_state.segment_count,
+                act.memory_state.segment_count,
+                act.storage_state.segment_count,
+                act.device_state.segment_count,
+            );
+        } else {
+            // Fallback: activation.json missing (pre-R0.1b snapshot).
+            eprintln!("v86 restore: no activation.json, falling back to full manifest");
+        }
+
+        // Phase 2: load the full snapshot manifest for segment paths.
+        timer.begin("extended-manifest-read");
+        let manifest = self.read_manifest(&snap_dir)?;
+        timer.end();
+
+        // Restore CPU + firmware window
+        timer.begin("cpu-restore");
+        let mut cpu_bytes_total: u64 = 0;
+        for seg in &manifest.segments.cpu {
+            let bytes = std::fs::read(snap_dir.join(&seg.path))
+                .map_err(|e| DiskSnapshotError::RestoreFailed {
+                    reason: format!("read {}: {}", seg.path, e),
+                })?;
+            cpu_bytes_total += bytes.len() as u64;
+            if seg.path.contains("firmware-window") {
+                memory_snapshot::load_firmware_window(
+                    &mut bytes.as_slice(),
+                )
+                .map_err(|e| DiskSnapshotError::RestoreFailed {
+                    reason: format!("load firmware window: {}", e),
+                })?;
+            } else {
+                cpu_snapshot::load_cpu_state(&mut bytes.as_slice())
+                    .map_err(|e| DiskSnapshotError::RestoreFailed {
+                        reason: format!("load cpu: {}", e),
+                    })?;
+            }
+        }
+        timer.end_with_bytes(cpu_bytes_total);
+
+        // Lazy memory restore (R0.1f): bind provider, classify,
+        // hydrate only hot pages before resume.
+        timer.begin("memory-bind");
+        let mut mem_provider = crate::lazy_memory::LazyMemoryProvider::new(
+            &manifest.segments.memory,
+            &snap_dir,
+            machine_id,
+            manifest.parent_snapshot_id.as_deref(),
+            &self.snapshot_root,
+        );
+        // Classify tiers using the selected memory hot-set policy.
+        mem_provider.classify_with_policy(memory_policy);
+        eprintln!(
+            "v86 restore: memory policy: {}",
+            memory_policy.name(),
+        );
+        let (t0, t1, t2, zero) = mem_provider.tier_counts();
+        timer.end();
+        eprintln!(
+            "v86 restore: memory tiers — T0={} T1={} T2={} zero={}",
+            t0, t1, t2, zero,
+        );
+        for _ in 0..zero {
+            timer.record_zero_page();
+        }
+
+        // Hydrate Tier 0 (resume-critical pages).
+        timer.begin("hot-page-prefetch");
+        let t0_report = mem_provider.hydrate_tier0()?;
+        let mut hot_bytes = t0_report.bytes_loaded;
+        // Also hydrate Tier 1 (likely hot) — small cost, avoids
+        // early faults in low memory.
+        let t1_report = mem_provider.hydrate_tier(
+            crate::lazy_memory::MemoryTier::Tier1,
+        )?;
+        hot_bytes += t1_report.bytes_loaded;
+        timer.end_with_bytes(hot_bytes);
+        eprintln!(
+            "v86 restore: hot prefetch — T0: {} chunks/{} bytes, T1: {} chunks/{} bytes, {} remaining",
+            t0_report.chunks_loaded, t0_report.bytes_loaded,
+            t1_report.chunks_loaded, t1_report.bytes_loaded,
+            mem_provider.pending_count(),
+        );
+
+        // Lazy storage restore (R0.1c/d): load block index, bind
+        // provider, prefetch hot chunks, defer cold.
+        timer.begin("block-index-read");
+        let block_index = self.read_block_index(&snap_dir);
+        timer.end();
+
+        let mut block_provider: Option<crate::block_restore::LazyBlockProvider> = None;
+        if let Ok(index) = block_index {
+            timer.begin("block-bind");
+            if !index.verify_integrity() {
+                timer.end();
+                return Err(DiskSnapshotError::RestoreFailed {
+                    reason: "block restore index integrity check failed".into(),
+                });
+            }
+            // Find the overlay file path from the storage segment.
+            let overlay_path = manifest.segments.storage
+                .iter()
+                .find(|s| s.mode == StorageAttachmentMode::Overlay)
+                .map(|s| snap_dir.join(&s.path));
+            if let Some(ref ov_path) = overlay_path {
+                let mut provider = crate::block_restore::LazyBlockProvider::new(
+                    index, ov_path,
+                );
+                timer.end();
+
+                // Prefetch hot blocks using the selected policy.
+                timer.begin("block-hot-prefetch");
+                eprintln!(
+                    "v86 restore: block policy: {}",
+                    block_policy.name(),
+                );
+                let hot_report = provider.hydrate_by_policy(&block_policy)
+                    .map_err(|e| {
+                        DiskSnapshotError::RestoreFailed {
+                            reason: format!("block hot prefetch: {}", e),
+                        }
+                    })?;
+                timer.end_with_bytes(hot_report.bytes_loaded);
+                eprintln!(
+                    "v86 restore: block hot prefetch — {} chunks, {} bytes, {} remaining",
+                    hot_report.chunks_loaded, hot_report.bytes_loaded,
+                    provider.pending_count(),
+                );
+                block_provider = Some(provider);
+            } else {
+                timer.end();
+            }
+        } else {
+            // No block index — fall back to eager storage restore.
+            eprintln!("v86 restore: no block restore index, falling back to eager storage");
+            timer.begin("storage-restore-eager");
+            let mut storage_bytes: u64 = 0;
+            for seg in &manifest.segments.storage {
+                if seg.mode == StorageAttachmentMode::Overlay {
+                    let bytes = std::fs::read(snap_dir.join(&seg.path))
+                        .map_err(|e| DiskSnapshotError::RestoreFailed {
+                            reason: format!("read {}: {}", seg.path, e),
+                        })?;
+                    storage_bytes += bytes.len() as u64;
+                    device_wrappers::load_disk_overlay(
+                        &mut bytes.as_slice(),
+                        seg.size,
+                    )
+                    .map_err(|e| DiskSnapshotError::RestoreFailed {
+                        reason: format!("load overlay {}: {}", seg.attachment_id, e),
+                    })?;
+                }
+            }
+            timer.end_with_bytes(storage_bytes);
+        }
+
+        // Restore devices
+        timer.begin("device-restore");
+        let mut device_bytes: u64 = 0;
+        let device_map: BTreeMap<&str, &DeviceSegmentRef> = manifest
+            .segments
+            .devices
+            .iter()
+            .map(|d| (d.device_id.as_str(), d))
+            .collect();
+        for loader in device_loaders.iter_mut() {
+            if let Some(seg) = device_map.get(loader.device_id()) {
+                let bytes = std::fs::read(snap_dir.join(&seg.path))
+                    .map_err(|e| DiskSnapshotError::RestoreFailed {
+                        reason: format!("read {}: {}", seg.path, e),
+                    })?;
+                device_bytes += bytes.len() as u64;
+                loader.load(&mut bytes.as_slice()).map_err(|e| {
+                    DiskSnapshotError::RestoreFailed {
+                        reason: format!(
+                            "load device {}: {}",
+                            loader.device_id(),
+                            e,
+                        ),
+                    }
+                })?;
+            }
+        }
+        timer.end_with_bytes(device_bytes);
+
+        Ok((manifest, mem_provider, block_provider))
     }
 
     /// List snapshot ids for a machine.
@@ -992,6 +1376,53 @@ impl DiskSnapshotManager {
         SnapshotManifest::from_json(&json).map_err(|e| {
             DiskSnapshotError::ManifestInvalid {
                 reason: format!("parse manifest: {}", e),
+            }
+        })
+    }
+
+    fn read_activation(
+        &self,
+        snap_dir: &Path,
+    ) -> Result<ActivationManifest, DiskSnapshotError> {
+        let path = snap_dir.join("activation.json");
+        let json = std::fs::read_to_string(&path).map_err(|e| {
+            DiskSnapshotError::ManifestInvalid {
+                reason: format!("read activation: {}", e),
+            }
+        })?;
+        ActivationManifest::from_json(&json).map_err(|e| {
+            DiskSnapshotError::ManifestInvalid {
+                reason: format!("parse activation: {}", e),
+            }
+        })
+    }
+
+    /// Verify the activation manifest's integrity root by recomputing
+    /// it from the state ref digests.
+    fn verify_activation(activation: &ActivationManifest) -> bool {
+        let mut hasher = Sha256::new();
+        hasher.update(activation.cpu_state.digest.as_bytes());
+        hasher.update(activation.memory_state.digest.as_bytes());
+        hasher.update(activation.storage_state.digest.as_bytes());
+        hasher.update(activation.device_state.digest.as_bytes());
+        let hex: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+        let expected = format!("sha256:{}", hex);
+        expected == activation.integrity_root
+    }
+
+    fn read_block_index(
+        &self,
+        snap_dir: &Path,
+    ) -> Result<crate::block_restore::BlockRestoreIndex, DiskSnapshotError> {
+        let path = snap_dir.join("block-restore-index.json");
+        let json = std::fs::read_to_string(&path).map_err(|e| {
+            DiskSnapshotError::ManifestInvalid {
+                reason: format!("read block restore index: {}", e),
+            }
+        })?;
+        crate::block_restore::BlockRestoreIndex::from_json(&json).map_err(|e| {
+            DiskSnapshotError::ManifestInvalid {
+                reason: format!("parse block restore index: {}", e),
             }
         })
     }
@@ -1504,6 +1935,111 @@ mod tests {
         mgr.delete_snapshot("m0", "snap-1").unwrap();
         let list = mgr.list_snapshots("m0").unwrap();
         assert_eq!(list, vec!["snap-2"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- R0.1b: activation manifest ----
+
+    #[test]
+    fn build_activation_from_snapshot_manifest() {
+        let snap = write_fake_snapshot(
+            &test_dir("act-build"),
+            "m0", "snap-1", None,
+        );
+        let act = DiskSnapshotManager::build_activation(&snap);
+        assert_eq!(act.format_version, ACTIVATION_FORMAT_VERSION);
+        assert_eq!(act.snapshot_ref, "snap-1");
+        assert_eq!(act.machine_id, "m0");
+        assert!(act.parent_ref.is_none());
+        assert_eq!(act.cpu_state.segment_count, 1);
+        assert_eq!(act.cpu_state.total_bytes, 64);
+        assert!(act.machine_config_hash.starts_with("sha256:"));
+        assert!(act.integrity_root.starts_with("sha256:"));
+    }
+
+    #[test]
+    fn build_activation_with_parent() {
+        let mut snap = write_fake_snapshot(
+            &test_dir("act-parent"),
+            "m0", "snap-2", Some("snap-1"),
+        );
+        snap.parent_snapshot_id = Some("snap-1".into());
+        let act = DiskSnapshotManager::build_activation(&snap);
+        assert_eq!(act.parent_ref, Some("snap-1".into()));
+    }
+
+    #[test]
+    fn verify_activation_passes_valid() {
+        let snap = write_fake_snapshot(
+            &test_dir("act-verify-ok"),
+            "m0", "snap-1", None,
+        );
+        let act = DiskSnapshotManager::build_activation(&snap);
+        assert!(DiskSnapshotManager::verify_activation(&act));
+    }
+
+    #[test]
+    fn verify_activation_fails_tampered() {
+        let snap = write_fake_snapshot(
+            &test_dir("act-verify-bad"),
+            "m0", "snap-1", None,
+        );
+        let mut act = DiskSnapshotManager::build_activation(&snap);
+        act.cpu_state.digest = "sha256:tampered".into();
+        assert!(!DiskSnapshotManager::verify_activation(&act));
+    }
+
+    #[test]
+    fn activation_is_smaller_than_full_manifest() {
+        let snap = write_fake_snapshot(
+            &test_dir("act-size"),
+            "m0", "snap-1", None,
+        );
+        let act = DiskSnapshotManager::build_activation(&snap);
+        let snap_json = snap.to_json().unwrap();
+        let act_json = act.to_json().unwrap();
+        assert!(
+            act_json.len() < snap_json.len(),
+            "activation ({} bytes) should be smaller than snapshot ({} bytes)",
+            act_json.len(), snap_json.len(),
+        );
+    }
+
+    #[test]
+    fn activation_deterministic() {
+        let snap = write_fake_snapshot(
+            &test_dir("act-determ"),
+            "m0", "snap-1", None,
+        );
+        let a1 = DiskSnapshotManager::build_activation(&snap);
+        let a2 = DiskSnapshotManager::build_activation(&snap);
+        assert_eq!(a1, a2);
+        assert_eq!(a1.integrity_root, a2.integrity_root);
+    }
+
+    #[test]
+    fn read_activation_roundtrip() {
+        let dir = test_dir("act-read-rt");
+        let snap = write_fake_snapshot(&dir, "m0", "snap-1", None);
+        let act = DiskSnapshotManager::build_activation(&snap);
+        let act_json = act.to_json().unwrap();
+        let snap_dir = dir.join("m0/snap-1");
+        std::fs::write(snap_dir.join("activation.json"), &act_json).unwrap();
+
+        let mgr = DiskSnapshotManager::new(&dir);
+        let loaded = mgr.read_activation(&snap_dir).unwrap();
+        assert_eq!(loaded, act);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_activation_missing_falls_back() {
+        let dir = test_dir("act-missing");
+        write_fake_snapshot(&dir, "m0", "snap-1", None);
+        let snap_dir = dir.join("m0/snap-1");
+        // No activation.json written → should error
+        let mgr = DiskSnapshotManager::new(&dir);
+        assert!(mgr.read_activation(&snap_dir).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
