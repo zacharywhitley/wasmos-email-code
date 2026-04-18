@@ -157,21 +157,44 @@ pub unsafe fn analyze_activation_set() -> ActivationCensus {
         let pd_base = cr3 & 0xFFFFF000;
         add_page(&mut pages, pd_base, "page-directory (CR3)");
 
-        // Walk PDE for EIP.
+        // Walk ALL present page directory entries to include every
+        // page table page.  This is required because any page fault
+        // (including in interrupt handlers) triggers a page table
+        // walk, and if the page table page itself is unhydrated,
+        // the guest enters a recursive page fault loop.
+        //
+        // This adds ~12-48 KiB of page table pages to the activation
+        // set (one 4 KiB page per present 4 MiB region).
+        for pde_idx in 0..1024 {
+            let pde_addr = pd_base + (pde_idx as u64 * 4);
+            if pde_addr + 4 > GUEST_MEM_LIMIT {
+                continue;
+            }
+            let pde = std::ptr::read_unaligned(
+                memory::mem8.add(pde_addr as usize) as *const u32,
+            );
+            if pde & 1 == 0 {
+                continue; // not present
+            }
+            if pde & 0x80 != 0 {
+                continue; // 4 MiB page — no page table
+            }
+            let pt_base = (pde & 0xFFFFF000) as u64;
+            add_page(&mut pages, pt_base, "page-table (full-walk)");
+        }
+
+        // Also specifically mark the EIP/ESP/IDT/GDT mapped pages.
         let eip_pde_idx = ((eip >> 22) & 0x3FF) as usize;
         walk_pde(&mut pages, pd_base, eip_pde_idx, eip, "EIP");
 
-        // Walk PDE for ESP.
         let esp_pde_idx = ((esp >> 22) & 0x3FF) as usize;
         walk_pde(&mut pages, pd_base, esp_pde_idx, esp, "ESP");
 
-        // Walk PDE for IDT.
         if idtr_offset > 0 {
             let idt_pde_idx = ((idtr_offset >> 22) & 0x3FF) as usize;
             walk_pde(&mut pages, pd_base, idt_pde_idx, idtr_offset, "IDT");
         }
 
-        // Walk PDE for GDT.
         if gdtr_offset > 0 {
             let gdt_pde_idx = ((gdtr_offset >> 22) & 0x3FF) as usize;
             walk_pde(&mut pages, pd_base, gdt_pde_idx, gdtr_offset, "GDT");

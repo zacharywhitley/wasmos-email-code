@@ -1040,19 +1040,46 @@ impl DiskSnapshotManager {
             let t0_report = mem_provider.hydrate_tier0()?;
             hot_bytes += t0_report.bytes_loaded;
         }
-        // Also hydrate Tier 1 (likely hot) — small cost, avoids
-        // early faults in low memory.
-        let t1_report = mem_provider.hydrate_tier(
-            crate::lazy_memory::MemoryTier::Tier1,
-        )?;
-        hot_bytes += t1_report.bytes_loaded;
-        timer.end_with_bytes(hot_bytes);
-        eprintln!(
-            "v86 restore: hot prefetch total — {} bytes, T1: {} chunks/{} bytes, {} remaining",
-            hot_bytes,
-            t1_report.chunks_loaded, t1_report.bytes_loaded,
-            mem_provider.pending_count(),
-        );
+        // R0.6: when paging is enabled, partial memory hydration is
+        // unsafe — the page fault handler needs all page table pages
+        // and kernel text/data hydrated.  Without demand paging in the
+        // emulator core, we must hydrate ALL remaining chunks before
+        // resume.  Activation-first VERIFICATION is still valid (saves
+        // ~60ms), but memory HYDRATION must be complete.
+        let paging_enabled = {
+            let cr0 = *v86_core::cpu::global_pointers::cr.add(0) as u64;
+            cr0 & 0x8000_0000 != 0
+        };
+
+        if paging_enabled {
+            // Eager full hydration for paged guests.
+            let t1_report = mem_provider.hydrate_tier(
+                crate::lazy_memory::MemoryTier::Tier1,
+            )?;
+            hot_bytes += t1_report.bytes_loaded;
+            let t2_report = mem_provider.hydrate_tier(
+                crate::lazy_memory::MemoryTier::Tier2,
+            )?;
+            hot_bytes += t2_report.bytes_loaded;
+            timer.end_with_bytes(hot_bytes);
+            eprintln!(
+                "v86 restore: paging enabled — eager full hydration: {} bytes, {} remaining",
+                hot_bytes, mem_provider.pending_count(),
+            );
+        } else {
+            // Non-paged guests: lazy hydration is safe.
+            let t1_report = mem_provider.hydrate_tier(
+                crate::lazy_memory::MemoryTier::Tier1,
+            )?;
+            hot_bytes += t1_report.bytes_loaded;
+            timer.end_with_bytes(hot_bytes);
+            eprintln!(
+                "v86 restore: paging disabled — lazy hydration: {} bytes, T1: {} chunks, {} deferred",
+                hot_bytes,
+                t1_report.chunks_loaded,
+                mem_provider.pending_count(),
+            );
+        }
 
         // Lazy storage restore (R0.1c/d): load block index, bind
         // provider, prefetch hot chunks, defer cold.

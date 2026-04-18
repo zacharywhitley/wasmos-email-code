@@ -639,6 +639,19 @@ fn run_v86() {
             let mut block_batches: u32 = 0;
             let mut block_bytes: u64 = 0;
             let mut access_trace = activation_analysis::RuntimeAccessTrace::new(200);
+
+            // R0.6: post-resume stall surface profiling.
+            let resume_wall = std::time::Instant::now();
+            let mut prev_in_hlt = false;
+            let mut hlt_enter_count: u32 = 0;
+            let mut hlt_exit_count: u32 = 0;
+            let mut active_cycles: u32 = 0;
+            let mut hlt_cycles: u32 = 0;
+            let mut first_hlt_cycle: Option<u32> = None;
+            let mut hydration_events: Vec<(u32, u32, u64)> = Vec::new(); // (cycle, chunks, bytes)
+            let mut profiling_done = false;
+            const PROFILE_CYCLES: u32 = 10_000;
+
             for cycle in 0..restore_max {
                 // Pump clock aggressively before main_loop so its
                 // internal run_hardware_timers sees enough time
@@ -667,11 +680,51 @@ fn run_v86() {
                 // for interrupts.  This amortizes the remaining
                 // memory restore cost across idle time.
                 let in_hlt = *global_pointers::in_hlt;
+
+                // R0.6: track HLT transitions and execution phases.
+                if !profiling_done && (cycle as u32) < PROFILE_CYCLES {
+                    if in_hlt {
+                        hlt_cycles += 1;
+                        if !prev_in_hlt {
+                            hlt_enter_count += 1;
+                            if first_hlt_cycle.is_none() {
+                                first_hlt_cycle = Some(cycle as u32);
+                            }
+                        }
+                    } else {
+                        active_cycles += 1;
+                        if prev_in_hlt {
+                            hlt_exit_count += 1;
+                        }
+                    }
+                    prev_in_hlt = in_hlt;
+                } else if !profiling_done {
+                    profiling_done = true;
+                    let wall_ms = resume_wall.elapsed().as_micros() as f64 / 1000.0;
+                    let pending = mem_provider.pending_count();
+                    eprintln!("v86 post-resume: === Post-Resume Profile ({} cycles, {:.1}ms) ===", PROFILE_CYCLES, wall_ms);
+                    eprintln!("v86 post-resume: active cycles: {} ({:.1}%)", active_cycles, active_cycles as f64 / PROFILE_CYCLES as f64 * 100.0);
+                    eprintln!("v86 post-resume: HLT cycles: {} ({:.1}%)", hlt_cycles, hlt_cycles as f64 / PROFILE_CYCLES as f64 * 100.0);
+                    eprintln!("v86 post-resume: HLT enter: {} exits: {}", hlt_enter_count, hlt_exit_count);
+                    if let Some(fc) = first_hlt_cycle {
+                        eprintln!("v86 post-resume: first HLT at cycle {}", fc);
+                    }
+                    eprintln!("v86 post-resume: hydration events: {}", hydration_events.len());
+                    for (i, &(cy, chunks, bytes)) in hydration_events.iter().enumerate() {
+                        eprintln!("v86 post-resume:   [{:2}] cycle={:5} chunks={} bytes={}", i, cy, chunks, bytes);
+                    }
+                    eprintln!("v86 post-resume: memory pending after profile: {}", pending);
+                    eprintln!("v86 post-resume: === end ===");
+                }
+
                 if !hydration_done && in_hlt {
                     match mem_provider.hydrate_next_batch() {
                         Ok(Some(report)) => {
                             hydration_batches += 1;
                             hydration_bytes += report.bytes_loaded;
+                            if !profiling_done {
+                                hydration_events.push((cycle as u32, report.chunks_loaded, report.bytes_loaded));
+                            }
                             for _ in 0..report.chunks_loaded {
                                 telemetry.memory.record_fetch(
                                     restore_telemetry::FetchContext::HltIdle,
