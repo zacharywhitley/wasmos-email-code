@@ -326,6 +326,113 @@ impl SnapshotFetcher {
             snapshot_dir,
         })
     }
+
+    /// Materialize a remote snapshot into a local directory.
+    ///
+    /// Downloads the manifest, discovers all referenced artifacts,
+    /// fetches them (with cache), and writes the full snapshot
+    /// layout to `local_dir`. The result is a directory that
+    /// `DiskSnapshotManager` can restore from directly.
+    ///
+    /// Returns the path to the materialized snapshot directory
+    /// structured as `<local_dir>/<machine_id>/<snapshot_id>/`.
+    pub fn materialize_snapshot(
+        &mut self,
+        locator: &SnapshotLocator,
+        local_root: &Path,
+    ) -> Result<PathBuf, String> {
+        use crate::trust::snapshot_format::SnapshotManifest;
+
+        // 1. Fetch manifest.
+        let manifest_loc = locator.resolve("manifest.json");
+        let manifest_bytes = self.fetch_bytes(&manifest_loc)?;
+        let manifest_json = String::from_utf8(manifest_bytes.clone())
+            .map_err(|e| format!("manifest not UTF-8: {}", e))?;
+        let manifest: SnapshotManifest = serde_json::from_str(&manifest_json)
+            .map_err(|e| format!("parse manifest: {}", e))?;
+
+        // 2. Create local directory structure.
+        let snap_dir = local_root
+            .join(&manifest.machine_id)
+            .join(&manifest.snapshot_id);
+        for subdir in &["cpu", "devices", "memory", "activation", "integrity"] {
+            let _ = std::fs::create_dir_all(snap_dir.join(subdir));
+        }
+
+        // 3. Write manifest.
+        std::fs::write(snap_dir.join("manifest.json"), &manifest_bytes)
+            .map_err(|e| format!("write manifest: {}", e))?;
+
+        // 4. Fetch + write metadata files.
+        for name in &["activation.json", "memory-activation-index.json", "block-restore-index.json"] {
+            let loc = locator.resolve(name);
+            if let Ok(bytes) = self.fetch_bytes(&loc) {
+                let _ = std::fs::write(snap_dir.join(name), &bytes);
+            }
+        }
+
+        // 5. Fetch + write signature if present.
+        let sig_loc = locator.resolve("integrity/signature.json");
+        if let Ok(bytes) = self.fetch_bytes(&sig_loc) {
+            let _ = std::fs::write(snap_dir.join("integrity/signature.json"), &bytes);
+        }
+
+        // 6. Fetch all segment files referenced in the manifest.
+        let mut artifact_paths: Vec<(String, Option<String>)> = Vec::new();
+
+        // CPU segments.
+        for seg in &manifest.segments.cpu {
+            artifact_paths.push((seg.path.clone(), Some(seg.sha256.clone())));
+        }
+        // Memory segments (skip zero/inherited).
+        for seg in &manifest.segments.memory {
+            if !seg.path.is_empty() {
+                artifact_paths.push((seg.path.clone(), Some(seg.sha256.clone())));
+            }
+        }
+        // Device segments.
+        for seg in &manifest.segments.devices {
+            artifact_paths.push((seg.path.clone(), Some(seg.sha256.clone())));
+        }
+        // Storage segments.
+        for seg in &manifest.segments.storage {
+            if !seg.path.is_empty() {
+                artifact_paths.push((seg.path.clone(), Some(seg.sha256.clone())));
+            }
+        }
+
+        // Activation extents (from memory activation index if present).
+        let index_loc = locator.resolve("memory-activation-index.json");
+        if let Ok(index_bytes) = self.fetch_bytes(&index_loc) {
+            if let Ok(index_json) = String::from_utf8(index_bytes) {
+                if let Ok(index) = serde_json::from_str::<crate::trust::snapshot_format::MemoryActivationIndex>(&index_json) {
+                    for ext in &index.extents {
+                        artifact_paths.push((ext.path.clone(), Some(ext.sha256.clone())));
+                    }
+                }
+            }
+        }
+
+        eprintln!(
+            "v86 transport: materializing {} artifacts to {}",
+            artifact_paths.len(),
+            snap_dir.display(),
+        );
+
+        for (path, digest) in &artifact_paths {
+            let art_loc = locator.resolve(path);
+            let data = self.fetch_verified(&art_loc, digest.as_deref())?;
+
+            let local_path = snap_dir.join(path);
+            if let Some(parent) = local_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            std::fs::write(&local_path, &data)
+                .map_err(|e| format!("write {}: {}", path, e))?;
+        }
+
+        Ok(snap_dir)
+    }
 }
 
 /// Print transport banner to stderr.

@@ -469,21 +469,65 @@ fn run_v86() {
         let mut timer = restore_timing::RestoreTimer::new();
 
         timer.begin("env-resolve");
-        let snapshot_root = std::env::var("V86_SNAPSHOT_DIR")
-            .unwrap_or_else(|_| "/snapshots".into());
-        let parts: Vec<&str> = restore_ref.splitn(2, '/').collect();
-        if parts.len() != 2 {
+
+        // R2.2b: Detect URL-based restore and materialize remotely.
+        let locator = snapshot_transport::SnapshotLocator::parse(&restore_ref);
+        let mut transport_fetcher: Option<snapshot_transport::SnapshotFetcher> = None;
+        let (snapshot_root, restore_machine_id_owned, restore_snapshot_id_owned);
+
+        if locator.is_remote() {
+            eprintln!("v86 wasip2: remote restore from {}", locator.source_label());
+            let mut fetcher = snapshot_transport::SnapshotFetcher::new();
+
+            timer.begin("transport-materialize");
+            let cache_root = snapshot_transport::SnapshotCache::default_root()
+                .parent()
+                .unwrap_or(std::path::Path::new("/tmp"))
+                .join("materialized");
+            match fetcher.materialize_snapshot(&locator, &cache_root) {
+                Ok(local_dir) => {
+                    // Extract machine_id/snapshot_id from the materialized path.
+                    let snap_id = local_dir.file_name()
+                        .unwrap_or_default().to_string_lossy().to_string();
+                    let machine_id = local_dir.parent()
+                        .and_then(|p| p.file_name())
+                        .unwrap_or_default().to_string_lossy().to_string();
+                    snapshot_root = cache_root.to_string_lossy().to_string();
+                    restore_machine_id_owned = machine_id;
+                    restore_snapshot_id_owned = snap_id;
+                    snapshot_transport::print_transport_banner(
+                        &locator, &fetcher, "full snapshot",
+                    );
+                    transport_fetcher = Some(fetcher);
+                }
+                Err(e) => {
+                    eprintln!("v86 wasip2: remote materialize failed: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            timer.end();
+        } else {
+            // Local restore: existing path.
+            snapshot_root = std::env::var("V86_SNAPSHOT_DIR")
+                .unwrap_or_else(|_| "/snapshots".into());
+            let parts: Vec<&str> = restore_ref.splitn(2, '/').collect();
+            if parts.len() != 2 {
+                eprintln!(
+                    "v86 wasip2: V86_RESTORE_SNAPSHOT must be machine-id/snapshot-id or URL, got '{}'",
+                    restore_ref,
+                );
+                std::process::exit(1);
+            }
+            restore_machine_id_owned = parts[0].to_string();
+            restore_snapshot_id_owned = parts[1].to_string();
             eprintln!(
-                "v86 wasip2: V86_RESTORE_SNAPSHOT must be machine-id/snapshot-id, got '{}'",
-                restore_ref,
+                "v86 wasip2: restoring from snapshot {}/{}",
+                restore_machine_id_owned, restore_snapshot_id_owned,
             );
-            std::process::exit(1);
         }
-        let (restore_machine_id, restore_snapshot_id) = (parts[0], parts[1]);
-        eprintln!(
-            "v86 wasip2: restoring from snapshot {}/{}",
-            restore_machine_id, restore_snapshot_id,
-        );
+
+        let restore_machine_id = restore_machine_id_owned.as_str();
+        let restore_snapshot_id = restore_snapshot_id_owned.as_str();
         let disk_mgr = trust::DiskSnapshotManager::new(&snapshot_root);
         timer.end();
 
