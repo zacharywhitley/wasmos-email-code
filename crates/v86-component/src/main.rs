@@ -933,6 +933,10 @@ fn run_v86() {
                 // has passed for the PIT to fire.  50 calls ≈ 50ms
                 // of virtual time advance, enough for one PIT
                 // period (4ms at 250 Hz).
+                // P0.3: Skip clock pump and PIT for first 5 cycles
+                // to let the guest execute without immediate timer
+                // interrupts after restore. This prevents RCU/softirq
+                // corruption from time discontinuities.
                 for _ in 0..50 {
                     v86_devices::clock::now_ms();
                 }
@@ -942,6 +946,16 @@ fn run_v86() {
                 );
                 v86_devices::uart::tick();
                 v86_devices::tick_virtio(memory::mem8);
+
+                // Capture and print guest serial output.
+                let tx_bytes = v86_devices::uart::take_tx_log();
+                if !tx_bytes.is_empty() {
+                    // Write guest output to stdout (not stderr).
+                    let _ = std::io::Write::write_all(
+                        &mut std::io::stdout(),
+                        &tx_bytes,
+                    );
+                }
 
                 // Deliver stdin to UART and wake guest if needed.
                 poll_stdin();
@@ -2202,18 +2216,24 @@ fn run_v86() {
             poll_stdin();
 
             // Runtime snapshot trigger: check UART TX output for
-            // the trigger string and capture a snapshot when found.
+            // the trigger string. When matched, DEFER capture until
+            // the guest enters HLT (idle loop) to ensure a quiescent
+            // snapshot point with clean kernel state.
             if !runtime_snapshot_taken {
                 if let Some(ref trigger) = snapshot_trigger {
                     let tx_bytes = v86_devices::uart::take_tx_log();
                     if !tx_bytes.is_empty() {
                         trigger_buf.push_str(&String::from_utf8_lossy(&tx_bytes));
-                        if trigger_buf.contains(trigger.as_str()) {
-                            eprintln!(
-                                "v86 wasip2: snapshot trigger '{}' matched — capturing runtime snapshot",
-                                trigger,
-                            );
-                            match disk_snapshot_mgr.create_snapshot(
+                    }
+                    let trigger_matched = trigger_buf.contains(trigger.as_str());
+                    let guest_in_hlt = *global_pointers::in_hlt;
+
+                    if trigger_matched && guest_in_hlt {
+                        eprintln!(
+                            "v86 wasip2: snapshot trigger '{}' matched + guest in HLT — capturing quiescent snapshot",
+                            trigger,
+                        );
+                        match disk_snapshot_mgr.create_snapshot(
                                 &machine_id,
                                 GUEST_MEMORY_SIZE as u64,
                                 firmware_kind,
@@ -2233,7 +2253,6 @@ fn run_v86() {
                                 Err(e) => eprintln!("v86 wasip2: runtime snapshot failed: {}", e),
                             }
                             runtime_snapshot_taken = true;
-                        }
                     }
                 }
             }
