@@ -866,6 +866,9 @@ fn run_v86() {
                 restore_mode,
                 false,
             );
+
+            // Detailed span report (always emitted for audit/debug).
+            timer.report();
         }
 
         // Run loop for restored machine.  Uses the same cycle limit
