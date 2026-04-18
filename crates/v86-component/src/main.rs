@@ -26,6 +26,7 @@ mod restore_surface;
 mod restore_telemetry;
 mod snapshot_artifact;
 mod snapshot_provenance;
+mod snapshot_registry;
 mod snapshot_transport;
 mod restore_timing;
 #[allow(dead_code)]
@@ -416,6 +417,73 @@ fn run_v86() {
     let mode = std::env::var("V86_MODE").unwrap_or_else(|_| "seabios".to_string());
     eprintln!("v86 wasip2: V86_MODE={}", mode);
 
+    // ---- Registry commands ----
+
+    // V86_PUBLISH_SNAPSHOT=<name>:<source> publishes a snapshot alias.
+    if let Ok(publish_ref) = std::env::var("V86_PUBLISH_SNAPSHOT") {
+        let mut registry = snapshot_registry::SnapshotRegistry::open(
+            &snapshot_registry::SnapshotRegistry::default_root(),
+        );
+        // Format: name:source (source is a path or URL to the snapshot)
+        let parts: Vec<&str> = publish_ref.splitn(2, ':').collect();
+        if parts.len() != 2 || parts[0].is_empty() {
+            eprintln!("v86 registry: V86_PUBLISH_SNAPSHOT must be name:source");
+            std::process::exit(1);
+        }
+        let (name, source) = (parts[0], parts[1]);
+
+        // Load the snapshot to get its digest.
+        let locator = snapshot_transport::SnapshotLocator::parse(source);
+        let mut fetcher = snapshot_transport::SnapshotFetcher::new();
+        match fetcher.open_snapshot(&locator) {
+            Ok(artifact) => {
+                let digest = &artifact.manifest.integrity.root;
+                registry.publish(name, digest, source).unwrap();
+                eprintln!(
+                    "v86 registry: published '{}' → {} (source: {})",
+                    name, &digest[..30.min(digest.len())], source,
+                );
+            }
+            Err(e) => {
+                eprintln!("v86 registry: failed to load snapshot: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // V86_LIST_SNAPSHOTS=1 lists all registered snapshot aliases.
+    if std::env::var("V86_LIST_SNAPSHOTS").is_ok() {
+        let registry = snapshot_registry::SnapshotRegistry::open(
+            &snapshot_registry::SnapshotRegistry::default_root(),
+        );
+        let aliases = registry.list();
+        if aliases.is_empty() {
+            eprintln!("v86 registry: (no snapshots published)");
+        } else {
+            eprintln!("v86 registry: {} published snapshots:", aliases.len());
+            for (name, entry) in &aliases {
+                eprintln!(
+                    "  {} → {} (source: {})",
+                    name,
+                    &entry.digest[..30.min(entry.digest.len())],
+                    entry.source,
+                );
+            }
+        }
+        // Also emit JSON to stdout.
+        let json_list: Vec<serde_json::Value> = aliases.iter()
+            .map(|(name, entry)| serde_json::json!({
+                "name": name,
+                "digest": entry.digest,
+                "source": entry.source,
+                "updated_at": entry.updated_at,
+            }))
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&json_list).unwrap_or_default());
+        return;
+    }
+
     // ---- Snapshot inspect ----
     // V86_INSPECT_SNAPSHOT=<path-or-url> prints snapshot metadata
     // and restore decision matrix, then exits.
@@ -470,60 +538,69 @@ fn run_v86() {
 
         timer.begin("env-resolve");
 
-        // R2.2b: Detect URL-based restore and materialize remotely.
-        let locator = snapshot_transport::SnapshotLocator::parse(&restore_ref);
+        // R2.3: Resolve snapshot reference — URL, local path, or registry name.
+        let default_snapshot_root = std::env::var("V86_SNAPSHOT_DIR")
+            .unwrap_or_else(|_| "/snapshots".into());
+        let registry = snapshot_registry::SnapshotRegistry::open(
+            &snapshot_registry::SnapshotRegistry::default_root(),
+        );
+        let resolved = snapshot_registry::resolve_snapshot_ref(
+            &restore_ref, &default_snapshot_root, &registry,
+        );
+
         let mut transport_fetcher: Option<snapshot_transport::SnapshotFetcher> = None;
         let (snapshot_root, restore_machine_id_owned, restore_snapshot_id_owned);
 
-        if locator.is_remote() {
-            eprintln!("v86 wasip2: remote restore from {}", locator.source_label());
-            let mut fetcher = snapshot_transport::SnapshotFetcher::new();
+        match resolved {
+            Ok(snapshot_registry::ResolvedRef::Locator(locator)) => {
+                // URL or file locator — materialize via transport.
+                eprintln!("v86 wasip2: restore from {}", locator.source_label());
+                let mut fetcher = snapshot_transport::SnapshotFetcher::new();
 
-            timer.begin("transport-materialize");
-            let cache_root = snapshot_transport::SnapshotCache::default_root()
-                .parent()
-                .unwrap_or(std::path::Path::new("/tmp"))
-                .join("materialized");
-            match fetcher.materialize_snapshot(&locator, &cache_root) {
-                Ok(local_dir) => {
-                    // Extract machine_id/snapshot_id from the materialized path.
-                    let snap_id = local_dir.file_name()
-                        .unwrap_or_default().to_string_lossy().to_string();
-                    let machine_id = local_dir.parent()
-                        .and_then(|p| p.file_name())
-                        .unwrap_or_default().to_string_lossy().to_string();
-                    snapshot_root = cache_root.to_string_lossy().to_string();
-                    restore_machine_id_owned = machine_id;
-                    restore_snapshot_id_owned = snap_id;
-                    snapshot_transport::print_transport_banner(
-                        &locator, &fetcher, "full snapshot",
-                    );
-                    transport_fetcher = Some(fetcher);
+                timer.begin("transport-materialize");
+                let cache_root = snapshot_transport::SnapshotCache::default_root()
+                    .parent()
+                    .unwrap_or(std::path::Path::new("/tmp"))
+                    .join("materialized");
+                match fetcher.materialize_snapshot(&locator, &cache_root) {
+                    Ok(local_dir) => {
+                        let snap_id = local_dir.file_name()
+                            .unwrap_or_default().to_string_lossy().to_string();
+                        let machine_id = local_dir.parent()
+                            .and_then(|p| p.file_name())
+                            .unwrap_or_default().to_string_lossy().to_string();
+                        snapshot_root = cache_root.to_string_lossy().to_string();
+                        restore_machine_id_owned = machine_id;
+                        restore_snapshot_id_owned = snap_id;
+                        snapshot_transport::print_transport_banner(
+                            &locator, &fetcher, "full snapshot",
+                        );
+                        transport_fetcher = Some(fetcher);
+                    }
+                    Err(e) => {
+                        eprintln!("v86 wasip2: materialize failed: {}", e);
+                        std::process::exit(1);
+                    }
                 }
-                Err(e) => {
-                    eprintln!("v86 wasip2: remote materialize failed: {}", e);
-                    std::process::exit(1);
-                }
+                timer.end();
             }
-            timer.end();
-        } else {
-            // Local restore: existing path.
-            snapshot_root = std::env::var("V86_SNAPSHOT_DIR")
-                .unwrap_or_else(|_| "/snapshots".into());
-            let parts: Vec<&str> = restore_ref.splitn(2, '/').collect();
-            if parts.len() != 2 {
+            Ok(snapshot_registry::ResolvedRef::LocalPath {
+                snapshot_root: sr,
+                machine_id,
+                snapshot_id,
+            }) => {
+                snapshot_root = sr;
+                restore_machine_id_owned = machine_id;
+                restore_snapshot_id_owned = snapshot_id;
                 eprintln!(
-                    "v86 wasip2: V86_RESTORE_SNAPSHOT must be machine-id/snapshot-id or URL, got '{}'",
-                    restore_ref,
+                    "v86 wasip2: restoring from snapshot {}/{}",
+                    restore_machine_id_owned, restore_snapshot_id_owned,
                 );
+            }
+            Err(e) => {
+                eprintln!("v86 wasip2: {}", e);
                 std::process::exit(1);
             }
-            restore_machine_id_owned = parts[0].to_string();
-            restore_snapshot_id_owned = parts[1].to_string();
-            eprintln!(
-                "v86 wasip2: restoring from snapshot {}/{}",
-                restore_machine_id_owned, restore_snapshot_id_owned,
-            );
         }
 
         let restore_machine_id = restore_machine_id_owned.as_str();
