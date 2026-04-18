@@ -9,16 +9,18 @@
 //! stays on screen.
 
 const INIT_SCRIPT: &[u8] = b"#!/bin/busybox sh\n\
-/bin/busybox mkdir -p /dev\n\
+/bin/busybox mkdir -p /dev /dev/pts /tmp /run\n\
 /bin/busybox mknod -m 600 /dev/console c 5 1 2>/dev/null\n\
 /bin/busybox mknod -m 600 /dev/ttyS0 c 4 64 2>/dev/null\n\
 /bin/busybox mknod -m 666 /dev/null c 1 3 2>/dev/null\n\
 exec </dev/ttyS0 >/dev/ttyS0 2>&1\n\
 /bin/busybox mount -t proc proc /proc 2>/dev/null\n\
 /bin/busybox mount -t sysfs sysfs /sys 2>/dev/null\n\
-/bin/busybox echo '=== v86 wasip2: busybox init ==='\n\
-/bin/busybox uname -a\n\
-/bin/busybox echo 'type commands - host stdin is piped into /dev/ttyS0'\n\
+/bin/busybox mount -t devpts devpts /dev/pts 2>/dev/null\n\
+/bin/busybox mount -t tmpfs tmpfs /tmp 2>/dev/null\n\
+/bin/busybox echo '[p0.4] initramfs up'\n\
+/bin/busybox sync\n\
+/bin/busybox echo 'SNAPSHOT_READY'\n\
 exec /bin/busybox sh\n";
 
 /// Build the full cpio archive and return it.  Caller supplies the
