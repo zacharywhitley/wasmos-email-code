@@ -58,12 +58,13 @@ impl DiskSnapshotManager {
     fn build_activation(
         manifest: &SnapshotManifest,
     ) -> ActivationManifest {
-        Self::build_activation_with_refs(manifest, None)
+        Self::build_activation_with_refs(manifest, None, None)
     }
 
     fn build_activation_with_refs(
         manifest: &SnapshotManifest,
         block_restore_index_ref: Option<String>,
+        memory_restore_index_ref: Option<String>,
     ) -> ActivationManifest {
         // CPU state ref: hash over all CPU segment hashes.
         let cpu_state = {
@@ -164,11 +165,124 @@ impl DiskSnapshotManager {
             storage_state,
             device_state,
             block_restore_index_ref,
-            memory_restore_index_ref: None,
+            memory_restore_index_ref,
             hotset_profile_ref: None,
             integrity_root,
             created_at: manifest.created_at.clone(),
         }
+    }
+
+    /// Emit fine-grained activation memory extents (R0.2d).
+    ///
+    /// Runs the activation analysis on current CPU state, maps
+    /// touched pages to 64 KiB extents, extracts those regions
+    /// from guest memory, and writes them as separate files.
+    ///
+    /// # Safety
+    ///
+    /// Reads from guest memory via `memory::mem8`. CPU state must
+    /// be valid in global_pointers.
+    unsafe fn emit_activation_extents(
+        &self,
+        snap_dir: &Path,
+        memory_bytes: u64,
+    ) -> Result<Option<MemoryActivationIndex>, DiskSnapshotError> {
+        use v86_core::cpu::memory;
+
+        if memory::mem8.is_null() {
+            return Ok(None);
+        }
+
+        let census = crate::activation_analysis::analyze_activation_set();
+        let extent_size = ACTIVATION_EXTENT_SIZE;
+
+        // Map touched pages to 64 KiB extent-aligned regions.
+        let mut extent_starts: Vec<u64> = census.pages.iter()
+            .map(|p| (p.phys_addr / extent_size) * extent_size)
+            .collect();
+        extent_starts.sort_unstable();
+        extent_starts.dedup();
+
+        // Filter out extents beyond guest memory.
+        extent_starts.retain(|&start| start < memory_bytes);
+
+        if extent_starts.is_empty() {
+            return Ok(None);
+        }
+
+        // Create activation directory.
+        let act_dir = snap_dir.join("activation");
+        std::fs::create_dir_all(&act_dir)
+            .map_err(|e| DiskSnapshotError::AtomicPublishFailed {
+                reason: format!("mkdir activation: {}", e),
+            })?;
+
+        let mut extents = Vec::with_capacity(extent_starts.len());
+        for &start in &extent_starts {
+            let size = extent_size.min(memory_bytes - start);
+            let slice = std::slice::from_raw_parts(
+                memory::mem8.add(start as usize),
+                size as usize,
+            );
+
+            let hash = {
+                let h = Sha256::digest(slice);
+                let hex: String = h.iter().map(|b| format!("{:02x}", b)).collect();
+                format!("sha256:{}", hex)
+            };
+
+            let filename = format!("extent-{:08x}.bin", start);
+            let path = format!("activation/{}", filename);
+            std::fs::write(act_dir.join(&filename), slice)
+                .map_err(|e| DiskSnapshotError::AtomicPublishFailed {
+                    reason: format!("write {}: {}", path, e),
+                })?;
+
+            extents.push(ActivationExtent {
+                guest_phys_start: start,
+                size,
+                path,
+                sha256: hash,
+            });
+        }
+
+        // Integrity digest over all extent hashes.
+        let integrity_digest = {
+            let mut hasher = Sha256::new();
+            for ext in &extents {
+                hasher.update(ext.sha256.as_bytes());
+            }
+            let hex: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+            format!("sha256:{}", hex)
+        };
+
+        let index = MemoryActivationIndex {
+            format_version: MEMORY_ACTIVATION_INDEX_VERSION,
+            extent_size,
+            extents,
+            integrity_digest,
+        };
+
+        // Write the index.
+        let index_json = index.to_json().map_err(|e| {
+            DiskSnapshotError::ManifestInvalid {
+                reason: format!("activation index: {}", e),
+            }
+        })?;
+        std::fs::write(snap_dir.join("memory-activation-index.json"), &index_json)
+            .map_err(|e| DiskSnapshotError::AtomicPublishFailed {
+                reason: format!("write activation index: {}", e),
+            })?;
+
+        eprintln!(
+            "snapshot: emitted {} activation extents ({} KiB) in {} × {} KiB",
+            index.extents.len(),
+            index.extents.iter().map(|e| e.size).sum::<u64>() / 1024,
+            index.extents.len(),
+            extent_size / 1024,
+        );
+
+        Ok(Some(index))
     }
 
     /// Create a quiesced snapshot of the current machine state.
@@ -332,6 +446,18 @@ impl DiskSnapshotManager {
             );
         }
 
+        // Step 2b-bis: activation memory extents (R0.2d)
+        // Run activation analysis on the just-captured CPU state to
+        // determine which 64 KiB regions are in the T0 activation set.
+        // Extract those regions directly from guest memory and store
+        // them as separate verified files.
+        let activation_index = unsafe {
+            self.emit_activation_extents(&temp_dir, memory_bytes)?
+        };
+        let activation_index_ref = activation_index.as_ref().map(|idx| {
+            idx.integrity_digest.clone()
+        });
+
         // Step 2c: device state
         let mut device_descs = Vec::new();
         let mut device_refs = Vec::new();
@@ -494,7 +620,9 @@ impl DiskSnapshotManager {
         };
 
         // Step 5a: write activation manifest (compact restore root)
-        let activation = Self::build_activation_with_refs(&manifest, block_index_ref);
+        let activation = Self::build_activation_with_refs(
+            &manifest, block_index_ref, activation_index_ref,
+        );
         let activation_json = activation.to_json().map_err(|e| {
             DiskSnapshotError::ManifestInvalid {
                 reason: format!("activation manifest: {}", e),
@@ -876,9 +1004,36 @@ impl DiskSnapshotManager {
         }
 
         // Hydrate Tier 0 (resume-critical pages).
+        // R0.2d: prefer fine-grained activation extents if available.
+        timer.begin("activation-index-read");
+        let act_index = self.read_memory_activation_index(&snap_dir);
+        timer.end();
+
         timer.begin("hot-page-prefetch");
-        let t0_report = mem_provider.hydrate_tier0()?;
-        let mut hot_bytes = t0_report.bytes_loaded;
+        let mut hot_bytes = 0u64;
+        if let Ok(ref idx) = act_index {
+            if idx.verify_integrity() {
+                // Fine-grained activation path — verify+hydrate 64 KiB extents.
+                let act_report = mem_provider.hydrate_from_activation_extents(
+                    idx, &snap_dir,
+                )?;
+                hot_bytes += act_report.bytes_loaded;
+                eprintln!(
+                    "v86 restore: activation extents — {} extents, {} bytes, {} remaining",
+                    act_report.chunks_loaded, act_report.bytes_loaded,
+                    mem_provider.pending_count(),
+                );
+            } else {
+                eprintln!("v86 restore: activation index integrity failed, falling back to coarse T0");
+                let t0_report = mem_provider.hydrate_tier0()?;
+                hot_bytes += t0_report.bytes_loaded;
+            }
+        } else {
+            // No activation index — fall back to coarse T0 hydration.
+            eprintln!("v86 restore: no activation index, using coarse T0 hydration");
+            let t0_report = mem_provider.hydrate_tier0()?;
+            hot_bytes += t0_report.bytes_loaded;
+        }
         // Also hydrate Tier 1 (likely hot) — small cost, avoids
         // early faults in low memory.
         let t1_report = mem_provider.hydrate_tier(
@@ -887,8 +1042,8 @@ impl DiskSnapshotManager {
         hot_bytes += t1_report.bytes_loaded;
         timer.end_with_bytes(hot_bytes);
         eprintln!(
-            "v86 restore: hot prefetch — T0: {} chunks/{} bytes, T1: {} chunks/{} bytes, {} remaining",
-            t0_report.chunks_loaded, t0_report.bytes_loaded,
+            "v86 restore: hot prefetch total — {} bytes, T1: {} chunks/{} bytes, {} remaining",
+            hot_bytes,
             t1_report.chunks_loaded, t1_report.bytes_loaded,
             mem_provider.pending_count(),
         );
@@ -1459,6 +1614,23 @@ impl DiskSnapshotManager {
         let hex: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
         let expected = format!("sha256:{}", hex);
         expected == activation.integrity_root
+    }
+
+    fn read_memory_activation_index(
+        &self,
+        snap_dir: &Path,
+    ) -> Result<MemoryActivationIndex, DiskSnapshotError> {
+        let path = snap_dir.join("memory-activation-index.json");
+        let json = std::fs::read_to_string(&path).map_err(|e| {
+            DiskSnapshotError::ManifestInvalid {
+                reason: format!("read memory activation index: {}", e),
+            }
+        })?;
+        MemoryActivationIndex::from_json(&json).map_err(|e| {
+            DiskSnapshotError::ManifestInvalid {
+                reason: format!("parse memory activation index: {}", e),
+            }
+        })
     }
 
     fn read_block_index(

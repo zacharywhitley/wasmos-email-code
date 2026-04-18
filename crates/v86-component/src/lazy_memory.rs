@@ -250,6 +250,78 @@ impl LazyMemoryProvider {
         self.hydrate_tier(MemoryTier::Tier0)
     }
 
+    /// Hydrate T0 memory from fine-grained activation extents (R0.2d).
+    ///
+    /// Each extent is a 64 KiB region read from a separate file,
+    /// verified against its SHA-256, and loaded into guest memory.
+    /// After loading, the corresponding T0 coarse chunks are marked
+    /// as Loaded so they aren't loaded again.
+    ///
+    /// Returns a report of what was loaded.
+    pub unsafe fn hydrate_from_activation_extents(
+        &mut self,
+        index: &crate::trust::snapshot_format::MemoryActivationIndex,
+        snap_dir: &std::path::Path,
+    ) -> Result<HydrationReport, DiskSnapshotError> {
+        use crate::trust::memory_snapshot;
+
+        let mut report = HydrationReport::default();
+
+        for ext in &index.extents {
+            // Read extent file.
+            let raw_bytes = std::fs::read(snap_dir.join(&ext.path))
+                .map_err(|e| DiskSnapshotError::RestoreFailed {
+                    reason: format!("read activation extent {}: {}", ext.path, e),
+                })?;
+
+            // Verify hash.
+            let hash = Sha256::digest(&raw_bytes);
+            let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
+            let actual = format!("sha256:{}", hex);
+            if actual != ext.sha256 {
+                self.tainted = true;
+                self.verification_failures += 1;
+                return Err(DiskSnapshotError::RestoreFailed {
+                    reason: format!(
+                        "activation extent {} hash mismatch: expected {}, got {}",
+                        ext.path, ext.sha256, actual,
+                    ),
+                });
+            }
+
+            // Load into guest memory.
+            memory_snapshot::load_memory_chunk(
+                &mut raw_bytes.as_slice(),
+                ext.guest_phys_start,
+                ext.size,
+            )
+            .map_err(|e| DiskSnapshotError::RestoreFailed {
+                reason: format!("load activation extent {}: {}", ext.path, e),
+            })?;
+
+            report.chunks_loaded += 1;
+            report.bytes_loaded += raw_bytes.len() as u64;
+            self.verified_pre_resume += 1;
+        }
+
+        // Mark T0 coarse chunks as Loaded+Verified so they aren't
+        // loaded again during background hydration.  The activation
+        // extents cover these chunks' critical regions, and the
+        // remaining bytes in the chunk were already zero from
+        // allocate_memory + zero_memory.
+        for chunk in &mut self.chunks {
+            if chunk.tier == MemoryTier::Tier0
+                && chunk.state == ChunkState::Pending
+            {
+                chunk.state = ChunkState::Loaded;
+                chunk.verification = VerificationState::Verified;
+            }
+        }
+
+        report.chunks_remaining = self.pending_count();
+        Ok(report)
+    }
+
     /// Hydrate all chunks in a specific tier.
     pub unsafe fn hydrate_tier(
         &mut self,

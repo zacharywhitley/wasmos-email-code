@@ -338,6 +338,75 @@ impl ActivationManifest {
 pub const ACTIVATION_FORMAT_VERSION: u32 = 1;
 
 // ----------------------------------------------------------------
+// MemoryActivationIndex (R0.2d)
+// ----------------------------------------------------------------
+
+/// Fine-grained activation memory index — maps the T0 activation
+/// set to 64 KiB page-aligned extents stored separately from the
+/// coarse 1 MiB cold chunks.
+///
+/// Referenced by [`ActivationManifest::memory_restore_index_ref`].
+/// When present, the restore path loads and verifies only these
+/// extents for T0, instead of the full 1 MiB chunks.
+#[derive(
+    Debug, Clone, PartialEq, Eq,
+    serde::Serialize, serde::Deserialize,
+)]
+pub struct MemoryActivationIndex {
+    pub format_version: u32,
+    /// 64 KiB extent size (configurable but defaulting to 64 KiB).
+    pub extent_size: u64,
+    pub extents: Vec<ActivationExtent>,
+    /// SHA-256 over all extent digests.
+    pub integrity_digest: String,
+}
+
+/// A single activation extent — a 64 KiB page-aligned region
+/// of guest physical memory stored as a separate verified file.
+#[derive(
+    Debug, Clone, PartialEq, Eq,
+    serde::Serialize, serde::Deserialize,
+)]
+pub struct ActivationExtent {
+    /// Guest physical start address (page-aligned).
+    pub guest_phys_start: u64,
+    /// Size in bytes (up to extent_size, may be smaller for partial).
+    pub size: u64,
+    /// Path to the extent file within the snapshot directory.
+    pub path: String,
+    /// SHA-256 of the extent file.
+    pub sha256: String,
+}
+
+/// Default activation extent size: 64 KiB.
+pub const ACTIVATION_EXTENT_SIZE: u64 = 64 * 1024;
+
+/// Memory activation index format version.
+pub const MEMORY_ACTIVATION_INDEX_VERSION: u32 = 1;
+
+impl MemoryActivationIndex {
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    pub fn from_json(s: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(s)
+    }
+
+    /// Verify the index's integrity digest.
+    pub fn verify_integrity(&self) -> bool {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        for ext in &self.extents {
+            hasher.update(ext.sha256.as_bytes());
+        }
+        let hex: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+        let expected = format!("sha256:{}", hex);
+        expected == self.integrity_digest
+    }
+}
+
+// ----------------------------------------------------------------
 // SnapshotCreatePolicy
 // ----------------------------------------------------------------
 
