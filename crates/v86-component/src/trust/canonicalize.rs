@@ -68,16 +68,36 @@ pub fn digest_json<T: serde::Serialize>(
     Ok(format_sha256(&bytes))
 }
 
-/// Compute SHA-256 over raw bytes.  Returns a hex-encoded digest
-/// string prefixed with `"sha256:"`.
-pub fn digest_raw(bytes: &[u8]) -> String {
-    format_sha256(bytes)
+fn format_sha256(bytes: &[u8]) -> String {
+    super::types::DigestAlgorithm::Sha256.digest(bytes)
 }
 
-fn format_sha256(bytes: &[u8]) -> String {
-    let hash = Sha256::digest(bytes);
-    let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
-    format!("sha256:{}", hex)
+/// Compute digest over raw bytes using the active algorithm.
+/// Returns a hex-encoded digest string prefixed with the
+/// algorithm name.
+pub fn digest_raw(bytes: &[u8]) -> String {
+    active_algorithm().digest(bytes)
+}
+
+/// Compute SHA-256 specifically (for backward-compat paths).
+pub fn digest_sha256(bytes: &[u8]) -> String {
+    super::types::DigestAlgorithm::Sha256.digest(bytes)
+}
+
+/// Get the active digest algorithm.  Defaults to BLAKE3 for
+/// performance; override with V86_DIGEST_ALGORITHM=sha256.
+pub fn active_algorithm() -> super::types::DigestAlgorithm {
+    use super::types::DigestAlgorithm;
+    // Cache the choice in a static to avoid env var lookup per call.
+    use std::sync::OnceLock;
+    static ALG: OnceLock<DigestAlgorithm> = OnceLock::new();
+    *ALG.get_or_init(|| {
+        match std::env::var("V86_DIGEST_ALGORITHM").as_deref() {
+            Ok("sha256") => DigestAlgorithm::Sha256,
+            Ok("blake3") => DigestAlgorithm::Blake3,
+            _ => DigestAlgorithm::Blake3, // default: BLAKE3 for speed
+        }
+    })
 }
 
 // ----------------------------------------------------------------
@@ -219,10 +239,13 @@ mod tests {
     }
 
     #[test]
-    fn digest_raw_produces_sha256_prefix() {
+    fn digest_raw_produces_valid_prefix() {
         let d = digest_raw(b"test bytes");
-        assert!(d.starts_with("sha256:"));
-        assert_eq!(d.len(), "sha256:".len() + 64);
+        // Default is BLAKE3 unless V86_DIGEST_ALGORITHM overrides.
+        assert!(
+            d.starts_with("sha256:") || d.starts_with("blake3:"),
+            "unexpected prefix: {}", d,
+        );
     }
 
     #[test]

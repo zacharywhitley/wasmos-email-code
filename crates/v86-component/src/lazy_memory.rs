@@ -27,6 +27,14 @@ use v86_core::cpu::memory;
 
 use crate::trust::memory_snapshot;
 use crate::trust::snapshot_format::{DiskSnapshotError, MemorySegmentRef};
+use crate::trust::types::DigestAlgorithm;
+
+/// Hash bytes using the algorithm indicated by an expected digest prefix.
+fn hash_matching(data: &[u8], expected: &str) -> String {
+    let alg = DigestAlgorithm::from_digest_prefix(expected)
+        .unwrap_or(DigestAlgorithm::Sha256);
+    alg.digest(data)
+}
 
 /// Memory chunk classification tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -277,9 +285,7 @@ impl LazyMemoryProvider {
                 })?;
 
             // Verify hash.
-            let hash = Sha256::digest(&raw_bytes);
-            let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
-            let actual = format!("sha256:{}", hex);
+            let actual = hash_matching(&raw_bytes, &ext.sha256);
             if actual != ext.sha256 {
                 self.tainted = true;
                 self.verification_failures += 1;
@@ -451,9 +457,7 @@ impl LazyMemoryProvider {
                             }
                         })?;
                     // Hash the compressed bytes (matches manifest hash).
-                    let hash = Sha256::digest(&raw_bytes);
-                    let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
-                    let actual = format!("sha256:{}", hex);
+                    let actual = hash_matching(&raw_bytes, &expected);
                     if actual != expected {
                         self.chunks[i].verification = VerificationState::Failed;
                         self.verification_failures += 1;
@@ -471,9 +475,7 @@ impl LazyMemoryProvider {
                     (decompressed, raw_bytes.len() as u64)
                 } else {
                     // Hash the raw bytes.
-                    let hash = Sha256::digest(&raw_bytes);
-                    let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
-                    let actual = format!("sha256:{}", hex);
+                    let actual = hash_matching(&raw_bytes, &expected);
                     if actual != expected {
                         self.chunks[i].verification = VerificationState::Failed;
                         self.verification_failures += 1;
@@ -546,9 +548,7 @@ impl LazyMemoryProvider {
             return false;
         }
         let slice = std::slice::from_raw_parts(ptr.add(guest_phys_start), size);
-        let hash = Sha256::digest(slice);
-        let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
-        let actual = format!("sha256:{}", hex);
+        let actual = hash_matching(slice, &sha256);
 
         if actual == sha256 {
             self.chunks[idx].verification = VerificationState::Verified;
@@ -637,9 +637,7 @@ impl LazyMemoryProvider {
             .map_err(|e| DiskSnapshotError::RestoreFailed {
                 reason: format!("verify read {}: {}", chunk.path, e),
             })?;
-        let hash = Sha256::digest(&raw_bytes);
-        let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
-        let actual = format!("sha256:{}", hex);
+        let actual = hash_matching(&raw_bytes, &chunk.sha256);
         Ok(actual == chunk.sha256)
     }
 
@@ -1061,5 +1059,36 @@ mod tests {
         let r = HydrationReport::default();
         assert_eq!(r.chunks_loaded, 0);
         assert_eq!(r.bytes_loaded, 0);
+    }
+
+    #[test]
+    fn hash_throughput_comparison() {
+        // Benchmark SHA-256 vs BLAKE3 on 47 MiB (our snapshot size).
+        let chunk = vec![0xAAu8; 1024 * 1024]; // 1 MiB
+        let chunks = 47;
+
+        let start = std::time::Instant::now();
+        for _ in 0..chunks {
+            let _ = Sha256::digest(&chunk);
+        }
+        let sha256_us = start.elapsed().as_micros();
+
+        let start = std::time::Instant::now();
+        for _ in 0..chunks {
+            let _ = blake3::hash(&chunk);
+        }
+        let blake3_us = start.elapsed().as_micros();
+
+        let sha256_ms = sha256_us as f64 / 1000.0;
+        let blake3_ms = blake3_us as f64 / 1000.0;
+        let speedup = sha256_ms / blake3_ms;
+
+        eprintln!("Hash throughput (47 × 1 MiB):");
+        eprintln!("  SHA-256: {:.1}ms ({:.0} MiB/s)", sha256_ms, 47.0 / (sha256_ms / 1000.0));
+        eprintln!("  BLAKE3:  {:.1}ms ({:.0} MiB/s)", blake3_ms, 47.0 / (blake3_ms / 1000.0));
+        eprintln!("  Speedup: {:.1}x", speedup);
+
+        // BLAKE3 should be faster than SHA-256.
+        assert!(blake3_ms < sha256_ms, "BLAKE3 should be faster than SHA-256");
     }
 }

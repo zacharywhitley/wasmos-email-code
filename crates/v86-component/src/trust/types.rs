@@ -72,18 +72,48 @@ impl std::fmt::Display for MeasuredObjectType {
 #[serde(rename_all = "kebab-case")]
 pub enum DigestAlgorithm {
     Sha256,
+    Blake3,
 }
 
 impl DigestAlgorithm {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Sha256 => "sha256",
+            Self::Blake3 => "blake3",
         }
     }
 
     pub const fn output_len(self) -> usize {
         match self {
             Self::Sha256 => 32,
+            Self::Blake3 => 32,
+        }
+    }
+
+    /// Hash raw bytes and return a prefixed hex digest string.
+    pub fn digest(self, data: &[u8]) -> String {
+        match self {
+            Self::Sha256 => {
+                use sha2::Digest;
+                let hash = sha2::Sha256::digest(data);
+                let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
+                format!("sha256:{}", hex)
+            }
+            Self::Blake3 => {
+                let hash = blake3::hash(data);
+                format!("blake3:{}", hash.to_hex())
+            }
+        }
+    }
+
+    /// Parse the algorithm from a digest string prefix.
+    pub fn from_digest_prefix(digest: &str) -> Option<Self> {
+        if digest.starts_with("sha256:") {
+            Some(Self::Sha256)
+        } else if digest.starts_with("blake3:") {
+            Some(Self::Blake3)
+        } else {
+            None
         }
     }
 }
