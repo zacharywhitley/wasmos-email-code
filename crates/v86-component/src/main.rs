@@ -25,6 +25,7 @@ mod lazy_memory;
 mod restore_surface;
 mod restore_telemetry;
 mod snapshot_artifact;
+mod snapshot_provenance;
 mod restore_timing;
 #[allow(dead_code)]
 mod v86_core_backend;
@@ -454,13 +455,17 @@ fn run_v86() {
         let disk_mgr = trust::DiskSnapshotManager::new(&snapshot_root);
         timer.end();
 
-        // R1.1: Determine restore mode and print banner.
-        let restore_mode = restore_surface::RestoreMode::from_env();
-
-        // Read manifest for banner info.
+        // R2.1: Load provenance and resolve effective restore mode.
         let snap_dir = std::path::PathBuf::from(&snapshot_root)
             .join(restore_machine_id)
             .join(restore_snapshot_id);
+        let provenance = snapshot_provenance::SnapshotProvenance::load(&snap_dir);
+        let requested_mode = restore_surface::RestoreMode::from_env();
+        let (restore_mode, provenance_warning) =
+            snapshot_provenance::resolve_restore_mode(requested_mode, &provenance);
+        if let Some(ref warning) = provenance_warning {
+            eprintln!("v86 restore: {}", warning);
+        }
         let manifest_for_banner: Option<trust::snapshot_format::SnapshotManifest> =
             std::fs::read_to_string(snap_dir.join("manifest.json"))
                 .ok()
@@ -487,6 +492,7 @@ fn run_v86() {
                 memory_chunks: non_zero,
                 zero_chunks: zero,
                 memory_bytes: m.machine_shape.memory_bytes,
+                provenance_summary: provenance.summary(),
             };
             restore_surface::print_restore_banner(&info, restore_mode);
         }

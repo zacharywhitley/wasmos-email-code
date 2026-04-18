@@ -47,6 +47,7 @@ pub struct SnapshotInfo {
     pub memory_chunks: u32,
     pub zero_chunks: u32,
     pub memory_bytes: u64,
+    pub provenance_summary: String,
 }
 
 /// Print a box with lines padded to uniform width.
@@ -93,6 +94,7 @@ pub fn print_restore_banner(
             if info.paging_enabled { "enabled" } else { "disabled" },
         ),
         format!("digest:    {}", info.digest_algorithm),
+        format!("signed:    {}", info.provenance_summary),
         format!("trust:     {}", mode),
         format!(
             "memory:    {} chunks ({} zero, {} MiB total)",
@@ -199,6 +201,7 @@ mod tests {
             memory_chunks: 47,
             zero_chunks: 17,
             memory_bytes: 64 * 1024 * 1024,
+            provenance_summary: "Unsigned".into(),
         };
         print_restore_banner(&info, RestoreMode::Strict);
         print_restore_banner(&info, RestoreMode::TrustedLocal);
@@ -215,6 +218,7 @@ mod tests {
             memory_chunks: 13,
             zero_chunks: 51,
             memory_bytes: 64 * 1024 * 1024,
+            provenance_summary: "Unsigned".into(),
         };
         print_restore_banner(&info, RestoreMode::Strict);
     }

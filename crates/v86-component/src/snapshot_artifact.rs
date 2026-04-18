@@ -301,18 +301,23 @@ pub fn inspect_snapshot(snapshot_dir: &Path) -> Result<(), String> {
     let artifact = SnapshotArtifact::load(snapshot_dir)?;
     let meta = artifact.metadata();
     let decision = artifact.restore_decision();
+    let provenance = crate::snapshot_provenance::SnapshotProvenance::load(snapshot_dir);
 
     eprintln!("=== Snapshot Inspection ===");
     eprintln!();
     eprintln!("{}", meta.summary());
     eprintln!();
+    eprintln!("--- Provenance ---");
+    eprintln!("{}", provenance.summary());
+    eprintln!();
     eprintln!("--- Restore Decision ---");
     eprintln!("{}", decision.summary());
     eprintln!();
 
-    // Also print machine-readable JSON to stdout.
+    // Machine-readable JSON to stdout.
     let output = serde_json::json!({
         "metadata": meta,
+        "provenance": provenance,
         "restore_decision": decision,
     });
     println!("{}", serde_json::to_string_pretty(&output).unwrap_or_default());
