@@ -420,13 +420,28 @@ impl SnapshotFetcher {
         );
 
         for (path, digest) in &artifact_paths {
-            let art_loc = locator.resolve(path);
-            let data = self.fetch_verified(&art_loc, digest.as_deref())?;
-
             let local_path = snap_dir.join(path);
             if let Some(parent) = local_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
+
+            // R3.1b: Try to link from cache instead of copying.
+            // This eliminates the ~111ms materialization overhead
+            // for cached remote restores.
+            if let Some(ref dig) = digest {
+                if let Some(cached) = self.cache.get(dig) {
+                    // Try hard_link first (instant, no data copy).
+                    if std::fs::hard_link(&cached, &local_path).is_ok() {
+                        self.cache_hits += 1;
+                        continue;
+                    }
+                    // Fall back to copy if hard_link fails.
+                }
+            }
+
+            // Fetch (possibly from cache) and write.
+            let art_loc = locator.resolve(path);
+            let data = self.fetch_verified(&art_loc, digest.as_deref())?;
             std::fs::write(&local_path, &data)
                 .map_err(|e| format!("write {}: {}", path, e))?;
         }
