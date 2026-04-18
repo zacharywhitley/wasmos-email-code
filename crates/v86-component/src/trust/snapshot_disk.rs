@@ -1052,19 +1052,25 @@ impl DiskSnapshotManager {
         };
 
         if paging_enabled {
-            // Eager full hydration for paged guests.
-            let t1_report = mem_provider.hydrate_tier(
-                crate::lazy_memory::MemoryTier::Tier1,
-            )?;
-            hot_bytes += t1_report.bytes_loaded;
-            let t2_report = mem_provider.hydrate_tier(
-                crate::lazy_memory::MemoryTier::Tier2,
-            )?;
-            hot_bytes += t2_report.bytes_loaded;
+            // R1.2: Eager hydration for paged guests.
+            // Single-pass: read file → hash → load into RAM.
+            // With V86_SKIP_COLD_VERIFY=1, skip hashing of non-
+            // activation chunks for faster restore (weaker trust).
+            let skip_cold_verify = std::env::var("V86_SKIP_COLD_VERIFY")
+                .map_or(false, |v| v == "1");
+            if skip_cold_verify {
+                eprintln!("v86 restore: SKIP_COLD_VERIFY — loading without hash verification");
+            }
+            let eager_report = if skip_cold_verify {
+                mem_provider.hydrate_all_no_verify()?
+            } else {
+                mem_provider.hydrate_all_eager()?
+            };
+            hot_bytes += eager_report.bytes_loaded;
             timer.end_with_bytes(hot_bytes);
             eprintln!(
-                "v86 restore: paging enabled — eager full hydration: {} bytes, {} remaining",
-                hot_bytes, mem_provider.pending_count(),
+                "v86 restore: paging enabled — eager load: {} bytes, {} pending verify",
+                hot_bytes, mem_provider.pending_verify_count(),
             );
         } else {
             // Non-paged guests: lazy hydration is safe.

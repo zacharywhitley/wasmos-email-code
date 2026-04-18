@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use v86_core::cpu::memory;
+
 use crate::trust::memory_snapshot;
 use crate::trust::snapshot_format::{DiskSnapshotError, MemorySegmentRef};
 
@@ -400,6 +402,222 @@ impl LazyMemoryProvider {
                 chunk.verification = VerificationState::PendingVerify;
             }
         }
+    }
+
+    /// Hydrate all pending chunks with single-pass verify+load (R1.2).
+    ///
+    /// Each chunk file is read once. The data is hashed AND loaded
+    /// into guest RAM in a single pass — no double-read, no
+    /// post-resume verification needed.
+    ///
+    /// For chunks already marked Verified (T0/activation), the
+    /// hash check is skipped.
+    pub unsafe fn hydrate_all_eager(
+        &mut self,
+    ) -> Result<HydrationReport, DiskSnapshotError> {
+        let mut report = HydrationReport::default();
+        let indices: Vec<usize> = (0..self.chunks.len())
+            .filter(|&i| self.chunks[i].state == ChunkState::Pending)
+            .collect();
+
+        for i in indices {
+            let already_verified =
+                self.chunks[i].verification == VerificationState::Verified;
+
+            if already_verified || self.chunks[i].inherited || self.chunks[i].sha256.is_empty() {
+                // Already verified or no hash to check — just load.
+                self.hydrate_chunk_inner(i, &mut report)?;
+                if !already_verified {
+                    self.chunks[i].verification = VerificationState::Verified;
+                }
+            } else {
+                // Single-pass: read file, hash it, then load into RAM.
+                let path = self.chunks[i].path.clone();
+                let expected = self.chunks[i].sha256.clone();
+                let guest_start = self.chunks[i].guest_phys_start;
+                let chunk_size = self.chunks[i].size;
+
+                let raw_bytes = std::fs::read(self.snap_dir.join(&path))
+                    .map_err(|e| DiskSnapshotError::RestoreFailed {
+                        reason: format!("read {}: {}", path, e),
+                    })?;
+
+                // Hash the file data (before decompression for compressed chunks).
+                let (bytes, raw_len) = if path.ends_with(".gz") {
+                    let decompressed =
+                        memory_snapshot::decompress_chunk(&raw_bytes).map_err(|e| {
+                            DiskSnapshotError::RestoreFailed {
+                                reason: format!("decompress {}: {}", path, e),
+                            }
+                        })?;
+                    // Hash the compressed bytes (matches manifest hash).
+                    let hash = Sha256::digest(&raw_bytes);
+                    let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
+                    let actual = format!("sha256:{}", hex);
+                    if actual != expected {
+                        self.chunks[i].verification = VerificationState::Failed;
+                        self.verification_failures += 1;
+                        self.tainted = true;
+                        return Err(DiskSnapshotError::RestoreFailed {
+                            reason: format!(
+                                "verify failed for {}: expected {}, got {}",
+                                path, expected, actual,
+                            ),
+                        });
+                    }
+                    report.decompressions += 1;
+                    report.compressed_bytes_in += raw_bytes.len() as u64;
+                    report.decompressed_bytes_out += decompressed.len() as u64;
+                    (decompressed, raw_bytes.len() as u64)
+                } else {
+                    // Hash the raw bytes.
+                    let hash = Sha256::digest(&raw_bytes);
+                    let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
+                    let actual = format!("sha256:{}", hex);
+                    if actual != expected {
+                        self.chunks[i].verification = VerificationState::Failed;
+                        self.verification_failures += 1;
+                        self.tainted = true;
+                        return Err(DiskSnapshotError::RestoreFailed {
+                            reason: format!(
+                                "verify failed for {}: expected {}, got {}",
+                                path, expected, actual,
+                            ),
+                        });
+                    }
+                    let len = raw_bytes.len() as u64;
+                    (raw_bytes, len)
+                };
+
+                // Load into guest RAM.
+                memory_snapshot::load_memory_chunk(
+                    &mut bytes.as_slice(),
+                    guest_start,
+                    chunk_size,
+                )
+                .map_err(|e| DiskSnapshotError::RestoreFailed {
+                    reason: format!("load chunk {}: {}", self.chunks[i].index, e),
+                })?;
+
+                self.chunks[i].state = ChunkState::Loaded;
+                self.chunks[i].verification = VerificationState::Verified;
+                self.verified_background += 1;
+                report.chunks_loaded += 1;
+                report.bytes_loaded += raw_len;
+            }
+        }
+        report.chunks_remaining = self.pending_count();
+        Ok(report)
+    }
+
+    /// Verify a loaded chunk by hashing its data in guest RAM
+    /// against the expected SHA-256 from the manifest.
+    ///
+    /// Returns true if valid. Does NOT re-read from disk — hashes
+    /// the bytes already loaded into mem8.
+    pub unsafe fn verify_loaded_chunk(&mut self, idx: usize) -> bool {
+        // Read needed fields before mutating.
+        let state = self.chunks[idx].state;
+        let verification = self.chunks[idx].verification;
+        let sha256 = self.chunks[idx].sha256.clone();
+        let inherited = self.chunks[idx].inherited;
+        let guest_phys_start = self.chunks[idx].guest_phys_start as usize;
+        let size = self.chunks[idx].size as usize;
+        let chunk_index = self.chunks[idx].index;
+        let chunk_path = self.chunks[idx].path.clone();
+
+        if state != ChunkState::Loaded {
+            return true;
+        }
+        if verification == VerificationState::Verified {
+            return true;
+        }
+        if sha256.is_empty() {
+            self.chunks[idx].verification = VerificationState::Verified;
+            return true;
+        }
+        if inherited {
+            self.chunks[idx].verification = VerificationState::Verified;
+            return true;
+        }
+
+        let ptr = memory::mem8;
+        if ptr.is_null() {
+            return false;
+        }
+        let slice = std::slice::from_raw_parts(ptr.add(guest_phys_start), size);
+        let hash = Sha256::digest(slice);
+        let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
+        let actual = format!("sha256:{}", hex);
+
+        if actual == sha256 {
+            self.chunks[idx].verification = VerificationState::Verified;
+            self.verified_background += 1;
+            true
+        } else {
+            self.chunks[idx].verification = VerificationState::Failed;
+            self.verification_failures += 1;
+            self.tainted = true;
+            eprintln!(
+                "v86 restore: DEFERRED VERIFICATION FAILED chunk {} ({}) — expected {}, got {}",
+                chunk_index, chunk_path, sha256, actual,
+            );
+            false
+        }
+    }
+
+    /// Verify the next batch of PendingVerify chunks by hashing
+    /// their in-memory data. Returns number verified.
+    pub unsafe fn verify_next_batch(&mut self) -> u32 {
+        let mut verified = 0u32;
+        let mut count = 0usize;
+        for i in 0..self.chunks.len() {
+            if count >= self.batch_size {
+                break;
+            }
+            if self.chunks[i].verification == VerificationState::PendingVerify {
+                self.verify_loaded_chunk(i);
+                verified += 1;
+                count += 1;
+                if self.tainted {
+                    break;
+                }
+            }
+        }
+        verified
+    }
+
+    /// Count chunks still awaiting verification.
+    pub fn pending_verify_count(&self) -> u32 {
+        self.chunks.iter()
+            .filter(|c| c.verification == VerificationState::PendingVerify)
+            .count() as u32
+    }
+
+    /// Is all verification complete?
+    pub fn is_fully_verified(&self) -> bool {
+        self.pending_verify_count() == 0
+    }
+
+    /// Hydrate all pending chunks WITHOUT any verification (R1.2).
+    ///
+    /// Used with V86_SKIP_COLD_VERIFY=1 for trusted local snapshots
+    /// where hash verification is not needed.  Activation-critical
+    /// chunks are still verified by verify_activation_set.
+    pub unsafe fn hydrate_all_no_verify(
+        &mut self,
+    ) -> Result<HydrationReport, DiskSnapshotError> {
+        let mut report = HydrationReport::default();
+        let indices: Vec<usize> = (0..self.chunks.len())
+            .filter(|&i| self.chunks[i].state == ChunkState::Pending)
+            .collect();
+
+        for i in indices {
+            self.hydrate_chunk_inner(i, &mut report)?;
+            self.chunks[i].verification = VerificationState::Verified;
+        }
+        report.chunks_remaining = self.pending_count();
+        Ok(report)
     }
 
     /// Verify a single chunk file against its expected SHA-256.

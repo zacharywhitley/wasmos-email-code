@@ -650,6 +650,11 @@ fn run_v86() {
             let mut first_hlt_cycle: Option<u32> = None;
             let mut hydration_events: Vec<(u32, u32, u64)> = Vec::new(); // (cycle, chunks, bytes)
             let mut profiling_done = false;
+            // R1.2: deferred verification state.
+            let mut verify_done = mem_provider.is_fully_verified();
+            let mut verify_batches: u32 = 0;
+            let mut verify_chunks: u32 = 0;
+            let verify_start = std::time::Instant::now();
             const PROFILE_CYCLES: u32 = 10_000;
 
             for cycle in 0..restore_max {
@@ -809,6 +814,30 @@ fn run_v86() {
                                 block_hydration_done = true;
                             }
                         }
+                    }
+                }
+
+                // R1.2: deferred verification — hash loaded chunks
+                // in guest RAM during HLT idle. Fail-stop on mismatch.
+                if !verify_done && in_hlt {
+                    let verified = mem_provider.verify_next_batch();
+                    if verified > 0 {
+                        verify_batches += 1;
+                        verify_chunks += verified;
+                    }
+                    if mem_provider.is_tainted() {
+                        eprintln!(
+                            "v86 restore: FAIL-STOP — deferred verification failed"
+                        );
+                        break;
+                    }
+                    if mem_provider.is_fully_verified() {
+                        verify_done = true;
+                        let verify_ms = verify_start.elapsed().as_micros() as f64 / 1000.0;
+                        eprintln!(
+                            "v86 restore: deferred verification complete — {} chunks in {} batches ({:.1}ms)",
+                            verify_chunks, verify_batches, verify_ms,
+                        );
                     }
                 }
 
