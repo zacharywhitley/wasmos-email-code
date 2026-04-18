@@ -24,6 +24,7 @@ mod hotset_policy;
 mod lazy_memory;
 mod restore_surface;
 mod restore_telemetry;
+mod registry_client;
 mod snapshot_artifact;
 mod snapshot_provenance;
 mod snapshot_registry;
@@ -438,11 +439,19 @@ fn run_v86() {
         match fetcher.open_snapshot(&locator) {
             Ok(artifact) => {
                 let digest = &artifact.manifest.integrity.root;
+                // Local publish.
                 registry.publish(name, digest, source).unwrap();
                 eprintln!(
                     "v86 registry: published '{}' → {} (source: {})",
                     name, &digest[..30.min(digest.len())], source,
                 );
+                // R2.4: Remote publish if configured.
+                if let Some(remote) = registry_client::from_env() {
+                    match remote.publish(name, digest, source) {
+                        Ok(()) => eprintln!("v86 registry: published to remote"),
+                        Err(e) => eprintln!("v86 registry: remote publish failed: {}", e),
+                    }
+                }
             }
             Err(e) => {
                 eprintln!("v86 registry: failed to load snapshot: {}", e);
@@ -541,11 +550,15 @@ fn run_v86() {
         // R2.3: Resolve snapshot reference — URL, local path, or registry name.
         let default_snapshot_root = std::env::var("V86_SNAPSHOT_DIR")
             .unwrap_or_else(|_| "/snapshots".into());
-        let registry = snapshot_registry::SnapshotRegistry::open(
+        let mut registry = snapshot_registry::SnapshotRegistry::open(
             &snapshot_registry::SnapshotRegistry::default_root(),
         );
+        let remote_reg = registry_client::from_env();
         let resolved = snapshot_registry::resolve_snapshot_ref(
-            &restore_ref, &default_snapshot_root, &registry,
+            &restore_ref,
+            &default_snapshot_root,
+            &mut registry,
+            remote_reg.as_ref(),
         );
 
         let mut transport_fetcher: Option<snapshot_transport::SnapshotFetcher> = None;

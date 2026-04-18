@@ -182,11 +182,13 @@ pub enum ResolvedRef {
 /// Resolution order:
 /// 1. If it's a URL (http:// or https://) → Locator
 /// 2. If it contains '/' and looks like machine-id/snapshot-id → LocalPath
-/// 3. Otherwise → try registry name lookup
+/// 3. Local registry name lookup
+/// 4. Remote registry fallback (R2.4) → cache locally on hit
 pub fn resolve_snapshot_ref(
     value: &str,
     snapshot_root: &str,
-    registry: &SnapshotRegistry,
+    registry: &mut SnapshotRegistry,
+    remote: Option<&crate::registry_client::RemoteRegistry>,
 ) -> Result<ResolvedRef, String> {
     // 1. URL
     if value.starts_with("http://") || value.starts_with("https://") {
@@ -207,20 +209,42 @@ pub fn resolve_snapshot_ref(
         }
     }
 
-    // 3. Registry name lookup
+    // 3. Local registry name lookup
     if let Some(entry) = registry.resolve(value) {
-        eprintln!(
-            "v86 registry: resolved '{}' → {} (source: {})",
-            value, &entry.digest[..30.min(entry.digest.len())], entry.source,
-        );
-        // The source field contains the locator for the snapshot.
+        eprintln!("v86 registry: local hit for '{}'", value);
         return Ok(ResolvedRef::Locator(
             crate::snapshot_transport::SnapshotLocator::parse(&entry.source),
         ));
     }
 
+    // 4. Remote registry fallback (R2.4)
+    if let Some(remote_reg) = remote {
+        eprintln!("v86 registry: local miss for '{}', trying remote", value);
+        match remote_reg.resolve(value) {
+            Ok(Some(resp)) => {
+                eprintln!(
+                    "v86 registry: remote hit for '{}' → {}",
+                    value, &resp.digest[..30.min(resp.digest.len())],
+                );
+                // Cache locally for offline reuse.
+                let _ = registry.publish(value, &resp.digest, &resp.source);
+                eprintln!("v86 registry: cached '{}' locally", value);
+                return Ok(ResolvedRef::Locator(
+                    crate::snapshot_transport::SnapshotLocator::parse(&resp.source),
+                ));
+            }
+            Ok(None) => {
+                eprintln!("v86 registry: remote miss for '{}'", value);
+            }
+            Err(e) => {
+                eprintln!("v86 registry: remote error for '{}': {}", value, e);
+            }
+        }
+    }
+
     Err(format!(
-        "cannot resolve '{}': not a URL, not a machine-id/snapshot-id, and not found in registry",
+        "cannot resolve '{}': not a URL, not a machine-id/snapshot-id, \
+         and not found in local or remote registry",
         value,
     ))
 }
@@ -313,11 +337,12 @@ mod tests {
 
     #[test]
     fn resolve_url() {
-        let (_dir, reg) = test_registry("resolve-url");
+        let (_dir, mut reg) = test_registry("resolve-url");
         let resolved = resolve_snapshot_ref(
             "https://example.com/snap",
             "/snapshots",
-            &reg,
+            &mut reg,
+            None,
         ).unwrap();
         assert!(matches!(resolved, ResolvedRef::Locator(_)));
         let _ = std::fs::remove_dir_all(&_dir);
@@ -325,11 +350,12 @@ mod tests {
 
     #[test]
     fn resolve_local_path() {
-        let (_dir, reg) = test_registry("resolve-local");
+        let (_dir, mut reg) = test_registry("resolve-local");
         let resolved = resolve_snapshot_ref(
             "v86-machine/snap-001",
             "/snapshots",
-            &reg,
+            &mut reg,
+            None,
         ).unwrap();
         assert!(matches!(resolved, ResolvedRef::LocalPath { .. }));
         let _ = std::fs::remove_dir_all(&_dir);
@@ -343,7 +369,8 @@ mod tests {
         let resolved = resolve_snapshot_ref(
             "my-shell",
             "/snapshots",
-            &reg,
+            &mut reg,
+            None,
         ).unwrap();
         assert!(matches!(resolved, ResolvedRef::Locator(_)));
 
@@ -352,8 +379,8 @@ mod tests {
 
     #[test]
     fn resolve_unknown_name_fails() {
-        let (_dir, reg) = test_registry("resolve-fail");
-        let result = resolve_snapshot_ref("nonexistent", "/snapshots", &reg);
+        let (_dir, mut reg) = test_registry("resolve-fail");
+        let result = resolve_snapshot_ref("nonexistent", "/snapshots", &mut reg, None);
         assert!(result.is_err());
         let _ = std::fs::remove_dir_all(&_dir);
     }
