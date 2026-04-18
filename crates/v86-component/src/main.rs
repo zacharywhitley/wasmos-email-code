@@ -18,6 +18,7 @@ mod trust;
 mod substrate_bridge;
 mod substrate_dispatch;
 mod activation_analysis;
+mod cli;
 mod block_restore;
 mod capture_contract;
 mod hotset_policy;
@@ -395,6 +396,34 @@ fn build_lifecycle_spec(
 fn run_v86() {
     install_panic_hook();
     v86_host_shim::link_all_stubs();
+
+    // R3.0: CLI subcommand dispatch. Commands that don't need the
+    // emulator initialized are handled here and return early.
+    match cli::parse_args() {
+        cli::Command::Resolve { name } => {
+            cli::exec_resolve(&name);
+            return;
+        }
+        cli::Command::Inspect { target } => {
+            // Set env var so the existing inspect path runs below.
+            cli::exec_inspect(&target);
+        }
+        cli::Command::Restore { target } => {
+            // Set env var so the existing restore path runs below.
+            cli::exec_restore(&target);
+        }
+        cli::Command::Publish { name, source } => {
+            cli::exec_publish(&name, &source);
+            return;
+        }
+        cli::Command::List => {
+            cli::exec_list();
+            return;
+        }
+        cli::Command::None => {
+            // Fall through to env-var driven path.
+        }
+    }
 
     eprintln!(
         "v86 wasip2: allocating {} MiB of guest RAM",
