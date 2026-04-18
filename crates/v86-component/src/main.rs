@@ -24,6 +24,7 @@ mod hotset_policy;
 mod lazy_memory;
 mod restore_surface;
 mod restore_telemetry;
+mod snapshot_artifact;
 mod restore_timing;
 #[allow(dead_code)]
 mod v86_core_backend;
@@ -412,6 +413,18 @@ fn run_v86() {
 
     let mode = std::env::var("V86_MODE").unwrap_or_else(|_| "seabios".to_string());
     eprintln!("v86 wasip2: V86_MODE={}", mode);
+
+    // ---- Snapshot inspect ----
+    // V86_INSPECT_SNAPSHOT=path prints snapshot metadata and
+    // restore decision matrix, then exits.
+    if let Ok(inspect_path) = std::env::var("V86_INSPECT_SNAPSHOT") {
+        let snap_dir = std::path::PathBuf::from(&inspect_path);
+        match snapshot_artifact::inspect_snapshot(&snap_dir) {
+            Ok(()) => {}
+            Err(e) => eprintln!("v86 inspect: error: {}", e),
+        }
+        return;
+    }
 
     // ---- Snapshot restore fast-path ----
     // V86_RESTORE_SNAPSHOT=machine-id/snapshot-id skips the entire boot
