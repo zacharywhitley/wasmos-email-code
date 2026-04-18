@@ -19,6 +19,7 @@ mod substrate_bridge;
 mod substrate_dispatch;
 mod activation_analysis;
 mod block_restore;
+mod capture_contract;
 mod hotset_policy;
 mod lazy_memory;
 mod restore_telemetry;
@@ -505,6 +506,18 @@ fn run_v86() {
                     m.machine_shape.memory_bytes >> 20,
                     m.machine_shape.devices.len(),
                 );
+                if !m.flags.capture_class.is_empty() {
+                    eprintln!(
+                        "v86 wasip2: capture class: {} (activation-safe: {})",
+                        m.flags.capture_class, m.flags.activation_safe,
+                    );
+                    if !m.flags.activation_safe {
+                        eprintln!(
+                            "v86 wasip2: WARNING: snapshot is not activation-safe — \
+                             post-resume execution may fail due to unhydrated dependencies",
+                        );
+                    }
+                }
                 (mem_prov, blk_prov)
             }
             Err(e) => {

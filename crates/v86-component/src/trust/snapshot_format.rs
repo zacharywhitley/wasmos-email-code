@@ -249,6 +249,13 @@ pub struct SnapshotFlags {
     pub compressed: bool,
     pub includes_storage_overlay: bool,
     pub signed: bool,
+    /// Capture class from the capture contract validator.
+    /// "boot-ready" or "shell-ready". Empty if not validated.
+    #[serde(default)]
+    pub capture_class: String,
+    /// Whether the snapshot passed all activation-safety invariants.
+    #[serde(default)]
+    pub activation_safe: bool,
 }
 
 impl Default for SnapshotFlags {
@@ -257,6 +264,8 @@ impl Default for SnapshotFlags {
             compressed: false,
             includes_storage_overlay: false,
             signed: false,
+            capture_class: String::new(),
+            activation_safe: false,
         }
     }
 }

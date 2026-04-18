@@ -567,6 +567,10 @@ impl DiskSnapshotManager {
             format!("sha256:{}", hex)
         };
 
+        // Step 3b: capture contract validation (R0.5)
+        let capture_report = crate::capture_contract::validate_capture();
+        capture_report.report();
+
         // Step 4: build manifest
         let manifest = SnapshotManifest {
             schema_version: TRUST_SCHEMA_VERSION,
@@ -615,6 +619,8 @@ impl DiskSnapshotManager {
             flags: SnapshotFlags {
                 compressed: compress_memory,
                 includes_storage_overlay: includes_overlay,
+                capture_class: capture_report.capture_class.name().into(),
+                activation_safe: capture_report.activation_safe,
                 ..SnapshotFlags::default()
             },
         };
