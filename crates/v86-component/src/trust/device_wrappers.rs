@@ -3,6 +3,7 @@
 //! v86-devices module that has save/load support.
 
 use super::snapshot_disk::{DeviceSnapshotLoader, DeviceSnapshotWriter};
+use v86_core::cpu::pic;
 use v86_devices::{cmos, ide, ne2k_pci, pci, pit, uart};
 
 // ---- CMOS ----
@@ -136,5 +137,25 @@ impl DeviceSnapshotLoader for Ne2kSnapshotAdapter {
     fn device_id(&self) -> &str { "ne2k-pci-0" }
     fn load(&mut self, r: &mut dyn std::io::Read) -> std::io::Result<()> {
         ne2k_pci::load_snapshot(r)
+    }
+}
+
+// ---- PIC (P0.2) ----
+
+pub struct PicSnapshotAdapter;
+
+impl DeviceSnapshotWriter for PicSnapshotAdapter {
+    fn device_id(&self) -> &str { "pic" }
+    fn kind(&self) -> &str { "pic-8259" }
+    fn serialization_version(&self) -> u32 { pic::PIC_SERIALIZATION_VERSION }
+    fn save(&self, w: &mut dyn std::io::Write) -> std::io::Result<()> {
+        pic::save_snapshot(w)
+    }
+}
+
+impl DeviceSnapshotLoader for PicSnapshotAdapter {
+    fn device_id(&self) -> &str { "pic" }
+    fn load(&mut self, r: &mut dyn std::io::Read) -> std::io::Result<()> {
+        pic::load_snapshot(r)
     }
 }

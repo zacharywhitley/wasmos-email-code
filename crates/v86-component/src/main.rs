@@ -740,9 +740,11 @@ fn run_v86() {
         let mut pci_l = trust::device_wrappers::PciSnapshotAdapter;
         let mut ide_l = trust::device_wrappers::IdeSnapshotAdapter;
         let mut ne2k_l = trust::device_wrappers::Ne2kSnapshotAdapter;
+        let mut pic_l = trust::device_wrappers::PicSnapshotAdapter;
         let mut loader_refs: Vec<&mut dyn trust::DeviceSnapshotLoader> = vec![
             &mut cmos_l, &mut pit_l, &mut uart_l,
             &mut pci_l, &mut ide_l, &mut ne2k_l,
+            &mut pic_l,
         ];
         let restore_result = unsafe {
             disk_mgr.restore_snapshot_timed(
@@ -840,8 +842,24 @@ fn run_v86() {
         set_stdin_nonblocking();
         timer.end();
 
+        // P0.2: Post-restore wake diagnostics.
+        unsafe {
+            use v86_core::cpu::pic;
+            let flags_val = *global_pointers::flags;
+            let if_enabled = flags_val & 0x200 != 0; // FLAG_INTERRUPT
+            let in_hlt_val = *global_pointers::in_hlt;
+            eprintln!("v86 wake-diag: FLAGS={:#010x} IF={} in_hlt={}", flags_val, if_enabled, in_hlt_val);
+            eprintln!(
+                "v86 wake-diag: PIC master IRR={:#04x} IMR={:#04x} ISR={:#04x}",
+                pic::diag_master_irr(), pic::diag_master_imr(), pic::diag_master_isr(),
+            );
+            eprintln!(
+                "v86 wake-diag: PIC slave  IRR={:#04x} IMR={:#04x} ISR={:#04x}",
+                pic::diag_slave_irr(), pic::diag_slave_imr(), pic::diag_slave_isr(),
+            );
+        }
+
         // R0.2c: Activation set ground truth analysis.
-        // Runs after CPU + T0 memory are restored, before run loop.
         let census = unsafe { activation_analysis::analyze_activation_set() };
         census.report();
 
@@ -2007,6 +2025,7 @@ fn run_v86() {
         Box::new(trust::device_wrappers::PciSnapshotAdapter),
         Box::new(trust::device_wrappers::IdeSnapshotAdapter),
         Box::new(trust::device_wrappers::Ne2kSnapshotAdapter),
+        Box::new(trust::device_wrappers::PicSnapshotAdapter),
     ];
     let writer_refs: Vec<&dyn trust::DeviceSnapshotWriter> =
         device_writers.iter().map(|b| b.as_ref()).collect();
