@@ -863,6 +863,36 @@ fn run_v86() {
                 "v86 wake-diag: PIC slave  IRR={:#04x} IMR={:#04x} ISR={:#04x}",
                 pic::diag_slave_irr(), pic::diag_slave_imr(), pic::diag_slave_isr(),
             );
+
+            // P0.4a: Dump IDT entry for vector 0x20 (timer) to check
+            // if the handler address is valid.
+            let idtr_off = *global_pointers::idtr_offset as u32;
+            let idtr_size = *global_pointers::idtr_size as u32;
+            // Read IDT entry via translate_address (paging-aware)
+            if idtr_size >= 8 * 0x21 {
+                // Vector 0x20 = PIT timer interrupt (IRQ0 + PIC base 0x20)
+                for vec in [0x20u32, 0x24, 0x00, 0x0E] { // timer, UART, divide-by-zero, page fault
+                    let entry_addr = idtr_off.wrapping_add(vec * 8);
+                    let phys = v86cpu::translate_address_system_read(entry_addr as i32);
+                    match phys {
+                        Ok(pa) => {
+                            let ptr = memory::mem8.add(pa as usize);
+                            let lo = std::ptr::read_unaligned(ptr as *const u32);
+                            let hi = std::ptr::read_unaligned(ptr.add(4) as *const u32);
+                            let handler = (lo & 0xFFFF) | (hi & 0xFFFF0000);
+                            let selector = (lo >> 16) & 0xFFFF;
+                            let present = (hi >> 15) & 1;
+                            eprintln!(
+                                "v86 wake-diag: IDT[{:#04x}] handler={:#010x} sel={:#06x} present={}",
+                                vec, handler, selector, present,
+                            );
+                        }
+                        Err(_) => {
+                            eprintln!("v86 wake-diag: IDT[{:#04x}] translate failed", vec);
+                        }
+                    }
+                }
+            }
         }
 
         // R0.2c: Activation set ground truth analysis.
@@ -933,16 +963,29 @@ fn run_v86() {
             let verify_start = std::time::Instant::now();
             const PROFILE_CYCLES: u32 = 10_000;
 
+            // P0.4a: Timer suppression window after restore.
+            // V86_TIMER_SUPPRESS_CYCLES=N suppresses ALL timer ticks
+            // (including inside main_loop's run_hardware_timers) for
+            // the first N cycles. Tests if timer IRQ is causing the
+            // post-restore crash.
+            let timer_suppress: u32 = std::env::var("V86_TIMER_SUPPRESS_CYCLES")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            if timer_suppress > 0 {
+                eprintln!(
+                    "v86 restore: timer suppression active for {} cycles (global)",
+                    timer_suppress,
+                );
+                v86_devices::suppress_timers(true);
+            }
+
             for cycle in 0..restore_max {
-                // Pump clock aggressively before main_loop so its
-                // internal run_hardware_timers sees enough time
-                // has passed for the PIT to fire.  50 calls ≈ 50ms
-                // of virtual time advance, enough for one PIT
-                // period (4ms at 250 Hz).
-                // P0.3: Skip clock pump and PIT for first 5 cycles
-                // to let the guest execute without immediate timer
-                // interrupts after restore. This prevents RCU/softirq
-                // corruption from time discontinuities.
+                // Unsuppress timers after the suppression window.
+                if timer_suppress > 0 && cycle as u32 == timer_suppress {
+                    v86_devices::suppress_timers(false);
+                    eprintln!("v86 restore: timer suppression ended at cycle {}", cycle);
+                }
                 for _ in 0..50 {
                     v86_devices::clock::now_ms();
                 }
@@ -971,7 +1014,9 @@ fn run_v86() {
                 // the next cycle's main_loop call.
                 let was_in_hlt = *global_pointers::in_hlt;
                 poll_stdin();
-                v86cpu::handle_irqs();
+                if !v86_devices::timers_suppressed() {
+                    v86cpu::handle_irqs();
+                }
                 if was_in_hlt && !*global_pointers::in_hlt {
                     // CPU was woken by input — log and run immediately.
                     static WAKE_LOG: std::sync::atomic::AtomicBool =

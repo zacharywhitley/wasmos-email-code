@@ -26,10 +26,28 @@ pub mod stubs;
 pub mod uart;
 pub mod virtio;
 
+/// P0.4a: Global timer suppression flag. When set, tick_timers
+/// returns immediately without firing PIT or APIC timers.
+static TIMER_SUPPRESSED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Suppress all hardware timer ticks (PIT + APIC).
+pub fn suppress_timers(suppress: bool) {
+    TIMER_SUPPRESSED.store(suppress, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Are timers currently suppressed?
+pub fn timers_suppressed() -> bool {
+    TIMER_SUPPRESSED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Called from v86-host-shim's `run_hardware_timers` hostcall once per
 /// main_loop iteration. Drives the PIT and returns the ms until the
 /// next expected timer event (currently only used as a hint).
 pub fn tick_timers(now_ms: f64) -> f64 {
+    if TIMER_SUPPRESSED.load(std::sync::atomic::Ordering::Relaxed) {
+        return 100.0; // Return large interval — no timer to fire
+    }
     let pit_next = pit::tick(now_ms);
     let apic_next = v86_core::cpu::apic::apic_timer(now_ms);
     if apic_next < pit_next { apic_next } else { pit_next }
