@@ -957,8 +957,24 @@ fn run_v86() {
                     );
                 }
 
-                // Deliver stdin to UART and wake guest if needed.
+                // Deliver stdin to UART and wake guest immediately.
+                // P1.1b: After push_rx sets the UART IRQ in the PIC,
+                // call handle_irqs to deliver it to the CPU now.
+                // Then run main_loop again so the CPU can execute the
+                // interrupt handler immediately instead of waiting for
+                // the next cycle's main_loop call.
+                let was_in_hlt = *global_pointers::in_hlt;
                 poll_stdin();
+                v86cpu::handle_irqs();
+                if was_in_hlt && !*global_pointers::in_hlt {
+                    // CPU was woken by input — log and run immediately.
+                    static WAKE_LOG: std::sync::atomic::AtomicBool =
+                        std::sync::atomic::AtomicBool::new(false);
+                    if !WAKE_LOG.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        eprintln!("v86 wake: input-triggered HLT exit");
+                    }
+                    v86cpu::main_loop();
+                }
                 // Also inject a newline early to prompt the shell.
                 if cycle == 100 || cycle == 1000 {
                     v86_devices::uart::push_rx(b"\n");
@@ -2998,6 +3014,16 @@ fn poll_stdin() {
         // EOF (which kills the shell).
         let real: Vec<u8> = buf[..n].iter().copied().filter(|&b| b != 0).collect();
         if !real.is_empty() {
+            // P1.1b debug: log when input arrives.
+            static STDIN_LOG_ONCE: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !STDIN_LOG_ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!(
+                    "v86 stdin: first input received: {} bytes insns={}",
+                    real.len(),
+                    unsafe { *v86_core::cpu::global_pointers::instruction_counter },
+                );
+            }
             v86_devices::uart::push_rx(&real);
             v86_devices::virtio::console_push_rx(&real);
         }
