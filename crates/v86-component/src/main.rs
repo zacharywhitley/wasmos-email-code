@@ -22,6 +22,7 @@ mod cli;
 mod block_restore;
 mod capture_contract;
 mod hotset_policy;
+mod kernel_config;
 mod lazy_memory;
 mod restore_surface;
 mod restore_telemetry;
