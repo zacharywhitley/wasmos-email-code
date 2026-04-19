@@ -46,7 +46,7 @@ const LINUX_CMDLINE: &str = "console=ttyS0 earlyprintk=serial,ttyS0,115200 panic
 // V86_* env vars; defaults assume the component is run with something
 // like `wasmtime --dir=.::/` from the workspace root, so that
 // `/assets/...` and `/vendor/...` both resolve.
-const DEFAULT_BZIMAGE_PATH: &str = "/assets/buildroot-bzimage68.bin";
+const DEFAULT_BZIMAGE_PATH: &str = "/assets/p04-bzimage.bin";
 const DEFAULT_BUSYBOX_PATH: &str = "/assets/busybox";
 const DEFAULT_SEABIOS_PATH: &str = "/vendor/v86/bios/seabios.bin";
 const DEFAULT_VGABIOS_PATH: &str = "/vendor/v86/bios/vgabios.bin";
@@ -836,7 +836,12 @@ fn run_v86() {
         // start_time_ms (set during boot) is unreachable because
         // the clock starts at 0 after restore.
         timer.begin("clock-reset");
-        v86_devices::clock::reset_from_pit();
+        // P0.4.2: Skip clock reset to avoid timer discontinuity.
+        // The PIT start_time stays from the snapshot. The clock
+        // starts fresh at 0, so the PIT won't fire until enough
+        // virtual time accumulates from now. This prevents stale
+        // timer callbacks from firing immediately after restore.
+        // v86_devices::clock::reset_from_pit();
         timer.end();
 
         timer.begin("stdin-setup");
