@@ -86,6 +86,17 @@ impl FileBlockDevice {
     }
 }
 
+impl Drop for FileBlockDevice {
+    fn drop(&mut self) {
+        // Auto-flush on drop — ensures writes are persisted when
+        // the session terminates, even without explicit FLUSH CACHE.
+        if self.dirty && !self.readonly {
+            eprintln!("v86 file-device: auto-flush on drop ({} bytes)", self.data.len());
+            let _ = std::fs::write(&self.path, &self.data);
+        }
+    }
+}
+
 impl BlockDevice for FileBlockDevice {
     fn geometry(&self) -> Geometry {
         Geometry {
@@ -110,6 +121,11 @@ impl BlockDevice for FileBlockDevice {
         if self.readonly {
             return Err(StorageError::ReadOnly);
         }
+        static WRITE_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let c = WRITE_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if c < 3 {
+            eprintln!("v86 file-device: write_at offset={} len={} (write #{})", offset, data.len(), c);
+        }
         let start = offset as usize;
         let end = start + data.len();
         if end > self.data.len() {
@@ -124,6 +140,12 @@ impl BlockDevice for FileBlockDevice {
 
     fn flush(&mut self) -> Result<(), StorageError> {
         if self.dirty && !self.readonly {
+            eprintln!(
+                "v86 file-device: flushing {} ({} bytes) to {}",
+                if self.dirty { "dirty" } else { "clean" },
+                self.data.len(),
+                self.path.display(),
+            );
             std::fs::write(&self.path, &self.data).map_err(|e| StorageError::Io(
                 format!("flush {}: {}", self.path.display(), e),
             ))?;

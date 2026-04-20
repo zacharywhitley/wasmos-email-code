@@ -141,6 +141,20 @@ pub fn install_disk(bytes: Vec<u8>) {
 
 /// Install a block device as the IDE disk backing.
 /// This is the storage boundary integration point.
+/// Flush the IDE disk's backing store to host storage.
+/// Call on session terminate to ensure writes are persisted.
+pub fn flush_disk() {
+    eprintln!("v86 ide: flush_disk() called");
+    let mut disk = DISK.lock().unwrap();
+    if let Some(dev) = disk.as_mut() {
+        eprintln!("v86 ide: calling dev.flush()");
+        dev.flush();
+        eprintln!("v86 ide: dev.flush() returned");
+    } else {
+        eprintln!("v86 ide: no disk installed");
+    }
+}
+
 pub fn install_block_device(dev: Box<dyn IdeBlockDevice>) {
     let mut disk = DISK.lock().unwrap();
     *disk = Some(dev);
@@ -293,6 +307,10 @@ fn execute_command(ide: &mut Ide, cmd: u8) {
         ide.error = 0x04;
         return;
     }
+    // Log all commands for debugging
+    static CMD_LOG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let cl = CMD_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if cl < 20 { eprintln!("v86 ide: cmd=0x{:02x} lba={} count={}", cmd, compute_lba28(ide), ide.sector_count); }
     ide.error = 0;
     match cmd {
         0xEC => {
@@ -323,9 +341,11 @@ fn execute_command(ide: &mut Ide, cmd: u8) {
             load_next_sector(ide);
         }
         0x30 => {
-            // WRITE SECTORS (LBA28).  Host queues bytes via 0x1F0 data
-            // writes; when a full sector is assembled we flush it to
-            // the disk buffer.
+            // WRITE SECTORS (LBA28).
+            static WS_LOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !WS_LOG.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("v86 ide: WRITE SECTORS command received");
+            }
             let lba = compute_lba28(ide);
             let count = if ide.sector_count == 0 {
                 256
@@ -349,9 +369,19 @@ fn execute_command(ide: &mut Ide, cmd: u8) {
             ide.status = IDLE_STATUS;
             queue_irq();
         }
-        0x91 | 0xC6 | 0xE7 | 0xEF => {
-            // Accepted no-ops: init-params, set-multiple,
-            // flush-cache, set-features.
+        0xE7 => {
+            // FLUSH CACHE — actually flush the block device.
+            {
+                let mut disk = DISK.lock().unwrap();
+                if let Some(dev) = disk.as_mut() {
+                    dev.flush();
+                }
+            }
+            ide.status = IDLE_STATUS;
+            queue_irq();
+        }
+        0x91 | 0xC6 | 0xEF => {
+            // Accepted no-ops: init-params, set-multiple, set-features.
             ide.status = IDLE_STATUS;
             queue_irq();
         }
@@ -410,6 +440,9 @@ fn flush_write_buffer(ide: &mut Ide) {
     {
         let mut disk = DISK.lock().unwrap();
         if let Some(dev) = disk.as_mut() {
+            static WC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let c = WC.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if c < 3 { eprintln!("v86 ide: flush_write_buffer lba={} (write #{})", ide.current_lba, c); }
             let mut sector = [0u8; SECTOR_BYTES];
             sector.copy_from_slice(&ide.buffer);
             dev.write_sector(ide.current_lba, &sector);

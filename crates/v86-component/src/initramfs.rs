@@ -13,6 +13,8 @@ const INIT_SCRIPT: &[u8] = b"#!/bin/busybox sh\n\
 /bin/busybox mknod -m 600 /dev/console c 5 1 2>/dev/null\n\
 /bin/busybox mknod -m 600 /dev/ttyS0 c 4 64 2>/dev/null\n\
 /bin/busybox mknod -m 666 /dev/null c 1 3 2>/dev/null\n\
+/bin/busybox mknod -m 660 /dev/sda b 8 0 2>/dev/null\n\
+/bin/busybox mknod -m 660 /dev/sda1 b 8 1 2>/dev/null\n\
 exec </dev/ttyS0 >/dev/ttyS0 2>&1\n\
 /bin/busybox mount -t proc proc /proc 2>/dev/null\n\
 /bin/busybox mount -t sysfs sysfs /sys 2>/dev/null\n\

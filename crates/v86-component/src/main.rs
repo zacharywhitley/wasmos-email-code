@@ -1206,6 +1206,23 @@ fn run_v86() {
         set_stdin_nonblocking();
         timer.end();
 
+        // S1.3: Re-install IDE disk on restore (disk data lives in
+        // the host backing file, not in the snapshot).
+        let disk_path = std::env::var("V86_DISK").ok();
+        if let Some(ref dp) = disk_path {
+            let path = std::path::Path::new(dp);
+            let size = std::fs::metadata(path)
+                .map(|m| m.len())
+                .unwrap_or(4 * 1024 * 1024);
+            eprintln!(
+                "v86 restore: re-attaching IDE disk ({} KiB) — {}",
+                size / 1024, dp,
+            );
+            let dev = storage::FileBlockDevice::open(path, size, 512, false)
+                .expect("open disk image on restore");
+            storage::install_storage_device(Box::new(dev));
+        }
+
         // V86_QUIET=1 suppresses verbose diagnostics and profiling.
         // Used by the web demo where stderr output is expensive and
         // the 10,000-cycle profiling phase dominates startup time.
@@ -1834,6 +1851,9 @@ fn run_v86() {
             }
         }
 
+        // S1.3: Flush IDE disk to persist writes to host backing file.
+        v86_devices::ide::flush_disk();
+
         // W1.1: Terminate session.
         {
             let mut reg = session::SessionRegistry::open(
@@ -2046,27 +2066,20 @@ fn run_v86() {
             ne2k_data_plane = Some(attach_ne2k_contract(&mut contract_registry));
 
             // S1.3: Install IDE disk if V86_DISK is set.
+            // Uses FileBlockDevice for direct read/write persistence —
+            // guest writes go through to the host backing file.
             if let Some(ref dp) = disk_path {
-                let disk = load_file("disk image", dp);
+                let path = std::path::Path::new(dp);
+                let size = std::fs::metadata(path)
+                    .map(|m| m.len())
+                    .unwrap_or(4 * 1024 * 1024);
                 eprintln!(
-                    "v86 linux: installing IDE disk ({} sectors / {} KiB)",
-                    disk.len() / 512, disk.len() / 1024,
+                    "v86 linux: installing IDE disk ({} sectors / {} KiB) — file-backed rw",
+                    size / 512, size / 1024,
                 );
-                let mut blob_store = storage::MemoryBlobStore::new();
-                let manifest = storage::import_raw_image(
-                    &disk, &mut blob_store, Default::default(),
-                ).expect("import disk image");
-                let image_data = storage::load_image_from_store(
-                    &manifest, &blob_store,
-                ).expect("load image from store");
-                let mut orch = storage::StorageOrchestrator::new(
-                    Box::new(blob_store),
-                );
-                orch.bind_machine(
-                    "v86-machine",
-                    &manifest.image_ref,
-                    image_data,
-                ).expect("bind disk to machine");
+                let dev = storage::FileBlockDevice::open(path, size, 512, false)
+                    .expect("open disk image");
+                storage::install_storage_device(Box::new(dev));
             }
 
             // Build the BootRequest from the resolved artifacts.
@@ -3115,6 +3128,9 @@ fn run_v86() {
         Ok(()) => eprintln!("v86 wasip2: run completed without panic"),
         Err(_) => eprintln!("v86 wasip2: run panicked (caught)"),
     }
+
+    // S1.3: Flush IDE disk on exit.
+    v86_devices::ide::flush_disk();
 
     // APIC state diagnostic for OVMF debugging.
     if mode == "ovmf" {
