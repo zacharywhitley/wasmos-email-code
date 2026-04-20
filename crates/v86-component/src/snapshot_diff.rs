@@ -297,6 +297,7 @@ mod tests {
             },
             measurement: MeasurementRefs::default(),
             flags: SnapshotFlags::default(),
+            disk_attachments: None,
         }
     }
 

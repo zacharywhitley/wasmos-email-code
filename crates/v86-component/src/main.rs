@@ -32,6 +32,7 @@ mod snapshot_provenance;
 mod snapshot_registry;
 mod snapshot_transport;
 mod restore_timing;
+mod disk;
 mod session;
 mod signing;
 mod snapshot_diff;
@@ -541,6 +542,90 @@ fn run_v86() {
         reg.prune(keep);
         let after = reg.list().len();
         eprintln!("v86 sessions: pruned {} → {} (kept {})", before, after, keep);
+        return;
+    }
+
+    // ---- Disk commands (S1.4) ----
+
+    // V86_CREATE_DISK=name:size_mib[:mode] creates a durable disk.
+    if let Ok(spec) = std::env::var("V86_CREATE_DISK") {
+        let parts: Vec<&str> = spec.split(':').collect();
+        if parts.len() < 2 {
+            eprintln!("v86 disk: expected name:size_mib[:mode]");
+            std::process::exit(1);
+        }
+        let name = parts[0];
+        let size_mib: u64 = parts[1].parse().unwrap_or(0);
+        let mode = match parts.get(2).copied() {
+            Some("ro") => disk::DiskMode::ReadOnly,
+            Some("cow") => disk::DiskMode::CopyOnWrite,
+            _ => disk::DiskMode::ReadWrite,
+        };
+        let mut reg = disk::DiskRegistry::open(&disk::DiskRegistry::default_path());
+        match reg.create(name, size_mib * 1024 * 1024, mode) {
+            Ok(d) => {
+                d.report();
+                println!("{}", d.to_json());
+            }
+            Err(e) => {
+                eprintln!("v86 disk: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // V86_LIST_DISKS=1 lists all registered disks.
+    if std::env::var("V86_LIST_DISKS").is_ok() {
+        let reg = disk::DiskRegistry::open(&disk::DiskRegistry::default_path());
+        let disks = reg.list();
+        if disks.is_empty() {
+            eprintln!("v86 disks: (none)");
+        } else {
+            eprintln!("v86 disks: {} registered", disks.len());
+            for d in &disks {
+                eprintln!(
+                    "  {} [{}] {}MiB mode={} lifecycle={:?} backing={}",
+                    d.id, d.name, d.size_bytes >> 20,
+                    d.mode.name(), d.lifecycle,
+                    if d.backing_exists() { "present" } else { "MISSING" },
+                );
+            }
+        }
+        return;
+    }
+
+    // V86_INSPECT_DISK=<id-or-name> shows disk details.
+    if let Ok(ref_str) = std::env::var("V86_INSPECT_DISK") {
+        let reg = disk::DiskRegistry::open(&disk::DiskRegistry::default_path());
+        let d = reg.get(&ref_str).or_else(|| reg.get_by_name(&ref_str));
+        match d {
+            Some(d) => {
+                d.report();
+                println!("{}", d.to_json());
+            }
+            None => {
+                eprintln!("v86 disk: not found: {}", ref_str);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // V86_DESTROY_DISK=<id> removes a disk and deletes its backing file.
+    if let Ok(id) = std::env::var("V86_DESTROY_DISK") {
+        let mut reg = disk::DiskRegistry::open(&disk::DiskRegistry::default_path());
+        match reg.destroy(&id) {
+            Ok(true) => eprintln!("v86 disk: destroyed {}", id),
+            Ok(false) => {
+                eprintln!("v86 disk: not found: {}", id);
+                std::process::exit(1);
+            }
+            Err(e) => {
+                eprintln!("v86 disk: {}", e);
+                std::process::exit(1);
+            }
+        }
         return;
     }
 

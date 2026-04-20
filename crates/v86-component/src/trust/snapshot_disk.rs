@@ -623,6 +623,7 @@ impl DiskSnapshotManager {
                 activation_safe: capture_report.activation_safe,
                 ..SnapshotFlags::default()
             },
+            disk_attachments: None,
         };
 
         // Step 5a: write activation manifest (compact restore root)
@@ -1948,6 +1949,7 @@ mod tests {
             },
             measurement: MeasurementRefs::default(),
             flags: SnapshotFlags::default(),
+            disk_attachments: None,
         };
 
         let json = manifest.to_json().unwrap();

@@ -43,6 +43,11 @@ pub struct SnapshotManifest {
     pub integrity: IntegrityRecord,
     pub measurement: MeasurementRefs,
     pub flags: SnapshotFlags,
+    /// S1.4: External disk attachments referenced by this snapshot.
+    /// These are NOT embedded in the snapshot — they are references
+    /// to durable external resources with independent lifecycle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_attachments: Option<crate::disk::AttachmentSet>,
 }
 
 impl SnapshotManifest {
@@ -670,6 +675,7 @@ mod tests {
             },
             measurement: MeasurementRefs::default(),
             flags: SnapshotFlags::default(),
+            disk_attachments: None,
         }
     }
 

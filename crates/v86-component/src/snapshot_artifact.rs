@@ -387,6 +387,7 @@ mod tests {
                 activation_safe,
                 ..SnapshotFlags::default()
             },
+            disk_attachments: None,
         }
     }
 
