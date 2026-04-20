@@ -13,10 +13,6 @@ let terminal = null
 let currentInstance = null
 
 function log(msg) {
-  const line = document.createElement('div')
-  line.textContent = `[${new Date().toISOString().slice(11, 23)}] ${msg}`
-  logEl.appendChild(line)
-  logEl.scrollTop = logEl.scrollHeight
   console.log('[demo]', msg)
 }
 
@@ -67,36 +63,45 @@ async function loadManifest(url) {
 
 // ---- Snapshot fetch ----
 
-async function fetchSnapshotFiles(snapshotPath) {
-  const baseUrl = `${demoBaseUrl}/${snapshotPath}`
-  const manifestResp = await fetch(`${baseUrl}/manifest.json`)
-  if (!manifestResp.ok) throw new Error(`Snapshot manifest: ${manifestResp.status}`)
-  const snapManifest = await manifestResp.json()
+// Unpack a snapshot bundle (single .bin file) into an in-memory file map.
+// Format: [path_len:u32 LE, path:utf8, data_len:u32 LE, data:bytes]*, terminated by path_len=0.
+function unpackBundle(buffer, prefix) {
+  const view = new DataView(buffer)
   const files = {}
-  const enc = new TextEncoder()
-  const prefix = `/snapshots/${snapManifest.machine_id}/${snapManifest.snapshot_id}`
-  files[`${prefix}/manifest.json`] = enc.encode(JSON.stringify(snapManifest))
-
-  const segments = [
-    ...snapManifest.segments.cpu.map(s => s),
-    ...snapManifest.segments.memory.filter(s => s.path).map(s => s),
-    ...snapManifest.segments.devices.map(s => s),
-    ...(snapManifest.segments.storage || []).map(s => s),
-  ]
-  log(`Fetching ${segments.length} segments...`)
-  setStatus(`Fetching ${segments.length} segments...`)
-
-  const batch = 8
-  for (let i = 0; i < segments.length; i += batch) {
-    const chunk = segments.slice(i, i + batch)
-    const results = await Promise.all(chunk.map(async seg => {
-      const resp = await fetch(`${baseUrl}/${seg.path}`)
-      if (!resp.ok) throw new Error(`Segment ${seg.path}: ${resp.status}`)
-      return { path: `${prefix}/${seg.path}`, bytes: new Uint8Array(await resp.arrayBuffer()) }
-    }))
-    for (const { path, bytes } of results) files[path] = bytes
-    setStatus(`Fetching: ${Math.min(i + batch, segments.length)}/${segments.length}`)
+  const dec = new TextDecoder()
+  let offset = 0
+  while (offset < buffer.byteLength) {
+    const pathLen = view.getUint32(offset, true); offset += 4
+    if (pathLen === 0) break
+    const path = dec.decode(new Uint8Array(buffer, offset, pathLen)); offset += pathLen
+    const dataLen = view.getUint32(offset, true); offset += 4
+    const data = new Uint8Array(buffer, offset, dataLen); offset += dataLen
+    files[`${prefix}/${path}`] = data
   }
+  return files
+}
+
+async function fetchSnapshotFiles(snapshotPath) {
+  // Try single-bundle fetch first (fast path — one HTTP request).
+  const bundleUrl = `${demoBaseUrl}/snapshot.bin`
+  const bundleResp = await fetch(bundleUrl)
+  if (!bundleResp.ok) throw new Error(`Snapshot bundle: ${bundleResp.status}`)
+
+  setStatus('Loading snapshot...')
+  const buffer = await bundleResp.arrayBuffer()
+
+  // Read manifest.json from the bundle to get machine/snapshot IDs.
+  const dec = new TextDecoder()
+  // Quick parse: unpack with a temporary prefix, find manifest.json
+  const tmpFiles = unpackBundle(buffer, '')
+  const manifestBytes = tmpFiles['/manifest.json']
+  if (!manifestBytes) throw new Error('No manifest.json in snapshot bundle')
+  const snapManifest = JSON.parse(dec.decode(manifestBytes))
+
+  const prefix = `/snapshots/${snapManifest.machine_id}/${snapManifest.snapshot_id}`
+  const files = unpackBundle(buffer, prefix)
+
+  log(`Loaded snapshot bundle: ${Object.keys(files).length} files, ${(buffer.byteLength / 1048576).toFixed(1)} MiB`)
   return { files, machineId: snapManifest.machine_id, snapshotId: snapManifest.snapshot_id, snapManifest }
 }
 
@@ -108,8 +113,11 @@ async function fetchBaseArtifacts() {
     for (const art of demoManifest.base_artifacts) {
       const resp = await fetch(`${demoBaseUrl}/${art.path}`)
       if (!resp.ok) { log(`Artifact ${art.id} not available (${resp.status})`); continue }
-      files[`/${art.path}`] = new Uint8Array(await resp.arrayBuffer())
-      log(`Loaded artifact: ${art.id} (${art.path})`)
+      // Use guest_path if available (the path the component expects),
+      // otherwise fall back to the fetch path.
+      const guestPath = art.guest_path || `/${art.path}`
+      files[guestPath] = new Uint8Array(await resp.arrayBuffer())
+      log(`Loaded artifact: ${art.id} → ${guestPath}`)
     }
   }
   return files
@@ -153,11 +161,18 @@ async function doSnapshotRestore(entry) {
   terminal.writeln(`Root:     ${snapManifest.integrity.root.slice(0, 40)}...`)
   terminal.writeln('')
 
+  // Determine V86_MODE from the demo manifest
+  let mode = 'test'
+  if (demoManifest.name.toLowerCase().includes('seabios')) mode = 'seabios'
+  else if (demoManifest.name.toLowerCase().includes('linux')) mode = 'linux'
+
   await instantiateComponent({
     env: {
-      V86_MODE: 'test',
+      V86_MODE: mode,
       V86_RESTORE_SNAPSHOT: `${machineId}/${snapshotId}`,
       V86_SNAPSHOT_DIR: '/snapshots',
+      V86_QUIET: '1',
+      V86_SKIP_COLD_VERIFY: '1',
     },
     filesystem: files,
   }, t0)
@@ -185,6 +200,7 @@ async function doColdBoot(entry) {
 }
 
 async function instantiateComponent(opts, t0) {
+  terminal.writeln(`Fetch: ${(performance.now() - t0).toFixed(0)}ms`)
   terminal.writeln('Starting worker...')
 
   // Serialize filesystem entries for transfer to worker
@@ -220,10 +236,20 @@ async function instantiateComponent(opts, t0) {
     const msg = e.data
     switch (msg.type) {
       case 'stdout':
-        terminal.write(msg.text.replace(/\n/g, '\r\n'))
+        // Pass guest serial output directly — the kernel tty layer
+        // already sends \r\n for newlines.  xterm.js handles raw
+        // terminal sequences natively.
+        terminal.write(msg.text)
         break
       case 'stderr': {
-        terminal.write(msg.text.replace(/\n/g, '\r\n'))
+        // stderr carries restore diagnostics — send to log, not terminal.
+        // Only log lines that contain meaningful content (skip tiny fragments).
+        const text = msg.text.trimEnd()
+        if (text.length > 2) {
+          for (const line of text.split('\n')) {
+            if (line.trim()) log(line)
+          }
+        }
         // When we see "entering run loop" from a snapshot restore,
         // send a newline to trigger a fresh shell prompt.
         if (!machineRunning && msg.text.includes('entering run loop')) {
@@ -258,7 +284,8 @@ async function instantiateComponent(opts, t0) {
     }
   }
 
-  // Connect xterm.js input → stdin (via SAB or message)
+  // Connect xterm.js input → stdin (via SAB or message).
+  // No local echo — the guest kernel tty driver echoes via UART TX.
   terminal.onData((data) => writeStdin(data))
 
   // Start the machine in the worker.  Pre-load stdin with a

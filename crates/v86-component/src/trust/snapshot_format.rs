@@ -53,6 +53,99 @@ impl SnapshotManifest {
     pub fn from_json(s: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(s)
     }
+
+    /// Compute the canonical identity digest for this snapshot.
+    ///
+    /// identity = blake3(canonical_json(machine_shape) || integrity.root)
+    ///
+    /// This uniquely identifies the snapshot's content independent of
+    /// naming, timestamps, or provenance metadata.
+    pub fn identity_digest(&self) -> String {
+        let shape_json = canonical_machine_shape_json(&self.machine_shape);
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(shape_json.as_bytes());
+        hasher.update(self.integrity.root.as_bytes());
+        format!("blake3:{}", hasher.finalize().to_hex())
+    }
+
+    /// Compute a content summary for quick comparison.
+    pub fn content_summary(&self) -> ContentSummary {
+        let non_zero_mem = self.segments.memory.iter()
+            .filter(|s| !s.path.is_empty())
+            .count() as u32;
+        let zero_mem = self.segments.memory.iter()
+            .filter(|s| s.path.is_empty() && s.sha256.is_empty())
+            .count() as u32;
+        let total_mem_bytes: u64 = self.segments.memory.iter()
+            .filter(|s| !s.path.is_empty())
+            .map(|s| s.size)
+            .sum();
+        ContentSummary {
+            identity_digest: self.identity_digest(),
+            machine_shape_hash: canonical_machine_shape_hash(&self.machine_shape),
+            integrity_root: self.integrity.root.clone(),
+            cpu_segments: self.segments.cpu.len() as u32,
+            memory_chunks_total: self.segments.memory.len() as u32,
+            memory_chunks_nonzero: non_zero_mem,
+            memory_chunks_zero: zero_mem,
+            memory_bytes: total_mem_bytes,
+            device_segments: self.segments.devices.len() as u32,
+            storage_segments: self.segments.storage.len() as u32,
+            capture_class: self.flags.capture_class.clone(),
+            activation_safe: self.flags.activation_safe,
+        }
+    }
+}
+
+/// Content summary for display and comparison.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ContentSummary {
+    pub identity_digest: String,
+    pub machine_shape_hash: String,
+    pub integrity_root: String,
+    pub cpu_segments: u32,
+    pub memory_chunks_total: u32,
+    pub memory_chunks_nonzero: u32,
+    pub memory_chunks_zero: u32,
+    pub memory_bytes: u64,
+    pub device_segments: u32,
+    pub storage_segments: u32,
+    pub capture_class: String,
+    pub activation_safe: bool,
+}
+
+/// Canonical JSON serialization of machine shape — sorted keys,
+/// no whitespace, deterministic output for hashing.
+pub fn canonical_machine_shape_json(shape: &MachineShapeDescriptor) -> String {
+    // serde_json with sorted maps produces deterministic output.
+    // We re-serialize through serde_json::Value to ensure key ordering.
+    let val = serde_json::to_value(shape).unwrap_or_default();
+    canonical_json_value(&val)
+}
+
+/// Canonical JSON: sorted keys, no whitespace, no trailing newline.
+pub fn canonical_json_value(val: &serde_json::Value) -> String {
+    match val {
+        serde_json::Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let entries: Vec<String> = keys.iter()
+                .map(|k| format!("{}:{}", serde_json::to_string(k).unwrap(), canonical_json_value(&map[*k])))
+                .collect();
+            format!("{{{}}}", entries.join(","))
+        }
+        serde_json::Value::Array(arr) => {
+            let items: Vec<String> = arr.iter().map(canonical_json_value).collect();
+            format!("[{}]", items.join(","))
+        }
+        _ => serde_json::to_string(val).unwrap_or_default(),
+    }
+}
+
+/// BLAKE3 hash of the canonical machine shape JSON.
+pub fn canonical_machine_shape_hash(shape: &MachineShapeDescriptor) -> String {
+    let json = canonical_machine_shape_json(shape);
+    format!("blake3:{}", blake3::hash(json.as_bytes()).to_hex())
 }
 
 // ----------------------------------------------------------------

@@ -24,6 +24,7 @@
 
 pub mod blob_store;
 pub mod block_device;
+pub mod file_device;
 pub mod ide_adapter;
 pub mod image_import;
 pub mod overlay;
@@ -32,6 +33,7 @@ pub mod types;
 
 pub use blob_store::{digest_of, BlobStore, MemoryBlobStore};
 pub use block_device::{BlockDevice, MemoryBlockDevice};
+pub use file_device::{FileBlockDevice, realize_volume, reset_volume, volume_store_dir};
 pub use ide_adapter::{install_storage_device, IdeStorageAdapter, StorageOrchestrator};
 pub use overlay::OverlayBlockDevice;
 pub use image_import::{import_raw_image, load_image_from_store};

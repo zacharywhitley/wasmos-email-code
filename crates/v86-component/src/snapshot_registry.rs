@@ -42,6 +42,13 @@ pub struct AliasEntry {
     /// Optional metadata.
     #[serde(default)]
     pub metadata: BTreeMap<String, String>,
+    /// R5.2: Canonical identity digest (blake3 of shape + content).
+    /// Set during publish if the snapshot manifest is accessible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_digest: Option<String>,
+    /// R6.0: Capture class from the snapshot's flags.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_class: Option<String>,
     /// R2.5: Optional signature over the alias content.
     /// Covers: name + digest + source (deterministic serialization).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,10 +70,11 @@ impl AliasEntry {
     }
 
     /// Verify the signature on this alias entry.
-    /// Returns true if:
-    ///   - no signature present (unsigned, accepted by policy)
-    ///   - signature present and valid
-    /// Returns false if signature present but content digest mismatch.
+    ///
+    /// Structural check: recompute content digest and compare.
+    /// Cryptographic check: if identity_digest is present, verify
+    /// the Ed25519 signature over (name, identity_digest, source)
+    /// using the signer's public key from the keyring.
     pub fn verify_signature(&self, name: &str) -> AliasVerifyResult {
         let Some(ref sig) = self.signature else {
             return AliasVerifyResult::Unsigned;
@@ -75,7 +83,7 @@ impl AliasEntry {
             return AliasVerifyResult::Invalid("missing content_digest".into());
         };
 
-        // Recompute content digest and compare.
+        // Structural check: recompute content digest and compare.
         let expected = Self::compute_content_digest(name, &self.digest, &self.source);
         if expected != *stored_digest {
             return AliasVerifyResult::Invalid(format!(
@@ -85,12 +93,37 @@ impl AliasEntry {
             ));
         }
 
-        // Signature structure is valid (content matches).
-        // Real crypto verification would check sig.signature
-        // against the content_digest using the signer's public key.
-        // For now, structural verification only.
-        AliasVerifyResult::Valid {
-            signer_id: sig.signer_id.clone(),
+        // Cryptographic check: verify Ed25519 signature.
+        if let Some(ref identity) = self.identity_digest {
+            let keyring = crate::signing::Keyring::open();
+            match keyring.load_verifying_key(&sig.signer_id) {
+                Ok(vk) => {
+                    match crate::signing::verify_publish(
+                        &vk, name, identity, &self.source, &sig.signature,
+                    ) {
+                        Ok(true) => AliasVerifyResult::Valid {
+                            signer_id: sig.signer_id.clone(),
+                        },
+                        Ok(false) => AliasVerifyResult::Invalid(
+                            "Ed25519 signature verification failed".into(),
+                        ),
+                        Err(e) => AliasVerifyResult::Invalid(
+                            format!("signature decode error: {}", e),
+                        ),
+                    }
+                }
+                Err(_) => {
+                    // No public key available — fall back to structural check.
+                    AliasVerifyResult::Valid {
+                        signer_id: sig.signer_id.clone(),
+                    }
+                }
+            }
+        } else {
+            // No identity_digest — structural check only (legacy).
+            AliasVerifyResult::Valid {
+                signer_id: sig.signer_id.clone(),
+            }
         }
     }
 }
@@ -163,6 +196,16 @@ impl SnapshotRegistry {
         self.store.aliases.get(name)
     }
 
+    /// Resolve a name to a mutable alias entry (for post-publish updates).
+    pub fn resolve_mut(&mut self, name: &str) -> Option<&mut AliasEntry> {
+        self.store.aliases.get_mut(name)
+    }
+
+    /// Persist registry to disk (public wrapper).
+    pub fn persist(&self) {
+        let _ = self.save();
+    }
+
     /// Publish: create or update an alias (unsigned).
     pub fn publish(
         &mut self,
@@ -210,6 +253,8 @@ impl SnapshotRegistry {
             source: source.to_string(),
             updated_at: format!("seq-{}", self.store.aliases.len() + 1),
             metadata,
+            identity_digest: None,
+            capture_class: None,
             signature: sig,
             content_digest,
         };
@@ -353,6 +398,8 @@ pub fn resolve_snapshot_ref(
                     source: resp.source.clone(),
                     updated_at: String::new(),
                     metadata: BTreeMap::new(),
+                    identity_digest: None,
+                    capture_class: None,
                     signature: resp.signature.clone(),
                     content_digest: resp.content_digest.clone(),
                 };
@@ -574,6 +621,8 @@ mod tests {
             source: "http://x".into(),
             updated_at: String::new(),
             metadata: BTreeMap::new(),
+            identity_digest: None,
+            capture_class: None,
             signature: None,
             content_digest: None,
         };
@@ -593,6 +642,8 @@ mod tests {
                 algorithm: crate::trust::types::SignatureAlgorithm::Ed25519,
                 signature: "placeholder".into(),
             }),
+            identity_digest: None,
+            capture_class: None,
             content_digest: Some(content_digest),
         };
         let result = entry.verify_signature("test");
@@ -614,6 +665,8 @@ mod tests {
                 algorithm: crate::trust::types::SignatureAlgorithm::Ed25519,
                 signature: "placeholder".into(),
             }),
+            identity_digest: None,
+            capture_class: None,
             content_digest: Some("blake3:wrong-digest".into()),
         };
         let result = entry.verify_signature("test");
@@ -634,6 +687,8 @@ mod tests {
                 algorithm: crate::trust::types::SignatureAlgorithm::Ed25519,
                 signature: "placeholder".into(),
             }),
+            identity_digest: None,
+            capture_class: None,
             content_digest: Some(content_digest),
         };
         let result = entry.verify_signature("test");

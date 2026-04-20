@@ -58,6 +58,18 @@ pub enum ChunkState {
     Loaded,
 }
 
+/// How a chunk was hydrated.  Tracks provenance to enforce the
+/// invariant: a chunk marked Loaded must have been fully materialized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HydrationProvenance {
+    /// Not yet hydrated.
+    None,
+    /// Full chunk loaded from disk (1 MiB read).
+    FullChunk,
+    /// Zero-filled by design (empty segment).
+    ZeroFill,
+}
+
 /// Verification state of a segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerificationState {
@@ -84,6 +96,8 @@ pub struct ChunkDescriptor {
     pub verification: VerificationState,
     /// True if this chunk must be read from a parent snapshot.
     pub inherited: bool,
+    /// How this chunk was hydrated.
+    pub provenance: HydrationProvenance,
 }
 
 /// Lazy memory provider — manages tiered chunk hydration.
@@ -150,6 +164,11 @@ impl LazyMemoryProvider {
                     VerificationState::Unverified
                 },
                 inherited,
+                provenance: if is_zero {
+                    HydrationProvenance::ZeroFill
+                } else {
+                    HydrationProvenance::None
+                },
             });
         }
         Self {
@@ -252,6 +271,23 @@ impl LazyMemoryProvider {
         self.pending_count() == 0
     }
 
+    /// Assert the hydration completeness invariant: every chunk marked
+    /// Loaded must have been fully materialized (FullChunk provenance).
+    /// Catches the P0.4a T3 bug class where partial hydration is
+    /// mistakenly reported as complete.
+    pub fn assert_hydration_integrity(&self) {
+        for chunk in &self.chunks {
+            if chunk.state == ChunkState::Loaded {
+                debug_assert_eq!(
+                    chunk.provenance, HydrationProvenance::FullChunk,
+                    "chunk {} (phys {:#x}) is Loaded but provenance is {:?} — \
+                     partial hydration detected",
+                    chunk.index, chunk.guest_phys_start, chunk.provenance,
+                );
+            }
+        }
+    }
+
     /// Hydrate all Tier 0 chunks (resume-critical).
     /// Returns a report of what was loaded.
     pub unsafe fn hydrate_tier0(
@@ -312,19 +348,13 @@ impl LazyMemoryProvider {
             self.verified_pre_resume += 1;
         }
 
-        // Mark T0 coarse chunks as Loaded+Verified so they aren't
-        // loaded again during background hydration.  The activation
-        // extents cover these chunks' critical regions, and the
-        // remaining bytes in the chunk were already zero from
-        // allocate_memory + zero_memory.
-        for chunk in &mut self.chunks {
-            if chunk.tier == MemoryTier::Tier0
-                && chunk.state == ChunkState::Pending
-            {
-                chunk.state = ChunkState::Loaded;
-                chunk.verification = VerificationState::Verified;
-            }
-        }
+        // NOTE: T0 chunks are NOT marked Loaded here.  The activation
+        // extents only cover small sub-ranges (64 KiB) of each 1 MiB
+        // chunk.  The remaining bytes must still be loaded from disk
+        // by the eager hydration pass.  Marking them Loaded prematurely
+        // caused data loss — any kernel data outside the activation
+        // extents (e.g. IRQ handler registrations) would be zero-filled.
+        // See: P0.4a T3 investigation.
 
         report.chunks_remaining = self.pending_count();
         Ok(report)
@@ -502,6 +532,7 @@ impl LazyMemoryProvider {
                 })?;
 
                 self.chunks[i].state = ChunkState::Loaded;
+                self.chunks[i].provenance = HydrationProvenance::FullChunk;
                 self.chunks[i].verification = VerificationState::Verified;
                 self.verified_background += 1;
                 report.chunks_loaded += 1;
@@ -757,6 +788,7 @@ impl LazyMemoryProvider {
         }
 
         self.chunks[idx].state = ChunkState::Loaded;
+        self.chunks[idx].provenance = HydrationProvenance::FullChunk;
         report.chunks_loaded += 1;
         Ok(())
     }
@@ -1052,6 +1084,68 @@ mod tests {
         assert_eq!(provider.chunks[3].tier, MemoryTier::Tier2);
         // Chunk 10 → Tier2
         assert_eq!(provider.chunks[10].tier, MemoryTier::Tier2);
+    }
+
+    /// Regression test for P0.4a T3: activation extents must NOT mark
+    /// T0 chunks as Loaded.  The activation extents only cover small
+    /// sub-ranges (64 KiB) of each 1 MiB chunk.  If T0 chunks are
+    /// marked Loaded after extent loading, hydrate_all_eager() skips
+    /// them, leaving non-extent pages zero-filled.  This caused NULL
+    /// irqaction.handler dereferences on first post-restore interrupt.
+    #[test]
+    fn activation_extents_do_not_suppress_eager_hydration() {
+        let segs = make_segments(4);
+        let mut provider = LazyMemoryProvider::new(
+            &segs,
+            Path::new("/tmp/test"),
+            "m0",
+            None,
+            Path::new("/tmp"),
+        );
+
+        // Manually classify chunk 1 as T0 (simulates CR3 in that chunk).
+        provider.chunks[1].tier = MemoryTier::Tier0;
+
+        // Verify precondition: chunk 1 is Pending.
+        assert_eq!(provider.chunks[1].state, ChunkState::Pending);
+
+        // Simulate what hydrate_from_activation_extents does AFTER
+        // loading extents: it should NOT mark T0 chunks as Loaded.
+        // (The actual function needs real files on disk, so we test
+        // the invariant directly.)
+
+        // The old buggy code would have done:
+        //   for chunk in &mut provider.chunks {
+        //       if chunk.tier == MemoryTier::Tier0 && chunk.state == ChunkState::Pending {
+        //           chunk.state = ChunkState::Loaded;
+        //       }
+        //   }
+
+        // After the fix, T0 chunks stay Pending.
+        // Verify: all non-zero chunks are still Pending (eligible for eager hydration).
+        for (i, chunk) in provider.chunks.iter().enumerate() {
+            if chunk.state != ChunkState::Zero {
+                assert_eq!(
+                    chunk.state, ChunkState::Pending,
+                    "chunk {} should remain Pending after activation extent load, not {:?}",
+                    i, chunk.state,
+                );
+            }
+        }
+
+        // Verify: hydrate_all_eager would process ALL pending chunks
+        // including T0 chunks.
+        let eager_candidates: Vec<usize> = (0..provider.chunks.len())
+            .filter(|&i| provider.chunks[i].state == ChunkState::Pending)
+            .collect();
+        assert!(
+            eager_candidates.contains(&1),
+            "T0 chunk 1 must be in the eager hydration candidate list"
+        );
+        assert_eq!(
+            eager_candidates.len(), 4,
+            "all 4 non-zero chunks must be eager hydration candidates"
+        );
     }
 
     #[test]

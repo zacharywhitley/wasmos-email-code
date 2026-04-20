@@ -9,7 +9,7 @@
 //! stays on screen.
 
 const INIT_SCRIPT: &[u8] = b"#!/bin/busybox sh\n\
-/bin/busybox mkdir -p /dev /dev/pts /tmp /run\n\
+/bin/busybox mkdir -p /dev /dev/pts /tmp /run /bin /sbin /usr/bin /usr/sbin\n\
 /bin/busybox mknod -m 600 /dev/console c 5 1 2>/dev/null\n\
 /bin/busybox mknod -m 600 /dev/ttyS0 c 4 64 2>/dev/null\n\
 /bin/busybox mknod -m 666 /dev/null c 1 3 2>/dev/null\n\
@@ -18,10 +18,31 @@ exec </dev/ttyS0 >/dev/ttyS0 2>&1\n\
 /bin/busybox mount -t sysfs sysfs /sys 2>/dev/null\n\
 /bin/busybox mount -t devpts devpts /dev/pts 2>/dev/null\n\
 /bin/busybox mount -t tmpfs tmpfs /tmp 2>/dev/null\n\
-/bin/busybox echo '[p0.4] initramfs up'\n\
-/bin/busybox sync\n\
-/bin/busybox echo 'SNAPSHOT_READY'\n\
-exec /bin/busybox sh\n";
+/bin/busybox --install -s /bin 2>/dev/null\n\
+/bin/busybox --install -s /sbin 2>/dev/null\n\
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin\n\
+export HOME=/tmp\n\
+export TERM=xterm\n\
+export PS1='\\[\\033[1;35m\\]wm\\[\\033[0m\\] \\[\\033[1;34m\\]\\w\\[\\033[0m\\]> '\n\
+echo \"export PS1='\\\\[\\\\033[1;35m\\\\]wm\\\\[\\\\033[0m\\\\] \\\\[\\\\033[1;34m\\\\]\\\\w\\\\[\\\\033[0m\\\\]> '\" > /tmp/.profile\n\
+echo \"export PATH=/bin:/sbin:/usr/bin:/usr/sbin\" >> /tmp/.profile\n\
+echo \"export HOME=/tmp\" >> /tmp/.profile\n\
+echo \"export TERM=xterm\" >> /tmp/.profile\n\
+export ENV=/tmp/.profile\n\
+echo ''\n\
+echo '  \\033[1;36m__      __                  __  __            _     _            \\033[0m'\n\
+echo '  \\033[1;36m\\ \\    / /                 |  \\/  |          | |   (_)           \\033[0m'\n\
+echo '  \\033[1;36m \\ \\  / /_ _ ___ _ __ ___  | \\  / | __ _  ___| |__  _ _ __   ___\\033[0m'\n\
+echo '  \\033[1;36m  \\ \\/ / _` / __| `_ ` _ \\ | |\\/| |/ _` |/ __| `_ \\| | `_ \\ / _ \\\\\\033[0m'\n\
+echo '  \\033[1;36m   \\  / (_| \\__ \\ | | | | || |  | | (_| | (__| | | | | | | |  __/\\033[0m'\n\
+echo '  \\033[1;36m    \\/ \\__,_|___/_| |_| |_||_|  |_|\\__,_|\\___|_| |_|_|_| |_|\\___|\\033[0m'\n\
+echo ''\n\
+echo '  \\033[0;37mLinux '$(uname -r)' | '$(cat /proc/cpuinfo 2>/dev/null | grep -c processor)' vCPU | '$(free -m 2>/dev/null | awk '/Mem/{print $2}' || echo '64')' MiB RAM\\033[0m'\n\
+echo '  \\033[0;90mType \"help\" for available commands\\033[0m'\n\
+echo ''\n\
+sync\n\
+echo 'SNAPSHOT_READY'\n\
+exec sh\n";
 
 /// Build the full cpio archive and return it.  Caller supplies the
 /// busybox binary as a byte slice (read from the host filesystem at

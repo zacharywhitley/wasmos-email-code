@@ -32,6 +32,12 @@ mod snapshot_provenance;
 mod snapshot_registry;
 mod snapshot_transport;
 mod restore_timing;
+mod session;
+mod signing;
+mod snapshot_diff;
+mod volume;
+mod volume_mount;
+mod workload;
 #[allow(dead_code)]
 mod v86_core_backend;
 
@@ -40,7 +46,7 @@ use v86_devices::io as devio;
 
 const GUEST_MEMORY_SIZE: u32 = 64 * 1024 * 1024;
 
-const LINUX_CMDLINE: &str = "console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=-1 devtmpfs.mount=1 maxcpus=1 nohz=off rcupdate.rcu_normal=1 rcupdate.rcu_cpu_stall_suppress=1";
+const LINUX_CMDLINE: &str = "console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=-1 devtmpfs.mount=1 maxcpus=1 nohz=off tsc=unstable rcupdate.rcu_normal=1 rcupdate.rcu_cpu_stall_suppress=1";
 
 // File paths (inside the guest's WASI preopen namespace).  Set via
 // V86_* env vars; defaults assume the component is run with something
@@ -448,6 +454,236 @@ fn run_v86() {
     let mode = std::env::var("V86_MODE").unwrap_or_else(|_| "seabios".to_string());
     eprintln!("v86 wasip2: V86_MODE={}", mode);
 
+    // ---- Key management ----
+
+    // V86_KEYGEN=<signer-id> generates an Ed25519 keypair.
+    if let Ok(signer_id) = std::env::var("V86_KEYGEN") {
+        let keyring = signing::Keyring::open();
+        match keyring.generate(&signer_id) {
+            Ok(pubkey) => {
+                eprintln!("v86 keygen: generated keypair for '{}'", signer_id);
+                eprintln!("v86 keygen: public key: {}", pubkey);
+            }
+            Err(e) => {
+                eprintln!("v86 keygen: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // V86_LIST_KEYS=1 lists all signer IDs in the keyring.
+    if std::env::var("V86_LIST_KEYS").is_ok() {
+        let keyring = signing::Keyring::open();
+        let ids = keyring.list();
+        if ids.is_empty() {
+            eprintln!("v86 keyring: (no keys)");
+        } else {
+            eprintln!("v86 keyring: {} keys:", ids.len());
+            for id in &ids {
+                if let Ok(vk) = keyring.load_verifying_key(id) {
+                    eprintln!("  {} pubkey={}", id, hex::encode(vk.to_bytes()));
+                } else {
+                    eprintln!("  {} (error loading key)", id);
+                }
+            }
+        }
+        return;
+    }
+
+    // ---- Session commands ----
+
+    // V86_LIST_SESSIONS=1 lists all sessions.
+    if std::env::var("V86_LIST_SESSIONS").is_ok() {
+        let reg = session::SessionRegistry::open(
+            &session::SessionRegistry::default_path(),
+        );
+        let sessions = reg.list();
+        if sessions.is_empty() {
+            eprintln!("v86 sessions: (none)");
+        } else {
+            eprintln!("v86 sessions: {} total", sessions.len());
+            for s in &sessions {
+                eprintln!(
+                    "  {} [{}] workload={} v{} cycles={}",
+                    s.id, s.state.name(), s.workload_name, s.workload_version, s.total_cycles,
+                );
+            }
+        }
+        return;
+    }
+
+    // V86_INSPECT_SESSION=<id> prints session details.
+    if let Ok(session_id) = std::env::var("V86_INSPECT_SESSION") {
+        let reg = session::SessionRegistry::open(
+            &session::SessionRegistry::default_path(),
+        );
+        match reg.get(&session_id) {
+            Some(s) => {
+                s.report();
+                println!("{}", s.to_json());
+            }
+            None => {
+                eprintln!("v86 session: not found: {}", session_id);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // V86_PRUNE_SESSIONS=<keep> removes old terminated sessions.
+    if let Ok(keep_str) = std::env::var("V86_PRUNE_SESSIONS") {
+        let keep: usize = keep_str.parse().unwrap_or(10);
+        let mut reg = session::SessionRegistry::open(
+            &session::SessionRegistry::default_path(),
+        );
+        let before = reg.list().len();
+        reg.prune(keep);
+        let after = reg.list().len();
+        eprintln!("v86 sessions: pruned {} → {} (kept {})", before, after, keep);
+        return;
+    }
+
+    // ---- Volume commands ----
+
+    // V86_CREATE_VOLUME=name:size_mib[:kind[:mode]] creates a volume.
+    if let Ok(vol_spec) = std::env::var("V86_CREATE_VOLUME") {
+        let parts: Vec<&str> = vol_spec.split(':').collect();
+        if parts.len() < 2 {
+            eprintln!("v86 volume: expected name:size_mib[:kind[:mode]]");
+            std::process::exit(1);
+        }
+        let name = parts[0];
+        let size_mib: u64 = parts[1].parse().unwrap_or(0);
+        let kind = match parts.get(2).copied() {
+            Some("tmpfs") => volume::VolumeKind::Tmpfs,
+            Some("fs") => volume::VolumeKind::Filesystem,
+            _ => volume::VolumeKind::Block,
+        };
+        let attach_mode = match parts.get(3).copied() {
+            Some("ro") => volume::AttachMode::ReadOnly,
+            Some("cow") => volume::AttachMode::CopyOnWrite,
+            _ => volume::AttachMode::ReadWrite,
+        };
+        let mut reg = volume::VolumeRegistry::open(&volume::VolumeRegistry::default_path());
+        let vol = reg.create(name, kind, volume::VolumeFormat::Raw, attach_mode, size_mib * 1024 * 1024);
+        vol.report();
+        println!("{}", vol.to_json());
+        return;
+    }
+
+    // V86_LIST_VOLUMES=1 lists all volumes.
+    if std::env::var("V86_LIST_VOLUMES").is_ok() {
+        let reg = volume::VolumeRegistry::open(&volume::VolumeRegistry::default_path());
+        let vols = reg.list();
+        if vols.is_empty() {
+            eprintln!("v86 volumes: (none)");
+        } else {
+            eprintln!("v86 volumes: {} total", vols.len());
+            for v in &vols {
+                eprintln!(
+                    "  {} [{}] {:?}/{:?} {} mode={} {}MiB",
+                    v.id, v.name, v.kind, v.format,
+                    if v.parent.is_some() { "(clone)" } else { "" },
+                    v.default_mode.name(),
+                    v.size_bytes >> 20,
+                );
+            }
+        }
+        return;
+    }
+
+    // V86_INSPECT_VOLUME=<id-or-name> prints volume details.
+    if let Ok(vol_ref) = std::env::var("V86_INSPECT_VOLUME") {
+        let reg = volume::VolumeRegistry::open(&volume::VolumeRegistry::default_path());
+        let vol = reg.get(&vol_ref)
+            .or_else(|| reg.get_by_name(&vol_ref));
+        match vol {
+            Some(v) => {
+                v.report();
+                println!("{}", v.to_json());
+            }
+            None => {
+                eprintln!("v86 volume: not found: {}", vol_ref);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // V86_CLONE_VOLUME=source_id:new_name clones a volume.
+    if let Ok(clone_spec) = std::env::var("V86_CLONE_VOLUME") {
+        let parts: Vec<&str> = clone_spec.splitn(2, ':').collect();
+        if parts.len() != 2 {
+            eprintln!("v86 volume: expected source_id:new_name");
+            std::process::exit(1);
+        }
+        let mut reg = volume::VolumeRegistry::open(&volume::VolumeRegistry::default_path());
+        match reg.clone_volume(parts[0], parts[1]) {
+            Ok(v) => {
+                eprintln!("v86 volume: cloned {} → {}", parts[0], v.id);
+                v.report();
+            }
+            Err(e) => {
+                eprintln!("v86 volume: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // ---- Workload commands ----
+
+    // V86_INIT_WORKLOAD=<snapshot-dir> generates a workload.json for a snapshot.
+    if let Ok(snap_dir) = std::env::var("V86_INIT_WORKLOAD") {
+        let snap_path = std::path::Path::new(&snap_dir);
+        let manifest_path = snap_path.join("manifest.json");
+        if !manifest_path.exists() {
+            eprintln!("v86 workload: no manifest.json in {}", snap_dir);
+            std::process::exit(1);
+        }
+        let manifest_json = std::fs::read_to_string(&manifest_path).unwrap();
+        let manifest: trust::snapshot_format::SnapshotManifest =
+            serde_json::from_str(&manifest_json).unwrap();
+        let identity = manifest.identity_digest();
+        let integrity_root = manifest.integrity.root.clone();
+
+        let wm = workload::dev_shell_manifest(Some(&identity), Some(&integrity_root));
+        let workload_path = snap_path.join("workload.json");
+        wm.save(&workload_path).unwrap();
+        eprintln!("v86 workload: generated {}", workload_path.display());
+        eprintln!("  name:     {}", wm.name);
+        eprintln!("  version:  {}", wm.version);
+        eprintln!("  identity: {}", identity);
+        eprintln!("  contract: {}", wm.contract_digest());
+        println!("{}", wm.to_json());
+        return;
+    }
+
+    // V86_INSPECT_WORKLOAD=<snapshot-dir> prints the workload contract.
+    if let Ok(snap_dir) = std::env::var("V86_INSPECT_WORKLOAD") {
+        let workload_path = std::path::Path::new(&snap_dir).join("workload.json");
+        match workload::WorkloadManifest::load(&workload_path) {
+            Ok(wm) => {
+                eprintln!("v86 workload: {}", workload_path.display());
+                eprintln!("  name:     {}", wm.name);
+                eprintln!("  version:  {}", wm.version);
+                eprintln!("  use:      {:?}", wm.intended_use);
+                eprintln!("  entry:    {:?}", wm.entry_mode);
+                eprintln!("  console:  interactive={}", wm.console.interactive);
+                eprintln!("  network:  required={}", wm.network.required);
+                eprintln!("  memory:   max={} MiB", wm.resources.max_memory_bytes >> 20);
+                eprintln!("  contract: {}", wm.contract_digest());
+                println!("{}", wm.to_json());
+            }
+            Err(e) => {
+                eprintln!("v86 workload: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     // ---- Registry commands ----
 
     // V86_PUBLISH_SNAPSHOT=<name>:<source> publishes a snapshot alias.
@@ -469,21 +705,55 @@ fn run_v86() {
         match fetcher.open_snapshot(&locator) {
             Ok(artifact) => {
                 let digest = &artifact.manifest.integrity.root;
-                // R2.5: Sign if signer configured.
+                let identity = artifact.manifest.identity_digest();
+                let capture_class = artifact.manifest.flags.capture_class.clone();
+
+                // R6.1: Sign with Ed25519 if signer configured.
                 let signer_id = std::env::var("V86_SIGNER_ID").ok();
                 if let Some(ref signer) = signer_id {
-                    registry.publish_signed(
-                        name, digest, source, signer,
-                        trust::types::SignatureAlgorithm::Ed25519,
-                        "placeholder-signature", // Real crypto in future
-                    ).unwrap();
+                    let keyring = signing::Keyring::open();
+                    match keyring.load_signing_key(signer) {
+                        Ok(sk) => {
+                            let sig_hex = signing::sign_publish(
+                                &sk, name, &identity, source,
+                            );
+                            registry.publish_signed(
+                                name, digest, source, signer,
+                                trust::types::SignatureAlgorithm::Ed25519,
+                                &sig_hex,
+                            ).unwrap();
+                            eprintln!("v86 registry: signed by '{}'", signer);
+                        }
+                        Err(e) => {
+                            eprintln!("v86 registry: signing failed ({}), publishing unsigned", e);
+                            registry.publish(name, digest, source).unwrap();
+                        }
+                    }
                 } else {
                     registry.publish(name, digest, source).unwrap();
                 }
+
+                // R6.0: Store identity digest and capture class.
+                if let Some(entry) = registry.resolve_mut(name) {
+                    entry.identity_digest = Some(identity.clone());
+                    entry.capture_class = Some(capture_class.clone());
+                    registry.persist();
+                }
+
                 eprintln!(
                     "v86 registry: published '{}' → {} (source: {})",
                     name, &digest[..30.min(digest.len())], source,
                 );
+                eprintln!(
+                    "v86 registry:   identity: {}",
+                    &identity,
+                );
+                if !capture_class.is_empty() {
+                    eprintln!(
+                        "v86 registry:   class: {}",
+                        capture_class,
+                    );
+                }
                 // R2.4: Remote publish if configured.
                 if let Some(remote) = registry_client::from_env() {
                     match remote.publish(name, digest, source) {
@@ -575,6 +845,51 @@ fn run_v86() {
         return;
     }
 
+    // ---- Snapshot diff ----
+    // V86_DIFF_SNAPSHOTS=<dir-a>:<dir-b> compares two snapshots.
+    if let Ok(diff_ref) = std::env::var("V86_DIFF_SNAPSHOTS") {
+        let parts: Vec<&str> = diff_ref.splitn(2, ':').collect();
+        if parts.len() != 2 {
+            eprintln!("v86 diff: expected dir-a:dir-b");
+            std::process::exit(1);
+        }
+        let (dir_a, dir_b) = (parts[0], parts[1]);
+        let load = |dir: &str| -> Result<trust::snapshot_format::SnapshotManifest, String> {
+            let path = std::path::Path::new(dir).join("manifest.json");
+            let json = std::fs::read_to_string(&path)
+                .map_err(|e| format!("read {}: {}", path.display(), e))?;
+            trust::snapshot_format::SnapshotManifest::from_json(&json)
+                .map_err(|e| format!("parse {}: {}", path.display(), e))
+        };
+        match (load(dir_a), load(dir_b)) {
+            (Ok(a), Ok(b)) => {
+                let summary_a = a.content_summary();
+                let summary_b = b.content_summary();
+                eprintln!("Snapshot A: {} ({})", dir_a, summary_a.capture_class);
+                eprintln!("  identity: {}", &summary_a.identity_digest);
+                eprintln!("  memory:   {} non-zero / {} total chunks ({} bytes)",
+                    summary_a.memory_chunks_nonzero, summary_a.memory_chunks_total, summary_a.memory_bytes);
+                eprintln!();
+                eprintln!("Snapshot B: {} ({})", dir_b, summary_b.capture_class);
+                eprintln!("  identity: {}", &summary_b.identity_digest);
+                eprintln!("  memory:   {} non-zero / {} total chunks ({} bytes)",
+                    summary_b.memory_chunks_nonzero, summary_b.memory_chunks_total, summary_b.memory_bytes);
+                eprintln!();
+
+                let diff = snapshot_diff::SnapshotDiff::compare(&a, &b);
+                diff.report();
+
+                // JSON to stdout for machine consumption.
+                println!("{}", diff.to_json());
+            }
+            (Err(e), _) | (_, Err(e)) => {
+                eprintln!("v86 diff: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     // ---- Snapshot restore fast-path ----
     // V86_RESTORE_SNAPSHOT=machine-id/snapshot-id skips the entire boot
     // provider / lifecycle setup and restores CPU + memory + device state
@@ -601,11 +916,34 @@ fn run_v86() {
         );
 
         let mut transport_fetcher: Option<snapshot_transport::SnapshotFetcher> = None;
+        let mut resolved_source_type = restore_surface::SourceType::LocalPath;
         let (snapshot_root, restore_machine_id_owned, restore_snapshot_id_owned);
+
+        // R6.1: Check if the resolved alias has a registry-level signature.
+        let mut alias_verify_result = None;
+        if let Some(entry) = registry.resolve(&restore_ref) {
+            let vr = entry.verify_signature(&restore_ref);
+            match &vr {
+                snapshot_registry::AliasVerifyResult::Valid { signer_id } => {
+                    eprintln!("v86 registry: alias '{}' signed by '{}' — verified", restore_ref, signer_id);
+                    resolved_source_type = restore_surface::SourceType::LocalRegistry;
+                }
+                snapshot_registry::AliasVerifyResult::Invalid(reason) => {
+                    eprintln!("v86 registry: alias '{}' signature INVALID: {}", restore_ref, reason);
+                }
+                snapshot_registry::AliasVerifyResult::Unsigned => {}
+            }
+            alias_verify_result = Some(vr);
+        }
 
         match resolved {
             Ok(snapshot_registry::ResolvedRef::Locator(locator)) => {
                 // URL or file locator — materialize via transport.
+                resolved_source_type = if locator.is_remote() {
+                    restore_surface::SourceType::UrlDirect
+                } else {
+                    restore_surface::SourceType::LocalRegistry
+                };
                 eprintln!("v86 wasip2: restore from {}", locator.source_label());
                 let mut fetcher = snapshot_transport::SnapshotFetcher::new();
 
@@ -664,7 +1002,27 @@ fn run_v86() {
         let snap_dir = std::path::PathBuf::from(&snapshot_root)
             .join(restore_machine_id)
             .join(restore_snapshot_id);
-        let provenance = snapshot_provenance::SnapshotProvenance::load(&snap_dir);
+        let mut provenance = snapshot_provenance::SnapshotProvenance::load(&snap_dir);
+
+        // R6.1: If the alias has a registry-level signature that verified,
+        // overlay it onto the provenance so the trust decision sees it.
+        if let Some(ref vr) = alias_verify_result {
+            match vr {
+                snapshot_registry::AliasVerifyResult::Valid { signer_id } => {
+                    provenance.signed = true;
+                    provenance.signer_id = Some(signer_id.clone());
+                    provenance.algorithm = Some("ed25519".into());
+                    provenance.signature_valid = Some(true);
+                }
+                snapshot_registry::AliasVerifyResult::Invalid(reason) => {
+                    provenance.signed = true;
+                    provenance.signature_valid = Some(false);
+                    provenance.policy_name = format!("invalid: {}", reason);
+                }
+                snapshot_registry::AliasVerifyResult::Unsigned => {}
+            }
+        }
+
         let requested_mode = restore_surface::RestoreMode::from_env();
         let (restore_mode, provenance_warning) =
             snapshot_provenance::resolve_restore_mode(requested_mode, &provenance);
@@ -848,8 +1206,13 @@ fn run_v86() {
         set_stdin_nonblocking();
         timer.end();
 
+        // V86_QUIET=1 suppresses verbose diagnostics and profiling.
+        // Used by the web demo where stderr output is expensive and
+        // the 10,000-cycle profiling phase dominates startup time.
+        let quiet = std::env::var("V86_QUIET").is_ok();
+
         // P0.2: Post-restore wake diagnostics.
-        unsafe {
+        if !quiet { unsafe {
             use v86_core::cpu::pic;
             let flags_val = *global_pointers::flags;
             let if_enabled = flags_val & 0x200 != 0; // FLAG_INTERRUPT
@@ -893,46 +1256,227 @@ fn run_v86() {
                     }
                 }
             }
+        } }
+
+        // P0.4a T3: Dump IRQ descriptor/action state from guest memory.
+        // Gated behind V86_DUMP_IRQ=1 — expensive (scans 64 MiB).
+        if std::env::var("V86_DUMP_IRQ").is_ok() {
+            unsafe {
+                dump_irq_state("post-restore");
+            }
         }
 
-        // R0.2c: Activation set ground truth analysis.
-        let census = unsafe { activation_analysis::analyze_activation_set() };
-        census.report();
+        if !quiet {
+            // R0.2c: Activation set ground truth analysis.
+            let census = unsafe { activation_analysis::analyze_activation_set() };
+            census.report();
 
-        // Skip boot — go straight to the run loop.
-        // R1.1: Print structured restore summary.
+            // R1.1: Print structured restore summary.
+            {
+                let verify_us = timer.spans().iter()
+                    .filter(|s| s.name == "verify-activation-set")
+                    .map(|s| s.duration_us)
+                    .sum::<u64>();
+                let hydrate_us = timer.spans().iter()
+                    .filter(|s| s.name == "hot-page-prefetch")
+                    .map(|s| s.duration_us)
+                    .sum::<u64>();
+
+                restore_surface::print_restore_summary(
+                    timer.wall_elapsed_us(),
+                    timer.total_bytes(),
+                    verify_us,
+                    hydrate_us,
+                    restore_mode,
+                    false,
+                );
+
+                timer.report();
+            }
+        }
+
+        // R6.0: Evaluate restore trust decision.
         {
-            // Find the verify and hydrate span times.
-            let verify_us = timer.spans().iter()
-                .filter(|s| s.name == "verify-activation-set")
-                .map(|s| s.duration_us)
-                .sum::<u64>();
-            let hydrate_us = timer.spans().iter()
-                .filter(|s| s.name == "hot-page-prefetch")
-                .map(|s| s.duration_us)
-                .sum::<u64>();
-
-            restore_surface::print_restore_summary(
-                timer.wall_elapsed_us(),
-                timer.total_bytes(),
-                verify_us,
-                hydrate_us,
-                restore_mode,
-                false,
+            let source_type = resolved_source_type;
+            let identity = manifest_for_banner.as_ref()
+                .map(|m| m.identity_digest())
+                .unwrap_or_default();
+            // Integrity is verified if we got this far without exit(1).
+            let integrity_ok = restore_mode == restore_surface::RestoreMode::Strict
+                || restore_mode == restore_surface::RestoreMode::Permissive;
+            let decision = restore_surface::evaluate_restore_policy(
+                requested_mode,
+                source_type,
+                &identity,
+                integrity_ok,
+                true, // activation always verified
+                &provenance,
             );
+            if !quiet {
+                decision.report();
+            }
+            if !decision.accepted {
+                eprintln!("v86 trust: REJECTED — {}", decision.reason);
+                std::process::exit(1);
+            }
+        }
 
-            // Detailed span report (always emitted for audit/debug).
-            timer.report();
+        // W1.1: Create session and wire lifecycle.
+        let mut session_registry = session::SessionRegistry::open(
+            &session::SessionRegistry::default_path(),
+        );
+        let workload_path = snap_dir.join("workload.json");
+        let workload_manifest = workload::WorkloadManifest::load(&workload_path).ok();
+        let session_id;
+        {
+            let identity = manifest_for_banner.as_ref()
+                .map(|m| m.identity_digest())
+                .unwrap_or_default();
+            let (wname, wver, wdigest) = match &workload_manifest {
+                Some(wm) => (
+                    wm.name.as_str(),
+                    wm.version.as_str(),
+                    wm.contract_digest(),
+                ),
+                None => ("anonymous", "0.0.0", String::new()),
+            };
+            let sig_info = match &alias_verify_result {
+                Some(snapshot_registry::AliasVerifyResult::Valid { signer_id }) =>
+                    (true, Some(signer_id.as_str())),
+                _ => (provenance.signed, provenance.signer_id.as_deref()),
+            };
+
+            let s = session::Session::create(
+                wname, wver, &wdigest,
+                &restore_ref, &identity,
+                &snap_dir.to_string_lossy(),
+                restore_mode.name(),
+                workload_manifest.is_some(),
+                sig_info.0,
+                sig_info.1,
+            );
+            session_id = s.id.clone();
+            if !quiet {
+                eprintln!("v86 session: created {}", session_id);
+            }
+            session_registry.register(s);
+        }
+
+        // W1.0: Workload contract admission.
+        // If a workload.json exists adjacent to the snapshot, validate
+        // the restore environment against it before proceeding.
+        {
+            let workload_path = snap_dir.join("workload.json");
+            if workload_path.exists() {
+                match workload::WorkloadManifest::load(&workload_path) {
+                    Ok(wm) => {
+                        let identity = manifest_for_banner.as_ref()
+                            .map(|m| m.identity_digest())
+                            .unwrap_or_default();
+                        let integrity_root = manifest_for_banner.as_ref()
+                            .map(|m| m.integrity.root.clone())
+                            .unwrap_or_default();
+                        let has_network = std::env::var("V86_NE2K_BRIDGE").is_ok();
+                        let has_console = !std::env::var("V86_QUIET").is_ok()
+                            || std::env::var("V86_STDIN_SAB").is_ok();
+
+                        let admission = workload::validate_admission(
+                            &wm,
+                            &identity,
+                            &integrity_root,
+                            GUEST_MEMORY_SIZE as u64,
+                            1, // vcpus
+                            true, // is_restore
+                            has_network,
+                            has_console,
+                        );
+                        if !quiet {
+                            admission.report();
+                        }
+                        if !admission.admitted {
+                            eprintln!("v86 workload: REJECTED — {} violation(s)", admission.violations.len());
+                            for v in &admission.violations {
+                                eprintln!("  {}: {}", v.field, v.reason);
+                            }
+                            std::process::exit(1);
+                        }
+                        if !quiet {
+                            eprintln!(
+                                "v86 workload: '{}' v{} ({})",
+                                wm.name, wm.version, wm.description,
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("v86 workload: failed to load {}: {}", workload_path.display(), e);
+                        // Non-fatal — continue without workload contract.
+                    }
+                }
+            }
+        }
+
+        // S1.2: Resolve and report storage topology.
+        {
+            // V86_ATTACH_VOLUME=name:mount[:mode] attaches volumes.
+            // Multiple can be specified comma-separated.
+            let vol_reg = volume::VolumeRegistry::open(&volume::VolumeRegistry::default_path());
+            if let Ok(attach_spec) = std::env::var("V86_ATTACH_VOLUME") {
+                for spec in attach_spec.split(',') {
+                    let parts: Vec<&str> = spec.trim().split(':').collect();
+                    if parts.len() >= 2 {
+                        let vol_name = parts[0];
+                        let mount_point = parts[1];
+                        let mode = match parts.get(2).copied() {
+                            Some("ro") => volume::AttachMode::ReadOnly,
+                            Some("cow") => volume::AttachMode::CopyOnWrite,
+                            _ => volume::AttachMode::ReadWrite,
+                        };
+                        if let Some(vol) = vol_reg.get_by_name(vol_name).or_else(|| vol_reg.get(vol_name)) {
+                            if let Some(s) = session_registry.get_mut(&session_id) {
+                                s.storage.bindings.push(volume::VolumeBinding {
+                                    volume_id: vol.id.clone(),
+                                    attach_point: mount_point.into(),
+                                    mode,
+                                    required: true,
+                                });
+                            }
+                        } else {
+                            eprintln!("v86 storage: volume not found: {}", vol_name);
+                        }
+                    }
+                }
+                // Persist the updated session with bindings.
+                if let Some(s) = session_registry.get(&session_id).cloned() {
+                    session_registry.register(s);
+                }
+            }
+
+            // Report topology
+            if let Some(s) = session_registry.get(&session_id) {
+                if !s.storage.bindings.is_empty() && !quiet {
+                    let devices = volume_mount::enumerate_devices(&s.storage, &vol_reg);
+                    volume_mount::report_devices(&devices);
+                }
+            }
         }
 
         // Run loop for restored machine.  Uses the same cycle limit
         // as the main boot path but defaults to u32::MAX (effectively
         // unlimited) so Linux has time to boot and the guest runs
         // until reset/shutdown.
+        // W1.1: Start session.
+        if let Some(s) = session_registry.get_mut(&session_id) {
+            let _ = s.start();
+        }
+        session_registry = session::SessionRegistry::open(
+            &session::SessionRegistry::default_path(),
+        );
+
         let restore_max = std::env::var("V86_MAX_CYCLES")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(u32::MAX);
+        let session_id_for_run = session_id.clone();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             let mut last_ip: i32 = -1;
             let mut last_insns: u32 = 0;
@@ -961,7 +1505,7 @@ fn run_v86() {
             let mut verify_batches: u32 = 0;
             let mut verify_chunks: u32 = 0;
             let verify_start = std::time::Instant::now();
-            const PROFILE_CYCLES: u32 = 10_000;
+            let profile_cycles: u32 = if quiet { 0 } else { 10_000 };
 
             // P0.4a: Timer suppression window after restore.
             // V86_TIMER_SUPPRESS_CYCLES=N suppresses ALL timer ticks
@@ -979,6 +1523,14 @@ fn run_v86() {
                 );
                 v86_devices::suppress_timers(true);
             }
+
+            // R5.2d: Re-capture for reproducibility probe.
+            // V86_RECAPTURE_AT=<cycle> captures a snapshot at cycle N.
+            let recapture_at: Option<u32> = std::env::var("V86_RECAPTURE_AT")
+                .ok().and_then(|s| s.parse().ok());
+            let recapture_dir = std::env::var("V86_RECAPTURE_DIR")
+                .unwrap_or_else(|_| "./snapshots-b".into());
+            let mut recaptured = false;
 
             for cycle in 0..restore_max {
                 // Unsuppress timers after the suppression window.
@@ -1004,6 +1556,7 @@ fn run_v86() {
                         &mut std::io::stdout(),
                         &tx_bytes,
                     );
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
                 }
 
                 // Deliver stdin to UART and wake guest immediately.
@@ -1026,8 +1579,8 @@ fn run_v86() {
                     }
                     v86cpu::main_loop();
                 }
-                // Also inject a newline early to prompt the shell.
-                if cycle == 100 || cycle == 1000 {
+                // Inject a single newline to prompt the shell.
+                if cycle == 2 {
                     v86_devices::uart::push_rx(b"\n");
                 }
 
@@ -1038,7 +1591,7 @@ fn run_v86() {
                 let in_hlt = *global_pointers::in_hlt;
 
                 // R0.6: track HLT transitions and execution phases.
-                if !profiling_done && (cycle as u32) < PROFILE_CYCLES {
+                if !profiling_done && (cycle as u32) < profile_cycles {
                     if in_hlt {
                         hlt_cycles += 1;
                         if !prev_in_hlt {
@@ -1056,21 +1609,25 @@ fn run_v86() {
                     prev_in_hlt = in_hlt;
                 } else if !profiling_done {
                     profiling_done = true;
-                    let wall_ms = resume_wall.elapsed().as_micros() as f64 / 1000.0;
-                    let pending = mem_provider.pending_count();
-                    eprintln!("v86 post-resume: === Post-Resume Profile ({} cycles, {:.1}ms) ===", PROFILE_CYCLES, wall_ms);
-                    eprintln!("v86 post-resume: active cycles: {} ({:.1}%)", active_cycles, active_cycles as f64 / PROFILE_CYCLES as f64 * 100.0);
-                    eprintln!("v86 post-resume: HLT cycles: {} ({:.1}%)", hlt_cycles, hlt_cycles as f64 / PROFILE_CYCLES as f64 * 100.0);
-                    eprintln!("v86 post-resume: HLT enter: {} exits: {}", hlt_enter_count, hlt_exit_count);
-                    if let Some(fc) = first_hlt_cycle {
-                        eprintln!("v86 post-resume: first HLT at cycle {}", fc);
+                    if !quiet {
+                        let wall_ms = resume_wall.elapsed().as_micros() as f64 / 1000.0;
+                        let pending = mem_provider.pending_count();
+                        eprintln!("v86 post-resume: === Post-Resume Profile ({} cycles, {:.1}ms) ===", profile_cycles, wall_ms);
+                        if profile_cycles > 0 {
+                            eprintln!("v86 post-resume: active cycles: {} ({:.1}%)", active_cycles, active_cycles as f64 / profile_cycles as f64 * 100.0);
+                            eprintln!("v86 post-resume: HLT cycles: {} ({:.1}%)", hlt_cycles, hlt_cycles as f64 / profile_cycles as f64 * 100.0);
+                        }
+                        eprintln!("v86 post-resume: HLT enter: {} exits: {}", hlt_enter_count, hlt_exit_count);
+                        if let Some(fc) = first_hlt_cycle {
+                            eprintln!("v86 post-resume: first HLT at cycle {}", fc);
+                        }
+                        eprintln!("v86 post-resume: hydration events: {}", hydration_events.len());
+                        for (i, &(cy, chunks, bytes)) in hydration_events.iter().enumerate() {
+                            eprintln!("v86 post-resume:   [{:2}] cycle={:5} chunks={} bytes={}", i, cy, chunks, bytes);
+                        }
+                        eprintln!("v86 post-resume: memory pending after profile: {}", pending);
+                        eprintln!("v86 post-resume: === end ===");
                     }
-                    eprintln!("v86 post-resume: hydration events: {}", hydration_events.len());
-                    for (i, &(cy, chunks, bytes)) in hydration_events.iter().enumerate() {
-                        eprintln!("v86 post-resume:   [{:2}] cycle={:5} chunks={} bytes={}", i, cy, chunks, bytes);
-                    }
-                    eprintln!("v86 post-resume: memory pending after profile: {}", pending);
-                    eprintln!("v86 post-resume: === end ===");
                 }
 
                 if !hydration_done && in_hlt {
@@ -1196,7 +1753,7 @@ fn run_v86() {
                 let insns = *global_pointers::instruction_counter;
 
                 // R0.2c: record EIP for temporal access trace.
-                if !access_trace.is_full() {
+                if !quiet && !access_trace.is_full() {
                     access_trace.record(cycle as u32, ip as u64);
                     if access_trace.is_full() {
                         access_trace.report();
@@ -1220,6 +1777,48 @@ fn run_v86() {
                 }
                 last_ip = ip;
                 last_insns = insns;
+
+                // R5.2d: Re-capture at specified cycle for reproducibility probe.
+                if !recaptured && in_hlt {
+                    if let Some(at) = recapture_at {
+                        if cycle as u32 >= at {
+                            recaptured = true;
+                            let rc_dir = std::path::Path::new(&recapture_dir);
+                            std::fs::create_dir_all(rc_dir.join("v86-machine")).ok();
+                            let rc_devs: Vec<Box<dyn trust::DeviceSnapshotWriter>> = vec![
+                                Box::new(trust::device_wrappers::CmosSnapshotAdapter),
+                                Box::new(trust::device_wrappers::PitSnapshotAdapter),
+                                Box::new(trust::device_wrappers::UartSnapshotAdapter),
+                                Box::new(trust::device_wrappers::PciSnapshotAdapter),
+                                Box::new(trust::device_wrappers::IdeSnapshotAdapter),
+                                Box::new(trust::device_wrappers::Ne2kSnapshotAdapter),
+                                Box::new(trust::device_wrappers::PicSnapshotAdapter),
+                            ];
+                            let rc_writers: Vec<&dyn trust::DeviceSnapshotWriter> =
+                                rc_devs.iter().map(|b| b.as_ref()).collect();
+                            let mut rc_mgr = trust::DiskSnapshotManager::new(&recapture_dir);
+                            match rc_mgr.create_snapshot(
+                                "v86-machine",
+                                GUEST_MEMORY_SIZE as u64,
+                                "unknown",
+                                "sha256:runtime",
+                                &rc_writers,
+                                None,
+                                false,
+                                false,
+                            ) {
+                                Ok(snap_ref) => {
+                                    eprintln!(
+                                        "v86 recapture: snapshot B captured at cycle {} — id={} root={}",
+                                        cycle, snap_ref.snapshot_id, &snap_ref.root_hash[..30],
+                                    );
+                                }
+                                Err(e) => eprintln!("v86 recapture: failed: {}", e),
+                            }
+                            break; // Exit after recapture
+                        }
+                    }
+                }
             }
         }));
 
@@ -1234,8 +1833,31 @@ fn run_v86() {
             }
         }
 
+        // W1.1: Terminate session.
+        {
+            let mut reg = session::SessionRegistry::open(
+                &session::SessionRegistry::default_path(),
+            );
+            if let Some(s) = reg.get_mut(&session_id) {
+                s.terminate();
+                if !quiet {
+                    eprintln!("v86 session: {} terminated (cycles={})", s.id, s.total_cycles);
+                }
+            }
+            // Re-open to save (the register method saves on insert,
+            // but we need to save after mutation).
+            // The save happens through the internal save() in the
+            // get_mut path — but SessionRegistry doesn't auto-save
+            // on field mutation. Force save by re-registering.
+            if let Some(s) = reg.get(&session_id).cloned() {
+                reg.register(s);
+            }
+        }
+
         // Emit restore telemetry report.
-        telemetry.report();
+        if !quiet {
+            telemetry.report();
+        }
         return;
     }
 
@@ -2282,20 +2904,33 @@ fn run_v86() {
             }
             poll_stdin();
 
-            // Runtime snapshot trigger: check UART TX output for
-            // the trigger string. When matched, DEFER capture until
+            // Drain UART TX and write to stdout (guest serial output).
+            // Also feed into trigger_buf for snapshot trigger matching.
+            let tx_bytes = v86_devices::uart::take_tx_log();
+            if !tx_bytes.is_empty() {
+                let _ = std::io::Write::write_all(
+                    &mut std::io::stdout(),
+                    &tx_bytes,
+                );
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                trigger_buf.push_str(&String::from_utf8_lossy(&tx_bytes));
+            }
+
+            // Runtime snapshot trigger: check trigger_buf for the
+            // trigger string. When matched, DEFER capture until
             // the guest enters HLT (idle loop) to ensure a quiescent
             // snapshot point with clean kernel state.
             if !runtime_snapshot_taken {
                 if let Some(ref trigger) = snapshot_trigger {
-                    let tx_bytes = v86_devices::uart::take_tx_log();
-                    if !tx_bytes.is_empty() {
-                        trigger_buf.push_str(&String::from_utf8_lossy(&tx_bytes));
-                    }
                     let trigger_matched = trigger_buf.contains(trigger.as_str());
                     let guest_in_hlt = *global_pointers::in_hlt;
 
                     if trigger_matched && guest_in_hlt {
+                        // P0.4a T3: Cold-boot IRQ state dump (control).
+                        if std::env::var("V86_DUMP_IRQ").is_ok() {
+                            dump_irq_state("pre-capture");
+                        }
+
                         eprintln!(
                             "v86 wasip2: snapshot trigger '{}' matched + guest in HLT — capturing quiescent snapshot",
                             trigger,
@@ -3033,6 +3668,231 @@ fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
 
 /// Mark stdin (fd 0) non-blocking via a direct WASI call so subsequent
 /// `fd_read`s return immediately when no bytes are waiting.  Silent on
+/// P0.4a T3: Read a 32-bit LE value from guest virtual address using
+/// the guest's page tables.  Returns None if translation fails.
+unsafe fn guest_read_u32(vaddr: u32) -> Option<u32> {
+    use v86_core::cpu::{cpu as v86cpu, memory};
+    let phys = v86cpu::translate_address_system_read(vaddr as i32).ok()?;
+    let ptr = memory::mem8.add(phys as usize);
+    Some(std::ptr::read_unaligned(ptr as *const u32))
+}
+
+/// P0.4a T3: Read N bytes from guest virtual address.
+unsafe fn guest_read_bytes(vaddr: u32, n: usize) -> Option<Vec<u8>> {
+    use v86_core::cpu::{cpu as v86cpu, memory};
+    let mut result = Vec::with_capacity(n);
+    // Read page-by-page to handle page boundaries.
+    let mut offset = 0usize;
+    while offset < n {
+        let va = vaddr.wrapping_add(offset as u32);
+        let phys = v86cpu::translate_address_system_read(va as i32).ok()?;
+        // How many bytes left in this page?
+        let page_remain = 4096 - (phys as usize & 0xFFF);
+        let chunk = std::cmp::min(page_remain, n - offset);
+        let ptr = memory::mem8.add(phys as usize);
+        for i in 0..chunk {
+            result.push(*ptr.add(i));
+        }
+        offset += chunk;
+    }
+    Some(result)
+}
+
+/// P0.4a T3: Dump IRQ descriptor/action state from guest memory.
+///
+/// Strategy:
+/// 1. Scan guest physical memory for known handler function pointers
+///    (timer_interrupt = 0xc10169a4, serial8250_interrupt = 0xc1163af0).
+///    Each match is a candidate irqaction.handler field (offset 0 in struct).
+/// 2. For each hit, dump 64 bytes (the full irqaction struct) and
+///    interpret fields.
+/// 3. Also attempt virtual-address-based lookup via sparse_irqs maple tree.
+///
+/// struct irqaction layout (Linux 6.8, x86-32):
+///   offset  0: handler        (4 bytes, function pointer)
+///   offset  4: dev_id         (4 bytes, void*)
+///   offset  8: percpu_dev_id  (4 bytes, void __percpu *)
+///   offset 12: next           (4 bytes, struct irqaction *)
+///   offset 16: thread_fn      (4 bytes, function pointer)
+///   offset 20: thread         (4 bytes, struct task_struct *)
+///   offset 24: secondary      (4 bytes, struct irqaction *)
+///   offset 28: irq            (4 bytes, unsigned int)
+///   offset 32: flags          (4 bytes, unsigned int)
+///   offset 36: thread_flags   (4 bytes, unsigned long)
+///   offset 40: thread_mask    (4 bytes, unsigned long)
+///   offset 44: name           (4 bytes, const char *)
+///   offset 48: dir            (4 bytes, struct proc_dir_entry *)
+///   total: 52 bytes (may have padding)
+unsafe fn dump_irq_state(label: &str) {
+    use v86_core::cpu::memory;
+
+    const TIMER_INTERRUPT: u32    = 0xc10169a4;
+    const SERIAL8250_INT: u32     = 0xc1163af0;
+    const IRQACTION_SIZE: usize   = 64; // read 64 bytes to cover struct + padding
+
+    eprintln!("v86 T3 irq-dump [{}]: === IRQ action scan ===", label);
+
+    // Method 1: Scan guest physical memory for known handler values.
+    // This is brute-force but guaranteed to find irqaction structs
+    // regardless of how the sparse IRQ tree is organized.
+    let mem_size = GUEST_MEMORY_SIZE as usize;
+    let targets: &[(u32, &str)] = &[
+        (TIMER_INTERRUPT, "timer_interrupt"),
+        (SERIAL8250_INT, "serial8250_interrupt"),
+    ];
+
+    for &(handler_addr, handler_name) in targets {
+        let needle = handler_addr.to_le_bytes();
+        let mut found = false;
+        // Scan on 4-byte alignment (struct fields are aligned).
+        let mut pa = 0usize;
+        while pa + 4 <= mem_size {
+            let ptr = memory::mem8.add(pa);
+            let val = std::ptr::read_unaligned(ptr as *const u32);
+            if val == handler_addr {
+                // Candidate irqaction at physical address pa (handler at offset 0).
+                found = true;
+                eprintln!(
+                    "v86 T3 irq-dump [{}]: FOUND {} at phys={:#010x}",
+                    label, handler_name, pa,
+                );
+
+                // Dump the irqaction struct.
+                let struct_pa = pa; // handler is at offset 0
+                if struct_pa + IRQACTION_SIZE <= mem_size {
+                    // Read raw bytes.
+                    let raw_ptr = memory::mem8.add(struct_pa);
+                    let mut raw = [0u8; 64];
+                    for i in 0..64 {
+                        raw[i] = *raw_ptr.add(i);
+                    }
+
+                    // Interpret fields.
+                    let f_handler    = u32::from_le_bytes([raw[0],  raw[1],  raw[2],  raw[3]]);
+                    let f_dev_id     = u32::from_le_bytes([raw[4],  raw[5],  raw[6],  raw[7]]);
+                    let f_percpu     = u32::from_le_bytes([raw[8],  raw[9],  raw[10], raw[11]]);
+                    let f_next       = u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]);
+                    let f_thread_fn  = u32::from_le_bytes([raw[16], raw[17], raw[18], raw[19]]);
+                    let f_thread     = u32::from_le_bytes([raw[20], raw[21], raw[22], raw[23]]);
+                    let f_secondary  = u32::from_le_bytes([raw[24], raw[25], raw[26], raw[27]]);
+                    let f_irq        = u32::from_le_bytes([raw[28], raw[29], raw[30], raw[31]]);
+                    let f_flags      = u32::from_le_bytes([raw[32], raw[33], raw[34], raw[35]]);
+                    let f_thr_flags  = u32::from_le_bytes([raw[36], raw[37], raw[38], raw[39]]);
+                    let f_thr_mask   = u32::from_le_bytes([raw[40], raw[41], raw[42], raw[43]]);
+                    let f_name       = u32::from_le_bytes([raw[44], raw[45], raw[46], raw[47]]);
+                    let f_dir        = u32::from_le_bytes([raw[48], raw[49], raw[50], raw[51]]);
+
+                    eprintln!("v86 T3 irq-dump [{}]:   handler      = {:#010x} (expect {:#010x})", label, f_handler, handler_addr);
+                    eprintln!("v86 T3 irq-dump [{}]:   dev_id       = {:#010x}", label, f_dev_id);
+                    eprintln!("v86 T3 irq-dump [{}]:   percpu_dev_id= {:#010x}", label, f_percpu);
+                    eprintln!("v86 T3 irq-dump [{}]:   next         = {:#010x}", label, f_next);
+                    eprintln!("v86 T3 irq-dump [{}]:   thread_fn    = {:#010x}", label, f_thread_fn);
+                    eprintln!("v86 T3 irq-dump [{}]:   thread       = {:#010x}", label, f_thread);
+                    eprintln!("v86 T3 irq-dump [{}]:   secondary    = {:#010x}", label, f_secondary);
+                    eprintln!("v86 T3 irq-dump [{}]:   irq          = {}", label, f_irq);
+                    eprintln!("v86 T3 irq-dump [{}]:   flags        = {:#010x}", label, f_flags);
+                    eprintln!("v86 T3 irq-dump [{}]:   thread_flags = {:#010x}", label, f_thr_flags);
+                    eprintln!("v86 T3 irq-dump [{}]:   thread_mask  = {:#010x}", label, f_thr_mask);
+                    eprintln!("v86 T3 irq-dump [{}]:   name         = {:#010x}", label, f_name);
+                    eprintln!("v86 T3 irq-dump [{}]:   dir          = {:#010x}", label, f_dir);
+
+                    // Try to read the name string from guest memory.
+                    if f_name >= 0xC000_0000 {
+                        if let Some(name_bytes) = guest_read_bytes(f_name, 32) {
+                            let end = name_bytes.iter().position(|&b| b == 0).unwrap_or(32);
+                            let name_str = String::from_utf8_lossy(&name_bytes[..end]);
+                            eprintln!("v86 T3 irq-dump [{}]:   name_str     = \"{}\"", label, name_str);
+                        }
+                    }
+
+                    // Hex dump of raw bytes.
+                    eprint!("v86 T3 irq-dump [{}]:   raw bytes    = ", label);
+                    for (i, b) in raw.iter().enumerate() {
+                        if i > 0 && i % 16 == 0 {
+                            eprint!("\nv86 T3 irq-dump [{}]:                    ", label);
+                        }
+                        eprint!("{:02x} ", b);
+                    }
+                    eprintln!();
+                }
+            }
+            pa += 4;
+        }
+        if !found {
+            eprintln!(
+                "v86 T3 irq-dump [{}]: NOT FOUND {} ({:#010x}) in guest physical memory!",
+                label, handler_name, handler_addr,
+            );
+        }
+    }
+
+    // Method 1b: Targeted read at known irqaction physical addresses
+    // from pre-capture (phys 0x00106080 for timer, 0x00147740 for serial).
+    // This catches the case where the handler value changed to something
+    // other than zero (which the pattern scan would miss).
+    let known_addrs: &[(usize, &str, u32)] = &[
+        (0x00106080, "timer_irqaction",  TIMER_INTERRUPT),
+        (0x00147740, "serial_irqaction", SERIAL8250_INT),
+    ];
+    for &(pa, obj_name, expected_handler) in known_addrs {
+        if pa + IRQACTION_SIZE <= mem_size {
+            let raw_ptr = memory::mem8.add(pa);
+            let actual_handler = std::ptr::read_unaligned(raw_ptr as *const u32);
+            let mut raw = [0u8; 64];
+            for i in 0..64 { raw[i] = *raw_ptr.add(i); }
+            eprintln!(
+                "v86 T3 irq-dump [{}]: TARGETED {} @ phys={:#010x}: handler={:#010x} (expect {:#010x}) {}",
+                label, obj_name, pa, actual_handler, expected_handler,
+                if actual_handler == expected_handler { "OK" } else { "*** MISMATCH ***" },
+            );
+            if actual_handler != expected_handler {
+                eprint!("v86 T3 irq-dump [{}]:   raw bytes = ", label);
+                for (i, b) in raw.iter().enumerate() {
+                    if i > 0 && i % 16 == 0 {
+                        eprint!("\nv86 T3 irq-dump [{}]:               ", label);
+                    }
+                    eprint!("{:02x} ", b);
+                }
+                eprintln!();
+                // Check if page is zero-filled.
+                let page_start = pa & !0xFFF;
+                let mut all_zero = true;
+                for i in 0..4096 {
+                    if *memory::mem8.add(page_start + i) != 0 {
+                        all_zero = false;
+                        break;
+                    }
+                }
+                eprintln!(
+                    "v86 T3 irq-dump [{}]:   page {:#010x} zero-filled: {}",
+                    label, page_start, all_zero,
+                );
+            }
+        }
+    }
+
+    // Method 2: Also check sparse_irqs via virtual address.
+    // sparse_irqs = 0xc1264e50 (maple tree root).
+    // Read first 32 bytes of the maple tree to see the root node pointer.
+    const SPARSE_IRQS_VA: u32 = 0xc1264e50;
+    eprintln!("v86 T3 irq-dump [{}]: === sparse_irqs maple tree root ===", label);
+    if let Some(mt_bytes) = guest_read_bytes(SPARSE_IRQS_VA, 32) {
+        eprint!("v86 T3 irq-dump [{}]:   sparse_irqs raw = ", label);
+        for b in &mt_bytes {
+            eprint!("{:02x} ", b);
+        }
+        eprintln!();
+        // struct maple_tree { union { ... } ma_root; spinlock_t ma_lock; unsigned int ma_flags; };
+        // ma_root is the first field (4 bytes on x86-32).
+        let ma_root = u32::from_le_bytes([mt_bytes[0], mt_bytes[1], mt_bytes[2], mt_bytes[3]]);
+        eprintln!("v86 T3 irq-dump [{}]:   ma_root = {:#010x}", label, ma_root);
+    } else {
+        eprintln!("v86 T3 irq-dump [{}]:   failed to read sparse_irqs at {:#010x}", label, SPARSE_IRQS_VA);
+    }
+
+    eprintln!("v86 T3 irq-dump [{}]: === end ===", label);
+}
+
 /// failure — `poll_stdin` handles errors gracefully either way, and
 /// environments where stdin isn't a fdstat-configurable fd (e.g. piped
 /// input) simply behave as before.

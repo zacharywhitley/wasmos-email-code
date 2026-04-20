@@ -1087,6 +1087,9 @@ impl DiskSnapshotManager {
             );
         }
 
+        // P0.4a invariant: every Loaded chunk must have full provenance.
+        mem_provider.assert_hydration_integrity();
+
         // Lazy storage restore (R0.1c/d): load block index, bind
         // provider, prefetch hot chunks, defer cold.
         timer.begin("block-index-read");

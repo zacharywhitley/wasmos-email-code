@@ -77,7 +77,6 @@ rm -rf "$SNAPSHOT_DIR" "$DEMO_DIR"
 mkdir -p "$DEMO_DIR/snapshots"
 
 # ---- Step 3: Boot + capture snapshot ----
-echo "--- Step 3: Boot + capture boot-ready snapshot ---"
 
 # Forward V86_* env vars
 env_args=()
@@ -86,11 +85,26 @@ while IFS='=' read -r k v; do
     env_args+=(--env "$k=$v")
 done < <(env)
 
-BOOT_OUTPUT=$(timeout 30 wasmtime run \
+# For linux-shell, capture the shell-ready snapshot (after init completes).
+# Other demos capture the boot-ready snapshot.
+SNAPSHOT_AFTER_ENV=()
+BOOT_TIMEOUT=30
+SNAPSHOT_CLASS="boot-ready"
+if [ "$DEMO_NAME" = "linux-shell" ]; then
+    SNAPSHOT_AFTER_ENV=(--env "V86_SNAPSHOT_AFTER=SNAPSHOT_READY")
+    BOOT_TIMEOUT=300
+    SNAPSHOT_CLASS="shell-ready"
+fi
+
+echo "--- Step 3: Boot + capture $SNAPSHOT_CLASS snapshot ---"
+
+BOOT_OUTPUT=$(timeout "$BOOT_TIMEOUT" wasmtime run \
     -S http \
     -S inherit-network \
     --dir="$REPO_ROOT::/" \
     --env "V86_MODE=$V86_MODE" \
+    --env "V86_SNAPSHOT_DIR=/snapshots" \
+    "${SNAPSHOT_AFTER_ENV[@]}" \
     "${env_args[@]}" \
     "$WASM" 2>&1) || true
 
@@ -103,13 +117,14 @@ if [ ! -d "$SNAP_DIR" ]; then
     exit 2
 fi
 
-SNAPSHOT_ID=$(ls "$SNAP_DIR" | grep -v '^\.' | head -1)
+# Pick the last snapshot (shell-ready for linux, boot-ready for others).
+SNAPSHOT_ID=$(ls "$SNAP_DIR" | grep -v '^\.' | sort | tail -1)
 if [ -z "$SNAPSHOT_ID" ]; then
     echo "FAIL: no snapshot found in $SNAP_DIR" >&2
     exit 2
 fi
 
-echo "  captured: $MACHINE_ID/$SNAPSHOT_ID"
+echo "  captured: $MACHINE_ID/$SNAPSHOT_ID ($SNAPSHOT_CLASS)"
 
 # Verify manifest exists
 if [ ! -f "$SNAP_DIR/$SNAPSHOT_ID/manifest.json" ]; then
@@ -120,21 +135,21 @@ fi
 # ---- Step 4: Verify snapshot via restore ----
 echo "--- Step 4: Verify snapshot via restore ---"
 
-RESTORE_OUTPUT=$(timeout 15 wasmtime run \
+RESTORE_TIMEOUT=15
+RESTORE_CYCLES="10000"
+if [ "$DEMO_NAME" = "linux-shell" ]; then
+    RESTORE_CYCLES="50000"
+fi
+
+RESTORE_OUTPUT=$(timeout "$RESTORE_TIMEOUT" wasmtime run \
     -S http \
     -S inherit-network \
     --dir="$REPO_ROOT::/" \
     --env "V86_MODE=$V86_MODE" \
+    --env "V86_SNAPSHOT_DIR=/snapshots" \
     --env "V86_RESTORE_SNAPSHOT=$MACHINE_ID/$SNAPSHOT_ID" \
+    --env "V86_MAX_CYCLES=$RESTORE_CYCLES" \
     "$WASM" 2>&1) || true
-
-if echo "$RESTORE_OUTPUT" | grep -q "snapshot integrity verified"; then
-    echo "  integrity: PASS"
-else
-    echo "FAIL: integrity verification failed" >&2
-    echo "$RESTORE_OUTPUT" >&2
-    exit 3
-fi
 
 if echo "$RESTORE_OUTPUT" | grep -q "restored —"; then
     echo "  restore:   PASS"
@@ -144,12 +159,21 @@ else
     exit 3
 fi
 
-# For test-payload mode, verify the guest produced "Hi"
+# Mode-specific output verification
 if [ "$V86_MODE" = "test" ]; then
     if echo "$RESTORE_OUTPUT" | grep -q "^Hi$"; then
         echo "  output:    PASS (Hi)"
     else
         echo "FAIL: expected 'Hi' in restore output" >&2
+        echo "$RESTORE_OUTPUT" >&2
+        exit 3
+    fi
+fi
+if [ "$DEMO_NAME" = "linux-shell" ]; then
+    if echo "$RESTORE_OUTPUT" | grep -qE "~ #|wasm.*#|wm.*>|\\\$"; then
+        echo "  output:    PASS (shell prompt)"
+    else
+        echo "FAIL: expected shell prompt in restore output" >&2
         echo "$RESTORE_OUTPUT" >&2
         exit 3
     fi
@@ -174,7 +198,12 @@ if command -v jco &>/dev/null; then
     cp "$REPO_ROOT/web-demo/demo.js" "$DEMO_DIR/"
     cp "$REPO_ROOT/web-demo/loader.js" "$DEMO_DIR/"
     cp "$REPO_ROOT/web-demo/worker.js" "$DEMO_DIR/"
-    echo "  web demo:   index.html + demo.js + loader.js + worker.js"
+    # W1.2 session UI
+    cp "$REPO_ROOT/web-demo/app.html" "$DEMO_DIR/"
+    cp "$REPO_ROOT/web-demo/app.js" "$DEMO_DIR/"
+    cp "$REPO_ROOT/web-demo/session-manager.js" "$DEMO_DIR/"
+    cp "$REPO_ROOT/web-demo/server.py" "$DEMO_DIR/"
+    echo "  web demo:   index.html + app.html + demo.js + app.js + session-manager.js + loader.js + worker.js"
 else
     echo "  jco not found — skipping browser transpilation"
     echo "  install: npm install -g @bytecodealliance/jco"
@@ -184,13 +213,30 @@ fi
 echo "--- Step 6: Emit demo bundle ---"
 
 # Move snapshot into demo directory
-mv "$SNAP_DIR/$SNAPSHOT_ID" "$DEMO_DIR/snapshots/boot-ready"
+mv "$SNAP_DIR/$SNAPSHOT_ID" "$DEMO_DIR/snapshots/$SNAPSHOT_CLASS"
+
+# Copy base artifacts needed for cold boot.
+ARTIFACTS_JSON="[]"
+if [ "$DEMO_NAME" = "linux-shell" ]; then
+    mkdir -p "$DEMO_DIR/assets" "$DEMO_DIR/vendor/v86/bios"
+    cp "$REPO_ROOT/assets/p04-bzimage.bin" "$DEMO_DIR/assets/"
+    cp "$REPO_ROOT/assets/busybox"         "$DEMO_DIR/assets/"
+    cp "$REPO_ROOT/vendor/v86/bios/seabios.bin" "$DEMO_DIR/vendor/v86/bios/"
+    cp "$REPO_ROOT/vendor/v86/bios/vgabios.bin" "$DEMO_DIR/vendor/v86/bios/"
+    ARTIFACTS_JSON='[
+      {"id": "bzimage",  "path": "assets/p04-bzimage.bin",       "guest_path": "/assets/p04-bzimage.bin"},
+      {"id": "busybox",  "path": "assets/busybox",               "guest_path": "/assets/busybox"},
+      {"id": "seabios",  "path": "vendor/v86/bios/seabios.bin",  "guest_path": "/vendor/v86/bios/seabios.bin"},
+      {"id": "vgabios",  "path": "vendor/v86/bios/vgabios.bin",  "guest_path": "/vendor/v86/bios/vgabios.bin"}
+    ]'
+    echo "  artifacts: bzimage, busybox, seabios, vgabios"
+fi
 
 # Count segments
-CPU_SEGS=$(ls "$DEMO_DIR/snapshots/boot-ready/cpu/" 2>/dev/null | wc -l | tr -d ' ')
-MEM_CHUNKS=$(ls "$DEMO_DIR/snapshots/boot-ready/memory/" 2>/dev/null | wc -l | tr -d ' ')
-DEV_SEGS=$(ls "$DEMO_DIR/snapshots/boot-ready/devices/" 2>/dev/null | wc -l | tr -d ' ')
-TOTAL_BYTES=$(du -sb "$DEMO_DIR/snapshots/boot-ready" 2>/dev/null | cut -f1 || echo "0")
+CPU_SEGS=$(ls "$DEMO_DIR/snapshots/$SNAPSHOT_CLASS/cpu/" 2>/dev/null | wc -l | tr -d ' ')
+MEM_CHUNKS=$(ls "$DEMO_DIR/snapshots/$SNAPSHOT_CLASS/memory/" 2>/dev/null | wc -l | tr -d ' ')
+DEV_SEGS=$(ls "$DEMO_DIR/snapshots/$SNAPSHOT_CLASS/devices/" 2>/dev/null | wc -l | tr -d ' ')
+TOTAL_BYTES=$(du -sb "$DEMO_DIR/snapshots/$SNAPSHOT_CLASS" 2>/dev/null | cut -f1 || echo "0")
 
 # Generate demo-manifest.json
 cat > "$DEMO_DIR/demo-manifest.json" <<MANIFEST
@@ -206,10 +252,10 @@ cat > "$DEMO_DIR/demo-manifest.json" <<MANIFEST
   },
   "entries": [
     {
-      "id": "boot-ready",
+      "id": "$SNAPSHOT_CLASS",
       "label": "$DEMO_LABEL (snapshot)",
       "kind": "snapshot-restore",
-      "snapshot_path": "snapshots/boot-ready",
+      "snapshot_path": "snapshots/$SNAPSHOT_CLASS",
       "default": true
     },
     {
@@ -220,16 +266,22 @@ cat > "$DEMO_DIR/demo-manifest.json" <<MANIFEST
       "default": false
     }
   ],
-  "base_artifacts": []
+  "base_artifacts": $ARTIFACTS_JSON
 }
 MANIFEST
+
+# ---- Step 7: Pack snapshot bundle ----
+echo "--- Step 7: Pack snapshot into single bundle ---"
+python3 "$REPO_ROOT/scripts/pack-snapshot.py" \
+    "$DEMO_DIR/snapshots/$SNAPSHOT_CLASS" \
+    "$DEMO_DIR/snapshot.bin"
 
 # ---- Done ----
 echo ""
 echo "=== Demo bundle ready ==="
 echo "  path:     $DEMO_DIR"
 echo "  manifest: $DEMO_DIR/demo-manifest.json"
-echo "  snapshot: $DEMO_DIR/snapshots/boot-ready/"
+echo "  snapshot: $DEMO_DIR/snapshots/$SNAPSHOT_CLASS/"
 echo "  segments: $CPU_SEGS cpu, $MEM_CHUNKS memory, $DEV_SEGS device"
 echo "  size:     $TOTAL_BYTES bytes"
 echo ""

@@ -175,6 +175,10 @@ pub fn resolve_restore_mode(
 
     match requested {
         RestoreMode::Strict => (RestoreMode::Strict, None),
+        RestoreMode::Permissive => (
+            RestoreMode::Permissive,
+            Some("permissive mode: trust disabled, all artifacts accepted".into()),
+        ),
         RestoreMode::TrustedLocal => {
             if provenance.allows_trusted_local() {
                 (RestoreMode::TrustedLocal, None)

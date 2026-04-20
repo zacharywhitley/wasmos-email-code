@@ -24,6 +24,7 @@ self.onmessage = async (e) => {
 
 async function startMachine({ genDir, env, filesystem, initialStdin }) {
   try {
+    const t0 = performance.now()
     self.postMessage({ type: 'status', msg: 'Loading component...' })
 
     // Create SharedArrayBuffer for stdin ring
@@ -35,7 +36,9 @@ async function startMachine({ genDir, env, filesystem, initialStdin }) {
     }
 
     const { loadMachine } = await import('./loader.js')
+    self.postMessage({ type: 'stderr', text: `[timing] loader import: ${(performance.now() - t0).toFixed(0)}ms\n` })
 
+    const t1 = performance.now()
     const machine = await loadMachine({
       genDir,
       env,
@@ -46,6 +49,7 @@ async function startMachine({ genDir, env, filesystem, initialStdin }) {
       onStderr: (text) => self.postMessage({ type: 'stderr', text }),
       onStdinReady: (fn) => { pushStdinFn = fn },
     })
+    self.postMessage({ type: 'stderr', text: `[timing] loadMachine: ${(performance.now() - t1).toFixed(0)}ms (total: ${(performance.now() - t0).toFixed(0)}ms)\n` })
 
     self.postMessage({ type: 'status', msg: 'Running...' })
     try {

@@ -400,6 +400,8 @@ function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue, s
       IncomingResponse: class { constructor() { this.handle = nextHandle++ } }, OutgoingBody: class { constructor() { this.handle = nextHandle++ } },
       OutgoingRequest: class { constructor() { this.handle = nextHandle++ } }, RequestOptions: class { constructor() { this.handle = nextHandle++ } },
     },
+    'wasi:random/random': { getRandomBytes: (len) => { const buf = new Uint8Array(Number(len)); crypto.getRandomValues(buf); return buf } },
+    'wasi:random/insecure': { getInsecureRandomBytes: (len) => { const buf = new Uint8Array(Number(len)); crypto.getRandomValues(buf); return buf }, getInsecureRandomU64: () => BigInt(Math.floor(Math.random() * 2**64)) },
     'wasi:random/insecure-seed': { insecureSeed: () => [BigInt(Math.floor(Math.random() * 2**64)), BigInt(Math.floor(Math.random() * 2**64))] },
     'wasi:sockets/instance-network': { instanceNetwork: () => ({ handle: nextHandle++ }) },
     'wasi:sockets/network': { Network: class { constructor() { this.handle = nextHandle++ } } },
