@@ -15,10 +15,45 @@
 //!   * 0xEF  SET FEATURES  (no-op success)
 //!   * 0xE7  FLUSH CACHE  (no-op success)
 //!
-//! Anything else sets ERR + ABRT.  No IRQ delivery; commands complete
-//! synchronously so SeaBIOS's polling loop always succeeds.
+//! IRQ 14 is asserted after command completion to support Linux's
+//! interrupt-driven libata/PATA drivers.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use v86_core::cpu::pic;
+
+/// Deferred IRQ — set by command execution, delivered on next tick().
+static IRQ_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Called from the main run loop (like pit::tick). Delivers any
+/// pending IDE IRQ. This ensures the IRQ fires after the CPU
+/// has returned from the port-write that issued the command.
+pub fn tick() {
+    if IRQ_PENDING.swap(false, Ordering::Relaxed) {
+        // IRQ 14 is on the slave PIC (IRQs 8-15).
+        // Slave IRQ 14 = slave line 6.
+        // For the slave to deliver, master IRQ 2 (cascade) must be unmasked.
+        static IRQ_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let count = IRQ_COUNT.fetch_add(1, Ordering::Relaxed);
+        if count < 5 {
+            eprintln!(
+                "v86 ide: IRQ14 #{} slave: irr={:#04x} imr={:#04x} isr={:#04x} | master: irr={:#04x} imr={:#04x} isr={:#04x}",
+                count,
+                pic::diag_slave_irr(), pic::diag_slave_imr(), pic::diag_slave_isr(),
+                pic::diag_master_irr(), pic::diag_master_imr(), pic::diag_master_isr(),
+            );
+        }
+        // Edge-trigger: clear then set so the PIC's edge detector
+        // sees a rising edge even if the line was already asserted.
+        pic::clear_irq(14);
+        pic::set_irq(14);
+    }
+}
+
+/// Queue an IRQ for delivery on next tick (deferred).
+fn queue_irq() {
+    IRQ_PENDING.store(true, Ordering::Relaxed);
+}
 
 // ---- Status register bits --------------------------------------------------
 const ST_ERR: u8 = 0x01;
@@ -273,6 +308,7 @@ fn execute_command(ide: &mut Ide, cmd: u8) {
             ide.lba_high = 0x00;
             ide.sector_count = 0x01;
             ide.status = DRQ_STATUS;
+            queue_irq();
         }
         0x20 => {
             // READ SECTORS (LBA28)
@@ -303,13 +339,7 @@ fn execute_command(ide: &mut Ide, cmd: u8) {
             ide.status = DRQ_STATUS; // host may now push data bytes
         }
         0x90 => {
-            // EXECUTE DEVICE DIAGNOSTIC.  After this, real drives set:
-            //   error register = 0x01 (drive 0 passed, drive 1 not present)
-            //   signature bytes (LBA mid/high) = 0x00/0x00 for ATA device
-            //   sector count = 0x01, LBA low = 0x01
-            //   drive/head = 0x00 (drive 0 selected)
-            // OVMF's AtaBusDxe reads the error register post-diag and
-            // treats zero as "no device".
+            // EXECUTE DEVICE DIAGNOSTIC.
             ide.error = 0x01;
             ide.sector_count = 0x01;
             ide.lba_low = 0x01;
@@ -317,11 +347,13 @@ fn execute_command(ide: &mut Ide, cmd: u8) {
             ide.lba_high = 0x00;
             ide.drive_head = 0xA0;
             ide.status = IDLE_STATUS;
+            queue_irq();
         }
         0x91 | 0xC6 | 0xE7 | 0xEF => {
             // Accepted no-ops: init-params, set-multiple,
             // flush-cache, set-features.
             ide.status = IDLE_STATUS;
+            queue_irq();
         }
         0xA1 => {
             // IDENTIFY PACKET DEVICE — SeaBIOS probes for ATAPI devices.
@@ -349,6 +381,7 @@ fn load_next_sector(ide: &mut Ide) {
         ide.status = IDLE_STATUS;
         ide.buffer_pos = 0;
         ide.buffer_len = 0;
+        queue_irq(); // transfer complete
         return;
     }
     read_disk_sector(ide.current_lba, &mut ide.buffer);
@@ -357,6 +390,7 @@ fn load_next_sector(ide: &mut Ide) {
     ide.current_lba = ide.current_lba.wrapping_add(1);
     ide.sectors_left -= 1;
     ide.status = DRQ_STATUS;
+    queue_irq(); // sector ready
 }
 
 fn maybe_advance(ide: &mut Ide) {
@@ -367,6 +401,7 @@ fn maybe_advance(ide: &mut Ide) {
             ide.status = IDLE_STATUS;
             ide.buffer_len = 0;
             ide.buffer_pos = 0;
+            queue_irq(); // all done
         }
     }
 }
@@ -386,9 +421,11 @@ fn flush_write_buffer(ide: &mut Ide) {
     if ide.sectors_left > 0 {
         ide.buffer_len = SECTOR_BYTES;
         ide.status = DRQ_STATUS;
+        queue_irq(); // ready for next sector
     } else {
         ide.buffer_len = 0;
         ide.status = IDLE_STATUS;
+        queue_irq(); // write complete
     }
 }
 

@@ -46,7 +46,7 @@ use v86_devices::io as devio;
 
 const GUEST_MEMORY_SIZE: u32 = 64 * 1024 * 1024;
 
-const LINUX_CMDLINE: &str = "console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=-1 devtmpfs.mount=1 maxcpus=1 nohz=off tsc=unstable rcupdate.rcu_normal=1 rcupdate.rcu_cpu_stall_suppress=1";
+const LINUX_CMDLINE: &str = "console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=-1 devtmpfs.mount=1 maxcpus=1 nohz=off tsc=unstable noapic nolapic rcupdate.rcu_normal=1 rcupdate.rcu_cpu_stall_suppress=1";
 
 // File paths (inside the guest's WASI preopen namespace).  Set via
 // V86_* env vars; defaults assume the component is run with something
@@ -1546,6 +1546,7 @@ fn run_v86() {
                     v86_devices::clock::now_ms(),
                 );
                 v86_devices::uart::tick();
+                v86_devices::ide::tick();
                 v86_devices::tick_virtio(memory::mem8);
 
                 // Capture and print guest serial output.
@@ -2043,6 +2044,30 @@ fn run_v86() {
             v86_devices::pci::register_device(v86_devices::ne2k_pci::pci_device(0, 1, 0));
             configure_ne2k_from_env();
             ne2k_data_plane = Some(attach_ne2k_contract(&mut contract_registry));
+
+            // S1.3: Install IDE disk if V86_DISK is set.
+            if let Some(ref dp) = disk_path {
+                let disk = load_file("disk image", dp);
+                eprintln!(
+                    "v86 linux: installing IDE disk ({} sectors / {} KiB)",
+                    disk.len() / 512, disk.len() / 1024,
+                );
+                let mut blob_store = storage::MemoryBlobStore::new();
+                let manifest = storage::import_raw_image(
+                    &disk, &mut blob_store, Default::default(),
+                ).expect("import disk image");
+                let image_data = storage::load_image_from_store(
+                    &manifest, &blob_store,
+                ).expect("load image from store");
+                let mut orch = storage::StorageOrchestrator::new(
+                    Box::new(blob_store),
+                );
+                orch.bind_machine(
+                    "v86-machine",
+                    &manifest.image_ref,
+                    image_data,
+                ).expect("bind disk to machine");
+            }
 
             // Build the BootRequest from the resolved artifacts.
             let request = boot::BootRequest {
@@ -2895,6 +2920,7 @@ fn run_v86() {
                 v86_devices::clock::now_ms();
             }
             v86_devices::uart::tick();
+            v86_devices::ide::tick();
             v86_devices::tick_virtio(memory::mem8);
             for frame in v86_devices::net_bridge::tick() {
                 if let Some(dp) = ne2k_data_plane.as_mut() {
