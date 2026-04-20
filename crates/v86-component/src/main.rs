@@ -2052,7 +2052,13 @@ fn run_v86() {
         "linux" => {
             let bzimage = load_file("bzImage", &bzimage_path);
             let busybox = load_file("busybox", &busybox_path);
-            let initramfs_bytes = initramfs::build(&busybox);
+            // S1.3v.2: Load optional diskprobe utility.
+            let diskprobe = try_load_file("diskprobe", "/assets/diskprobe");
+            let extras: Vec<(&str, &[u8])> = match &diskprobe {
+                Some(dp) => vec![("diskprobe", dp.as_slice())],
+                None => vec![],
+            };
+            let initramfs_bytes = initramfs::build_with_extras(&busybox, &extras);
 
             // Linux mode bypasses SeaBIOS, so we can safely advertise
             // a PCI host bridge plus additional devices.  Linux's PCI

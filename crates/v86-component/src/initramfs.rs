@@ -43,6 +43,12 @@ echo '  \\033[0;37mLinux '$(uname -r)' | '$(cat /proc/cpuinfo 2>/dev/null | grep
 echo '  \\033[0;90mType \"help\" for available commands\\033[0m'\n\
 echo ''\n\
 sync\n\
+if [ -b /dev/sda ] && [ -x /bin/diskprobe ]; then\n\
+  echo '  [diskprobe] checking /dev/sda...'\n\
+  /bin/diskprobe read /dev/sda 2>&1\n\
+  /bin/diskprobe write /dev/sda 2>&1\n\
+  /bin/diskprobe read /dev/sda 2>&1\n\
+fi\n\
 echo 'SNAPSHOT_READY'\n\
 exec sh\n";
 
@@ -63,8 +69,10 @@ exec sh\n";
 ///   * `bin/`            directory
 ///   * `bin/busybox`     statically-linked i686 binary
 ///   * `init`            shell script run as PID 1
-pub fn build(busybox: &[u8]) -> Vec<u8> {
-    let mut cpio = Vec::with_capacity(busybox.len() + 4096);
+/// Build initramfs. Optional extra binaries are added to /bin/.
+pub fn build_with_extras(busybox: &[u8], extras: &[(&str, &[u8])]) -> Vec<u8> {
+    let extra_size: usize = extras.iter().map(|(_, d)| d.len()).sum();
+    let mut cpio = Vec::with_capacity(busybox.len() + extra_size + 4096);
 
     cpio_append_dir(&mut cpio, "dev", 0o755);
     cpio_append_chardev(&mut cpio, "dev/null", 0o666, 1, 3);
@@ -78,11 +86,18 @@ pub fn build(busybox: &[u8]) -> Vec<u8> {
 
     cpio_append_dir(&mut cpio, "bin", 0o755);
     cpio_append_file(&mut cpio, "bin/busybox", 0o100755, busybox);
+    for (name, data) in extras {
+        cpio_append_file(&mut cpio, &format!("bin/{}", name), 0o100755, data);
+    }
 
     cpio_append_file(&mut cpio, "init", 0o100755, INIT_SCRIPT);
 
     cpio_append_trailer(&mut cpio);
     cpio
+}
+
+pub fn build(busybox: &[u8]) -> Vec<u8> {
+    build_with_extras(busybox, &[])
 }
 
 // ---- cpio newc format ------------------------------------------------------
