@@ -434,7 +434,11 @@ pub fn resolve_attachments(manifest: &mut AttachmentManifest) -> ResolutionPlan 
 
         results.push(AttachmentResult {
             resource_id: attachment.resource_id.clone(),
+            name: attachment.name.clone(),
+            class: attachment.class,
+            policy: attachment.policy,
             state,
+            source: crate::resolve::ResolutionSource::Direct, // basic resolver uses direct
             requested: attachment.requested.summary(),
             resolved: attachment.resolved.as_ref().map(|b| b.summary()),
             error,
@@ -458,15 +462,51 @@ pub fn resolve_attachments(manifest: &mut AttachmentManifest) -> ResolutionPlan 
     }
 }
 
-/// Per-attachment resolution result.
+/// Per-attachment resolution result — fully self-describing.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct AttachmentResult {
     pub resource_id: String,
+    /// Human-friendly name (e.g., "projection.database").
+    pub name: String,
+    /// Resource class.
+    pub class: ResourceClass,
+    /// Policy that governed this binding.
+    pub policy: ResolutionPolicy,
+    /// Resolution state.
     pub state: BindingState,
+    /// How this binding was resolved (provenance).
+    pub source: crate::resolve::ResolutionSource,
+    /// What was requested (summary string).
     pub requested: String,
+    /// What was resolved (summary string, if bound).
     pub resolved: Option<String>,
+    /// Error detail (if failed or degraded).
     pub error: Option<String>,
+    /// Whether an override was applied.
     pub overridden: bool,
+}
+
+impl AttachmentResult {
+    /// Human-readable explanation of this binding decision.
+    pub fn explain(&self) -> String {
+        let mut parts = Vec::new();
+        parts.push(format!("{} [{}]", self.resource_id, self.name));
+        parts.push(format!("  class:    {}", self.class.name()));
+        parts.push(format!("  policy:   {}", self.policy.name()));
+        parts.push(format!("  state:    {}", self.state.name()));
+        parts.push(format!("  source:   {}", self.source.name()));
+        parts.push(format!("  requested: {}", self.requested));
+        if let Some(ref r) = self.resolved {
+            parts.push(format!("  resolved:  {}", r));
+        }
+        if self.overridden {
+            parts.push("  [OVERRIDDEN at restore time]".into());
+        }
+        if let Some(ref e) = self.error {
+            parts.push(format!("  reason:   {}", e));
+        }
+        parts.join("\n")
+    }
 }
 
 /// Complete resolution plan — emitted before activation.
@@ -483,12 +523,52 @@ pub struct ResolutionPlan {
 }
 
 impl ResolutionPlan {
+    /// Per-class breakdown.
+    pub fn class_summary(&self) -> std::collections::BTreeMap<String, (u32, u32, u32)> {
+        let mut map = std::collections::BTreeMap::new();
+        for r in &self.results {
+            let entry = map.entry(r.class.name().into()).or_insert((0u32, 0u32, 0u32));
+            match r.state {
+                BindingState::Bound => entry.0 += 1,
+                BindingState::Degraded => entry.1 += 1,
+                BindingState::Failed => entry.2 += 1,
+                _ => {}
+            }
+        }
+        map
+    }
+
+    /// Full explain output for all attachments.
+    /// Short summary to stderr.
     pub fn report(&self) {
         eprintln!(
             "v86 resolve: {}/{} bound, {} degraded, {} failed{}",
             self.bound, self.total, self.degraded, self.failed,
             if self.blocked { " — BLOCKED" } else { "" },
         );
+    }
+
+    pub fn explain(&self) -> String {
+        let mut lines = Vec::new();
+        lines.push(format!(
+            "Resolution Plan: {}/{} bound, {} degraded, {} failed{}",
+            self.bound, self.total, self.degraded, self.failed,
+            if self.blocked { " — BLOCKED" } else { "" },
+        ));
+        lines.push(format!("Resolved at: {}", self.resolved_at));
+        for (class, (b, d, f)) in self.class_summary() {
+            lines.push(format!("  {}: {} bound, {} degraded, {} failed", class, b, d, f));
+        }
+        lines.push(String::new());
+        for r in &self.results {
+            lines.push(r.explain());
+            lines.push(String::new());
+        }
+        lines.join("\n")
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default()
     }
 }
 

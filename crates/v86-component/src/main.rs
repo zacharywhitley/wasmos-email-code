@@ -578,6 +578,38 @@ fn run_v86() {
         return;
     }
 
+    // V86_EXPLAIN_BINDINGS=1 resolves all attachments and shows full
+    // explain output with provenance chain.
+    if std::env::var("V86_EXPLAIN_BINDINGS").is_ok() {
+        let mut manifest = attachment::AttachmentManifest::default();
+        let disk_reg = disk::DiskRegistry::open(&disk::DiskRegistry::default_path());
+        for d in disk_reg.list() {
+            manifest.attachments.push(attachment::from_disk(
+                d, attachment::ResolutionPolicy::Required,
+            ));
+        }
+        let nic_reg = nic::NicRegistry::open(&nic::NicRegistry::default_path());
+        for n in nic_reg.list() {
+            manifest.attachments.push(attachment::from_nic(
+                n, attachment::ResolutionPolicy::Optional,
+            ));
+        }
+        // Load profile if set
+        let profile = std::env::var("V86_ENV_PROFILE").ok().and_then(|p| {
+            if p == "local" { Some(resolve::local_profile()) }
+            else { std::fs::read_to_string(&p).ok().and_then(|j| resolve::EnvironmentProfile::from_json(&j).ok()) }
+        });
+        let overrides = std::env::var("V86_OVERRIDE_BINDING").ok();
+        let result = resolve::resolve_with_profile(
+            &mut manifest,
+            profile.as_ref(),
+            overrides.as_deref(),
+        );
+        eprintln!("{}", result.explain());
+        println!("{}", result.to_json());
+        return;
+    }
+
     // V86_RESOLVE_ATTACHMENTS=1 resolves all attachments and reports.
     // Combines disks and NICs into unified attachment manifest.
     if std::env::var("V86_RESOLVE_ATTACHMENTS").is_ok() {

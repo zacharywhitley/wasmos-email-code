@@ -251,13 +251,20 @@ pub fn resolve_with_profile(
         failed,
         blocked: failed > 0,
         resolved_at,
-        results: results.iter().map(|r| AttachmentResult {
-            resource_id: r.resource_id.clone(),
-            state: r.state,
-            requested: r.requested.clone(),
-            resolved: r.resolved.clone(),
-            error: r.error.clone(),
-            overridden: r.overridden,
+        results: results.iter().enumerate().map(|(i, r)| {
+            let att = &manifest.attachments[i];
+            AttachmentResult {
+                resource_id: r.resource_id.clone(),
+                name: r.name.clone(),
+                class: att.class,
+                policy: att.policy,
+                state: r.state,
+                source: r.source,
+                requested: r.requested.clone(),
+                resolved: r.resolved.clone(),
+                error: r.error.clone(),
+                overridden: r.overridden,
+            }
         }).collect(),
     }
 }
