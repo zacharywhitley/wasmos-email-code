@@ -1,0 +1,7 @@
+repo: https://github.com/coder/ghostty-web
+package: ghostty-web@0.4.0
+npm: https://www.npmjs.com/package/ghostty-web
+commit: vendored from npm published artifact
+date: 2026-04-21
+shasum: 902ff2fc042392b9361410b458875d38fbb8099f
+notes: xterm.js API compatible terminal using Ghostty VT parser via WASM

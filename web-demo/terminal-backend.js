@@ -117,73 +117,106 @@ export class XtermBackend {
   }
 }
 
-// ---- Ghostty-web Backend (placeholder — requires ghostty-web package) ----
+// ---- Ghostty-web Backend ----
+// Uses vendored ghostty-web@0.4.0 (xterm.js API compatible).
+// Ghostty's VT parser runs as WASM; the renderer uses canvas.
 
 export class GhosttyWebBackend {
   constructor(options = {}) {
-    this._options = options
-    this._instance = null
+    this._options = {
+      cursorBlink: true,
+      fontSize: 14,
+      fontFamily: '"JetBrains Mono", "Fira Code", monospace',
+      theme: {
+        background: '#1a1a2e',
+        foreground: '#e0e0e0',
+        cursor: '#533483',
+      },
+      ...options,
+    }
+    this._terminal = null
     this._inputCbs = []
     this._resizeCbs = []
-    this._container = null
+    this._resizeObserver = null
   }
 
-  get cols() { return this._instance?.cols ?? 80 }
-  get rows() { return this._instance?.rows ?? 24 }
+  get cols() { return this._terminal?.cols ?? 80 }
+  get rows() { return this._terminal?.rows ?? 24 }
   get name() { return 'ghostty' }
 
   async mount(container) {
-    this._container = container
-
-    // Dynamic import of ghostty-web
-    // Expected: npm package or local build that exports a Terminal-like class
     try {
-      const ghostty = await import('./ghostty-web/index.js')
-      this._instance = new ghostty.Terminal({
-        ...this._options,
-        parent: container,
-      })
+      // Import from vendored location
+      const ghostty = await import('./vendor/ghostty-web/dist/ghostty-web.js')
 
-      // Wire input
-      if (this._instance.onInput) {
-        this._instance.onInput((data) => {
+      // ghostty-web requires init() before creating Terminal instances
+      if (ghostty.init) {
+        // Resolve WASM URL relative to the vendor directory
+        const wasmUrl = new URL('./vendor/ghostty-web/ghostty-vt.wasm', import.meta.url).href
+        await ghostty.init({ wasmUrl })
+      }
+
+      // xterm-compatible: new Terminal(options) → open(container)
+      this._terminal = new ghostty.Terminal(this._options)
+      this._terminal.open(container)
+
+      // Wire input — xterm-compatible onData callback
+      if (this._terminal.onData) {
+        this._terminal.onData((data) => {
           for (const cb of this._inputCbs) cb(data)
         })
       }
 
-      // Wire resize
-      if (this._instance.onResize) {
-        this._instance.onResize((size) => {
-          for (const cb of this._resizeCbs) cb(size)
-        })
-      }
+      // Resize handling
+      this._resizeObserver = new ResizeObserver(() => {
+        // ghostty-web may auto-fit; if it has a fit method, call it
+        if (this._terminal.fit) this._terminal.fit()
+        const size = { cols: this._terminal.cols, rows: this._terminal.rows }
+        for (const cb of this._resizeCbs) cb(size)
+      })
+      this._resizeObserver.observe(container)
+
+      console.log('[ghostty] mounted successfully')
     } catch (e) {
-      console.error('[ghostty] Failed to load ghostty-web:', e.message)
+      console.error('[ghostty] Failed to initialize:', e.message)
       throw new Error(`Ghostty-web initialization failed: ${e.message}`)
     }
   }
 
   dispose() {
-    if (this._instance?.dispose) this._instance.dispose()
-    this._instance = null
+    if (this._resizeObserver) {
+      this._resizeObserver.disconnect()
+      this._resizeObserver = null
+    }
+    if (this._terminal?.dispose) {
+      this._terminal.dispose()
+    }
+    this._terminal = null
   }
 
   write(data) {
-    if (this._instance) this._instance.write(data)
+    if (this._terminal) this._terminal.write(data)
   }
 
   writeln(text) {
-    // ghostty-web may not have writeln — emulate with write + CRLF
-    this.write(text + '\r\n')
+    // xterm-compatible: writeln adds \r\n
+    if (this._terminal?.writeln) {
+      this._terminal.writeln(text)
+    } else {
+      this.write(text + '\r\n')
+    }
   }
 
   clear() {
-    if (this._instance?.clear) this._instance.clear()
-    else this.write('\x1b[2J\x1b[H') // CSI erase + home
+    if (this._terminal?.clear) {
+      this._terminal.clear()
+    } else {
+      this.write('\x1b[2J\x1b[H')
+    }
   }
 
   focus() {
-    if (this._instance?.focus) this._instance.focus()
+    if (this._terminal?.focus) this._terminal.focus()
   }
 
   onInput(cb) {
