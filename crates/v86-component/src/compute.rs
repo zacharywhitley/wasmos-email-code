@@ -107,17 +107,119 @@ pub struct ResourceLimits {
 // Projection
 // ----------------------------------------------------------------
 
+/// Default projection CIDR — reserved address range for projected services.
+/// Guest connects to addresses in this range; the gateway maps them
+/// to actual host endpoints.
+pub const PROJECTION_CIDR: &str = "192.168.100.0/24";
+
+/// A single address mapping: guest-visible → host-side endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectionMapping {
+    /// Guest-visible IP address (must NOT be loopback).
+    pub guest_ip: String,
+    /// Guest-visible port.
+    pub guest_port: u16,
+    /// Host-side endpoint (IP:port) that WASI sockets connect to.
+    pub host_endpoint: String,
+    /// Protocol hint for display/debugging.
+    pub protocol: String,
+}
+
+impl ProjectionMapping {
+    pub fn new(guest_ip: &str, guest_port: u16, host_endpoint: &str, protocol: &str) -> Self {
+        Self {
+            guest_ip: guest_ip.into(),
+            guest_port,
+            host_endpoint: host_endpoint.into(),
+            protocol: protocol.into(),
+        }
+    }
+
+    /// Guest-visible address as "ip:port".
+    pub fn guest_addr(&self) -> String {
+        format!("{}:{}", self.guest_ip, self.guest_port)
+    }
+
+    /// Validate: guest_ip must not be loopback.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.guest_ip.starts_with("127.") {
+            return Err(format!(
+                "loopback address {} is not a valid projection target \
+                 (Linux drops loopback-sourced packets on non-loopback interfaces)",
+                self.guest_ip,
+            ));
+        }
+        if self.guest_port == 0 {
+            return Err("guest_port must be non-zero".into());
+        }
+        if self.host_endpoint.is_empty() {
+            return Err("host_endpoint must be specified".into());
+        }
+        Ok(())
+    }
+
+    pub fn summary(&self) -> String {
+        format!(
+            "{}:{} → {} ({})",
+            self.guest_ip, self.guest_port, self.host_endpoint, self.protocol,
+        )
+    }
+}
+
+/// A set of projection mappings for a session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectionTable {
+    pub mappings: Vec<ProjectionMapping>,
+}
+
+impl ProjectionTable {
+    /// Look up a mapping by guest IP and port.
+    pub fn lookup(&self, guest_ip: &str, guest_port: u16) -> Option<&ProjectionMapping> {
+        self.mappings.iter().find(|m| m.guest_ip == guest_ip && m.guest_port == guest_port)
+    }
+
+    /// Look up by guest port only (for any_ip mode).
+    pub fn lookup_by_port(&self, guest_port: u16) -> Option<&ProjectionMapping> {
+        self.mappings.iter().find(|m| m.guest_port == guest_port)
+    }
+
+    /// Validate all mappings.
+    pub fn validate(&self) -> Result<(), Vec<String>> {
+        let errors: Vec<String> = self.mappings.iter()
+            .filter_map(|m| m.validate().err())
+            .collect();
+        if errors.is_empty() { Ok(()) } else { Err(errors) }
+    }
+
+    pub fn report(&self) {
+        if self.mappings.is_empty() {
+            return;
+        }
+        eprintln!("v86 projection: {} mapping(s):", self.mappings.len());
+        for m in &self.mappings {
+            eprintln!("  {} → {} ({})", m.guest_addr(), m.host_endpoint, m.protocol);
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+}
+
 /// How a wasm instance appears inside the guest.
 /// WASI is ingress (into instance). Projection is egress (into guest).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ProjectionSpec {
-    /// TCP endpoint — guest connects to localhost:port.
+    /// TCP endpoint — guest connects to a projected address.
     Network {
         /// Guest-visible port.
         guest_port: u16,
         /// Protocol hint (tcp, http, postgres, etc.).
         protocol: String,
+        /// Explicit host endpoint (if different from guest address).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_endpoint: Option<String>,
     },
     /// Unix socket — guest connects to a path.
     UnixSocket {
@@ -138,8 +240,10 @@ pub enum ProjectionSpec {
 impl ProjectionSpec {
     pub fn summary(&self) -> String {
         match self {
-            Self::Network { guest_port, protocol } =>
-                format!("tcp://localhost:{} ({})", guest_port, protocol),
+            Self::Network { guest_port, protocol, host_endpoint } => {
+                let target = host_endpoint.as_deref().unwrap_or("(gateway-routed)");
+                format!("tcp://guest:{} → {} ({})", guest_port, target, protocol)
+            }
             Self::UnixSocket { guest_path } =>
                 format!("unix://{}", guest_path),
             Self::Filesystem { guest_path, mode } =>
@@ -272,6 +376,7 @@ pub fn native_tcp_service(
     name: &str,
     artifact_id: &str,
     guest_port: u16,
+    host_endpoint: &str,
     protocol: &str,
 ) -> ComputeAttachment {
     ComputeAttachment {
@@ -293,6 +398,7 @@ pub fn native_tcp_service(
         projection: ProjectionSpec::Network {
             guest_port,
             protocol: protocol.into(),
+            host_endpoint: Some(host_endpoint.into()),
         },
         snapshot_mode: SnapshotMode::Weak,
         capabilities: ComputeCapabilities {
@@ -331,6 +437,7 @@ pub fn remote_tcp_service(
         projection: ProjectionSpec::Network {
             guest_port,
             protocol: protocol.into(),
+            host_endpoint: Some(endpoint.into()),
         },
         snapshot_mode: SnapshotMode::Weak,
         capabilities: ComputeCapabilities::default(),
@@ -396,8 +503,8 @@ mod tests {
 
     #[test]
     fn projection_summary() {
-        let net = ProjectionSpec::Network { guest_port: 5432, protocol: "postgres".into() };
-        assert_eq!(net.summary(), "tcp://localhost:5432 (postgres)");
+        let net = ProjectionSpec::Network { guest_port: 5432, protocol: "postgres".into(), host_endpoint: Some("127.0.0.1:5432".into()) };
+        assert_eq!(net.summary(), "tcp://guest:5432 → 127.0.0.1:5432 (postgres)");
 
         let sock = ProjectionSpec::UnixSocket { guest_path: "/run/db.sock".into() };
         assert!(sock.summary().contains("/run/db.sock"));
@@ -408,11 +515,11 @@ mod tests {
 
     #[test]
     fn native_tcp_service_constructor() {
-        let a = native_tcp_service("duckdb", "blake3:abc123", 5432, "postgres");
+        let a = native_tcp_service("duckdb", "blake3:abc123", 5432, "127.0.0.1:5432", "postgres");
         assert_eq!(a.target.class, ComputeClass::NativeWasm);
         assert_eq!(a.target.location, "local");
         match &a.projection {
-            ProjectionSpec::Network { guest_port, protocol } => {
+            ProjectionSpec::Network { guest_port, protocol, .. } => {
                 assert_eq!(*guest_port, 5432);
                 assert_eq!(protocol, "postgres");
             }
@@ -442,10 +549,46 @@ mod tests {
 
     #[test]
     fn attachment_json_roundtrip() {
-        let a = native_tcp_service("db", "blake3:hash", 3306, "mysql");
+        let a = native_tcp_service("db", "blake3:hash", 3306, "127.0.0.1:3306", "mysql");
         let json = a.to_json();
         let parsed = ComputeAttachment::from_json(&json).unwrap();
         assert_eq!(parsed.name, "db");
         assert_eq!(parsed.target.class, ComputeClass::NativeWasm);
+    }
+
+    #[test]
+    fn projection_mapping_validates_no_loopback() {
+        let m = ProjectionMapping::new("127.0.0.1", 5432, "127.0.0.1:5432", "postgres");
+        assert!(m.validate().is_err());
+
+        let m2 = ProjectionMapping::new("192.168.100.1", 5432, "127.0.0.1:5432", "postgres");
+        assert!(m2.validate().is_ok());
+    }
+
+    #[test]
+    fn projection_table_lookup() {
+        let table = ProjectionTable {
+            mappings: vec![
+                ProjectionMapping::new("192.168.100.1", 5432, "127.0.0.1:5432", "postgres"),
+                ProjectionMapping::new("192.168.100.2", 8080, "10.1.0.50:8080", "http"),
+            ],
+        };
+        assert!(table.lookup("192.168.100.1", 5432).is_some());
+        assert!(table.lookup("192.168.100.2", 8080).is_some());
+        assert!(table.lookup("192.168.100.3", 9090).is_none());
+        assert!(table.lookup_by_port(5432).is_some());
+    }
+
+    #[test]
+    fn projection_table_validates() {
+        let table = ProjectionTable {
+            mappings: vec![
+                ProjectionMapping::new("192.168.100.1", 5432, "127.0.0.1:5432", "ok"),
+                ProjectionMapping::new("127.0.0.1", 3306, "127.0.0.1:3306", "bad"),
+            ],
+        };
+        let result = table.validate();
+        assert!(result.is_err());
+        assert_eq!(result.unwrap_err().len(), 1);
     }
 }
