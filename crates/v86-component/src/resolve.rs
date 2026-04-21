@@ -345,8 +345,14 @@ fn validate_binding(spec: &BindingSpec, realization: RealizationRequirement) -> 
                 Ok(())
             }
         }
-        BindingSpec::Compute { endpoint, .. } => {
-            if endpoint.is_empty() { Err("no endpoint".into()) } else { Ok(()) }
+        BindingSpec::Compute { endpoint, component, .. } => {
+            if endpoint.is_empty() {
+                Err("compute endpoint must be specified".into())
+            } else if component.is_empty() {
+                Err("compute component identity must be specified".into())
+            } else {
+                Ok(())
+            }
         }
     }
 }
@@ -604,3 +610,118 @@ mod tests {
         assert!(manifest.attachments[0].resolved.is_some());
     }
 }
+
+    #[test]
+    fn compute_direct_bind_resolves() {
+        let att = crate::attachment::from_compute(
+            "analytics", "cluster/primary", "sha256:abc", "wasi:http/handler",
+            ResolutionPolicy::Required,
+        );
+        let mut manifest = AttachmentManifest { attachments: vec![att] };
+        let plan = resolve_with_profile(&mut manifest, None, None);
+        assert!(!plan.blocked);
+        assert_eq!(plan.bound, 1);
+        assert_eq!(manifest.attachments[0].class, ResourceClass::Compute);
+    }
+
+    #[test]
+    fn compute_profile_lookup_resolves() {
+        let mut profile = EnvironmentProfile::new("test");
+        profile.bind("compute.analytics", BindingSpec::Compute {
+            endpoint: "node-a/runtime-1".into(),
+            component: "sha256:abc".into(),
+            interface: "wasi:http/handler".into(),
+            config: std::collections::BTreeMap::new(),
+        });
+        // Empty direct spec → needs profile
+        let mut manifest = AttachmentManifest {
+            attachments: vec![Attachment {
+                resource_id: "cmp-analytics".into(),
+                name: "compute.analytics".into(),
+                class: ResourceClass::Compute,
+                requested: BindingSpec::Compute {
+                    endpoint: String::new(),
+                    component: String::new(),
+                    interface: String::new(),
+                    config: std::collections::BTreeMap::new(),
+                },
+                policy: ResolutionPolicy::Required,
+                state: BindingState::Unbound,
+                guest_device: String::new(),
+                error: None,
+                resolved: None,
+                realization: RealizationRequirement::None,
+                overridden: false,
+            }],
+        };
+        let plan = resolve_with_profile(&mut manifest, Some(&profile), None);
+        assert!(!plan.blocked);
+        assert_eq!(plan.bound, 1);
+        assert!(manifest.attachments[0].resolved.is_some());
+    }
+
+    #[test]
+    fn compute_override_replaces_direct() {
+        let att = crate::attachment::from_compute(
+            "db", "original-endpoint", "sha256:abc", "",
+            ResolutionPolicy::Required,
+        );
+        let mut manifest = AttachmentManifest { attachments: vec![att] };
+        let plan = resolve_with_profile(
+            &mut manifest, None,
+            Some("compute.db:endpoint=new-endpoint"),
+        );
+        assert!(!plan.blocked);
+        assert!(manifest.attachments[0].overridden);
+    }
+
+    #[test]
+    fn compute_missing_endpoint_required_blocks() {
+        let att = crate::attachment::from_compute(
+            "missing", "", "sha256:abc", "",
+            ResolutionPolicy::Required,
+        );
+        let mut manifest = AttachmentManifest { attachments: vec![att] };
+        let plan = resolve_with_profile(&mut manifest, None, None);
+        assert!(plan.blocked);
+        assert_eq!(plan.failed, 1);
+    }
+
+    #[test]
+    fn compute_missing_endpoint_optional_degrades() {
+        let att = crate::attachment::from_compute(
+            "optional", "", "sha256:abc", "",
+            ResolutionPolicy::Optional,
+        );
+        let mut manifest = AttachmentManifest { attachments: vec![att] };
+        let plan = resolve_with_profile(&mut manifest, None, None);
+        assert!(!plan.blocked);
+        assert_eq!(plan.degraded, 1);
+    }
+
+    #[test]
+    fn compute_missing_component_required_blocks() {
+        let att = crate::attachment::from_compute(
+            "nocomp", "cluster/primary", "", "",
+            ResolutionPolicy::Required,
+        );
+        let mut manifest = AttachmentManifest { attachments: vec![att] };
+        let plan = resolve_with_profile(&mut manifest, None, None);
+        assert!(plan.blocked);
+        assert_eq!(plan.failed, 1);
+    }
+
+    #[test]
+    fn compute_explain_shows_class_and_source() {
+        let att = crate::attachment::from_compute(
+            "explain-test", "endpoint-a", "sha256:xyz", "wasi:cli/run",
+            ResolutionPolicy::Required,
+        );
+        let mut manifest = AttachmentManifest { attachments: vec![att] };
+        let plan = resolve_with_profile(&mut manifest, None, None);
+        assert_eq!(plan.results[0].class, ResourceClass::Compute);
+        let explanation = plan.results[0].explain();
+        assert!(explanation.contains("compute"));
+        assert!(explanation.contains("required"));
+        assert!(explanation.contains("bound"));
+    }

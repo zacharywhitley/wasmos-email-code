@@ -99,10 +99,23 @@ pub enum BindingSpec {
         backend: String,  // "off", "loopback", "responder", "gateway"
         bridge_ip: String,
     },
-    /// External compute (future).
+    /// External compute — execution realized outside the guest.
+    ///
+    /// Doctrine: compute attachments are external execution substrates.
+    /// The guest sees the result as a service or capability, not as a
+    /// local process. Restore replays the realization plan, not remote
+    /// execution state.
     Compute {
+        /// Where execution is realized (runtime URL, cluster endpoint, "local").
         endpoint: String,
+        /// What artifact runs (content-addressed component identity).
         component: String,
+        /// Entry surface / capability contract (e.g., "wasi:http/handler").
+        #[serde(default)]
+        interface: String,
+        /// Execution configuration (key-value pairs).
+        #[serde(default)]
+        config: std::collections::BTreeMap<String, String>,
     },
     /// Projected service — guest TCP endpoint mapped to host service.
     /// S4.4: projections are first-class attachments.
@@ -134,8 +147,14 @@ impl BindingSpec {
                 format!("block:{} ({})", backing_path, mode),
             Self::Network { backend, bridge_ip } =>
                 format!("net:{} ({})", backend, bridge_ip),
-            Self::Compute { endpoint, component } =>
-                format!("compute:{}:{}", endpoint, component),
+            Self::Compute { endpoint, component, interface, .. } => {
+                let iface = if interface.is_empty() { "" } else { interface.as_str() };
+                if iface.is_empty() {
+                    format!("compute:{} → {}", component, endpoint)
+                } else {
+                    format!("compute:{} → {} ({})", component, endpoint, iface)
+                }
+            }
             Self::Projection { guest_ip, guest_port, host_endpoint, protocol } =>
                 format!("proj:{}:{} → {} ({})", guest_ip, guest_port, host_endpoint, protocol),
         }
@@ -337,11 +356,12 @@ pub fn apply_overrides(manifest: &mut AttachmentManifest, overrides: &str) {
                             _ => continue,
                         }
                     }
-                    BindingSpec::Compute { ref mut endpoint, ref mut component } => {
+                    BindingSpec::Compute { ref mut endpoint, ref mut component, ref mut interface, ref mut config } => {
                         match field {
                             "endpoint" => *endpoint = value.into(),
                             "component" => *component = value.into(),
-                            _ => continue,
+                            "interface" => *interface = value.into(),
+                            _ => { config.insert(field.into(), value.into()); }
                         }
                     }
                     BindingSpec::Projection { ref mut guest_ip, ref mut guest_port, ref mut host_endpoint, ref mut protocol } => {
@@ -638,6 +658,34 @@ pub fn from_projection(
         policy,
         state: BindingState::Unbound,
         guest_device: format!("tcp:{}:{}", mapping.guest_ip, mapping.guest_port),
+        error: None,
+        resolved: None,
+        realization: RealizationRequirement::None,
+        overridden: false,
+    }
+}
+
+/// Create an attachment from a compute specification.
+pub fn from_compute(
+    name: &str,
+    endpoint: &str,
+    component: &str,
+    interface: &str,
+    policy: ResolutionPolicy,
+) -> Attachment {
+    Attachment {
+        resource_id: format!("compute-{}", name),
+        name: format!("compute.{}", name),
+        class: ResourceClass::Compute,
+        requested: BindingSpec::Compute {
+            endpoint: endpoint.into(),
+            component: component.into(),
+            interface: interface.into(),
+            config: std::collections::BTreeMap::new(),
+        },
+        policy,
+        state: BindingState::Unbound,
+        guest_device: String::new(),
         error: None,
         resolved: None,
         realization: RealizationRequirement::None,
