@@ -1856,6 +1856,7 @@ fn run_v86() {
                 );
                 v86_devices::uart::tick();
                 v86_devices::ide::tick();
+                v86_devices::ne2k_pci::tick();
                 v86_devices::tick_virtio(memory::mem8);
 
                 // Capture and print guest serial output.
@@ -3245,6 +3246,7 @@ fn run_v86() {
             }
             v86_devices::uart::tick();
             v86_devices::ide::tick();
+                v86_devices::ne2k_pci::tick();
             v86_devices::tick_virtio(memory::mem8);
             for frame in v86_devices::net_bridge::tick() {
                 if let Some(dp) = ne2k_data_plane.as_mut() {

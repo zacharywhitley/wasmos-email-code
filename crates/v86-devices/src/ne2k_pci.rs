@@ -152,6 +152,22 @@ static COMMAND: AtomicU8 = AtomicU8::new(CR_STOP); // start in STOP mode, page 0
 static ISR: AtomicU8 = AtomicU8::new(ISR_RESET); // chip starts in reset state
 static IMR: AtomicU8 = AtomicU8::new(0);
 
+/// Deferred RX frames — queued during TX handling, delivered via tick().
+/// Prevents RX delivery before the driver has enabled interrupts.
+static DEFERRED_RX: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// Deliver any deferred RX frames. Called from the main run loop
+/// alongside ide::tick() and uart::tick().
+pub fn tick() {
+    let frames: Vec<Vec<u8>> = {
+        let mut q = DEFERRED_RX.lock().unwrap();
+        std::mem::take(&mut *q)
+    };
+    for frame in frames {
+        push_rx(&frame);
+    }
+}
+
 /// Remote Byte Count Register (RBCR0/RBCR1).  Driver loads this with
 /// the number of bytes the chip should DMA to/from local memory.
 static RBCR: AtomicU16 = AtomicU16::new(0);
@@ -331,8 +347,15 @@ pub fn write8(off: u16, value: u8) {
                 let buf = std::mem::take(&mut *TX_BUFFER.lock().unwrap());
                 if !buf.is_empty() {
                     log_tx_frame(&buf);
-                    for reply in crate::net_bridge::on_tx(&buf) {
-                        push_rx(&reply);
+                    // Queue reply frames for deferred delivery via tick().
+                    // Synchronous push_rx during TX handling causes the
+                    // SYN-ACK to arrive before the NE2K driver enables
+                    // interrupts (IMR=0), so the PRX status is cleared
+                    // during driver init and the frame is never serviced.
+                    let replies = crate::net_bridge::on_tx(&buf);
+                    if !replies.is_empty() {
+                        let mut q = DEFERRED_RX.lock().unwrap();
+                        q.extend(replies);
                     }
                 }
                 set_isr(ISR_PTX);
@@ -575,22 +598,41 @@ pub fn push_rx(frame: &[u8]) {
 
     CURR.store(next, Ordering::Relaxed);
     if rx_count < 10 {
+        // Snapshot PIC state at the moment of RX delivery.
+        use v86_core::cpu::pic;
+        let isr_before = ISR.load(Ordering::Relaxed);
+        let imr = IMR.load(Ordering::Relaxed);
         eprintln!(
-            "ne2k push_rx #{}: OK len={} pages={} curr→{:#x}",
-            rx_count, frame.len(), pages_needed, next,
+            "ne2k push_rx #{}: OK len={} pages={} curr→{:#x} isr={:#04x} imr={:#04x}",
+            rx_count, frame.len(), pages_needed, next, isr_before, imr,
         );
-        // Dump first 54 bytes (eth+ip+tcp headers)
-        let dump_len = frame.len().min(54);
-        let hex: String = frame[..dump_len].iter()
-            .map(|b| format!("{:02x}", b))
-            .collect::<Vec<_>>()
-            .join(" ");
-        eprintln!("  hex: {}", hex);
+        eprintln!(
+            "  PIC: master irr={:#04x} imr={:#04x} isr={:#04x} | slave irr={:#04x} imr={:#04x} isr={:#04x}",
+            pic::diag_master_irr(), pic::diag_master_imr(), pic::diag_master_isr(),
+            pic::diag_slave_irr(), pic::diag_slave_imr(), pic::diag_slave_isr(),
+        );
+        // Dump dst MAC (first 6 bytes) to verify unicast targeting
+        if frame.len() >= 6 {
+            eprintln!(
+                "  dst_mac: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                frame[0], frame[1], frame[2], frame[3], frame[4], frame[5],
+            );
+        }
     }
     if RX_LOG_ENABLED.load(Ordering::Relaxed) {
         log_rx_frame(frame);
     }
     set_isr(ISR_PRX);
+    if rx_count < 10 {
+        use v86_core::cpu::pic;
+        let isr_after = ISR.load(Ordering::Relaxed);
+        eprintln!(
+            "  post-ISR: isr={:#04x} | master irr={:#04x} isr={:#04x} | slave irr={:#04x} isr={:#04x}",
+            isr_after,
+            pic::diag_master_irr(), pic::diag_master_isr(),
+            pic::diag_slave_irr(), pic::diag_slave_isr(),
+        );
+    }
 }
 
 /// Pretty-print a captured TX frame to stderr so a human can see what
