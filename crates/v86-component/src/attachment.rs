@@ -161,10 +161,32 @@ impl BindingState {
 }
 
 // ----------------------------------------------------------------
+// Realization requirement
+// ----------------------------------------------------------------
+
+/// What the resolver requires of a backing resource.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RealizationRequirement {
+    /// Backing resource must already exist.
+    MustExist,
+    /// Backing resource may be created if absent.
+    CreateIfAbsent,
+    /// Backing is a logical name — resolver maps it to a concrete path.
+    LogicalName,
+    /// No backing needed (ephemeral / in-memory).
+    None,
+}
+
+// ----------------------------------------------------------------
 // Attachment
 // ----------------------------------------------------------------
 
 /// A single external resource attachment.
+///
+/// Carries both the **requested** binding (intent from snapshot/config)
+/// and the **resolved** binding (what the resolver actually mapped to).
+/// These may differ due to overrides, portability, or environment changes.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Attachment {
     /// Stable resource identifier (disk-xxx, nic-xxx, etc.).
@@ -173,10 +195,17 @@ pub struct Attachment {
     pub name: String,
     /// Resource class.
     pub class: ResourceClass,
-    /// How to bind this resource.
-    pub binding: BindingSpec,
+    /// Requested binding — what the snapshot/config asks for.
+    pub requested: BindingSpec,
+    /// Resolved binding — what the resolver actually mapped to.
+    /// None until resolution completes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<BindingSpec>,
     /// What to do on resolution failure.
     pub policy: ResolutionPolicy,
+    /// What the resolver requires of the backing resource.
+    #[serde(default)]
+    pub realization: RealizationRequirement,
     /// Current binding state.
     pub state: BindingState,
     /// Guest-visible device hint ("sda", "eth0", etc.).
@@ -184,16 +213,33 @@ pub struct Attachment {
     /// Resolution error detail (if Failed or Degraded).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Whether this binding was overridden at restore time.
+    #[serde(default)]
+    pub overridden: bool,
+}
+
+impl Default for RealizationRequirement {
+    fn default() -> Self { Self::MustExist }
 }
 
 impl Attachment {
+    /// The effective binding — resolved if available, otherwise requested.
+    pub fn effective_binding(&self) -> &BindingSpec {
+        self.resolved.as_ref().unwrap_or(&self.requested)
+    }
+
     pub fn report(&self) {
+        let override_tag = if self.overridden { " [override]" } else { "" };
         eprintln!(
-            "  {} [{}] {} policy={} state={} → {}",
+            "  {} [{}] {} policy={} state={}{} → {}",
             self.resource_id, self.name,
             self.class.name(), self.policy.name(), self.state.name(),
-            self.binding.summary(),
+            override_tag,
+            self.effective_binding().summary(),
         );
+        if self.resolved.is_some() && self.resolved != Some(self.requested.clone()) {
+            eprintln!("    requested: {}", self.requested.summary());
+        }
         if let Some(ref e) = self.error {
             eprintln!("    error: {}", e);
         }
@@ -241,90 +287,168 @@ impl AttachmentManifest {
 
 /// Resolve all attachments: check that bindings can be satisfied.
 /// Returns the manifest with updated binding states.
-pub fn resolve_attachments(manifest: &mut AttachmentManifest) -> ResolveResult {
-    let mut result = ResolveResult {
-        total: manifest.attachments.len() as u32,
-        bound: 0,
-        degraded: 0,
-        failed: 0,
-        blocked: false,
-    };
+/// Apply overrides to an attachment manifest.
+/// Format: "resource_id:field=value,resource_id:field=value"
+pub fn apply_overrides(manifest: &mut AttachmentManifest, overrides: &str) {
+    for spec in overrides.split(',') {
+        let spec = spec.trim();
+        if spec.is_empty() { continue; }
+        // Parse: resource_id:field=value
+        let parts: Vec<&str> = spec.splitn(2, ':').collect();
+        if parts.len() != 2 { continue; }
+        let resource_id = parts[0];
+        let kv: Vec<&str> = parts[1].splitn(2, '=').collect();
+        if kv.len() != 2 { continue; }
+        let (field, value) = (kv[0], kv[1]);
+
+        for att in &mut manifest.attachments {
+            if att.resource_id == resource_id || att.name == resource_id {
+                let mut new_binding = att.requested.clone();
+                match &mut new_binding {
+                    BindingSpec::BlockStorage { ref mut backing_path, ref mut mode } => {
+                        match field {
+                            "path" => *backing_path = value.into(),
+                            "mode" => *mode = value.into(),
+                            _ => continue,
+                        }
+                    }
+                    BindingSpec::Network { ref mut backend, ref mut bridge_ip } => {
+                        match field {
+                            "backend" => *backend = value.into(),
+                            "bridge_ip" => *bridge_ip = value.into(),
+                            _ => continue,
+                        }
+                    }
+                    BindingSpec::Compute { ref mut endpoint, ref mut component } => {
+                        match field {
+                            "endpoint" => *endpoint = value.into(),
+                            "component" => *component = value.into(),
+                            _ => continue,
+                        }
+                    }
+                }
+                att.requested = new_binding;
+                att.overridden = true;
+            }
+        }
+    }
+}
+
+/// Resolve all attachments. Sets `resolved` binding and state.
+/// Respects `realization` requirement for storage checks.
+pub fn resolve_attachments(manifest: &mut AttachmentManifest) -> ResolutionPlan {
+    let resolved_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| format!("{}ms", d.as_millis()))
+        .unwrap_or_default();
+
+    let mut results = Vec::new();
 
     for attachment in &mut manifest.attachments {
         attachment.state = BindingState::Resolving;
 
-        let resolved = match &attachment.binding {
+        let check = match &attachment.requested {
             BindingSpec::BlockStorage { backing_path, .. } => {
-                if backing_path.is_empty() {
-                    Err("no backing path specified".into())
-                } else if std::path::Path::new(backing_path).exists() {
-                    Ok(())
-                } else {
-                    Err(format!("backing file not found: {}", backing_path))
+                match attachment.realization {
+                    RealizationRequirement::MustExist => {
+                        if backing_path.is_empty() {
+                            Err("no backing path specified".into())
+                        } else if std::path::Path::new(backing_path).exists() {
+                            Ok(())
+                        } else {
+                            Err(format!("backing file not found: {}", backing_path))
+                        }
+                    }
+                    RealizationRequirement::CreateIfAbsent => {
+                        // Always OK — file will be created at activation.
+                        Ok(())
+                    }
+                    RealizationRequirement::LogicalName => {
+                        // TODO: resolve logical name to concrete path.
+                        Ok(())
+                    }
+                    RealizationRequirement::None => Ok(()),
                 }
             }
-            BindingSpec::Network { backend, .. } => {
-                // Network backends are always resolvable (off = valid).
-                if backend == "gateway" {
-                    // Gateway needs wasi:sockets — check env hint.
-                    Ok(()) // Optimistic; runtime will degrade if unavailable.
-                } else {
-                    Ok(())
-                }
-            }
+            BindingSpec::Network { .. } => Ok(()),
             BindingSpec::Compute { endpoint, .. } => {
                 if endpoint.is_empty() {
                     Err("no compute endpoint specified".into())
                 } else {
-                    Ok(()) // Optimistic; actual connection deferred.
+                    Ok(())
                 }
             }
         };
 
-        match resolved {
+        let (state, error) = match check {
             Ok(()) => {
-                attachment.state = BindingState::Bound;
-                attachment.error = None;
-                result.bound += 1;
+                attachment.resolved = Some(attachment.requested.clone());
+                (BindingState::Bound, None)
             }
             Err(reason) => {
                 match attachment.policy {
-                    ResolutionPolicy::Required => {
-                        attachment.state = BindingState::Failed;
-                        attachment.error = Some(reason);
-                        result.failed += 1;
-                        result.blocked = true;
-                    }
-                    ResolutionPolicy::Optional => {
-                        attachment.state = BindingState::Degraded;
-                        attachment.error = Some(reason);
-                        result.degraded += 1;
-                    }
-                    ResolutionPolicy::BestEffort => {
-                        attachment.state = BindingState::Degraded;
-                        attachment.error = Some(reason);
-                        result.degraded += 1;
-                    }
+                    ResolutionPolicy::Required =>
+                        (BindingState::Failed, Some(reason)),
+                    ResolutionPolicy::Optional | ResolutionPolicy::BestEffort =>
+                        (BindingState::Degraded, Some(reason)),
                 }
             }
-        }
+        };
+
+        attachment.state = state;
+        attachment.error = error.clone();
+
+        results.push(AttachmentResult {
+            resource_id: attachment.resource_id.clone(),
+            state,
+            requested: attachment.requested.summary(),
+            resolved: attachment.resolved.as_ref().map(|b| b.summary()),
+            error,
+            overridden: attachment.overridden,
+        });
     }
 
-    result
+    let bound = results.iter().filter(|r| r.state == BindingState::Bound).count() as u32;
+    let degraded = results.iter().filter(|r| r.state == BindingState::Degraded).count() as u32;
+    let failed = results.iter().filter(|r| r.state == BindingState::Failed).count() as u32;
+    let blocked = failed > 0;
+
+    ResolutionPlan {
+        total: results.len() as u32,
+        bound,
+        degraded,
+        failed,
+        blocked,
+        resolved_at,
+        results,
+    }
 }
 
-/// Summary of a resolution pass.
+/// Per-attachment resolution result.
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct ResolveResult {
+pub struct AttachmentResult {
+    pub resource_id: String,
+    pub state: BindingState,
+    pub requested: String,
+    pub resolved: Option<String>,
+    pub error: Option<String>,
+    pub overridden: bool,
+}
+
+/// Complete resolution plan — emitted before activation.
+/// Machine-readable, diffable, auditable.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ResolutionPlan {
     pub total: u32,
     pub bound: u32,
     pub degraded: u32,
     pub failed: u32,
-    /// True if any required attachment failed — execution blocked.
     pub blocked: bool,
+    pub resolved_at: String,
+    pub results: Vec<AttachmentResult>,
 }
 
-impl ResolveResult {
+impl ResolutionPlan {
     pub fn report(&self) {
         eprintln!(
             "v86 resolve: {}/{} bound, {} degraded, {} failed{}",
@@ -344,7 +468,7 @@ pub fn from_disk(disk: &crate::disk::DiskManifest, policy: ResolutionPolicy) -> 
         resource_id: disk.id.clone(),
         name: disk.name.clone(),
         class: ResourceClass::BlockStorage,
-        binding: BindingSpec::BlockStorage {
+        requested: BindingSpec::BlockStorage {
             backing_path: disk.backing_path.clone(),
             mode: disk.mode.name().into(),
         },
@@ -352,6 +476,9 @@ pub fn from_disk(disk: &crate::disk::DiskManifest, policy: ResolutionPolicy) -> 
         state: BindingState::Unbound,
         guest_device: "sda".into(),
         error: None,
+        resolved: None,
+        realization: RealizationRequirement::default(),
+        overridden: false,
     }
 }
 
@@ -361,7 +488,7 @@ pub fn from_nic(nic: &crate::nic::NicManifest, policy: ResolutionPolicy) -> Atta
         resource_id: nic.id.clone(),
         name: nic.name.clone(),
         class: ResourceClass::Network,
-        binding: BindingSpec::Network {
+        requested: BindingSpec::Network {
             backend: nic.backend.name().into(),
             bridge_ip: nic.bridge_ip.clone(),
         },
@@ -369,6 +496,9 @@ pub fn from_nic(nic: &crate::nic::NicManifest, policy: ResolutionPolicy) -> Atta
         state: BindingState::Unbound,
         guest_device: "eth0".into(),
         error: None,
+        resolved: None,
+        realization: RealizationRequirement::default(),
+        overridden: false,
     }
 }
 
@@ -394,7 +524,7 @@ mod tests {
             resource_id: "disk-abc".into(),
             name: "data".into(),
             class: ResourceClass::BlockStorage,
-            binding: BindingSpec::BlockStorage {
+            requested: BindingSpec::BlockStorage {
                 backing_path: "/tmp/data.img".into(),
                 mode: "rw".into(),
             },
@@ -402,6 +532,9 @@ mod tests {
             state: BindingState::Unbound,
             guest_device: "sda".into(),
             error: None,
+            resolved: None,
+            realization: RealizationRequirement::default(),
+            overridden: false,
         };
         let json = serde_json::to_string(&a).unwrap();
         let parsed: Attachment = serde_json::from_str(&json).unwrap();
@@ -416,7 +549,7 @@ mod tests {
                 resource_id: "disk-missing".into(),
                 name: "data".into(),
                 class: ResourceClass::BlockStorage,
-                binding: BindingSpec::BlockStorage {
+                requested: BindingSpec::BlockStorage {
                     backing_path: "/nonexistent/path.img".into(),
                     mode: "rw".into(),
                 },
@@ -424,6 +557,9 @@ mod tests {
                 state: BindingState::Unbound,
                 guest_device: "sda".into(),
                 error: None,
+                resolved: None,
+                realization: RealizationRequirement::default(),
+                overridden: false,
             }],
         };
         let result = resolve_attachments(&mut manifest);
@@ -439,7 +575,7 @@ mod tests {
                 resource_id: "disk-opt".into(),
                 name: "cache".into(),
                 class: ResourceClass::BlockStorage,
-                binding: BindingSpec::BlockStorage {
+                requested: BindingSpec::BlockStorage {
                     backing_path: "/nonexistent/cache.img".into(),
                     mode: "cow".into(),
                 },
@@ -447,6 +583,9 @@ mod tests {
                 state: BindingState::Unbound,
                 guest_device: "sdb".into(),
                 error: None,
+                resolved: None,
+                realization: RealizationRequirement::default(),
+                overridden: false,
             }],
         };
         let result = resolve_attachments(&mut manifest);
@@ -462,7 +601,7 @@ mod tests {
                 resource_id: "nic-eth0".into(),
                 name: "eth0".into(),
                 class: ResourceClass::Network,
-                binding: BindingSpec::Network {
+                requested: BindingSpec::Network {
                     backend: "responder".into(),
                     bridge_ip: "10.0.0.1".into(),
                 },
@@ -470,6 +609,9 @@ mod tests {
                 state: BindingState::Unbound,
                 guest_device: "eth0".into(),
                 error: None,
+                resolved: None,
+                realization: RealizationRequirement::default(),
+                overridden: false,
             }],
         };
         let result = resolve_attachments(&mut manifest);
@@ -489,7 +631,7 @@ mod tests {
                     resource_id: "disk-ok".into(),
                     name: "data".into(),
                     class: ResourceClass::BlockStorage,
-                    binding: BindingSpec::BlockStorage {
+                    requested: BindingSpec::BlockStorage {
                         backing_path: tmp.to_string_lossy().into(),
                         mode: "rw".into(),
                     },
@@ -497,12 +639,15 @@ mod tests {
                     state: BindingState::Unbound,
                     guest_device: "sda".into(),
                     error: None,
+                    resolved: None,
+                    realization: RealizationRequirement::default(),
+                    overridden: false,
                 },
                 Attachment {
                     resource_id: "nic-ok".into(),
                     name: "eth0".into(),
                     class: ResourceClass::Network,
-                    binding: BindingSpec::Network {
+                    requested: BindingSpec::Network {
                         backend: "loopback".into(),
                         bridge_ip: String::new(),
                     },
@@ -510,12 +655,15 @@ mod tests {
                     state: BindingState::Unbound,
                     guest_device: "eth0".into(),
                     error: None,
+                    resolved: None,
+                    realization: RealizationRequirement::default(),
+                    overridden: false,
                 },
                 Attachment {
                     resource_id: "disk-bad".into(),
                     name: "missing".into(),
                     class: ResourceClass::BlockStorage,
-                    binding: BindingSpec::BlockStorage {
+                    requested: BindingSpec::BlockStorage {
                         backing_path: "/no/such/file.img".into(),
                         mode: "rw".into(),
                     },
@@ -523,6 +671,9 @@ mod tests {
                     state: BindingState::Unbound,
                     guest_device: "sdb".into(),
                     error: None,
+                    resolved: None,
+                    realization: RealizationRequirement::default(),
+                    overridden: false,
                 },
             ],
         };
@@ -564,3 +715,114 @@ mod tests {
         assert_eq!(a.policy, ResolutionPolicy::Optional);
     }
 }
+
+    #[test]
+    fn override_changes_requested_binding() {
+        let mut manifest = AttachmentManifest {
+            attachments: vec![Attachment {
+                resource_id: "disk-data".into(),
+                name: "data".into(),
+                class: ResourceClass::BlockStorage,
+                requested: BindingSpec::BlockStorage {
+                    backing_path: "/original/path.img".into(),
+                    mode: "rw".into(),
+                },
+                policy: ResolutionPolicy::Required,
+                state: BindingState::Unbound,
+                guest_device: "sda".into(),
+                error: None,
+                resolved: None,
+                realization: RealizationRequirement::default(),
+                overridden: false,
+            }],
+        };
+        apply_overrides(&mut manifest, "disk-data:path=/new/path.img");
+        assert!(manifest.attachments[0].overridden);
+        match &manifest.attachments[0].requested {
+            BindingSpec::BlockStorage { backing_path, .. } =>
+                assert_eq!(backing_path, "/new/path.img"),
+            _ => panic!("wrong binding type"),
+        }
+    }
+
+    #[test]
+    fn resolution_plan_has_per_attachment_results() {
+        let tmp = std::env::temp_dir().join("v86-test-plan.img");
+        std::fs::write(&tmp, vec![0u8; 512]).unwrap();
+
+        let mut manifest = AttachmentManifest {
+            attachments: vec![
+                Attachment {
+                    resource_id: "disk-ok".into(),
+                    name: "data".into(),
+                    class: ResourceClass::BlockStorage,
+                    requested: BindingSpec::BlockStorage {
+                        backing_path: tmp.to_string_lossy().into(),
+                        mode: "rw".into(),
+                    },
+                    policy: ResolutionPolicy::Required,
+                    state: BindingState::Unbound,
+                    guest_device: "sda".into(),
+                    error: None,
+                    resolved: None,
+                    realization: RealizationRequirement::MustExist,
+                    overridden: false,
+                },
+                Attachment {
+                    resource_id: "nic-eth0".into(),
+                    name: "eth0".into(),
+                    class: ResourceClass::Network,
+                    requested: BindingSpec::Network {
+                        backend: "loopback".into(),
+                        bridge_ip: String::new(),
+                    },
+                    policy: ResolutionPolicy::BestEffort,
+                    state: BindingState::Unbound,
+                    guest_device: "eth0".into(),
+                    error: None,
+                    resolved: None,
+                    realization: RealizationRequirement::None,
+                    overridden: false,
+                },
+            ],
+        };
+
+        let plan = resolve_attachments(&mut manifest);
+        assert_eq!(plan.total, 2);
+        assert_eq!(plan.bound, 2);
+        assert!(!plan.blocked);
+        assert_eq!(plan.results.len(), 2);
+        assert!(plan.results[0].resolved.is_some());
+        assert!(!plan.resolved_at.is_empty());
+
+        // Resolved bindings should be set
+        assert!(manifest.attachments[0].resolved.is_some());
+        assert!(manifest.attachments[1].resolved.is_some());
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn create_if_absent_does_not_fail() {
+        let mut manifest = AttachmentManifest {
+            attachments: vec![Attachment {
+                resource_id: "disk-new".into(),
+                name: "new-disk".into(),
+                class: ResourceClass::BlockStorage,
+                requested: BindingSpec::BlockStorage {
+                    backing_path: "/nonexistent/new.img".into(),
+                    mode: "rw".into(),
+                },
+                policy: ResolutionPolicy::Required,
+                state: BindingState::Unbound,
+                guest_device: "sda".into(),
+                error: None,
+                resolved: None,
+                realization: RealizationRequirement::CreateIfAbsent,
+                overridden: false,
+            }],
+        };
+        let plan = resolve_attachments(&mut manifest);
+        assert!(!plan.blocked);
+        assert_eq!(plan.bound, 1);
+    }

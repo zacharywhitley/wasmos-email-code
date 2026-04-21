@@ -1674,14 +1674,14 @@ fn run_v86() {
                     resource_id: "disk-primary".into(),
                     name: "primary".into(),
                     class: attachment::ResourceClass::BlockStorage,
-                    binding: attachment::BindingSpec::BlockStorage {
+                    requested: attachment::BindingSpec::BlockStorage {
                         backing_path: dp.clone(),
                         mode: "rw".into(),
                     },
                     policy: attachment::ResolutionPolicy::Required,
                     state: attachment::BindingState::Unbound,
                     guest_device: "sda".into(),
-                    error: None,
+                    error: None, resolved: None, realization: attachment::RealizationRequirement::default(), overridden: false,
                 });
             }
             if let Ok(ref dp2) = std::env::var("V86_DISK2") {
@@ -1689,14 +1689,14 @@ fn run_v86() {
                     resource_id: "disk-secondary".into(),
                     name: "secondary".into(),
                     class: attachment::ResourceClass::BlockStorage,
-                    binding: attachment::BindingSpec::BlockStorage {
+                    requested: attachment::BindingSpec::BlockStorage {
                         backing_path: dp2.clone(),
                         mode: "rw".into(),
                     },
                     policy: attachment::ResolutionPolicy::Optional,
                     state: attachment::BindingState::Unbound,
                     guest_device: "sdb".into(),
-                    error: None,
+                    error: None, resolved: None, realization: attachment::RealizationRequirement::default(), overridden: false,
                 });
             }
 
@@ -1707,7 +1707,7 @@ fn run_v86() {
                 resource_id: "nic-ne2k".into(),
                 name: "eth0".into(),
                 class: attachment::ResourceClass::Network,
-                binding: attachment::BindingSpec::Network {
+                requested: attachment::BindingSpec::Network {
                     backend: ne2k_backend,
                     bridge_ip: std::env::var("V86_NE2K_BRIDGE_IP")
                         .unwrap_or_else(|_| "10.0.0.1".into()),
@@ -1715,8 +1715,13 @@ fn run_v86() {
                 policy: attachment::ResolutionPolicy::BestEffort,
                 state: attachment::BindingState::Unbound,
                 guest_device: "eth0".into(),
-                error: None,
+                error: None, resolved: None, realization: attachment::RealizationRequirement::default(), overridden: false,
             });
+
+            // S3.1d: Apply per-restore overrides if specified.
+            if let Ok(overrides) = std::env::var("V86_OVERRIDE_BINDING") {
+                attachment::apply_overrides(&mut att_manifest, &overrides);
+            }
 
             let resolve_result = attachment::resolve_attachments(&mut att_manifest);
             if !quiet {
