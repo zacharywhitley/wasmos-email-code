@@ -706,7 +706,19 @@ pub fn on_frame(bridge: &Bridge, frame: &[u8]) -> Vec<Vec<u8>> {
             // ARP-for-bridge.ip.
             return Vec::new();
         }
-        rewrite_outbound(state, raw)
+        let rewritten = rewrite_outbound(state, raw);
+        if !rewritten.is_empty() {
+            static ON_FRAME_LOG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let c = ON_FRAME_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if c < 10 {
+                eprintln!(
+                    "tcp-gw: on_frame returning {} frame(s), sizes: {:?}",
+                    rewritten.len(),
+                    rewritten.iter().map(|f| f.len()).collect::<Vec<_>>(),
+                );
+            }
+        }
+        rewritten
     })
 }
 
@@ -719,7 +731,19 @@ pub fn tick(bridge: &Bridge) -> Vec<Vec<u8>> {
         state.iface.poll(now, &mut state.device, &mut state.sockets);
         post_poll(state);
         let raw = state.device.take_outbound();
-        rewrite_outbound(state, raw)
+        let rewritten = rewrite_outbound(state, raw);
+        if !rewritten.is_empty() {
+            static TICK_FRAME_LOG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let c = TICK_FRAME_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if c < 10 {
+                eprintln!(
+                    "tcp-gw: tick returning {} frame(s), sizes: {:?}",
+                    rewritten.len(),
+                    rewritten.iter().map(|f| f.len()).collect::<Vec<_>>(),
+                );
+            }
+        }
+        rewritten
     })
 }
 
@@ -1126,6 +1150,21 @@ fn shuffle_slot(state: &mut State, idx: usize, should_release: &mut bool) {
 
     let socket = state.sockets.get_mut::<tcp::Socket>(handle);
 
+    // S4.2v diagnostic: log socket state on every shuffle
+    static SHUFFLE_LOG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let shuffle_count = SHUFFLE_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if shuffle_count < 20 {
+        eprintln!(
+            "tcp-gw: shuffle slot {idx} #{shuffle_count}: tcp_state={:?} can_recv={} recv_queue={} can_send={} send_queue={}/{}",
+            socket.state(),
+            socket.can_recv(),
+            socket.recv_queue(),
+            socket.can_send(),
+            socket.send_queue(),
+            socket.send_capacity(),
+        );
+    }
+
     // 1. smoltcp recv → wasi output.
     let mut bytes_to_peer_this_slot: u64 = 0;
     let mut stall_observed = false;
@@ -1160,6 +1199,12 @@ fn shuffle_slot(state: &mut State, idx: usize, should_release: &mut bool) {
     // 2. wasi input → smoltcp send.
     let mut bytes_to_guest_this_slot: u64 = 0;
     let space = socket.send_capacity().saturating_sub(socket.send_queue());
+    if shuffle_count < 20 {
+        eprintln!(
+            "tcp-gw: shuffle slot {idx} #{shuffle_count}: send_space={space} may_send={}",
+            socket.may_send(),
+        );
+    }
     if space > 0 && socket.may_send() {
         match active.input.read(space.min(4096) as u64) {
             Ok(bytes) if !bytes.is_empty() => {

@@ -481,7 +481,13 @@ fn next_page(page: u8, pages_needed: usize, pstart: u8, pstop: u8) -> u8 {
 /// The next main_loop iteration picks the interrupt up at an
 /// instruction boundary, which is the only safe re-entry point.
 pub fn push_rx(frame: &[u8]) {
-    if COMMAND.load(Ordering::Relaxed) & CR_STOP != 0 {
+    static RX_LOG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let rx_count = RX_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let cmd = COMMAND.load(Ordering::Relaxed);
+    if cmd & CR_STOP != 0 {
+        if rx_count < 10 {
+            eprintln!("ne2k push_rx #{}: DROPPED (stopped) cmd={:#04x} len={}", rx_count, cmd, frame.len());
+        }
         return;
     }
     let pstart = PSTART.load(Ordering::Relaxed);
@@ -568,6 +574,19 @@ pub fn push_rx(frame: &[u8]) {
     });
 
     CURR.store(next, Ordering::Relaxed);
+    if rx_count < 10 {
+        eprintln!(
+            "ne2k push_rx #{}: OK len={} pages={} curr→{:#x}",
+            rx_count, frame.len(), pages_needed, next,
+        );
+        // Dump first 54 bytes (eth+ip+tcp headers)
+        let dump_len = frame.len().min(54);
+        let hex: String = frame[..dump_len].iter()
+            .map(|b| format!("{:02x}", b))
+            .collect::<Vec<_>>()
+            .join(" ");
+        eprintln!("  hex: {}", hex);
+    }
     if RX_LOG_ENABLED.load(Ordering::Relaxed) {
         log_rx_frame(frame);
     }
