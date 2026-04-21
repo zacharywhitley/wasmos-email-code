@@ -33,6 +33,7 @@ mod snapshot_registry;
 mod snapshot_transport;
 mod restore_timing;
 mod disk;
+mod nic;
 mod session;
 mod signing;
 mod snapshot_diff;
@@ -542,6 +543,60 @@ fn run_v86() {
         reg.prune(keep);
         let after = reg.list().len();
         eprintln!("v86 sessions: pruned {} → {} (kept {})", before, after, keep);
+        return;
+    }
+
+    // ---- NIC commands (S2) ----
+
+    // V86_CREATE_NIC=name:backend[:bridge_ip] creates a NIC config.
+    if let Ok(spec) = std::env::var("V86_CREATE_NIC") {
+        let parts: Vec<&str> = spec.split(':').collect();
+        if parts.len() < 2 {
+            eprintln!("v86 nic: expected name:backend[:bridge_ip]");
+            std::process::exit(1);
+        }
+        let name = parts[0];
+        let backend = nic::BackendType::from_str(parts[1]);
+        let bridge_ip = parts.get(2).copied().unwrap_or("10.0.0.1");
+        let mut reg = nic::NicRegistry::open(&nic::NicRegistry::default_path());
+        let n = reg.create(name, backend, bridge_ip);
+        n.report();
+        println!("{}", n.to_json());
+        return;
+    }
+
+    // V86_LIST_NICS=1 lists all registered NICs.
+    if std::env::var("V86_LIST_NICS").is_ok() {
+        let reg = nic::NicRegistry::open(&nic::NicRegistry::default_path());
+        let nics = reg.list();
+        if nics.is_empty() {
+            eprintln!("v86 nics: (none)");
+        } else {
+            eprintln!("v86 nics: {} registered", nics.len());
+            for n in &nics {
+                eprintln!(
+                    "  {} [{}] mac={} backend={} irq={}",
+                    n.id, n.name, n.mac_string(), n.backend.name(), n.irq,
+                );
+            }
+        }
+        return;
+    }
+
+    // V86_INSPECT_NIC=<id-or-name> shows NIC details.
+    if let Ok(ref_str) = std::env::var("V86_INSPECT_NIC") {
+        let reg = nic::NicRegistry::open(&nic::NicRegistry::default_path());
+        let n = reg.get(&ref_str).or_else(|| reg.get_by_name(&ref_str));
+        match n {
+            Some(n) => {
+                n.report();
+                println!("{}", n.to_json());
+            }
+            None => {
+                eprintln!("v86 nic: not found: {}", ref_str);
+                std::process::exit(1);
+            }
+        }
         return;
     }
 
