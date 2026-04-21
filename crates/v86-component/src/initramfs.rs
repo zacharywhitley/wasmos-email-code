@@ -43,12 +43,7 @@ echo '  \\033[0;37mLinux '$(uname -r)' | '$(cat /proc/cpuinfo 2>/dev/null | grep
 echo '  \\033[0;90mType \"help\" for available commands\\033[0m'\n\
 echo ''\n\
 sync\n\
-if [ -b /dev/sda ] && [ -x /bin/diskprobe ]; then\n\
-  echo '  [diskprobe] checking /dev/sda...'\n\
-  /bin/diskprobe read /dev/sda 2>&1\n\
-  /bin/diskprobe write /dev/sda 2>&1\n\
-  /bin/diskprobe read /dev/sda 2>&1\n\
-fi\n\
+# diskprobe available at /bin/diskprobe if needed\n\
 echo 'SNAPSHOT_READY'\n\
 exec sh\n";
 
