@@ -35,6 +35,7 @@ mod restore_timing;
 mod attachment;
 mod compute;
 mod disk;
+mod invoke;
 mod nic;
 mod resolve;
 mod session;
