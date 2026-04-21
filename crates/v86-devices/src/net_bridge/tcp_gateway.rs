@@ -1660,17 +1660,43 @@ fn rewrite_ipv4_src(frame: &mut [u8], new_src: [u8; 4]) {
     if ihl < 20 || frame.len() < ip_start + ihl {
         return;
     }
+
+    // S4.2w: Capture state before rewrite for debugging.
+    static REWRITE_LOG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let rw_count = REWRITE_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+    let old_src = [frame[ip_start+12], frame[ip_start+13], frame[ip_start+14], frame[ip_start+15]];
+    let total_len = u16::from_be_bytes([frame[ip_start + 2], frame[ip_start + 3]]) as usize;
+    let tcp_start = ip_start + ihl;
+    let tcp_len = total_len.saturating_sub(ihl);
+
+    if rw_count < 3 {
+        let old_ip_csum = u16::from_be_bytes([frame[ip_start+10], frame[ip_start+11]]);
+        let old_tcp_csum = if frame.len() >= tcp_start + 18 {
+            u16::from_be_bytes([frame[tcp_start+16], frame[tcp_start+17]])
+        } else { 0 };
+        eprintln!(
+            "tcp-gw rewrite #{}: src {}.{}.{}.{}→{}.{}.{}.{} ihl={} total_len={} tcp_len={} frame_len={}",
+            rw_count,
+            old_src[0], old_src[1], old_src[2], old_src[3],
+            new_src[0], new_src[1], new_src[2], new_src[3],
+            ihl, total_len, tcp_len, frame.len(),
+        );
+        eprintln!(
+            "  before: ip_csum={:#06x} tcp_csum={:#06x}",
+            old_ip_csum, old_tcp_csum,
+        );
+    }
+
     frame[ip_start + 12..ip_start + 16].copy_from_slice(&new_src);
     // IPv4 header checksum.
     frame[ip_start + 10] = 0;
     frame[ip_start + 11] = 0;
-    let csum = super::ones_complement_checksum(&frame[ip_start..ip_start + ihl]);
-    frame[ip_start + 10] = (csum >> 8) as u8;
-    frame[ip_start + 11] = (csum & 0xFF) as u8;
+    let ip_csum = super::ones_complement_checksum(&frame[ip_start..ip_start + ihl]);
+    frame[ip_start + 10] = (ip_csum >> 8) as u8;
+    frame[ip_start + 11] = (ip_csum & 0xFF) as u8;
+
     // TCP checksum (pseudo-header + segment).
-    let total_len = u16::from_be_bytes([frame[ip_start + 2], frame[ip_start + 3]]) as usize;
-    let tcp_start = ip_start + ihl;
-    let tcp_len = total_len.saturating_sub(ihl);
     if frame.len() < tcp_start + tcp_len || tcp_len < 20 {
         return;
     }
@@ -1682,9 +1708,22 @@ fn rewrite_ipv4_src(frame: &mut [u8], new_src: [u8; 4]) {
         frame[ip_start + 18],
         frame[ip_start + 19],
     ];
-    let csum = tcp_checksum(&new_src, &dst, &frame[tcp_start..tcp_start + tcp_len]);
-    frame[tcp_start + 16] = (csum >> 8) as u8;
-    frame[tcp_start + 17] = (csum & 0xFF) as u8;
+    let tcp_csum = tcp_checksum(&new_src, &dst, &frame[tcp_start..tcp_start + tcp_len]);
+    frame[tcp_start + 16] = (tcp_csum >> 8) as u8;
+    frame[tcp_start + 17] = (tcp_csum & 0xFF) as u8;
+
+    if rw_count < 3 {
+        eprintln!(
+            "  after:  ip_csum={:#06x} tcp_csum={:#06x} dst={}.{}.{}.{}",
+            ip_csum, tcp_csum, dst[0], dst[1], dst[2], dst[3],
+        );
+        // Verify: recompute TCP checksum to confirm
+        let verify_csum = tcp_checksum(&new_src, &dst, &frame[tcp_start..tcp_start + tcp_len]);
+        eprintln!(
+            "  verify: tcp_csum={:#06x} (should be 0x0000 or match)",
+            verify_csum,
+        );
+    }
 }
 
 /// RFC 793 TCP checksum, including the IPv4 pseudo-header.
