@@ -113,13 +113,21 @@ impl IdeBlockDevice for VecDisk {
     fn as_bytes(&self) -> Option<&[u8]> { Some(&self.0) }
 }
 
+/// Primary (master) disk — drive 0.
 static DISK: Mutex<Option<Box<dyn IdeBlockDevice>>> = Mutex::new(None);
+/// Secondary (slave) disk — drive 1.
+static DISK_SLAVE: Mutex<Option<Box<dyn IdeBlockDevice>>> = Mutex::new(None);
 
-/// Public accessor for the total sector count.
+/// Public accessor for the total sector count (master).
 pub fn total_sectors() -> u32 { disk_total_sectors() }
 
 fn disk_total_sectors() -> u32 {
     let disk = DISK.lock().unwrap();
+    disk.as_ref().map(|d| (d.size_bytes() / SECTOR_BYTES as u64) as u32).unwrap_or(0)
+}
+
+fn slave_total_sectors() -> u32 {
+    let disk = DISK_SLAVE.lock().unwrap();
     disk.as_ref().map(|d| (d.size_bytes() / SECTOR_BYTES as u64) as u32).unwrap_or(0)
 }
 
@@ -141,23 +149,39 @@ pub fn install_disk(bytes: Vec<u8>) {
 
 /// Install a block device as the IDE disk backing.
 /// This is the storage boundary integration point.
-/// Flush the IDE disk's backing store to host storage.
+/// Flush all IDE disks' backing stores to host storage.
 /// Call on session terminate to ensure writes are persisted.
 pub fn flush_disk() {
-    eprintln!("v86 ide: flush_disk() called");
-    let mut disk = DISK.lock().unwrap();
-    if let Some(dev) = disk.as_mut() {
-        eprintln!("v86 ide: calling dev.flush()");
-        dev.flush();
-        eprintln!("v86 ide: dev.flush() returned");
-    } else {
-        eprintln!("v86 ide: no disk installed");
+    {
+        let mut disk = DISK.lock().unwrap();
+        if let Some(dev) = disk.as_mut() {
+            dev.flush();
+        }
+    }
+    {
+        let mut disk = DISK_SLAVE.lock().unwrap();
+        if let Some(dev) = disk.as_mut() {
+            dev.flush();
+        }
     }
 }
 
 pub fn install_block_device(dev: Box<dyn IdeBlockDevice>) {
     let mut disk = DISK.lock().unwrap();
     *disk = Some(dev);
+}
+
+/// Install a block device as the slave (drive 1).
+pub fn install_slave_device(dev: Box<dyn IdeBlockDevice>) {
+    let mut disk = DISK_SLAVE.lock().unwrap();
+    *disk = Some(dev);
+}
+
+/// How many drives are installed.
+pub fn drive_count() -> u32 {
+    let m = DISK.lock().unwrap().is_some() as u32;
+    let s = DISK_SLAVE.lock().unwrap().is_some() as u32;
+    m + s
 }
 
 // ---- Controller state ------------------------------------------------------
@@ -224,10 +248,10 @@ pub fn read8(port: u16) -> u8 {
         0x1F5 => ide.lba_high,
         0x1F6 => ide.drive_head,
         0x1F7 | 0x3F6 => {
-            if is_master(ide.drive_head) {
+            if is_master(ide.drive_head) || DISK_SLAVE.lock().unwrap().is_some() {
                 ide.status
             } else {
-                0
+                0 // no slave installed
             }
         }
         _ => 0xFF,
@@ -301,8 +325,22 @@ pub fn write8(port: u16, value: u8) {
 
 // ---- Command dispatch ------------------------------------------------------
 
+/// Get the active disk (master or slave) based on drive_head selection.
+fn active_disk() -> &'static Mutex<Option<Box<dyn IdeBlockDevice>>> {
+    let ide = IDE.lock().unwrap();
+    if is_master(ide.drive_head) { &DISK } else { &DISK_SLAVE }
+}
+
 fn execute_command(ide: &mut Ide, cmd: u8) {
-    if !is_master(ide.drive_head) {
+    let is_slave = !is_master(ide.drive_head);
+    if is_slave && DISK_SLAVE.lock().unwrap().is_none() {
+        // No slave drive installed — report absent.
+        ide.status = 0;
+        ide.error = 0x04;
+        return;
+    }
+    if !is_slave && DISK.lock().unwrap().is_none() {
+        // No master drive installed.
         ide.status = 0;
         ide.error = 0x04;
         return;
@@ -315,7 +353,7 @@ fn execute_command(ide: &mut Ide, cmd: u8) {
     match cmd {
         0xEC => {
             // IDENTIFY DEVICE
-            fill_identify_into(&mut ide.buffer);
+            fill_identify_into(&mut ide.buffer, is_slave);
             ide.buffer_pos = 0;
             ide.buffer_len = SECTOR_BYTES;
             ide.sectors_left = 0;
@@ -370,9 +408,10 @@ fn execute_command(ide: &mut Ide, cmd: u8) {
             queue_irq();
         }
         0xE7 => {
-            // FLUSH CACHE — actually flush the block device.
+            // FLUSH CACHE — flush the selected drive.
             {
-                let mut disk = DISK.lock().unwrap();
+                let target = if is_slave { &DISK_SLAVE } else { &DISK };
+                let mut disk = target.lock().unwrap();
                 if let Some(dev) = disk.as_mut() {
                     dev.flush();
                 }
@@ -414,7 +453,7 @@ fn load_next_sector(ide: &mut Ide) {
         queue_irq(); // transfer complete
         return;
     }
-    read_disk_sector(ide.current_lba, &mut ide.buffer);
+    read_disk_sector(ide.current_lba, &mut ide.buffer, !is_master(ide.drive_head));
     ide.buffer_pos = 0;
     ide.buffer_len = SECTOR_BYTES;
     ide.current_lba = ide.current_lba.wrapping_add(1);
@@ -437,8 +476,10 @@ fn maybe_advance(ide: &mut Ide) {
 }
 
 fn flush_write_buffer(ide: &mut Ide) {
+    let slave = !is_master(ide.drive_head);
     {
-        let mut disk = DISK.lock().unwrap();
+        let target = if slave { &DISK_SLAVE } else { &DISK };
+        let mut disk = target.lock().unwrap();
         if let Some(dev) = disk.as_mut() {
             static WC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let c = WC.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -462,9 +503,10 @@ fn flush_write_buffer(ide: &mut Ide) {
     }
 }
 
-fn read_disk_sector(lba: u32, buf: &mut [u8; SECTOR_BYTES]) {
+fn read_disk_sector(lba: u32, buf: &mut [u8; SECTOR_BYTES], slave: bool) {
     *buf = [0u8; SECTOR_BYTES];
-    let disk = DISK.lock().unwrap();
+    let target = if slave { &DISK_SLAVE } else { &DISK };
+    let disk = target.lock().unwrap();
     if let Some(dev) = disk.as_ref() {
         dev.read_sector(lba, buf);
     }
@@ -472,9 +514,12 @@ fn read_disk_sector(lba: u32, buf: &mut [u8; SECTOR_BYTES]) {
 
 // ---- IDENTIFY DEVICE payload ----------------------------------------------
 
-fn fill_identify_into(buf: &mut [u8; SECTOR_BYTES]) {
-    let total_sectors = disk_total_sectors();
-    let cylinders = disk_cylinders();
+fn fill_identify_into(buf: &mut [u8; SECTOR_BYTES], slave: bool) {
+    let total_sectors = if slave { slave_total_sectors() } else { disk_total_sectors() };
+    let cylinders = if total_sectors == 0 { 0 } else {
+        let denom = HEADS * SECTORS_PER_TRACK;
+        (total_sectors + denom - 1) / denom
+    };
 
     let mut data = [0u16; SECTOR_WORDS];
     data[0] = 0x0040; // general config: non-removable, ATA

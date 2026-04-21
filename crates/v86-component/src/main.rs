@@ -1307,6 +1307,21 @@ fn run_v86() {
                 .expect("open disk image on restore");
             storage::install_storage_device(Box::new(dev));
         }
+        // S1.6: Re-install slave disk on restore.
+        if let Ok(dp2) = std::env::var("V86_DISK2") {
+            let path = std::path::Path::new(&dp2);
+            let size = std::fs::metadata(path)
+                .map(|m| m.len())
+                .unwrap_or(4 * 1024 * 1024);
+            eprintln!(
+                "v86 restore: re-attaching IDE slave ({} KiB) — {}",
+                size / 1024, dp2,
+            );
+            let dev = storage::FileBlockDevice::open(path, size, 512, false)
+                .expect("open slave disk on restore");
+            let adapter = storage::IdeStorageAdapter::new(Box::new(dev));
+            v86_devices::ide::install_slave_device(Box::new(adapter));
+        }
 
         // V86_QUIET=1 suppresses verbose diagnostics and profiling.
         // Used by the web demo where stderr output is expensive and
@@ -2156,21 +2171,34 @@ fn run_v86() {
             configure_ne2k_from_env();
             ne2k_data_plane = Some(attach_ne2k_contract(&mut contract_registry));
 
-            // S1.3: Install IDE disk if V86_DISK is set.
-            // Uses FileBlockDevice for direct read/write persistence —
-            // guest writes go through to the host backing file.
+            // S1.3/S1.6: Install IDE disks if V86_DISK / V86_DISK2 are set.
+            // Master (sda) from V86_DISK, slave (sdb) from V86_DISK2.
             if let Some(ref dp) = disk_path {
                 let path = std::path::Path::new(dp);
                 let size = std::fs::metadata(path)
                     .map(|m| m.len())
                     .unwrap_or(4 * 1024 * 1024);
                 eprintln!(
-                    "v86 linux: installing IDE disk ({} sectors / {} KiB) — file-backed rw",
-                    size / 512, size / 1024,
+                    "v86 linux: IDE master ({} KiB) — {}",
+                    size / 1024, dp,
                 );
                 let dev = storage::FileBlockDevice::open(path, size, 512, false)
                     .expect("open disk image");
                 storage::install_storage_device(Box::new(dev));
+            }
+            if let Ok(dp2) = std::env::var("V86_DISK2") {
+                let path = std::path::Path::new(&dp2);
+                let size = std::fs::metadata(path)
+                    .map(|m| m.len())
+                    .unwrap_or(4 * 1024 * 1024);
+                eprintln!(
+                    "v86 linux: IDE slave ({} KiB) — {}",
+                    size / 1024, dp2,
+                );
+                let dev = storage::FileBlockDevice::open(path, size, 512, false)
+                    .expect("open slave disk image");
+                let adapter = storage::IdeStorageAdapter::new(Box::new(dev));
+                v86_devices::ide::install_slave_device(Box::new(adapter));
             }
 
             // Build the BootRequest from the resolved artifacts.
