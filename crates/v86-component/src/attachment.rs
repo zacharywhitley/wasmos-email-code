@@ -101,13 +101,25 @@ pub enum BindingSpec {
         endpoint: String,
         component: String,
     },
+    /// Projected service — guest TCP endpoint mapped to host service.
+    /// S4.4: projections are first-class attachments.
+    Projection {
+        /// Guest-visible IP (must NOT be loopback).
+        guest_ip: String,
+        /// Guest-visible port.
+        guest_port: u16,
+        /// Host-side endpoint (IP:port).
+        host_endpoint: String,
+        /// Protocol hint.
+        protocol: String,
+    },
 }
 
 impl BindingSpec {
     pub fn class(&self) -> ResourceClass {
         match self {
             Self::BlockStorage { .. } => ResourceClass::BlockStorage,
-            Self::Network { .. } => ResourceClass::Network,
+            Self::Network { .. } | Self::Projection { .. } => ResourceClass::Network,
             Self::Compute { .. } => ResourceClass::Compute,
         }
     }
@@ -120,6 +132,8 @@ impl BindingSpec {
                 format!("net:{} ({})", backend, bridge_ip),
             Self::Compute { endpoint, component } =>
                 format!("compute:{}:{}", endpoint, component),
+            Self::Projection { guest_ip, guest_port, host_endpoint, protocol } =>
+                format!("proj:{}:{} → {} ({})", guest_ip, guest_port, host_endpoint, protocol),
         }
     }
 }
@@ -326,6 +340,15 @@ pub fn apply_overrides(manifest: &mut AttachmentManifest, overrides: &str) {
                             _ => continue,
                         }
                     }
+                    BindingSpec::Projection { ref mut guest_ip, ref mut guest_port, ref mut host_endpoint, ref mut protocol } => {
+                        match field {
+                            "guest_ip" => *guest_ip = value.into(),
+                            "guest_port" => *guest_port = value.parse().unwrap_or(0),
+                            "host_endpoint" => *host_endpoint = value.into(),
+                            "protocol" => *protocol = value.into(),
+                            _ => continue,
+                        }
+                    }
                 }
                 att.requested = new_binding;
                 att.overridden = true;
@@ -371,6 +394,17 @@ pub fn resolve_attachments(manifest: &mut AttachmentManifest) -> ResolutionPlan 
                 }
             }
             BindingSpec::Network { .. } => Ok(()),
+            BindingSpec::Projection { guest_ip, guest_port, host_endpoint, .. } => {
+                if guest_ip.starts_with("127.") {
+                    Err(format!("loopback {} rejected as projection target", guest_ip))
+                } else if *guest_port == 0 {
+                    Err("projection guest_port must be non-zero".into())
+                } else if host_endpoint.is_empty() {
+                    Err("projection host_endpoint required".into())
+                } else {
+                    Ok(())
+                }
+            }
             BindingSpec::Compute { endpoint, .. } => {
                 if endpoint.is_empty() {
                     Err("no compute endpoint specified".into())
@@ -498,6 +532,31 @@ pub fn from_nic(nic: &crate::nic::NicManifest, policy: ResolutionPolicy) -> Atta
         error: None,
         resolved: None,
         realization: RealizationRequirement::default(),
+        overridden: false,
+    }
+}
+
+/// Create an attachment from a ProjectionMapping.
+pub fn from_projection(
+    mapping: &crate::compute::ProjectionMapping,
+    policy: ResolutionPolicy,
+) -> Attachment {
+    Attachment {
+        resource_id: format!("proj-{}:{}", mapping.guest_ip, mapping.guest_port),
+        name: format!("projection.{}", mapping.protocol),
+        class: ResourceClass::Network,
+        requested: BindingSpec::Projection {
+            guest_ip: mapping.guest_ip.clone(),
+            guest_port: mapping.guest_port,
+            host_endpoint: mapping.host_endpoint.clone(),
+            protocol: mapping.protocol.clone(),
+        },
+        policy,
+        state: BindingState::Unbound,
+        guest_device: format!("tcp:{}:{}", mapping.guest_ip, mapping.guest_port),
+        error: None,
+        resolved: None,
+        realization: RealizationRequirement::None,
         overridden: false,
     }
 }

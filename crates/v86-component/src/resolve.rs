@@ -301,6 +301,7 @@ fn is_empty_binding(spec: &BindingSpec) -> bool {
     match spec {
         BindingSpec::BlockStorage { backing_path, .. } => backing_path.is_empty(),
         BindingSpec::Network { backend, .. } => backend.is_empty(),
+        BindingSpec::Projection { host_endpoint, .. } => host_endpoint.is_empty(),
         BindingSpec::Compute { endpoint, .. } => endpoint.is_empty(),
     }
 }
@@ -323,6 +324,20 @@ fn validate_binding(spec: &BindingSpec, realization: RealizationRequirement) -> 
             }
         }
         BindingSpec::Network { .. } => Ok(()),
+        BindingSpec::Projection { guest_ip, guest_port, host_endpoint, .. } => {
+            if guest_ip.starts_with("127.") {
+                Err(format!(
+                    "loopback {} is not a valid projection target",
+                    guest_ip,
+                ))
+            } else if *guest_port == 0 {
+                Err("projection guest_port must be non-zero".into())
+            } else if host_endpoint.is_empty() {
+                Err("projection host_endpoint must be specified".into())
+            } else {
+                Ok(())
+            }
+        }
         BindingSpec::Compute { endpoint, .. } => {
             if endpoint.is_empty() { Err("no endpoint".into()) } else { Ok(()) }
         }
@@ -496,5 +511,89 @@ mod tests {
         let plan = resolve_with_profile(&mut manifest, None, None);
         assert!(!plan.blocked);
         assert_eq!(plan.bound, 1);
+    }
+
+    #[test]
+    fn projection_resolves_as_attachment() {
+        let mapping = crate::compute::ProjectionMapping::new(
+            "192.168.100.1", 5432, "127.0.0.1:5432", "postgres",
+        );
+        let att = crate::attachment::from_projection(&mapping, ResolutionPolicy::Required);
+        assert_eq!(att.class, ResourceClass::Network);
+        assert!(matches!(att.requested, BindingSpec::Projection { .. }));
+
+        let mut manifest = AttachmentManifest {
+            attachments: vec![att],
+        };
+        let plan = resolve_with_profile(&mut manifest, None, None);
+        assert!(!plan.blocked);
+        assert_eq!(plan.bound, 1);
+    }
+
+    #[test]
+    fn projection_loopback_rejected_in_strict() {
+        let mapping = crate::compute::ProjectionMapping::new(
+            "127.0.0.1", 5432, "127.0.0.1:5432", "postgres",
+        );
+        let att = crate::attachment::from_projection(&mapping, ResolutionPolicy::Required);
+        let mut manifest = AttachmentManifest {
+            attachments: vec![att],
+        };
+        let plan = resolve_with_profile(&mut manifest, None, None);
+        assert!(plan.blocked);
+        assert_eq!(plan.failed, 1);
+    }
+
+    #[test]
+    fn projection_loopback_degrades_when_optional() {
+        let mapping = crate::compute::ProjectionMapping::new(
+            "127.0.0.1", 5432, "127.0.0.1:5432", "postgres",
+        );
+        let mut att = crate::attachment::from_projection(&mapping, ResolutionPolicy::Optional);
+        att.policy = ResolutionPolicy::Optional;
+        let mut manifest = AttachmentManifest {
+            attachments: vec![att],
+        };
+        let plan = resolve_with_profile(&mut manifest, None, None);
+        assert!(!plan.blocked);
+        assert_eq!(plan.degraded, 1);
+    }
+
+    #[test]
+    fn projection_resolved_via_profile() {
+        let mut profile = EnvironmentProfile::new("test");
+        profile.bind("projection.database", BindingSpec::Projection {
+            guest_ip: "192.168.100.1".into(),
+            guest_port: 5432,
+            host_endpoint: "10.1.0.50:5432".into(),
+            protocol: "postgres".into(),
+        });
+
+        let mut manifest = AttachmentManifest {
+            attachments: vec![Attachment {
+                resource_id: "proj-db".into(),
+                name: "projection.database".into(),
+                class: ResourceClass::Network,
+                requested: BindingSpec::Projection {
+                    guest_ip: String::new(),
+                    guest_port: 0,
+                    host_endpoint: String::new(),
+                    protocol: String::new(),
+                },
+                policy: ResolutionPolicy::Required,
+                state: BindingState::Unbound,
+                guest_device: String::new(),
+                error: None,
+                resolved: None,
+                realization: RealizationRequirement::None,
+                overridden: false,
+            }],
+        };
+
+        let plan = resolve_with_profile(&mut manifest, Some(&profile), None);
+        assert!(!plan.blocked);
+        assert_eq!(plan.bound, 1);
+        // The resolved binding should come from the profile
+        assert!(manifest.attachments[0].resolved.is_some());
     }
 }
