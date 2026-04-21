@@ -35,6 +35,7 @@ mod restore_timing;
 mod attachment;
 mod disk;
 mod nic;
+mod resolve;
 mod session;
 mod signing;
 mod snapshot_diff;
@@ -548,6 +549,33 @@ fn run_v86() {
     }
 
     // ---- Attachment commands (S3) ----
+
+    // V86_SHOW_PROFILE=1 shows the active environment profile.
+    if std::env::var("V86_SHOW_PROFILE").is_ok() {
+        let profile = match std::env::var("V86_ENV_PROFILE").as_deref() {
+            Ok("local") => resolve::local_profile(),
+            Ok(path) => {
+                match std::fs::read_to_string(path) {
+                    Ok(json) => resolve::EnvironmentProfile::from_json(&json).unwrap_or_default(),
+                    Err(_) => {
+                        eprintln!("v86 profile: not found: {}", path);
+                        std::process::exit(1);
+                    }
+                }
+            }
+            Err(_) => {
+                eprintln!("v86 profile: no V86_ENV_PROFILE set (use 'local' or a path)");
+                return;
+            }
+        };
+        eprintln!("v86 profile: {}", profile.name);
+        eprintln!("  bindings: {}", profile.bindings.len());
+        for (name, spec) in &profile.bindings {
+            eprintln!("    {} → {}", name, spec.summary());
+        }
+        println!("{}", profile.to_json());
+        return;
+    }
 
     // V86_RESOLVE_ATTACHMENTS=1 resolves all attachments and reports.
     // Combines disks and NICs into unified attachment manifest.
