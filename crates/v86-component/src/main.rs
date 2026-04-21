@@ -36,6 +36,7 @@ mod attachment;
 mod compute;
 mod disk;
 mod invoke;
+mod compose;
 mod nic;
 mod resolve;
 mod session;
