@@ -28,6 +28,8 @@ pub enum ResourceClass {
     BlockStorage,
     /// Network interface (S2).
     Network,
+    /// External service projected into guest (S4).
+    Projection,
     /// External compute (future).
     Compute,
 }
@@ -37,6 +39,7 @@ impl ResourceClass {
         match self {
             Self::BlockStorage => "block-storage",
             Self::Network => "network",
+            Self::Projection => "projection",
             Self::Compute => "compute",
         }
     }
@@ -48,7 +51,7 @@ impl ResourceClass {
 
     /// Whether this class represents a live interaction surface.
     pub fn is_live(&self) -> bool {
-        matches!(self, Self::Network | Self::Compute)
+        matches!(self, Self::Network | Self::Projection | Self::Compute)
     }
 }
 
@@ -119,7 +122,8 @@ impl BindingSpec {
     pub fn class(&self) -> ResourceClass {
         match self {
             Self::BlockStorage { .. } => ResourceClass::BlockStorage,
-            Self::Network { .. } | Self::Projection { .. } => ResourceClass::Network,
+            Self::Network { .. } => ResourceClass::Network,
+            Self::Projection { .. } => ResourceClass::Projection,
             Self::Compute { .. } => ResourceClass::Compute,
         }
     }
@@ -624,7 +628,7 @@ pub fn from_projection(
     Attachment {
         resource_id: format!("proj-{}:{}", mapping.guest_ip, mapping.guest_port),
         name: format!("projection.{}", mapping.protocol),
-        class: ResourceClass::Network,
+        class: ResourceClass::Projection,
         requested: BindingSpec::Projection {
             guest_ip: mapping.guest_ip.clone(),
             guest_port: mapping.guest_port,

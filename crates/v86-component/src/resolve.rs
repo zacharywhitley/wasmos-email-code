@@ -526,7 +526,7 @@ mod tests {
             "192.168.100.1", 5432, "127.0.0.1:5432", "postgres",
         );
         let att = crate::attachment::from_projection(&mapping, ResolutionPolicy::Required);
-        assert_eq!(att.class, ResourceClass::Network);
+        assert_eq!(att.class, ResourceClass::Projection);
         assert!(matches!(att.requested, BindingSpec::Projection { .. }));
 
         let mut manifest = AttachmentManifest {
@@ -580,7 +580,7 @@ mod tests {
             attachments: vec![Attachment {
                 resource_id: "proj-db".into(),
                 name: "projection.database".into(),
-                class: ResourceClass::Network,
+                class: ResourceClass::Projection,
                 requested: BindingSpec::Projection {
                     guest_ip: String::new(),
                     guest_port: 0,
