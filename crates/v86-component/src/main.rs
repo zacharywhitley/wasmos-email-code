@@ -32,6 +32,7 @@ mod snapshot_provenance;
 mod snapshot_registry;
 mod snapshot_transport;
 mod restore_timing;
+mod attachment;
 mod disk;
 mod nic;
 mod session;
@@ -543,6 +544,36 @@ fn run_v86() {
         reg.prune(keep);
         let after = reg.list().len();
         eprintln!("v86 sessions: pruned {} → {} (kept {})", before, after, keep);
+        return;
+    }
+
+    // ---- Attachment commands (S3) ----
+
+    // V86_RESOLVE_ATTACHMENTS=1 resolves all attachments and reports.
+    // Combines disks and NICs into unified attachment manifest.
+    if std::env::var("V86_RESOLVE_ATTACHMENTS").is_ok() {
+        let mut manifest = attachment::AttachmentManifest::default();
+
+        // Gather disk attachments
+        let disk_reg = disk::DiskRegistry::open(&disk::DiskRegistry::default_path());
+        for d in disk_reg.list() {
+            manifest.attachments.push(attachment::from_disk(
+                d, attachment::ResolutionPolicy::Required,
+            ));
+        }
+
+        // Gather NIC attachments
+        let nic_reg = nic::NicRegistry::open(&nic::NicRegistry::default_path());
+        for n in nic_reg.list() {
+            manifest.attachments.push(attachment::from_nic(
+                n, attachment::ResolutionPolicy::Optional,
+            ));
+        }
+
+        let result = attachment::resolve_attachments(&mut manifest);
+        manifest.report();
+        result.report();
+        println!("{}", manifest.to_json());
         return;
     }
 
@@ -1629,6 +1660,78 @@ fn run_v86() {
                     let devices = volume_mount::enumerate_devices(&s.storage, &vol_reg);
                     volume_mount::report_devices(&devices);
                 }
+            }
+        }
+
+        // S3: Resolve all attachments before execution.
+        // Build unified attachment manifest from disk + NIC registries.
+        {
+            let mut att_manifest = attachment::AttachmentManifest::default();
+
+            // Disks from V86_DISK
+            if let Some(ref dp) = disk_path {
+                att_manifest.attachments.push(attachment::Attachment {
+                    resource_id: "disk-primary".into(),
+                    name: "primary".into(),
+                    class: attachment::ResourceClass::BlockStorage,
+                    binding: attachment::BindingSpec::BlockStorage {
+                        backing_path: dp.clone(),
+                        mode: "rw".into(),
+                    },
+                    policy: attachment::ResolutionPolicy::Required,
+                    state: attachment::BindingState::Unbound,
+                    guest_device: "sda".into(),
+                    error: None,
+                });
+            }
+            if let Ok(ref dp2) = std::env::var("V86_DISK2") {
+                att_manifest.attachments.push(attachment::Attachment {
+                    resource_id: "disk-secondary".into(),
+                    name: "secondary".into(),
+                    class: attachment::ResourceClass::BlockStorage,
+                    binding: attachment::BindingSpec::BlockStorage {
+                        backing_path: dp2.clone(),
+                        mode: "rw".into(),
+                    },
+                    policy: attachment::ResolutionPolicy::Optional,
+                    state: attachment::BindingState::Unbound,
+                    guest_device: "sdb".into(),
+                    error: None,
+                });
+            }
+
+            // NIC
+            let ne2k_backend = std::env::var("V86_NE2K_BRIDGE")
+                .unwrap_or_else(|_| "off".into());
+            att_manifest.attachments.push(attachment::Attachment {
+                resource_id: "nic-ne2k".into(),
+                name: "eth0".into(),
+                class: attachment::ResourceClass::Network,
+                binding: attachment::BindingSpec::Network {
+                    backend: ne2k_backend,
+                    bridge_ip: std::env::var("V86_NE2K_BRIDGE_IP")
+                        .unwrap_or_else(|_| "10.0.0.1".into()),
+                },
+                policy: attachment::ResolutionPolicy::BestEffort,
+                state: attachment::BindingState::Unbound,
+                guest_device: "eth0".into(),
+                error: None,
+            });
+
+            let resolve_result = attachment::resolve_attachments(&mut att_manifest);
+            if !quiet {
+                att_manifest.report();
+                resolve_result.report();
+            }
+            if resolve_result.blocked {
+                eprintln!("v86 resolve: BLOCKED — required attachments unresolved");
+                for a in &att_manifest.attachments {
+                    if a.state == attachment::BindingState::Failed {
+                        eprintln!("  FAILED: {} — {}", a.resource_id,
+                            a.error.as_deref().unwrap_or("unknown"));
+                    }
+                }
+                std::process::exit(1);
             }
         }
 
