@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 use crate::invoke::*;
+use crate::trust_compute::TrustEvaluation;
 
 // ----------------------------------------------------------------
 // Projection target
@@ -101,6 +102,12 @@ pub enum ProjectionFailure {
     ConfigurationError,
     /// Transport channel failure.
     TransportFailure,
+    /// Caller not authorized to invoke the endpoint.
+    Unauthorized,
+    /// Endpoint or component failed trust evaluation.
+    Untrusted,
+    /// Component integrity check failed (digest or signature mismatch).
+    VerificationFailed,
 }
 
 impl ProjectionFailure {
@@ -111,6 +118,9 @@ impl ProjectionFailure {
             Self::BackendError => "backend-error",
             Self::ConfigurationError => "configuration-error",
             Self::TransportFailure => "transport-failure",
+            Self::Unauthorized => "unauthorized",
+            Self::Untrusted => "untrusted",
+            Self::VerificationFailed => "verification-failed",
         }
     }
 }
@@ -124,6 +134,9 @@ pub fn map_compute_failure(status: InvocationStatus) -> Option<ProjectionFailure
         InvocationStatus::ExecutionError => Some(ProjectionFailure::BackendError),
         InvocationStatus::ContractViolation => Some(ProjectionFailure::ConfigurationError),
         InvocationStatus::TransportError => Some(ProjectionFailure::TransportFailure),
+        InvocationStatus::Unauthorized => Some(ProjectionFailure::Unauthorized),
+        InvocationStatus::Untrusted => Some(ProjectionFailure::Untrusted),
+        InvocationStatus::VerificationFailed => Some(ProjectionFailure::VerificationFailed),
     }
 }
 
@@ -143,6 +156,9 @@ pub struct ComposedInvocationRecord {
     pub guest_failure: Option<ProjectionFailure>,
     /// Correlation ID linking projection and invocation.
     pub correlation_id: String,
+    /// Trust evaluation result (if trust was evaluated).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust: Option<TrustEvaluation>,
 }
 
 impl ComposedInvocationRecord {
@@ -158,6 +174,24 @@ impl ComposedInvocationRecord {
             invocation,
             guest_failure,
             correlation_id: correlation_id.into(),
+            trust: None,
+        }
+    }
+
+    /// Build from projection + invocation + trust evaluation.
+    pub fn from_parts_with_trust(
+        projection: ComposedProjection,
+        invocation: ComputeInvocationRecord,
+        correlation_id: &str,
+        trust: TrustEvaluation,
+    ) -> Self {
+        let guest_failure = map_compute_failure(invocation.status);
+        Self {
+            projection,
+            invocation,
+            guest_failure,
+            correlation_id: correlation_id.into(),
+            trust: Some(trust),
         }
     }
 
@@ -169,6 +203,10 @@ impl ComposedInvocationRecord {
         lines.push(format!("projection: {}", self.projection.explain()));
         lines.push(String::new());
         lines.push(self.invocation.explain());
+        if let Some(ref trust_eval) = self.trust {
+            lines.push(String::new());
+            lines.push(trust_eval.explain());
+        }
         if let Some(ref failure) = self.guest_failure {
             lines.push(String::new());
             lines.push(format!("guest sees: {}", failure.name()));
@@ -274,6 +312,9 @@ mod tests {
         assert_eq!(map_compute_failure(InvocationStatus::ExecutionError), Some(ProjectionFailure::BackendError));
         assert_eq!(map_compute_failure(InvocationStatus::ContractViolation), Some(ProjectionFailure::ConfigurationError));
         assert_eq!(map_compute_failure(InvocationStatus::TransportError), Some(ProjectionFailure::TransportFailure));
+        assert_eq!(map_compute_failure(InvocationStatus::Unauthorized), Some(ProjectionFailure::Unauthorized));
+        assert_eq!(map_compute_failure(InvocationStatus::Untrusted), Some(ProjectionFailure::Untrusted));
+        assert_eq!(map_compute_failure(InvocationStatus::VerificationFailed), Some(ProjectionFailure::VerificationFailed));
     }
 
     #[test]
@@ -329,5 +370,66 @@ mod tests {
         let id2 = generate_correlation_id();
         assert_ne!(id1, id2);
         assert!(id1.starts_with("cor-"));
+    }
+
+    #[test]
+    fn trust_failure_maps_to_distinct_projections() {
+        // Each trust failure status maps to a distinct projection failure
+        let unauthorized = map_compute_failure(InvocationStatus::Unauthorized);
+        let untrusted = map_compute_failure(InvocationStatus::Untrusted);
+        let verify_failed = map_compute_failure(InvocationStatus::VerificationFailed);
+
+        assert_eq!(unauthorized, Some(ProjectionFailure::Unauthorized));
+        assert_eq!(untrusted, Some(ProjectionFailure::Untrusted));
+        assert_eq!(verify_failed, Some(ProjectionFailure::VerificationFailed));
+
+        // All three are distinct from each other
+        assert_ne!(unauthorized, untrusted);
+        assert_ne!(untrusted, verify_failed);
+        assert_ne!(unauthorized, verify_failed);
+    }
+
+    #[test]
+    fn composed_record_with_trust() {
+        use crate::trust_compute::*;
+
+        let proj = test_compute_projection();
+        let inv = test_invocation_record(InvocationStatus::Success);
+        let trust_eval = TrustEvaluation {
+            decision: TrustDecision::Allow,
+            policy: TrustPolicy::Strict,
+            reason: "fully verified".into(),
+            endpoint: Some(EndpointIdentity::verified("node-a", "abcdef123456", "ca-root")),
+            component: Some(ComponentIntegrity::fully_verified("sha256:abc", "signer-1", "sig")),
+        };
+        let record = ComposedInvocationRecord::from_parts_with_trust(
+            proj, inv, "cor-trust-001", trust_eval,
+        );
+        assert!(record.trust.is_some());
+        assert!(record.trust.as_ref().unwrap().decision.is_allowed());
+        assert!(record.guest_failure.is_none());
+    }
+
+    #[test]
+    fn explain_includes_trust_provenance() {
+        use crate::trust_compute::*;
+
+        let proj = test_compute_projection();
+        let inv = test_invocation_record(InvocationStatus::Untrusted);
+        let trust_eval = TrustEvaluation {
+            decision: TrustDecision::Deny,
+            policy: TrustPolicy::Strict,
+            reason: "endpoint has no verified identity".into(),
+            endpoint: Some(EndpointIdentity::unverified("cluster/primary")),
+            component: Some(ComponentIntegrity::unverified("sha256:abc")),
+        };
+        let record = ComposedInvocationRecord::from_parts_with_trust(
+            proj, inv, "cor-trust-002", trust_eval,
+        );
+        let explain = record.explain();
+        assert!(explain.contains("trust: deny"));
+        assert!(explain.contains("policy=strict"));
+        assert!(explain.contains("no verified identity"));
+        assert!(explain.contains("guest sees: untrusted"));
     }
 }

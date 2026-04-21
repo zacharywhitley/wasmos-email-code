@@ -37,6 +37,7 @@ mod compute;
 mod disk;
 mod invoke;
 mod compose;
+mod trust_compute;
 mod nic;
 mod resolve;
 mod session;

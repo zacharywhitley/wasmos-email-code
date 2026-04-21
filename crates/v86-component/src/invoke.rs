@@ -35,6 +35,12 @@ pub enum InvocationStatus {
     ContractViolation,
     /// Channel failure during request/response exchange.
     TransportError,
+    /// Caller is not authorized to invoke this endpoint.
+    Unauthorized,
+    /// Endpoint or component failed trust evaluation.
+    Untrusted,
+    /// Component integrity verification failed (digest/signature mismatch).
+    VerificationFailed,
 }
 
 impl InvocationStatus {
@@ -46,6 +52,9 @@ impl InvocationStatus {
             Self::ExecutionError => "execution-error",
             Self::ContractViolation => "contract-violation",
             Self::TransportError => "transport-error",
+            Self::Unauthorized => "unauthorized",
+            Self::Untrusted => "untrusted",
+            Self::VerificationFailed => "verification-failed",
         }
     }
 
@@ -62,6 +71,9 @@ impl InvocationStatus {
             Self::ExecutionError => "execution",
             Self::ContractViolation => "contract",
             Self::TransportError => "transport",
+            Self::Unauthorized => "trust",
+            Self::Untrusted => "trust",
+            Self::VerificationFailed => "trust",
         }
     }
 }
@@ -337,6 +349,21 @@ mod tests {
             InvocationStatus::ContractViolation, "unknown operation 'foo'", 0,
         );
         assert_eq!(contract.status.failure_layer(), "contract");
+
+        let unauthorized = ComputeInvocationOutcome::failure(
+            InvocationStatus::Unauthorized, "caller not authorized", 0,
+        );
+        assert_eq!(unauthorized.status.failure_layer(), "trust");
+
+        let untrusted = ComputeInvocationOutcome::failure(
+            InvocationStatus::Untrusted, "endpoint untrusted", 0,
+        );
+        assert_eq!(untrusted.status.failure_layer(), "trust");
+
+        let verify_failed = ComputeInvocationOutcome::failure(
+            InvocationStatus::VerificationFailed, "digest mismatch", 0,
+        );
+        assert_eq!(verify_failed.status.failure_layer(), "trust");
     }
 
     #[test]
