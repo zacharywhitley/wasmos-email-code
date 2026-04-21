@@ -1,11 +1,12 @@
 /**
- * W1.2 — WasmMachine browser app with session control.
+ * WasmMachine browser app with session control.
  *
- * Replaces single-shot demo.js with a multi-session interface.
  * Uses session-manager.js for Worker orchestration.
+ * Terminal rendering via pluggable backend (xterm.js or ghostty-web).
  */
 
 import * as sm from './session-manager.js'
+import { createBackend } from './terminal-backend.js'
 
 // ---- DOM refs ----
 const terminalContainer = document.getElementById('terminal-container')
@@ -15,31 +16,26 @@ const btnTerminate = document.getElementById('btn-terminate')
 const btnReset = document.getElementById('btn-reset')
 const statusEl = document.getElementById('status')
 
-let terminal = null
+let terminal = null  // DemoTerminalBackend instance
 let activeSessionId = null
 let detachFn = null
+let unsubInput = null
 let spinnerInterval = null
 const SPINNER_FRAMES = ['|', '/', '-', '\\']
 let spinnerIdx = 0
 
+// Terminal backend selection: 'auto', 'xterm', or 'ghostty'
+const TERMINAL_BACKEND = new URLSearchParams(window.location.search).get('terminal') || 'auto'
+
 // ---- Terminal ----
 
 async function setupTerminal() {
-  const { Terminal } = await import('https://cdn.jsdelivr.net/npm/xterm@5.3.0/+esm')
-  const { FitAddon } = await import('https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/+esm')
-  terminal = new Terminal({
-    cursorBlink: true, fontSize: 14,
-    fontFamily: '"JetBrains Mono", "Fira Code", monospace',
-    theme: { background: '#1a1a2e', foreground: '#e0e0e0', cursor: '#533483' },
-  })
-  const fitAddon = new FitAddon()
-  terminal.loadAddon(fitAddon)
-  terminal.open(terminalContainer)
-  fitAddon.fit()
-  window.addEventListener('resize', () => fitAddon.fit())
+  terminal = createBackend(TERMINAL_BACKEND)
+  await terminal.mount(terminalContainer)
+  console.log(`[demo] terminal backend: ${terminal.name}`)
 
   // Route keyboard input to active session
-  terminal.onData((data) => {
+  unsubInput = terminal.onInput((data) => {
     if (activeSessionId) {
       sm.sendInput(activeSessionId, data)
     }

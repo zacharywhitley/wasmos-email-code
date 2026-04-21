@@ -2,6 +2,7 @@
  * WasmMachine web demo — loads demo manifest, fetches snapshot
  * segments, and instantiates the v86 WASM component via loader.js.
  */
+import { createBackend } from './terminal-backend.js'
 
 const statusEl = document.getElementById('status')
 const logEl = document.getElementById('log')
@@ -21,20 +22,11 @@ function setStatus(msg) { statusEl.textContent = msg }
 // ---- Terminal ----
 
 async function setupTerminal() {
-  const { Terminal } = await import('https://cdn.jsdelivr.net/npm/xterm@5.3.0/+esm')
-  const { FitAddon } = await import('https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/+esm')
-  terminal = new Terminal({
-    cursorBlink: true, fontSize: 14,
-    fontFamily: '"JetBrains Mono", "Fira Code", monospace',
-    theme: { background: '#1a1a2e', foreground: '#e0e0e0', cursor: '#533483' },
-  })
-  const fitAddon = new FitAddon()
-  terminal.loadAddon(fitAddon)
-  terminal.open(document.getElementById('terminal-container'))
-  fitAddon.fit()
-  window.addEventListener('resize', () => fitAddon.fit())
+  const backendName = new URLSearchParams(window.location.search).get('terminal') || 'auto'
+  terminal = createBackend(backendName)
+  await terminal.mount(document.getElementById('terminal-container'))
   terminal.writeln('\x1b[1;36mWasmMachine\x1b[0m v0.1.0\r\n')
-  log('Terminal initialized')
+  log(`Terminal initialized (${terminal.name})`)
 }
 
 // ---- Manifest ----
@@ -286,7 +278,7 @@ async function instantiateComponent(opts, t0) {
 
   // Connect xterm.js input → stdin (via SAB or message).
   // No local echo — the guest kernel tty driver echoes via UART TX.
-  terminal.onData((data) => writeStdin(data))
+  terminal.onInput((data) => writeStdin(data))
 
   // Start the machine in the worker.  Pre-load stdin with a
   // newline so fd_read doesn't block (jco has no non-blocking IO).
