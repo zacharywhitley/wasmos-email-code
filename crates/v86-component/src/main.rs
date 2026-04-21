@@ -33,6 +33,7 @@ mod snapshot_registry;
 mod snapshot_transport;
 mod restore_timing;
 mod attachment;
+mod compute;
 mod disk;
 mod nic;
 mod resolve;
