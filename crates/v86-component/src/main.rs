@@ -40,6 +40,7 @@ mod compose;
 mod trust_compute;
 mod resilience;
 mod routing;
+mod scheduling;
 mod nic;
 mod resolve;
 mod session;
