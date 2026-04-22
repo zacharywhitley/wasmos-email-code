@@ -97,6 +97,116 @@ pub fn build(busybox: &[u8]) -> Vec<u8> {
     build_with_extras(busybox, &[])
 }
 
+/// Build initramfs with filesystem attachment content injected at
+/// arbitrary guest paths. This is the integration point for F1.0+
+/// filesystem attachments.
+///
+/// `fs_files` maps guest-absolute paths (e.g., "/mnt/config/app.conf")
+/// to file content. Directories are created automatically.
+pub fn build_with_filesystem(
+    busybox: &[u8],
+    extras: &[(&str, &[u8])],
+    fs_files: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Vec<u8> {
+    let extra_size: usize = extras.iter().map(|(_, d)| d.len()).sum();
+    let fs_size: usize = fs_files.values().map(|d| d.len()).sum();
+    let mut cpio = Vec::with_capacity(busybox.len() + extra_size + fs_size + 8192);
+
+    // Standard initramfs content
+    cpio_append_dir(&mut cpio, "dev", 0o755);
+    cpio_append_chardev(&mut cpio, "dev/null", 0o666, 1, 3);
+    cpio_append_chardev(&mut cpio, "dev/zero", 0o666, 1, 5);
+    cpio_append_chardev(&mut cpio, "dev/console", 0o600, 5, 1);
+    cpio_append_chardev(&mut cpio, "dev/tty", 0o666, 5, 0);
+    cpio_append_chardev(&mut cpio, "dev/ttyS0", 0o600, 4, 64);
+
+    cpio_append_dir(&mut cpio, "proc", 0o755);
+    cpio_append_dir(&mut cpio, "sys", 0o755);
+
+    cpio_append_dir(&mut cpio, "bin", 0o755);
+    cpio_append_file(&mut cpio, "bin/busybox", 0o100755, busybox);
+    for (name, data) in extras {
+        cpio_append_file(&mut cpio, &format!("bin/{}", name), 0o100755, data);
+    }
+
+    // Filesystem attachment content — inject at guest paths
+    // First, collect all directories that need to exist
+    let mut dirs_created = std::collections::BTreeSet::new();
+    for path in fs_files.keys() {
+        // Strip leading / for cpio (paths are relative to root)
+        let rel = path.trim_start_matches('/');
+        // Create all parent directories
+        let mut current = String::new();
+        for component in rel.split('/') {
+            if !current.is_empty() {
+                current.push('/');
+            }
+            current.push_str(component);
+            // Check if this is a parent dir (not the file itself)
+            if current != rel && !dirs_created.contains(&current) {
+                cpio_append_dir(&mut cpio, &current, 0o755);
+                dirs_created.insert(current.clone());
+            }
+        }
+    }
+
+    // Then, append all files
+    for (path, content) in fs_files {
+        let rel = path.trim_start_matches('/');
+        cpio_append_file(&mut cpio, rel, 0o100644, content);
+    }
+
+    cpio_append_file(&mut cpio, "init", 0o100755, INIT_SCRIPT);
+
+    cpio_append_trailer(&mut cpio);
+    cpio
+}
+
+/// Parse a cpio-newc archive and extract file names and sizes.
+/// Used for test verification of initramfs content.
+pub fn list_cpio_entries(data: &[u8]) -> Vec<(String, usize)> {
+    let mut entries = Vec::new();
+    let mut offset = 0;
+
+    while offset + 110 <= data.len() {
+        // Verify magic
+        if &data[offset..offset + 6] != b"070701" {
+            break;
+        }
+
+        // Parse fields from ASCII hex
+        let namesize = parse_hex(&data[offset + 94..offset + 102]) as usize;
+        let filesize = parse_hex(&data[offset + 54..offset + 62]) as usize;
+
+        // Name starts after 110-byte header
+        let name_start = offset + 110;
+        if name_start + namesize > data.len() { break; }
+
+        let name_bytes = &data[name_start..name_start + namesize - 1]; // exclude NUL
+        let name = String::from_utf8_lossy(name_bytes).to_string();
+
+        if name == "TRAILER!!!" { break; }
+
+        entries.push((name, filesize));
+
+        // Advance: header + name (padded) + data (padded)
+        let name_pad = align4(110 + namesize) - 110;
+        let data_pad = align4(filesize);
+        offset = offset + 110 + name_pad + data_pad;
+    }
+
+    entries
+}
+
+fn parse_hex(bytes: &[u8]) -> u32 {
+    let s = std::str::from_utf8(bytes).unwrap_or("0");
+    u32::from_str_radix(s, 16).unwrap_or(0)
+}
+
+fn align4(n: usize) -> usize {
+    (n + 3) & !3
+}
+
 // ---- cpio newc format ------------------------------------------------------
 //
 // 110-byte ASCII-hex header followed by the file name (NUL-terminated,

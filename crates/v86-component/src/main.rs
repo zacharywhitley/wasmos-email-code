@@ -46,6 +46,7 @@ mod adaptive;
 mod filesystem;
 mod fs_realize;
 mod fs_overlay;
+mod fs_guest;
 mod nic;
 mod resolve;
 mod session;
