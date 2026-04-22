@@ -48,6 +48,7 @@ mod fs_realize;
 mod fs_overlay;
 mod fs_guest;
 mod fs_sync;
+mod fs_compute;
 mod nic;
 mod resolve;
 mod session;
