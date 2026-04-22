@@ -41,6 +41,7 @@ mod trust_compute;
 mod resilience;
 mod routing;
 mod scheduling;
+mod observability;
 mod nic;
 mod resolve;
 mod session;
