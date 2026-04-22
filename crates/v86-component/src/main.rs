@@ -51,6 +51,7 @@ mod fs_sync;
 mod fs_compute;
 mod ipc;
 mod ipc_realize;
+mod ipc_compute;
 mod nic;
 mod resolve;
 mod session;
