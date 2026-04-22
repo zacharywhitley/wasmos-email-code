@@ -403,10 +403,20 @@ impl FailoverStrategy {
 
 /// Determine failover strategy based on trust policy and failure type.
 ///
-/// Strict mode fails closed on trust failures.
-/// Transport failures allow re-resolution.
-/// Contract/execution errors retry same (the endpoint isn't wrong,
-/// the invocation is).
+/// Doctrine:
+///   - Unreachable / TransportError → ReResolve
+///     The endpoint may have moved, rotated, or crashed. Re-resolution
+///     queries the pool for an alternate.
+///   - Timeout → RetrySame
+///     Timeout means the endpoint's identity is still valid — it responded
+///     (or at least accepted the connection). The issue is latency, not
+///     routing ambiguity. This is a deliberate choice: timeout is NOT
+///     treated as a rerouting trigger.
+///   - ExecutionError / ContractViolation → RetrySame
+///     The endpoint is reachable and identity-valid. The failure is in
+///     the invocation payload or component logic.
+///   - Trust failures in strict → FailClosed
+///     No recovery path. The endpoint was rejected by policy.
 pub fn failover_for_failure(
     status: InvocationStatus,
     trust_policy: TrustPolicy,
