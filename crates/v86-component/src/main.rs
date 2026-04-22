@@ -42,6 +42,7 @@ mod resilience;
 mod routing;
 mod scheduling;
 mod observability;
+mod adaptive;
 mod nic;
 mod resolve;
 mod session;
