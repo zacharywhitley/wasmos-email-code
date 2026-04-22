@@ -34,6 +34,8 @@ pub enum ResourceClass {
     Compute,
     /// Guest-visible hierarchical storage surface (F1).
     Filesystem,
+    /// Local inter-component coordination channel (I1).
+    Ipc,
 }
 
 impl ResourceClass {
@@ -44,6 +46,7 @@ impl ResourceClass {
             Self::Projection => "projection",
             Self::Compute => "compute",
             Self::Filesystem => "filesystem",
+            Self::Ipc => "ipc",
         }
     }
 
@@ -54,12 +57,17 @@ impl ResourceClass {
 
     /// Whether this class represents a live interaction surface.
     pub fn is_live(&self) -> bool {
-        matches!(self, Self::Network | Self::Projection | Self::Compute)
+        matches!(self, Self::Network | Self::Projection | Self::Compute | Self::Ipc)
     }
 
     /// Whether this class represents a hierarchical storage surface.
     pub fn is_hierarchical(&self) -> bool {
         matches!(self, Self::Filesystem)
+    }
+
+    /// Whether this class represents a local coordination surface.
+    pub fn is_local_channel(&self) -> bool {
+        matches!(self, Self::Ipc)
     }
 }
 
@@ -143,6 +151,24 @@ pub enum BindingSpec {
         #[serde(default)]
         create: bool,
     },
+    /// Local IPC channel — guest-visible local service endpoint (I1).
+    ///
+    /// Not network-routed. Not a file unless file semantics are intended.
+    /// A local coordination surface for service endpoints, control
+    /// sockets, and guest ↔ compute bridges.
+    Ipc {
+        /// Guest-visible endpoint path (e.g., "/run/control.sock").
+        endpoint: String,
+        /// Channel kind: "stream" or "message".
+        kind: String,
+        /// What backs this endpoint: "host-service", "compute", "synthetic".
+        target: String,
+        /// Target source (host socket path, compute attachment name, etc.).
+        target_source: String,
+        /// Channel mode: "request-response" or "raw-stream".
+        #[serde(default)]
+        mode: String,
+    },
     /// Projected service — guest TCP endpoint mapped to host service.
     /// S4.4: projections are first-class attachments.
     Projection {
@@ -163,6 +189,7 @@ impl BindingSpec {
             Self::BlockStorage { .. } => ResourceClass::BlockStorage,
             Self::Network { .. } => ResourceClass::Network,
             Self::Filesystem { .. } => ResourceClass::Filesystem,
+            Self::Ipc { .. } => ResourceClass::Ipc,
             Self::Projection { .. } => ResourceClass::Projection,
             Self::Compute { .. } => ResourceClass::Compute,
         }
@@ -176,6 +203,8 @@ impl BindingSpec {
                 format!("net:{} ({})", backend, bridge_ip),
             Self::Filesystem { backing, source, mount_point, mode, .. } =>
                 format!("fs:{} ({}) → {} ({})", backing, source, mount_point, mode),
+            Self::Ipc { endpoint, kind, target, target_source, mode } =>
+                format!("ipc:{} ({}:{}) → {} ({})", endpoint, kind, mode, target_source, target),
             Self::Compute { endpoint, component, interface, .. } => {
                 let iface = if interface.is_empty() { "" } else { interface.as_str() };
                 if iface.is_empty() {
@@ -403,6 +432,16 @@ pub fn apply_overrides(manifest: &mut AttachmentManifest, overrides: &str) {
                             _ => continue,
                         }
                     }
+                    BindingSpec::Ipc { ref mut endpoint, ref mut kind, ref mut target, ref mut target_source, ref mut mode } => {
+                        match field {
+                            "endpoint" => *endpoint = value.into(),
+                            "kind" => *kind = value.into(),
+                            "target" => *target = value.into(),
+                            "target_source" => *target_source = value.into(),
+                            "mode" => *mode = value.into(),
+                            _ => continue,
+                        }
+                    }
                     BindingSpec::Projection { ref mut guest_ip, ref mut guest_port, ref mut host_endpoint, ref mut protocol } => {
                         match field {
                             "guest_ip" => *guest_ip = value.into(),
@@ -475,6 +514,17 @@ pub fn resolve_attachments(manifest: &mut AttachmentManifest) -> ResolutionPlan 
                         }
                         _ => Ok(()),
                     }
+                } else {
+                    Ok(())
+                }
+            }
+            BindingSpec::Ipc { endpoint, kind, target, .. } => {
+                if endpoint.is_empty() {
+                    Err("IPC endpoint path is required".into())
+                } else if kind.is_empty() {
+                    Err("IPC channel kind is required".into())
+                } else if target.is_empty() {
+                    Err("IPC target type is required".into())
                 } else {
                     Ok(())
                 }
@@ -743,6 +793,36 @@ pub fn from_compute(
             component: component.into(),
             interface: interface.into(),
             config: std::collections::BTreeMap::new(),
+        },
+        policy,
+        state: BindingState::Unbound,
+        guest_device: String::new(),
+        error: None,
+        resolved: None,
+        realization: RealizationRequirement::None,
+        overridden: false,
+    }
+}
+
+/// Create an IPC attachment from specification.
+pub fn from_ipc(
+    name: &str,
+    endpoint: &str,
+    kind: &str,
+    target: &str,
+    target_source: &str,
+    policy: ResolutionPolicy,
+) -> Attachment {
+    Attachment {
+        resource_id: format!("ipc-{}", name),
+        name: format!("ipc.{}", name),
+        class: ResourceClass::Ipc,
+        requested: BindingSpec::Ipc {
+            endpoint: endpoint.into(),
+            kind: kind.into(),
+            target: target.into(),
+            target_source: target_source.into(),
+            mode: "raw-stream".into(),
         },
         policy,
         state: BindingState::Unbound,

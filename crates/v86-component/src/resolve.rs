@@ -309,6 +309,7 @@ fn is_empty_binding(spec: &BindingSpec) -> bool {
         BindingSpec::BlockStorage { backing_path, .. } => backing_path.is_empty(),
         BindingSpec::Network { backend, .. } => backend.is_empty(),
         BindingSpec::Filesystem { source, mount_point, .. } => source.is_empty() && mount_point.is_empty(),
+        BindingSpec::Ipc { endpoint, target_source, .. } => endpoint.is_empty() && target_source.is_empty(),
         BindingSpec::Projection { host_endpoint, .. } => host_endpoint.is_empty(),
         BindingSpec::Compute { endpoint, .. } => endpoint.is_empty(),
     }
@@ -345,6 +346,17 @@ fn validate_binding(spec: &BindingSpec, realization: RealizationRequirement) -> 
                 } else {
                     Err(format!("host directory not found: {}", source))
                 }
+            } else {
+                Ok(())
+            }
+        }
+        BindingSpec::Ipc { endpoint, kind, target, .. } => {
+            if endpoint.is_empty() {
+                Err("IPC endpoint path is required".into())
+            } else if kind.is_empty() {
+                Err("IPC channel kind is required".into())
+            } else if target.is_empty() {
+                Err("IPC target type is required".into())
             } else {
                 Ok(())
             }
