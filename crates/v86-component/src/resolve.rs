@@ -308,6 +308,7 @@ fn is_empty_binding(spec: &BindingSpec) -> bool {
     match spec {
         BindingSpec::BlockStorage { backing_path, .. } => backing_path.is_empty(),
         BindingSpec::Network { backend, .. } => backend.is_empty(),
+        BindingSpec::Filesystem { source, mount_point, .. } => source.is_empty() && mount_point.is_empty(),
         BindingSpec::Projection { host_endpoint, .. } => host_endpoint.is_empty(),
         BindingSpec::Compute { endpoint, .. } => endpoint.is_empty(),
     }
@@ -331,6 +332,23 @@ fn validate_binding(spec: &BindingSpec, realization: RealizationRequirement) -> 
             }
         }
         BindingSpec::Network { .. } => Ok(()),
+        BindingSpec::Filesystem { mount_point, backing, source, .. } => {
+            if mount_point.is_empty() {
+                Err("filesystem mount_point is required".into())
+            } else if backing.is_empty() {
+                Err("filesystem backing type is required".into())
+            } else if backing == "host-directory" && source.is_empty() {
+                Err("host-directory filesystem requires a source path".into())
+            } else if backing == "host-directory" && realization == RealizationRequirement::MustExist {
+                if std::path::Path::new(source).is_dir() {
+                    Ok(())
+                } else {
+                    Err(format!("host directory not found: {}", source))
+                }
+            } else {
+                Ok(())
+            }
+        }
         BindingSpec::Projection { guest_ip, guest_port, host_endpoint, .. } => {
             if guest_ip.starts_with("127.") {
                 Err(format!(

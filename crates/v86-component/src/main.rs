@@ -43,6 +43,7 @@ mod routing;
 mod scheduling;
 mod observability;
 mod adaptive;
+mod filesystem;
 mod nic;
 mod resolve;
 mod session;

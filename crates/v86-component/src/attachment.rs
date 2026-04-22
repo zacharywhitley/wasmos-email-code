@@ -30,8 +30,10 @@ pub enum ResourceClass {
     Network,
     /// External service projected into guest (S4).
     Projection,
-    /// External compute (future).
+    /// External compute (S5).
     Compute,
+    /// Guest-visible hierarchical storage surface (F1).
+    Filesystem,
 }
 
 impl ResourceClass {
@@ -41,17 +43,23 @@ impl ResourceClass {
             Self::Network => "network",
             Self::Projection => "projection",
             Self::Compute => "compute",
+            Self::Filesystem => "filesystem",
         }
     }
 
     /// Whether this class represents durable state.
     pub fn is_durable(&self) -> bool {
-        matches!(self, Self::BlockStorage)
+        matches!(self, Self::BlockStorage | Self::Filesystem)
     }
 
     /// Whether this class represents a live interaction surface.
     pub fn is_live(&self) -> bool {
         matches!(self, Self::Network | Self::Projection | Self::Compute)
+    }
+
+    /// Whether this class represents a hierarchical storage surface.
+    pub fn is_hierarchical(&self) -> bool {
+        matches!(self, Self::Filesystem)
     }
 }
 
@@ -117,6 +125,24 @@ pub enum BindingSpec {
         #[serde(default)]
         config: std::collections::BTreeMap<String, String>,
     },
+    /// Filesystem — guest-visible hierarchical storage surface (F1).
+    ///
+    /// Distinct from block storage: the guest sees a file hierarchy,
+    /// not a raw block device. Backing can be host directory, synthetic,
+    /// remote, or compute-provided.
+    Filesystem {
+        /// Backing type: "host-directory", "synthetic", "remote", "compute".
+        backing: String,
+        /// Source path or identifier (host path, alias, endpoint URL).
+        source: String,
+        /// Guest mountpoint (e.g., "/mnt/share", "/cfg").
+        mount_point: String,
+        /// Access mode: "ro" or "rw".
+        mode: String,
+        /// Whether to create the backing if it doesn't exist.
+        #[serde(default)]
+        create: bool,
+    },
     /// Projected service — guest TCP endpoint mapped to host service.
     /// S4.4: projections are first-class attachments.
     Projection {
@@ -136,6 +162,7 @@ impl BindingSpec {
         match self {
             Self::BlockStorage { .. } => ResourceClass::BlockStorage,
             Self::Network { .. } => ResourceClass::Network,
+            Self::Filesystem { .. } => ResourceClass::Filesystem,
             Self::Projection { .. } => ResourceClass::Projection,
             Self::Compute { .. } => ResourceClass::Compute,
         }
@@ -147,6 +174,8 @@ impl BindingSpec {
                 format!("block:{} ({})", backing_path, mode),
             Self::Network { backend, bridge_ip } =>
                 format!("net:{} ({})", backend, bridge_ip),
+            Self::Filesystem { backing, source, mount_point, mode, .. } =>
+                format!("fs:{} ({}) → {} ({})", backing, source, mount_point, mode),
             Self::Compute { endpoint, component, interface, .. } => {
                 let iface = if interface.is_empty() { "" } else { interface.as_str() };
                 if iface.is_empty() {
@@ -364,6 +393,16 @@ pub fn apply_overrides(manifest: &mut AttachmentManifest, overrides: &str) {
                             _ => { config.insert(field.into(), value.into()); }
                         }
                     }
+                    BindingSpec::Filesystem { ref mut backing, ref mut source, ref mut mount_point, ref mut mode, ref mut create } => {
+                        match field {
+                            "backing" => *backing = value.into(),
+                            "source" => *source = value.into(),
+                            "mount_point" => *mount_point = value.into(),
+                            "mode" => *mode = value.into(),
+                            "create" => *create = value == "true",
+                            _ => continue,
+                        }
+                    }
                     BindingSpec::Projection { ref mut guest_ip, ref mut guest_port, ref mut host_endpoint, ref mut protocol } => {
                         match field {
                             "guest_ip" => *guest_ip = value.into(),
@@ -418,6 +457,28 @@ pub fn resolve_attachments(manifest: &mut AttachmentManifest) -> ResolutionPlan 
                 }
             }
             BindingSpec::Network { .. } => Ok(()),
+            BindingSpec::Filesystem { mount_point, backing, source, .. } => {
+                if mount_point.is_empty() {
+                    Err("filesystem mount_point is required".into())
+                } else if backing.is_empty() {
+                    Err("filesystem backing type is required".into())
+                } else if backing == "host-directory" && source.is_empty() {
+                    Err("host-directory filesystem requires a source path".into())
+                } else if backing == "host-directory" {
+                    match attachment.realization {
+                        RealizationRequirement::MustExist => {
+                            if std::path::Path::new(source).is_dir() {
+                                Ok(())
+                            } else {
+                                Err(format!("host directory not found: {}", source))
+                            }
+                        }
+                        _ => Ok(()),
+                    }
+                } else {
+                    Ok(())
+                }
+            }
             BindingSpec::Projection { guest_ip, guest_port, host_endpoint, .. } => {
                 if guest_ip.starts_with("127.") {
                     Err(format!("loopback {} rejected as projection target", guest_ip))
@@ -682,6 +743,36 @@ pub fn from_compute(
             component: component.into(),
             interface: interface.into(),
             config: std::collections::BTreeMap::new(),
+        },
+        policy,
+        state: BindingState::Unbound,
+        guest_device: String::new(),
+        error: None,
+        resolved: None,
+        realization: RealizationRequirement::None,
+        overridden: false,
+    }
+}
+
+/// Create a filesystem attachment from specification.
+pub fn from_filesystem(
+    name: &str,
+    backing: &str,
+    source: &str,
+    mount_point: &str,
+    mode: &str,
+    policy: ResolutionPolicy,
+) -> Attachment {
+    Attachment {
+        resource_id: format!("fs-{}", name),
+        name: format!("filesystem.{}", name),
+        class: ResourceClass::Filesystem,
+        requested: BindingSpec::Filesystem {
+            backing: backing.into(),
+            source: source.into(),
+            mount_point: mount_point.into(),
+            mode: mode.into(),
+            create: false,
         },
         policy,
         state: BindingState::Unbound,
