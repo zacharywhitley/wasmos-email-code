@@ -694,6 +694,59 @@ pub fn profile_from_resources(
 }
 
 // ----------------------------------------------------------------
+// Profile registry
+// ----------------------------------------------------------------
+
+/// All named profiles available for kernel generation.
+pub fn all_named_profiles() -> Vec<KernelProfile> {
+    vec![
+        minimal_direct_root(),
+        debug_direct_root(),
+        storage_profile(),
+        network_profile(),
+    ]
+}
+
+/// Generate fragment for a named profile and return (profile, fragment, config_hash).
+pub fn generate_profile_fragment(profile: &KernelProfile) -> (String, String) {
+    let requirements = resolve_config_requirements(profile);
+    let fragment = synthesize_fragment(profile, &requirements);
+    let config_hash = blake3::hash(fragment.as_bytes()).to_hex().to_string();
+    (fragment, config_hash)
+}
+
+/// Materialize all named profile fragments to a directory.
+/// Returns a list of (profile_name, fragment_path, config_hash).
+pub fn materialize_all_fragments(
+    output_dir: &std::path::Path,
+) -> Vec<(String, String, String)> {
+    let _ = std::fs::create_dir_all(output_dir);
+    let mut results = Vec::new();
+
+    for profile in all_named_profiles() {
+        let (fragment, config_hash) = generate_profile_fragment(&profile);
+        let filename = format!("kernel-{}.fragment", profile.name);
+        let path = output_dir.join(&filename);
+        let _ = std::fs::write(&path, &fragment);
+
+        // Also write artifact metadata template
+        let artifact = build_artifact_metadata(
+            &profile, "6.8.12", "pending-build", &fragment,
+        );
+        let meta_path = output_dir.join(format!("kernel-{}.artifact.json", profile.name));
+        let _ = std::fs::write(&meta_path, artifact.to_json());
+
+        results.push((
+            profile.name.clone(),
+            path.to_string_lossy().into(),
+            config_hash,
+        ));
+    }
+
+    results
+}
+
+// ----------------------------------------------------------------
 // Tests
 // ----------------------------------------------------------------
 
@@ -977,5 +1030,79 @@ mod tests {
         assert!(explain.contains("network"));
         assert!(explain.contains("6.8.12"));
         assert!(explain.contains("net:       true"));
+    }
+
+    // -- K2: Fragment materialization --
+
+    #[test]
+    fn all_profiles_generate_valid_fragments() {
+        for profile in all_named_profiles() {
+            let (fragment, hash) = generate_profile_fragment(&profile);
+            assert!(!fragment.is_empty(), "empty fragment for {}", profile.name);
+            assert!(!hash.is_empty(), "empty hash for {}", profile.name);
+            assert!(
+                fragment.contains(&format!("profile: {}", profile.name)),
+                "fragment missing profile header for {}",
+                profile.name,
+            );
+            // Must contain arch and boot mode
+            assert!(fragment.contains("CONFIG_X86=y"));
+        }
+    }
+
+    #[test]
+    fn materialize_writes_fragment_files() {
+        let dir = std::env::temp_dir().join("v86-k2-materialize");
+        let _ = std::fs::remove_dir_all(&dir);
+        let results = materialize_all_fragments(&dir);
+
+        assert_eq!(results.len(), 4); // 4 named profiles
+        for (name, path, hash) in &results {
+            assert!(!name.is_empty());
+            assert!(!hash.is_empty());
+            // Fragment file exists
+            assert!(
+                std::path::Path::new(path).exists(),
+                "fragment file missing: {}",
+                path,
+            );
+            // Artifact metadata file exists
+            let meta_path = dir.join(format!("kernel-{}.artifact.json", name));
+            assert!(meta_path.exists(), "metadata missing for {}", name);
+            // Metadata is valid JSON
+            let meta_json = std::fs::read_to_string(&meta_path).unwrap();
+            let artifact: KernelArtifact = serde_json::from_str(&meta_json).unwrap();
+            assert_eq!(artifact.profile_name, *name);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn materialized_fragments_are_reproducible() {
+        let dir1 = std::env::temp_dir().join("v86-k2-repro-1");
+        let dir2 = std::env::temp_dir().join("v86-k2-repro-2");
+        let _ = std::fs::remove_dir_all(&dir1);
+        let _ = std::fs::remove_dir_all(&dir2);
+
+        let r1 = materialize_all_fragments(&dir1);
+        let r2 = materialize_all_fragments(&dir2);
+
+        // Same hashes
+        for i in 0..r1.len() {
+            assert_eq!(r1[i].0, r2[i].0); // name
+            assert_eq!(r1[i].2, r2[i].2); // hash
+        }
+
+        // Same file content
+        for (name, path1, _) in &r1 {
+            let path2 = dir2.join(format!("kernel-{}.fragment", name));
+            let c1 = std::fs::read_to_string(path1).unwrap();
+            let c2 = std::fs::read_to_string(&path2).unwrap();
+            assert_eq!(c1, c2, "fragment differs for {}", name);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir1);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 }
