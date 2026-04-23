@@ -18,7 +18,7 @@
 ///
 /// Every operation path must land in exactly one of these.
 /// No semantic collapse: trust/routing/timeout/execution are distinct.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum OperationOutcome {
     // -- Terminal success --
@@ -148,6 +148,16 @@ pub enum CancellationMode {
     BestEffort,
     /// Cancel is a no-op. Operation already reached terminal state.
     Noop,
+}
+
+impl CancellationMode {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::HardCancel => "hard-cancel",
+            Self::BestEffort => "best-effort",
+            Self::Noop => "noop",
+        }
+    }
 }
 
 /// Determine cancellation mode from the phase.
@@ -404,6 +414,97 @@ impl FairnessScope {
             Self::PerTenant => "per-request fairness within a tenant",
             Self::BestEffort => "any fairness guarantee",
         }
+    }
+}
+
+// ================================================================
+// Commitment boundary (canonical truth source)
+// ================================================================
+
+/// Canonical state of an operation's commitment boundary.
+///
+/// This is the single source of truth that failover, cancellation,
+/// retry suppression, and restore all depend on.
+///
+/// If multiple subsystems need to know whether effects have been
+/// committed, they query this — not independent booleans.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CommitmentState {
+    /// Whether any external effects have been emitted.
+    pub effects_emitted: bool,
+    /// The effect class declared for this operation.
+    pub effect_class: EffectClass,
+    /// The execution class declared for this operation.
+    pub execution_class: ExecutionClass,
+    /// The routing class declared for this operation.
+    pub routing_class: RoutingClass,
+    /// The durability class for the primary state surface.
+    pub durability_class: DurabilityClass,
+}
+
+impl CommitmentState {
+    pub fn new(
+        effect_class: EffectClass,
+        execution_class: ExecutionClass,
+        routing_class: RoutingClass,
+        durability_class: DurabilityClass,
+    ) -> Self {
+        Self {
+            effects_emitted: false,
+            effect_class,
+            execution_class,
+            routing_class,
+            durability_class,
+        }
+    }
+
+    /// Mark that external effects have occurred.
+    pub fn mark_effects_emitted(&mut self) {
+        self.effects_emitted = true;
+    }
+
+    /// Whether the operation has crossed its commitment boundary.
+    pub fn has_crossed_commitment_boundary(&self) -> bool {
+        self.effects_emitted
+    }
+
+    /// Whether failover is allowed given current commitment state.
+    pub fn allows_failover(&self) -> bool {
+        failover_allowed(self.routing_class, self.effects_emitted)
+    }
+
+    /// The cancellation mode given current state.
+    pub fn cancellation_mode(&self) -> CancellationMode {
+        if self.effects_emitted {
+            CancellationMode::BestEffort
+        } else {
+            CancellationMode::HardCancel
+        }
+    }
+
+    /// Whether automatic retry is allowed.
+    pub fn allows_auto_retry(&self) -> bool {
+        self.execution_class.allows_auto_retry()
+    }
+
+    /// The operation outcome for a cancellation at this point.
+    pub fn cancel_outcome(&self) -> OperationOutcome {
+        if self.effects_emitted {
+            OperationOutcome::PartiallyApplied
+        } else {
+            OperationOutcome::Canceled
+        }
+    }
+
+    pub fn explain(&self) -> String {
+        format!(
+            "commitment: effects={}, effect={}, exec={}, routing={}, durability={}",
+            self.effects_emitted,
+            self.effect_class.name(),
+            self.execution_class.name(),
+            self.routing_class.name(),
+            self.durability_class.name(),
+        )
     }
 }
 
@@ -761,5 +862,278 @@ mod tests {
             let _ = o.may_have_effects();
             let _ = o.is_pre_execution_rejection();
         }
+    }
+
+    // ================================================================
+    // Exhaustive coverage: every internal variant maps to a contract
+    // ================================================================
+    //
+    // These tests ensure that if a new variant is added to an internal
+    // enum, the Rust compiler forces a contract-mapping update.
+    // The mapping functions use explicit match arms (no wildcards),
+    // so adding a variant will cause a compile error.
+    //
+    // These tests verify the SEMANTIC coverage is also complete.
+
+    #[test]
+    fn every_admission_outcome_maps_to_contract() {
+        let all_admissions = [
+            AdmissionOutcome::Admitted,
+            AdmissionOutcome::Queued,
+            AdmissionOutcome::RejectedEndpointCapacity,
+            AdmissionOutcome::RejectedPoolCapacity,
+            AdmissionOutcome::RejectedGlobalCapacity,
+            AdmissionOutcome::RejectedQueueFull,
+            AdmissionOutcome::RejectedBudget,
+            AdmissionOutcome::ExpiredInQueue,
+        ];
+        for a in &all_admissions {
+            // Must not panic — every variant is handled
+            let _ = admission_to_outcome(*a);
+        }
+        // Non-terminal (Admitted, Queued) map to None
+        assert!(admission_to_outcome(AdmissionOutcome::Admitted).is_none());
+        assert!(admission_to_outcome(AdmissionOutcome::Queued).is_none());
+        // All rejections map to Some
+        assert!(admission_to_outcome(AdmissionOutcome::RejectedEndpointCapacity).is_some());
+        assert!(admission_to_outcome(AdmissionOutcome::RejectedPoolCapacity).is_some());
+        assert!(admission_to_outcome(AdmissionOutcome::RejectedGlobalCapacity).is_some());
+        assert!(admission_to_outcome(AdmissionOutcome::RejectedQueueFull).is_some());
+        assert!(admission_to_outcome(AdmissionOutcome::RejectedBudget).is_some());
+        assert!(admission_to_outcome(AdmissionOutcome::ExpiredInQueue).is_some());
+    }
+
+    #[test]
+    fn every_invocation_status_maps_to_contract() {
+        let all_statuses = [
+            InvocationStatus::Success,
+            InvocationStatus::Unreachable,
+            InvocationStatus::Timeout,
+            InvocationStatus::ExecutionError,
+            InvocationStatus::ContractViolation,
+            InvocationStatus::TransportError,
+            InvocationStatus::Unauthorized,
+            InvocationStatus::Untrusted,
+            InvocationStatus::VerificationFailed,
+        ];
+        for s in &all_statuses {
+            // Must not panic — every variant is handled
+            let outcome = invocation_to_outcome(*s);
+            // Every status produces a defined outcome
+            assert!(outcome.is_terminal());
+        }
+    }
+
+    #[test]
+    fn no_two_failure_classes_collapse_in_contract() {
+        // Trust failures → RejectedTrust
+        let trust_outcomes: std::collections::HashSet<_> = [
+            InvocationStatus::Unauthorized,
+            InvocationStatus::Untrusted,
+            InvocationStatus::VerificationFailed,
+        ].iter().map(|s| invocation_to_outcome(*s)).collect();
+        assert_eq!(trust_outcomes.len(), 1); // All map to RejectedTrust
+        assert!(trust_outcomes.contains(&OperationOutcome::RejectedTrust));
+
+        // Transport failures → FailedTerminal
+        let transport_outcomes: std::collections::HashSet<_> = [
+            InvocationStatus::Unreachable,
+            InvocationStatus::TransportError,
+        ].iter().map(|s| invocation_to_outcome(*s)).collect();
+        assert_eq!(transport_outcomes.len(), 1);
+        assert!(transport_outcomes.contains(&OperationOutcome::FailedTerminal));
+
+        // Trust and transport are DIFFERENT contract classes
+        assert_ne!(
+            invocation_to_outcome(InvocationStatus::Unauthorized),
+            invocation_to_outcome(InvocationStatus::Unreachable),
+        );
+
+        // Timeout is its own class
+        assert_ne!(
+            invocation_to_outcome(InvocationStatus::Timeout),
+            invocation_to_outcome(InvocationStatus::Unreachable),
+        );
+        assert_ne!(
+            invocation_to_outcome(InvocationStatus::Timeout),
+            invocation_to_outcome(InvocationStatus::Unauthorized),
+        );
+    }
+
+    // ================================================================
+    // Round-trip: internal → contract → operator surface
+    // ================================================================
+
+    #[test]
+    fn outcome_names_are_unique() {
+        let outcomes = [
+            OperationOutcome::Completed,
+            OperationOutcome::RejectedAdmission,
+            OperationOutcome::RejectedTrust,
+            OperationOutcome::RejectedRouting,
+            OperationOutcome::TimedOut,
+            OperationOutcome::FailedTerminal,
+            OperationOutcome::Canceled,
+            OperationOutcome::PartiallyApplied,
+            OperationOutcome::Quarantined,
+            OperationOutcome::Restored,
+        ];
+        let names: std::collections::HashSet<&str> =
+            outcomes.iter().map(|o| o.name()).collect();
+        assert_eq!(names.len(), outcomes.len(), "duplicate outcome names");
+    }
+
+    #[test]
+    fn contract_names_are_non_empty_and_kebab() {
+        // Every contract enum's name() must be non-empty, lowercase, kebab-case
+        let names: Vec<&str> = vec![
+            OperationOutcome::Completed.name(),
+            OperationOutcome::RejectedTrust.name(),
+            TransientState::Retrying.name(),
+            CancellationMode::HardCancel.name(),
+            ExecutionClass::Idempotent.name(),
+            EffectClass::ReadOnly.name(),
+            DurabilityClass::Durable.name(),
+            RoutingClass::Dynamic.name(),
+            FairnessScope::PerService.name(),
+        ];
+        for name in names {
+            assert!(!name.is_empty());
+            assert_eq!(name, name.to_lowercase(), "not lowercase: {}", name);
+            assert!(!name.contains(' '), "contains space: {}", name);
+        }
+    }
+
+    #[test]
+    fn round_trip_admission_rejection_to_operator_name() {
+        // Internal: RejectedPoolCapacity
+        // Contract: RejectedAdmission
+        // Operator name: "rejected-admission"
+        let internal = AdmissionOutcome::RejectedPoolCapacity;
+        let contract = admission_to_outcome(internal).unwrap();
+        let operator_name = contract.name();
+        assert_eq!(operator_name, "rejected-admission");
+    }
+
+    #[test]
+    fn round_trip_trust_failure_to_operator_name() {
+        let internal = InvocationStatus::Untrusted;
+        let contract = invocation_to_outcome(internal);
+        let operator_name = contract.name();
+        assert_eq!(operator_name, "rejected-trust");
+        // Verify distinction preserved
+        assert_ne!(operator_name, "failed-terminal");
+        assert_ne!(operator_name, "timed-out");
+    }
+
+    #[test]
+    fn round_trip_timeout_to_operator_name() {
+        let internal = InvocationStatus::Timeout;
+        let contract = invocation_to_outcome(internal);
+        assert_eq!(contract.name(), "timed-out");
+    }
+
+    // ================================================================
+    // Commitment boundary tests
+    // ================================================================
+
+    #[test]
+    fn commitment_state_before_effects() {
+        let state = CommitmentState::new(
+            EffectClass::MayPartiallyApply,
+            ExecutionClass::Idempotent,
+            RoutingClass::StickyRequired,
+            DurabilityClass::Durable,
+        );
+        assert!(!state.has_crossed_commitment_boundary());
+        assert!(state.allows_failover());
+        assert_eq!(state.cancellation_mode(), CancellationMode::HardCancel);
+        assert_eq!(state.cancel_outcome(), OperationOutcome::Canceled);
+        assert!(state.allows_auto_retry());
+    }
+
+    #[test]
+    fn commitment_state_after_effects() {
+        let mut state = CommitmentState::new(
+            EffectClass::MayPartiallyApply,
+            ExecutionClass::Idempotent,
+            RoutingClass::StickyRequired,
+            DurabilityClass::Durable,
+        );
+        state.mark_effects_emitted();
+
+        assert!(state.has_crossed_commitment_boundary());
+        assert!(!state.allows_failover()); // StickyRequired + effects = no failover
+        assert_eq!(state.cancellation_mode(), CancellationMode::BestEffort);
+        assert_eq!(state.cancel_outcome(), OperationOutcome::PartiallyApplied);
+    }
+
+    #[test]
+    fn commitment_state_dynamic_routing_allows_failover_after_effects() {
+        let mut state = CommitmentState::new(
+            EffectClass::MayPartiallyApply,
+            ExecutionClass::Idempotent,
+            RoutingClass::Dynamic,
+            DurabilityClass::Durable,
+        );
+        state.mark_effects_emitted();
+
+        // Dynamic allows failover even after effects
+        assert!(state.allows_failover());
+    }
+
+    #[test]
+    fn commitment_state_non_idempotent_suppresses_retry() {
+        let state = CommitmentState::new(
+            EffectClass::ExternallyCommitted,
+            ExecutionClass::NonIdempotent,
+            RoutingClass::Dynamic,
+            DurabilityClass::Ephemeral,
+        );
+        assert!(!state.allows_auto_retry());
+    }
+
+    #[test]
+    fn commitment_state_explain_readable() {
+        let state = CommitmentState::new(
+            EffectClass::AtomicBeforeCommit,
+            ExecutionClass::RetrySafe,
+            RoutingClass::StickyPreferred,
+            DurabilityClass::RehydratableControlPlane,
+        );
+        let explain = state.explain();
+        assert!(explain.contains("effects=false"));
+        assert!(explain.contains("atomic-before-commit"));
+        assert!(explain.contains("retry-safe"));
+        assert!(explain.contains("sticky-preferred"));
+        assert!(explain.contains("rehydratable-control-plane"));
+    }
+
+    // ================================================================
+    // Subsystem alignment verification
+    // ================================================================
+
+    #[test]
+    fn failover_cancellation_retry_agree_on_commitment() {
+        // The key invariant: all three systems use the same commitment
+        // state to make decisions, so they cannot disagree.
+        let mut state = CommitmentState::new(
+            EffectClass::MayPartiallyApply,
+            ExecutionClass::RetrySafe,
+            RoutingClass::StickyRequired,
+            DurabilityClass::Durable,
+        );
+
+        // Before effects: all three are permissive
+        assert!(state.allows_failover());
+        assert_eq!(state.cancellation_mode(), CancellationMode::HardCancel);
+        assert!(state.allows_auto_retry());
+
+        // After effects: failover blocked, cancel becomes best-effort
+        state.mark_effects_emitted();
+        assert!(!state.allows_failover());
+        assert_eq!(state.cancellation_mode(), CancellationMode::BestEffort);
+        // Retry still allowed (RetrySafe class)
+        assert!(state.allows_auto_retry());
     }
 }
