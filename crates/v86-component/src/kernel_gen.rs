@@ -290,7 +290,9 @@ pub fn resolve_config_requirements(profile: &KernelProfile) -> BTreeMap<String, 
     config.insert("CONFIG_BINFMT_ELF".into(), "y".into());
     config.insert("CONFIG_BINFMT_SCRIPT".into(), "y".into());
     config.insert("CONFIG_EXPERT".into(), "y".into());
-    config.insert("CONFIG_EMBEDDED".into(), "y".into());
+    // Note: CONFIG_EMBEDDED depends on EXPERT and may not be selectable
+    // independently in allnoconfig mode. It only controls kconfig
+    // option visibility, not kernel build output.
     config.insert("CONFIG_KERNEL_GZIP".into(), "y".into());
 
     // Single CPU (snapshot-safe)

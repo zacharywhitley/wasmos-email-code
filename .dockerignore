@@ -1,0 +1,6 @@
+# Ignore everything except what the kernel build needs
+*
+!docker/
+!assets/kernel-fragments/
+!scripts/kernel-build-k2.sh
+!scripts/kernel-gen-fragments.sh
