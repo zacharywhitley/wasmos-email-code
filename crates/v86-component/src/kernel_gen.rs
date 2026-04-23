@@ -369,11 +369,14 @@ pub fn resolve_config_requirements(profile: &KernelProfile) -> BTreeMap<String, 
     }
 
     // NE2K PCI NIC
+    // Dependency chain: NETDEVICES → ETHERNET → NET_VENDOR_NATSEMI
+    //   → NET_VENDOR_8390 → NE2K_PCI (+ depends on PCI)
     if profile.device_surface.ne2k_pci {
         config.insert("CONFIG_PCI".into(), "y".into());
         config.insert("CONFIG_NET".into(), "y".into());
         config.insert("CONFIG_NETDEVICES".into(), "y".into());
         config.insert("CONFIG_ETHERNET".into(), "y".into());
+        config.insert("CONFIG_NET_VENDOR_NATSEMI".into(), "y".into());
         config.insert("CONFIG_NET_VENDOR_8390".into(), "y".into());
         config.insert("CONFIG_NE2K_PCI".into(), "y".into());
     }
