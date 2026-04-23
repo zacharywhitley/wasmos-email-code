@@ -261,8 +261,9 @@ async function callAnthropic(messages, apiKey) {
       "anthropic-version": "2023-06-01",
     },
     body: JSON.stringify({
-      model: "claude-sonnet-4-20250514",
+      model: "claude-sonnet-4-6",
       max_tokens: 8096,
+      system: "You are an agent running inside a WasmMachine sandbox. Your workspace is mounted at /workspace. All file paths should use /workspace as the root. You can read, write, and list files in /workspace. You can execute bash commands which run in the workspace directory. Be concise.",
       tools: TOOLS,
       messages,
     }),
