@@ -1,128 +1,259 @@
 /**
- * WasmMachine Agent Component
+ * WasmMachine Agent Component v0.2.0
  *
- * A wasip2 component that runs an agentic loop:
- *   1. Calls the Anthropic API (via WASI HTTP / fetch)
- *   2. Processes tool-use responses
- *   3. Executes tools through projected capabilities
- *   4. Returns results to the API
+ * A wasip2 component running an agentic loop inside the sandbox.
+ * All external effects mediated through WASI capabilities.
  *
- * This is the agent runtime that runs INSIDE the WasmMachine sandbox.
- * All external effects are mediated through WASI capabilities.
+ * Capabilities used:
+ *   - wasi:filesystem  → workspace read/write, config loading
+ *   - wasi:http (fetch) → Anthropic API calls
+ *   - Shared filesystem IPC → bash command execution
  */
 
-// The agent's tool definitions — what it can do inside the sandbox
+import * as fsPreopens from "wasi:filesystem/preopens@0.2.0";
+
+// ================================================================
+// WASI Filesystem helpers
+// ================================================================
+
+function getPreopen(mountPath) {
+  const dirs = fsPreopens.getDirectories();
+  for (const [desc, path] of dirs) {
+    if (path === mountPath) return desc;
+  }
+  return null;
+}
+
+function readFile(fullPath) {
+  // Parse mount point from path: /workspace/foo → mount=/workspace, rel=foo
+  const dirs = fsPreopens.getDirectories();
+  for (const [desc, mountPath] of dirs) {
+    if (fullPath === mountPath || fullPath.startsWith(mountPath + "/")) {
+      const relPath = fullPath === mountPath ? "." : fullPath.slice(mountPath.length + 1);
+      if (relPath === "." || relPath === "") return null;
+      try {
+        const fd = desc.openAt({}, relPath, {}, { read: true });
+        const stat = fd.stat();
+        const size = Number(stat.size);
+        if (size === 0) return "";
+        const [data] = fd.read(size + 1, 0n);
+        return new TextDecoder().decode(new Uint8Array(data));
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function writeFile(fullPath, content) {
+  const dirs = fsPreopens.getDirectories();
+  for (const [desc, mountPath] of dirs) {
+    if (fullPath.startsWith(mountPath + "/")) {
+      const relPath = fullPath.slice(mountPath.length + 1);
+      try {
+        const fd = desc.openAt(
+          {}, relPath,
+          { create: true, truncate: true },
+          { write: true },
+        );
+        fd.write(new TextEncoder().encode(content), 0n);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+  return false;
+}
+
+function listDirectory(fullPath) {
+  const dirs = fsPreopens.getDirectories();
+  for (const [desc, mountPath] of dirs) {
+    if (fullPath === mountPath || fullPath.startsWith(mountPath + "/")) {
+      const relPath = fullPath === mountPath ? "." : fullPath.slice(mountPath.length + 1);
+      try {
+        let target = desc;
+        if (relPath !== ".") {
+          target = desc.openAt({}, relPath, { directory: true }, { read: true });
+        }
+        const stream = target.readDirectory();
+        const entries = [];
+        try {
+          while (true) {
+            const entry = stream.readDirectoryEntry();
+            if (!entry) break;
+            entries.push(entry.name + (entry.type === "directory" ? "/" : ""));
+          }
+        } catch {}
+        return entries;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function fileExists(fullPath) {
+  return readFile(fullPath) !== null;
+}
+
+function removeFile(fullPath) {
+  const dirs = fsPreopens.getDirectories();
+  for (const [desc, mountPath] of dirs) {
+    if (fullPath.startsWith(mountPath + "/")) {
+      const relPath = fullPath.slice(mountPath.length + 1);
+      try {
+        desc.unlinkFileAt(relPath);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+  return false;
+}
+
+// ================================================================
+// Tool definitions
+// ================================================================
+
 const TOOLS = [
   {
     name: "bash",
-    description: "Execute a bash command in the sandbox",
+    description: "Execute a bash command in the sandbox workspace.",
     input_schema: {
       type: "object",
       properties: {
-        command: { type: "string", description: "The command to execute" }
+        command: { type: "string", description: "The bash command to execute" },
       },
-      required: ["command"]
-    }
+      required: ["command"],
+    },
   },
   {
     name: "read_file",
-    description: "Read a file from the workspace",
+    description: "Read the contents of a file.",
     input_schema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Path to the file" }
+        path: { type: "string", description: "Absolute path to the file" },
       },
-      required: ["path"]
-    }
+      required: ["path"],
+    },
   },
   {
     name: "write_file",
-    description: "Write content to a file in the workspace",
+    description: "Write content to a file. Creates it if it doesn't exist.",
     input_schema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Path to the file" },
-        content: { type: "string", description: "Content to write" }
+        path: { type: "string", description: "Absolute path" },
+        content: { type: "string", description: "Content to write" },
       },
-      required: ["path", "content"]
-    }
+      required: ["path", "content"],
+    },
   },
   {
     name: "list_files",
-    description: "List files in a directory",
+    description: "List files and directories at a path.",
     input_schema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Directory path" }
+        path: { type: "string", description: "Directory path to list" },
       },
-      required: ["path"]
-    }
-  }
+      required: ["path"],
+    },
+  },
 ];
 
-/**
- * Execute a tool call. In the full WasmMachine model, bash execution
- * would go through an IPC projection. For the initial prototype,
- * file operations use WASI filesystem directly.
- */
+// ================================================================
+// Tool execution
+// ================================================================
+
 function executeTool(name, input) {
   try {
     switch (name) {
       case "read_file": {
-        // WASI filesystem — reads from the projected workspace
-        const content = readFileSync(input.path);
-        return { success: true, output: content };
+        const content = readFile(input.path);
+        if (content === null) return { ok: false, output: `File not found: ${input.path}` };
+        return { ok: true, output: content };
       }
       case "write_file": {
-        writeFileSync(input.path, input.content);
-        return { success: true, output: `Wrote ${input.content.length} bytes to ${input.path}` };
+        if (writeFile(input.path, input.content))
+          return { ok: true, output: `Wrote ${input.content.length} bytes to ${input.path}` };
+        return { ok: false, output: `Write failed: ${input.path}` };
       }
       case "list_files": {
-        const entries = listDir(input.path);
-        return { success: true, output: entries.join("\n") };
+        const entries = listDirectory(input.path);
+        if (!entries) return { ok: false, output: `Not found: ${input.path}` };
+        return { ok: true, output: entries.join("\n") };
       }
-      case "bash": {
-        // In the full model, this goes through IPC projection
-        // For now, return a placeholder
-        return {
-          success: false,
-          output: "bash execution requires IPC projection (not yet wired)"
-        };
-      }
+      case "bash":
+        return executeBash(input);
       default:
-        return { success: false, output: `Unknown tool: ${name}` };
+        return { ok: false, output: `Unknown tool: ${name}` };
     }
   } catch (e) {
-    return { success: false, output: `Error: ${e.message || e}` };
+    return { ok: false, output: `Error: ${e.message || e}` };
   }
 }
 
 /**
- * WASI filesystem helpers.
- * These work when running as a wasip2 component with filesystem access.
- * In the ComponentizeJS environment, we use the standard Web APIs
- * where available, falling back to WASI-specific APIs.
+ * Execute bash via IPC file protocol.
+ *
+ * 1. Write command to /run/wasm/ipc/cmd
+ * 2. Write "1" to /run/wasm/ipc/ready
+ * 3. Poll for /run/wasm/ipc/done
+ * 4. Read stdout/stderr/exit
+ * 5. Clean up
  */
-function readFileSync(path) {
-  // ComponentizeJS doesn't provide Node.js fs module
-  // File I/O will be handled through the WIT interface
-  throw new Error("File I/O requires WIT filesystem bindings");
+function executeBash(input) {
+  const ipc = "/run/wasm/ipc";
+
+  if (!writeFile(`${ipc}/cmd`, input.command)) {
+    return { ok: false, output: "IPC unavailable — no bash execution in this environment" };
+  }
+
+  writeFile(`${ipc}/ready`, "1");
+
+  // Poll for completion
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    if (readFile(`${ipc}/done`) !== null) break;
+    // Busy-wait ~50ms
+    const t = Date.now();
+    while (Date.now() - t < 50) {}
+  }
+
+  if (readFile(`${ipc}/done`) === null) {
+    removeFile(`${ipc}/ready`);
+    removeFile(`${ipc}/cmd`);
+    return { ok: false, output: "Bash timeout (30s)" };
+  }
+
+  const stdout = readFile(`${ipc}/stdout`) || "";
+  const stderr = readFile(`${ipc}/stderr`) || "";
+  const exitCode = parseInt(readFile(`${ipc}/exit`) || "1", 10);
+
+  // Clean up
+  removeFile(`${ipc}/done`);
+  removeFile(`${ipc}/ready`);
+  removeFile(`${ipc}/cmd`);
+  removeFile(`${ipc}/stdout`);
+  removeFile(`${ipc}/stderr`);
+  removeFile(`${ipc}/exit`);
+
+  const output = stdout + (stderr ? `\nSTDERR:\n${stderr}` : "");
+  return { ok: exitCode === 0, output };
 }
 
-function writeFileSync(path, content) {
-  throw new Error("File I/O requires WIT filesystem bindings");
-}
+// ================================================================
+// Anthropic API
+// ================================================================
 
-function listDir(path) {
-  throw new Error("Directory listing requires WIT filesystem bindings");
-}
-
-/**
- * Call the Anthropic API.
- * Uses fetch() which ComponentizeJS provides via WASI HTTP.
- */
-async function callAnthropic(messages, apiKey, model = "claude-sonnet-4-20250514") {
-  const response = await fetch("https://api.anthropic.com/v1/messages", {
+async function callAnthropic(messages, apiKey) {
+  const resp = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -130,124 +261,86 @@ async function callAnthropic(messages, apiKey, model = "claude-sonnet-4-20250514
       "anthropic-version": "2023-06-01",
     },
     body: JSON.stringify({
-      model,
+      model: "claude-sonnet-4-20250514",
       max_tokens: 8096,
       tools: TOOLS,
       messages,
     }),
   });
 
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`Anthropic API error ${response.status}: ${text}`);
+  if (!resp.ok) {
+    const text = await resp.text();
+    throw new Error(`API ${resp.status}: ${text}`);
   }
-
-  return await response.json();
+  return await resp.json();
 }
 
-/**
- * Run the agent loop.
- *
- * 1. Send prompt to Anthropic API
- * 2. If response contains tool_use, execute tools
- * 3. Send tool results back
- * 4. Repeat until no more tool_use
- * 5. Return final text response
- */
-async function runAgent(prompt, apiKey, options = {}) {
-  const model = options.model || "claude-sonnet-4-20250514";
-  const maxTurns = options.maxTurns || 20;
+// ================================================================
+// Agent loop
+// ================================================================
 
+async function runAgent(prompt, apiKey) {
   const messages = [{ role: "user", content: prompt }];
-  let turn = 0;
+  const maxTurns = 30;
 
-  while (turn < maxTurns) {
-    turn++;
-    console.log(`[agent] turn ${turn}/${maxTurns}`);
+  for (let turn = 1; turn <= maxTurns; turn++) {
+    console.error(`[agent] turn ${turn}`);
 
-    const response = await callAnthropic(messages, apiKey, model);
+    const response = await callAnthropic(messages, apiKey);
 
-    // Check if response contains tool use
-    const toolUseBlocks = (response.content || []).filter(
-      (block) => block.type === "tool_use"
-    );
-    const textBlocks = (response.content || []).filter(
-      (block) => block.type === "text"
-    );
+    const toolUses = (response.content || []).filter((b) => b.type === "tool_use");
+    const texts = (response.content || []).filter((b) => b.type === "text");
 
-    // Print any text output
-    for (const block of textBlocks) {
-      console.log(`[agent] ${block.text}`);
+    for (const t of texts) console.log(t.text);
+
+    if (toolUses.length === 0 || response.stop_reason === "end_turn") {
+      return { turns: turn, stop: response.stop_reason };
     }
 
-    if (toolUseBlocks.length === 0 || response.stop_reason === "end_turn") {
-      // No more tool use — we're done
-      const finalText = textBlocks.map((b) => b.text).join("\n");
-      return {
-        text: finalText,
-        turns: turn,
-        stop_reason: response.stop_reason,
-      };
-    }
-
-    // Execute tools and collect results
     messages.push({ role: "assistant", content: response.content });
 
-    const toolResults = [];
-    for (const toolUse of toolUseBlocks) {
-      console.log(`[agent] tool: ${toolUse.name}(${JSON.stringify(toolUse.input)})`);
-      const result = executeTool(toolUse.name, toolUse.input);
-      console.log(`[agent] result: ${result.success ? "ok" : "error"}`);
-      toolResults.push({
+    const results = [];
+    for (const tu of toolUses) {
+      console.error(`[agent] ${tu.name}: ${JSON.stringify(tu.input).slice(0, 120)}`);
+      const r = executeTool(tu.name, tu.input);
+      console.error(`[agent] → ${r.ok ? "ok" : "err"}: ${r.output.slice(0, 200)}`);
+      results.push({
         type: "tool_result",
-        tool_use_id: toolUse.id,
-        content: result.output,
-        is_error: !result.success,
+        tool_use_id: tu.id,
+        content: r.output,
+        is_error: !r.ok,
       });
     }
-
-    messages.push({ role: "user", content: toolResults });
+    messages.push({ role: "user", content: results });
   }
-
-  return {
-    text: "[agent] max turns reached",
-    turns: turn,
-    stop_reason: "max_turns",
-  };
+  return { turns: maxTurns, stop: "max_turns" };
 }
 
-// Export for ComponentizeJS / direct use
-export { runAgent, executeTool, TOOLS, callAnthropic };
+// ================================================================
+// Entry point
+// ================================================================
 
-/**
- * WASI CLI command world requires a `run` export.
- * This is the entry point when running as a wasip2 component.
- */
 export const run = {
-  run() {
-    // Get API key and prompt from environment
-    // In WASI, environment variables are provided by the host
-    const apiKey = typeof process !== "undefined"
-      ? process.env?.ANTHROPIC_API_KEY
-      : undefined;
+  async run() {
+    console.error("[agent] WasmMachine Agent v0.2.0");
 
+    // Load API key from projected config
+    const apiKey = (readFile("/run/wasm/api-key") || "").trim();
     if (!apiKey) {
-      console.error("[agent] ANTHROPIC_API_KEY not set");
+      console.error("[agent] No API key at /run/wasm/api-key");
       return;
     }
+    console.error("[agent] API key loaded");
 
-    const prompt = (typeof process !== "undefined" && process.argv?.length > 1)
-      ? process.argv.slice(1).join(" ")
-      : "What files are in the current directory?";
+    // Load prompt
+    const prompt = (readFile("/run/wasm/prompt") || "List files in /workspace").trim();
+    console.error("[agent] prompt: " + prompt.slice(0, 100));
 
-    console.log("[agent] starting with prompt:", prompt);
-
-    runAgent(prompt, apiKey)
-      .then((result) => {
-        console.log("\n=== Agent Result ===");
-        console.log(result.text);
-        console.log(`(${result.turns} turns, stop: ${result.stop_reason})`);
-      })
-      .catch((e) => console.error("[agent] error:", e));
+    try {
+      const result = await runAgent(prompt, apiKey);
+      console.error(`[agent] done: ${result.turns} turns, stop=${result.stop}`);
+    } catch (e) {
+      console.error("[agent] fatal:", e.message || e);
+    }
   },
 };
