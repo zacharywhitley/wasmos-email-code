@@ -55,6 +55,7 @@ mod ipc_compute;
 mod integration_tests;
 mod x2_tests;
 mod contracts;
+mod kernel_gen;
 mod nic;
 mod resolve;
 mod session;
