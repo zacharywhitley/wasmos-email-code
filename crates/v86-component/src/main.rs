@@ -54,6 +54,7 @@ mod ipc_realize;
 mod ipc_compute;
 mod integration_tests;
 mod x2_tests;
+mod contracts;
 mod nic;
 mod resolve;
 mod session;
