@@ -1,0 +1,16 @@
+{
+  "profile_name": "storage",
+  "kernel_version": "6.8.12",
+  "source_identity": "kernel.org/linux-6.8.12.tar.xz",
+  "fragment_hash": "f3522f814a163508",
+  "final_config_hash": "b4b6412c27162129",
+  "artifact_path": "artifacts/kernels/storage/6.8.12/f3522f814a163508/bzImage",
+  "artifact_size": 1671680,
+  "build_timestamp": "2026-04-23T16:09:55Z",
+  "build_host": "aarch64-linux-docker",
+  "cross_compile": "i686-linux-gnu-",
+  "networking": false,
+  "modules": false,
+  "block_ata": true,
+  "ne2k_pci": false
+}

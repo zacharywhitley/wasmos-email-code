@@ -1,0 +1,16 @@
+{
+  "profile_name": "minimal-direct-root",
+  "kernel_version": "6.8.12",
+  "source_identity": "kernel.org/linux-6.8.12.tar.xz",
+  "fragment_hash": "17bf2d25ae27c920",
+  "final_config_hash": "8b33b3df8d472020",
+  "artifact_path": "artifacts/kernels/minimal-direct-root/6.8.12/17bf2d25ae27c920/bzImage",
+  "artifact_size": 1200640,
+  "build_timestamp": "2026-04-23T16:11:28Z",
+  "build_host": "aarch64-linux-docker",
+  "cross_compile": "i686-linux-gnu-",
+  "networking": false,
+  "modules": false,
+  "block_ata": false,
+  "ne2k_pci": false
+}

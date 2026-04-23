@@ -1,0 +1,16 @@
+{
+  "profile_name": "network",
+  "kernel_version": "6.8.12",
+  "source_identity": "kernel.org/linux-6.8.12.tar.xz",
+  "fragment_hash": "198bbe082a204422",
+  "final_config_hash": "c9f3bb9128506390",
+  "artifact_path": "artifacts/kernels/network/6.8.12/198bbe082a204422/bzImage",
+  "artifact_size": 2232832,
+  "build_timestamp": "2026-04-23T16:16:19Z",
+  "build_host": "aarch64-linux-docker",
+  "cross_compile": "i686-linux-gnu-",
+  "networking": true,
+  "modules": false,
+  "block_ata": true,
+  "ne2k_pci": true
+}
