@@ -87,6 +87,48 @@ exec zig cc -target x86-linux-gnu "$@"
 ZIGCC
 chmod +x "$WRAPPER_DIR/i386-linux-gcc"
 
+# Provide elf.h for host tools on macOS (sorttable needs it).
+# Copy musl's self-contained elf.h into an isolated include dir
+# so it doesn't pollute other headers (sys/types.h etc.).
+MUSL_ELF=$(find "$(dirname "$(which zig)")/../" -path "*/libc/musl/include/elf.h" 2>/dev/null | head -1)
+if [[ -n "$MUSL_ELF" ]]; then
+    mkdir -p "$WRAPPER_DIR/include"
+    # Copy musl's elf.h (self-contained, only needs stdint.h)
+    cp "$MUSL_ELF" "$WRAPPER_DIR/include/elf.h"
+    # Create minimal byteswap.h stub for macOS
+    cat > "$WRAPPER_DIR/include/byteswap.h" << 'BSWAP'
+#ifndef _BYTESWAP_H
+#define _BYTESWAP_H
+#include <libkern/OSByteOrder.h>
+#define bswap_16(x) OSSwapInt16(x)
+#define bswap_32(x) OSSwapInt32(x)
+#define bswap_64(x) OSSwapInt64(x)
+#endif
+BSWAP
+    # Create minimal endian.h stub for macOS
+    cat > "$WRAPPER_DIR/include/endian.h" << 'ENDIAN'
+#ifndef _ENDIAN_H
+#define _ENDIAN_H
+#include <machine/endian.h>
+#define __BYTE_ORDER BYTE_ORDER
+#define __BIG_ENDIAN BIG_ENDIAN
+#define __LITTLE_ENDIAN LITTLE_ENDIAN
+#define be16toh(x) OSSwapBigToHostInt16(x)
+#define be32toh(x) OSSwapBigToHostInt32(x)
+#define be64toh(x) OSSwapBigToHostInt64(x)
+#define le16toh(x) OSSwapLittleToHostInt16(x)
+#define le32toh(x) OSSwapLittleToHostInt32(x)
+#define le64toh(x) OSSwapLittleToHostInt64(x)
+#include <libkern/OSByteOrder.h>
+#endif
+ENDIAN
+    HOST_ELF_FLAGS="-I$WRAPPER_DIR/include"
+    echo "  headers:  $WRAPPER_DIR/include/ (elf.h + macOS stubs)"
+else
+    HOST_ELF_FLAGS=""
+    echo "  elf.h:    not found (sorttable may fail)"
+fi
+
 export PATH="$WRAPPER_DIR:$PATH"
 
 # ---- Detect GNU Make ----
@@ -98,11 +140,10 @@ fi
 # ---- Configure ----
 cd "$LINUX_DIR"
 
-# Clean stale compiled host tools (may have been built for wrong arch).
-# Only remove known compiled binaries, NOT shell/perl/python scripts.
-echo "=== Cleaning stale host tool binaries ==="
-rm -f scripts/basic/fixdep scripts/kconfig/conf 2>/dev/null || true
-find scripts -name "*.o" -delete 2>/dev/null || true
+# Clean stale kconfig tool only (it caches wrong-arch builds).
+# fixdep and other host tools are rebuilt correctly by gmake.
+echo "=== Cleaning stale kconfig binary ==="
+rm -f scripts/kconfig/conf 2>/dev/null || true
 
 echo "=== Configuring (allnoconfig + K1 fragment) ==="
 $MAKE ARCH=x86 CROSS_COMPILE=x86_64-elf- HOSTCC=gcc allnoconfig \
@@ -142,6 +183,7 @@ $MAKE ARCH=x86 \
     AR="x86_64-elf-ar" \
     OBJCOPY="x86_64-elf-objcopy" \
     HOSTCC=gcc \
+    ${HOST_ELF_FLAGS:+HOST_EXTRACFLAGS="$HOST_ELF_FLAGS"} \
     -j8 bzImage 2>&1 | tee "$OUT_DIR/build.log" | tail -10
 
 # ---- Collect artifacts ----

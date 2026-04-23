@@ -434,6 +434,11 @@ pub fn resolve_config_requirements(profile: &KernelProfile) -> BTreeMap<String, 
     set_unset(&mut config, "CONFIG_HYPERVISOR_GUEST");
     set_unset(&mut config, "CONFIG_PARAVIRT");
 
+    // Host-tool-dependent features that may fail on macOS
+    set_unset(&mut config, "CONFIG_BUILDTIME_TABLE_SORT");
+    // RANDSTRUCT requires plugin support or clang >= 15
+    set_unset(&mut config, "CONFIG_RANDSTRUCT_FULL");
+
     config.insert("CONFIG_BUG".into(), "y".into());
 
     // Apply profile overrides last
