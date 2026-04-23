@@ -56,6 +56,7 @@ mod integration_tests;
 mod x2_tests;
 mod contracts;
 mod kernel_gen;
+mod kernel_store;
 mod nic;
 mod resolve;
 mod session;
