@@ -49,6 +49,7 @@ if not os.path.exists(comp_path):
         os.path.expanduser(f'~/git/{tool}/bin/{tool}.wasm'),
         os.path.expanduser(f'~/git/{tool}-wasm/bin/{tool}-wasm.wasm'),
         os.path.expanduser(f'~/git/{tool}/bin/{tool}-wasm.wasm'),
+        os.path.expanduser(f'~/git/{tool}-wasm/build/{tool}.wasm'),
     ]
     for alt in alt_paths:
         if os.path.exists(alt):

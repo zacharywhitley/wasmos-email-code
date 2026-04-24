@@ -22,6 +22,7 @@ const CAPABILITY_KINDS = {
   "filesystem.list":  { resource_class: "Filesystem", effect: "read" },
   "command.exec":     { resource_class: "Compute",    effect: "execute" },
   "network.fetch":    { resource_class: "Network",    effect: "network" },
+  "repository.sync":  { resource_class: "Filesystem", effect: "sync" },
 };
 
 const TOOL_CAPABILITY_MAP = {
@@ -44,6 +45,13 @@ const TOOL_CAPABILITY_MAP = {
   curl_get:                  "network.fetch",
   curl_post:                 "network.fetch",
   curl_download:             "network.fetch",  // also requires filesystem.write
+  git_status:                "repository.sync",
+  git_diff:                  "repository.sync",
+  git_clone:                 "repository.sync", // also requires network.fetch
+  git_fetch:                 "repository.sync", // also requires network.fetch
+  git_checkout:              "repository.sync",
+  git_add:                   "repository.sync",
+  git_commit:                "repository.sync",
 };
 
 function capabilityOf(t) { return TOOL_CAPABILITY_MAP[t] || "unknown"; }
@@ -319,8 +327,25 @@ function checkCapability(kind, params) {
     case "filesystem.write": return checkPathWrite(params.path, params.size);
     case "command.exec": return checkCommand(params.command);
     case "network.fetch": return checkNetworkHost(params.host);
+    case "repository.sync": return checkRepoSync(params);
     default: return { allowed: false, reason: `unknown capability: ${kind}` };
   }
+}
+
+function checkRepoSync(params) {
+  // Repo path must be under allowed filesystem roots
+  const repoPath = params.repo || "/workspace";
+  const pathCheck = checkPathRead(repoPath);
+  if (!pathCheck.allowed) return pathCheck;
+
+  // Clone/fetch require network access — check remote URL
+  if (params.remote_url) {
+    const host = extractHost(params.remote_url);
+    const netCheck = checkNetworkHost(host);
+    if (!netCheck.allowed) return { allowed: false, reason: `remote host denied: ${netCheck.reason}` };
+  }
+
+  return { allowed: true, reason: "repository sync permitted" };
 }
 
 function checkPathRead(p) {
@@ -464,6 +489,14 @@ const TOOLS = [
   { name: "curl_get", description: "HTTP GET via curl WASM component. [capability: network.fetch, adapter: curl-component]", input_schema: { type: "object", properties: { url: { type: "string", description: "URL to fetch" }, headers: { type: "object", description: "Request headers" } }, required: ["url"] } },
   { name: "curl_post", description: "HTTP POST via curl WASM component. [capability: network.fetch, adapter: curl-component]", input_schema: { type: "object", properties: { url: { type: "string", description: "URL" }, data: { type: "string", description: "POST body" }, headers: { type: "object", description: "Request headers" } }, required: ["url"] } },
   { name: "curl_download", description: "Download file via curl WASM component. [capability: network.fetch + filesystem.write]", input_schema: { type: "object", properties: { url: { type: "string", description: "URL to download" }, path: { type: "string", description: "Destination path" } }, required: ["url", "path"] } },
+  // T1.4-pre Git tools
+  { name: "git_status", description: "Show working tree status. [capability: repository.sync]", input_schema: { type: "object", properties: { repo: { type: "string", description: "Repository path (default /workspace)" } } } },
+  { name: "git_diff", description: "Show changes between commits or working tree. [capability: repository.sync]", input_schema: { type: "object", properties: { repo: { type: "string", description: "Repository path" }, args: { type: "string", description: "Additional diff args (e.g., --cached, --stat)" } } } },
+  { name: "git_clone", description: "Clone a repository. [capability: repository.sync + network.fetch]", input_schema: { type: "object", properties: { url: { type: "string", description: "Remote repository URL" }, path: { type: "string", description: "Destination path in /workspace" }, branch: { type: "string", description: "Branch to checkout" } }, required: ["url", "path"] } },
+  { name: "git_fetch", description: "Fetch from remote. [capability: repository.sync + network.fetch]", input_schema: { type: "object", properties: { repo: { type: "string", description: "Repository path" }, remote: { type: "string", description: "Remote name (default origin)" } } } },
+  { name: "git_checkout", description: "Switch branches or restore files. [capability: repository.sync]", input_schema: { type: "object", properties: { repo: { type: "string", description: "Repository path" }, ref: { type: "string", description: "Branch, tag, or commit" } }, required: ["ref"] } },
+  { name: "git_add", description: "Stage files for commit. [capability: repository.sync]", input_schema: { type: "object", properties: { repo: { type: "string", description: "Repository path" }, files: { type: "string", description: "Files to add (space-separated, or '.' for all)" } }, required: ["files"] } },
+  { name: "git_commit", description: "Record changes to repository. [capability: repository.sync]", input_schema: { type: "object", properties: { repo: { type: "string", description: "Repository path" }, message: { type: "string", description: "Commit message" } }, required: ["message"] } },
 ];
 
 // ================================================================
@@ -756,6 +789,64 @@ async function dispatchNetworkFetch(name, input) {
 }
 
 // ================================================================
+// Git tool dispatcher (T1.4-pre)
+// ================================================================
+
+function dispatchGit(name, input) {
+  const repo = input.repo || "/workspace";
+
+  // Build git argv based on tool
+  let argv;
+  switch (name) {
+    case "git_status":
+      argv = ["git", "-C", repo, "status"];
+      break;
+    case "git_diff":
+      argv = ["git", "-C", repo, "diff"];
+      if (input.args) argv.push(...input.args.split(/\s+/));
+      break;
+    case "git_clone":
+      argv = ["git", "clone"];
+      if (input.branch) argv.push("-b", input.branch);
+      argv.push(input.url, input.path);
+      break;
+    case "git_fetch":
+      argv = ["git", "-C", repo, "fetch", input.remote || "origin"];
+      break;
+    case "git_checkout":
+      argv = ["git", "-C", repo, "checkout", input.ref];
+      break;
+    case "git_add":
+      argv = ["git", "-C", repo, "add", ...input.files.split(/\s+/)];
+      break;
+    case "git_commit":
+      argv = ["git", "-C", repo, "commit", "-m", input.message,
+        "--author", "WasmMachine Agent <agent@wasmmachine>"];
+      break;
+    default:
+      return CapabilityResult(false, `Unknown git tool: ${name}`, "git-component");
+  }
+
+  // Execute via command service (which routes to git-wasm component)
+  CommandServiceAdapter.maxOutputBytes = 65536;
+  const result = CommandServiceAdapter.exec(argv, "/workspace");
+
+  return CapabilityResult(
+    result.ok,
+    result.output,
+    "git-component",
+    {
+      operation: name,
+      repo,
+      argv_digest: digest(JSON.stringify(argv)),
+      exit_code: result.metadata?.exit_code,
+      component: result.metadata?.component || "git.wasm",
+      ...result.metadata,
+    }
+  );
+}
+
+// ================================================================
 // Governed tool execution — dispatches through adapters
 // ================================================================
 
@@ -786,6 +877,8 @@ async function executeTool(name, input) {
     checkParams = { path: input.path, size };
   } else if (cap === "command.exec") {
     checkParams = { command: input.command };
+  } else if (cap === "repository.sync") {
+    checkParams = { repo: input.repo || "/workspace", remote_url: input.url };
   } else if (cap === "network.fetch") {
     // Network policy: check host + scheme + body size
     const netCheck = checkNetworkRequest(input.url, input.method, input.body?.length);
@@ -836,6 +929,18 @@ async function executeTool(name, input) {
     }
     case "network.fetch":
       result = await dispatchNetworkFetch(name, input);
+      break;
+    case "repository.sync":
+      result = dispatchGit(name, input);
+      if (result.metadata?.exit_code !== undefined) {
+        PROOF.commands_executed.push({
+          argv: ["git", name.replace("git_", "")],
+          cwd: input.repo || "/workspace",
+          exit_code: result.metadata.exit_code,
+          mode: "component",
+          component: result.metadata.component || "git.wasm",
+        });
+      }
       break;
     default:
       result = CapabilityResult(false, `No adapter for: ${cap}`, "none");
