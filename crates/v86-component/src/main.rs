@@ -58,6 +58,7 @@ mod contracts;
 mod kernel_gen;
 mod kernel_store;
 mod agent_manifest;
+mod manifest_compat;
 mod nic;
 mod resolve;
 mod session;
