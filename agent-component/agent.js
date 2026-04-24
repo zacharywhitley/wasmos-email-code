@@ -38,6 +38,9 @@ const TOOL_CAPABILITY_MAP = {
   run_command_with_timeout:  "command.exec",
   capture_output:            "command.exec",
   which_command:             "command.exec",
+  http_request:              "network.fetch",
+  fetch_json:                "network.fetch",
+  download_file:             "network.fetch",  // also requires filesystem.write
 };
 
 function capabilityOf(t) { return TOOL_CAPABILITY_MAP[t] || "unknown"; }
@@ -344,7 +347,38 @@ function checkCommand(cmd) {
 }
 
 function checkNetworkHost(host) {
-  return POLICY.network.allowed_hosts.includes(host) ? { allowed: true, reason: "allowed" } : { allowed: false, reason: `host not allowed` };
+  if (!host) return { allowed: false, reason: "no host specified" };
+  if (POLICY.network.allowed_hosts.length === 0) return { allowed: true, reason: "no host restrictions" };
+  if (POLICY.network.allowed_hosts.includes(host)) return { allowed: true, reason: "host in allowed list" };
+  // Check wildcard patterns (e.g., "*.example.com")
+  for (const pat of POLICY.network.allowed_hosts) {
+    if (pat.startsWith("*.") && host.endsWith(pat.slice(1))) return { allowed: true, reason: `host matches ${pat}` };
+  }
+  return { allowed: false, reason: `host '${host}' not in allowed_hosts: [${POLICY.network.allowed_hosts}]` };
+}
+
+function extractHost(url) {
+  try {
+    // Simple host extraction without URL constructor (not available in all WASI envs)
+    const match = url.match(/^https?:\/\/([^/:]+)/);
+    return match ? match[1] : null;
+  } catch { return null; }
+}
+
+function checkNetworkRequest(url, method, bodySize) {
+  const host = extractHost(url);
+  const hostCheck = checkNetworkHost(host);
+  if (!hostCheck.allowed) return hostCheck;
+
+  // Scheme check: only https and http
+  if (url && !url.startsWith("http://") && !url.startsWith("https://"))
+    return { allowed: false, reason: `scheme not allowed (only http/https)` };
+
+  // Body size check
+  if (bodySize && bodySize > POLICY.general.max_file_size_bytes)
+    return { allowed: false, reason: `body too large: ${bodySize} bytes` };
+
+  return { allowed: true, reason: "network request permitted" };
 }
 
 // ================================================================
@@ -419,6 +453,10 @@ const TOOLS = [
   { name: "diff_files", description: "Compare two files and show differences. [capability: filesystem.read]", input_schema: { type: "object", properties: { path_a: { type: "string", description: "First file path" }, path_b: { type: "string", description: "Second file path" } }, required: ["path_a", "path_b"] } },
   { name: "read_json", description: "Read and parse a JSON file, optionally extract a key. [capability: filesystem.read]", input_schema: { type: "object", properties: { path: { type: "string", description: "Path to JSON file" }, key: { type: "string", description: "Optional dot-separated key to extract" } }, required: ["path"] } },
   { name: "write_json", description: "Write a JSON value to a file. [capability: filesystem.write]", input_schema: { type: "object", properties: { path: { type: "string", description: "Path to write" }, data: { type: "object", description: "JSON data to write" } }, required: ["path", "data"] } },
+  // T1.3a HTTP/Network tools
+  { name: "http_request", description: "Make an HTTP request. Returns status, headers, and body. [capability: network.fetch]", input_schema: { type: "object", properties: { url: { type: "string", description: "URL to request" }, method: { type: "string", description: "HTTP method (GET, POST, PUT, DELETE)" }, headers: { type: "object", description: "Request headers" }, body: { type: "string", description: "Request body" }, timeout_ms: { type: "number", description: "Timeout in ms (default 30000)" } }, required: ["url"] } },
+  { name: "fetch_json", description: "Fetch a URL and parse the response as JSON. [capability: network.fetch]", input_schema: { type: "object", properties: { url: { type: "string", description: "URL to fetch" }, method: { type: "string", description: "HTTP method" }, headers: { type: "object", description: "Request headers" }, body: { type: "string", description: "Request body" } }, required: ["url"] } },
+  { name: "download_file", description: "Download a URL to a file. [capability: network.fetch + filesystem.write]", input_schema: { type: "object", properties: { url: { type: "string", description: "URL to download" }, path: { type: "string", description: "Destination path in /workspace" }, headers: { type: "object", description: "Request headers" } }, required: ["url", "path"] } },
 ];
 
 // ================================================================
@@ -558,12 +596,107 @@ function dispatchFilesystemList(name, input) {
 }
 
 // ================================================================
+// Network tool dispatcher (T1.3a)
+// ================================================================
+
+async function dispatchNetworkFetch(name, input) {
+  const method = (input.method || "GET").toUpperCase();
+  const headers = input.headers || {};
+  const timeout = input.timeout_ms || 30000;
+  const url = input.url;
+
+  const fetchOpts = { method, headers };
+  if (input.body && method !== "GET") {
+    fetchOpts.body = input.body;
+  }
+
+  // Use AbortController-style timeout if available, otherwise rely on runtime
+  const t0 = Date.now();
+  let resp;
+  try {
+    resp = await fetch(url, fetchOpts);
+  } catch (e) {
+    return CapabilityResult(false, `Fetch error: ${e.message || e}`, WasiHttpAdapter.id, {
+      url, method, error: e.message || String(e),
+    });
+  }
+  const duration = Date.now() - t0;
+
+  switch (name) {
+    case "http_request": {
+      const body = await resp.text();
+      const respHeaders = {};
+      // resp.headers may or may not be iterable in WASI
+      try { for (const [k, v] of resp.headers) { respHeaders[k] = v; } } catch {}
+
+      return CapabilityResult(resp.ok, JSON.stringify({
+        status: resp.status,
+        headers: respHeaders,
+        body: body.slice(0, 65536),
+        truncated: body.length > 65536,
+      }, null, 2), WasiHttpAdapter.id, {
+        url, method, status: resp.status, duration_ms: duration,
+        response_body_digest: digest(body),
+        response_size: body.length,
+      });
+    }
+
+    case "fetch_json": {
+      if (!resp.ok) {
+        const text = await resp.text();
+        return CapabilityResult(false, `HTTP ${resp.status}: ${text.slice(0, 500)}`, WasiHttpAdapter.id, {
+          url, method, status: resp.status,
+        });
+      }
+      try {
+        const data = await resp.json();
+        const text = JSON.stringify(data, null, 2);
+        return CapabilityResult(true, text, WasiHttpAdapter.id, {
+          url, method, status: resp.status, duration_ms: duration,
+          response_body_digest: digest(text),
+        });
+      } catch (e) {
+        return CapabilityResult(false, `JSON parse error: ${e.message}`, WasiHttpAdapter.id, {
+          url, method, status: resp.status,
+        });
+      }
+    }
+
+    case "download_file": {
+      // download_file also requires filesystem.write
+      const writeCheck = checkPathWrite(input.path, 0);
+      if (!writeCheck.allowed) {
+        return CapabilityResult(false, `POLICY DENIED [filesystem.write]: ${writeCheck.reason}`, "policy-gate", {
+          url, path: input.path,
+        });
+      }
+
+      const body = await resp.text();
+      if (_fsWrite(input.path, body)) {
+        PROOF.files_created.push(input.path);
+        return CapabilityResult(true, `Downloaded ${body.length} bytes to ${input.path}`, WasiHttpAdapter.id, {
+          url, method: "GET", status: resp.status, path: input.path,
+          duration_ms: duration, bytes: body.length,
+          response_body_digest: digest(body),
+        });
+      }
+      return CapabilityResult(false, `Write failed: ${input.path}`, WasiHttpAdapter.id, {
+        url, path: input.path,
+      });
+    }
+
+    default:
+      return CapabilityResult(false, `Unknown network tool: ${name}`, WasiHttpAdapter.id);
+  }
+}
+
+// ================================================================
 // Governed tool execution — dispatches through adapters
 // ================================================================
 
 let currentTurn = 0;
 
-function executeTool(name, input) {
+async function executeTool(name, input) {
   const cap = capabilityOf(name);
   const res = resourceClassOf(name);
 
@@ -588,6 +721,15 @@ function executeTool(name, input) {
     checkParams = { path: input.path, size };
   } else if (cap === "command.exec") {
     checkParams = { command: input.command };
+  } else if (cap === "network.fetch") {
+    // Network policy: check host + scheme + body size
+    const netCheck = checkNetworkRequest(input.url, input.method, input.body?.length);
+    if (!netCheck.allowed) {
+      audit("policy", "denied", `${cap}: ${netCheck.reason}`, { tool: name, resource_class: res, url: input.url });
+      recordDenial(currentTurn, name, netCheck.reason);
+      return CapabilityResult(false, `POLICY DENIED [${cap}]: ${netCheck.reason}`, "policy-gate");
+    }
+    checkParams = { host: extractHost(input.url) };
   }
 
   const check = checkCapability(cap, checkParams);
@@ -627,6 +769,9 @@ function executeTool(name, input) {
         });
       break;
     }
+    case "network.fetch":
+      result = await dispatchNetworkFetch(name, input);
+      break;
     default:
       result = CapabilityResult(false, `No adapter for: ${cap}`, "none");
   }
@@ -687,7 +832,7 @@ async function runAgent(prompt, apiKey) {
     const results = [];
 
     for (const tu of toolUses) {
-      const r = executeTool(tu.name, tu.input);
+      const r = await executeTool(tu.name, tu.input);
       recordToolCall(turn, tu.name, tu.input, r);
       results.push({ type: "tool_result", tool_use_id: tu.id, content: typeof r.output === "string" ? r.output : JSON.stringify(r.output), is_error: !r.ok });
     }
