@@ -53,8 +53,17 @@ echo "  runtime:   $RUNTIME_DIR" >&2
 echo "  prompt:    ${PROMPT:0:80}..." >&2
 echo "" >&2
 
-# Start IPC executor in background
-bash "$SCRIPT_DIR/ipc-executor.sh" "$IPC_DIR" "$WORKSPACE" &
+# Start executor in background
+# Use coreutils component executor if components are available,
+# otherwise fall back to host command executor.
+COREUTILS_DIR="${COREUTILS_DIR:-$HOME/git/coreutils-wasm/build}"
+if [[ -f "$COREUTILS_DIR/cat-component.wasm" ]]; then
+    echo "  executor:  coreutils-component ($COREUTILS_DIR)" >&2
+    bash "$SCRIPT_DIR/coreutils-executor.sh" "$IPC_DIR" "$WORKSPACE" "$COREUTILS_DIR" &
+else
+    echo "  executor:  host-command (fallback)" >&2
+    bash "$SCRIPT_DIR/ipc-executor.sh" "$IPC_DIR" "$WORKSPACE" &
+fi
 
 # Build the component if it doesn't exist
 if [[ ! -f "$COMPONENT" ]]; then

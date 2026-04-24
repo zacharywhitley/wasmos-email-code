@@ -34,7 +34,10 @@ const TOOL_CAPABILITY_MAP = {
   diff_files: "filesystem.read",
   read_json:  "filesystem.read",
   write_json: "filesystem.write",
-  bash:       "command.exec",
+  bash:                      "command.exec",
+  run_command_with_timeout:  "command.exec",
+  capture_output:            "command.exec",
+  which_command:             "command.exec",
 };
 
 function capabilityOf(t) { return TOOL_CAPABILITY_MAP[t] || "unknown"; }
