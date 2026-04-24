@@ -1,13 +1,13 @@
 /**
- * WasmMachine Agent Component v0.3.0
+ * WasmMachine Agent Component v0.4.0
  *
- * A governed agentic wasip2 component. Every tool call passes through
- * a policy engine before execution. All actions are audit-logged.
+ * A governed agentic wasip2 component with full provenance.
  *
  * Governance layers:
  *   1. Policy — per-tool allow/deny rules (paths, commands, hosts)
  *   2. Audit — structured transcript of every action and decision
- *   3. Capability manifest — derived from policy, not hand-authored
+ *   3. Capability manifest — derived from policy at startup
+ *   4. Proof artifact — replayable record of exactly what happened
  */
 
 import * as fsPreopens from "wasi:filesystem/preopens@0.2.0";
@@ -140,6 +140,138 @@ function flushAuditLog() {
 }
 
 // ================================================================
+// Content digest (simple hash for provenance)
+// ================================================================
+
+function digest(content) {
+  // Simple FNV-1a hash — not cryptographic, but deterministic and
+  // sufficient for content-identity in proof artifacts.
+  // A real deployment would use BLAKE3 via WASI.
+  let h = 0x811c9dc5;
+  for (let i = 0; i < content.length; i++) {
+    h ^= content.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+// ================================================================
+// Capability manifest (derived from policy)
+// ================================================================
+
+function generateCapabilityManifest() {
+  const manifest = {
+    schema_version: "1.0",
+    generated_at: Date.now(),
+    filesystem: {
+      read_roots: POLICY.filesystem.allowed_read,
+      write_roots: POLICY.filesystem.allowed_write,
+      denied_patterns: POLICY.filesystem.denied_patterns,
+    },
+    network: {
+      allowed_hosts: POLICY.network.allowed_hosts,
+    },
+    bash: {
+      enabled: POLICY.bash.enabled,
+      denied_commands: POLICY.bash.denied_commands,
+      denied_patterns: POLICY.bash.denied_patterns,
+      max_output_bytes: POLICY.bash.max_output_bytes,
+    },
+    limits: {
+      max_turns: POLICY.general.max_turns,
+      max_file_size_bytes: POLICY.general.max_file_size_bytes,
+    },
+    audit: {
+      destination: "/run/wasm/audit.json",
+      proof_destination: "/run/wasm/proof.json",
+    },
+  };
+
+  writeFile("/run/wasm/capabilities.json", JSON.stringify(manifest, null, 2));
+  audit("manifest", "generated", "/run/wasm/capabilities.json", {
+    digest: digest(JSON.stringify(manifest)),
+  });
+  return manifest;
+}
+
+// ================================================================
+// Proof artifact tracker
+// ================================================================
+
+const PROOF = {
+  component_version: "0.4.0",
+  component_digest: null,
+  policy_digest: null,
+  prompt_digest: null,
+  prompt_text: null,
+  started_at: null,
+  completed_at: null,
+  turns: 0,
+  stop_reason: null,
+  tool_calls: [],          // { turn, name, input_digest, decision, output_digest }
+  denials: [],             // { turn, tool, reason }
+  files_created: [],       // paths
+  files_modified: [],      // paths
+  commands_executed: [],    // { command, exit_code }
+  api_calls: 0,
+  response_digest: null,
+  error: null,
+};
+
+function recordToolCall(turn, name, input, decision, output) {
+  PROOF.tool_calls.push({
+    turn,
+    name,
+    input_digest: digest(JSON.stringify(input)),
+    decision: decision.allowed !== false ? "allowed" : "denied",
+    output_digest: digest(output || ""),
+  });
+}
+
+function recordDenial(turn, tool, reason) {
+  PROOF.denials.push({ turn, tool, reason });
+}
+
+function recordFileCreated(path) {
+  if (!PROOF.files_created.includes(path)) {
+    PROOF.files_created.push(path);
+  }
+}
+
+function recordFileModified(path) {
+  if (!PROOF.files_modified.includes(path) && !PROOF.files_created.includes(path)) {
+    PROOF.files_modified.push(path);
+  }
+}
+
+function recordCommand(command, exitCode) {
+  PROOF.commands_executed.push({ command, exit_code: exitCode });
+}
+
+function snapshotWorkspace() {
+  // Capture file listing for diff comparison
+  const entries = listDirectory("/workspace");
+  return entries ? entries.sort() : [];
+}
+
+function computeFilesystemDiff(before, after) {
+  const created = after.filter((f) => !before.includes(f));
+  const removed = before.filter((f) => !after.includes(f));
+  return { created, removed };
+}
+
+function flushProof() {
+  PROOF.completed_at = Date.now();
+  try {
+    writeFile("/run/wasm/proof.json", JSON.stringify(PROOF, null, 2));
+    audit("proof", "written", "/run/wasm/proof.json", {
+      tool_calls: PROOF.tool_calls.length,
+      denials: PROOF.denials.length,
+    });
+  } catch {}
+}
+
+// ================================================================
 // WASI Filesystem helpers
 // ================================================================
 
@@ -232,6 +364,8 @@ const TOOLS = [
 // Governed tool execution
 // ================================================================
 
+let currentTurn = 0;
+
 function executeTool(name, input) {
   try {
     switch (name) {
@@ -239,6 +373,7 @@ function executeTool(name, input) {
         const check = checkPathRead(input.path);
         if (!check.allowed) {
           audit("policy", "denied", `read_file ${input.path}: ${check.reason}`);
+          recordDenial(currentTurn, "read_file", check.reason);
           return { ok: false, output: `POLICY DENIED: ${check.reason}` };
         }
         const content = readFile(input.path);
@@ -248,6 +383,7 @@ function executeTool(name, input) {
         }
         if (content.length > POLICY.general.max_file_size_bytes) {
           audit("policy", "denied", `file too large: ${content.length} bytes`);
+          recordDenial(currentTurn, "read_file", "file too large");
           return { ok: false, output: `File too large: ${content.length} bytes (max ${POLICY.general.max_file_size_bytes})` };
         }
         audit("tool", "read_file", input.path, { bytes: content.length });
@@ -258,14 +394,19 @@ function executeTool(name, input) {
         const check = checkPathWrite(input.path);
         if (!check.allowed) {
           audit("policy", "denied", `write_file ${input.path}: ${check.reason}`);
+          recordDenial(currentTurn, "write_file", check.reason);
           return { ok: false, output: `POLICY DENIED: ${check.reason}` };
         }
         if (input.content.length > POLICY.general.max_file_size_bytes) {
           audit("policy", "denied", `write too large: ${input.content.length} bytes`);
+          recordDenial(currentTurn, "write_file", "content too large");
           return { ok: false, output: `Content too large: ${input.content.length} bytes` };
         }
+        const existed = fileExists(input.path);
         if (writeFile(input.path, input.content)) {
           audit("tool", "write_file", input.path, { bytes: input.content.length });
+          if (existed) { recordFileModified(input.path); }
+          else { recordFileCreated(input.path); }
           return { ok: true, output: `Wrote ${input.content.length} bytes to ${input.path}` };
         }
         audit("tool", "write_file", `failed: ${input.path}`);
@@ -276,6 +417,7 @@ function executeTool(name, input) {
         const check = checkPathRead(input.path);
         if (!check.allowed) {
           audit("policy", "denied", `list_files ${input.path}: ${check.reason}`);
+          recordDenial(currentTurn, "list_files", check.reason);
           return { ok: false, output: `POLICY DENIED: ${check.reason}` };
         }
         const entries = listDirectory(input.path);
@@ -288,6 +430,7 @@ function executeTool(name, input) {
         const check = checkBashCommand(input.command);
         if (!check.allowed) {
           audit("policy", "denied", `bash: ${check.reason}`, { command: input.command });
+          recordDenial(currentTurn, "bash", check.reason);
           return { ok: false, output: `POLICY DENIED: ${check.reason}` };
         }
         audit("tool", "bash", input.command);
@@ -340,6 +483,7 @@ function executeBash(input) {
 
   const output = stdout + (stderr ? `\nSTDERR:\n${stderr}` : "");
   audit("tool", "bash_result", `exit=${exitCode}`, { stdout_len: stdout.length, stderr_len: stderr.length });
+  recordCommand(input.command, exitCode);
   return { ok: exitCode === 0, output };
 }
 
@@ -404,7 +548,11 @@ async function runAgent(prompt, apiKey) {
 
     const results = [];
     for (const tu of toolUses) {
+      currentTurn = turn;
       const r = executeTool(tu.name, tu.input);
+      recordToolCall(turn, tu.name, tu.input,
+        { allowed: r.ok || !r.output?.startsWith("POLICY") },
+        r.output);
       results.push({
         type: "tool_result",
         tool_use_id: tu.id,
@@ -425,31 +573,59 @@ async function runAgent(prompt, apiKey) {
 
 export const run = {
   async run() {
-    console.error("[agent] WasmMachine Agent v0.3.0 (governed)");
-    audit("agent", "init", "v0.3.0");
+    console.error("[agent] WasmMachine Agent v0.4.0 (governed + provenance)");
+    audit("agent", "init", "v0.4.0");
+    PROOF.started_at = Date.now();
 
+    // Load and apply policy
     loadPolicy();
 
+    // Generate capability manifest from policy
+    const capManifest = generateCapabilityManifest();
+    PROOF.policy_digest = digest(JSON.stringify(POLICY));
+
+    // Load API key
     const apiKey = (readFile("/run/wasm/api-key") || "").trim();
     if (!apiKey) {
       audit("agent", "fatal", "no API key");
-      console.error("[agent] No API key at /run/wasm/api-key");
+      PROOF.error = "no API key";
+      flushProof();
       flushAuditLog();
       return;
     }
     audit("agent", "auth", "API key loaded");
 
+    // Load prompt
     const prompt = (readFile("/run/wasm/prompt") || "List files in /workspace").trim();
+    PROOF.prompt_text = prompt;
+    PROOF.prompt_digest = digest(prompt);
 
+    // Snapshot workspace before execution
+    const wsBefore = snapshotWorkspace();
+
+    // Run agent loop
     try {
       const result = await runAgent(prompt, apiKey);
+      PROOF.turns = result.turns;
+      PROOF.stop_reason = result.stop;
       console.error(`[agent] done: ${result.turns} turns, stop=${result.stop}`);
     } catch (e) {
       audit("agent", "fatal", e.message || String(e));
+      PROOF.error = e.message || String(e);
       console.error("[agent] fatal:", e.message || e);
     }
 
+    // Snapshot workspace after execution and compute diff
+    const wsAfter = snapshotWorkspace();
+    const fsDiff = computeFilesystemDiff(wsBefore, wsAfter);
+    PROOF.files_created = [...new Set([...PROOF.files_created, ...fsDiff.created])];
+
+    // Finalize and write proof artifact
+    PROOF.api_calls = AUDIT_LOG.filter((e) => e.category === "api" && e.action === "call").length;
+    flushProof();
     flushAuditLog();
-    console.error(`[agent] audit: ${AUDIT_LOG.length} entries written to /run/wasm/audit.json`);
+
+    console.error(`[agent] audit: ${AUDIT_LOG.length} entries → /run/wasm/audit.json`);
+    console.error(`[agent] proof: ${PROOF.tool_calls.length} tool calls, ${PROOF.denials.length} denials → /run/wasm/proof.json`);
   },
 };
