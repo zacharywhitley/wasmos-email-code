@@ -62,6 +62,7 @@ mod manifest_compat;
 mod skill_projection;
 mod agent_freeze_tests;
 mod capability_semantics;
+mod capability_compose;
 mod nic;
 mod resolve;
 mod session;
