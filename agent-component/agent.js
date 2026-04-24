@@ -52,6 +52,7 @@ const TOOL_CAPABILITY_MAP = {
   git_checkout:              "repository.sync",
   git_add:                   "repository.sync",
   git_commit:                "repository.sync",
+  git_run:                   "repository.sync",
 };
 
 function capabilityOf(t) { return TOOL_CAPABILITY_MAP[t] || "unknown"; }
@@ -300,6 +301,26 @@ const DEFAULT_POLICY = {
     max_output_bytes: 65536,
   },
   network: { allowed_hosts: ["api.anthropic.com"] },
+  git: {
+    allowed_subcommands: [
+      "init", "status", "diff", "log", "show", "branch", "tag",
+      "add", "commit", "checkout", "switch", "restore",
+      "clone", "fetch", "pull",
+      "stash", "stash list", "stash pop", "stash drop",
+      "rev-parse", "cat-file", "ls-files", "ls-tree",
+      "blame", "grep", "shortlog", "describe",
+      "reflog", "remote", "config",
+      "reset", "revert", "cherry-pick",
+      "merge", "rebase",
+      "clean", "rm", "mv",
+    ],
+    denied_subcommands: [
+      "push",          // no unapproved pushes
+      "gc", "fsck",    // maintenance — spawns subprocesses
+      "daemon",        // server mode
+      "credential",    // credential management
+    ],
+  },
   general: { max_turns: 30, max_file_size_bytes: 1048576 },
 };
 
@@ -314,6 +335,7 @@ function loadPolicy() {
         filesystem: { ...DEFAULT_POLICY.filesystem, ...c.filesystem },
         command: { ...DEFAULT_POLICY.command, ...(c.command || c.bash) },
         network: { ...DEFAULT_POLICY.network, ...c.network },
+        git: { ...DEFAULT_POLICY.git, ...c.git },
         general: { ...DEFAULT_POLICY.general, ...c.general },
       };
       audit("policy", "loaded", "custom policy");
@@ -343,6 +365,17 @@ function checkRepoSync(params) {
     const host = extractHost(params.remote_url);
     const netCheck = checkNetworkHost(host);
     if (!netCheck.allowed) return { allowed: false, reason: `remote host denied: ${netCheck.reason}` };
+  }
+
+  // git_run: validate subcommand against allowlist
+  if (params.subcommand) {
+    const sub = params.subcommand;
+    // Check denied first (explicit deny overrides allow)
+    if (POLICY.git.denied_subcommands.includes(sub))
+      return { allowed: false, reason: `git subcommand '${sub}' is denied by policy` };
+    // Check allowed
+    if (!POLICY.git.allowed_subcommands.includes(sub))
+      return { allowed: false, reason: `git subcommand '${sub}' not in allowed list` };
   }
 
   return { allowed: true, reason: "repository sync permitted" };
@@ -497,6 +530,7 @@ const TOOLS = [
   { name: "git_checkout", description: "Switch branches or restore files. [capability: repository.sync]", input_schema: { type: "object", properties: { repo: { type: "string", description: "Repository path" }, ref: { type: "string", description: "Branch, tag, or commit" } }, required: ["ref"] } },
   { name: "git_add", description: "Stage files for commit. [capability: repository.sync]", input_schema: { type: "object", properties: { repo: { type: "string", description: "Repository path" }, files: { type: "string", description: "Files to add (space-separated, or '.' for all)" } }, required: ["files"] } },
   { name: "git_commit", description: "Record changes to repository. [capability: repository.sync]", input_schema: { type: "object", properties: { repo: { type: "string", description: "Repository path" }, message: { type: "string", description: "Commit message" } }, required: ["message"] } },
+  { name: "git_run", description: "Run a git subcommand. Subcommand must be in the policy allowlist. [capability: repository.sync]", input_schema: { type: "object", properties: { subcommand: { type: "string", description: "Git subcommand (e.g., log, branch, show, blame, grep)" }, args: { type: "array", items: { type: "string" }, description: "Arguments for the subcommand" }, repo: { type: "string", description: "Repository path (default /workspace)" } }, required: ["subcommand"] } },
 ];
 
 // ================================================================
@@ -823,6 +857,14 @@ function dispatchGit(name, input) {
       argv = ["git", "-C", repo, "commit", "-m", input.message,
         "--author", "WasmMachine Agent <agent@wasmmachine>"];
       break;
+    case "git_run": {
+      // General git subcommand — already policy-checked for allowed subcommand
+      argv = ["git", "-C", repo, input.subcommand];
+      if (input.args && Array.isArray(input.args)) {
+        argv.push(...input.args);
+      }
+      break;
+    }
     default:
       return CapabilityResult(false, `Unknown git tool: ${name}`, "git-component");
   }
@@ -878,7 +920,11 @@ async function executeTool(name, input) {
   } else if (cap === "command.exec") {
     checkParams = { command: input.command };
   } else if (cap === "repository.sync") {
-    checkParams = { repo: input.repo || "/workspace", remote_url: input.url };
+    checkParams = {
+      repo: input.repo || "/workspace",
+      remote_url: input.url,
+      subcommand: input.subcommand || name.replace("git_", ""),
+    };
   } else if (cap === "network.fetch") {
     // Network policy: check host + scheme + body size
     const netCheck = checkNetworkRequest(input.url, input.method, input.body?.length);
