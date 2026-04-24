@@ -98,12 +98,94 @@ function checkPolicy(capability, params) {
 }
 
 // ================================================================
-// Audit
+// Digest (matches agent.js FNV-1a)
 // ================================================================
 
-const AUDIT = [];
-function audit(action, detail) {
-  AUDIT.push({ timestamp: Date.now(), action, detail });
+function digest(content) {
+  let h = 0x811c9dc5;
+  const s = typeof content === "string" ? content : JSON.stringify(content);
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+// ================================================================
+// Audit (same schema as agent.js)
+// ================================================================
+
+const AUDIT_LOG = [];
+
+function audit(category, action, detail, metadata = {}) {
+  AUDIT_LOG.push({ timestamp: Date.now(), category, action, detail, ...metadata });
+}
+
+// ================================================================
+// Proof tracker (same schema as agent.js v2.0)
+// ================================================================
+
+const PROOF = {
+  schema_version: "2.0",
+  component_version: "0.7.0-mcp",
+  policy_digest: null,
+  prompt_digest: null,
+  prompt_text: null,
+  started_at: Date.now(),
+  completed_at: null,
+  turns: 0,
+  stop_reason: null,
+  tool_calls: [],
+  denials: [],
+  files_created: [],
+  files_modified: [],
+  commands_executed: [],
+  api_calls: 0,
+  error: null,
+};
+
+function recordToolCall(toolName, toolDef, args, decision, outputText) {
+  PROOF.tool_calls.push({
+    turn: PROOF.turns,
+    tool: toolName,
+    capability: toolDef.capability,
+    resource_class: toolDef.resource_class,
+    adapter: decision === "denied" ? "policy-gate" : adapterFor(toolDef.capability),
+    input_digest: digest(args || {}),
+    decision,
+    output_digest: digest(outputText || ""),
+  });
+}
+
+function recordDenial(toolName, toolDef, reason) {
+  PROOF.denials.push({
+    turn: PROOF.turns,
+    tool: toolName,
+    capability: toolDef.capability,
+    resource_class: toolDef.resource_class,
+    reason,
+  });
+}
+
+function adapterFor(capability) {
+  if (capability.startsWith("filesystem.")) return "wasi-filesystem";
+  if (capability === "command.exec") return "command-service";
+  return "unknown";
+}
+
+function flushArtifacts() {
+  PROOF.completed_at = Date.now();
+  PROOF.policy_digest = digest(POLICY);
+  PROOF.stop_reason = "mcp-session-end";
+  const runtimeDir = process.argv[3] || join(WORKSPACE, ".wasm-mcp");
+  try {
+    mkdirSync(runtimeDir, { recursive: true });
+    writeFileSync(join(runtimeDir, "proof.json"), JSON.stringify(PROOF, null, 2));
+    writeFileSync(join(runtimeDir, "audit.json"), JSON.stringify(AUDIT_LOG, null, 2));
+    process.stderr.write(`[mcp-server] artifacts: ${runtimeDir}/proof.json (${PROOF.tool_calls.length} calls, ${PROOF.denials.length} denials)\n`);
+  } catch (e) {
+    process.stderr.write(`[mcp-server] artifact write failed: ${e.message}\n`);
+  }
 }
 
 // ================================================================
@@ -211,7 +293,10 @@ const SERVER_CAPABILITIES = {
 };
 
 function handleInitialize(params) {
-  audit("initialize", `client: ${params?.clientInfo?.name || "unknown"}`);
+  const clientName = params?.clientInfo?.name || "unknown";
+  PROOF.prompt_text = `MCP session from ${clientName}`;
+  PROOF.prompt_digest = digest(PROOF.prompt_text);
+  audit("agent", "init", `mcp client: ${clientName}`);
   return {
     protocolVersion: "2024-11-05",
     capabilities: SERVER_CAPABILITIES,
@@ -220,7 +305,7 @@ function handleInitialize(params) {
 }
 
 function handleToolsList() {
-  audit("tools/list", `${Object.keys(INTERNAL_TOOLS).length} tools`);
+  audit("api", "tools/list", `${Object.keys(INTERNAL_TOOLS).length} tools`);
 
   const tools = Object.entries(INTERNAL_TOOLS).map(([name, def]) => {
     const properties = {};
@@ -244,32 +329,39 @@ function handleToolsList() {
   return { tools };
 }
 
-function handleToolsCall(params) {
+function handleToolsCall(params, rpcId) {
   const { name, arguments: args } = params;
+  PROOF.turns++;
 
-  // Step 1: Resolve internal tool
+  // Step 1: Resolve internal tool (fail closed on unknown)
   const toolDef = INTERNAL_TOOLS[name];
   if (!toolDef) {
-    audit("tools/call", `REJECTED: unknown tool '${name}'`);
+    audit("policy", "denied", `unknown tool '${name}'`, { mcp_id: rpcId });
     return {
       content: [{ type: "text", text: `Unknown tool: ${name}` }],
       isError: true,
     };
   }
 
-  audit("tools/call", `${name} → ${toolDef.capability} [${toolDef.resource_class}]`);
+  audit("tool", toolDef.capability, `${name}`, {
+    mcp_id: rpcId, resource_class: toolDef.resource_class,
+  });
 
   // Step 2: Policy gate
   const policy = checkPolicy(toolDef.capability, args || {});
   if (!policy.allowed) {
-    audit("policy/denied", `${name}: ${policy.reason}`);
+    audit("policy", "denied", `${toolDef.capability}: ${policy.reason}`, {
+      tool: name, resource_class: toolDef.resource_class, mcp_id: rpcId,
+    });
+    recordDenial(name, toolDef, policy.reason);
+    recordToolCall(name, toolDef, args, "denied", `POLICY DENIED: ${policy.reason}`);
     return {
       content: [{ type: "text", text: `POLICY DENIED [${toolDef.capability}]: ${policy.reason}` }],
       isError: true,
     };
   }
 
-  // Step 3: Execute through capability
+  // Step 3: Execute through capability adapter
   let result;
   if (toolDef.capability.startsWith("filesystem.")) {
     result = executeFilesystemTool(name, args || {});
@@ -279,7 +371,19 @@ function handleToolsCall(params) {
     result = { content: [{ type: "text", text: `No adapter for ${toolDef.capability}` }], isError: true };
   }
 
-  audit("tools/result", `${name}: ${result.ok ? "ok" : "error"}`);
+  // Step 4: Record in proof
+  const outputText = result.content?.[0]?.text || "";
+  recordToolCall(name, toolDef, args, "allowed", outputText);
+
+  // Track file mutations
+  if (toolDef.capability === "filesystem.write" && result.ok) {
+    PROOF.files_created.push(args.path);
+  }
+
+  audit("tool", `${toolDef.capability}.result`, `${name}: ${result.ok ? "ok" : "error"}`, {
+    mcp_id: rpcId, adapter: adapterFor(toolDef.capability),
+  });
+
   return result;
 }
 
@@ -298,7 +402,7 @@ function dispatch(msg) {
     return { jsonrpc: "2.0", id: msg.id, result: handleToolsList() };
   }
   if (msg.method === "tools/call") {
-    return { jsonrpc: "2.0", id: msg.id, result: handleToolsCall(msg.params) };
+    return { jsonrpc: "2.0", id: msg.id, result: handleToolsCall(msg.params, msg.id) };
   }
   // Unknown method
   return {
@@ -331,6 +435,7 @@ rl.on("line", (line) => {
 });
 
 rl.on("close", () => {
+  flushArtifacts();
   process.exit(0);
 });
 
