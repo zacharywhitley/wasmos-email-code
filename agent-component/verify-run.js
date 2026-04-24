@@ -36,6 +36,16 @@ const CAP_TO_RESOURCE = {
   "network.fetch": "Network",
 };
 
+const CAP_TO_ADAPTER = {
+  "filesystem.read": "wasi-filesystem",
+  "filesystem.write": "wasi-filesystem",
+  "filesystem.list": "wasi-filesystem",
+  "command.exec": "ipc-command",
+  "network.fetch": "wasi-http",
+};
+
+const VALID_ADAPTERS = ["wasi-filesystem", "ipc-command", "wasi-http", "policy-gate"];
+
 function verify(runtimeDir) {
   const violations = [];
   const passes = [];
@@ -125,6 +135,22 @@ function verify(runtimeDir) {
       fail("tool_resource_class", `${tc.tool}: expected ${expected}, got ${tc.resource_class}`);
     } else {
       pass("tool_capability_typed", `${tc.tool} → ${tc.capability} [${tc.resource_class}] turn=${tc.turn}`);
+    }
+
+    // Adapter identity check
+    if (tc.adapter) {
+      if (!VALID_ADAPTERS.includes(tc.adapter)) {
+        fail("tool_adapter", `${tc.tool} has unknown adapter: ${tc.adapter}`);
+      } else if (tc.decision === "denied" && tc.adapter === "policy-gate") {
+        pass("tool_adapter", `${tc.tool} denied by policy-gate`);
+      } else {
+        const expectedAdapter = CAP_TO_ADAPTER[tc.capability];
+        if (tc.adapter === expectedAdapter) {
+          pass("tool_adapter", `${tc.tool} → ${tc.adapter}`);
+        } else {
+          fail("tool_adapter", `${tc.tool}: expected adapter ${expectedAdapter}, got ${tc.adapter}`);
+        }
+      }
     }
   }
 
@@ -223,6 +249,19 @@ function verify(runtimeDir) {
         pass("capability_declared", `${cap} declared in manifest`);
       } else {
         fail("capability_declared", `${cap} used but not declared in manifest`);
+      }
+    }
+  }
+
+  // ---- 14. Adapter identity declared in manifest ----
+  if (capabilities?.adapters) {
+    const declaredAdapters = new Set(capabilities.adapters.map((a) => a.id));
+    const usedAdapters = new Set((proof.tool_calls || []).map((t) => t.adapter).filter((a) => a && a !== "policy-gate"));
+    for (const adp of usedAdapters) {
+      if (declaredAdapters.has(adp)) {
+        pass("adapter_declared", `${adp} declared in manifest`);
+      } else {
+        fail("adapter_declared", `${adp} used but not declared in manifest`);
       }
     }
   }
