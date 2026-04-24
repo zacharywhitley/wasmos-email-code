@@ -1,5 +1,5 @@
 /**
- * WasmMachine Agent Component v0.6.0
+ * WasmMachine Agent Component v0.7.0
  *
  * Capability execution adapters: tool handlers dispatch through
  * typed adapters that produce uniform result envelopes.
@@ -80,47 +80,105 @@ const WasiFilesystemAdapter = {
 };
 
 // ================================================================
-// IpcCommandAdapter
+// CommandServiceAdapter (A4 — structured argv execution)
 // ================================================================
 
-const IpcCommandAdapter = {
-  id: "ipc-command",
+const CommandServiceAdapter = {
+  id: "command-service",
   ipcDir: "/run/wasm/ipc",
-  timeoutMs: 30000,
+  defaultTimeout: 30,
   maxOutputBytes: 65536,
+  allowedCwdRoots: ["/workspace"],
 
-  exec(command) {
-    if (!_fsWrite(`${this.ipcDir}/cmd`, command))
-      return CapabilityResult(false, "IPC unavailable", this.id);
+  /**
+   * Execute a command via structured request.
+   * @param {string[]} argv - command and arguments (no shell expansion)
+   * @param {string} cwd - working directory (must be under allowed root)
+   * @param {Object} env - environment variables (allowlisted)
+   * @param {number} timeout - seconds
+   */
+  exec(argv, cwd = "/workspace", env = {}, timeout = null) {
+    timeout = timeout || this.defaultTimeout;
+
+    // Validate cwd
+    const cwdAllowed = this.allowedCwdRoots.some((r) => cwd.startsWith(r));
+    if (!cwdAllowed) {
+      return CapabilityResult(false, `cwd '${cwd}' not under allowed roots`, this.id, { argv, cwd });
+    }
+
+    // Build structured request
+    const request = { argv, cwd, env, timeout };
+    if (!_fsWrite(`${this.ipcDir}/request.json`, JSON.stringify(request)))
+      return CapabilityResult(false, "Command service unavailable", this.id, { argv });
 
     _fsWrite(`${this.ipcDir}/ready`, "1");
 
-    const deadline = Date.now() + this.timeoutMs;
-    while (Date.now() < deadline) {
+    // Poll for completion
+    const deadlineMs = Date.now() + (timeout * 1000) + 2000; // extra 2s buffer
+    while (Date.now() < deadlineMs) {
       if (_fsRead(`${this.ipcDir}/done`) !== null) break;
       const t = Date.now(); while (Date.now() - t < 50) {}
     }
 
     if (_fsRead(`${this.ipcDir}/done`) === null) {
-      _fsRemove(`${this.ipcDir}/ready`); _fsRemove(`${this.ipcDir}/cmd`);
-      return CapabilityResult(false, `Command timeout (${this.timeoutMs}ms)`, this.id, { command });
+      _fsRemove(`${this.ipcDir}/ready`); _fsRemove(`${this.ipcDir}/request.json`);
+      return CapabilityResult(false, `Command timeout (${timeout}s)`, this.id, { argv, cwd, timeout });
     }
 
-    let stdout = _fsRead(`${this.ipcDir}/stdout`) || "";
-    const stderr = _fsRead(`${this.ipcDir}/stderr`) || "";
-    const exitCode = parseInt(_fsRead(`${this.ipcDir}/exit`) || "1", 10);
+    // Read structured response
+    const respJson = _fsRead(`${this.ipcDir}/response.json`);
+    _fsRemove(`${this.ipcDir}/done`); _fsRemove(`${this.ipcDir}/response.json`);
 
-    _fsRemove(`${this.ipcDir}/done`); _fsRemove(`${this.ipcDir}/ready`);
-    _fsRemove(`${this.ipcDir}/cmd`); _fsRemove(`${this.ipcDir}/stdout`);
-    _fsRemove(`${this.ipcDir}/stderr`); _fsRemove(`${this.ipcDir}/exit`);
+    if (!respJson) {
+      return CapabilityResult(false, "No response from command service", this.id, { argv });
+    }
+
+    let resp;
+    try { resp = JSON.parse(respJson); } catch {
+      return CapabilityResult(false, "Invalid response from command service", this.id, { argv });
+    }
+
+    let stdout = resp.stdout || "";
+    const stderr = resp.stderr || "";
+    const exitCode = resp.exit_code ?? 1;
+    const timedOut = resp.timed_out || false;
 
     if (stdout.length > this.maxOutputBytes)
       stdout = stdout.slice(0, this.maxOutputBytes) + "\n[truncated]";
 
     const output = stdout + (stderr ? `\nSTDERR:\n${stderr}` : "");
-    return CapabilityResult(exitCode === 0, output, this.id, {
-      command, exit_code: exitCode, stdout_len: stdout.length, stderr_len: stderr.length,
+    return CapabilityResult(!timedOut && exitCode === 0, output, this.id, {
+      argv, cwd, env_keys: Object.keys(env), timeout,
+      exit_code: exitCode, timed_out: timedOut,
+      stdout_len: stdout.length, stderr_len: stderr.length,
+      mode: resp.mode || "structured",
     });
+  },
+
+  /**
+   * Parse a shell command string into argv.
+   * Simple split — does NOT handle quoting. For governed execution,
+   * callers should provide argv directly when possible.
+   */
+  parseCommand(shellString) {
+    // Split on whitespace, preserving quoted strings minimally
+    const parts = [];
+    let current = "";
+    let inQuote = false;
+    let quoteChar = "";
+    for (const ch of shellString) {
+      if (inQuote) {
+        if (ch === quoteChar) { inQuote = false; } else { current += ch; }
+      } else if (ch === '"' || ch === "'") {
+        inQuote = true; quoteChar = ch;
+      } else if (ch === " " || ch === "\t") {
+        if (current) { parts.push(current); current = ""; }
+      } else {
+        current += ch;
+      }
+    }
+    if (current) parts.push(current);
+    return parts;
   },
 };
 
@@ -288,7 +346,7 @@ function generateCapabilityManifest() {
     schema_version: "2.0", generated_at: Date.now(),
     adapters: [
       { id: WasiFilesystemAdapter.id, capabilities: ["filesystem.read", "filesystem.write", "filesystem.list"] },
-      { id: IpcCommandAdapter.id, capabilities: ["command.exec"] },
+      { id: CommandServiceAdapter.id, capabilities: ["command.exec"] },
       { id: WasiHttpAdapter.id, capabilities: ["network.fetch"] },
     ],
     capabilities: Object.entries(CAPABILITY_KINDS).map(([k, v]) => ({ kind: k, resource_class: v.resource_class, effect: v.effect, enabled: k.startsWith("command.") ? POLICY.command.enabled : true })),
@@ -333,7 +391,7 @@ function flushProof() { PROOF.completed_at = Date.now(); try { _fsWrite("/run/wa
 // ================================================================
 
 const TOOLS = [
-  { name: "bash", description: "Execute a command. [capability: command.exec, adapter: ipc-command]", input_schema: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } },
+  { name: "bash", description: "Execute a command. [capability: command.exec, adapter: command-service]", input_schema: { type: "object", properties: { command: { type: "string", description: "Command to execute (parsed into argv)" } }, required: ["command"] } },
   { name: "read_file", description: "Read a file. [capability: filesystem.read, adapter: wasi-filesystem]", input_schema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } },
   { name: "write_file", description: "Write a file. [capability: filesystem.write, adapter: wasi-filesystem]", input_schema: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"] } },
   { name: "list_files", description: "List directory. [capability: filesystem.list, adapter: wasi-filesystem]", input_schema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } },
@@ -376,12 +434,20 @@ function executeTool(name, input) {
     case "filesystem.list":
       result = WasiFilesystemAdapter.list(input.path);
       break;
-    case "command.exec":
-      IpcCommandAdapter.maxOutputBytes = POLICY.command.max_output_bytes;
-      result = IpcCommandAdapter.exec(input.command);
+    case "command.exec": {
+      CommandServiceAdapter.maxOutputBytes = POLICY.command.max_output_bytes;
+      const argv = CommandServiceAdapter.parseCommand(input.command);
+      result = CommandServiceAdapter.exec(argv, "/workspace");
       if (result.metadata.exit_code !== undefined)
-        PROOF.commands_executed.push({ command: input.command, exit_code: result.metadata.exit_code });
+        PROOF.commands_executed.push({
+          argv, cwd: result.metadata.cwd || "/workspace",
+          env_keys: result.metadata.env_keys || [],
+          exit_code: result.metadata.exit_code,
+          timed_out: result.metadata.timed_out || false,
+          mode: result.metadata.mode || "structured",
+        });
       break;
+    }
     default:
       result = CapabilityResult(false, `No adapter for: ${cap}`, "none");
   }
@@ -459,8 +525,8 @@ async function runAgent(prompt, apiKey) {
 
 export const run = {
   async run() {
-    console.error("[agent] WasmMachine Agent v0.6.0 (capability adapters)");
-    audit("agent", "init", "v0.6.0");
+    console.error("[agent] WasmMachine Agent v0.7.0 (capability adapters)");
+    audit("agent", "init", "v0.7.0");
     PROOF.started_at = Date.now();
 
     loadPolicy();

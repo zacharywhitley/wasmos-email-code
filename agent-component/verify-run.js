@@ -40,11 +40,11 @@ const CAP_TO_ADAPTER = {
   "filesystem.read": "wasi-filesystem",
   "filesystem.write": "wasi-filesystem",
   "filesystem.list": "wasi-filesystem",
-  "command.exec": "ipc-command",
+  "command.exec": "command-service",
   "network.fetch": "wasi-http",
 };
 
-const VALID_ADAPTERS = ["wasi-filesystem", "ipc-command", "wasi-http", "policy-gate"];
+const VALID_ADAPTERS = ["wasi-filesystem", "command-service", "wasi-http", "policy-gate"];
 
 function verify(runtimeDir) {
   const violations = [];
@@ -211,12 +211,29 @@ function verify(runtimeDir) {
     }
   }
 
-  // ---- 10. Command records ----
-  const cmds = (proof.tool_calls || []).filter((t) => t.capability === "command.exec" && t.decision === "allowed");
-  if (cmds.length === proof.commands_executed.length) {
-    pass("commands", `${cmds.length} commands match`);
+  // ---- 10. Command records (structured) ----
+  const cmdCalls = (proof.tool_calls || []).filter((t) => t.capability === "command.exec" && t.decision === "allowed");
+  const cmdRecords = proof.commands_executed || [];
+
+  if (cmdCalls.length === cmdRecords.length) {
+    pass("commands_count", `${cmdCalls.length} commands match`);
   } else {
-    fail("commands", `${cmds.length} command calls but ${proof.commands_executed.length} records`);
+    fail("commands_count", `${cmdCalls.length} command calls but ${cmdRecords.length} records`);
+  }
+
+  // Validate structured format: argv array, not shell string
+  for (const cmd of cmdRecords) {
+    if (Array.isArray(cmd.argv)) {
+      pass("command_structured", `argv=[${cmd.argv.join(", ")}] exit=${cmd.exit_code} mode=${cmd.mode || "?"}`);
+    } else if (typeof cmd.command === "string") {
+      fail("command_structured", `legacy shell-string record: '${cmd.command}' — must use argv array`);
+    } else {
+      fail("command_structured", `command record missing both argv and command fields`);
+    }
+
+    if (cmd.exit_code === undefined) {
+      fail("command_exit_code", `command missing exit_code`);
+    }
   }
 
   // ---- 11. Network compliance ----
