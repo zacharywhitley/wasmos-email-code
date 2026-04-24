@@ -1,28 +1,52 @@
 /**
- * WasmMachine Agent Component v0.4.0
+ * WasmMachine Agent Component v0.5.0
  *
- * A governed agentic wasip2 component with full provenance.
+ * Typed capability model: every tool maps to a CapabilityKind
+ * which maps to a ResourceClass. Policy, audit, and proof all
+ * reference capabilities, not ad hoc tool names.
  *
- * Governance layers:
- *   1. Policy — per-tool allow/deny rules (paths, commands, hosts)
- *   2. Audit — structured transcript of every action and decision
- *   3. Capability manifest — derived from policy at startup
- *   4. Proof artifact — replayable record of exactly what happened
+ * Capability taxonomy:
+ *   filesystem.read  → ResourceClass::Filesystem
+ *   filesystem.write → ResourceClass::Filesystem
+ *   filesystem.list  → ResourceClass::Filesystem
+ *   command.exec     → ResourceClass::Compute
+ *   network.fetch    → ResourceClass::Network
  */
 
 import * as fsPreopens from "wasi:filesystem/preopens@0.2.0";
 
 // ================================================================
-// Policy engine
+// Capability taxonomy
 // ================================================================
 
-/**
- * Policy is loaded from /run/wasm/policy.json or defaults to
- * a restrictive baseline. The policy governs:
- *   - Which paths can be read/written
- *   - Which bash commands are allowed/denied
- *   - Which network hosts can be contacted
- */
+const CAPABILITY_KINDS = {
+  "filesystem.read":  { resource_class: "Filesystem", effect: "read" },
+  "filesystem.write": { resource_class: "Filesystem", effect: "write" },
+  "filesystem.list":  { resource_class: "Filesystem", effect: "read" },
+  "command.exec":     { resource_class: "Compute",    effect: "execute" },
+  "network.fetch":    { resource_class: "Network",    effect: "network" },
+};
+
+// Tool name → capability kind
+const TOOL_CAPABILITY_MAP = {
+  read_file:  "filesystem.read",
+  write_file: "filesystem.write",
+  list_files: "filesystem.list",
+  bash:       "command.exec",
+};
+
+function capabilityOf(toolName) {
+  return TOOL_CAPABILITY_MAP[toolName] || "unknown";
+}
+
+function resourceClassOf(toolName) {
+  const cap = TOOL_CAPABILITY_MAP[toolName];
+  return cap ? CAPABILITY_KINDS[cap]?.resource_class : "Unknown";
+}
+
+// ================================================================
+// Policy engine
+// ================================================================
 
 const DEFAULT_POLICY = {
   filesystem: {
@@ -30,7 +54,7 @@ const DEFAULT_POLICY = {
     allowed_write: ["/workspace"],
     denied_patterns: [".env", "credentials", "secret", ".ssh", ".aws"],
   },
-  bash: {
+  command: {
     enabled: true,
     denied_commands: ["rm -rf /", "curl", "wget", "nc", "ssh", "scp"],
     denied_patterns: ["> /dev", "| sh", "| bash", "eval ", "exec "],
@@ -54,64 +78,81 @@ function loadPolicy() {
       const custom = JSON.parse(json);
       POLICY = {
         filesystem: { ...DEFAULT_POLICY.filesystem, ...custom.filesystem },
-        bash: { ...DEFAULT_POLICY.bash, ...custom.bash },
+        command: { ...DEFAULT_POLICY.command, ...(custom.command || custom.bash) },
         network: { ...DEFAULT_POLICY.network, ...custom.network },
         general: { ...DEFAULT_POLICY.general, ...custom.general },
       };
-      audit("policy", "loaded", "custom policy from /run/wasm/policy.json");
+      audit("policy", "loaded", "custom policy");
     } else {
-      audit("policy", "loaded", "default restrictive policy");
+      audit("policy", "loaded", "default policy");
     }
   } catch (e) {
-    audit("policy", "error", `policy parse error: ${e.message}, using defaults`);
+    audit("policy", "error", `parse error: ${e.message}, using defaults`);
   }
 }
 
 // ================================================================
-// Policy checks
+// Capability-level policy checks
 // ================================================================
 
-function checkPathRead(path) {
-  // Check denied patterns
-  for (const pat of POLICY.filesystem.denied_patterns) {
-    if (path.toLowerCase().includes(pat.toLowerCase())) {
-      return { allowed: false, reason: `path matches denied pattern '${pat}'` };
-    }
+function checkCapability(kind, params) {
+  switch (kind) {
+    case "filesystem.read":
+    case "filesystem.list":
+      return checkPathRead(params.path);
+    case "filesystem.write":
+      return checkPathWrite(params.path, params.size);
+    case "command.exec":
+      return checkCommand(params.command);
+    case "network.fetch":
+      return checkNetworkHost(params.host);
+    default:
+      return { allowed: false, reason: `unknown capability: ${kind}` };
   }
-  // Check allowed prefixes
+}
+
+function checkPathRead(path) {
+  for (const pat of POLICY.filesystem.denied_patterns) {
+    if (path.toLowerCase().includes(pat.toLowerCase()))
+      return { allowed: false, reason: `path matches denied pattern '${pat}'` };
+  }
   for (const prefix of POLICY.filesystem.allowed_read) {
     if (path.startsWith(prefix)) return { allowed: true, reason: "path in allowed_read" };
   }
-  return { allowed: false, reason: `path '${path}' not in allowed_read: [${POLICY.filesystem.allowed_read}]` };
+  return { allowed: false, reason: `path not in allowed_read: [${POLICY.filesystem.allowed_read}]` };
 }
 
-function checkPathWrite(path) {
+function checkPathWrite(path, size) {
   for (const pat of POLICY.filesystem.denied_patterns) {
-    if (path.toLowerCase().includes(pat.toLowerCase())) {
+    if (path.toLowerCase().includes(pat.toLowerCase()))
       return { allowed: false, reason: `path matches denied pattern '${pat}'` };
-    }
   }
+  if (size && size > POLICY.general.max_file_size_bytes)
+    return { allowed: false, reason: `content too large: ${size} bytes` };
   for (const prefix of POLICY.filesystem.allowed_write) {
     if (path.startsWith(prefix)) return { allowed: true, reason: "path in allowed_write" };
   }
-  return { allowed: false, reason: `path '${path}' not in allowed_write: [${POLICY.filesystem.allowed_write}]` };
+  return { allowed: false, reason: `path not in allowed_write: [${POLICY.filesystem.allowed_write}]` };
 }
 
-function checkBashCommand(command) {
-  if (!POLICY.bash.enabled) {
-    return { allowed: false, reason: "bash execution disabled by policy" };
-  }
-  for (const denied of POLICY.bash.denied_commands) {
-    if (command.includes(denied)) {
+function checkCommand(command) {
+  if (!POLICY.command.enabled)
+    return { allowed: false, reason: "command execution disabled by policy" };
+  for (const denied of POLICY.command.denied_commands) {
+    if (command.includes(denied))
       return { allowed: false, reason: `command matches denied command '${denied}'` };
-    }
   }
-  for (const pat of POLICY.bash.denied_patterns) {
-    if (command.includes(pat)) {
+  for (const pat of POLICY.command.denied_patterns) {
+    if (command.includes(pat))
       return { allowed: false, reason: `command matches denied pattern '${pat}'` };
-    }
   }
-  return { allowed: true, reason: "command permitted by policy" };
+  return { allowed: true, reason: "command permitted" };
+}
+
+function checkNetworkHost(host) {
+  if (POLICY.network.allowed_hosts.includes(host))
+    return { allowed: true, reason: "host in allowed_hosts" };
+  return { allowed: false, reason: `host '${host}' not in allowed_hosts` };
 }
 
 // ================================================================
@@ -121,32 +162,19 @@ function checkBashCommand(command) {
 const AUDIT_LOG = [];
 
 function audit(category, action, detail, metadata = {}) {
-  const entry = {
-    timestamp: Date.now(),
-    category,
-    action,
-    detail,
-    ...metadata,
-  };
-  AUDIT_LOG.push(entry);
-  // Also emit to stderr for real-time observability
+  AUDIT_LOG.push({ timestamp: Date.now(), category, action, detail, ...metadata });
   console.error(`[audit] ${category}/${action}: ${detail}`);
 }
 
 function flushAuditLog() {
-  try {
-    writeFile("/run/wasm/audit.json", JSON.stringify(AUDIT_LOG, null, 2));
-  } catch {}
+  try { writeFile("/run/wasm/audit.json", JSON.stringify(AUDIT_LOG, null, 2)); } catch {}
 }
 
 // ================================================================
-// Content digest (simple hash for provenance)
+// Content digest
 // ================================================================
 
 function digest(content) {
-  // Simple FNV-1a hash — not cryptographic, but deterministic and
-  // sufficient for content-identity in proof artifacts.
-  // A real deployment would use BLAKE3 via WASI.
   let h = 0x811c9dc5;
   for (let i = 0; i < content.length; i++) {
     h ^= content.charCodeAt(i);
@@ -156,26 +184,30 @@ function digest(content) {
 }
 
 // ================================================================
-// Capability manifest (derived from policy)
+// Capability manifest
 // ================================================================
 
 function generateCapabilityManifest() {
   const manifest = {
-    schema_version: "1.0",
+    schema_version: "2.0",
     generated_at: Date.now(),
+    capabilities: Object.entries(CAPABILITY_KINDS).map(([kind, meta]) => ({
+      kind,
+      resource_class: meta.resource_class,
+      effect: meta.effect,
+      enabled: kind.startsWith("command.") ? POLICY.command.enabled : true,
+    })),
     filesystem: {
       read_roots: POLICY.filesystem.allowed_read,
       write_roots: POLICY.filesystem.allowed_write,
       denied_patterns: POLICY.filesystem.denied_patterns,
     },
-    network: {
-      allowed_hosts: POLICY.network.allowed_hosts,
-    },
-    bash: {
-      enabled: POLICY.bash.enabled,
-      denied_commands: POLICY.bash.denied_commands,
-      denied_patterns: POLICY.bash.denied_patterns,
-      max_output_bytes: POLICY.bash.max_output_bytes,
+    network: { allowed_hosts: POLICY.network.allowed_hosts },
+    command: {
+      enabled: POLICY.command.enabled,
+      denied_commands: POLICY.command.denied_commands,
+      denied_patterns: POLICY.command.denied_patterns,
+      max_output_bytes: POLICY.command.max_output_bytes,
     },
     limits: {
       max_turns: POLICY.general.max_turns,
@@ -186,21 +218,18 @@ function generateCapabilityManifest() {
       proof_destination: "/run/wasm/proof.json",
     },
   };
-
   writeFile("/run/wasm/capabilities.json", JSON.stringify(manifest, null, 2));
-  audit("manifest", "generated", "/run/wasm/capabilities.json", {
-    digest: digest(JSON.stringify(manifest)),
-  });
+  audit("manifest", "generated", "capabilities.json", { digest: digest(JSON.stringify(manifest)) });
   return manifest;
 }
 
 // ================================================================
-// Proof artifact tracker
+// Proof tracker
 // ================================================================
 
 const PROOF = {
-  component_version: "0.4.0",
-  component_digest: null,
+  schema_version: "2.0",
+  component_version: "0.5.0",
   policy_digest: null,
   prompt_digest: null,
   prompt_text: null,
@@ -208,80 +237,57 @@ const PROOF = {
   completed_at: null,
   turns: 0,
   stop_reason: null,
-  tool_calls: [],          // { turn, name, input_digest, decision, output_digest }
-  denials: [],             // { turn, tool, reason }
-  files_created: [],       // paths
-  files_modified: [],      // paths
-  commands_executed: [],    // { command, exit_code }
+  tool_calls: [],
+  denials: [],
+  files_created: [],
+  files_modified: [],
+  commands_executed: [],
   api_calls: 0,
-  response_digest: null,
   error: null,
 };
 
-function recordToolCall(turn, name, input, decision, output) {
+function recordToolCall(turn, toolName, input, decision, output) {
   PROOF.tool_calls.push({
     turn,
-    name,
+    tool: toolName,
+    capability: capabilityOf(toolName),
+    resource_class: resourceClassOf(toolName),
     input_digest: digest(JSON.stringify(input)),
-    decision: decision.allowed !== false ? "allowed" : "denied",
+    decision: decision ? "allowed" : "denied",
     output_digest: digest(output || ""),
   });
 }
 
-function recordDenial(turn, tool, reason) {
-  PROOF.denials.push({ turn, tool, reason });
-}
-
-function recordFileCreated(path) {
-  if (!PROOF.files_created.includes(path)) {
-    PROOF.files_created.push(path);
-  }
-}
-
-function recordFileModified(path) {
-  if (!PROOF.files_modified.includes(path) && !PROOF.files_created.includes(path)) {
-    PROOF.files_modified.push(path);
-  }
-}
-
-function recordCommand(command, exitCode) {
-  PROOF.commands_executed.push({ command, exit_code: exitCode });
+function recordDenial(turn, toolName, reason) {
+  PROOF.denials.push({
+    turn,
+    tool: toolName,
+    capability: capabilityOf(toolName),
+    resource_class: resourceClassOf(toolName),
+    reason,
+  });
 }
 
 function snapshotWorkspace() {
-  // Capture file listing for diff comparison
   const entries = listDirectory("/workspace");
   return entries ? entries.sort() : [];
 }
 
 function computeFilesystemDiff(before, after) {
-  const created = after.filter((f) => !before.includes(f));
-  const removed = before.filter((f) => !after.includes(f));
-  return { created, removed };
+  return {
+    created: after.filter((f) => !before.includes(f)),
+    removed: before.filter((f) => !after.includes(f)),
+  };
 }
 
 function flushProof() {
   PROOF.completed_at = Date.now();
-  try {
-    writeFile("/run/wasm/proof.json", JSON.stringify(PROOF, null, 2));
-    audit("proof", "written", "/run/wasm/proof.json", {
-      tool_calls: PROOF.tool_calls.length,
-      denials: PROOF.denials.length,
-    });
-  } catch {}
+  try { writeFile("/run/wasm/proof.json", JSON.stringify(PROOF, null, 2)); } catch {}
 }
 
 // ================================================================
-// WASI Filesystem helpers
+// WASI Filesystem
 // ================================================================
-
-function getPreopen(mountPath) {
-  const dirs = fsPreopens.getDirectories();
-  for (const [desc, path] of dirs) {
-    if (path === mountPath) return desc;
-  }
-  return null;
-}
 
 function readFile(fullPath) {
   const dirs = fsPreopens.getDirectories();
@@ -324,9 +330,7 @@ function listDirectory(fullPath) {
       const relPath = fullPath === mountPath ? "." : fullPath.slice(mountPath.length + 1);
       try {
         let target = desc;
-        if (relPath !== ".") {
-          target = desc.openAt({}, relPath, { directory: true }, { read: true });
-        }
+        if (relPath !== ".") target = desc.openAt({}, relPath, { directory: true }, { read: true });
         const stream = target.readDirectory();
         const entries = [];
         try { while (true) { const e = stream.readDirectoryEntry(); if (!e) break; entries.push(e.name + (e.type === "directory" ? "/" : "")); } } catch {}
@@ -350,14 +354,14 @@ function removeFile(fullPath) {
 }
 
 // ================================================================
-// Tool definitions
+// Tool definitions (presented to Claude)
 // ================================================================
 
 const TOOLS = [
-  { name: "bash", description: "Execute a bash command in the sandbox workspace.", input_schema: { type: "object", properties: { command: { type: "string", description: "The bash command to execute" } }, required: ["command"] } },
-  { name: "read_file", description: "Read a file from the workspace.", input_schema: { type: "object", properties: { path: { type: "string", description: "Absolute path to the file" } }, required: ["path"] } },
-  { name: "write_file", description: "Write content to a file in the workspace.", input_schema: { type: "object", properties: { path: { type: "string", description: "Absolute path" }, content: { type: "string", description: "Content to write" } }, required: ["path", "content"] } },
-  { name: "list_files", description: "List files and directories at a path.", input_schema: { type: "object", properties: { path: { type: "string", description: "Directory path to list" } }, required: ["path"] } },
+  { name: "bash", description: "Execute a command in the sandbox workspace. [capability: command.exec]", input_schema: { type: "object", properties: { command: { type: "string", description: "The command to execute" } }, required: ["command"] } },
+  { name: "read_file", description: "Read a file from the workspace. [capability: filesystem.read]", input_schema: { type: "object", properties: { path: { type: "string", description: "Absolute path" } }, required: ["path"] } },
+  { name: "write_file", description: "Write content to a file. [capability: filesystem.write]", input_schema: { type: "object", properties: { path: { type: "string", description: "Absolute path" }, content: { type: "string", description: "Content to write" } }, required: ["path", "content"] } },
+  { name: "list_files", description: "List files at a path. [capability: filesystem.list]", input_schema: { type: "object", properties: { path: { type: "string", description: "Directory path" } }, required: ["path"] } },
 ];
 
 // ================================================================
@@ -367,83 +371,75 @@ const TOOLS = [
 let currentTurn = 0;
 
 function executeTool(name, input) {
+  const capKind = capabilityOf(name);
+  const resClass = resourceClassOf(name);
+
+  // Build capability check params
+  let checkParams = {};
+  switch (capKind) {
+    case "filesystem.read":
+    case "filesystem.list":
+      checkParams = { path: input.path };
+      break;
+    case "filesystem.write":
+      checkParams = { path: input.path, size: input.content?.length };
+      break;
+    case "command.exec":
+      checkParams = { command: input.command };
+      break;
+    default:
+      checkParams = {};
+  }
+
+  // Policy check at capability level
+  const check = checkCapability(capKind, checkParams);
+  if (!check.allowed) {
+    audit("policy", "denied", `${capKind}: ${check.reason}`, { tool: name, resource_class: resClass });
+    recordDenial(currentTurn, name, check.reason);
+    return { ok: false, output: `POLICY DENIED [${capKind}]: ${check.reason}` };
+  }
+
   try {
+    let result;
     switch (name) {
       case "read_file": {
-        const check = checkPathRead(input.path);
-        if (!check.allowed) {
-          audit("policy", "denied", `read_file ${input.path}: ${check.reason}`);
-          recordDenial(currentTurn, "read_file", check.reason);
-          return { ok: false, output: `POLICY DENIED: ${check.reason}` };
-        }
         const content = readFile(input.path);
-        if (content === null) {
-          audit("tool", "read_file", `not found: ${input.path}`);
-          return { ok: false, output: `File not found: ${input.path}` };
-        }
-        if (content.length > POLICY.general.max_file_size_bytes) {
-          audit("policy", "denied", `file too large: ${content.length} bytes`);
-          recordDenial(currentTurn, "read_file", "file too large");
-          return { ok: false, output: `File too large: ${content.length} bytes (max ${POLICY.general.max_file_size_bytes})` };
-        }
-        audit("tool", "read_file", input.path, { bytes: content.length });
-        return { ok: true, output: content };
+        if (content === null) { result = { ok: false, output: `File not found: ${input.path}` }; break; }
+        audit("tool", capKind, input.path, { bytes: content.length, resource_class: resClass });
+        result = { ok: true, output: content };
+        break;
       }
-
       case "write_file": {
-        const check = checkPathWrite(input.path);
-        if (!check.allowed) {
-          audit("policy", "denied", `write_file ${input.path}: ${check.reason}`);
-          recordDenial(currentTurn, "write_file", check.reason);
-          return { ok: false, output: `POLICY DENIED: ${check.reason}` };
-        }
-        if (input.content.length > POLICY.general.max_file_size_bytes) {
-          audit("policy", "denied", `write too large: ${input.content.length} bytes`);
-          recordDenial(currentTurn, "write_file", "content too large");
-          return { ok: false, output: `Content too large: ${input.content.length} bytes` };
-        }
         const existed = fileExists(input.path);
         if (writeFile(input.path, input.content)) {
-          audit("tool", "write_file", input.path, { bytes: input.content.length });
-          if (existed) { recordFileModified(input.path); }
-          else { recordFileCreated(input.path); }
-          return { ok: true, output: `Wrote ${input.content.length} bytes to ${input.path}` };
+          audit("tool", capKind, input.path, { bytes: input.content.length, resource_class: resClass });
+          if (existed) PROOF.files_modified.push(input.path);
+          else PROOF.files_created.push(input.path);
+          result = { ok: true, output: `Wrote ${input.content.length} bytes to ${input.path}` };
+        } else {
+          result = { ok: false, output: `Write failed: ${input.path}` };
         }
-        audit("tool", "write_file", `failed: ${input.path}`);
-        return { ok: false, output: `Write failed: ${input.path}` };
+        break;
       }
-
       case "list_files": {
-        const check = checkPathRead(input.path);
-        if (!check.allowed) {
-          audit("policy", "denied", `list_files ${input.path}: ${check.reason}`);
-          recordDenial(currentTurn, "list_files", check.reason);
-          return { ok: false, output: `POLICY DENIED: ${check.reason}` };
-        }
         const entries = listDirectory(input.path);
-        if (!entries) return { ok: false, output: `Not found: ${input.path}` };
-        audit("tool", "list_files", input.path, { count: entries.length });
-        return { ok: true, output: entries.join("\n") };
+        if (!entries) { result = { ok: false, output: `Not found: ${input.path}` }; break; }
+        audit("tool", capKind, input.path, { count: entries.length, resource_class: resClass });
+        result = { ok: true, output: entries.join("\n") };
+        break;
       }
-
       case "bash": {
-        const check = checkBashCommand(input.command);
-        if (!check.allowed) {
-          audit("policy", "denied", `bash: ${check.reason}`, { command: input.command });
-          recordDenial(currentTurn, "bash", check.reason);
-          return { ok: false, output: `POLICY DENIED: ${check.reason}` };
-        }
-        audit("tool", "bash", input.command);
-        return executeBash(input);
+        audit("tool", capKind, input.command, { resource_class: resClass });
+        result = executeBash(input);
+        break;
       }
-
       default:
-        audit("tool", "unknown", name);
-        return { ok: false, output: `Unknown tool: ${name}` };
+        result = { ok: false, output: `Unknown tool: ${name}` };
     }
+    return result;
   } catch (e) {
-    audit("tool", "error", `${name}: ${e.message || e}`);
-    return { ok: false, output: `Tool error: ${e.message || e}` };
+    audit("tool", "error", `${capKind}: ${e.message || e}`);
+    return { ok: false, output: `Error: ${e.message || e}` };
   }
 }
 
@@ -453,9 +449,7 @@ function executeTool(name, input) {
 
 function executeBash(input) {
   const ipc = "/run/wasm/ipc";
-  if (!writeFile(`${ipc}/cmd`, input.command)) {
-    return { ok: false, output: "IPC unavailable" };
-  }
+  if (!writeFile(`${ipc}/cmd`, input.command)) return { ok: false, output: "IPC unavailable" };
   writeFile(`${ipc}/ready`, "1");
 
   const deadline = Date.now() + 30000;
@@ -466,7 +460,7 @@ function executeBash(input) {
 
   if (readFile(`${ipc}/done`) === null) {
     removeFile(`${ipc}/ready`); removeFile(`${ipc}/cmd`);
-    return { ok: false, output: "Bash timeout (30s)" };
+    return { ok: false, output: "Command timeout (30s)" };
   }
 
   let stdout = readFile(`${ipc}/stdout`) || "";
@@ -476,14 +470,12 @@ function executeBash(input) {
   removeFile(`${ipc}/done`); removeFile(`${ipc}/ready`); removeFile(`${ipc}/cmd`);
   removeFile(`${ipc}/stdout`); removeFile(`${ipc}/stderr`); removeFile(`${ipc}/exit`);
 
-  // Truncate large output
-  if (stdout.length > POLICY.bash.max_output_bytes) {
-    stdout = stdout.slice(0, POLICY.bash.max_output_bytes) + "\n[truncated]";
-  }
+  if (stdout.length > POLICY.command.max_output_bytes)
+    stdout = stdout.slice(0, POLICY.command.max_output_bytes) + "\n[truncated]";
 
   const output = stdout + (stderr ? `\nSTDERR:\n${stderr}` : "");
-  audit("tool", "bash_result", `exit=${exitCode}`, { stdout_len: stdout.length, stderr_len: stderr.length });
-  recordCommand(input.command, exitCode);
+  audit("tool", "command.result", `exit=${exitCode}`, { stdout_len: stdout.length });
+  PROOF.commands_executed.push({ command: input.command, exit_code: exitCode });
   return { ok: exitCode === 0, output };
 }
 
@@ -492,7 +484,7 @@ function executeBash(input) {
 // ================================================================
 
 async function callAnthropic(messages, apiKey) {
-  audit("api", "call", `${messages.length} messages`);
+  audit("api", "call", `${messages.length} messages`, { capability: "network.fetch", resource_class: "Network" });
 
   const resp = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -504,7 +496,7 @@ async function callAnthropic(messages, apiKey) {
     body: JSON.stringify({
       model: "claude-sonnet-4-6",
       max_tokens: 8096,
-      system: "You are an agent running inside a WasmMachine sandbox. Your workspace is at /workspace. All file paths must start with /workspace. Use the provided tools. Be concise. If a tool call is denied by policy, do not retry it — explain why to the user.",
+      system: "You are an agent running inside a WasmMachine sandbox. Your workspace is at /workspace. All file paths must start with /workspace. Use the provided tools. Be concise. If a tool call is denied by policy, do not retry it.",
       tools: TOOLS,
       messages,
     }),
@@ -512,7 +504,7 @@ async function callAnthropic(messages, apiKey) {
 
   if (!resp.ok) {
     const text = await resp.text();
-    audit("api", "error", `${resp.status}`);
+    audit("api", "error", `${resp.status}`, { capability: "network.fetch" });
     throw new Error(`API ${resp.status}: ${text}`);
   }
 
@@ -530,13 +522,14 @@ async function runAgent(prompt, apiKey) {
   const messages = [{ role: "user", content: prompt }];
 
   for (let turn = 1; turn <= POLICY.general.max_turns; turn++) {
+    currentTurn = turn;
     audit("agent", "turn", `${turn}/${POLICY.general.max_turns}`);
 
     const response = await callAnthropic(messages, apiKey);
+    PROOF.api_calls++;
 
     const toolUses = (response.content || []).filter((b) => b.type === "tool_use");
     const texts = (response.content || []).filter((b) => b.type === "text");
-
     for (const t of texts) console.log(t.text);
 
     if (toolUses.length === 0 || response.stop_reason === "end_turn") {
@@ -545,20 +538,12 @@ async function runAgent(prompt, apiKey) {
     }
 
     messages.push({ role: "assistant", content: response.content });
-
     const results = [];
+
     for (const tu of toolUses) {
-      currentTurn = turn;
       const r = executeTool(tu.name, tu.input);
-      recordToolCall(turn, tu.name, tu.input,
-        { allowed: r.ok || !r.output?.startsWith("POLICY") },
-        r.output);
-      results.push({
-        type: "tool_result",
-        tool_use_id: tu.id,
-        content: r.output,
-        is_error: !r.ok,
-      });
+      recordToolCall(turn, tu.name, tu.input, r.ok || !r.output?.startsWith("POLICY"), r.output);
+      results.push({ type: "tool_result", tool_use_id: tu.id, content: r.output, is_error: !r.ok });
     }
     messages.push({ role: "user", content: results });
   }
@@ -573,59 +558,43 @@ async function runAgent(prompt, apiKey) {
 
 export const run = {
   async run() {
-    console.error("[agent] WasmMachine Agent v0.4.0 (governed + provenance)");
-    audit("agent", "init", "v0.4.0");
+    console.error("[agent] WasmMachine Agent v0.5.0 (typed capabilities)");
+    audit("agent", "init", "v0.5.0");
     PROOF.started_at = Date.now();
 
-    // Load and apply policy
     loadPolicy();
-
-    // Generate capability manifest from policy
-    const capManifest = generateCapabilityManifest();
+    generateCapabilityManifest();
     PROOF.policy_digest = digest(JSON.stringify(POLICY));
 
-    // Load API key
     const apiKey = (readFile("/run/wasm/api-key") || "").trim();
     if (!apiKey) {
-      audit("agent", "fatal", "no API key");
       PROOF.error = "no API key";
-      flushProof();
-      flushAuditLog();
+      flushProof(); flushAuditLog();
       return;
     }
     audit("agent", "auth", "API key loaded");
 
-    // Load prompt
     const prompt = (readFile("/run/wasm/prompt") || "List files in /workspace").trim();
     PROOF.prompt_text = prompt;
     PROOF.prompt_digest = digest(prompt);
 
-    // Snapshot workspace before execution
     const wsBefore = snapshotWorkspace();
 
-    // Run agent loop
     try {
       const result = await runAgent(prompt, apiKey);
       PROOF.turns = result.turns;
       PROOF.stop_reason = result.stop;
-      console.error(`[agent] done: ${result.turns} turns, stop=${result.stop}`);
     } catch (e) {
       audit("agent", "fatal", e.message || String(e));
       PROOF.error = e.message || String(e);
-      console.error("[agent] fatal:", e.message || e);
     }
 
-    // Snapshot workspace after execution and compute diff
     const wsAfter = snapshotWorkspace();
-    const fsDiff = computeFilesystemDiff(wsBefore, wsAfter);
-    PROOF.files_created = [...new Set([...PROOF.files_created, ...fsDiff.created])];
+    const diff = computeFilesystemDiff(wsBefore, wsAfter);
+    PROOF.files_created = [...new Set([...PROOF.files_created, ...diff.created])];
 
-    // Finalize and write proof artifact
-    PROOF.api_calls = AUDIT_LOG.filter((e) => e.category === "api" && e.action === "call").length;
     flushProof();
     flushAuditLog();
-
-    console.error(`[agent] audit: ${AUDIT_LOG.length} entries → /run/wasm/audit.json`);
-    console.error(`[agent] proof: ${PROOF.tool_calls.length} tool calls, ${PROOF.denials.length} denials → /run/wasm/proof.json`);
+    console.error(`[agent] proof: ${PROOF.tool_calls.length} calls, ${PROOF.denials.length} denials`);
   },
 };
