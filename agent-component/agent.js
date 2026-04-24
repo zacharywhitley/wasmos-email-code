@@ -161,6 +161,7 @@ const CommandServiceAdapter = {
       exit_code: exitCode, timed_out: timedOut,
       stdout_len: stdout.length, stderr_len: stderr.length,
       mode: resp.mode || "structured",
+      component: resp.component || null,
     });
   },
 
@@ -622,6 +623,7 @@ function executeTool(name, input) {
           exit_code: result.metadata.exit_code,
           timed_out: result.metadata.timed_out || false,
           mode: result.metadata.mode || "structured",
+          component: result.metadata.component || null,
         });
       break;
     }
