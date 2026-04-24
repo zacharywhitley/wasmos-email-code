@@ -324,6 +324,12 @@ function checkCommand(cmd) {
   if (!POLICY.command.enabled) return { allowed: false, reason: "command execution disabled by policy" };
   for (const d of POLICY.command.denied_commands) if (cmd.includes(d)) return { allowed: false, reason: `command matches denied command '${d}'` };
   for (const p of POLICY.command.denied_patterns) if (cmd.includes(p)) return { allowed: false, reason: `command matches denied pattern '${p}'` };
+  // Cross-capability guard: scan command for filesystem denied patterns.
+  // Prevents exfiltration of protected files via command.exec (e.g., cat .env).
+  for (const pat of POLICY.filesystem.denied_patterns) {
+    if (cmd.toLowerCase().includes(pat.toLowerCase()))
+      return { allowed: false, reason: `command references denied filesystem pattern '${pat}'` };
+  }
   return { allowed: true, reason: "permitted" };
 }
 
