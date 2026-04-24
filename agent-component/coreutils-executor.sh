@@ -44,17 +44,30 @@ if '/' in tool:
 # Find the component
 comp_path = os.path.join('$COMPONENTS_DIR', f'{tool}-component.wasm')
 if not os.path.exists(comp_path):
-    # Fallback: try as host command for non-coreutil tools
-    json.dump({'stdout': '', 'stderr': f'component not found: {tool}', 'exit_code': 127, 'timed_out': False, 'mode': 'component'}, open('$IPC_DIR/response.json', 'w'), indent=2)
-    sys.exit(0)
+    # Check alternate locations (e.g., curl-wasm)
+    alt_paths = [
+        os.path.expanduser(f'~/git/{tool}/bin/{tool}.wasm'),
+        os.path.expanduser(f'~/git/{tool}-wasm/bin/{tool}-wasm.wasm'),
+        os.path.expanduser(f'~/git/{tool}/bin/{tool}-wasm.wasm'),
+    ]
+    for alt in alt_paths:
+        if os.path.exists(alt):
+            comp_path = alt
+            break
+    else:
+        json.dump({'stdout': '', 'stderr': f'component not found: {tool}', 'exit_code': 127, 'timed_out': False, 'mode': 'component'}, open('$IPC_DIR/response.json', 'w'), indent=2)
+        sys.exit(0)
 
 # Map logical /workspace to actual workspace
 workspace = '$WORKSPACE'
 
 # Build wasmtime command
 # --dir mounts workspace at /workspace inside the component
+# -S http enables WASI HTTP for network-capable components (curl)
 cmd = [
     'wasmtime', 'run',
+    '-S', 'http',
+    '-S', 'inherit-network',
     '--dir', f'{workspace}::/workspace::readwrite',
     comp_path,
 ]
@@ -76,7 +89,7 @@ try:
         'exit_code': result.returncode,
         'timed_out': False,
         'mode': 'component',
-        'component': f'{tool}-component.wasm',
+        'component': os.path.basename(comp_path),
     }
 except subprocess.TimeoutExpired as e:
     response = {
@@ -85,7 +98,7 @@ except subprocess.TimeoutExpired as e:
         'exit_code': 124,
         'timed_out': True,
         'mode': 'component',
-        'component': f'{tool}-component.wasm',
+        'component': os.path.basename(comp_path),
     }
 except Exception as e:
     response = {

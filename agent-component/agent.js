@@ -41,6 +41,9 @@ const TOOL_CAPABILITY_MAP = {
   http_request:              "network.fetch",
   fetch_json:                "network.fetch",
   download_file:             "network.fetch",  // also requires filesystem.write
+  curl_get:                  "network.fetch",
+  curl_post:                 "network.fetch",
+  curl_download:             "network.fetch",  // also requires filesystem.write
 };
 
 function capabilityOf(t) { return TOOL_CAPABILITY_MAP[t] || "unknown"; }
@@ -457,6 +460,10 @@ const TOOLS = [
   { name: "http_request", description: "Make an HTTP request. Returns status, headers, and body. [capability: network.fetch]", input_schema: { type: "object", properties: { url: { type: "string", description: "URL to request" }, method: { type: "string", description: "HTTP method (GET, POST, PUT, DELETE)" }, headers: { type: "object", description: "Request headers" }, body: { type: "string", description: "Request body" }, timeout_ms: { type: "number", description: "Timeout in ms (default 30000)" } }, required: ["url"] } },
   { name: "fetch_json", description: "Fetch a URL and parse the response as JSON. [capability: network.fetch]", input_schema: { type: "object", properties: { url: { type: "string", description: "URL to fetch" }, method: { type: "string", description: "HTTP method" }, headers: { type: "object", description: "Request headers" }, body: { type: "string", description: "Request body" } }, required: ["url"] } },
   { name: "download_file", description: "Download a URL to a file. [capability: network.fetch + filesystem.write]", input_schema: { type: "object", properties: { url: { type: "string", description: "URL to download" }, path: { type: "string", description: "Destination path in /workspace" }, headers: { type: "object", description: "Request headers" } }, required: ["url", "path"] } },
+  // T1.3b curl component tools
+  { name: "curl_get", description: "HTTP GET via curl WASM component. [capability: network.fetch, adapter: curl-component]", input_schema: { type: "object", properties: { url: { type: "string", description: "URL to fetch" }, headers: { type: "object", description: "Request headers" } }, required: ["url"] } },
+  { name: "curl_post", description: "HTTP POST via curl WASM component. [capability: network.fetch, adapter: curl-component]", input_schema: { type: "object", properties: { url: { type: "string", description: "URL" }, data: { type: "string", description: "POST body" }, headers: { type: "object", description: "Request headers" } }, required: ["url"] } },
+  { name: "curl_download", description: "Download file via curl WASM component. [capability: network.fetch + filesystem.write]", input_schema: { type: "object", properties: { url: { type: "string", description: "URL to download" }, path: { type: "string", description: "Destination path" } }, required: ["url", "path"] } },
 ];
 
 // ================================================================
@@ -683,6 +690,64 @@ async function dispatchNetworkFetch(name, input) {
       return CapabilityResult(false, `Write failed: ${input.path}`, WasiHttpAdapter.id, {
         url, path: input.path,
       });
+    }
+
+    // T1.3b: curl component tools
+    case "curl_get": {
+      // Dispatch to curl WASM component via command service
+      const argv = ["curl-wasm", input.url];
+      if (input.headers) {
+        for (const [k, v] of Object.entries(input.headers)) {
+          argv.push("-H", `${k}: ${v}`);
+        }
+      }
+      CommandServiceAdapter.maxOutputBytes = POLICY.command?.max_output_bytes || 65536;
+      const r = CommandServiceAdapter.exec(argv, "/workspace");
+      return CapabilityResult(
+        r.ok,
+        r.ok ? r.output : `curl error: ${r.output}`,
+        "curl-component",
+        { url, method: "GET", component: r.metadata?.component || "curl-wasm", ...r.metadata }
+      );
+    }
+
+    case "curl_post": {
+      const argv = ["curl-wasm", "-X", "POST"];
+      if (input.data) argv.push("-d", input.data);
+      if (input.headers) {
+        for (const [k, v] of Object.entries(input.headers)) {
+          argv.push("-H", `${k}: ${v}`);
+        }
+      }
+      argv.push(input.url);
+      CommandServiceAdapter.maxOutputBytes = POLICY.command?.max_output_bytes || 65536;
+      const r = CommandServiceAdapter.exec(argv, "/workspace");
+      return CapabilityResult(
+        r.ok,
+        r.ok ? r.output : `curl error: ${r.output}`,
+        "curl-component",
+        { url: input.url, method: "POST", component: r.metadata?.component || "curl-wasm", ...r.metadata }
+      );
+    }
+
+    case "curl_download": {
+      // Requires filesystem.write check
+      const writeCheck = checkPathWrite(input.path, 0);
+      if (!writeCheck.allowed) {
+        return CapabilityResult(false, `POLICY DENIED [filesystem.write]: ${writeCheck.reason}`, "policy-gate", {
+          url: input.url, path: input.path,
+        });
+      }
+      const argv = ["curl-wasm", "-o", input.path, input.url];
+      CommandServiceAdapter.maxOutputBytes = POLICY.command?.max_output_bytes || 65536;
+      const r = CommandServiceAdapter.exec(argv, "/workspace");
+      if (r.ok) PROOF.files_created.push(input.path);
+      return CapabilityResult(
+        r.ok,
+        r.ok ? `Downloaded to ${input.path}` : `curl error: ${r.output}`,
+        "curl-component",
+        { url: input.url, method: "GET", path: input.path, component: r.metadata?.component || "curl-wasm", ...r.metadata }
+      );
     }
 
     default:
