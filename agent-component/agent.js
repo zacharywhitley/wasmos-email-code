@@ -28,6 +28,12 @@ const TOOL_CAPABILITY_MAP = {
   read_file:  "filesystem.read",
   write_file: "filesystem.write",
   list_files: "filesystem.list",
+  hash_file:  "filesystem.read",
+  stat_file:  "filesystem.read",
+  list_tree:  "filesystem.list",
+  diff_files: "filesystem.read",
+  read_json:  "filesystem.read",
+  write_json: "filesystem.write",
   bash:       "command.exec",
 };
 
@@ -397,11 +403,155 @@ function flushProof() { PROOF.completed_at = Date.now(); try { _fsWrite("/run/wa
 // ================================================================
 
 const TOOLS = [
-  { name: "bash", description: "Execute a command. [capability: command.exec, adapter: command-service]", input_schema: { type: "object", properties: { command: { type: "string", description: "Command to execute (parsed into argv)" } }, required: ["command"] } },
-  { name: "read_file", description: "Read a file. [capability: filesystem.read, adapter: wasi-filesystem]", input_schema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } },
-  { name: "write_file", description: "Write a file. [capability: filesystem.write, adapter: wasi-filesystem]", input_schema: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"] } },
-  { name: "list_files", description: "List directory. [capability: filesystem.list, adapter: wasi-filesystem]", input_schema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } },
+  // Core tools
+  { name: "bash", description: "Execute a command. [capability: command.exec, adapter: command-service]", input_schema: { type: "object", properties: { command: { type: "string", description: "Command to execute" } }, required: ["command"] } },
+  { name: "read_file", description: "Read a file. [capability: filesystem.read]", input_schema: { type: "object", properties: { path: { type: "string", description: "Absolute path" } }, required: ["path"] } },
+  { name: "write_file", description: "Write a file. [capability: filesystem.write]", input_schema: { type: "object", properties: { path: { type: "string", description: "Absolute path" }, content: { type: "string", description: "Content to write" } }, required: ["path", "content"] } },
+  { name: "list_files", description: "List directory contents. [capability: filesystem.list]", input_schema: { type: "object", properties: { path: { type: "string", description: "Directory path" } }, required: ["path"] } },
+  // T1.1 Filesystem utility tools
+  { name: "hash_file", description: "Compute FNV-1a hash of a file. [capability: filesystem.read]", input_schema: { type: "object", properties: { path: { type: "string", description: "Absolute path to file" } }, required: ["path"] } },
+  { name: "stat_file", description: "Get file metadata (size, type). [capability: filesystem.read]", input_schema: { type: "object", properties: { path: { type: "string", description: "Absolute path" } }, required: ["path"] } },
+  { name: "list_tree", description: "Recursively list directory tree. [capability: filesystem.list]", input_schema: { type: "object", properties: { path: { type: "string", description: "Root directory" }, max_depth: { type: "number", description: "Max depth (default 3)" } }, required: ["path"] } },
+  { name: "diff_files", description: "Compare two files and show differences. [capability: filesystem.read]", input_schema: { type: "object", properties: { path_a: { type: "string", description: "First file path" }, path_b: { type: "string", description: "Second file path" } }, required: ["path_a", "path_b"] } },
+  { name: "read_json", description: "Read and parse a JSON file, optionally extract a key. [capability: filesystem.read]", input_schema: { type: "object", properties: { path: { type: "string", description: "Path to JSON file" }, key: { type: "string", description: "Optional dot-separated key to extract" } }, required: ["path"] } },
+  { name: "write_json", description: "Write a JSON value to a file. [capability: filesystem.write]", input_schema: { type: "object", properties: { path: { type: "string", description: "Path to write" }, data: { type: "object", description: "JSON data to write" } }, required: ["path", "data"] } },
 ];
+
+// ================================================================
+// Filesystem tool dispatchers (T1.1)
+// ================================================================
+
+function dispatchFilesystemRead(name, input) {
+  switch (name) {
+    case "read_file":
+      return WasiFilesystemAdapter.read(input.path);
+
+    case "hash_file": {
+      const r = WasiFilesystemAdapter.read(input.path);
+      if (!r.ok) return r;
+      const h = digest(r.output);
+      return CapabilityResult(true, h, WasiFilesystemAdapter.id, {
+        path: input.path, hash: h, bytes: r.output.length,
+      });
+    }
+
+    case "stat_file": {
+      const r = WasiFilesystemAdapter.read(input.path);
+      if (!r.ok) {
+        // Try as directory
+        const d = WasiFilesystemAdapter.list(input.path);
+        if (d.ok) return CapabilityResult(true, JSON.stringify({ type: "directory", entries: d.metadata?.count || 0 }), WasiFilesystemAdapter.id, { path: input.path, type: "directory" });
+        return r;
+      }
+      const stat = { type: "file", size: r.output.length, hash: digest(r.output) };
+      return CapabilityResult(true, JSON.stringify(stat), WasiFilesystemAdapter.id, { path: input.path, ...stat });
+    }
+
+    case "diff_files": {
+      const a = WasiFilesystemAdapter.read(input.path_a);
+      if (!a.ok) return CapabilityResult(false, `Cannot read ${input.path_a}: ${a.output}`, WasiFilesystemAdapter.id);
+      const b = WasiFilesystemAdapter.read(input.path_b);
+      if (!b.ok) return CapabilityResult(false, `Cannot read ${input.path_b}: ${b.output}`, WasiFilesystemAdapter.id);
+
+      if (a.output === b.output) {
+        return CapabilityResult(true, "Files are identical", WasiFilesystemAdapter.id, {
+          path_a: input.path_a, path_b: input.path_b, identical: true,
+        });
+      }
+
+      // Simple line diff
+      const linesA = a.output.split("\n");
+      const linesB = b.output.split("\n");
+      const diffs = [];
+      const maxLen = Math.max(linesA.length, linesB.length);
+      for (let i = 0; i < maxLen; i++) {
+        if (linesA[i] !== linesB[i]) {
+          if (i < linesA.length && i < linesB.length) {
+            diffs.push(`@${i + 1} - ${linesA[i]}`);
+            diffs.push(`@${i + 1} + ${linesB[i]}`);
+          } else if (i < linesA.length) {
+            diffs.push(`@${i + 1} - ${linesA[i]}`);
+          } else {
+            diffs.push(`@${i + 1} + ${linesB[i]}`);
+          }
+        }
+      }
+      return CapabilityResult(true, diffs.join("\n"), WasiFilesystemAdapter.id, {
+        path_a: input.path_a, path_b: input.path_b, identical: false, diff_lines: diffs.length,
+      });
+    }
+
+    case "read_json": {
+      const r = WasiFilesystemAdapter.read(input.path);
+      if (!r.ok) return r;
+      try {
+        const parsed = JSON.parse(r.output);
+        if (input.key) {
+          // Dot-separated key extraction
+          let value = parsed;
+          for (const k of input.key.split(".")) {
+            if (value === undefined || value === null) break;
+            value = value[k];
+          }
+          if (value === undefined) {
+            return CapabilityResult(false, `Key '${input.key}' not found`, WasiFilesystemAdapter.id, { path: input.path, key: input.key });
+          }
+          return CapabilityResult(true, JSON.stringify(value, null, 2), WasiFilesystemAdapter.id, { path: input.path, key: input.key });
+        }
+        return CapabilityResult(true, JSON.stringify(parsed, null, 2), WasiFilesystemAdapter.id, { path: input.path });
+      } catch (e) {
+        return CapabilityResult(false, `Invalid JSON: ${e.message}`, WasiFilesystemAdapter.id, { path: input.path });
+      }
+    }
+
+    default:
+      return WasiFilesystemAdapter.read(input.path);
+  }
+}
+
+function dispatchFilesystemWrite(name, input) {
+  switch (name) {
+    case "write_json": {
+      const json = JSON.stringify(input.data, null, 2);
+      return WasiFilesystemAdapter.write(input.path, json);
+    }
+    default:
+      return WasiFilesystemAdapter.write(input.path, input.content);
+  }
+}
+
+function dispatchFilesystemList(name, input) {
+  switch (name) {
+    case "list_tree": {
+      const maxDepth = input.max_depth || 3;
+      const lines = [];
+      function walk(path, prefix, depth) {
+        if (depth > maxDepth) return;
+        const entries = _fsList(path);
+        if (!entries) return;
+        entries.sort();
+        for (const entry of entries) {
+          const isDir = entry.endsWith("/");
+          const clean = isDir ? entry.slice(0, -1) : entry;
+          lines.push(`${prefix}${clean}${isDir ? "/" : ""}`);
+          if (isDir) {
+            const subPath = path === "/" ? `/${clean}` : `${path}/${clean}`;
+            walk(subPath, prefix + "  ", depth + 1);
+          }
+        }
+      }
+      walk(input.path, "", 1);
+      if (lines.length === 0) {
+        return CapabilityResult(false, `Not found or empty: ${input.path}`, WasiFilesystemAdapter.id);
+      }
+      return CapabilityResult(true, lines.join("\n"), WasiFilesystemAdapter.id, {
+        path: input.path, max_depth: maxDepth, entries: lines.length,
+      });
+    }
+    default:
+      return WasiFilesystemAdapter.list(input.path);
+  }
+}
 
 // ================================================================
 // Governed tool execution — dispatches through adapters
@@ -413,11 +563,28 @@ function executeTool(name, input) {
   const cap = capabilityOf(name);
   const res = resourceClassOf(name);
 
-  // Policy check
+  // Policy check — build params based on capability and tool
   let checkParams = {};
-  if (cap === "filesystem.read" || cap === "filesystem.list") checkParams = { path: input.path };
-  else if (cap === "filesystem.write") checkParams = { path: input.path, size: input.content?.length };
-  else if (cap === "command.exec") checkParams = { command: input.command };
+  if (cap === "filesystem.read" || cap === "filesystem.list") {
+    // diff_files has path_a/path_b — check both
+    if (name === "diff_files") {
+      checkParams = { path: input.path_a };
+      const checkA = checkCapability(cap, checkParams);
+      if (!checkA.allowed) {
+        audit("policy", "denied", `${cap}: ${checkA.reason}`, { tool: name, resource_class: res });
+        recordDenial(currentTurn, name, checkA.reason);
+        return CapabilityResult(false, `POLICY DENIED [${cap}]: ${checkA.reason}`, "policy-gate");
+      }
+      checkParams = { path: input.path_b };
+    } else {
+      checkParams = { path: input.path };
+    }
+  } else if (cap === "filesystem.write") {
+    const size = name === "write_json" ? JSON.stringify(input.data || {}).length : (input.content?.length || 0);
+    checkParams = { path: input.path, size };
+  } else if (cap === "command.exec") {
+    checkParams = { command: input.command };
+  }
 
   const check = checkCapability(cap, checkParams);
   if (!check.allowed) {
@@ -426,19 +593,20 @@ function executeTool(name, input) {
     return CapabilityResult(false, `POLICY DENIED [${cap}]: ${check.reason}`, "policy-gate");
   }
 
-  // Dispatch through adapter
+  // Dispatch through adapter — capability kind determines adapter,
+  // tool name determines operation within the adapter.
   let result;
   switch (cap) {
     case "filesystem.read":
-      result = WasiFilesystemAdapter.read(input.path);
+      result = dispatchFilesystemRead(name, input);
       break;
     case "filesystem.write":
-      result = WasiFilesystemAdapter.write(input.path, input.content);
-      if (result.ok && result.metadata.created) PROOF.files_created.push(input.path);
-      if (result.ok && result.metadata.modified) PROOF.files_modified.push(input.path);
+      result = dispatchFilesystemWrite(name, input);
+      if (result.ok && result.metadata?.created) PROOF.files_created.push(input.path);
+      if (result.ok && result.metadata?.modified) PROOF.files_modified.push(input.path);
       break;
     case "filesystem.list":
-      result = WasiFilesystemAdapter.list(input.path);
+      result = dispatchFilesystemList(name, input);
       break;
     case "command.exec": {
       CommandServiceAdapter.maxOutputBytes = POLICY.command.max_output_bytes;
