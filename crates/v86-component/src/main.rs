@@ -60,6 +60,7 @@ mod kernel_store;
 mod agent_manifest;
 mod manifest_compat;
 mod skill_projection;
+mod agent_freeze_tests;
 mod nic;
 mod resolve;
 mod session;
