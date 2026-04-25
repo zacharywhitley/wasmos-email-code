@@ -3,3 +3,4 @@ pub mod machine_spec;
 pub mod deployment;
 pub mod resolver;
 pub mod local_store;
+pub mod bundle;
