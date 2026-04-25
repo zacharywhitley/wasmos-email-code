@@ -164,7 +164,7 @@ where
 }
 
 /// Build a launch configuration from an admitted plan.
-fn build_launch_config(plan: &DeploymentPlan) -> LaunchConfig {
+pub fn build_launch_config(plan: &DeploymentPlan) -> LaunchConfig {
     let kernel_digest = plan.required_artifacts.iter()
         .find(|a| a.role == ArtifactRole::Kernel)
         .map(|a| a.digest.clone())
