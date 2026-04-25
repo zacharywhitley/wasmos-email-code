@@ -4,3 +4,4 @@ pub mod deployment;
 pub mod resolver;
 pub mod local_store;
 pub mod bundle;
+pub mod deploy_plan;
