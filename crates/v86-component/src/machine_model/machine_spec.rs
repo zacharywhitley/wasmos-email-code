@@ -268,6 +268,27 @@ impl MachineSpec {
         total
     }
 
+    /// Collect all artifact refs in the spec (for materialization).
+    pub fn all_artifact_refs(&self) -> Vec<&ArtifactRef> {
+        let mut refs = vec![&self.kernel_ref];
+        if let Some(ref rootfs) = self.rootfs_ref {
+            refs.push(rootfs);
+        }
+        for disk in &self.disk_refs {
+            refs.push(&disk.artifact);
+        }
+        for snap in &self.snapshot_refs {
+            refs.push(&snap.artifact);
+        }
+        for tool in &self.tool_refs {
+            refs.push(&tool.artifact);
+        }
+        if let Some(ref policy) = self.policy_ref {
+            refs.push(policy);
+        }
+        refs
+    }
+
     /// Canonical JSON.
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).unwrap_or_default()
