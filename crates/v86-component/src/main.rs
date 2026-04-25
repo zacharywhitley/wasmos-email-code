@@ -65,6 +65,7 @@ mod capability_semantics;
 mod capability_compose;
 mod execution_trace;
 mod agent_tool_abi;
+mod agent_edge;
 mod nic;
 mod resolve;
 mod session;
