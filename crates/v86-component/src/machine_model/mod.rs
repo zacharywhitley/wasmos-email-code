@@ -1,3 +1,4 @@
 pub mod artifact_ref;
 pub mod machine_spec;
 pub mod deployment;
+pub mod resolver;
