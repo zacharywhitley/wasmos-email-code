@@ -2,9 +2,73 @@
 
 ## Claim
 
-WasmMachine is a capability-declared, content-addressed machine system.
+A WasmMachine is a content-addressed, capability-declared machine artifact whose execution is gated by a portable WebAssembly admission service, with all host authority explicitly imported through typed interfaces.
 
-A machine can be stored, transported, verified, admitted, and run across local or remote targets without changing identity.
+## Three-Layer Model
+
+```
+Layer 1 — Machine (data + identity)
+  content-addressed
+  capability-declared
+  portable across environments
+
+Layer 2 — Control Plane (host-service.wasm)
+  admission
+  policy
+  orchestration
+  portable, deterministic, auditable
+
+Layer 3 — Authority (host adapter)
+  processes
+  disks
+  network
+  secrets
+  explicitly granted via WIT
+```
+
+Policy is portable. Authority is explicit. Identity never changes across storage, transport, or deployment.
+
+## What Is Novel
+
+Not "WebAssembly machines." Not "sandboxed execution."
+
+**Admission as a first-class, portable, programmable boundary.**
+
+Most systems collapse admission into infrastructure:
+
+- `docker run` — implicit admission
+- Kubernetes admission controllers — cluster-bound, not portable
+- VM provisioning — admission is infrastructure, not part of the artifact lifecycle
+
+WasmMachine separates them:
+
+```
+artifact → admission (portable wasm) → execution (host authority)
+```
+
+The admission logic is a WebAssembly component. It travels with the service. It executes identically regardless of host. The host provides authority through typed WIT interfaces but does not control policy.
+
+## Identity Invariant
+
+```
+machine_id = blake3(canonical(machine_spec))
+```
+
+Included in the digest:
+- Machine name and schema version
+- Capability profile (trust mode, filesystem, network, compute, memory, CPUs)
+- Kernel, rootfs, disk, snapshot, tool artifact digests
+- Policy reference digest
+
+Not included:
+- Host
+- Runtime
+- Network configuration
+- Secrets
+- Deployment target
+- Named refs
+
+This invariant must hold across all transitions: storage, bundling, transport, admission, local execution, remote execution. If it drifts, the system loses its sharpest edge.
 
 ## What This Means
 
@@ -63,7 +127,17 @@ Additionally, the agent execution substrate:
 | Workflow harness | E1.3 — workflow_harness | 16 |
 | Operator UX | E1.4 — operator_report | 21 |
 
-**Total: 364 session tests, 0 failures.**
+And the host service:
+
+| Capability | Module | Tests |
+|-----------|--------|-------|
+| Start request/response | H1.2 — request | 10 |
+| Admission pipeline | H1.1 — admission | 14 |
+| WIT boundary contracts | H1.3 — wit_boundary | 7 |
+| Local host adapter | H1.4 — host_adapter | 11 |
+| Event stream | H1.5 — events | 9 |
+
+**Total: 418 session tests, 0 failures.**
 
 ## What It Is Not
 
@@ -85,22 +159,31 @@ The CLI is a projection over the substrate. `wasmmachine run` resolves a machine
 ## Architecture
 
 ```
-MachineSpec (identity)
-  ├── ArtifactRef[] (content-addressed, source-independent)
-  ├── CapabilityProfile (what the machine can do)
-  ├── ToolRef[] (installed packages)
-  └── DeploymentHint[] (non-binding suggestions)
+Layer 1 — Machine Identity
+  MachineSpec (sealed artifact graph)
+    ├── ArtifactRef[] (content-addressed, source-independent)
+    ├── CapabilityProfile (what the machine can do)
+    ├── ToolRef[] (installed packages)
+    └── DeploymentHint[] (non-binding suggestions)
 
-Storage Plane
+Layer 1 — Storage Plane
   ├── Resolver (source → verified bytes)
   ├── LocalStore (verified cache)
   └── Bundle (transport packaging)
 
-Deployment Plane
+Layer 2 — Control Plane (host-service.wasm)
+  ├── Admission (validate → resolve → check → allocate)
   ├── DeploymentPlan (admission contract)
-  ├── Attachments (realized bindings)
-  ├── LocalRunner (direct execution)
-  └── RemoteRunner (serialized trust boundary)
+  ├── Attachments (realized from admitted bindings)
+  ├── Event stream (typed, sequenced per instance)
+  └── Instance lifecycle (admit → materialize → start → run → stop)
+
+Layer 3 — Authority (host adapter via WIT)
+  ├── host-spawn (process management)
+  ├── host-storage (disk allocation)
+  ├── artifact-store (blob resolution)
+  ├── secret-broker (credential delegation)
+  └── machine-control (lifecycle operations)
 
 Agent Substrate
   ├── AgentToolABI v1 (frozen public interface)
@@ -111,18 +194,20 @@ Agent Substrate
 
 ## Evidence
 
-- 14 commits in session
-- 364 tests, 0 failures
+- 22 commits in session
+- 418 tests, 0 failures
 - Clean wasm32-wasip2 cross-compilation
 - All digest verification uses blake3 and sha256 (real cryptographic hashes)
 - All schemas are JSON-serializable with deterministic output
 - All identity operations have seal/verify cycles
 - All deployment plans are deterministic for same inputs
 - All runners refuse non-admitted plans
+- Host authority is isolated behind five typed WIT interfaces
+- Control plane is portable WebAssembly
 
 ## Core Distinction
 
 Docker packages an operational image.
 WasmMachine derives, verifies, admits, and realizes a capability machine.
 
-The image is the artifact. The capability profile is the contract. The digest is the identity. The runner is the realization. Nothing is mutable. Nothing is ambient. Nothing is implied.
+The image is the artifact. The capability profile is the contract. The digest is the identity. The admission service is portable. The host authority is explicit. The runner is the realization. Nothing is mutable. Nothing is ambient. Nothing is implied.
