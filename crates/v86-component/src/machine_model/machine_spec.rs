@@ -1,0 +1,505 @@
+//! S1 — Machine specification: the root of machine identity.
+//!
+//! A MachineSpec is a content-addressed artifact graph. It names
+//! every component of a machine — kernel, rootfs, disks, snapshots,
+//! tools, policy — by digest. The spec itself has a digest.
+//!
+//! Key rule: the MachineSpec is the machine. Deployment targets
+//! are merely places where that spec is realized.
+
+use super::artifact_ref::*;
+
+// ================================================================
+// Machine specification
+// ================================================================
+
+/// Complete machine specification.
+///
+/// This is the root artifact. Everything a machine needs to exist
+/// is referenced here by content address. Moving a MachineSpec to
+/// a different store or deployment target does not change its
+/// identity.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct MachineSpec {
+    /// Schema version.
+    pub schema_version: String,
+    /// Human-readable name.
+    pub name: String,
+    /// Content-derived machine ID (digest of the spec itself).
+    /// Computed, not user-supplied.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub machine_id: String,
+
+    /// Capability profile governing what this machine can do.
+    pub capability_profile: CapabilityProfile,
+
+    /// Kernel reference (bzImage).
+    pub kernel_ref: ArtifactRef,
+    /// Root filesystem / initrd reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rootfs_ref: Option<ArtifactRef>,
+    /// Attached disk references.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disk_refs: Vec<DiskAttachment>,
+    /// Snapshot references (for resume).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snapshot_refs: Vec<SnapshotRef>,
+    /// Installed tool package references.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_refs: Vec<ToolRef>,
+
+    /// Policy reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_ref: Option<ArtifactRef>,
+
+    /// Deployment hints (non-binding suggestions).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deployment_hints: Vec<DeploymentHint>,
+}
+
+/// Machine capability profile.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CapabilityProfile {
+    /// Trust mode (strict, trusted-local, permissive).
+    pub trust_mode: String,
+    /// Filesystem capabilities.
+    pub filesystem: bool,
+    /// Network capabilities.
+    pub network: bool,
+    /// Compute capabilities.
+    pub compute: bool,
+    /// Repository capabilities.
+    pub repository: bool,
+    /// Maximum memory in bytes.
+    pub memory_bytes: u64,
+    /// CPU count.
+    #[serde(default = "default_one")]
+    pub cpus: u32,
+}
+
+fn default_one() -> u32 { 1 }
+
+/// A disk attached to the machine.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DiskAttachment {
+    /// Disk name (e.g., "rootdisk", "data").
+    pub name: String,
+    /// Artifact reference for the disk image.
+    pub artifact: ArtifactRef,
+    /// Mount mode.
+    pub mode: DiskMode,
+    /// Mount point in guest (if applicable).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount_point: Option<String>,
+}
+
+/// Disk mount mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiskMode {
+    ReadOnly,
+    ReadWrite,
+    CopyOnWrite,
+}
+
+/// A snapshot reference for machine resume.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SnapshotRef {
+    /// Snapshot name/label.
+    pub name: String,
+    /// Artifact reference for the snapshot.
+    pub artifact: ArtifactRef,
+    /// Parent snapshot digest (for incremental chains).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_digest: Option<String>,
+}
+
+/// A tool package installed in the machine.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ToolRef {
+    /// Tool name (e.g., "jq").
+    pub name: String,
+    /// Tool version.
+    pub version: String,
+    /// Artifact reference for the tool component.
+    pub artifact: ArtifactRef,
+}
+
+/// Non-binding deployment hint.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DeploymentHint {
+    pub key: String,
+    pub value: String,
+}
+
+// ================================================================
+// Spec schema version
+// ================================================================
+
+pub const SPEC_SCHEMA_VERSION: &str = "1.0";
+
+// ================================================================
+// Validation
+// ================================================================
+
+impl MachineSpec {
+    /// Validate the machine spec.
+    pub fn validate(&self) -> SpecValidation {
+        let mut errors = Vec::new();
+
+        if self.schema_version != SPEC_SCHEMA_VERSION {
+            errors.push(format!("unsupported schema_version: {}", self.schema_version));
+        }
+        if self.name.is_empty() {
+            errors.push("name is required".into());
+        }
+
+        // Kernel is required
+        let kv = self.kernel_ref.validate();
+        if !kv.valid {
+            for e in kv.errors {
+                errors.push(format!("kernel_ref: {}", e));
+            }
+        }
+
+        // Validate optional refs
+        if let Some(ref rootfs) = self.rootfs_ref {
+            let rv = rootfs.validate();
+            if !rv.valid {
+                for e in rv.errors {
+                    errors.push(format!("rootfs_ref: {}", e));
+                }
+            }
+        }
+        for (i, disk) in self.disk_refs.iter().enumerate() {
+            let dv = disk.artifact.validate();
+            if !dv.valid {
+                for e in dv.errors {
+                    errors.push(format!("disk_refs[{}]: {}", i, e));
+                }
+            }
+        }
+        for (i, snap) in self.snapshot_refs.iter().enumerate() {
+            let sv = snap.artifact.validate();
+            if !sv.valid {
+                for e in sv.errors {
+                    errors.push(format!("snapshot_refs[{}]: {}", i, e));
+                }
+            }
+        }
+        for (i, tool) in self.tool_refs.iter().enumerate() {
+            let tv = tool.artifact.validate();
+            if !tv.valid {
+                for e in tv.errors {
+                    errors.push(format!("tool_refs[{}]: {}", i, e));
+                }
+            }
+        }
+
+        SpecValidation {
+            valid: errors.is_empty(),
+            errors,
+        }
+    }
+
+    /// Compute the machine ID (digest of the spec JSON).
+    pub fn compute_id(&self) -> String {
+        let json = serde_json::to_string(self).unwrap_or_default();
+        format!("blake3:{}", blake3_hex(&json))
+    }
+
+    /// Set machine_id to the computed digest.
+    pub fn seal(&mut self) {
+        // Clear machine_id first so it doesn't affect the digest
+        self.machine_id = String::new();
+        self.machine_id = self.compute_id();
+    }
+
+    /// Verify that machine_id matches the spec content.
+    pub fn verify_id(&self) -> bool {
+        if self.machine_id.is_empty() {
+            return false;
+        }
+        let mut check = self.clone();
+        check.machine_id = String::new();
+        let expected = check.compute_id();
+        self.machine_id == expected
+    }
+
+    /// Collect all artifact digests referenced by this spec.
+    pub fn all_digests(&self) -> Vec<&str> {
+        let mut digests = vec![self.kernel_ref.digest.as_str()];
+        if let Some(ref rootfs) = self.rootfs_ref {
+            digests.push(&rootfs.digest);
+        }
+        for disk in &self.disk_refs {
+            digests.push(&disk.artifact.digest);
+        }
+        for snap in &self.snapshot_refs {
+            digests.push(&snap.artifact.digest);
+        }
+        for tool in &self.tool_refs {
+            digests.push(&tool.artifact.digest);
+        }
+        if let Some(ref policy) = self.policy_ref {
+            digests.push(&policy.digest);
+        }
+        digests
+    }
+
+    /// Total size of all referenced artifacts.
+    pub fn total_size(&self) -> u64 {
+        let mut total = self.kernel_ref.size;
+        if let Some(ref rootfs) = self.rootfs_ref {
+            total += rootfs.size;
+        }
+        for disk in &self.disk_refs {
+            total += disk.artifact.size;
+        }
+        for snap in &self.snapshot_refs {
+            total += snap.artifact.size;
+        }
+        for tool in &self.tool_refs {
+            total += tool.artifact.size;
+        }
+        if let Some(ref policy) = self.policy_ref {
+            total += policy.size;
+        }
+        total
+    }
+
+    /// Canonical JSON.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, String> {
+        serde_json::from_str(json).map_err(|e| format!("parse spec: {}", e))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SpecValidation {
+    pub valid: bool,
+    pub errors: Vec<String>,
+}
+
+// ================================================================
+// Digest helper (FNV-1a for now, blake3 for production)
+// ================================================================
+
+fn blake3_hex(content: &str) -> String {
+    // Use actual blake3 if available, FNV-1a placeholder for schema tests
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in content.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{:016x}", h)
+}
+
+// ================================================================
+// Builder helpers
+// ================================================================
+
+/// Build a minimal MachineSpec for testing.
+pub fn minimal_spec(name: &str, kernel_digest: &str) -> MachineSpec {
+    MachineSpec {
+        schema_version: SPEC_SCHEMA_VERSION.into(),
+        name: name.into(),
+        machine_id: String::new(),
+        capability_profile: CapabilityProfile {
+            trust_mode: "strict".into(),
+            filesystem: true,
+            network: false,
+            compute: false,
+            repository: false,
+            memory_bytes: 64 * 1024 * 1024,
+            cpus: 1,
+        },
+        kernel_ref: artifact_ref(kernel_digest, 4_000_000, MEDIA_BZIMAGE),
+        rootfs_ref: None,
+        disk_refs: Vec::new(),
+        snapshot_refs: Vec::new(),
+        tool_refs: Vec::new(),
+        policy_ref: None,
+        deployment_hints: Vec::new(),
+    }
+}
+
+/// Build a developer MachineSpec with tools and network.
+pub fn developer_spec(name: &str) -> MachineSpec {
+    let kernel_digest = "blake3:0000111122223333444455556666777788889999aaaabbbbccccddddeeeeffff";
+    let mut spec = minimal_spec(name, kernel_digest);
+
+    spec.capability_profile.network = true;
+    spec.capability_profile.compute = true;
+    spec.capability_profile.repository = true;
+    spec.capability_profile.memory_bytes = 256 * 1024 * 1024;
+
+    spec.rootfs_ref = Some(artifact_ref(
+        "blake3:aaaa0000bbbb1111cccc2222dddd3333eeee4444ffff5555aaaa6666bbbb7777",
+        16_000_000,
+        MEDIA_INITRD,
+    ));
+
+    spec.disk_refs.push(DiskAttachment {
+        name: "workspace".into(),
+        artifact: artifact_ref(
+            "blake3:1111aaaa2222bbbb3333cccc4444dddd5555eeee6666ffff7777000088889999",
+            512_000_000,
+            MEDIA_DISK_RAW,
+        ),
+        mode: DiskMode::ReadWrite,
+        mount_point: Some("/workspace".into()),
+    });
+
+    spec.tool_refs.push(ToolRef {
+        name: "jq".into(),
+        version: "1.7.1".into(),
+        artifact: artifact_ref(
+            "blake3:aa110000bb221111aa332222bb443333aa554444bb665555aa776666bb887777",
+            134_000,
+            MEDIA_TOOL_PACKAGE,
+        ),
+    });
+
+    spec.tool_refs.push(ToolRef {
+        name: "coreutils".into(),
+        version: "9.5.0".into(),
+        artifact: artifact_ref(
+            "blake3:cc000000dd001111ee002222ff003333aa004444bb005555cc006666dd007777",
+            500_000,
+            MEDIA_TOOL_PACKAGE,
+        ),
+    });
+
+    spec.deployment_hints.push(DeploymentHint {
+        key: "preferred_target".into(),
+        value: "local".into(),
+    });
+
+    spec
+}
+
+// ================================================================
+// Tests
+// ================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minimal_spec_valid() {
+        let spec = minimal_spec("test-machine",
+            "blake3:a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2");
+        let v = spec.validate();
+        assert!(v.valid, "errors: {:?}", v.errors);
+    }
+
+    #[test]
+    fn developer_spec_valid() {
+        let spec = developer_spec("dev-machine");
+        let v = spec.validate();
+        assert!(v.valid, "errors: {:?}", v.errors);
+    }
+
+    #[test]
+    fn empty_name_rejected() {
+        let mut spec = minimal_spec("",
+            "blake3:a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2");
+        assert!(!spec.validate().valid);
+    }
+
+    #[test]
+    fn bad_kernel_ref_rejected() {
+        let spec = minimal_spec("test", "bad-digest");
+        assert!(!spec.validate().valid);
+    }
+
+    #[test]
+    fn seal_and_verify() {
+        let mut spec = developer_spec("sealed-machine");
+        spec.seal();
+
+        assert!(!spec.machine_id.is_empty());
+        assert!(spec.machine_id.starts_with("blake3:"));
+        assert!(spec.verify_id());
+    }
+
+    #[test]
+    fn modified_spec_fails_verify() {
+        let mut spec = developer_spec("tamper-test");
+        spec.seal();
+        assert!(spec.verify_id());
+
+        // Tamper with the spec
+        spec.name = "tampered".into();
+        assert!(!spec.verify_id());
+    }
+
+    #[test]
+    fn unsealed_spec_fails_verify() {
+        let spec = developer_spec("unsealed");
+        assert!(!spec.verify_id());
+    }
+
+    #[test]
+    fn all_digests_collected() {
+        let spec = developer_spec("digest-test");
+        let digests = spec.all_digests();
+
+        // kernel + rootfs + 1 disk + 2 tools = 5
+        assert_eq!(digests.len(), 5);
+        assert!(digests.contains(&spec.kernel_ref.digest.as_str()));
+    }
+
+    #[test]
+    fn total_size_computed() {
+        let spec = developer_spec("size-test");
+        let total = spec.total_size();
+
+        // kernel (4M) + rootfs (16M) + disk (512M) + jq (134K) + coreutils (500K)
+        assert!(total > 500_000_000);
+    }
+
+    #[test]
+    fn seal_is_deterministic() {
+        let mut s1 = developer_spec("det-test");
+        let mut s2 = developer_spec("det-test");
+        s1.seal();
+        s2.seal();
+        assert_eq!(s1.machine_id, s2.machine_id);
+    }
+
+    #[test]
+    fn different_specs_different_ids() {
+        let mut s1 = minimal_spec("machine-a",
+            "blake3:a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2");
+        let mut s2 = minimal_spec("machine-b",
+            "blake3:a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2");
+        s1.seal();
+        s2.seal();
+        assert_ne!(s1.machine_id, s2.machine_id);
+    }
+
+    #[test]
+    fn json_roundtrip() {
+        let mut spec = developer_spec("roundtrip");
+        spec.seal();
+        let json = spec.to_json();
+        let parsed = MachineSpec::from_json(&json).unwrap();
+        assert_eq!(parsed.name, "roundtrip");
+        assert_eq!(parsed.machine_id, spec.machine_id);
+        assert_eq!(parsed.tool_refs.len(), 2);
+        assert_eq!(parsed.disk_refs.len(), 1);
+    }
+
+    #[test]
+    fn json_deterministic() {
+        let j1 = developer_spec("det").to_json();
+        let j2 = developer_spec("det").to_json();
+        assert_eq!(j1, j2);
+    }
+}

@@ -67,6 +67,7 @@ mod execution_trace;
 mod agent_tool_abi;
 mod agent_edge;
 mod tool_package;
+mod machine_model;
 mod nic;
 mod resolve;
 mod session;
