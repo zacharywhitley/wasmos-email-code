@@ -68,6 +68,7 @@ mod agent_tool_abi;
 mod agent_edge;
 mod tool_package;
 mod machine_model;
+mod host_service;
 mod nic;
 mod resolve;
 mod session;
