@@ -64,6 +64,30 @@
     .session-item.active .session-state { color: #4ade80; }
     .session-workload { font-size: 11px; color: #a0a0a0; }
 
+    /* Storage */
+    #storage-list { padding: 4px 0; }
+    .storage-item {
+      padding: 8px 16px;
+      font-size: 12px;
+      border-bottom: 1px solid #0f3460;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .storage-item label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      font-size: 11px;
+    }
+    .storage-item input[type="checkbox"] {
+      accent-color: #533483;
+    }
+    .storage-name { font-weight: 600; font-size: 11px; }
+    .storage-detail { font-size: 10px; color: #7a7a7a; }
+    .storage-status { font-size: 10px; color: #4ade80; }
+
     /* Main area */
     #main {
       flex: 1;
@@ -116,6 +140,8 @@
       <button id="btn-reset" disabled>Reset</button>
     </div>
     <div id="session-list"></div>
+    <h2>Storage</h2>
+    <div id="storage-list"></div>
   </div>
   <div id="main">
     <header>

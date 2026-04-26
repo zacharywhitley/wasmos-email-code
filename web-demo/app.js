@@ -15,9 +15,13 @@ const btnNew = document.getElementById('btn-new')
 const btnTerminate = document.getElementById('btn-terminate')
 const btnReset = document.getElementById('btn-reset')
 const statusEl = document.getElementById('status')
+const storageList = document.getElementById('storage-list')
 
 let terminal = null  // DemoTerminalBackend instance
 let activeSessionId = null
+let diskEnabled = true  // whether to attach disk to new sessions
+let diskData = null     // fetched disk image bytes
+let diskGuestPath = null // guest path for disk
 let detachFn = null
 let unsubInput = null
 let spinnerInterval = null
@@ -61,6 +65,45 @@ async function loadManifest() {
     btnNew.disabled = false
   } else {
     setStatus('No snapshot bundle')
+  }
+
+  // Load disk image if declared
+  if (demoManifest.base_artifacts) {
+    const diskArt = demoManifest.base_artifacts.find(a => a.id === 'disk')
+    if (diskArt) {
+      const diskResp = await fetch(`./${diskArt.path}`)
+      if (diskResp.ok) {
+        diskData = new Uint8Array(await diskResp.arrayBuffer())
+        diskGuestPath = diskArt.guest_path
+        console.log(`[demo] disk loaded: ${diskGuestPath} (${(diskData.length / 1024 / 1024).toFixed(1)} MiB)`)
+      }
+    }
+  }
+
+  updateStoragePanel()
+}
+
+function updateStoragePanel() {
+  storageList.innerHTML = ''
+  if (diskData) {
+    const sizeMB = (diskData.length / 1024 / 1024).toFixed(0)
+    const item = document.createElement('div')
+    item.className = 'storage-item'
+    item.innerHTML = `
+      <label>
+        <input type="checkbox" id="disk-toggle" ${diskEnabled ? 'checked' : ''}>
+        <span class="storage-name">/workspace</span>
+      </label>
+      <span class="storage-detail">ext2 ${sizeMB} MiB — ${diskGuestPath}</span>
+      <span class="storage-status">${diskEnabled ? 'attached' : 'detached'}</span>
+    `
+    storageList.appendChild(item)
+    item.querySelector('#disk-toggle').addEventListener('change', (e) => {
+      diskEnabled = e.target.checked
+      updateStoragePanel()
+    })
+  } else {
+    storageList.innerHTML = '<div class="storage-item"><span class="storage-detail">no disks</span></div>'
   }
 }
 
@@ -146,10 +189,17 @@ function createAndStartSession() {
     V86_SKIP_COLD_VERIFY: '1',
   }
 
+  // Include disk if enabled
+  const filesystem = { ...snapshotFiles }
+  if (diskEnabled && diskData && diskGuestPath) {
+    filesystem[diskGuestPath] = diskData
+    env.V86_DISK = diskGuestPath
+  }
+
   const id = sm.createSession({
     workloadName: demoManifest.name,
     env,
-    filesystem: snapshotFiles,
+    filesystem,
   })
 
   attachToSession(id)
