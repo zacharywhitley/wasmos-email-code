@@ -52,6 +52,7 @@ printf '  \\033[0;37mLinux %s | %s vCPU | %s MiB RAM\\033[0m\\n' \"$(uname -r)\"
 printf '  \\033[0;90mType \"help\" for available commands\\033[0m\\n'\n\
 printf '\\n'\n\
 sync\n\
+echo 3 > /proc/sys/vm/drop_caches 2>/dev/null\n\
 echo 'SNAPSHOT_READY'\n\
 setsid sh -c 'exec sh </dev/ttyS0 >/dev/ttyS0 2>&1'\n";
 

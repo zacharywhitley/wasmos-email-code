@@ -122,8 +122,6 @@ function updateStoragePanel() {
     storageList.appendChild(item)
     item.querySelector('input[type="radio"]').addEventListener('change', () => {
       selectedDisk = disk.name
-      // Saved disks need cold boot (snapshot restore has cached original disk in memory)
-      if (disk.modified && cfgBoot) cfgBoot.value = 'cold'
       updateStoragePanel()
     })
     item.querySelector('.disk-delete').addEventListener('click', async (e) => {
@@ -133,17 +131,6 @@ function updateStoragePanel() {
       await refreshDiskList()
       updateStoragePanel()
     })
-  }
-
-  // Note about boot mode
-  if (selectedDisk) {
-    const sel = availableDisks.find(d => d.name === selectedDisk)
-    if (sel?.modified) {
-      const note = document.createElement('div')
-      note.style.cssText = 'padding:4px 16px;font-size:10px;color:#f0ad4e'
-      note.textContent = 'saved disks require cold boot'
-      storageList.appendChild(note)
-    }
   }
 
   // "None" option
