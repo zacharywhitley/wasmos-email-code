@@ -46,7 +46,7 @@ export async function loadMachine(options) {
     for (const b of bytes) stdinQueue.push(b)
   }
 
-  const imports = buildWasiImports(env, filesystem, onStdout, onStderr, stdinQueue, stdinRing)
+  const { imports, fs } = buildWasiImports(env, filesystem, onStdout, onStderr, stdinQueue, stdinRing)
   const { instantiate } = await import(`${genDir}/v86.js`)
   const instance = await instantiate(getCoreModule, imports)
 
@@ -54,6 +54,8 @@ export async function loadMachine(options) {
   const machine = {
     instance,
     stdinRing,
+    /** Read a file from the in-memory WASI filesystem (includes writes). */
+    readFile(path) { return fs.readFile(path) },
     pushStdin(data) {
       const bytes = typeof data === 'string' ? enc.encode(data) : data
       if (stdinRing) {
@@ -137,6 +139,7 @@ class ComponentError extends Error {
 
 function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue, stdinRing) {
   const fs = buildMemoryFs(filesystem)
+  const _fs = fs  // capture for return
   let nextHandle = 1
   const dec = new TextDecoder()
   const enc = new TextEncoder()
@@ -360,7 +363,7 @@ function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue, s
   const rootDesc = Object.create(Descriptor.prototype)
   rootDesc[symbolRscHandle] = rootFd
 
-  return {
+  return { fs: _fs, imports: {
     'wasi:cli/environment': {
       getEnvironment: () => {
         // Inject V86_STDIN_SAB=1 when SAB ring is available so the
@@ -409,5 +412,5 @@ function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue, s
     'wasi:sockets/tcp-create-socket': { createTcpSocket: () => { throw new Error('no TCP') } },
     'wasi:sockets/udp': { IncomingDatagramStream: class { constructor() { this.handle = nextHandle++ } }, OutgoingDatagramStream: class { constructor() { this.handle = nextHandle++ } }, UdpSocket: class { constructor() { this.handle = nextHandle++ } } },
     'wasi:sockets/udp-create-socket': { createUdpSocket: () => { throw new Error('no UDP') } },
-  }
+  }}
 }

@@ -119,8 +119,15 @@ export function startSession(id) {
         session.events.push({ type: 'error', msg: msg.message, time: Date.now() })
         session.stateListeners.forEach(fn => fn('error', msg.message))
         break
+      case 'file-data':
+        if (session._fileCallbacks?.has(msg.requestId)) {
+          session._fileCallbacks.get(msg.requestId)(msg.data)
+          session._fileCallbacks.delete(msg.requestId)
+        }
+        break
     }
   }
+  session._fileCallbacks = new Map()
 
   // Serialize filesystem for transfer
   const fsEntries = {}
@@ -261,4 +268,26 @@ export function pruneSessions(keep = 5) {
     .sort(([_, a], [__, b]) => a.events[0]?.time - b.events[0]?.time)
   const toRemove = terminated.slice(0, Math.max(0, terminated.length - keep))
   for (const [id] of toRemove) sessions.delete(id)
+}
+
+/**
+ * Read a file from a session's in-memory WASI filesystem.
+ * Returns a Promise<Uint8Array|null>.
+ * Only works while the machine's run loop is yielding (e.g., in HLT).
+ */
+export function readFile(id, path) {
+  const session = sessions.get(id)
+  if (!session?.worker) return Promise.resolve(null)
+  const requestId = `rf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  return new Promise((resolve) => {
+    session._fileCallbacks.set(requestId, resolve)
+    session.worker.postMessage({ type: 'read-file', path, requestId })
+    // Timeout in case the worker can't respond (blocked in run loop)
+    setTimeout(() => {
+      if (session._fileCallbacks.has(requestId)) {
+        session._fileCallbacks.delete(requestId)
+        resolve(null)
+      }
+    }, 3000)
+  })
 }

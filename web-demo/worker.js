@@ -7,6 +7,7 @@
 
 let stdinRing = null
 let pushStdinFn = null
+let machineInstance = null  // reference to the loaded machine (has readFile)
 
 self.onerror = (e) => {
   self.postMessage({ type: 'error', message: `Worker parse error: ${e.message} at ${e.filename}:${e.lineno}:${e.colno}` })
@@ -19,6 +20,20 @@ self.onmessage = async (e) => {
   } else if (msg.type === 'stdin') {
     // Fallback for environments without SAB
     if (pushStdinFn) pushStdinFn(msg.data)
+  } else if (msg.type === 'read-file') {
+    // Read a file from the in-memory WASI filesystem (includes writes)
+    if (machineInstance) {
+      const data = machineInstance.readFile(msg.path)
+      if (data) {
+        const copy = new Uint8Array(data.length)
+        copy.set(data)
+        self.postMessage({ type: 'file-data', path: msg.path, requestId: msg.requestId, data: copy }, [copy.buffer])
+      } else {
+        self.postMessage({ type: 'file-data', path: msg.path, requestId: msg.requestId, data: null })
+      }
+    } else {
+      self.postMessage({ type: 'file-data', path: msg.path, requestId: msg.requestId, data: null })
+    }
   }
 }
 
@@ -49,6 +64,7 @@ async function startMachine({ genDir, env, filesystem, initialStdin }) {
       onStderr: (text) => self.postMessage({ type: 'stderr', text }),
       onStdinReady: (fn) => { pushStdinFn = fn },
     })
+    machineInstance = machine
     self.postMessage({ type: 'stderr', text: `[timing] loadMachine: ${(performance.now() - t1).toFixed(0)}ms (total: ${(performance.now() - t0).toFixed(0)}ms)\n` })
 
     self.postMessage({ type: 'status', msg: 'Running...' })

@@ -149,13 +149,31 @@ function updateStoragePanel() {
   // New disk button
   const newBtn = document.createElement('div')
   newBtn.style.padding = '8px 12px'
-  newBtn.innerHTML = '<button id="btn-new-disk" style="width:100%">New Disk</button>'
+  newBtn.innerHTML = `
+    <button id="btn-new-disk" style="width:100%;margin-bottom:4px">New Disk</button>
+    <button id="btn-save-disk" style="width:100%" ${activeSessionId && selectedDisk ? '' : 'disabled'}>Save Disk</button>
+  `
   storageList.appendChild(newBtn)
   newBtn.querySelector('#btn-new-disk').addEventListener('click', promptNewDisk)
+  newBtn.querySelector('#btn-save-disk').addEventListener('click', saveDiskFromSession)
 
   // Backend indicator
   const backendEl = document.getElementById('storage-backend')
   if (backendEl) backendEl.textContent = `(${backend().id})`
+}
+
+async function saveDiskFromSession() {
+  if (!activeSessionId || !selectedDisk) return
+  setStatus('Saving disk...')
+  const data = await sm.readFile(activeSessionId, '/assets/disk.img')
+  if (data) {
+    await diskStore.saveDisk(selectedDisk, data)
+    await refreshDiskList()
+    updateStoragePanel()
+    setStatus(`Disk "${selectedDisk}" saved (${(data.length / 1024 / 1024).toFixed(1)} MiB)`)
+  } else {
+    setStatus('Save failed — could not read disk from session')
+  }
 }
 
 async function promptNewDisk() {
