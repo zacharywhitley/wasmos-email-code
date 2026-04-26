@@ -33,17 +33,12 @@ echo \"export PATH=/bin:/sbin:/usr/bin:/usr/sbin\" >> /tmp/.profile\n\
 echo \"export HOME=/tmp\" >> /tmp/.profile\n\
 echo \"export TERM=xterm\" >> /tmp/.profile\n\
 export ENV=/tmp/.profile\n\
-echo ''\n\
-echo '  \\033[1;36m__      __                  __  __            _     _            \\033[0m'\n\
-echo '  \\033[1;36m\\ \\    / /                 |  \\/  |          | |   (_)           \\033[0m'\n\
-echo '  \\033[1;36m \\ \\  / /_ _ ___ _ __ ___  | \\  / | __ _  ___| |__  _ _ __   ___\\033[0m'\n\
-echo '  \\033[1;36m  \\ \\/ / _` / __| `_ ` _ \\ | |\\/| |/ _` |/ __| `_ \\| | `_ \\ / _ \\\\\\033[0m'\n\
-echo '  \\033[1;36m   \\  / (_| \\__ \\ | | | | || |  | | (_| | (__| | | | | | | |  __/\\033[0m'\n\
-echo '  \\033[1;36m    \\/ \\__,_|___/_| |_| |_||_|  |_|\\__,_|\\___|_| |_|_|_| |_|\\___|\\033[0m'\n\
-echo ''\n\
-echo '  \\033[0;37mLinux '$(uname -r)' | '$(cat /proc/cpuinfo 2>/dev/null | grep -c processor)' vCPU | '$(free -m 2>/dev/null | awk '/Mem/{print $2}' || echo '64')' MiB RAM\\033[0m'\n\
-echo '  \\033[0;90mType \"help\" for available commands\\033[0m'\n\
-echo ''\n\
+printf '\\n'\n\
+printf '  \\033[1;36mWasmMachine\\033[0m\\n'\n\
+printf '\\n'\n\
+printf '  \\033[0;37mLinux %s | %s vCPU | %s MiB RAM\\033[0m\\n' \"$(uname -r)\" \"$(cat /proc/cpuinfo 2>/dev/null | grep -c processor)\" \"$(free -m 2>/dev/null | awk '/Mem/{print $2}' || echo '64')\"\n\
+printf '  \\033[0;90mType \"help\" for available commands\\033[0m\\n'\n\
+printf '\\n'\n\
 sync\n\
 # diskprobe available at /bin/diskprobe if needed\n\
 echo 'SNAPSHOT_READY'\n\

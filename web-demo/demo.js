@@ -56,11 +56,26 @@ async function loadManifest(url) {
 // ---- Snapshot fetch ----
 
 // Unpack a snapshot bundle (single .bin file) into an in-memory file map.
-// Format: [path_len:u32 LE, path:utf8, data_len:u32 LE, data:bytes]*, terminated by path_len=0.
-function unpackBundle(buffer, prefix) {
+// Supports v1 (uncompressed) and v2 (gzip-compressed) formats.
+//
+// v1: [path_len:u32, path:utf8, data_len:u32, data:bytes]*, path_len=0 terminator
+// v2: magic "WMSN" + version:u32, then [path_len:u32, path:utf8, raw_len:u32,
+//     compressed_len:u32, data:bytes]*, path_len=0 terminator
+//     compressed_len=0 means stored uncompressed.
+async function unpackBundle(buffer, prefix) {
   const view = new DataView(buffer)
-  const files = {}
   const dec = new TextDecoder()
+
+  // Detect format version
+  const magic = dec.decode(new Uint8Array(buffer, 0, 4))
+  if (magic === 'WMSN') {
+    return await unpackV2(buffer, prefix, view, dec)
+  }
+  return unpackV1(buffer, prefix, view, dec)
+}
+
+function unpackV1(buffer, prefix, view, dec) {
+  const files = {}
   let offset = 0
   while (offset < buffer.byteLength) {
     const pathLen = view.getUint32(offset, true); offset += 4
@@ -71,6 +86,68 @@ function unpackBundle(buffer, prefix) {
     files[`${prefix}/${path}`] = data
   }
   return files
+}
+
+async function unpackV2(buffer, prefix, view, dec) {
+  const files = {}
+  const decompressJobs = []
+  let offset = 8  // skip magic (4) + version (4)
+
+  // First pass: parse entries, queue decompression
+  while (offset < buffer.byteLength) {
+    const pathLen = view.getUint32(offset, true); offset += 4
+    if (pathLen === 0) break
+    const path = dec.decode(new Uint8Array(buffer, offset, pathLen)); offset += pathLen
+    const rawLen = view.getUint32(offset, true); offset += 4
+    const compressedLen = view.getUint32(offset, true); offset += 4
+    const fullPath = `${prefix}/${path}`
+
+    if (compressedLen > 0) {
+      // Copy compressed bytes (can't use view after async)
+      const compressed = new Uint8Array(buffer.slice(offset, offset + compressedLen))
+      offset += compressedLen
+      decompressJobs.push({ fullPath, compressed, rawLen })
+    } else {
+      files[fullPath] = new Uint8Array(buffer, offset, rawLen)
+      offset += rawLen
+    }
+  }
+
+  // Decompress all gzipped entries in parallel
+  if (decompressJobs.length > 0) {
+    const results = await Promise.all(decompressJobs.map(async ({ fullPath, compressed, rawLen }) => {
+      const decompressed = await decompressGzip(compressed)
+      return { fullPath, data: decompressed }
+    }))
+    for (const { fullPath, data } of results) {
+      files[fullPath] = data
+    }
+  }
+
+  return files
+}
+
+// Decompress gzip using DecompressionStream (modern browsers).
+async function decompressGzip(compressed) {
+  const ds = new DecompressionStream('gzip')
+  const writer = ds.writable.getWriter()
+  writer.write(compressed)
+  writer.close()
+  const reader = ds.readable.getReader()
+  const chunks = []
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    chunks.push(value)
+  }
+  const total = chunks.reduce((s, c) => s + c.length, 0)
+  const result = new Uint8Array(total)
+  let off = 0
+  for (const chunk of chunks) {
+    result.set(chunk, off)
+    off += chunk.length
+  }
+  return result
 }
 
 async function fetchSnapshotFiles(snapshotPath) {
@@ -85,13 +162,13 @@ async function fetchSnapshotFiles(snapshotPath) {
   // Read manifest.json from the bundle to get machine/snapshot IDs.
   const dec = new TextDecoder()
   // Quick parse: unpack with a temporary prefix, find manifest.json
-  const tmpFiles = unpackBundle(buffer, '')
+  const tmpFiles = await unpackBundle(buffer, '')
   const manifestBytes = tmpFiles['/manifest.json']
   if (!manifestBytes) throw new Error('No manifest.json in snapshot bundle')
   const snapManifest = JSON.parse(dec.decode(manifestBytes))
 
   const prefix = `/snapshots/${snapManifest.machine_id}/${snapManifest.snapshot_id}`
-  const files = unpackBundle(buffer, prefix)
+  const files = await unpackBundle(buffer, prefix)
 
   log(`Loaded snapshot bundle: ${Object.keys(files).length} files, ${(buffer.byteLength / 1048576).toFixed(1)} MiB`)
   return { files, machineId: snapManifest.machine_id, snapshotId: snapManifest.snapshot_id, snapManifest }
