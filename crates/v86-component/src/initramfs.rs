@@ -8,6 +8,16 @@
 //! during process death stops, and output from the earlier commands
 //! stays on screen.
 
+/// ASCII art banner stored as a plain file to avoid escape-level hell.
+/// Written to /tmp/.banner by the cpio archive, printed by init.
+const BANNER: &[u8] = b"\n\
+  __        __                 __  __            _     _\n\
+  \\ \\      / /                |  \\/  |          | |   (_)\n\
+   \\ \\ /\\ / /_ _ ___ _ __ ___| \\  / | __ _  ___| |__  _ _ __   ___\n\
+    \\ V  V / _` / __| '_ ' _ \\| |\\/| |/ _` |/ __| '_ \\| | '_ \\ / _ \\\n\
+     \\_/\\_/ (_| \\__ \\ | | | | | |  | | (_| | (__| | | | | | | |  __/\n\
+          \\__,_|___/_| |_| |_||_|  |_|\\__,_|\\___|_| |_|_|_| |_|\\___|  \n\n";
+
 const INIT_SCRIPT: &[u8] = b"#!/bin/busybox sh\n\
 /bin/busybox mkdir -p /dev /dev/pts /tmp /run /bin /sbin /usr/bin /usr/sbin\n\
 /bin/busybox mknod -m 600 /dev/console c 5 1 2>/dev/null\n\
@@ -33,18 +43,7 @@ echo \"export PATH=/bin:/sbin:/usr/bin:/usr/sbin\" >> /tmp/.profile\n\
 echo \"export HOME=/tmp\" >> /tmp/.profile\n\
 echo \"export TERM=xterm\" >> /tmp/.profile\n\
 export ENV=/tmp/.profile\n\
-printf '\\033[1;36m'\n\
-cat <<'BANNER'\n\
-\n\
-  __        __                 __  __            _     _\n\
-  \\ \\      / /                |  \\/  |          | |   (_)\n\
-   \\ \\ /\\ / /_ _ ___ _ __ ___| \\  / | __ _  ___| |__  _ _ __   ___\n\
-    \\ V  V / _` / __| '_ ' _ \\| |\\/| |/ _` |/ __| '_ \\| | '_ \\ / _ \\\n\
-     \\_/\\_/ (_| \\__ \\ | | | | | |  | | (_| | (__| | | | | | | |  __/\n\
-          \\__,_|___/_| |_| |_||_|  |_|\\__,_|\\___|_| |_|_|_| |_|\\___|  \n\
-\n\
-BANNER\n\
-printf '\\033[0m'\n\
+printf '\\033[1;36m' ; cat /etc/banner ; printf '\\033[0m'\n\
 printf '  \\033[0;37mLinux %s | %s vCPU | %s MiB RAM\\033[0m\\n' \"$(uname -r)\" \"$(cat /proc/cpuinfo 2>/dev/null | grep -c processor)\" \"$(free -m 2>/dev/null | awk '/Mem/{print $2}' || echo '64')\"\n\
 printf '  \\033[0;90mType \"help\" for available commands\\033[0m\\n'\n\
 printf '\\n'\n\
@@ -90,6 +89,8 @@ pub fn build_with_extras(busybox: &[u8], extras: &[(&str, &[u8])]) -> Vec<u8> {
         cpio_append_file(&mut cpio, &format!("bin/{}", name), 0o100755, data);
     }
 
+    cpio_append_dir(&mut cpio, "etc", 0o755);
+    cpio_append_file(&mut cpio, "etc/banner", 0o100644, BANNER);
     cpio_append_file(&mut cpio, "init", 0o100755, INIT_SCRIPT);
 
     cpio_append_trailer(&mut cpio);
@@ -131,6 +132,9 @@ pub fn build_with_filesystem(
     for (name, data) in extras {
         cpio_append_file(&mut cpio, &format!("bin/{}", name), 0o100755, data);
     }
+
+    cpio_append_dir(&mut cpio, "etc", 0o755);
+    cpio_append_file(&mut cpio, "etc/banner", 0o100644, BANNER);
 
     // Filesystem attachment content — inject at guest paths
     // First, collect all directories that need to exist
