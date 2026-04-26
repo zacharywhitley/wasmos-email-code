@@ -10,7 +10,7 @@
 
 /// ASCII art banner stored as a plain file to avoid escape-level hell.
 /// Written to /tmp/.banner by the cpio archive, printed by init.
-const BANNER: &[u8] = b"\n  __        __                 __  __            _     _\n  \\ \\      / /                |  \\/  |          | |   (_)\n   \\ \\ /\\ / /_ _ ___ _ __ ___| \\  / | __ _  ___| |__  _ _ __   ___\n    \\ V  V / _` / __| '_ ' _ \\| |\\/| |/ _` |/ __| '_ \\| | '_ \\ / _ \\\n     \\_/\\_/ (_| \\__ \\ | | | | | |  | | (_| | (__| | | | | | | |  __/\n          \\__,_|___/_| |_| |_||_|  |_|\\__,_|\\___|_| |_|_|_| |_|\\___|  \n\n";
+const BANNER: &[u8] = b"\n  __      __             __  __         _    _\n  \\ \\    / /_ _ ____ __ |  \\/  |__ _ __| |_ (_)_ _  ___\n   \\ \\/\\/ / _` (_-< '  \\| |\\/| / _` / _| ' \\| | ' \\/ -_)\n    \\_/\\_/\\__,_/__/_|_|_|_|  |_\\__,_\\__|_||_|_|_||_\\___|  \n\n";
 
 const INIT_SCRIPT: &[u8] = b"#!/bin/busybox sh\n\
 /bin/busybox mkdir -p /dev /dev/pts /tmp /run /bin /sbin /usr/bin /usr/sbin\n\
