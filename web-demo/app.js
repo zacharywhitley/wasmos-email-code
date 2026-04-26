@@ -175,11 +175,13 @@ function attachToSession(id) {
 
   // Attach output listener
   detachFn = sm.attach(id, (channel, text) => {
+    if (!gotOutput && (channel === 'stdout' || text.includes('entering run loop'))) {
+      gotOutput = true
+      stopSpinner()
+      // Send a newline to trigger a shell prompt after restore
+      setTimeout(() => sm.sendInput(id, '\n'), 300)
+    }
     if (channel === 'stdout') {
-      if (!gotOutput) {
-        gotOutput = true
-        stopSpinner()
-      }
       terminal.write(text)
     }
   })
