@@ -248,17 +248,37 @@ function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue, s
   }
 
   class FileWriteStream extends OutputStream {
-    constructor(path) { super(); this.path = path; this.buf = [] }
+    constructor(path, startOffset) {
+      super()
+      this.path = path
+      this.buf = []
+      this.cursor = Number(startOffset || 0)
+    }
     write(bytes) { this.buf.push(new Uint8Array(bytes)) }
     flush() {
-      if (this.buf.length > 0) {
-        const total = this.buf.reduce((s, b) => s + b.length, 0)
-        const merged = new Uint8Array(total)
-        let off = 0
-        for (const b of this.buf) { merged.set(b, off); off += b.length }
-        fs.writeFile(this.path, merged)
-        this.buf = []
+      if (this.buf.length === 0) return
+      const existing = fs.readFile(this.path) || new Uint8Array(0)
+
+      if (existing.buffer instanceof SharedArrayBuffer) {
+        // Write at cursor position within SAB
+        let off = this.cursor
+        for (const b of this.buf) {
+          if (off + b.length <= existing.length) existing.set(b, off)
+          off += b.length
+        }
+        this.cursor = off
+      } else {
+        // Expand file if needed, write at cursor position
+        const chunkTotal = this.buf.reduce((s, b) => s + b.length, 0)
+        const needed = this.cursor + chunkTotal
+        const nc = new Uint8Array(Math.max(existing.length, needed))
+        nc.set(existing)
+        let off = this.cursor
+        for (const b of this.buf) { nc.set(b, off); off += b.length }
+        fs.writeFile(this.path, nc)
+        this.cursor = off
       }
+      this.buf = []
     }
     blockingWriteAndFlush(bytes) { this.write(bytes); this.flush() }
     blockingFlush() { this.flush() }
@@ -297,9 +317,9 @@ function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue, s
       const stream = new FileReadStream(content); stream.offset = Number(offset)
       return stream
     }
-    writeViaStream(_offset) {
+    writeViaStream(offset) {
       const info = getInfo(this); if (!info) throw new ComponentError('bad-descriptor')
-      return new FileWriteStream(info.path)
+      return new FileWriteStream(info.path, offset)
     }
     appendViaStream() { return this.writeViaStream(0n) }
     getType() {
