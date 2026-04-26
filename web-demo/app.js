@@ -225,7 +225,7 @@ function resetActive() {
 // ---- UI updates ----
 
 function updateSessionList() {
-  const items = sm.listSessions()
+  const items = sm.listSessions().filter(s => s.state !== 'terminated')
   sessionList.innerHTML = ''
   for (const s of items) {
     const li = document.createElement('div')
