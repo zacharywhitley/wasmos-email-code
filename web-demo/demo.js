@@ -356,14 +356,14 @@ async function instantiateComponent(opts, t0) {
   // No local echo — the guest kernel tty driver echoes via UART TX.
   terminal.onInput((data) => writeStdin(data))
 
-  // Start the machine in the worker.  Pre-load stdin with a
-  // newline so fd_read doesn't block (jco has no non-blocking IO).
+  // Start the machine in the worker.  No initial stdin — the
+  // loader's blockingRead fallback returns a null byte (ignored
+  // by serial terminals) to prevent fd_read from signaling EOF.
   worker.postMessage({
     type: 'start',
     genDir: './gen',
     env: opts.env,
     filesystem: fsEntries,
-    initialStdin: '\n',
   })
 
   setStatus(`Loading — ${Object.keys(fsEntries).length} files`)

@@ -33,16 +33,24 @@ echo \"export PATH=/bin:/sbin:/usr/bin:/usr/sbin\" >> /tmp/.profile\n\
 echo \"export HOME=/tmp\" >> /tmp/.profile\n\
 echo \"export TERM=xterm\" >> /tmp/.profile\n\
 export ENV=/tmp/.profile\n\
-printf '\\n'\n\
-printf '  \\033[1;36mWasmMachine\\033[0m\\n'\n\
-printf '\\n'\n\
+printf '\\033[1;36m'\n\
+cat <<'BANNER'\n\
+\n\
+  __        __                 __  __            _     _\n\
+  \\ \\      / /                |  \\/  |          | |   (_)\n\
+   \\ \\ /\\ / /_ _ ___ _ __ ___| \\  / | __ _  ___| |__  _ _ __   ___\n\
+    \\ V  V / _` / __| '_ ' _ \\| |\\/| |/ _` |/ __| '_ \\| | '_ \\ / _ \\\\\n\
+     \\_/\\_/ (_| \\__ \\ | | | | | |  | | (_| | (__| | | | | | | |  __/\n\
+          \\__,_|___/_| |_| |_||_|  |_|\\__,_|\\___|_| |_|_|_| |_|\\___|\\n\
+\n\
+BANNER\n\
+printf '\\033[0m'\n\
 printf '  \\033[0;37mLinux %s | %s vCPU | %s MiB RAM\\033[0m\\n' \"$(uname -r)\" \"$(cat /proc/cpuinfo 2>/dev/null | grep -c processor)\" \"$(free -m 2>/dev/null | awk '/Mem/{print $2}' || echo '64')\"\n\
 printf '  \\033[0;90mType \"help\" for available commands\\033[0m\\n'\n\
 printf '\\n'\n\
 sync\n\
-# diskprobe available at /bin/diskprobe if needed\n\
 echo 'SNAPSHOT_READY'\n\
-exec setsid sh -l </dev/ttyS0 >/dev/ttyS0 2>&1\n";
+setsid sh -c 'exec sh </dev/ttyS0 >/dev/ttyS0 2>&1'\n";
 
 /// Build the full cpio archive and return it.  Caller supplies the
 /// busybox binary as a byte slice (read from the host filesystem at
