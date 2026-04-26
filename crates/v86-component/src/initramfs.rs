@@ -42,7 +42,7 @@ printf '\\n'\n\
 sync\n\
 # diskprobe available at /bin/diskprobe if needed\n\
 echo 'SNAPSHOT_READY'\n\
-exec sh\n";
+exec setsid sh -l </dev/ttyS0 >/dev/ttyS0 2>&1\n";
 
 /// Build the full cpio archive and return it.  Caller supplies the
 /// busybox binary as a byte slice (read from the host filesystem at

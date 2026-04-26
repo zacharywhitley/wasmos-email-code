@@ -320,12 +320,11 @@ async function instantiateComponent(opts, t0) {
           }
         }
         // When we see "entering run loop" from a snapshot restore,
-        // send a newline to trigger a fresh shell prompt.
+        // mark as running. The initialStdin newline already triggers
+        // a prompt — no extra newline needed.
         if (!machineRunning && msg.text.includes('entering run loop')) {
           machineRunning = true
           setStatus('Running')
-          // Small delay then send Enter to get a prompt
-          setTimeout(() => writeStdin('\n'), 500)
         }
         break
       }
