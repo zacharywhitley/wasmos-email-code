@@ -7,6 +7,7 @@
 
 import * as sm from './session-manager.js'
 import { createBackend } from './terminal-backend.js'
+import * as diskStore from './disk-store.js'
 
 // ---- DOM refs ----
 const terminalContainer = document.getElementById('terminal-container')
@@ -19,9 +20,8 @@ const storageList = document.getElementById('storage-list')
 
 let terminal = null  // DemoTerminalBackend instance
 let activeSessionId = null
-let diskEnabled = true  // whether to attach disk to new sessions
-let diskData = null     // fetched disk image bytes
-let diskGuestPath = null // guest path for disk
+let selectedDisk = null  // name of disk to attach to new sessions
+let availableDisks = []  // [{ name, size, created, modified }]
 let detachFn = null
 let unsubInput = null
 let spinnerInterval = null
@@ -67,44 +67,102 @@ async function loadManifest() {
     setStatus('No snapshot bundle')
   }
 
-  // Load disk image if declared
-  if (demoManifest.base_artifacts) {
+  // Load saved disks from IndexedDB
+  await refreshDiskList()
+
+  // If no saved disks exist but the demo ships one, import it
+  if (availableDisks.length === 0 && demoManifest.base_artifacts) {
     const diskArt = demoManifest.base_artifacts.find(a => a.id === 'disk')
     if (diskArt) {
       const diskResp = await fetch(`./${diskArt.path}`)
       if (diskResp.ok) {
-        diskData = new Uint8Array(await diskResp.arrayBuffer())
-        diskGuestPath = diskArt.guest_path
-        console.log(`[demo] disk loaded: ${diskGuestPath} (${(diskData.length / 1024 / 1024).toFixed(1)} MiB)`)
+        const data = new Uint8Array(await diskResp.arrayBuffer())
+        await diskStore.saveDisk('workspace', data)
+        console.log(`[demo] imported default disk: workspace (${(data.length / 1024 / 1024).toFixed(1)} MiB)`)
+        await refreshDiskList()
       }
     }
+  }
+
+  if (availableDisks.length > 0 && !selectedDisk) {
+    selectedDisk = availableDisks[0].name
   }
 
   updateStoragePanel()
 }
 
+async function refreshDiskList() {
+  availableDisks = await diskStore.listDisks()
+}
+
 function updateStoragePanel() {
   storageList.innerHTML = ''
-  if (diskData) {
-    const sizeMB = (diskData.length / 1024 / 1024).toFixed(0)
+
+  for (const disk of availableDisks) {
+    const sizeMB = (disk.size / 1024 / 1024).toFixed(0)
+    const isSelected = disk.name === selectedDisk
     const item = document.createElement('div')
-    item.className = 'storage-item'
+    item.className = `storage-item${isSelected ? ' active' : ''}`
     item.innerHTML = `
       <label>
-        <input type="checkbox" id="disk-toggle" ${diskEnabled ? 'checked' : ''}>
-        <span class="storage-name">/workspace</span>
+        <input type="radio" name="disk-select" ${isSelected ? 'checked' : ''}>
+        <span class="storage-name">${disk.name}</span>
       </label>
-      <span class="storage-detail">ext2 ${sizeMB} MiB — ${diskGuestPath}</span>
-      <span class="storage-status">${diskEnabled ? 'attached' : 'detached'}</span>
+      <span class="storage-detail">${sizeMB} MiB${disk.modified ? ' — saved ' + new Date(disk.modified).toLocaleTimeString() : ''}</span>
+      <button class="disk-delete" style="font-size:10px;width:auto;padding:2px 8px;margin-top:2px">delete</button>
     `
     storageList.appendChild(item)
-    item.querySelector('#disk-toggle').addEventListener('change', (e) => {
-      diskEnabled = e.target.checked
+    item.querySelector('input[type="radio"]').addEventListener('change', () => {
+      selectedDisk = disk.name
       updateStoragePanel()
     })
-  } else {
-    storageList.innerHTML = '<div class="storage-item"><span class="storage-detail">no disks</span></div>'
+    item.querySelector('.disk-delete').addEventListener('click', async (e) => {
+      e.stopPropagation()
+      await diskStore.deleteDisk(disk.name)
+      if (selectedDisk === disk.name) selectedDisk = null
+      await refreshDiskList()
+      updateStoragePanel()
+    })
   }
+
+  // "None" option
+  const noneItem = document.createElement('div')
+  noneItem.className = `storage-item${!selectedDisk ? ' active' : ''}`
+  noneItem.innerHTML = `
+    <label>
+      <input type="radio" name="disk-select" ${!selectedDisk ? 'checked' : ''}>
+      <span class="storage-name">none</span>
+    </label>
+    <span class="storage-detail">no disk attached</span>
+  `
+  storageList.appendChild(noneItem)
+  noneItem.querySelector('input[type="radio"]').addEventListener('change', () => {
+    selectedDisk = null
+    updateStoragePanel()
+  })
+
+  // New disk button
+  const newBtn = document.createElement('div')
+  newBtn.style.padding = '8px 12px'
+  newBtn.innerHTML = '<button id="btn-new-disk" style="width:100%">New Disk</button>'
+  storageList.appendChild(newBtn)
+  newBtn.querySelector('#btn-new-disk').addEventListener('click', promptNewDisk)
+}
+
+async function promptNewDisk() {
+  const name = prompt('Disk name:', `disk-${Date.now().toString(36)}`)
+  if (!name) return
+  const sizeStr = prompt('Size in MB:', '4')
+  if (!sizeStr) return
+  const sizeMB = parseInt(sizeStr, 10)
+  if (isNaN(sizeMB) || sizeMB < 1 || sizeMB > 64) {
+    alert('Size must be 1-64 MB')
+    return
+  }
+  await diskStore.createDisk(name, sizeMB * 1024 * 1024)
+  selectedDisk = name
+  await refreshDiskList()
+  updateStoragePanel()
 }
 
 async function unpackBundle(buffer) {
@@ -169,7 +227,7 @@ async function unpackBundle(buffer) {
 
 // ---- Session operations ----
 
-function createAndStartSession() {
+async function createAndStartSession() {
   if (!snapshotFiles || !demoManifest) return
 
   // Find default entry
@@ -189,11 +247,15 @@ function createAndStartSession() {
     V86_SKIP_COLD_VERIFY: '1',
   }
 
-  // Include disk if enabled
+  // Include selected disk
   const filesystem = { ...snapshotFiles }
-  if (diskEnabled && diskData && diskGuestPath) {
-    filesystem[diskGuestPath] = diskData
-    env.V86_DISK = diskGuestPath
+  if (selectedDisk) {
+    const disk = await diskStore.loadDisk(selectedDisk)
+    if (disk) {
+      const guestPath = '/assets/disk.img'
+      filesystem[guestPath] = disk.data
+      env.V86_DISK = guestPath
+    }
   }
 
   const id = sm.createSession({
