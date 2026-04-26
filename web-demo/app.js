@@ -56,7 +56,7 @@ async function loadManifest() {
   const bundleResp = await fetch('./snapshot.bin')
   if (bundleResp.ok) {
     const buffer = await bundleResp.arrayBuffer()
-    snapshotFiles = unpackBundle(buffer)
+    snapshotFiles = await unpackBundle(buffer)
     setStatus(`Ready — ${demoManifest.name}`)
     btnNew.disabled = false
   } else {
@@ -64,27 +64,60 @@ async function loadManifest() {
   }
 }
 
-function unpackBundle(buffer) {
+async function unpackBundle(buffer) {
   const view = new DataView(buffer)
   const dec = new TextDecoder()
-  const files = {}
-  let offset = 0
-  // First pass: find manifest.json to get IDs
+
+  // Detect v2 (compressed) format: magic "WMSN"
+  const magic = dec.decode(new Uint8Array(buffer, 0, 4))
+  const isV2 = magic === 'WMSN'
+
   let manifestData = null
   const tmpFiles = {}
+  let offset = isV2 ? 8 : 0  // skip magic + version for v2
+
   while (offset < buffer.byteLength) {
     const pathLen = view.getUint32(offset, true); offset += 4
     if (pathLen === 0) break
     const path = dec.decode(new Uint8Array(buffer, offset, pathLen)); offset += pathLen
-    const dataLen = view.getUint32(offset, true); offset += 4
-    const data = new Uint8Array(buffer.slice(offset, offset + dataLen)); offset += dataLen
-    tmpFiles[path] = data
-    if (path === 'manifest.json') manifestData = data
+
+    if (isV2) {
+      const rawLen = view.getUint32(offset, true); offset += 4
+      const compressedLen = view.getUint32(offset, true); offset += 4
+      if (compressedLen > 0) {
+        const compressed = new Uint8Array(buffer.slice(offset, offset + compressedLen)); offset += compressedLen
+        const ds = new DecompressionStream('gzip')
+        const writer = ds.writable.getWriter()
+        writer.write(compressed)
+        writer.close()
+        const reader = ds.readable.getReader()
+        const chunks = []
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          chunks.push(value)
+        }
+        const total = chunks.reduce((s, c) => s + c.length, 0)
+        const result = new Uint8Array(total)
+        let off = 0
+        for (const chunk of chunks) { result.set(chunk, off); off += chunk.length }
+        tmpFiles[path] = result
+      } else {
+        tmpFiles[path] = new Uint8Array(buffer.slice(offset, offset + rawLen)); offset += rawLen
+      }
+    } else {
+      const dataLen = view.getUint32(offset, true); offset += 4
+      tmpFiles[path] = new Uint8Array(buffer.slice(offset, offset + dataLen)); offset += dataLen
+    }
+
+    if (path === 'manifest.json') manifestData = tmpFiles[path]
   }
+
   if (!manifestData) return tmpFiles
 
   const snapManifest = JSON.parse(dec.decode(manifestData))
   const prefix = `/snapshots/${snapManifest.machine_id}/${snapManifest.snapshot_id}`
+  const files = {}
   for (const [path, data] of Object.entries(tmpFiles)) {
     files[`${prefix}/${path}`] = data
   }
