@@ -176,9 +176,6 @@ function attachToSession(id) {
 
   if (isNew) {
     startSpinner('Restoring snapshot')
-  } else {
-    // Already running — send newline to get a fresh prompt
-    setTimeout(() => sm.sendInput(id, '\n'), 100)
   }
 
   // Attach output listener
