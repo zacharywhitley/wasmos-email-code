@@ -14,7 +14,6 @@ import { backend } from './disk-store.js'
 const terminalContainer = document.getElementById('terminal-container')
 const sessionList = document.getElementById('session-list')
 const btnNew = document.getElementById('btn-new')
-const btnCold = document.getElementById('btn-cold')
 const btnTerminate = document.getElementById('btn-terminate')
 const btnReset = document.getElementById('btn-reset')
 const statusEl = document.getElementById('status')
@@ -68,7 +67,6 @@ async function loadManifest() {
     snapshotFiles = await unpackBundle(buffer)
     setStatus(`Ready — ${demoManifest.name}`)
     btnNew.disabled = false
-    btnCold.disabled = false
   } else {
     setStatus('No snapshot bundle')
   }
@@ -262,10 +260,10 @@ async function unpackBundle(buffer) {
 
 // ---- Session operations ----
 
-async function createAndStartSession(forceColdBoot = false) {
+async function createAndStartSession() {
   if (!demoManifest) return
 
-  const bootMode = forceColdBoot ? 'cold' : (cfgBoot?.value || 'snapshot')
+  const bootMode = cfgBoot?.value || 'snapshot'
   const mode = demoManifest.name.toLowerCase().includes('linux') ? 'linux'
     : demoManifest.name.toLowerCase().includes('seabios') ? 'seabios' : 'test'
 
@@ -440,7 +438,6 @@ function stopSpinner() {
 // ---- Events ----
 
 btnNew.addEventListener('click', () => createAndStartSession())
-btnCold.addEventListener('click', () => createAndStartSession(true))
 btnTerminate.addEventListener('click', terminateActive)
 btnReset.addEventListener('click', resetActive)
 
