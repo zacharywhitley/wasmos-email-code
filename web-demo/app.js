@@ -103,21 +103,27 @@ function updateStoragePanel() {
   storageList.innerHTML = ''
 
   for (const disk of availableDisks) {
-    const sizeMB = (disk.size / 1024 / 1024).toFixed(0)
+    const sizeKB = (disk.size / 1024).toFixed(0)
+    const sizeMB = (disk.size / 1024 / 1024).toFixed(1)
+    const sizeLabel = disk.size >= 1024 * 1024 ? `${sizeMB} MiB` : `${sizeKB} KiB`
     const isSelected = disk.name === selectedDisk
+    const modified = disk.modified ? new Date(disk.modified).toLocaleString() : 'never saved'
     const item = document.createElement('div')
     item.className = `storage-item${isSelected ? ' active' : ''}`
     item.innerHTML = `
       <label>
         <input type="radio" name="disk-select" ${isSelected ? 'checked' : ''}>
         <span class="storage-name">${disk.name}</span>
+        <span style="margin-left:auto;font-size:10px;color:#7a7a7a">${sizeLabel}</span>
       </label>
-      <span class="storage-detail">${sizeMB} MiB${disk.modified ? ' — saved ' + new Date(disk.modified).toLocaleTimeString() : ''}</span>
+      <span class="storage-detail">${modified}</span>
       <button class="disk-delete" style="font-size:10px;width:auto;padding:2px 8px;margin-top:2px">delete</button>
     `
     storageList.appendChild(item)
     item.querySelector('input[type="radio"]').addEventListener('change', () => {
       selectedDisk = disk.name
+      // Saved disks need cold boot (snapshot restore has cached original disk in memory)
+      if (disk.modified && cfgBoot) cfgBoot.value = 'cold'
       updateStoragePanel()
     })
     item.querySelector('.disk-delete').addEventListener('click', async (e) => {
@@ -127,6 +133,17 @@ function updateStoragePanel() {
       await refreshDiskList()
       updateStoragePanel()
     })
+  }
+
+  // Note about boot mode
+  if (selectedDisk) {
+    const sel = availableDisks.find(d => d.name === selectedDisk)
+    if (sel?.modified) {
+      const note = document.createElement('div')
+      note.style.cssText = 'padding:4px 16px;font-size:10px;color:#f0ad4e'
+      note.textContent = 'saved disks require cold boot'
+      storageList.appendChild(note)
+    }
   }
 
   // "None" option
