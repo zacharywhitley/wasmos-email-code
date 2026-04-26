@@ -91,7 +91,13 @@ function buildMemoryFs(entries) {
   const dirs = new Map()
   dirs.set('/', { children: new Set() })
   for (const [path, content] of Object.entries(entries)) {
-    const buf = content instanceof Uint8Array ? content : new Uint8Array(content.buffer || content)
+    let buf
+    if (content instanceof Uint8Array && content.buffer instanceof SharedArrayBuffer) {
+      // SharedArrayBuffer-backed file — use directly (enables cross-thread reads)
+      buf = content
+    } else {
+      buf = content instanceof Uint8Array ? content : new Uint8Array(content.buffer || content)
+    }
     files.set(path, { content: buf })
     const parts = path.split('/').filter(Boolean)
     for (let i = 0; i < parts.length; i++) {
@@ -337,8 +343,13 @@ function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue, s
       const info = getInfo(this); if (!info) throw new ComponentError('bad-descriptor')
       const existing = fs.readFile(info.path) || new Uint8Array(0)
       const start = Number(offset); const end = start + buffer.length
-      const nc = new Uint8Array(Math.max(existing.length, end)); nc.set(existing); nc.set(buffer, start)
-      fs.writeFile(info.path, nc)
+      if (existing.buffer instanceof SharedArrayBuffer && end <= existing.length) {
+        // In-place write to SharedArrayBuffer — no reallocation
+        existing.set(buffer, start)
+      } else {
+        const nc = new Uint8Array(Math.max(existing.length, end)); nc.set(existing); nc.set(buffer, start)
+        fs.writeFile(info.path, nc)
+      }
       return BigInt(buffer.length)
     }
     createDirectoryAt(path) {

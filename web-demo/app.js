@@ -26,6 +26,7 @@ let terminal = null  // DemoTerminalBackend instance
 let activeSessionId = null
 let selectedDisk = null  // name of disk to attach to new sessions
 let availableDisks = []  // [{ name, size, created, modified }]
+const sessionDiskSABs = new Map()  // session id → SharedArrayBuffer
 let detachFn = null
 let unsubInput = null
 let spinnerInterval = null
@@ -165,16 +166,22 @@ function updateStoragePanel() {
 async function saveDiskFromSession() {
   if (!activeSessionId) { setStatus('No active session'); return }
   if (!selectedDisk) { setStatus('No disk selected'); return }
-  setStatus('Saving disk...')
-  const data = await sm.readFile(activeSessionId, '/assets/disk.img')
-  if (data) {
-    await diskStore.saveDisk(selectedDisk, data)
-    await refreshDiskList()
-    updateStoragePanel()
-    setStatus(`Disk "${selectedDisk}" saved (${(data.length / 1024 / 1024).toFixed(1)} MiB)`)
-  } else {
-    setStatus('Save failed — could not read disk from session')
+
+  const sab = sessionDiskSABs.get(activeSessionId)
+  if (!sab) {
+    setStatus('No disk attached to this session')
+    return
   }
+
+  setStatus('Saving disk...')
+  // Read directly from SharedArrayBuffer — no worker messaging needed
+  const data = new Uint8Array(sab.byteLength)
+  data.set(new Uint8Array(sab))
+
+  await diskStore.saveDisk(selectedDisk, data)
+  await refreshDiskList()
+  updateStoragePanel()
+  setStatus(`Disk "${selectedDisk}" saved (${(data.length / 1024 / 1024).toFixed(1)} MiB)`)
 }
 
 async function promptNewDisk() {
@@ -291,12 +298,19 @@ async function createAndStartSession(forceColdBoot = false) {
     }
   }
 
-  // Include selected disk
+  // Include selected disk in a SharedArrayBuffer so main thread can read it back
+  let diskSAB = null
   if (selectedDisk) {
     const disk = await diskStore.loadDisk(selectedDisk)
     if (disk) {
       const guestPath = '/assets/disk.img'
-      filesystem[guestPath] = disk.data
+      if (typeof SharedArrayBuffer !== 'undefined') {
+        diskSAB = new SharedArrayBuffer(disk.data.length)
+        new Uint8Array(diskSAB).set(disk.data)
+        filesystem[guestPath] = new Uint8Array(diskSAB)
+      } else {
+        filesystem[guestPath] = disk.data
+      }
       env.V86_DISK = guestPath
     }
   }
@@ -306,6 +320,7 @@ async function createAndStartSession(forceColdBoot = false) {
     env,
     filesystem,
   })
+  if (diskSAB) sessionDiskSABs.set(id, diskSAB)
 
   attachToSession(id, bootMode === 'cold' ? 'Booting' : 'Restoring snapshot')
   sm.startSession(id)
