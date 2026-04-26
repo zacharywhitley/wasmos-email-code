@@ -152,8 +152,8 @@ function createAndStartSession() {
     filesystem: snapshotFiles,
   })
 
-  sm.startSession(id)
   attachToSession(id)
+  sm.startSession(id)
   updateSessionList()
 }
 
