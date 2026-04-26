@@ -8,15 +8,19 @@
 import * as sm from './session-manager.js'
 import { createBackend } from './terminal-backend.js'
 import * as diskStore from './disk-store.js'
+import { backend } from './disk-store.js'
 
 // ---- DOM refs ----
 const terminalContainer = document.getElementById('terminal-container')
 const sessionList = document.getElementById('session-list')
 const btnNew = document.getElementById('btn-new')
+const btnCold = document.getElementById('btn-cold')
 const btnTerminate = document.getElementById('btn-terminate')
 const btnReset = document.getElementById('btn-reset')
 const statusEl = document.getElementById('status')
 const storageList = document.getElementById('storage-list')
+const cfgMemory = document.getElementById('cfg-memory')
+const cfgBoot = document.getElementById('cfg-boot')
 
 let terminal = null  // DemoTerminalBackend instance
 let activeSessionId = null
@@ -63,6 +67,7 @@ async function loadManifest() {
     snapshotFiles = await unpackBundle(buffer)
     setStatus(`Ready — ${demoManifest.name}`)
     btnNew.disabled = false
+    btnCold.disabled = false
   } else {
     setStatus('No snapshot bundle')
   }
@@ -147,6 +152,10 @@ function updateStoragePanel() {
   newBtn.innerHTML = '<button id="btn-new-disk" style="width:100%">New Disk</button>'
   storageList.appendChild(newBtn)
   newBtn.querySelector('#btn-new-disk').addEventListener('click', promptNewDisk)
+
+  // Backend indicator
+  const backendEl = document.getElementById('storage-backend')
+  if (backendEl) backendEl.textContent = `(${backend().id})`
 }
 
 async function promptNewDisk() {
@@ -227,28 +236,43 @@ async function unpackBundle(buffer) {
 
 // ---- Session operations ----
 
-async function createAndStartSession() {
-  if (!snapshotFiles || !demoManifest) return
+async function createAndStartSession(forceColdBoot = false) {
+  if (!demoManifest) return
 
-  // Find default entry
-  const entry = demoManifest.entries.find(e => e.default) || demoManifest.entries[0]
-  if (!entry || entry.kind !== 'snapshot-restore') return
+  const bootMode = forceColdBoot ? 'cold' : (cfgBoot?.value || 'snapshot')
+  const mode = demoManifest.name.toLowerCase().includes('linux') ? 'linux'
+    : demoManifest.name.toLowerCase().includes('seabios') ? 'seabios' : 'test'
 
-  // Get snapshot IDs from the loaded files
-  const prefix = Object.keys(snapshotFiles).find(k => k.endsWith('/manifest.json'))
-  if (!prefix) return
-  const snapManifest = JSON.parse(new TextDecoder().decode(snapshotFiles[prefix]))
+  const env = { V86_MODE: mode }
+  let filesystem = {}
 
-  const env = {
-    V86_MODE: demoManifest.name.toLowerCase().includes('linux') ? 'linux' : 'test',
-    V86_RESTORE_SNAPSHOT: `${snapManifest.machine_id}/${snapManifest.snapshot_id}`,
-    V86_SNAPSHOT_DIR: '/snapshots',
-    V86_QUIET: '1',
-    V86_SKIP_COLD_VERIFY: '1',
+  if (bootMode === 'snapshot' && snapshotFiles) {
+    // Snapshot restore
+    const prefix = Object.keys(snapshotFiles).find(k => k.endsWith('/manifest.json'))
+    if (!prefix) return
+    const snapManifest = JSON.parse(new TextDecoder().decode(snapshotFiles[prefix]))
+    env.V86_RESTORE_SNAPSHOT = `${snapManifest.machine_id}/${snapManifest.snapshot_id}`
+    env.V86_SNAPSHOT_DIR = '/snapshots'
+    env.V86_QUIET = '1'
+    env.V86_SKIP_COLD_VERIFY = '1'
+    filesystem = { ...snapshotFiles }
+  } else {
+    // Cold boot — fetch base artifacts
+    if (demoManifest.base_artifacts) {
+      for (const art of demoManifest.base_artifacts) {
+        if (art.id === 'disk') continue // disk handled below
+        const resp = await fetch(`./${art.path}`)
+        if (resp.ok) {
+          const guestPath = art.guest_path || `/${art.path}`
+          filesystem[guestPath] = new Uint8Array(await resp.arrayBuffer())
+          // Set kernel path if this is the bzimage
+          if (art.id === 'bzimage' && art.guest_path) env.V86_BZIMAGE = art.guest_path
+        }
+      }
+    }
   }
 
   // Include selected disk
-  const filesystem = { ...snapshotFiles }
   if (selectedDisk) {
     const disk = await diskStore.loadDisk(selectedDisk)
     if (disk) {
@@ -381,7 +405,8 @@ function stopSpinner() {
 
 // ---- Events ----
 
-btnNew.addEventListener('click', createAndStartSession)
+btnNew.addEventListener('click', () => createAndStartSession())
+btnCold.addEventListener('click', () => createAndStartSession(true))
 btnTerminate.addEventListener('click', terminateActive)
 btnReset.addEventListener('click', resetActive)
 

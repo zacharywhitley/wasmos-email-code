@@ -136,11 +136,30 @@
     <h2>Sessions</h2>
     <div id="sidebar-controls">
       <button id="btn-new" class="primary" disabled>New Session</button>
+      <button id="btn-cold" disabled>Cold Boot</button>
       <button id="btn-terminate" disabled>Terminate</button>
       <button id="btn-reset" disabled>Reset</button>
     </div>
     <div id="session-list"></div>
-    <h2>Storage</h2>
+    <h2>Machine</h2>
+    <div id="machine-config" style="padding:8px 12px;font-size:11px">
+      <label style="display:flex;justify-content:space-between;margin-bottom:4px">
+        <span>Memory</span>
+        <select id="cfg-memory" style="width:80px;font-size:11px;background:#0f3460;color:#e0e0e0;border:1px solid #533483;border-radius:3px">
+          <option value="32">32 MiB</option>
+          <option value="64" selected>64 MiB</option>
+          <option value="128">128 MiB</option>
+        </select>
+      </label>
+      <label style="display:flex;justify-content:space-between;margin-bottom:4px">
+        <span>Boot</span>
+        <select id="cfg-boot" style="width:80px;font-size:11px;background:#0f3460;color:#e0e0e0;border:1px solid #533483;border-radius:3px">
+          <option value="snapshot" selected>Snapshot</option>
+          <option value="cold">Cold boot</option>
+        </select>
+      </label>
+    </div>
+    <h2>Storage <span id="storage-backend" style="font-size:9px;color:#7a7a7a;text-transform:none;letter-spacing:0"></span></h2>
     <div id="storage-list"></div>
   </div>
   <div id="main">
