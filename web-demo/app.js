@@ -306,12 +306,12 @@ async function createAndStartSession(forceColdBoot = false) {
     filesystem,
   })
 
-  attachToSession(id)
+  attachToSession(id, bootMode === 'cold' ? 'Booting' : 'Restoring snapshot')
   sm.startSession(id)
   updateSessionList()
 }
 
-function attachToSession(id) {
+function attachToSession(id, spinnerLabel = null) {
   // Detach from current
   if (detachFn) {
     detachFn()
@@ -327,7 +327,7 @@ function attachToSession(id) {
   let gotOutput = !isNew  // already-running sessions skip the spinner
 
   if (isNew) {
-    startSpinner('Restoring snapshot')
+    startSpinner(spinnerLabel || 'Starting')
   }
 
   // Attach output listener
