@@ -46,7 +46,20 @@ case "$DEMO_NAME" in
     linux-shell)
         V86_MODE="linux"
         DEMO_LABEL="Linux Shell"
-        DEMO_DESC="Direct-boot Linux kernel with busybox shell"
+        DEMO_DESC="Direct-boot Linux kernel with busybox shell and storage"
+        # Use storage kernel for IDE disk support; fall back to minimal
+        STORAGE_KERNEL="$REPO_ROOT/artifacts/kernels/storage/6.8.12/f3522f814a163508/bzImage"
+        if [ -f "$STORAGE_KERNEL" ]; then
+            # Guest path (relative to wasmtime --dir=.::/)
+            export V86_BZIMAGE="/artifacts/kernels/storage/6.8.12/f3522f814a163508/bzImage"
+        fi
+        # Create demo disk if it doesn't exist
+        DEMO_DISK="$REPO_ROOT/assets/demo-disk.img"
+        if [ ! -f "$DEMO_DISK" ]; then
+            export PATH="/opt/homebrew/opt/e2fsprogs/sbin:/opt/homebrew/opt/e2fsprogs/bin:$PATH"
+            bash "$REPO_ROOT/scripts/create-demo-disk.sh" "$DEMO_DISK" 4
+        fi
+        export V86_DISK="/assets/demo-disk.img"
         ;;
     *)
         echo "Unknown demo: $DEMO_NAME" >&2
@@ -219,17 +232,37 @@ mv "$SNAP_DIR/$SNAPSHOT_ID" "$DEMO_DIR/snapshots/$SNAPSHOT_CLASS"
 ARTIFACTS_JSON="[]"
 if [ "$DEMO_NAME" = "linux-shell" ]; then
     mkdir -p "$DEMO_DIR/assets" "$DEMO_DIR/vendor/v86/bios"
-    cp "$REPO_ROOT/assets/p04-bzimage.bin" "$DEMO_DIR/assets/"
+    # Use storage kernel if available (for IDE disk support)
+    STORAGE_KERNEL_FILE="$REPO_ROOT/artifacts/kernels/storage/6.8.12/f3522f814a163508/bzImage"
+    if [ -f "$STORAGE_KERNEL_FILE" ]; then
+        cp "$STORAGE_KERNEL_FILE" "$DEMO_DIR/assets/bzImage"
+        BZIMAGE_PATH="assets/bzImage"
+        BZIMAGE_GUEST="/assets/bzImage"
+    else
+        cp "$REPO_ROOT/assets/p04-bzimage.bin" "$DEMO_DIR/assets/bzImage"
+        BZIMAGE_PATH="assets/bzImage"
+        BZIMAGE_GUEST="/assets/p04-bzimage.bin"
+    fi
     cp "$REPO_ROOT/assets/busybox"         "$DEMO_DIR/assets/"
     cp "$REPO_ROOT/vendor/v86/bios/seabios.bin" "$DEMO_DIR/vendor/v86/bios/"
     cp "$REPO_ROOT/vendor/v86/bios/vgabios.bin" "$DEMO_DIR/vendor/v86/bios/"
-    ARTIFACTS_JSON='[
-      {"id": "bzimage",  "path": "assets/p04-bzimage.bin",       "guest_path": "/assets/p04-bzimage.bin"},
-      {"id": "busybox",  "path": "assets/busybox",               "guest_path": "/assets/busybox"},
-      {"id": "seabios",  "path": "vendor/v86/bios/seabios.bin",  "guest_path": "/vendor/v86/bios/seabios.bin"},
-      {"id": "vgabios",  "path": "vendor/v86/bios/vgabios.bin",  "guest_path": "/vendor/v86/bios/vgabios.bin"}
-    ]'
-    echo "  artifacts: bzimage, busybox, seabios, vgabios"
+    # Copy disk image if present
+    DISK_ARTIFACTS=""
+    DEMO_DISK="$REPO_ROOT/assets/demo-disk.img"
+    if [ -f "$DEMO_DISK" ]; then
+        cp "$DEMO_DISK" "$DEMO_DIR/assets/disk.img"
+        DISK_ARTIFACTS=',
+      {"id": "disk",     "path": "assets/disk.img",              "guest_path": "/assets/disk.img"}'
+        echo "  artifacts: bzImage, busybox, seabios, vgabios, disk"
+    else
+        echo "  artifacts: bzImage, busybox, seabios, vgabios"
+    fi
+    ARTIFACTS_JSON="[
+      {\"id\": \"bzimage\",  \"path\": \"$BZIMAGE_PATH\",               \"guest_path\": \"$BZIMAGE_GUEST\"},
+      {\"id\": \"busybox\",  \"path\": \"assets/busybox\",               \"guest_path\": \"/assets/busybox\"},
+      {\"id\": \"seabios\",  \"path\": \"vendor/v86/bios/seabios.bin\",  \"guest_path\": \"/vendor/v86/bios/seabios.bin\"},
+      {\"id\": \"vgabios\",  \"path\": \"vendor/v86/bios/vgabios.bin\",  \"guest_path\": \"/vendor/v86/bios/vgabios.bin\"}$DISK_ARTIFACTS
+    ]"
 fi
 
 # Count segments

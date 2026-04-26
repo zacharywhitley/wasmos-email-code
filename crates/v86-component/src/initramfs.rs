@@ -29,13 +29,18 @@ exec </dev/ttyS0 >/dev/ttyS0 2>&1\n\
 /bin/busybox --install -s /bin 2>/dev/null\n\
 /bin/busybox --install -s /sbin 2>/dev/null\n\
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin\n\
-export HOME=/tmp\n\
+export HOME=/root\n\
 export TERM=xterm\n\
+mkdir -p /root /workspace\n\
+if [ -b /dev/sda ]; then\n\
+  mount /dev/sda /workspace 2>/dev/null && echo \"  disk: /dev/sda mounted at /workspace\"\n\
+fi\n\
 export PS1='\\[\\033[1;35m\\]wm\\[\\033[0m\\] \\[\\033[1;34m\\]\\w\\[\\033[0m\\]> '\n\
 echo \"export PS1='\\\\[\\\\033[1;35m\\\\]wm\\\\[\\\\033[0m\\\\] \\\\[\\\\033[1;34m\\\\]\\\\w\\\\[\\\\033[0m\\\\]> '\" > /tmp/.profile\n\
 echo \"export PATH=/bin:/sbin:/usr/bin:/usr/sbin\" >> /tmp/.profile\n\
-echo \"export HOME=/tmp\" >> /tmp/.profile\n\
+echo \"export HOME=/root\" >> /tmp/.profile\n\
 echo \"export TERM=xterm\" >> /tmp/.profile\n\
+echo \"cd /workspace 2>/dev/null\" >> /tmp/.profile\n\
 export ENV=/tmp/.profile\n\
 printf '\\033[1;36m' ; cat /etc/banner ; printf '\\033[0m'\n\
 printf '  \\033[0;37mLinux %s | %s vCPU | %s MiB RAM\\033[0m\\n' \"$(uname -r)\" \"$(cat /proc/cpuinfo 2>/dev/null | grep -c processor)\" \"$(free -m 2>/dev/null | awk '/Mem/{print $2}' || echo '64')\"\n\

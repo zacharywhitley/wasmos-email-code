@@ -235,14 +235,28 @@ async function doSnapshotRestore(entry) {
   if (demoManifest.name.toLowerCase().includes('seabios')) mode = 'seabios'
   else if (demoManifest.name.toLowerCase().includes('linux')) mode = 'linux'
 
+  // Add disk image to snapshot filesystem if manifest declares one
+  const env = {
+    V86_MODE: mode,
+    V86_RESTORE_SNAPSHOT: `${machineId}/${snapshotId}`,
+    V86_SNAPSHOT_DIR: '/snapshots',
+    V86_QUIET: '1',
+    V86_SKIP_COLD_VERIFY: '1',
+  }
+  if (demoManifest.base_artifacts) {
+    const disk = demoManifest.base_artifacts.find(a => a.id === 'disk')
+    if (disk) {
+      const diskResp = await fetch(`${demoBaseUrl}/${disk.path}`)
+      if (diskResp.ok) {
+        files[disk.guest_path] = new Uint8Array(await diskResp.arrayBuffer())
+        env.V86_DISK = disk.guest_path
+        log(`Loaded disk: ${disk.guest_path}`)
+      }
+    }
+  }
+
   await instantiateComponent({
-    env: {
-      V86_MODE: mode,
-      V86_RESTORE_SNAPSHOT: `${machineId}/${snapshotId}`,
-      V86_SNAPSHOT_DIR: '/snapshots',
-      V86_QUIET: '1',
-      V86_SKIP_COLD_VERIFY: '1',
-    },
+    env,
     filesystem: files,
   }, t0)
 }
@@ -262,8 +276,17 @@ async function doColdBoot(entry) {
   terminal.writeln(`Artifacts: ${Object.keys(files).length}`)
   terminal.writeln('')
 
+  // Build env with artifact paths
+  const env = { V86_MODE: mode }
+  if (demoManifest.base_artifacts) {
+    const bzimage = demoManifest.base_artifacts.find(a => a.id === 'bzimage')
+    if (bzimage?.guest_path) env.V86_BZIMAGE = bzimage.guest_path
+    const disk = demoManifest.base_artifacts.find(a => a.id === 'disk')
+    if (disk?.guest_path) env.V86_DISK = disk.guest_path
+  }
+
   await instantiateComponent({
-    env: { V86_MODE: mode },
+    env,
     filesystem: files,
   }, t0)
 }
