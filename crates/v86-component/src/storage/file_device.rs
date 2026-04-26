@@ -16,6 +16,8 @@ pub struct FileBlockDevice {
     block_size: u32,
     readonly: bool,
     dirty: bool,
+    /// Kept open for write-through to WASI filesystem (SAB visibility).
+    backing_file: Option<std::fs::File>,
 }
 
 impl FileBlockDevice {
@@ -44,12 +46,29 @@ impl FileBlockDevice {
             });
         };
 
+        // Keep a write handle open for write-through to WASI filesystem.
+        let backing_file = if !readonly {
+            match std::fs::OpenOptions::new().read(true).write(true).open(path) {
+                Ok(f) => {
+                    eprintln!("v86 file-device: write-through handle opened for {}", path.display());
+                    Some(f)
+                }
+                Err(e) => {
+                    eprintln!("v86 file-device: write-through unavailable for {}: {}", path.display(), e);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         Ok(Self {
             data,
             path: path.to_path_buf(),
             block_size,
             readonly,
             dirty: false,
+            backing_file,
         })
     }
 
@@ -61,12 +80,18 @@ impl FileBlockDevice {
         std::fs::write(path, &data).map_err(|e| StorageError::Io(
             format!("write {}: {}", path.display(), e),
         ))?;
+        let backing_file = if !readonly {
+            std::fs::OpenOptions::new().read(true).write(true).open(path).ok()
+        } else {
+            None
+        };
         Ok(Self {
             data,
             path: path.to_path_buf(),
             block_size,
             readonly,
             dirty: false,
+            backing_file,
         })
     }
 
@@ -130,12 +155,13 @@ impl BlockDevice for FileBlockDevice {
         }
         self.data[start..end].copy_from_slice(data);
 
-        // Write-through to the backing file so SharedArrayBuffer-backed
-        // WASI filesystems see the update from the main thread.
-        use std::io::{Seek, SeekFrom, Write};
-        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&self.path) {
-            let _ = f.seek(SeekFrom::Start(offset));
-            let _ = f.write_all(data);
+        // Write-through to the backing WASI file so SharedArrayBuffer
+        // sees the update from the main thread.
+        if let Some(ref mut f) = self.backing_file {
+            use std::io::{Seek, SeekFrom, Write};
+            if let Err(e) = f.seek(SeekFrom::Start(offset)).and_then(|_| f.write_all(data)) {
+                eprintln!("v86 file-device: write-through failed at offset {}: {}", offset, e);
+            }
         }
 
         self.dirty = true;
