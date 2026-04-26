@@ -119,7 +119,14 @@ function buildMemoryFs(entries) {
       return null
     },
     writeFile: (p, c) => {
-      files.set(p, { content: c })
+      const existing = files.get(p)
+      if (existing?.content?.buffer instanceof SharedArrayBuffer
+          && c.length <= existing.content.length) {
+        // In-place write to SharedArrayBuffer — preserves cross-thread visibility
+        existing.content.set(c)
+      } else {
+        files.set(p, { content: c })
+      }
       const parts = p.split('/').filter(Boolean)
       const parent = parts.length <= 1 ? '/' : '/' + parts.slice(0, -1).join('/')
       if (!dirs.has(parent)) dirs.set(parent, { children: new Set() })
