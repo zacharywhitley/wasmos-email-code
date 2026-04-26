@@ -169,9 +169,17 @@ function attachToSession(id) {
   terminal.writeln(`\x1b[1;36mSession: ${id}\x1b[0m`)
   terminal.writeln('')
 
-  // Show spinner while restoring
-  let gotOutput = false
-  startSpinner('Restoring snapshot')
+  // Only show spinner for sessions that haven't produced output yet
+  const session = sm.listSessions().find(s => s.id === id)
+  const isNew = !session || session.state !== 'running'
+  let gotOutput = !isNew  // already-running sessions skip the spinner
+
+  if (isNew) {
+    startSpinner('Restoring snapshot')
+  } else {
+    // Already running — send newline to get a fresh prompt
+    setTimeout(() => sm.sendInput(id, '\n'), 100)
+  }
 
   // Attach output listener
   detachFn = sm.attach(id, (channel, text) => {
