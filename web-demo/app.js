@@ -178,8 +178,6 @@ function attachToSession(id) {
     if (!gotOutput && (channel === 'stdout' || text.includes('entering run loop'))) {
       gotOutput = true
       stopSpinner()
-      // Send a newline to trigger a shell prompt after restore
-      setTimeout(() => sm.sendInput(id, '\n'), 300)
     }
     if (channel === 'stdout') {
       terminal.write(text)
