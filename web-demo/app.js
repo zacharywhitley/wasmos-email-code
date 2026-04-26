@@ -260,7 +260,7 @@ function stopSpinner() {
   if (spinnerInterval) {
     clearInterval(spinnerInterval)
     spinnerInterval = null
-    terminal.write('\b \r\n')
+    terminal.write('\x1b[2K\r')  // erase entire line, cursor to start
   }
 }
 
