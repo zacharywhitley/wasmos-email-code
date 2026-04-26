@@ -33,7 +33,7 @@ export HOME=/root\n\
 export TERM=xterm\n\
 mkdir -p /root /workspace\n\
 if [ -b /dev/sda ]; then\n\
-  mount /dev/sda /workspace 2>/dev/null && echo \"  disk: /dev/sda mounted at /workspace\"\n\
+  mount -t ext2 -o noatime,sync /dev/sda /workspace 2>/dev/null && echo \"  disk: /dev/sda mounted at /workspace\"\n\
 fi\n\
 export PS1='\\[\\033[1;35m\\]wm\\[\\033[0m\\] \\[\\033[1;34m\\]\\w\\[\\033[0m\\]> '\n\
 echo \"export PS1='\\\\[\\\\033[1;35m\\\\]wm\\\\[\\\\033[0m\\\\] \\\\[\\\\033[1;34m\\\\]\\\\w\\\\[\\\\033[0m\\\\]> '\" > /tmp/.profile\n\
