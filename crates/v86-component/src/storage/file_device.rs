@@ -121,11 +121,6 @@ impl BlockDevice for FileBlockDevice {
         if self.readonly {
             return Err(StorageError::ReadOnly);
         }
-        static WRITE_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let c = WRITE_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if c < 3 {
-            eprintln!("v86 file-device: write_at offset={} len={} (write #{})", offset, data.len(), c);
-        }
         let start = offset as usize;
         let end = start + data.len();
         if end > self.data.len() {
@@ -134,6 +129,15 @@ impl BlockDevice for FileBlockDevice {
             ));
         }
         self.data[start..end].copy_from_slice(data);
+
+        // Write-through to the backing file so SharedArrayBuffer-backed
+        // WASI filesystems see the update from the main thread.
+        use std::io::{Seek, SeekFrom, Write};
+        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&self.path) {
+            let _ = f.seek(SeekFrom::Start(offset));
+            let _ = f.write_all(data);
+        }
+
         self.dirty = true;
         Ok(())
     }
