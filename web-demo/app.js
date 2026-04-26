@@ -151,7 +151,7 @@ function updateStoragePanel() {
   newBtn.style.padding = '8px 12px'
   newBtn.innerHTML = `
     <button id="btn-new-disk" style="width:100%;margin-bottom:4px">New Disk</button>
-    <button id="btn-save-disk" style="width:100%" ${activeSessionId && selectedDisk ? '' : 'disabled'}>Save Disk</button>
+    <button id="btn-save-disk" style="width:100%">Save Disk</button>
   `
   storageList.appendChild(newBtn)
   newBtn.querySelector('#btn-new-disk').addEventListener('click', promptNewDisk)
@@ -163,7 +163,8 @@ function updateStoragePanel() {
 }
 
 async function saveDiskFromSession() {
-  if (!activeSessionId || !selectedDisk) return
+  if (!activeSessionId) { setStatus('No active session'); return }
+  if (!selectedDisk) { setStatus('No disk selected'); return }
   setStatus('Saving disk...')
   const data = await sm.readFile(activeSessionId, '/assets/disk.img')
   if (data) {
