@@ -201,7 +201,7 @@ function attachToSession(id) {
   // The WASM restore loop injects a newline at cycle 2 to
   // prompt the shell — no additional injection needed here.
 
-  setStatus(`Attached to ${id}`)
+  setStatus(`Session: ${id}`)
   btnTerminate.disabled = false
   btnReset.disabled = false
   updateSessionList()
