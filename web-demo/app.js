@@ -166,8 +166,6 @@ function attachToSession(id) {
 
   activeSessionId = id
   terminal.clear()
-  terminal.writeln(`\x1b[1;36mSession: ${id}\x1b[0m`)
-  terminal.writeln('')
 
   // Only show spinner for sessions that haven't produced output yet
   const session = sm.listSessions().find(s => s.id === id)
