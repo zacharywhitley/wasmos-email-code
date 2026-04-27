@@ -59,6 +59,11 @@ pub struct MachineSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_policy: Option<RestorePolicy>,
 
+    /// Network attachments — admitted network connectivity.
+    /// Each attachment declares a reachability path with explicit authority.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub network_attachments: Vec<NetworkAttachment>,
+
     /// Network policy — what the machine can access.
     /// None means unrestricted (all allowed). When present, enforcement
     /// is at the PacketNet layer.
@@ -204,6 +209,119 @@ impl Default for HydrationPolicy {
 // ================================================================
 // Network policy
 // ================================================================
+
+// ================================================================
+// Network attachments — admitted network connectivity
+// ================================================================
+
+/// A network attachment — declared reachability with explicit authority.
+///
+/// The guest gets permitted network access. The VPN/tunnel/bridge is a
+/// deployment/network realization detail, not guest-visible hardware.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct NetworkAttachment {
+    /// Attachment name (e.g., "control-plane", "data-mesh").
+    pub name: String,
+    /// What kind of network backend realizes this attachment.
+    pub backend: NetworkBackend,
+    /// Interface name visible to the machine (e.g., "wg0", "tun0").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    /// IP addresses assigned to this attachment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<String>,
+    /// Authority: what this attachment may do.
+    pub authority: NetworkAuthority,
+}
+
+/// Network backend — how the attachment is realized on the host.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "kind")]
+pub enum NetworkBackend {
+    /// WireGuard VPN overlay.
+    WireguardVpn {
+        /// Peers in this VPN.
+        peers: Vec<WireguardPeer>,
+        /// Public key for this machine's VPN identity.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        public_key: Option<String>,
+        /// Reference to the private key (sealed secret, not embedded).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        private_key_ref: Option<SecretRef>,
+    },
+    /// Host-provided network (routing through host's network stack).
+    HostNetwork,
+    /// Direct packet-net attachment (TUN or TAP).
+    PacketNet {
+        /// TUN (L3 IP) or TAP (L2 Ethernet).
+        mode: String,
+    },
+    /// WASI sockets only (no kernel NIC, component-level networking).
+    WasiSockets,
+}
+
+/// A WireGuard peer in a VPN attachment.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct WireguardPeer {
+    /// Human-readable peer name.
+    pub name: String,
+    /// Peer's static public key (base64-encoded).
+    pub public_key: String,
+    /// Endpoint address (host:port). None for peers that initiate to us.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// IP networks routed to this peer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_ips: Vec<String>,
+    /// Optional preshared key reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preshared_key_ref: Option<SecretRef>,
+    /// Persistent keepalive interval in seconds (0 = disabled).
+    #[serde(default)]
+    pub keepalive: u16,
+}
+
+/// Network authority — what operations this attachment admits.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct NetworkAuthority {
+    /// May establish outbound connections.
+    #[serde(default)]
+    pub may_connect: bool,
+    /// May accept inbound connections.
+    #[serde(default)]
+    pub may_listen: bool,
+    /// Routable destination CIDRs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub may_route: Vec<String>,
+    /// Allowed DNS resolution.
+    #[serde(default)]
+    pub may_resolve_dns: bool,
+}
+
+/// Reference to a secret stored outside the spec.
+/// The private key is NOT part of machine identity.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "kind")]
+pub enum SecretRef {
+    /// Sealed secret — encrypted to a specific machine/target.
+    SealedSecret {
+        /// Ciphertext or reference identifier.
+        ref_id: String,
+        /// Policy constraints on when this secret may be unsealed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        policy: Option<String>,
+    },
+    /// Environment variable provided at deployment time.
+    EnvVar {
+        /// Environment variable name.
+        name: String,
+    },
+    /// File path provided at deployment time.
+    FilePath {
+        /// Path to the secret file.
+        path: String,
+    },
+}
 
 /// Network access policy — what destinations the machine can reach.
 ///
@@ -577,6 +695,7 @@ pub fn minimal_spec(name: &str, kernel_digest: &str) -> MachineSpec {
         snapshot_refs: Vec::new(),
         tool_refs: Vec::new(),
         restore_policy: None,
+        network_attachments: Vec::new(),
         network_policy: None,
         policy_ref: None,
         deployment_hints: Vec::new(),
@@ -808,5 +927,62 @@ mod tests {
         spec.network_policy = Some(NetworkPolicy::air_gapped());
         spec.seal();
         assert_ne!(spec.machine_id, id_with_policy);
+    }
+
+    #[test]
+    fn wireguard_attachment_serializable() {
+        let attachment = NetworkAttachment {
+            name: "control-plane".into(),
+            backend: NetworkBackend::WireguardVpn {
+                peers: vec![WireguardPeer {
+                    name: "coordinator".into(),
+                    public_key: "dGVzdC1wdWJsaWMta2V5".into(),
+                    endpoint: Some("vpn.example.com:51820".into()),
+                    allowed_ips: vec!["10.88.0.0/24".into()],
+                    preshared_key_ref: None,
+                    keepalive: 25,
+                }],
+                public_key: Some("bXktcHVibGljLWtleQ==".into()),
+                private_key_ref: Some(SecretRef::EnvVar {
+                    name: "WG_PRIVATE_KEY".into(),
+                }),
+            },
+            interface: Some("wg0".into()),
+            addresses: vec!["10.88.0.12/32".into()],
+            authority: NetworkAuthority {
+                may_connect: true,
+                may_listen: false,
+                may_route: vec!["10.88.0.0/24".into()],
+                may_resolve_dns: true,
+            },
+        };
+
+        let json = serde_json::to_string_pretty(&attachment).unwrap();
+        let parsed: NetworkAttachment = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.name, "control-plane");
+        assert!(json.contains("wireguard-vpn"));
+        assert!(json.contains("coordinator"));
+    }
+
+    #[test]
+    fn attachment_in_spec_affects_seal() {
+        let mut spec = minimal_spec("attach-test", "blake3:abc123");
+        spec.seal();
+        let id_without = spec.machine_id.clone();
+
+        spec.network_attachments.push(NetworkAttachment {
+            name: "vpn".into(),
+            backend: NetworkBackend::WasiSockets,
+            interface: None,
+            addresses: Vec::new(),
+            authority: NetworkAuthority {
+                may_connect: true,
+                may_listen: false,
+                may_route: Vec::new(),
+                may_resolve_dns: false,
+            },
+        });
+        spec.seal();
+        assert_ne!(spec.machine_id, id_without, "attachment changes seal");
     }
 }

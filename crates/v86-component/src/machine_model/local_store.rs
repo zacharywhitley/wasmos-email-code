@@ -505,6 +505,7 @@ mod tests {
             snapshot_refs: Vec::new(),
             tool_refs: Vec::new(),
             restore_policy: None,
+            network_attachments: Vec::new(),
             network_policy: None,
             policy_ref: None,
             deployment_hints: Vec::new(),
