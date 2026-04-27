@@ -37,6 +37,7 @@
 //!   ring has data are undefined; the driver only does this once)
 
 use crate::pci::{bar, PciDevice};
+use crate::packet_net::PacketNet;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU16, Ordering};
 use std::sync::Mutex;
 use v86_core::cpu::pic;
@@ -156,14 +157,46 @@ static IMR: AtomicU8 = AtomicU8::new(0);
 /// Prevents RX delivery before the driver has enabled interrupts.
 static DEFERRED_RX: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 
+/// Optional abstract network backend (Phase N4). When set, TX goes
+/// through packet_net.transmit() and tick() drains packet_net.receive().
+static PACKET_NET: Mutex<Option<Box<dyn PacketNet>>> = Mutex::new(None);
+
+/// Set the abstract network backend for NE2K.
+/// When set, TX frames route through this instead of net_bridge::on_tx().
+pub fn set_packet_net(net: Box<dyn PacketNet>) {
+    *PACKET_NET.lock().unwrap() = Some(net);
+}
+
 /// Deliver any deferred RX frames. Called from the main run loop
 /// alongside ide::tick() and uart::tick().
 pub fn tick() {
+    // Drain deferred RX (from legacy bridge path)
     let frames: Vec<Vec<u8>> = {
         let mut q = DEFERRED_RX.lock().unwrap();
         std::mem::take(&mut *q)
     };
     for frame in frames {
+        push_rx(&frame);
+    }
+
+    // Poll PacketNet backend for incoming frames.
+    // Collect frames first, then inject (push_rx needs PACKET_NET unlocked).
+    let rx_frames: Vec<Vec<u8>> = {
+        let mut pnet = PACKET_NET.lock().unwrap();
+        let mut collected = Vec::new();
+        if let Some(net) = pnet.as_mut() {
+            net.poll();
+            let mut buf = [0u8; 1514];
+            while net.has_pending() {
+                match net.receive(&mut buf) {
+                    Ok(n) if n > 0 => collected.push(buf[..n].to_vec()),
+                    _ => break,
+                }
+            }
+        }
+        collected
+    };
+    for frame in rx_frames {
         push_rx(&frame);
     }
 }
@@ -352,10 +385,18 @@ pub fn write8(off: u16, value: u8) {
                     // SYN-ACK to arrive before the NE2K driver enables
                     // interrupts (IMR=0), so the PRX status is cleared
                     // during driver init and the frame is never serviced.
-                    let replies = crate::net_bridge::on_tx(&buf);
-                    if !replies.is_empty() {
-                        let mut q = DEFERRED_RX.lock().unwrap();
-                        q.extend(replies);
+                    // Prefer PacketNet over direct bridge call
+                    let mut pnet = PACKET_NET.lock().unwrap();
+                    if let Some(net) = pnet.as_mut() {
+                        let _ = net.transmit(&buf);
+                        // Replies are deferred — tick() will drain them
+                    } else {
+                        drop(pnet);
+                        let replies = crate::net_bridge::on_tx(&buf);
+                        if !replies.is_empty() {
+                            let mut q = DEFERRED_RX.lock().unwrap();
+                            q.extend(replies);
+                        }
                     }
                 }
                 set_isr(ISR_PTX);
