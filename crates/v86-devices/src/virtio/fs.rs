@@ -268,6 +268,8 @@ pub struct VirtioFs {
     next_fh: u64,
     /// Stats
     pub requests: u64,
+    /// Skip N ticks after state restore to let memory stabilize.
+    pub skip_ticks: u32,
 }
 
 impl VirtioFs {
@@ -294,6 +296,7 @@ impl VirtioFs {
             handles: BTreeMap::new(),
             next_fh: 1,
             requests: 0,
+            skip_ticks: 0,
         }
     }
 
@@ -302,6 +305,10 @@ impl VirtioFs {
     /// # Safety
     /// `mem` must point to the guest's physical memory array.
     pub unsafe fn process_requests(&mut self, mem: *mut u8) {
+        if self.skip_ticks > 0 {
+            self.skip_ticks -= 1;
+            return;
+        }
         self.queues[REQUEST_QUEUE].sync_from_guest(mem);
 
         // Collect chains to avoid borrow conflict with self

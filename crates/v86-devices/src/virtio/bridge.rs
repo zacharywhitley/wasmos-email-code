@@ -462,6 +462,8 @@ pub fn restore_state(all: &AllVirtioState) {
             super::types::VIRTIO_DEVICE_FS => {
                 if let Some(f) = FS.lock().unwrap().as_mut() {
                     state::restore_state(dev_state, &mut f.config, &mut f.queues);
+                    // Skip first 100 ticks to let memory stabilize after restore
+                    f.skip_ticks = 100;
                     eprintln!("virtio: restored fs state (status=0x{:02x}, q0_desc=0x{:x}, q1_desc=0x{:x})",
                         dev_state.device_status,
                         dev_state.queues.get(0).map(|q| q.desc_addr).unwrap_or(0),
