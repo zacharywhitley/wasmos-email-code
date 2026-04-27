@@ -32,13 +32,14 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin\n\
 export HOME=/root\n\
 export TERM=xterm\n\
 mkdir -p /root /workspace\n\
-if [ -b /dev/sda ]; then\n\
+if mount -t virtiofs workspace /workspace 2>/dev/null; then\n\
+  echo \"  fs: virtiofs mounted at /workspace\"\n\
+elif [ -b /dev/sda ]; then\n\
   if ! mount -t ext2 -o noatime,sync /dev/sda /workspace 2>/dev/null; then\n\
-    echo \"  disk: formatting /dev/sda\"\n\
     mke2fs -t ext2 -L workspace /dev/sda 2>/dev/null\n\
     mount -t ext2 -o noatime,sync /dev/sda /workspace 2>/dev/null\n\
   fi\n\
-  mountpoint -q /workspace && echo \"  disk: /dev/sda mounted at /workspace\"\n\
+  mountpoint -q /workspace && echo \"  fs: ext2 disk at /workspace\"\n\
 fi\n\
 export PS1='\\[\\033[1;35m\\]wm\\[\\033[0m\\] \\[\\033[1;34m\\]\\w\\[\\033[0m\\]> '\n\
 echo \"export PS1='\\\\[\\\\033[1;35m\\\\]wm\\\\[\\\\033[0m\\\\] \\\\[\\\\033[1;34m\\\\]\\\\w\\\\[\\\\033[0m\\\\]> '\" > /tmp/.profile\n\

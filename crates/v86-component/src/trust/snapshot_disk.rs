@@ -858,9 +858,15 @@ impl DiskSnapshotManager {
             })?;
         }
 
-        // Restore storage overlays
+        // Restore storage overlays (skip when external disk is provided
+        // via V86_DISK — the FileBlockDevice is already installed).
+        let skip_disk_overlay = std::env::var("V86_SKIP_DISK_OVERLAY").is_ok();
         for seg in &manifest.segments.storage {
             if seg.mode == StorageAttachmentMode::Overlay {
+                if skip_disk_overlay {
+                    eprintln!("v86 restore: skipping disk overlay (external disk attached)");
+                    continue;
+                }
                 let bytes = std::fs::read(snap_dir.join(&seg.path))
                     .map_err(|e| DiskSnapshotError::RestoreFailed {
                         reason: format!("read {}: {}", seg.path, e),

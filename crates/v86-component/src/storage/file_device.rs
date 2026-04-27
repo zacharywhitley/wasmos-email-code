@@ -143,6 +143,11 @@ impl BlockDevice for FileBlockDevice {
     }
 
     fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<(), StorageError> {
+        static CALL_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let cc = CALL_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if cc < 5 {
+            eprintln!("v86 file-device: >>> write_at CALLED offset={} len={} call#{}", offset, data.len(), cc);
+        }
         if self.readonly {
             return Err(StorageError::ReadOnly);
         }
@@ -157,11 +162,25 @@ impl BlockDevice for FileBlockDevice {
 
         // Write-through to the backing WASI file so SharedArrayBuffer
         // sees the update from the main thread.
+        static WT_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let wc = WT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(ref mut f) = self.backing_file {
             use std::io::{Seek, SeekFrom, Write};
-            if let Err(e) = f.seek(SeekFrom::Start(offset)).and_then(|_| f.write_all(data)) {
-                eprintln!("v86 file-device: write-through failed at offset {}: {}", offset, e);
+            match f.seek(SeekFrom::Start(offset)) {
+                Ok(pos) => {
+                    match f.write_all(data) {
+                        Ok(()) => {
+                            if wc < 3 {
+                                eprintln!("v86 file-device: write-through OK offset={} len={} seeked_to={}", offset, data.len(), pos);
+                            }
+                        }
+                        Err(e) => eprintln!("v86 file-device: write_all failed: {}", e),
+                    }
+                }
+                Err(e) => eprintln!("v86 file-device: seek failed: {}", e),
             }
+        } else if wc < 3 {
+            eprintln!("v86 file-device: no backing file for write-through");
         }
 
         self.dirty = true;

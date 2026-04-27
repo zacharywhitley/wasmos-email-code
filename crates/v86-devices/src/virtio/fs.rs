@@ -817,6 +817,15 @@ impl VirtioFs {
         self.error_response(unique, FUSE_OK)
     }
 
+    pub fn read_isr(&mut self) -> u8 {
+        if self.irq_pending {
+            self.irq_pending = false;
+            1
+        } else {
+            0
+        }
+    }
+
     /// Device-specific config: the filesystem tag (36 bytes, null-padded).
     pub fn read_device_config(&self, offset: usize) -> u8 {
         let tag_bytes = self.tag.as_bytes();

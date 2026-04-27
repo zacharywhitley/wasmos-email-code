@@ -98,6 +98,9 @@ pub fn read8(port: u16) -> u8 {
         p if p >= virtio::VIRTIO_NET_IO_BASE && p < virtio::VIRTIO_NET_IO_BASE + virtio::VIRTIO_NET_IO_SIZE => {
             virtio::net_read8(p - virtio::VIRTIO_NET_IO_BASE)
         }
+        p if p >= virtio::VIRTIO_FS_IO_BASE && p < virtio::VIRTIO_FS_IO_BASE + virtio::VIRTIO_FS_IO_SIZE => {
+            virtio::fs_read8(p - virtio::VIRTIO_FS_IO_BASE)
+        }
         0x04D0 => pic::port4D0_read() as u8,
         0x04D1 => pic::port4D1_read() as u8,
         0x0400..=0x0403 => stubs::acpi_pm1_read16(port - 0x0400) as u8,
@@ -149,6 +152,9 @@ pub fn read16(port: u16) -> u16 {
         p if p >= virtio::VIRTIO_NET_IO_BASE && p + 1 < virtio::VIRTIO_NET_IO_BASE + virtio::VIRTIO_NET_IO_SIZE => {
             virtio::net_read16(p - virtio::VIRTIO_NET_IO_BASE)
         }
+        p if p >= virtio::VIRTIO_FS_IO_BASE && p + 1 < virtio::VIRTIO_FS_IO_BASE + virtio::VIRTIO_FS_IO_SIZE => {
+            virtio::fs_read16(p - virtio::VIRTIO_FS_IO_BASE)
+        }
         _ => {
             log(Width::Word, Dir::Read, port, None);
             0xFFFF
@@ -168,6 +174,9 @@ pub fn read32(port: u16) -> u32 {
         }
         p if p >= virtio::VIRTIO_NET_IO_BASE && p + 3 < virtio::VIRTIO_NET_IO_BASE + virtio::VIRTIO_NET_IO_SIZE => {
             virtio::net_read32(p - virtio::VIRTIO_NET_IO_BASE)
+        }
+        p if p >= virtio::VIRTIO_FS_IO_BASE && p + 3 < virtio::VIRTIO_FS_IO_BASE + virtio::VIRTIO_FS_IO_SIZE => {
+            virtio::fs_read32(p - virtio::VIRTIO_FS_IO_BASE)
         }
         p if p >= ne2k_pci::IO_BASE && p + 3 < ne2k_pci::IO_BASE + ne2k_pci::IO_SIZE => {
             let off = p - ne2k_pci::IO_BASE;
@@ -215,6 +224,9 @@ pub fn write8(port: u16, value: u8) {
         }
         p if p >= virtio::VIRTIO_NET_IO_BASE && p < virtio::VIRTIO_NET_IO_BASE + virtio::VIRTIO_NET_IO_SIZE => {
             virtio::net_write8(p - virtio::VIRTIO_NET_IO_BASE, value)
+        }
+        p if p >= virtio::VIRTIO_FS_IO_BASE && p < virtio::VIRTIO_FS_IO_BASE + virtio::VIRTIO_FS_IO_SIZE => {
+            virtio::fs_write8(p - virtio::VIRTIO_FS_IO_BASE, value)
         }
         0x00E9 => {
             // QEMU debug console: bytes written here are printed verbatim.
@@ -268,6 +280,9 @@ pub fn write16(port: u16, value: u16) {
         p if p >= virtio::VIRTIO_NET_IO_BASE && p + 1 < virtio::VIRTIO_NET_IO_BASE + virtio::VIRTIO_NET_IO_SIZE => {
             virtio::net_write16(p - virtio::VIRTIO_NET_IO_BASE, value)
         }
+        p if p >= virtio::VIRTIO_FS_IO_BASE && p + 1 < virtio::VIRTIO_FS_IO_BASE + virtio::VIRTIO_FS_IO_SIZE => {
+            virtio::fs_write16(p - virtio::VIRTIO_FS_IO_BASE, value)
+        }
         _ => log(Width::Word, Dir::Write, port, Some(value as u32)),
     }
 }
@@ -287,6 +302,9 @@ pub fn write32(port: u16, value: u32) {
         }
         p if p >= virtio::VIRTIO_NET_IO_BASE && p + 3 < virtio::VIRTIO_NET_IO_BASE + virtio::VIRTIO_NET_IO_SIZE => {
             virtio::net_write32(p - virtio::VIRTIO_NET_IO_BASE, value)
+        }
+        p if p >= virtio::VIRTIO_FS_IO_BASE && p + 3 < virtio::VIRTIO_FS_IO_BASE + virtio::VIRTIO_FS_IO_SIZE => {
+            virtio::fs_write32(p - virtio::VIRTIO_FS_IO_BASE, value)
         }
         p if p >= ne2k_pci::IO_BASE && p + 3 < ne2k_pci::IO_BASE + ne2k_pci::IO_SIZE => {
             let off = p - ne2k_pci::IO_BASE;

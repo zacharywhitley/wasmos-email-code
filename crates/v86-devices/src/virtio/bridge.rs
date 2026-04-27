@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use v86_core::cpu::pic;
 
 use super::console::VirtioConsole;
+use super::fs::VirtioFs;
 use super::net::VirtioNet;
 
 pub const VIRTIO_CONSOLE_IO_BASE: u16 = 0xC200;
@@ -16,10 +17,15 @@ pub const VIRTIO_NET_IO_BASE: u16 = 0xC300;
 pub const VIRTIO_NET_IO_SIZE: u16 = 128;
 pub const VIRTIO_NET_IRQ: u8 = 10;
 
+pub const VIRTIO_FS_IO_BASE: u16 = 0xC400;
+pub const VIRTIO_FS_IO_SIZE: u16 = 128;
+pub const VIRTIO_FS_IRQ: u8 = 11;
+
 pub const VIRTIO_NET_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0xAB, 0xCD, 0xEF];
 
 static CONSOLE: Mutex<Option<VirtioConsole>> = Mutex::new(None);
 static NET: Mutex<Option<VirtioNet>> = Mutex::new(None);
+static FS: Mutex<Option<VirtioFs>> = Mutex::new(None);
 
 /// Initialize the virtio devices and wire TX callbacks.
 /// Call from v86-component before the guest CPU starts.
@@ -42,6 +48,14 @@ pub fn init() {
         }
     });
     *NET.lock().unwrap() = Some(net);
+}
+
+/// Initialize the virtio-fs device with the given root directory.
+/// Call from v86-component when filesystem attachment is configured.
+pub fn init_fs(root: &str) {
+    let fs = VirtioFs::new(VIRTIO_FS_IRQ, "workspace", root);
+    eprintln!("virtio-fs: initialized (tag=workspace, root={})", root);
+    *FS.lock().unwrap() = Some(fs);
 }
 
 // Modern virtio PCI uses device IDs 0x1040+ and requires PCI
@@ -142,6 +156,30 @@ pub fn register_pci_devices() {
     let off = write_virtio_cap(&mut net_dev, off, off as u8 + 16, 3, 0, 0x3C, 0x04);
     write_virtio_cap(&mut net_dev, off, 0x00, 4, 0, 0x40, 0x08);
     pci::register_device(net_dev);
+
+    // Virtio-fs PCI device (bus 0, device 5, function 0)
+    let mut fs_dev = PciDevice::new(0, 5, 0);
+    fs_dev.set_u16(0x00, VIRTIO_PCI_VENDOR_ID);
+    fs_dev.set_u16(0x02, VIRTIO_PCI_DEVICE_ID_FS);
+    fs_dev.set_u16(0x04, 0x0007);
+    fs_dev.set_u16(0x06, 0x0010); // status: capabilities list
+    fs_dev.set_u8(0x08, 0x01); // revision 1 = modern
+    fs_dev.set_u8(0x0A, 0x80); // subclass: other
+    fs_dev.set_u8(0x0B, 0x01); // class: mass storage
+    fs_dev.set_u16(0x2C, VIRTIO_PCI_VENDOR_ID);
+    fs_dev.set_u16(0x2E, VIRTIO_DEVICE_FS as u16);
+    fs_dev.set_u8(0x34, 0x40); // capabilities pointer
+    fs_dev.set_u8(0x3C, VIRTIO_FS_IRQ);
+    fs_dev.set_u8(0x3D, 1);
+    fs_dev.set_u32(0x10, (VIRTIO_FS_IO_BASE as u32) | bar::IO);
+    // virtio-fs device config is 36 bytes (tag) + 4 bytes (num_queues)
+    fs_dev.set_bar(0, VIRTIO_FS_IO_SIZE as u32, bar::IO);
+    let off = 0x40usize;
+    let off = write_virtio_cap(&mut fs_dev, off, off as u8 + 16, 1, 0, 0x00, 0x38); // common
+    let off = write_virtio_cap(&mut fs_dev, off, off as u8 + 20, 2, 0, 0x38, 0x04); // notify
+    let off = write_virtio_cap(&mut fs_dev, off, off as u8 + 16, 3, 0, 0x3C, 0x04); // ISR
+    write_virtio_cap(&mut fs_dev, off, 0x00, 4, 0, 0x40, 0x28);                      // device config (40 bytes)
+    pci::register_device(fs_dev);
 }
 
 // ---- Modern virtio I/O dispatch (§4.1.4) ----
@@ -244,6 +282,60 @@ pub fn net_write32(offset: u16, value: u32) {
     config_io::common_config_write(&mut n.config, &mut n.queues, offset, 4, value);
 }
 
+// ---- Virtio-fs I/O dispatch ----
+
+pub fn fs_read8(offset: u16) -> u8 {
+    let mut guard = FS.lock().unwrap();
+    let Some(f) = guard.as_mut() else { return 0xFF };
+    match offset {
+        0x00..=0x37 => config_io::common_config_read(&f.config, &f.queues, offset, 1) as u8,
+        0x3C => f.read_isr(),
+        // Device-specific config at 0x40: tag (36 bytes) + num_queues (4 bytes)
+        0x40..=0x63 => f.read_device_config((offset - 0x40) as usize),
+        0x64..=0x67 => {
+            // num_request_queues (u32 LE) — we have 1
+            let byte_idx = (offset - 0x64) as usize;
+            let val: u32 = 1;
+            ((val >> (byte_idx * 8)) & 0xFF) as u8
+        }
+        _ => 0,
+    }
+}
+pub fn fs_read16(offset: u16) -> u16 {
+    let guard = FS.lock().unwrap();
+    let Some(f) = guard.as_ref() else { return 0xFFFF };
+    match offset {
+        0x00..=0x36 => config_io::common_config_read(&f.config, &f.queues, offset, 2) as u16,
+        _ => (fs_read8(offset) as u16) | ((fs_read8(offset + 1) as u16) << 8),
+    }
+}
+pub fn fs_read32(offset: u16) -> u32 {
+    let guard = FS.lock().unwrap();
+    let Some(f) = guard.as_ref() else { return 0xFFFFFFFF };
+    match offset {
+        0x00..=0x34 => config_io::common_config_read(&f.config, &f.queues, offset, 4),
+        _ => (fs_read8(offset) as u32)
+            | ((fs_read8(offset + 1) as u32) << 8)
+            | ((fs_read8(offset + 2) as u32) << 16)
+            | ((fs_read8(offset + 3) as u32) << 24),
+    }
+}
+pub fn fs_write8(offset: u16, value: u8) {
+    let mut guard = FS.lock().unwrap();
+    let Some(f) = guard.as_mut() else { return };
+    config_io::common_config_write(&mut f.config, &mut f.queues, offset, 1, value as u32);
+}
+pub fn fs_write16(offset: u16, value: u16) {
+    let mut guard = FS.lock().unwrap();
+    let Some(f) = guard.as_mut() else { return };
+    config_io::common_config_write(&mut f.config, &mut f.queues, offset, 2, value as u32);
+}
+pub fn fs_write32(offset: u16, value: u32) {
+    let mut guard = FS.lock().unwrap();
+    let Some(f) = guard.as_mut() else { return };
+    config_io::common_config_write(&mut f.config, &mut f.queues, offset, 4, value);
+}
+
 // ---- Console RX (host → guest) ----
 
 pub fn console_push_rx(data: &[u8]) {
@@ -285,6 +377,15 @@ pub unsafe fn tick(mem: *mut u8) {
             n.process_queues(mem);
             if n.irq_pending {
                 pic::set_irq(n.irq);
+            }
+        }
+    }
+    {
+        let mut guard = FS.lock().unwrap();
+        if let Some(f) = guard.as_mut() {
+            f.process_requests(mem);
+            if f.irq_pending {
+                pic::set_irq(f.irq);
             }
         }
     }

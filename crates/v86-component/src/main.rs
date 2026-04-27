@@ -1472,8 +1472,11 @@ fn run_v86() {
         set_stdin_nonblocking();
         timer.end();
 
-        // S1.3: Re-install IDE disk on restore (disk data lives in
-        // the host backing file, not in the snapshot).
+        // S1.3: Re-install IDE disk on restore.
+        // When V86_DISK is set, use the external disk file instead of
+        // the snapshot's disk overlay. Set V86_SKIP_DISK_OVERLAY=1 so
+        // the snapshot restore skips load_disk_overlay and doesn't
+        // overwrite our FileBlockDevice with a VecDisk.
         let disk_path = std::env::var("V86_DISK").ok();
         if let Some(ref dp) = disk_path {
             let path = std::path::Path::new(dp);
@@ -1487,6 +1490,7 @@ fn run_v86() {
             let dev = storage::FileBlockDevice::open(path, size, 512, false)
                 .expect("open disk image on restore");
             storage::install_storage_device(Box::new(dev));
+            std::env::set_var("V86_SKIP_DISK_OVERLAY", "1");
         }
         // S1.6: Re-install slave disk on restore.
         if let Ok(dp2) = std::env::var("V86_DISK2") {
@@ -2429,6 +2433,14 @@ fn run_v86() {
             v86_devices::pci::register_device(v86_devices::ne2k_pci::pci_device(0, 1, 0));
             configure_ne2k_from_env();
             ne2k_data_plane = Some(attach_ne2k_contract(&mut contract_registry));
+
+            // Virtio devices: console, net, filesystem
+            v86_devices::virtio::init();
+            let workspace_dir = std::env::var("V86_WORKSPACE").unwrap_or_else(|_| "/workspace".into());
+            let _ = std::fs::create_dir_all(&workspace_dir);
+            v86_devices::virtio::init_fs(&workspace_dir);
+            v86_devices::virtio::register_pci_devices();
+            eprintln!("v86 linux: virtio-fs workspace at {}", workspace_dir);
 
             // S1.3/S1.6: Install IDE disks if V86_DISK / V86_DISK2 are set.
             // Master (sda) from V86_DISK, slave (sdb) from V86_DISK2.
