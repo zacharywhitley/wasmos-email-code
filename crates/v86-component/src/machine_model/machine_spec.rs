@@ -483,6 +483,74 @@ fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
 }
 
 // ================================================================
+// W3: Per-machine VPN identity
+// ================================================================
+
+/// Generate a WireGuard VPN identity for a machine.
+///
+/// Returns (private_key_bytes, public_key_base64, attachment).
+/// The private key is NOT stored in the spec — the caller must
+/// persist it through a SecretRef.
+pub fn generate_vpn_identity(
+    attachment_name: &str,
+    address: &str,
+    peers: Vec<WireguardPeer>,
+    allowed_routes: Vec<String>,
+) -> (Vec<u8>, String, NetworkAttachment) {
+    use wireguard_core::x25519_dalek::{StaticSecret, PublicKey};
+    use rand_core::OsRng;
+
+    let private = StaticSecret::random_from_rng(OsRng);
+    let public = PublicKey::from(&private);
+
+    let private_bytes = private.to_bytes().to_vec();
+    let public_b64 = base64_encode(&public.to_bytes());
+
+    let attachment = NetworkAttachment {
+        name: attachment_name.into(),
+        backend: NetworkBackend::WireguardVpn {
+            peers,
+            public_key: Some(public_b64.clone()),
+            private_key_ref: None, // Caller must set this
+        },
+        interface: Some("wg0".into()),
+        addresses: vec![address.into()],
+        authority: NetworkAuthority {
+            may_connect: true,
+            may_listen: false,
+            may_route: allowed_routes,
+            may_resolve_dns: true,
+        },
+    };
+
+    (private_bytes, public_b64, attachment)
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut result = String::new();
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        result.push(CHARS[((triple >> 18) & 0x3F) as usize] as char);
+        result.push(CHARS[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            result.push(CHARS[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            result.push('=');
+        }
+        if chunk.len() > 2 {
+            result.push(CHARS[(triple & 0x3F) as usize] as char);
+        } else {
+            result.push('=');
+        }
+    }
+    result
+}
+
+// ================================================================
 // Spec schema version
 // ================================================================
 
@@ -962,6 +1030,48 @@ mod tests {
         assert_eq!(parsed.name, "control-plane");
         assert!(json.contains("wireguard-vpn"));
         assert!(json.contains("coordinator"));
+    }
+
+    #[test]
+    fn vpn_identity_generation() {
+        let (private_key, public_b64, attachment) = generate_vpn_identity(
+            "test-vpn",
+            "10.88.0.42/32",
+            vec![WireguardPeer {
+                name: "coordinator".into(),
+                public_key: "dGVzdC1wdWJsaWMta2V5".into(),
+                endpoint: Some("vpn.example.com:51820".into()),
+                allowed_ips: vec!["10.88.0.0/24".into()],
+                preshared_key_ref: None,
+                keepalive: 25,
+            }],
+            vec!["10.88.0.0/24".into()],
+        );
+
+        // Private key is 32 bytes
+        assert_eq!(private_key.len(), 32);
+        // Public key is base64-encoded (44 chars for 32 bytes)
+        assert_eq!(public_b64.len(), 44);
+        // Attachment has the public key
+        match &attachment.backend {
+            NetworkBackend::WireguardVpn { public_key, .. } => {
+                assert_eq!(public_key.as_deref(), Some(public_b64.as_str()));
+            }
+            _ => panic!("expected WireguardVpn backend"),
+        }
+        // Private key is NOT in the attachment
+        let json = serde_json::to_string(&attachment).unwrap();
+        assert!(!json.contains(&hex::encode(&private_key)));
+        // Address is set
+        assert_eq!(attachment.addresses, vec!["10.88.0.42/32"]);
+    }
+
+    #[test]
+    fn vpn_identity_unique_per_call() {
+        let (k1, pub1, _) = generate_vpn_identity("a", "10.0.0.1/32", vec![], vec![]);
+        let (k2, pub2, _) = generate_vpn_identity("b", "10.0.0.2/32", vec![], vec![]);
+        assert_ne!(k1, k2, "different calls produce different keys");
+        assert_ne!(pub1, pub2);
     }
 
     #[test]
