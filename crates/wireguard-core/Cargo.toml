@@ -1,0 +1,16 @@
+[package]
+name = "wireguard-core"
+version = "0.1.0"
+edition = "2021"
+description = "WireGuard tunnel core — repackaged from wireguard-wasm for library use"
+
+[dependencies]
+# Crypto primitives (same versions as wireguard-wasm)
+x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "getrandom"] }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+blake2 = { version = "0.10", default-features = false }
+
+# Utilities
+tai64 = { version = "4", default-features = false }
+rand_core = { version = "0.6", default-features = false, features = ["getrandom"] }
+getrandom = { version = "0.2", default-features = false, features = ["std"] }
