@@ -46,7 +46,7 @@ echo \"export PS1='\\\\[\\\\033[1;35m\\\\]wm\\\\[\\\\033[0m\\\\] \\\\[\\\\033[1;
 echo \"export PATH=/bin:/sbin:/usr/bin:/usr/sbin\" >> /tmp/.profile\n\
 echo \"export HOME=/root\" >> /tmp/.profile\n\
 echo \"export TERM=xterm\" >> /tmp/.profile\n\
-echo \"cd /workspace 2>/dev/null\" >> /tmp/.profile\n\
+# cd /workspace is handled by the shell after profile loads\n\
 export ENV=/tmp/.profile\n\
 printf '\\033[1;36m' ; cat /etc/banner ; printf '\\033[0m'\n\
 printf '  \\033[0;37mLinux %s | %s vCPU | %s MiB RAM\\033[0m\\n' \"$(uname -r)\" \"$(cat /proc/cpuinfo 2>/dev/null | grep -c processor)\" \"$(free -m 2>/dev/null | awk '/Mem/{print $2}' || echo '64')\"\n\
