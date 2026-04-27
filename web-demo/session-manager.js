@@ -71,6 +71,12 @@ export function createSession(opts) {
     createdAt: new Date().toISOString(),
     outputListeners: [],
     stateListeners: [],
+    // C0: Console lifecycle
+    consoleState: 'created',
+    consoleEvents: [],
+    consoleStateListeners: [],
+    // C2: Replayable transcript
+    transcriptBuffer: { frames: [], totalBytes: 0, maxBytes: 65536 },
   }
   sessions.set(id, session)
   return id
@@ -97,12 +103,36 @@ export function startSession(id) {
   worker.onmessage = (e) => {
     const msg = e.data
     switch (msg.type) {
-      case 'stdout':
+      case 'stdout': {
+        // C2: Record in transcript buffer
+        const tb = session.transcriptBuffer
+        const seq = msg.seq || 0
+        if (msg.text) {
+          const size = typeof msg.text === 'string' ? msg.text.length : msg.text.byteLength
+          tb.frames.push({ seq, text: msg.text })
+          tb.totalBytes += size
+          // Evict oldest frames when over capacity
+          while (tb.totalBytes > tb.maxBytes && tb.frames.length > 1) {
+            const old = tb.frames.shift()
+            tb.totalBytes -= (typeof old.text === 'string' ? old.text.length : old.text.byteLength)
+          }
+        }
         session.outputListeners.forEach(fn => fn('stdout', msg.text))
         break
+      }
       case 'stderr':
         session.outputListeners.forEach(fn => fn('stderr', msg.text))
         break
+      case 'console-event': {
+        // C0: Console lifecycle events from backend
+        const event = msg.event
+        session.consoleEvents.push(event)
+        if (event.kind) {
+          session.consoleState = event.kind
+        }
+        session.consoleStateListeners.forEach(fn => fn(event))
+        break
+      }
       case 'stdin-ring':
         session.stdinRing = msg.ring
         break
@@ -186,9 +216,25 @@ export function sendInput(id, data) {
  * @param {Function} listener - (channel: 'stdout'|'stderr', text: string) => void
  * @returns {Function} detach function
  */
-export function attach(id, listener) {
+/**
+ * @param {string} id
+ * @param {Function} listener
+ * @param {Object} [opts]
+ * @param {number} [opts.lastSeenSeq] - replay transcript from this seq
+ */
+export function attach(id, listener, opts = {}) {
   const session = sessions.get(id)
   if (!session) throw new Error(`Session not found: ${id}`)
+
+  // C2: Replay transcript on attach
+  if (opts.lastSeenSeq != null) {
+    const tb = session.transcriptBuffer
+    for (const frame of tb.frames) {
+      if (frame.seq > opts.lastSeenSeq) {
+        listener('stdout', frame.text)
+      }
+    }
+  }
 
   session.outputListeners.push(listener)
   session.events.push({ type: 'attached', time: Date.now() })
@@ -305,4 +351,67 @@ export function readFile(id, path) {
       }
     }, 3000)
   })
+}
+
+// ---- C0: Console lifecycle queries ----
+
+/**
+ * Get the current console state for a session.
+ * @param {string} id
+ * @returns {string} console state kind (e.g. 'interactive', 'created')
+ */
+export function getConsoleState(id) {
+  const session = sessions.get(id)
+  return session?.consoleState || 'unknown'
+}
+
+/**
+ * Subscribe to console lifecycle events.
+ * @param {string} id
+ * @param {Function} listener - (event: Object) => void
+ * @returns {Function} unsubscribe
+ */
+export function onConsoleEvent(id, listener) {
+  const session = sessions.get(id)
+  if (!session) throw new Error(`Session not found: ${id}`)
+  session.consoleStateListeners.push(listener)
+  return () => {
+    const idx = session.consoleStateListeners.indexOf(listener)
+    if (idx >= 0) session.consoleStateListeners.splice(idx, 1)
+  }
+}
+
+/**
+ * Whether the console is interactive (input allowed).
+ * @param {string} id
+ * @returns {boolean}
+ */
+export function isConsoleInteractive(id) {
+  return getConsoleState(id) === 'interactive'
+}
+
+// ---- C2: Transcript queries ----
+
+/**
+ * Get transcript frames since a given sequence number.
+ * @param {string} id
+ * @param {number} sinceSeq
+ * @returns {Array<{seq: number, text: string}>}
+ */
+export function getTranscript(id, sinceSeq = 0) {
+  const session = sessions.get(id)
+  if (!session) return []
+  return session.transcriptBuffer.frames.filter(f => f.seq > sinceSeq)
+}
+
+/**
+ * Get the current (latest) transcript sequence number.
+ * @param {string} id
+ * @returns {number}
+ */
+export function getCurrentSeq(id) {
+  const session = sessions.get(id)
+  if (!session) return 0
+  const frames = session.transcriptBuffer.frames
+  return frames.length > 0 ? frames[frames.length - 1].seq : 0
 }

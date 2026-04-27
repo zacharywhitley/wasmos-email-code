@@ -80,6 +80,13 @@ pub fn set_warmup_threshold(cycles: u32) {
     WARMUP_THRESHOLD.store(cycles, Ordering::Relaxed);
 }
 
+/// Query whether the UART driver has completed its init probes
+/// and is ready to receive real RX data. Used by the console
+/// state machine to gate lifecycle transitions.
+pub fn driver_ready() -> bool {
+    DRIVER_READY.load(Ordering::Relaxed)
+}
+
 /// Count of main_loop cycles observed since component start, used to
 /// decide when to flip DRIVER_READY.  Bumped by `tick()`.
 static TICK_COUNTER: AtomicU32 = AtomicU32::new(0);

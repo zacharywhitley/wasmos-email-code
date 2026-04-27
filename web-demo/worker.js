@@ -8,6 +8,7 @@
 let stdinRing = null
 let pushStdinFn = null
 let machineInstance = null  // reference to the loaded machine (has readFile)
+let nextOutputSeq = 1  // C2: monotonic output sequence number
 
 self.onerror = (e) => {
   self.postMessage({ type: 'error', message: `Worker parse error: ${e.message} at ${e.filename}:${e.lineno}:${e.colno}` })
@@ -60,8 +61,38 @@ async function startMachine({ genDir, env, filesystem, initialStdin }) {
       filesystem,
       stdinRing,
       initialStdin,
-      onStdout: (text) => self.postMessage({ type: 'stdout', text }),
-      onStderr: (text) => self.postMessage({ type: 'stderr', text }),
+      onStdout: (text) => {
+        const seq = nextOutputSeq++
+        self.postMessage({ type: 'stdout', text, seq })
+      },
+      onStderr: (text) => {
+        // C0: Parse sideband console events from stderr
+        // Format: \x00EVT:{json}\n
+        if (text.includes('\x00EVT:')) {
+          const lines = text.split('\n')
+          const remaining = []
+          for (const line of lines) {
+            const evtIdx = line.indexOf('\x00EVT:')
+            if (evtIdx !== -1) {
+              try {
+                const json = line.substring(evtIdx + 5)
+                if (json) {
+                  const event = JSON.parse(json)
+                  self.postMessage({ type: 'console-event', event })
+                }
+              } catch (e) { /* malformed event, skip */ }
+              // Include any text before the event marker
+              if (evtIdx > 0) remaining.push(line.substring(0, evtIdx))
+            } else {
+              remaining.push(line)
+            }
+          }
+          const rest = remaining.join('\n')
+          if (rest.trim()) self.postMessage({ type: 'stderr', text: rest })
+        } else {
+          self.postMessage({ type: 'stderr', text })
+        }
+      },
       onStdinReady: (fn) => { pushStdinFn = fn },
     })
     machineInstance = machine

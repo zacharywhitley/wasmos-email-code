@@ -71,6 +71,7 @@ mod machine_model;
 mod host_service;
 mod nic;
 mod resolve;
+mod console;
 mod session;
 mod signing;
 mod snapshot_diff;
@@ -445,6 +446,10 @@ fn build_lifecycle_spec(
 fn run_v86() {
     install_panic_hook();
     v86_host_shim::link_all_stubs();
+
+    // C0: Initialize console session
+    console::init_session();
+    let _ = console::transition(console::ConsoleState::Resolving, "transport setup");
 
     // R3.0: CLI subcommand dispatch. Commands that don't need the
     // emulator initialized are handled here and return early.
@@ -1386,6 +1391,10 @@ fn run_v86() {
         };
         let (mut mem_provider, mut block_provider) = match restore_result {
             Ok((m, mem_prov, blk_prov)) => {
+                let _ = console::transition(
+                    console::ConsoleState::RuntimeStarting,
+                    "restore complete, CPU starting",
+                );
                 eprintln!(
                     "v86 wasip2: restored — {} vCPU, {} MiB RAM, {} devices",
                     m.machine_shape.vcpu_count,
@@ -1964,12 +1973,26 @@ fn run_v86() {
                 // Capture and print guest serial output.
                 let tx_bytes = v86_devices::uart::take_tx_log();
                 if !tx_bytes.is_empty() {
+                    // C2: Record in transcript before writing
+                    console::record_output(&tx_bytes);
+                    // C0: Mark first output
+                    console::mark_first_output(tx_bytes.len());
                     // Write guest output to stdout (not stderr).
                     let _ = std::io::Write::write_all(
                         &mut std::io::stdout(),
                         &tx_bytes,
                     );
                     let _ = std::io::Write::flush(&mut std::io::stdout());
+                }
+                // C0: Check UART driver readiness for console state
+                if v86_devices::uart::driver_ready() {
+                    console::mark_pty_opened();
+                }
+                // C0: Emit sideband console events
+                let console_events = console::take_events();
+                if !console_events.is_empty() {
+                    let sideband = console::format_sideband_events(&console_events);
+                    let _ = std::io::Write::write_all(&mut std::io::stderr(), &sideband);
                 }
 
                 // Deliver stdin to UART and wake guest immediately.
@@ -1995,6 +2018,10 @@ fn run_v86() {
                 // Inject a single newline to prompt the shell.
                 if cycle == 2 {
                     v86_devices::uart::push_rx(b"\n");
+                    let _ = console::transition(
+                        console::ConsoleState::ProcessStarting,
+                        "cycle 2 newline injected",
+                    );
                 }
 
                 // Background memory hydration: load cold pages
@@ -3292,6 +3319,11 @@ exec sh </dev/ttyS0 >/dev/ttyS0 2>&1\n";
             first_opcode,
         );
 
+        // C1: Transition to RuntimeStarting for cold-boot path
+        let _ = console::transition(
+            console::ConsoleState::RuntimeStarting,
+            "cold boot, CPU starting",
+        );
         eprintln!(
             "v86 wasip2: running main_loop up to {} cycles",
             max_main_loop_cycles(),
@@ -3405,12 +3437,26 @@ exec sh </dev/ttyS0 >/dev/ttyS0 2>&1\n";
             // Also feed into trigger_buf for snapshot trigger matching.
             let tx_bytes = v86_devices::uart::take_tx_log();
             if !tx_bytes.is_empty() {
+                // C2: Record in transcript
+                console::record_output(&tx_bytes);
+                // C0: Mark first output
+                console::mark_first_output(tx_bytes.len());
                 let _ = std::io::Write::write_all(
                     &mut std::io::stdout(),
                     &tx_bytes,
                 );
                 let _ = std::io::Write::flush(&mut std::io::stdout());
                 trigger_buf.push_str(&String::from_utf8_lossy(&tx_bytes));
+            }
+            // C0: Check UART driver readiness
+            if v86_devices::uart::driver_ready() {
+                console::mark_pty_opened();
+            }
+            // C0: Emit sideband console events
+            let console_events = console::take_events();
+            if !console_events.is_empty() {
+                let sideband = console::format_sideband_events(&console_events);
+                let _ = std::io::Write::write_all(&mut std::io::stderr(), &sideband);
             }
 
             // Runtime snapshot trigger: check trigger_buf for the
@@ -4443,6 +4489,8 @@ fn poll_stdin() {
                     unsafe { *v86_core::cpu::global_pointers::instruction_counter },
                 );
             }
+            // C0: Mark first input accepted
+            console::mark_first_input();
             v86_devices::uart::push_rx(&real);
             v86_devices::virtio::console_push_rx(&real);
         }
