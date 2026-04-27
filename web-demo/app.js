@@ -7,6 +7,7 @@
 
 import * as sm from './session-manager.js'
 import { createBackend } from './terminal-backend.js'
+import { ConsoleController, runSyntheticHarness } from './console-controller.js'
 import * as diskStore from './disk-store.js'
 import { backend } from './disk-store.js'
 
@@ -20,8 +21,10 @@ const statusEl = document.getElementById('status')
 const storageList = document.getElementById('storage-list')
 const cfgMemory = document.getElementById('cfg-memory')
 const cfgBoot = document.getElementById('cfg-boot')
+const consoleStateEl = document.getElementById('console-state')
 
 let terminal = null  // DemoTerminalBackend instance
+let consoleCtrl = null  // C3: ConsoleController instance
 let activeSessionId = null
 let selectedDisk = null  // name of disk to attach to new sessions
 let availableDisks = []  // [{ name, size, created, modified }]
@@ -42,10 +45,14 @@ async function setupTerminal() {
   await terminal.mount(terminalContainer)
   console.log(`[demo] terminal backend: ${terminal.name}`)
 
-  // Route keyboard input to active session
-  unsubInput = terminal.onInput((data) => {
-    if (activeSessionId) {
-      sm.sendInput(activeSessionId, data)
+  // C3: Create ConsoleController — it owns the terminal-session binding
+  consoleCtrl = new ConsoleController(terminal)
+
+  // C3: Render console state in UI
+  consoleCtrl.onStateChange((state, info) => {
+    if (consoleStateEl) {
+      consoleStateEl.textContent = info.label
+      consoleStateEl.style.color = info.color
     }
   })
 }
@@ -364,60 +371,12 @@ async function createAndStartSession() {
 }
 
 function attachToSession(id, spinnerLabel = null) {
-  // Detach from current
-  if (detachFn) {
-    detachFn()
-    detachFn = null
-  }
-
   activeSessionId = id
-  terminal.clear()
 
-  // Only show spinner for sessions that haven't produced output yet
-  const session = sm.listSessions().find(s => s.id === id)
-  const isNew = !session || session.state !== 'running'
-  let gotOutput = !isNew  // already-running sessions skip the spinner
-  let stderrBuf = ''
-
-  if (isNew) {
-    startSpinner(spinnerLabel || 'Starting')
-  }
-
-  // Attach output listener
-  detachFn = sm.attach(id, (channel, text) => {
-    if (!gotOutput && (channel === 'stdout' || text.includes('entering run loop'))) {
-      gotOutput = true
-      stopSpinner()
-    }
-    if (channel === 'stdout') {
-      terminal.write(text)
-    } else if (channel === 'stderr') {
-      stderrBuf += text
-      while (stderrBuf.includes('\n')) {
-        const nl = stderrBuf.indexOf('\n')
-        const line = stderrBuf.slice(0, nl).trim()
-        stderrBuf = stderrBuf.slice(nl + 1)
-        // Only log important messages
-        if (line && !line.includes('cycle ') && !line.includes('insns=')
-            && (line.includes('virtio') || line.includes('fuse') || line.includes('workspace')
-            || line.includes('error') || line.includes('panic') || line.includes('FAIL')
-            || line.includes('[timing]') || line.includes('mount'))) {
-          console.log('[v86]', line)
-        }
-      }
-    }
-  })
-
-  // Watch for state changes
-  sm.onStateChange(id, (state, detail) => {
-    if (state === 'terminated') {
-      terminal.writeln('\r\n\x1b[33m[session terminated]\x1b[0m')
-      setStatus(`Session ${id} terminated`)
-      updateSessionList()
-    } else if (state === 'error') {
-      terminal.writeln(`\r\n\x1b[31m[error: ${detail}]\x1b[0m`)
-    }
-  })
+  // C3: ConsoleController owns the terminal-session binding.
+  // It handles attach/detach, transcript replay, console state,
+  // degraded mode fallback, and output routing.
+  consoleCtrl.attach(id)
 
   // The WASM restore loop injects a newline at cycle 2 to
   // prompt the shell — no additional injection needed here.
@@ -431,8 +390,8 @@ function attachToSession(id, spinnerLabel = null) {
 function terminateActive() {
   if (!activeSessionId) return
   sm.terminateSession(activeSessionId)
+  consoleCtrl.detach()
   activeSessionId = null
-  detachFn = null
   btnTerminate.disabled = true
   btnReset.disabled = true
   updateSessionList()

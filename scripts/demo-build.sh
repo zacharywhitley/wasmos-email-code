@@ -211,12 +211,15 @@ if command -v jco &>/dev/null; then
     cp "$REPO_ROOT/web-demo/demo.js" "$DEMO_DIR/"
     cp "$REPO_ROOT/web-demo/loader.js" "$DEMO_DIR/"
     cp "$REPO_ROOT/web-demo/worker.js" "$DEMO_DIR/"
-    # W1.2 session UI
+    # W1.2 session UI + C3 console controller
     cp "$REPO_ROOT/web-demo/app.html" "$DEMO_DIR/"
     cp "$REPO_ROOT/web-demo/app.js" "$DEMO_DIR/"
     cp "$REPO_ROOT/web-demo/session-manager.js" "$DEMO_DIR/"
+    cp "$REPO_ROOT/web-demo/console-controller.js" "$DEMO_DIR/"
+    cp "$REPO_ROOT/web-demo/terminal-backend.js" "$DEMO_DIR/"
+    cp "$REPO_ROOT/web-demo/disk-store.js" "$DEMO_DIR/"
     cp "$REPO_ROOT/web-demo/server.py" "$DEMO_DIR/"
-    echo "  web demo:   index.html + app.html + demo.js + app.js + session-manager.js + loader.js + worker.js"
+    echo "  web demo:   app.html + app.js + session-manager.js + console-controller.js + loader.js + worker.js"
 else
     echo "  jco not found — skipping browser transpilation"
     echo "  install: npm install -g @bytecodealliance/jco"
