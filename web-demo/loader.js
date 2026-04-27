@@ -122,7 +122,6 @@ function buildMemoryFs(entries) {
       const existing = files.get(p)
       if (existing?.content?.buffer instanceof SharedArrayBuffer
           && c.length <= existing.content.length) {
-        // In-place write to SharedArrayBuffer — preserves cross-thread visibility
         existing.content.set(c)
       } else {
         files.set(p, { content: c })
@@ -131,6 +130,12 @@ function buildMemoryFs(entries) {
       const parent = parts.length <= 1 ? '/' : '/' + parts.slice(0, -1).join('/')
       if (!dirs.has(parent)) dirs.set(parent, { children: new Set() })
       dirs.get(parent).children.add(parts[parts.length - 1])
+      // Sync workspace files to main thread for persistence
+      if (typeof self !== 'undefined' && self.postMessage && p.startsWith('/workspace/')) {
+        const copy = new Uint8Array(c.length)
+        copy.set(c)
+        self.postMessage({ type: 'workspace-write', path: p, data: copy }, [copy.buffer])
+      }
     },
     createDir: p => { if (!dirs.has(p)) dirs.set(p, { children: new Set() }) },
     resolvePath: (base, rel) => {
@@ -167,15 +172,30 @@ function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue, s
     constructor(writeFn) {
       this.handle = nextHandle++
       this._writeFn = writeFn || (() => {})
+      this._totalBytes = 0
       streamRegistry.set(this.handle, this)
     }
     checkWrite() { return 65536n }
-    write(bytes) { this._writeFn(bytes) }
-    blockingWriteAndFlush(bytes) { this.write(bytes) }
+    write(bytes) {
+      this._totalBytes += bytes.length
+      this._writeFn(bytes)
+    }
+    blockingWriteAndFlush(bytes) {
+      this._totalBytes += bytes.length
+      this._writeFn(bytes)
+    }
     flush() {}
     blockingFlush() {}
     subscribe() { return new Pollable() }
   }
+  // Log large writes (likely disk) after 1 second
+  setTimeout(() => {
+    for (const [h, s] of streamRegistry) {
+      if (s._totalBytes > 10000) {
+        console.log('[WASI] stream handle='+h, 'class='+s.constructor.name, 'totalBytes='+s._totalBytes, s.path || '')
+      }
+    }
+  }, 5000)
 
   function readStdinRing(maxLen) {
     if (!stdinRing) return null
@@ -253,10 +273,20 @@ function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue, s
       this.path = path
       this.buf = []
       this.cursor = Number(startOffset || 0)
+      if (path.includes('disk') && !FileWriteStream._logged) {
+        FileWriteStream._logged = true
+        console.log('[WASI] FileWriteStream created for', path, 'offset='+this.cursor)
+      }
     }
     write(bytes) { this.buf.push(new Uint8Array(bytes)) }
     flush() {
       if (this.buf.length === 0) return
+      if (this.path.includes('disk') && !FileWriteStream._flushed) {
+        FileWriteStream._flushed = true
+        const total = this.buf.reduce((s, b) => s + b.length, 0)
+        const existing = fs.readFile(this.path)
+        console.log('[WASI] FileWriteStream.flush', this.path, 'cursor='+this.cursor, 'bytes='+total, 'SAB='+(existing?.buffer instanceof SharedArrayBuffer), 'fileSize='+(existing?.length||0))
+      }
       const existing = fs.readFile(this.path) || new Uint8Array(0)
 
       if (existing.buffer instanceof SharedArrayBuffer) {
@@ -370,6 +400,10 @@ function buildWasiImports(envVars, filesystem, onStdout, onStderr, stdinQueue, s
       const info = getInfo(this); if (!info) throw new ComponentError('bad-descriptor')
       const existing = fs.readFile(info.path) || new Uint8Array(0)
       const start = Number(offset); const end = start + buffer.length
+      if (info.path.includes('disk') && !this._loggedWrite) {
+        this._loggedWrite = true
+        console.log('[WASI] Descriptor.write', info.path, 'offset='+start, 'len='+buffer.length, 'SAB='+(existing.buffer instanceof SharedArrayBuffer), 'fileSize='+existing.length)
+      }
       if (existing.buffer instanceof SharedArrayBuffer && end <= existing.length) {
         // In-place write to SharedArrayBuffer — no reallocation
         existing.set(buffer, start)

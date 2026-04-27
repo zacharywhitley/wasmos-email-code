@@ -25,7 +25,7 @@ let terminal = null  // DemoTerminalBackend instance
 let activeSessionId = null
 let selectedDisk = null  // name of disk to attach to new sessions
 let availableDisks = []  // [{ name, size, created, modified }]
-const sessionDiskSABs = new Map()  // session id → SharedArrayBuffer
+// (sessionDiskSABs removed — workspace persistence uses virtiofs writeFile messages)
 let detachFn = null
 let unsubInput = null
 let spinnerInterval = null
@@ -154,36 +154,54 @@ function updateStoragePanel() {
   newBtn.style.padding = '8px 12px'
   newBtn.innerHTML = `
     <button id="btn-new-disk" style="width:100%;margin-bottom:4px">New Disk</button>
-    <button id="btn-save-disk" style="width:100%">Save Disk</button>
+    <button id="btn-save-disk" style="width:100%">Save Workspace</button>
   `
   storageList.appendChild(newBtn)
   newBtn.querySelector('#btn-new-disk').addEventListener('click', promptNewDisk)
-  newBtn.querySelector('#btn-save-disk').addEventListener('click', saveDiskFromSession)
+  newBtn.querySelector('#btn-save-disk').addEventListener('click', saveWorkspace)
 
   // Backend indicator
   const backendEl = document.getElementById('storage-backend')
   if (backendEl) backendEl.textContent = `(${backend().id})`
 }
 
-async function saveDiskFromSession() {
+async function saveWorkspace() {
   if (!activeSessionId) { setStatus('No active session'); return }
-  if (!selectedDisk) { setStatus('No disk selected'); return }
+  if (!selectedDisk) { setStatus('No storage selected'); return }
 
-  const sab = sessionDiskSABs.get(activeSessionId)
-  if (!sab) {
-    setStatus('No disk attached to this session')
+  const files = sm.getWorkspaceFiles(activeSessionId)
+  if (files.size === 0) {
+    setStatus('No workspace files to save')
     return
   }
 
-  setStatus('Saving disk...')
-  // Read directly from SharedArrayBuffer — no worker messaging needed
-  const data = new Uint8Array(sab.byteLength)
-  data.set(new Uint8Array(sab))
+  setStatus('Saving workspace...')
 
-  await diskStore.saveDisk(selectedDisk, data)
+  // Serialize workspace files as a simple bundle: JSON index + file data
+  const index = {}
+  let totalSize = 0
+  for (const [path, data] of files) {
+    index[path] = { size: data.length, offset: totalSize }
+    totalSize += data.length
+  }
+
+  // Store as: JSON index (as metadata) + concatenated file data
+  const indexJson = JSON.stringify(index)
+  const indexBytes = new TextEncoder().encode(indexJson)
+  const bundle = new Uint8Array(4 + indexBytes.length + totalSize)
+  const view = new DataView(bundle.buffer)
+  view.setUint32(0, indexBytes.length, true)
+  bundle.set(indexBytes, 4)
+  let offset = 4 + indexBytes.length
+  for (const [path, data] of files) {
+    bundle.set(data, offset)
+    offset += data.length
+  }
+
+  await diskStore.saveDisk(selectedDisk, bundle)
   await refreshDiskList()
   updateStoragePanel()
-  setStatus(`Disk "${selectedDisk}" saved (${(data.length / 1024 / 1024).toFixed(1)} MiB)`)
+  setStatus(`Workspace saved: ${files.size} files (${(bundle.length / 1024).toFixed(0)} KiB)`)
 }
 
 async function promptNewDisk() {
@@ -271,7 +289,7 @@ async function createAndStartSession() {
   const mode = demoManifest.name.toLowerCase().includes('linux') ? 'linux'
     : demoManifest.name.toLowerCase().includes('seabios') ? 'seabios' : 'test'
 
-  const env = { V86_MODE: mode }
+  const env = { V86_MODE: mode, V86_WORKSPACE: '/workspace' }
   let filesystem = {}
 
   if (bootMode === 'snapshot' && snapshotFiles) {
@@ -300,20 +318,25 @@ async function createAndStartSession() {
     }
   }
 
-  // Include selected disk in a SharedArrayBuffer so main thread can read it back
-  let diskSAB = null
+  // Load workspace files from storage and inject into WASI filesystem
   if (selectedDisk) {
-    const disk = await diskStore.loadDisk(selectedDisk)
-    if (disk) {
-      const guestPath = '/assets/disk.img'
-      if (typeof SharedArrayBuffer !== 'undefined') {
-        diskSAB = new SharedArrayBuffer(disk.data.length)
-        new Uint8Array(diskSAB).set(disk.data)
-        filesystem[guestPath] = new Uint8Array(diskSAB)
-      } else {
-        filesystem[guestPath] = disk.data
+    const stored = await diskStore.loadDisk(selectedDisk)
+    if (stored && stored.data.length > 4) {
+      const view = new DataView(stored.data.buffer, stored.data.byteOffset)
+      const indexLen = view.getUint32(0, true)
+      if (indexLen > 0 && indexLen < stored.data.length) {
+        const indexJson = new TextDecoder().decode(stored.data.slice(4, 4 + indexLen))
+        try {
+          const index = JSON.parse(indexJson)
+          const dataStart = 4 + indexLen
+          for (const [path, meta] of Object.entries(index)) {
+            filesystem[path] = stored.data.slice(dataStart + meta.offset, dataStart + meta.offset + meta.size)
+          }
+          console.log(`[demo] loaded workspace: ${Object.keys(index).length} files from "${selectedDisk}"`)
+        } catch (e) {
+          console.warn('[demo] workspace load failed:', e)
+        }
       }
-      env.V86_DISK = guestPath
     }
   }
 
@@ -322,8 +345,6 @@ async function createAndStartSession() {
     env,
     filesystem,
   })
-  if (diskSAB) sessionDiskSABs.set(id, diskSAB)
-
   attachToSession(id, bootMode === 'cold' ? 'Booting' : 'Restoring snapshot')
   sm.startSession(id)
   updateSessionList()
@@ -343,6 +364,7 @@ function attachToSession(id, spinnerLabel = null) {
   const session = sm.listSessions().find(s => s.id === id)
   const isNew = !session || session.state !== 'running'
   let gotOutput = !isNew  // already-running sessions skip the spinner
+  let stderrBuf = ''
 
   if (isNew) {
     startSpinner(spinnerLabel || 'Starting')
@@ -356,6 +378,14 @@ function attachToSession(id, spinnerLabel = null) {
     }
     if (channel === 'stdout') {
       terminal.write(text)
+    } else if (channel === 'stderr') {
+      stderrBuf += text
+      while (stderrBuf.includes('\n')) {
+        const nl = stderrBuf.indexOf('\n')
+        const line = stderrBuf.slice(0, nl).trim()
+        stderrBuf = stderrBuf.slice(nl + 1)
+        if (line) console.log('[v86]', line)
+      }
     }
   })
 

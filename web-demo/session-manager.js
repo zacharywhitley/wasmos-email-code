@@ -125,9 +125,15 @@ export function startSession(id) {
           session._fileCallbacks.delete(msg.requestId)
         }
         break
+      case 'workspace-write':
+        // Guest wrote a file via virtiofs — track it for persistence
+        if (!session.workspaceFiles) session.workspaceFiles = new Map()
+        session.workspaceFiles.set(msg.path, new Uint8Array(msg.data))
+        break
     }
   }
   session._fileCallbacks = new Map()
+  session.workspaceFiles = new Map()
 
   // Serialize filesystem for transfer
   const fsEntries = {}
@@ -262,6 +268,15 @@ export function listSessions() {
  * Remove terminated sessions.
  * @param {number} keep - number of terminated sessions to keep
  */
+/**
+ * Get workspace files from a session (written via virtiofs).
+ * Returns Map<path, Uint8Array> or empty Map.
+ */
+export function getWorkspaceFiles(id) {
+  const session = sessions.get(id)
+  return session?.workspaceFiles || new Map()
+}
+
 export function pruneSessions(keep = 5) {
   const terminated = Array.from(sessions.entries())
     .filter(([_, s]) => s.state === 'terminated')

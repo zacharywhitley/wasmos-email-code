@@ -521,6 +521,8 @@ impl VirtioFs {
     }
 
     fn handle_write(&self, header: &FuseInHeader, body: &[u8]) -> Vec<u8> {
+        static WC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let wc = WC.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if body.len() < std::mem::size_of::<FuseWriteIn>() {
             return self.error_response(header.unique, FUSE_EIO);
         }
@@ -548,8 +550,12 @@ impl VirtioFs {
             content.resize(end, 0);
         }
         content[offset..end].copy_from_slice(write_data);
-        if std::fs::write(&path, &content).is_err() {
+        if let Err(e) = std::fs::write(&path, &content) {
+            eprintln!("virtio-fs: WRITE failed: {} — {}", path.display(), e);
             return self.error_response(header.unique, FUSE_EIO);
+        }
+        if wc < 5 {
+            eprintln!("virtio-fs: WRITE {} offset={} len={}", path.display(), write_in.offset, write_data.len());
         }
 
         let out = FuseWriteOut {
@@ -633,6 +639,7 @@ impl VirtioFs {
         };
 
         let child_path = parent.join(name);
+        eprintln!("virtio-fs: CREATE {}", child_path.display());
         if std::fs::write(&child_path, &[]).is_err() {
             return self.error_response(header.unique, FUSE_EIO);
         }
