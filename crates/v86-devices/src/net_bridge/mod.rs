@@ -31,6 +31,7 @@ use std::sync::Mutex;
 pub mod http_fast_path;
 pub mod packet_net_adapter;
 pub mod tcp_gateway;
+pub mod tun_adapter;
 #[cfg(target_env = "p3")]
 pub mod tcp_gateway_p3;
 pub mod udp_gateway;
