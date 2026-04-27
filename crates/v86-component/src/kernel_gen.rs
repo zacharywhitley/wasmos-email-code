@@ -730,6 +730,9 @@ pub fn check_compatibility(
 }
 
 /// Derive the required kernel profile from a set of resource classes.
+///
+/// Network defaults to WasiOnly (WASI sockets, no kernel NIC).
+/// Use the `network` profile directly for full NE2K compat.
 pub fn profile_from_resources(
     name: &str,
     resources: &[ResourceClass],
@@ -737,9 +740,14 @@ pub fn profile_from_resources(
     let needs_block = resources.contains(&ResourceClass::BlockStorage);
     let needs_network = resources.contains(&ResourceClass::Network)
         || resources.contains(&ResourceClass::Projection);
-    let needs_pci = needs_block || needs_network;
+    let network_surface = if needs_network {
+        NetworkSurface::WasiOnly
+    } else {
+        NetworkSurface::None
+    };
 
     let needs_virtiofs = resources.contains(&ResourceClass::Filesystem) && !needs_block;
+    let needs_pci = needs_block || needs_virtiofs || network_surface.needs_pci();
 
     KernelProfile {
         name: name.into(),
@@ -748,8 +756,8 @@ pub fn profile_from_resources(
         device_surface: DeviceSurface {
             serial_console: true,
             block_ata: needs_block,
-            pci: needs_pci || needs_virtiofs,
-            network: if needs_network { NetworkSurface::Ne2kPci } else { NetworkSurface::None },
+            pci: needs_pci,
+            network: network_surface,
             virtio_fs: needs_virtiofs,
             framebuffer: false,
         },
@@ -761,7 +769,7 @@ pub fn profile_from_resources(
             sysfs: true,
             devtmpfs: true,
         },
-        networking: needs_network,
+        networking: network_surface.needs_kernel_net(),
         modules: false,
         debug: DebugLevel::None,
         optimization: OptimizationIntent::Size,
@@ -789,8 +797,12 @@ pub fn all_named_profiles() -> Vec<KernelProfile> {
 // Additional standard profiles
 // ----------------------------------------------------------------
 
-/// Agent profile — filesystem + network + virtio-fs workspace.
+/// Agent profile — filesystem + WASI sockets + virtio-fs workspace.
 /// The standard workload kernel for agent execution.
+///
+/// Doctrine: tools use WASI sockets/HTTP via host capabilities.
+/// No kernel NIC driver needed — network is an authority attachment,
+/// not hardware emulation.
 pub fn agent_profile() -> KernelProfile {
     KernelProfile {
         name: "agent".into(),
@@ -799,8 +811,8 @@ pub fn agent_profile() -> KernelProfile {
         device_surface: DeviceSurface {
             serial_console: true,
             block_ata: false,  // no disk — virtiofs is the filesystem
-            pci: true,         // needed for virtio-pci + ne2k
-            network: NetworkSurface::Ne2kPci,  // network for HTTP/fetch
+            pci: true,         // needed for virtio-pci (virtio-fs)
+            network: NetworkSurface::WasiOnly,  // WASI sockets, no kernel NIC
             virtio_fs: true,   // paravirt filesystem
             framebuffer: false,
         },
@@ -812,7 +824,7 @@ pub fn agent_profile() -> KernelProfile {
             sysfs: true,
             devtmpfs: true,
         },
-        networking: true,
+        networking: false,  // kernel doesn't need CONFIG_NET for WasiOnly
         modules: false,
         debug: DebugLevel::None,
         optimization: OptimizationIntent::Size,
@@ -1201,15 +1213,15 @@ mod tests {
     #[test]
     fn profile_from_network_resources() {
         let p = profile_from_resources("test", &[ResourceClass::Network]);
-        assert_eq!(p.device_surface.network, NetworkSurface::Ne2kPci);
-        assert!(p.networking);
+        assert_eq!(p.device_surface.network, NetworkSurface::WasiOnly);
+        assert!(!p.networking); // WasiOnly doesn't need kernel networking
     }
 
     #[test]
     fn profile_from_projection_enables_network() {
         let p = profile_from_resources("test", &[ResourceClass::Projection]);
-        assert!(p.networking);
-        assert_eq!(p.device_surface.network, NetworkSurface::Ne2kPci);
+        assert!(!p.networking); // WasiOnly doesn't need kernel networking
+        assert_eq!(p.device_surface.network, NetworkSurface::WasiOnly);
     }
 
     #[test]

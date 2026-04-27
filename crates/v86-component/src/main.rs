@@ -319,11 +319,15 @@ fn devices_for_mode(mode: &str) -> Vec<profile::DeviceDecl> {
                 "pci-host",
                 vec![DeviceClass::PciRoot],
             ));
-            out.push(DeviceDecl::new(
-                "ne2k",
-                "ne2k-pci",
-                vec![DeviceClass::NetworkDevice],
-            ));
+            // NE2K only when explicitly requested (V86_NE2K_BRIDGE).
+            // Default: WasiOnly — no kernel NIC emulation.
+            if std::env::var("V86_NE2K_BRIDGE").is_ok() {
+                out.push(DeviceDecl::new(
+                    "ne2k",
+                    "ne2k-pci",
+                    vec![DeviceClass::NetworkDevice],
+                ));
+            }
         }
         "seabios" => {
             out.push(DeviceDecl::new(
@@ -1969,7 +1973,9 @@ fn run_v86() {
                 );
                 v86_devices::uart::tick();
                 v86_devices::ide::tick();
-                v86_devices::ne2k_pci::tick();
+                if ne2k_data_plane.is_some() {
+                    v86_devices::ne2k_pci::tick();
+                }
                 v86_devices::tick_virtio(memory::mem8);
 
                 // Capture and print guest serial output.
@@ -2227,15 +2233,17 @@ fn run_v86() {
                             recaptured = true;
                             let rc_dir = std::path::Path::new(&recapture_dir);
                             std::fs::create_dir_all(rc_dir.join("v86-machine")).ok();
-                            let rc_devs: Vec<Box<dyn trust::DeviceSnapshotWriter>> = vec![
+                            let mut rc_devs: Vec<Box<dyn trust::DeviceSnapshotWriter>> = vec![
                                 Box::new(trust::device_wrappers::CmosSnapshotAdapter),
                                 Box::new(trust::device_wrappers::PitSnapshotAdapter),
                                 Box::new(trust::device_wrappers::UartSnapshotAdapter),
                                 Box::new(trust::device_wrappers::PciSnapshotAdapter),
                                 Box::new(trust::device_wrappers::IdeSnapshotAdapter),
-                                Box::new(trust::device_wrappers::Ne2kSnapshotAdapter),
                                 Box::new(trust::device_wrappers::PicSnapshotAdapter),
                             ];
+                            if ne2k_data_plane.is_some() {
+                                rc_devs.push(Box::new(trust::device_wrappers::Ne2kSnapshotAdapter));
+                            }
                             let rc_writers: Vec<&dyn trust::DeviceSnapshotWriter> =
                                 rc_devs.iter().map(|b| b.as_ref()).collect();
                             let mut rc_mgr = trust::DiskSnapshotManager::new(&recapture_dir);
@@ -2483,9 +2491,15 @@ fn run_v86() {
             register_ready(&mut contract_registry, Box::new(device::stubs::IdeDevice));
             register_ready(&mut contract_registry, Box::new(device::stubs::PciRootDevice));
             v86_devices::pci::register_device(v86_devices::pci::host_bridge());
-            v86_devices::pci::register_device(v86_devices::ne2k_pci::pci_device(0, 1, 0));
-            configure_ne2k_from_env();
-            ne2k_data_plane = Some(attach_ne2k_contract(&mut contract_registry));
+
+            // P2: NE2K is registered only when explicitly requested via
+            // V86_NE2K_BRIDGE. Default is WasiOnly (no kernel NIC).
+            let use_ne2k = std::env::var("V86_NE2K_BRIDGE").is_ok();
+            if use_ne2k {
+                v86_devices::pci::register_device(v86_devices::ne2k_pci::pci_device(0, 1, 0));
+                configure_ne2k_from_env();
+                ne2k_data_plane = Some(attach_ne2k_contract(&mut contract_registry));
+            }
 
             // Virtio devices: console, net, filesystem
             v86_devices::virtio::init();
@@ -3245,15 +3259,18 @@ exec sh </dev/ttyS0 >/dev/ttyS0 2>&1\n";
     let snapshot_root = std::env::var("V86_SNAPSHOT_DIR")
         .unwrap_or_else(|_| "/snapshots".into());
     let mut disk_snapshot_mgr = trust::DiskSnapshotManager::new(&snapshot_root);
-    let device_writers: Vec<Box<dyn trust::DeviceSnapshotWriter>> = vec![
+    let mut device_writers: Vec<Box<dyn trust::DeviceSnapshotWriter>> = vec![
         Box::new(trust::device_wrappers::CmosSnapshotAdapter),
         Box::new(trust::device_wrappers::PitSnapshotAdapter),
         Box::new(trust::device_wrappers::UartSnapshotAdapter),
         Box::new(trust::device_wrappers::PciSnapshotAdapter),
         Box::new(trust::device_wrappers::IdeSnapshotAdapter),
-        Box::new(trust::device_wrappers::Ne2kSnapshotAdapter),
         Box::new(trust::device_wrappers::PicSnapshotAdapter),
     ];
+    // Only include NE2K snapshot adapter when NIC is registered
+    if ne2k_data_plane.is_some() {
+        device_writers.push(Box::new(trust::device_wrappers::Ne2kSnapshotAdapter));
+    }
     let writer_refs: Vec<&dyn trust::DeviceSnapshotWriter> =
         device_writers.iter().map(|b| b.as_ref()).collect();
     let firmware_kind = match mode.as_str() {
@@ -3425,14 +3442,16 @@ exec sh </dev/ttyS0 >/dev/ttyS0 2>&1\n";
             }
             v86_devices::uart::tick();
             v86_devices::ide::tick();
+            if ne2k_data_plane.is_some() {
                 v86_devices::ne2k_pci::tick();
-            v86_devices::tick_virtio(memory::mem8);
-            for frame in v86_devices::net_bridge::tick() {
-                if let Some(dp) = ne2k_data_plane.as_mut() {
-                    let _ = dp.send_frame(&frame);
+                for frame in v86_devices::net_bridge::tick() {
+                    if let Some(dp) = ne2k_data_plane.as_mut() {
+                        let _ = dp.send_frame(&frame);
+                    }
+                    v86_devices::virtio::net_push_rx_frame(&frame);
                 }
-                v86_devices::virtio::net_push_rx_frame(&frame);
             }
+            v86_devices::tick_virtio(memory::mem8);
             poll_stdin();
 
             // Drain UART TX and write to stdout (guest serial output).
