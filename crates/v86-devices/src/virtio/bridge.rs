@@ -284,9 +284,7 @@ pub fn net_write32(offset: u16, value: u32) {
 
 // ---- Virtio-fs I/O dispatch ----
 
-pub fn fs_read8(offset: u16) -> u8 {
-    let mut guard = FS.lock().unwrap();
-    let Some(f) = guard.as_mut() else { return 0xFF };
+fn fs_dev_read8(f: &mut VirtioFs, offset: u16) -> u8 {
     match offset {
         0x00..=0x37 => config_io::common_config_read(&f.config, &f.queues, offset, 1) as u8,
         0x3C => f.read_isr(),
@@ -301,23 +299,28 @@ pub fn fs_read8(offset: u16) -> u8 {
         _ => 0,
     }
 }
+pub fn fs_read8(offset: u16) -> u8 {
+    let mut guard = FS.lock().unwrap();
+    let Some(f) = guard.as_mut() else { return 0xFF };
+    fs_dev_read8(f, offset)
+}
 pub fn fs_read16(offset: u16) -> u16 {
-    let guard = FS.lock().unwrap();
-    let Some(f) = guard.as_ref() else { return 0xFFFF };
+    let mut guard = FS.lock().unwrap();
+    let Some(f) = guard.as_mut() else { return 0xFFFF };
     match offset {
         0x00..=0x36 => config_io::common_config_read(&f.config, &f.queues, offset, 2) as u16,
-        _ => (fs_read8(offset) as u16) | ((fs_read8(offset + 1) as u16) << 8),
+        _ => (fs_dev_read8(f, offset) as u16) | ((fs_dev_read8(f, offset + 1) as u16) << 8),
     }
 }
 pub fn fs_read32(offset: u16) -> u32 {
-    let guard = FS.lock().unwrap();
-    let Some(f) = guard.as_ref() else { return 0xFFFFFFFF };
+    let mut guard = FS.lock().unwrap();
+    let Some(f) = guard.as_mut() else { return 0xFFFFFFFF };
     match offset {
         0x00..=0x34 => config_io::common_config_read(&f.config, &f.queues, offset, 4),
-        _ => (fs_read8(offset) as u32)
-            | ((fs_read8(offset + 1) as u32) << 8)
-            | ((fs_read8(offset + 2) as u32) << 16)
-            | ((fs_read8(offset + 3) as u32) << 24),
+        _ => (fs_dev_read8(f, offset) as u32)
+            | ((fs_dev_read8(f, offset + 1) as u32) << 8)
+            | ((fs_dev_read8(f, offset + 2) as u32) << 16)
+            | ((fs_dev_read8(f, offset + 3) as u32) << 24),
     }
 }
 pub fn fs_write8(offset: u16, value: u8) {
