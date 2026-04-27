@@ -22,6 +22,7 @@ use std::collections::VecDeque;
 
 use super::queue::Virtqueue;
 use super::types::*;
+use crate::packet_net::PacketNet;
 
 const QUEUE_SIZE: u16 = 128;
 const RECEIVEQ: usize = 0;
@@ -60,7 +61,11 @@ pub struct VirtioNet {
     /// Incoming frames waiting to be delivered to the guest.
     rx_staging: VecDeque<Vec<u8>>,
     /// Callback for transmitted frames (after stripping virtio header).
+    /// Legacy path — superseded by `packet_net` when set.
     tx_callback: Option<Box<dyn Fn(&[u8]) + Send>>,
+    /// Abstract network backend (Phase N3). When set, TX/RX goes through
+    /// this instead of tx_callback + external push_rx_frame.
+    packet_net: Option<Box<dyn PacketNet>>,
     pub irq: u8,
     pub irq_pending: bool,
     /// Statistics.
@@ -82,6 +87,7 @@ impl VirtioNet {
             mac,
             rx_staging: VecDeque::new(),
             tx_callback: None,
+            packet_net: None,
             irq,
             irq_pending: false,
             tx_packets: 0,
@@ -93,6 +99,13 @@ impl VirtioNet {
 
     pub fn set_tx_callback(&mut self, cb: impl Fn(&[u8]) + Send + 'static) {
         self.tx_callback = Some(Box::new(cb));
+    }
+
+    /// Set the abstract network backend. When set, TX goes through
+    /// `packet_net.transmit()` and poll drains `packet_net.receive()`
+    /// into the RX staging queue. Supersedes `tx_callback`.
+    pub fn set_packet_net(&mut self, net: Box<dyn PacketNet>) {
+        self.packet_net = Some(net);
     }
 
     /// Queue an incoming frame for delivery to the guest.
@@ -114,7 +127,29 @@ impl VirtioNet {
             return;
         }
         self.process_transmitq(mem);
+        // Poll the packet_net backend for incoming frames.
+        self.poll_packet_net();
         self.process_receiveq(mem);
+    }
+
+    /// Poll the PacketNet backend: run its poll() then drain all
+    /// pending frames into rx_staging.
+    fn poll_packet_net(&mut self) {
+        let Some(mut net) = self.packet_net.take() else { return };
+        net.poll();
+        let mut buf = [0u8; 1514]; // ETH_FRAME_LEN
+        while net.has_pending() {
+            match net.receive(&mut buf) {
+                Ok(n) if n > 0 => {
+                    let mut frame = Vec::with_capacity(VIRTIO_NET_HDR_SIZE + n);
+                    frame.extend_from_slice(&[0u8; VIRTIO_NET_HDR_SIZE]);
+                    frame.extend_from_slice(&buf[..n]);
+                    self.rx_staging.push_back(frame);
+                }
+                _ => break,
+            }
+        }
+        self.packet_net = Some(net);
     }
 
     unsafe fn process_transmitq(&mut self, mem: *mut u8) {
@@ -137,7 +172,10 @@ impl VirtioNet {
                 let raw_frame = &frame_buf[VIRTIO_NET_HDR_SIZE..];
                 self.tx_packets += 1;
                 self.tx_bytes += raw_frame.len() as u64;
-                if let Some(cb) = &self.tx_callback {
+                // Prefer packet_net over legacy tx_callback
+                if let Some(net) = &mut self.packet_net {
+                    let _ = net.transmit(raw_frame);
+                } else if let Some(cb) = &self.tx_callback {
                     cb(raw_frame);
                 }
             }

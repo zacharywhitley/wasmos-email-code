@@ -410,6 +410,15 @@ pub fn net_set_tx_callback(cb: impl Fn(&[u8]) + Send + 'static) {
     }
 }
 
+/// Set the abstract packet network backend for the net device.
+/// When set, TX/RX goes through this instead of the tx_callback.
+pub fn net_set_packet_net(net: Box<dyn crate::packet_net::PacketNet>) {
+    let mut guard = NET.lock().unwrap();
+    if let Some(n) = guard.as_mut() {
+        n.set_packet_net(net);
+    }
+}
+
 /// Read ISR status for console (clears pending).
 pub fn console_read_isr() -> u8 {
     let mut guard = CONSOLE.lock().unwrap();
