@@ -309,6 +309,45 @@ cat > "$DEMO_DIR/demo-manifest.json" <<MANIFEST
 }
 MANIFEST
 
+# Generate machine-spec.json
+KERNEL_PROFILE="kernel-agent"
+RESTORE_MODE="snapshot"
+[ -n "${V86_VIRTIOFS_ROOT:-}" ] && KERNEL_PROFILE="kernel-agent"
+cat > "$DEMO_DIR/machine-spec.json" <<SPEC
+{
+  "schema_version": "1.0",
+  "name": "wasmmachine-demo",
+  "kernel_profile": {
+    "profile_name": "$KERNEL_PROFILE",
+    "profile_version": 1,
+    "config_hash": "auto"
+  },
+  "capability_profile": {
+    "trust_mode": "strict",
+    "filesystem": true,
+    "network": false,
+    "compute": false,
+    "repository": false,
+    "memory_bytes": 67108864,
+    "cpus": 1
+  },
+  "kernel_ref": {
+    "digest": "blake3:auto",
+    "size": 0,
+    "media_type": "application/x-bzimage"
+  },
+  "restore_policy": {
+    "mode": "$RESTORE_MODE",
+    "hydration": "tiered"
+  },
+  "deployment_hints": [
+    { "key": "preferred_target", "value": "browser" },
+    { "key": "workspace", "value": "virtiofs" }
+  ]
+}
+SPEC
+echo "  spec:     $DEMO_DIR/machine-spec.json (profile=$KERNEL_PROFILE)"
+
 # ---- Step 7: Pack snapshot bundle ----
 echo "--- Step 7: Pack snapshot into single bundle ---"
 python3 "$REPO_ROOT/scripts/pack-snapshot.py" \

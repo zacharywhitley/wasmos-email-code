@@ -50,9 +50,10 @@ async function setupTerminal() {
   })
 }
 
-// ---- Manifest + snapshot loading ----
+// ---- Manifest + spec + snapshot loading ----
 
 let demoManifest = null
+let machineSpec = null
 let snapshotFiles = null
 
 async function loadManifest() {
@@ -60,12 +61,23 @@ async function loadManifest() {
   if (!resp.ok) throw new Error(`Manifest: ${resp.status}`)
   demoManifest = await resp.json()
 
+  // Load machine spec if available
+  try {
+    const specResp = await fetch('./machine-spec.json')
+    if (specResp.ok) {
+      machineSpec = await specResp.json()
+      console.log(`[demo] machine spec: ${machineSpec.name} (profile: ${machineSpec.kernel_profile?.profile_name || 'none'})`)
+    }
+  } catch { /* spec is optional */ }
+
   // Load snapshot bundle
   const bundleResp = await fetch('./snapshot.bin')
   if (bundleResp.ok) {
     const buffer = await bundleResp.arrayBuffer()
     snapshotFiles = await unpackBundle(buffer)
-    setStatus(`Ready — ${demoManifest.name}`)
+    const specName = machineSpec?.name || demoManifest.name
+    const profile = machineSpec?.kernel_profile?.profile_name || ''
+    setStatus(`Ready — ${specName}${profile ? ` (${profile})` : ''}`)
     btnNew.disabled = false
   } else {
     setStatus('No snapshot bundle')
@@ -340,8 +352,9 @@ async function createAndStartSession() {
     }
   }
 
+  const specName = machineSpec?.name || demoManifest.name
   const id = sm.createSession({
-    workloadName: demoManifest.name,
+    workloadName: specName,
     env,
     filesystem,
   })
