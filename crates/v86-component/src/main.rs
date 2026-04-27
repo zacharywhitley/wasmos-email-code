@@ -1292,7 +1292,7 @@ fn run_v86() {
             }
         }
 
-        let requested_mode = restore_surface::RestoreMode::from_env();
+        let requested_mode = restore_surface::RestoreTrustMode::from_env();
         let (restore_mode, provenance_warning) =
             snapshot_provenance::resolve_restore_mode(requested_mode, &provenance);
         if let Some(ref warning) = provenance_warning {
@@ -1636,8 +1636,8 @@ fn run_v86() {
                 .map(|m| m.identity_digest())
                 .unwrap_or_default();
             // Integrity is verified if we got this far without exit(1).
-            let integrity_ok = restore_mode == restore_surface::RestoreMode::Strict
-                || restore_mode == restore_surface::RestoreMode::Permissive;
+            let integrity_ok = restore_mode == restore_surface::RestoreTrustMode::Strict
+                || restore_mode == restore_surface::RestoreTrustMode::Permissive;
             let decision = restore_surface::evaluate_restore_policy(
                 requested_mode,
                 source_type,

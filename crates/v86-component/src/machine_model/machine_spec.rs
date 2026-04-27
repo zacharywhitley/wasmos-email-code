@@ -54,6 +54,11 @@ pub struct MachineSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_refs: Vec<ToolRef>,
 
+    /// Restore policy — how (and whether) this machine restores from a snapshot.
+    /// None means cold boot. When present, restore is an admitted capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_policy: Option<RestorePolicy>,
+
     /// Policy reference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_ref: Option<ArtifactRef>,
@@ -136,6 +141,58 @@ pub struct ToolRef {
 pub struct DeploymentHint {
     pub key: String,
     pub value: String,
+}
+
+// ================================================================
+// Restore policy — restore as an admitted capability
+// ================================================================
+
+/// How (and whether) a machine restores from a snapshot.
+/// When absent from the spec, the machine cold-boots.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RestorePolicy {
+    /// Restore strategy.
+    pub mode: SpecRestoreMode,
+    /// Snapshot to restore from (if mode requires it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_ref: Option<SnapshotRef>,
+    /// How memory is hydrated during restore.
+    #[serde(default)]
+    pub hydration: HydrationPolicy,
+}
+
+/// Restore strategy at the spec level (what to do, not how much to trust).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpecRestoreMode {
+    /// No restore — always cold boot.
+    None,
+    /// Restore from a point-in-time checkpoint.
+    Checkpoint,
+    /// Restore from a full memory/CPU/device snapshot.
+    Snapshot,
+    /// Replay a journal of operations on top of a base state.
+    JournalReplay,
+    /// Hydrate artifacts and replay to reach target state.
+    HydrateAndReplay,
+}
+
+/// How memory is hydrated during snapshot restore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HydrationPolicy {
+    /// Load all memory before first instruction.
+    Eager,
+    /// Load activation set first, then immediate hot set.
+    ActivationFirst,
+    /// Tiered: T0 before first insn, T1 immediately, T2 during HLT.
+    Tiered,
+    /// Load only on demand (page fault driven).
+    Lazy,
+}
+
+impl Default for HydrationPolicy {
+    fn default() -> Self { Self::Tiered }
 }
 
 // ================================================================
@@ -350,6 +407,7 @@ pub fn minimal_spec(name: &str, kernel_digest: &str) -> MachineSpec {
         disk_refs: Vec::new(),
         snapshot_refs: Vec::new(),
         tool_refs: Vec::new(),
+        restore_policy: None,
         policy_ref: None,
         deployment_hints: Vec::new(),
     }

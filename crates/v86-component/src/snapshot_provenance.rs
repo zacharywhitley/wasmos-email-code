@@ -168,33 +168,33 @@ fn evaluate_trust_policy(signer_id: Option<&str>) -> (bool, String) {
 /// If trusted-local is requested but provenance doesn't allow it,
 /// falls back to strict with a warning.
 pub fn resolve_restore_mode(
-    requested: crate::restore_surface::RestoreMode,
+    requested: crate::restore_surface::RestoreTrustMode,
     provenance: &SnapshotProvenance,
-) -> (crate::restore_surface::RestoreMode, Option<String>) {
-    use crate::restore_surface::RestoreMode;
+) -> (crate::restore_surface::RestoreTrustMode, Option<String>) {
+    use crate::restore_surface::RestoreTrustMode;
 
     match requested {
-        RestoreMode::Strict => (RestoreMode::Strict, None),
-        RestoreMode::Permissive => (
-            RestoreMode::Permissive,
+        RestoreTrustMode::Strict => (RestoreTrustMode::Strict, None),
+        RestoreTrustMode::Permissive => (
+            RestoreTrustMode::Permissive,
             Some("permissive mode: trust disabled, all artifacts accepted".into()),
         ),
-        RestoreMode::TrustedLocal => {
+        RestoreTrustMode::TrustedLocal => {
             if provenance.allows_trusted_local() {
-                (RestoreMode::TrustedLocal, None)
+                (RestoreTrustMode::TrustedLocal, None)
             } else if !provenance.signed {
                 (
-                    RestoreMode::Strict,
+                    RestoreTrustMode::Strict,
                     Some("trusted-local denied: snapshot is unsigned — falling back to strict".into()),
                 )
             } else if provenance.signature_valid != Some(true) {
                 (
-                    RestoreMode::Strict,
+                    RestoreTrustMode::Strict,
                     Some("trusted-local denied: signature invalid — falling back to strict".into()),
                 )
             } else {
                 (
-                    RestoreMode::Strict,
+                    RestoreTrustMode::Strict,
                     Some(format!(
                         "trusted-local denied: signer '{}' not in trust policy — falling back to strict",
                         provenance.signer_id.as_deref().unwrap_or("unknown"),
@@ -212,7 +212,7 @@ pub fn resolve_restore_mode(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::restore_surface::RestoreMode;
+    use crate::restore_surface::RestoreTrustMode;
 
     #[test]
     fn unsigned_provenance() {
@@ -268,8 +268,8 @@ mod tests {
             trusted_by_policy: false,
             policy_name: "none".into(),
         };
-        let (mode, warning) = resolve_restore_mode(RestoreMode::Strict, &prov);
-        assert_eq!(mode, RestoreMode::Strict);
+        let (mode, warning) = resolve_restore_mode(RestoreTrustMode::Strict, &prov);
+        assert_eq!(mode, RestoreTrustMode::Strict);
         assert!(warning.is_none());
     }
 
@@ -283,8 +283,8 @@ mod tests {
             trusted_by_policy: false,
             policy_name: "none".into(),
         };
-        let (mode, warning) = resolve_restore_mode(RestoreMode::TrustedLocal, &prov);
-        assert_eq!(mode, RestoreMode::Strict);
+        let (mode, warning) = resolve_restore_mode(RestoreTrustMode::TrustedLocal, &prov);
+        assert_eq!(mode, RestoreTrustMode::Strict);
         assert!(warning.unwrap().contains("unsigned"));
     }
 
@@ -298,8 +298,8 @@ mod tests {
             trusted_by_policy: false,
             policy_name: "trusted-signers(not-in-list)".into(),
         };
-        let (mode, warning) = resolve_restore_mode(RestoreMode::TrustedLocal, &prov);
-        assert_eq!(mode, RestoreMode::Strict);
+        let (mode, warning) = resolve_restore_mode(RestoreTrustMode::TrustedLocal, &prov);
+        assert_eq!(mode, RestoreTrustMode::Strict);
         assert!(warning.unwrap().contains("not in trust policy"));
     }
 
@@ -313,8 +313,8 @@ mod tests {
             trusted_by_policy: true,
             policy_name: "trust-all-signed".into(),
         };
-        let (mode, warning) = resolve_restore_mode(RestoreMode::TrustedLocal, &prov);
-        assert_eq!(mode, RestoreMode::TrustedLocal);
+        let (mode, warning) = resolve_restore_mode(RestoreTrustMode::TrustedLocal, &prov);
+        assert_eq!(mode, RestoreTrustMode::TrustedLocal);
         assert!(warning.is_none());
     }
 

@@ -6,7 +6,7 @@
 
 /// Trust mode for restore verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-pub enum RestoreMode {
+pub enum RestoreTrustMode {
     /// All segments verified before resume (default).
     Strict,
     /// Only activation set verified; cold memory trusted.
@@ -15,7 +15,7 @@ pub enum RestoreMode {
     Permissive,
 }
 
-impl RestoreMode {
+impl RestoreTrustMode {
     pub fn from_env() -> Self {
         if std::env::var("V86_PERMISSIVE").as_deref() == Ok("1") {
             Self::Permissive
@@ -35,7 +35,7 @@ impl RestoreMode {
     }
 }
 
-impl std::fmt::Display for RestoreMode {
+impl std::fmt::Display for RestoreTrustMode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.name())
     }
@@ -86,9 +86,9 @@ pub enum SignatureStatus {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RestoreDecision {
     /// What the operator requested.
-    pub requested_policy: RestoreMode,
+    pub requested_policy: RestoreTrustMode,
     /// What was actually applied (may differ if downgraded).
-    pub effective_policy: RestoreMode,
+    pub effective_policy: RestoreTrustMode,
     /// Why effective differs from requested (if it does).
     pub policy_downgrade_reason: Option<String>,
     /// How the artifact was found.
@@ -155,7 +155,7 @@ impl RestoreDecision {
 /// operator's requested mode and the artifact's provenance, and
 /// produces a structured decision.
 pub fn evaluate_restore_policy(
-    requested: RestoreMode,
+    requested: RestoreTrustMode,
     source_type: SourceType,
     identity_digest: &str,
     integrity_verified: bool,
@@ -202,7 +202,7 @@ pub fn evaluate_restore_policy(
     }
 
     match requested {
-        RestoreMode::Strict => {
+        RestoreTrustMode::Strict => {
             if !integrity_verified {
                 reject!("strict policy requires full integrity verification".into());
             }
@@ -213,9 +213,9 @@ pub fn evaluate_restore_policy(
                 warnings.push("artifact is unsigned".into());
             }
         }
-        RestoreMode::TrustedLocal => {
+        RestoreTrustMode::TrustedLocal => {
             if !source_type.is_local() {
-                effective = RestoreMode::Strict;
+                effective = RestoreTrustMode::Strict;
                 downgrade_reason = Some(format!(
                     "trusted-local requires local source, got {}",
                     source_type.name(),
@@ -229,7 +229,7 @@ pub fn evaluate_restore_policy(
                 reject!("invalid signature".into());
             }
         }
-        RestoreMode::Permissive => {
+        RestoreTrustMode::Permissive => {
             warnings.push("TRUST DISABLED — permissive mode accepts any artifact".into());
             if matches!(&sig_status, SignatureStatus::Invalid(..)) {
                 warnings.push("invalid signature ignored in permissive mode".into());
@@ -297,7 +297,7 @@ fn print_box(title: &str, sections: &[Vec<String>]) {
 /// Print the restore banner at the start of restore.
 pub fn print_restore_banner(
     info: &SnapshotInfo,
-    mode: RestoreMode,
+    mode: RestoreTrustMode,
 ) {
     let mut info_lines = vec![
         format!("snapshot:  {}", info.snapshot_ref),
@@ -323,7 +323,7 @@ pub fn print_restore_banner(
 
     let mut policy_lines = Vec::new();
     match mode {
-        RestoreMode::Strict => {
+        RestoreTrustMode::Strict => {
             policy_lines.push("verify:    ALL segments (activation + cold)".into());
             if info.paging_enabled {
                 policy_lines.push("hydrate:   eager full (paging requires it)".into());
@@ -331,7 +331,7 @@ pub fn print_restore_banner(
                 policy_lines.push("hydrate:   lazy T0/T1 + deferred T2".into());
             }
         }
-        RestoreMode::TrustedLocal => {
+        RestoreTrustMode::TrustedLocal => {
             policy_lines.push("verify:    activation set ONLY (CPU + devices)".into());
             policy_lines.push("trust:     cold memory loaded without hash check".into());
             if info.paging_enabled {
@@ -340,7 +340,7 @@ pub fn print_restore_banner(
                 policy_lines.push("hydrate:   lazy T0/T1 + deferred T2".into());
             }
         }
-        RestoreMode::Permissive => {
+        RestoreTrustMode::Permissive => {
             policy_lines.push("verify:    NONE (permissive mode)".into());
             policy_lines.push("trust:     DISABLED — all artifacts accepted".into());
             policy_lines.push("hydrate:   eager full".into());
@@ -361,7 +361,7 @@ pub fn print_restore_summary(
     bytes_loaded: u64,
     verify_time_us: u64,
     hydrate_time_us: u64,
-    mode: RestoreMode,
+    mode: RestoreTrustMode,
     stable: bool,
 ) {
     let resume_ms = time_to_resume_us as f64 / 1000.0;
@@ -402,14 +402,14 @@ mod tests {
     fn restore_mode_from_env_default() {
         // Without env var set, should be Strict.
         // (Can't reliably test this since other tests might set the var.)
-        let mode = RestoreMode::Strict;
+        let mode = RestoreTrustMode::Strict;
         assert_eq!(mode.name(), "strict");
     }
 
     #[test]
     fn restore_mode_display() {
-        assert_eq!(format!("{}", RestoreMode::Strict), "strict");
-        assert_eq!(format!("{}", RestoreMode::TrustedLocal), "trusted-local");
+        assert_eq!(format!("{}", RestoreTrustMode::Strict), "strict");
+        assert_eq!(format!("{}", RestoreTrustMode::TrustedLocal), "trusted-local");
     }
 
     #[test]
@@ -425,8 +425,8 @@ mod tests {
             memory_bytes: 64 * 1024 * 1024,
             provenance_summary: "Unsigned".into(),
         };
-        print_restore_banner(&info, RestoreMode::Strict);
-        print_restore_banner(&info, RestoreMode::TrustedLocal);
+        print_restore_banner(&info, RestoreTrustMode::Strict);
+        print_restore_banner(&info, RestoreTrustMode::TrustedLocal);
     }
 
     #[test]
@@ -442,7 +442,7 @@ mod tests {
             memory_bytes: 64 * 1024 * 1024,
             provenance_summary: "Unsigned".into(),
         };
-        print_restore_banner(&info, RestoreMode::Strict);
+        print_restore_banner(&info, RestoreTrustMode::Strict);
     }
 
     #[test]
@@ -452,7 +452,7 @@ mod tests {
             48_000_000,  // 48 MiB
             700,         // 0.7ms verify
             79_000,      // 79ms hydrate
-            RestoreMode::Strict,
+            RestoreTrustMode::Strict,
             true,
         );
     }
@@ -482,21 +482,21 @@ mod tests {
     #[test]
     fn strict_accepts_verified_unsigned_local() {
         let d = evaluate_restore_policy(
-            RestoreMode::Strict,
+            RestoreTrustMode::Strict,
             SourceType::LocalPath,
             "blake3:test",
             true, true,
             &unsigned_provenance(),
         );
         assert!(d.accepted);
-        assert_eq!(d.effective_policy, RestoreMode::Strict);
+        assert_eq!(d.effective_policy, RestoreTrustMode::Strict);
         assert!(d.warnings.iter().any(|w| w.contains("unsigned")));
     }
 
     #[test]
     fn strict_rejects_unverified() {
         let d = evaluate_restore_policy(
-            RestoreMode::Strict,
+            RestoreTrustMode::Strict,
             SourceType::LocalPath,
             "blake3:test",
             false, true,
@@ -509,7 +509,7 @@ mod tests {
     #[test]
     fn strict_rejects_invalid_signature() {
         let d = evaluate_restore_policy(
-            RestoreMode::Strict,
+            RestoreTrustMode::Strict,
             SourceType::LocalPath,
             "blake3:test",
             true, true,
@@ -522,35 +522,35 @@ mod tests {
     #[test]
     fn trusted_local_accepts_local_source() {
         let d = evaluate_restore_policy(
-            RestoreMode::TrustedLocal,
+            RestoreTrustMode::TrustedLocal,
             SourceType::LocalPath,
             "blake3:test",
             false, true,
             &unsigned_provenance(),
         );
         assert!(d.accepted);
-        assert_eq!(d.effective_policy, RestoreMode::TrustedLocal);
+        assert_eq!(d.effective_policy, RestoreTrustMode::TrustedLocal);
     }
 
     #[test]
     fn trusted_local_downgrades_for_remote() {
         let d = evaluate_restore_policy(
-            RestoreMode::TrustedLocal,
+            RestoreTrustMode::TrustedLocal,
             SourceType::UrlDirect,
             "blake3:test",
             true, true,
             &unsigned_provenance(),
         );
         assert!(d.accepted);
-        assert_eq!(d.requested_policy, RestoreMode::TrustedLocal);
-        assert_eq!(d.effective_policy, RestoreMode::Strict);
+        assert_eq!(d.requested_policy, RestoreTrustMode::TrustedLocal);
+        assert_eq!(d.effective_policy, RestoreTrustMode::Strict);
         assert!(d.policy_downgrade_reason.is_some());
     }
 
     #[test]
     fn permissive_accepts_anything() {
         let d = evaluate_restore_policy(
-            RestoreMode::Permissive,
+            RestoreTrustMode::Permissive,
             SourceType::UrlDirect,
             "blake3:test",
             false, false,
@@ -563,7 +563,7 @@ mod tests {
     #[test]
     fn strict_accepts_valid_signature() {
         let d = evaluate_restore_policy(
-            RestoreMode::Strict,
+            RestoreTrustMode::Strict,
             SourceType::LocalRegistry,
             "blake3:test",
             true, true,
