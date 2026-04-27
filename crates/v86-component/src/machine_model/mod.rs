@@ -9,3 +9,4 @@ pub mod local_runner;
 pub mod attachments;
 pub mod remote_runner;
 pub mod run_ux;
+pub mod runtime_manifest;
