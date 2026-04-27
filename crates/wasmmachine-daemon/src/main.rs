@@ -14,6 +14,7 @@ mod wireguard;
 mod peers;
 mod transport;
 mod client;
+mod packages;
 
 use clap::Parser;
 use std::path::PathBuf;
