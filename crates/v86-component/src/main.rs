@@ -87,6 +87,9 @@ const GUEST_MEMORY_SIZE: u32 = 64 * 1024 * 1024;
 
 const LINUX_CMDLINE: &str = "console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=-1 devtmpfs.mount=1 maxcpus=1 nohz=off tsc=unstable noapic nolapic rcupdate.rcu_normal=1 rcupdate.rcu_cpu_stall_suppress=1";
 
+/// Kernel command line for virtiofs-as-root (no initramfs needed).
+const LINUX_CMDLINE_VIRTIOFS: &str = "console=ttyS0 earlyprintk=serial,ttyS0,115200 root=workspace rootfstype=virtiofs rw panic=-1 maxcpus=1 nohz=off tsc=unstable noapic nolapic rcupdate.rcu_normal=1 rcupdate.rcu_cpu_stall_suppress=1";
+
 // File paths (inside the guest's WASI preopen namespace).  Set via
 // V86_* env vars; defaults assume the component is run with something
 // like `wasmtime --dir=.::/` from the workspace root, so that
@@ -2422,17 +2425,9 @@ fn run_v86() {
         "linux" => {
             let bzimage = load_file("bzImage", &bzimage_path);
             let busybox = load_file("busybox", &busybox_path);
-            // S1.3v.2: Load optional diskprobe utility.
-            let diskprobe = try_load_file("diskprobe", "/assets/diskprobe");
-            let extras: Vec<(&str, &[u8])> = match &diskprobe {
-                Some(dp) => vec![("diskprobe", dp.as_slice())],
-                None => vec![],
-            };
-            let initramfs_bytes = initramfs::build_with_extras(&busybox, &extras);
+            let virtiofs_root = std::env::var("V86_VIRTIOFS_ROOT").is_ok();
 
-            // Linux mode bypasses SeaBIOS, so we can safely advertise
-            // a PCI host bridge plus additional devices.  Linux's PCI
-            // subsystem walks the bus and loads matching drivers.
+            // Linux mode: PCI + virtio devices
             register_ready(&mut contract_registry, Box::new(device::stubs::UartDevice));
             register_ready(&mut contract_registry, Box::new(device::stubs::IdeDevice));
             register_ready(&mut contract_registry, Box::new(device::stubs::PciRootDevice));
@@ -2448,6 +2443,34 @@ fn run_v86() {
             v86_devices::virtio::init_fs(&workspace_dir);
             v86_devices::virtio::register_pci_devices();
             eprintln!("v86 linux: virtio-fs workspace at {}", workspace_dir);
+
+            // Populate the virtiofs root with a minimal filesystem
+            if virtiofs_root {
+                eprintln!("v86 linux: virtiofs-as-root mode — no initramfs");
+                // Create directory structure in workspace
+                for dir in &["bin", "sbin", "dev", "proc", "sys", "tmp", "etc", "root"] {
+                    let _ = std::fs::create_dir_all(format!("{}/{}", workspace_dir, dir));
+                }
+                // Install busybox
+                let _ = std::fs::write(format!("{}/bin/busybox", workspace_dir), &busybox);
+                // Create /init script
+                let init_script = b"#!/bin/busybox sh\n\
+/bin/busybox --install -s /bin 2>/dev/null\n\
+/bin/busybox --install -s /sbin 2>/dev/null\n\
+mount -t proc proc /proc 2>/dev/null\n\
+mount -t sysfs sysfs /sys 2>/dev/null\n\
+mount -t devtmpfs devtmpfs /dev 2>/dev/null\n\
+mount -t tmpfs tmpfs /tmp 2>/dev/null\n\
+export PATH=/bin:/sbin\n\
+export HOME=/root\n\
+export TERM=xterm\n\
+export PS1='wm \\w> '\n\
+echo ''\n\
+echo '  WasmMachine (virtiofs root)'\n\
+echo ''\n\
+exec sh </dev/ttyS0 >/dev/ttyS0 2>&1\n";
+                let _ = std::fs::write(format!("{}/init", workspace_dir), init_script);
+            }
 
             // S1.3/S1.6: Install IDE disks if V86_DISK / V86_DISK2 are set.
             // Master (sda) from V86_DISK, slave (sdb) from V86_DISK2.
@@ -2480,31 +2503,46 @@ fn run_v86() {
             }
 
             // Build the BootRequest from the resolved artifacts.
+            let mut artifacts = vec![
+                boot::BootArtifact {
+                    artifact_id: "kernel".into(),
+                    artifact_type: boot::ArtifactType::LinuxKernel,
+                    source: boot::ArtifactSource::Bytes(bzimage),
+                    content_hash: None,
+                    format_hint: Some("bzImage".into()),
+                    trust_state: boot::TrustState::Unverified,
+                },
+            ];
+            let cmdline = if virtiofs_root {
+                // No initramfs — kernel mounts virtiofs as root directly
+                LINUX_CMDLINE_VIRTIOFS
+            } else {
+                // Traditional initramfs path
+                let diskprobe = try_load_file("diskprobe", "/assets/diskprobe");
+                let extras: Vec<(&str, &[u8])> = match &diskprobe {
+                    Some(dp) => vec![("diskprobe", dp.as_slice())],
+                    None => vec![],
+                };
+                let initramfs_bytes = initramfs::build_with_extras(&busybox, &extras);
+                artifacts.push(boot::BootArtifact {
+                    artifact_id: "initrd".into(),
+                    artifact_type: boot::ArtifactType::Initrd,
+                    source: boot::ArtifactSource::Bytes(initramfs_bytes),
+                    content_hash: None,
+                    format_hint: Some("cpio newc".into()),
+                    trust_state: boot::TrustState::Verified,
+                });
+                LINUX_CMDLINE
+            };
+
             let request = boot::BootRequest {
                 profile_id: "linux-direct-v1",
                 profile_version: 1,
                 guest_memory_bytes: 64 * 1024 * 1024,
                 provider_id: boot::linux_direct::PROVIDER_ID.into(),
-                artifacts: vec![
-                    boot::BootArtifact {
-                        artifact_id: "kernel".into(),
-                        artifact_type: boot::ArtifactType::LinuxKernel,
-                        source: boot::ArtifactSource::Bytes(bzimage),
-                        content_hash: None,
-                        format_hint: Some("bzImage".into()),
-                        trust_state: boot::TrustState::Unverified,
-                    },
-                    boot::BootArtifact {
-                        artifact_id: "initrd".into(),
-                        artifact_type: boot::ArtifactType::Initrd,
-                        source: boot::ArtifactSource::Bytes(initramfs_bytes),
-                        content_hash: None,
-                        format_hint: Some("cpio newc".into()),
-                        trust_state: boot::TrustState::Verified,
-                    },
-                ],
+                artifacts,
                 config: boot::BootConfig {
-                    cmdline: LINUX_CMDLINE.into(),
+                    cmdline: cmdline.into(),
                 },
                 capabilities: boot::CapabilitySet {
                     artifact_read: true,
