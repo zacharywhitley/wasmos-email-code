@@ -1482,14 +1482,26 @@ fn run_v86() {
         v86_devices::virtio::init_fs(&workspace_dir);
         eprintln!("v86 restore: virtio-fs workspace at {}", workspace_dir);
 
-        // Restore virtio device state from snapshot (queue addresses, status)
-        if let Ok(state_json) = std::fs::read_to_string("/snapshots/virtio-state.json") {
-            if let Ok(state) = serde_json::from_str::<v86_devices::virtio::state::AllVirtioState>(&state_json) {
-                v86_devices::virtio::restore_state(&state);
-                eprintln!("v86 restore: virtio state restored ({} devices)", state.devices.len());
+        // Restore virtio device state from snapshot (queue addresses, status).
+        // Try multiple paths since the file may be in the snapshot dir or at the root.
+        let restore_ref_str = std::env::var("V86_RESTORE_SNAPSHOT").unwrap_or_default();
+        let state_paths = vec![
+            format!("/snapshots/{}/virtio-state.json", restore_ref_str),
+            "/snapshots/virtio-state.json".into(),
+        ];
+        let mut state_restored = false;
+        for path in &state_paths {
+            if let Ok(state_json) = std::fs::read_to_string(path) {
+                if let Ok(state) = serde_json::from_str::<v86_devices::virtio::state::AllVirtioState>(&state_json) {
+                    v86_devices::virtio::restore_state(&state);
+                    eprintln!("v86 restore: virtio state restored ({} devices) from {}", state.devices.len(), path);
+                    state_restored = true;
+                    break;
+                }
             }
-        } else {
-            eprintln!("v86 restore: no virtio-state.json found — FUSE may not work");
+        }
+        if !state_restored {
+            eprintln!("v86 restore: no virtio-state.json found — FUSE may not work (tried {:?})", state_paths);
         }
 
         // S1.3: Re-install IDE disk on restore.
