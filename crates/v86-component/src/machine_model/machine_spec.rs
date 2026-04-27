@@ -323,6 +323,33 @@ pub enum SecretRef {
     },
 }
 
+impl SecretRef {
+    /// Resolve the secret to its raw bytes at deployment time.
+    ///
+    /// - EnvVar: reads from environment
+    /// - FilePath: reads from filesystem
+    /// - SealedSecret: returns the ref_id (host must unseal externally)
+    pub fn resolve(&self) -> Result<Vec<u8>, String> {
+        match self {
+            SecretRef::EnvVar { name } => {
+                std::env::var(name)
+                    .map(|v| v.into_bytes())
+                    .map_err(|_| format!("env var '{}' not set", name))
+            }
+            SecretRef::FilePath { path } => {
+                std::fs::read(path)
+                    .map_err(|e| format!("cannot read secret file '{}': {}", path, e))
+            }
+            SecretRef::SealedSecret { ref_id, .. } => {
+                // Sealed secrets require external unsealing by the host.
+                // Return the ref_id as a placeholder — the host adapter
+                // resolves this through its secret store.
+                Err(format!("sealed secret '{}' requires host unsealing", ref_id))
+            }
+        }
+    }
+}
+
 /// Network access policy — what destinations the machine can reach.
 ///
 /// Declared in the MachineSpec and enforced at the PacketNet layer.
@@ -402,6 +429,44 @@ impl NetworkPolicy {
             }
         }
         false
+    }
+}
+
+impl NetworkAuthority {
+    /// Build a PacketNet policy check from this attachment's authority.
+    ///
+    /// Enforces may_route CIDRs on transmitted packets.
+    pub fn to_packet_check(&self) -> v86_devices::packet_net::PolicyCheck {
+        let may_route = self.may_route.clone();
+        let may_connect = self.may_connect;
+
+        Box::new(move |data: &[u8], mode: v86_devices::packet_net::PacketMode| {
+            use v86_devices::packet_net::{PacketMode, PacketNetError};
+            if !may_connect {
+                return Err(PacketNetError::PermissionDenied);
+            }
+            // Extract destination IP
+            let dst_ip = match mode {
+                PacketMode::Tun if data.len() >= 20 => {
+                    [data[16], data[17], data[18], data[19]]
+                }
+                PacketMode::Tap if data.len() >= 34 => {
+                    // Allow ARP
+                    if data.len() >= 14 && u16::from_be_bytes([data[12], data[13]]) == 0x0806 {
+                        return Ok(());
+                    }
+                    [data[30], data[31], data[32], data[33]]
+                }
+                _ => return Err(PacketNetError::PermissionDenied),
+            };
+            // Check against may_route CIDRs
+            let policy = NetworkPolicy::default();
+            if may_route.is_empty() || policy.ip_allowed(dst_ip, &may_route) {
+                Ok(())
+            } else {
+                Err(PacketNetError::PermissionDenied)
+            }
+        })
     }
 }
 
@@ -611,6 +676,45 @@ impl MachineSpec {
                 for e in tv.errors {
                     errors.push(format!("tool_refs[{}]: {}", i, e));
                 }
+            }
+        }
+
+        // W6: Validate network attachments
+        for (i, att) in self.network_attachments.iter().enumerate() {
+            if att.name.is_empty() {
+                errors.push(format!("network_attachments[{}]: name is required", i));
+            }
+            match &att.backend {
+                NetworkBackend::WireguardVpn { public_key, peers, .. } => {
+                    if public_key.is_none() {
+                        errors.push(format!(
+                            "network_attachments[{}]: WireGuard attachment requires public_key",
+                            i,
+                        ));
+                    }
+                    if peers.is_empty() {
+                        errors.push(format!(
+                            "network_attachments[{}]: WireGuard attachment has no peers",
+                            i,
+                        ));
+                    }
+                    for (j, peer) in peers.iter().enumerate() {
+                        if peer.public_key.is_empty() {
+                            errors.push(format!(
+                                "network_attachments[{}].peers[{}]: public_key is required",
+                                i, j,
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if att.authority.may_route.is_empty() && att.authority.may_connect {
+                // Warn: connectable but no routes — probably a mistake
+                errors.push(format!(
+                    "network_attachments[{}]: may_connect=true but may_route is empty",
+                    i,
+                ));
             }
         }
 
@@ -1064,6 +1168,102 @@ mod tests {
         assert!(!json.contains(&hex::encode(&private_key)));
         // Address is set
         assert_eq!(attachment.addresses, vec!["10.88.0.42/32"]);
+    }
+
+    #[test]
+    fn authority_policy_enforcement() {
+        use v86_devices::packet_net::PacketMode;
+
+        let authority = NetworkAuthority {
+            may_connect: true,
+            may_listen: false,
+            may_route: vec!["10.88.0.0/24".into()],
+            may_resolve_dns: false,
+        };
+        let check = authority.to_packet_check();
+
+        // Allowed destination (10.88.0.1)
+        let mut pkt = [0u8; 20];
+        pkt[0] = 0x45;
+        pkt[16..20].copy_from_slice(&[10, 88, 0, 1]);
+        assert!(check(&pkt, PacketMode::Tun).is_ok());
+
+        // Denied destination (10.99.0.1)
+        pkt[16..20].copy_from_slice(&[10, 99, 0, 1]);
+        assert!(check(&pkt, PacketMode::Tun).is_err());
+    }
+
+    #[test]
+    fn wireguard_attachment_validation() {
+        let mut spec = minimal_spec("wg-valid", "blake3:abc123");
+        spec.network_attachments.push(NetworkAttachment {
+            name: "vpn".into(),
+            backend: NetworkBackend::WireguardVpn {
+                peers: vec![WireguardPeer {
+                    name: "peer1".into(),
+                    public_key: "abc123".into(),
+                    endpoint: None,
+                    allowed_ips: vec!["10.0.0.0/24".into()],
+                    preshared_key_ref: None,
+                    keepalive: 0,
+                }],
+                public_key: Some("mypubkey".into()),
+                private_key_ref: None,
+            },
+            interface: None,
+            addresses: vec!["10.0.0.1/32".into()],
+            authority: NetworkAuthority {
+                may_connect: true,
+                may_listen: false,
+                may_route: vec!["10.0.0.0/24".into()],
+                may_resolve_dns: false,
+            },
+        });
+        let v = spec.validate();
+        assert!(v.valid, "valid WG attachment: {:?}", v.errors);
+    }
+
+    #[test]
+    fn wireguard_attachment_rejects_missing_pubkey() {
+        let mut spec = minimal_spec("wg-invalid", "blake3:abc123");
+        spec.network_attachments.push(NetworkAttachment {
+            name: "vpn".into(),
+            backend: NetworkBackend::WireguardVpn {
+                peers: vec![],
+                public_key: None,
+                private_key_ref: None,
+            },
+            interface: None,
+            addresses: vec![],
+            authority: NetworkAuthority {
+                may_connect: false,
+                may_listen: false,
+                may_route: vec![],
+                may_resolve_dns: false,
+            },
+        });
+        let v = spec.validate();
+        assert!(!v.valid);
+        assert!(v.errors.iter().any(|e| e.contains("public_key")));
+        assert!(v.errors.iter().any(|e| e.contains("no peers")));
+    }
+
+    #[test]
+    fn authority_denies_when_not_connectable() {
+        use v86_devices::packet_net::PacketMode;
+
+        let authority = NetworkAuthority {
+            may_connect: false,
+            may_listen: false,
+            may_route: vec!["0.0.0.0/0".into()],
+            may_resolve_dns: false,
+        };
+        let check = authority.to_packet_check();
+
+        let mut pkt = [0u8; 20];
+        pkt[0] = 0x45;
+        pkt[16..20].copy_from_slice(&[10, 0, 0, 1]);
+        assert!(check(&pkt, PacketMode::Tun).is_err(), "may_connect=false blocks all");
     }
 
     #[test]
