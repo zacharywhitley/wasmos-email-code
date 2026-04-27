@@ -36,6 +36,7 @@ pub mod ovmf;
 pub mod pcitest;
 pub mod provider;
 pub mod seabios;
+pub mod spec_boot;
 pub mod test_payload;
 pub mod types;
 
