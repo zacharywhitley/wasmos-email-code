@@ -59,6 +59,12 @@ pub struct MachineSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_policy: Option<RestorePolicy>,
 
+    /// Network policy — what the machine can access.
+    /// None means unrestricted (all allowed). When present, enforcement
+    /// is at the PacketNet layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_policy: Option<NetworkPolicy>,
+
     /// Policy reference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_ref: Option<ArtifactRef>,
@@ -193,6 +199,105 @@ pub enum HydrationPolicy {
 
 impl Default for HydrationPolicy {
     fn default() -> Self { Self::Tiered }
+}
+
+// ================================================================
+// Network policy
+// ================================================================
+
+/// Network access policy — what destinations the machine can reach.
+///
+/// Declared in the MachineSpec and enforced at the PacketNet layer.
+/// Policy is part of machine identity (included in the seal digest).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct NetworkPolicy {
+    /// Allowed HTTP fetch domains (e.g., ["api.example.com", "*.cdn.net"]).
+    /// Empty = no HTTP allowed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub http_fetch: Vec<String>,
+
+    /// Allowed TCP connect targets (host:port or CIDR:port ranges).
+    /// Empty = no TCP connect allowed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tcp_connect: Vec<String>,
+
+    /// Allowed UDP destinations (host:port or CIDR:port ranges).
+    /// Empty = no UDP allowed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub udp_send: Vec<String>,
+
+    /// TUN mode policy: allowed destination CIDRs.
+    /// Empty = no TUN access.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tun_cidrs: Vec<String>,
+
+    /// Whether DNS resolution is allowed (UDP port 53).
+    #[serde(default)]
+    pub allow_dns: bool,
+
+    /// Whether ICMP (ping) is allowed.
+    #[serde(default)]
+    pub allow_icmp: bool,
+}
+
+impl NetworkPolicy {
+    /// Unrestricted policy — everything allowed.
+    pub fn unrestricted() -> Self {
+        Self {
+            http_fetch: vec!["*".into()],
+            tcp_connect: vec!["*:*".into()],
+            udp_send: vec!["*:*".into()],
+            tun_cidrs: vec!["0.0.0.0/0".into()],
+            allow_dns: true,
+            allow_icmp: true,
+        }
+    }
+
+    /// Air-gapped policy — nothing allowed.
+    pub fn air_gapped() -> Self {
+        Self::default()
+    }
+
+    /// Check if a destination IP is allowed by a CIDR list.
+    /// Simple prefix match for now — full CIDR parsing is a future enhancement.
+    pub fn ip_allowed(&self, ip: [u8; 4], cidrs: &[String]) -> bool {
+        if cidrs.is_empty() {
+            return false;
+        }
+        for cidr in cidrs {
+            if cidr == "*" || cidr == "0.0.0.0/0" {
+                return true;
+            }
+            // Simple /24 match for common cases
+            if let Some(prefix) = cidr.strip_suffix("/24") {
+                if let Some(net) = parse_ipv4(prefix) {
+                    if ip[0] == net[0] && ip[1] == net[1] && ip[2] == net[2] {
+                        return true;
+                    }
+                }
+            }
+            // Exact IP match
+            if let Some(exact) = parse_ipv4(cidr) {
+                if ip == exact {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    Some([
+        parts[0].parse().ok()?,
+        parts[1].parse().ok()?,
+        parts[2].parse().ok()?,
+        parts[3].parse().ok()?,
+    ])
 }
 
 // ================================================================
@@ -408,6 +513,7 @@ pub fn minimal_spec(name: &str, kernel_digest: &str) -> MachineSpec {
         snapshot_refs: Vec::new(),
         tool_refs: Vec::new(),
         restore_policy: None,
+        network_policy: None,
         policy_ref: None,
         deployment_hints: Vec::new(),
     }
@@ -587,5 +693,56 @@ mod tests {
         let j1 = developer_spec("det").to_json();
         let j2 = developer_spec("det").to_json();
         assert_eq!(j1, j2);
+    }
+
+    #[test]
+    fn network_policy_unrestricted() {
+        let p = NetworkPolicy::unrestricted();
+        assert!(p.allow_dns);
+        assert!(p.allow_icmp);
+        assert!(p.ip_allowed([10, 0, 0, 1], &p.tun_cidrs));
+    }
+
+    #[test]
+    fn network_policy_air_gapped() {
+        let p = NetworkPolicy::air_gapped();
+        assert!(!p.allow_dns);
+        assert!(!p.allow_icmp);
+        assert!(p.http_fetch.is_empty());
+        assert!(!p.ip_allowed([10, 0, 0, 1], &p.tun_cidrs));
+    }
+
+    #[test]
+    fn network_policy_cidr_match() {
+        let p = NetworkPolicy::default();
+        let cidrs = vec!["10.0.0.0/24".into(), "192.168.1.42".into()];
+        assert!(p.ip_allowed([10, 0, 0, 5], &cidrs));
+        assert!(p.ip_allowed([10, 0, 0, 255], &cidrs));
+        assert!(!p.ip_allowed([10, 0, 1, 1], &cidrs));
+        assert!(p.ip_allowed([192, 168, 1, 42], &cidrs));
+        assert!(!p.ip_allowed([192, 168, 1, 43], &cidrs));
+    }
+
+    #[test]
+    fn network_policy_serializable() {
+        let p = NetworkPolicy::unrestricted();
+        let json = serde_json::to_string(&p).unwrap();
+        let parsed: NetworkPolicy = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.allow_dns, true);
+        assert_eq!(parsed.http_fetch, vec!["*"]);
+    }
+
+    #[test]
+    fn spec_with_network_policy_seals() {
+        let mut spec = minimal_spec("policy-test", "blake3:abc123");
+        spec.network_policy = Some(NetworkPolicy::unrestricted());
+        spec.seal();
+        assert!(spec.verify_id());
+
+        // Changing policy changes the seal
+        let id_with_policy = spec.machine_id.clone();
+        spec.network_policy = Some(NetworkPolicy::air_gapped());
+        spec.seal();
+        assert_ne!(spec.machine_id, id_with_policy);
     }
 }

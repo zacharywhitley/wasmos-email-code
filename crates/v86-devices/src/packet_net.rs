@@ -143,6 +143,68 @@ impl PacketNet for LoopbackPacketNet {
 }
 
 // ================================================================
+// PolicyPacketNet — policy-enforcing wrapper
+// ================================================================
+
+/// Policy check function: given a packet and its mode, returns Ok
+/// or PermissionDenied.
+pub type PolicyCheck = Box<dyn Fn(&[u8], PacketMode) -> Result<(), PacketNetError> + Send>;
+
+/// Policy-enforcing wrapper around any PacketNet.
+///
+/// Checks each transmitted packet against a policy function before
+/// forwarding to the inner backend. Received packets pass through
+/// unchanged (they've already been admitted by the host).
+pub struct PolicyPacketNet {
+    inner: Box<dyn PacketNet>,
+    check: PolicyCheck,
+}
+
+impl PolicyPacketNet {
+    /// Wrap a PacketNet with a policy check function.
+    pub fn new(inner: Box<dyn PacketNet>, check: PolicyCheck) -> Self {
+        Self { inner, check }
+    }
+
+    /// Create a policy that allows everything (passthrough).
+    pub fn allow_all(inner: Box<dyn PacketNet>) -> Self {
+        Self::new(inner, Box::new(|_, _| Ok(())))
+    }
+
+    /// Create a policy that denies everything.
+    pub fn deny_all(inner: Box<dyn PacketNet>) -> Self {
+        Self::new(inner, Box::new(|_, _| Err(PacketNetError::PermissionDenied)))
+    }
+}
+
+impl PacketNet for PolicyPacketNet {
+    fn transmit(&mut self, data: &[u8]) -> Result<(), PacketNetError> {
+        (self.check)(data, self.inner.mode())?;
+        self.inner.transmit(data)
+    }
+
+    fn receive(&mut self, buf: &mut [u8]) -> Result<usize, PacketNetError> {
+        self.inner.receive(buf)
+    }
+
+    fn has_pending(&self) -> bool {
+        self.inner.has_pending()
+    }
+
+    fn mtu(&self) -> u32 {
+        self.inner.mtu()
+    }
+
+    fn mode(&self) -> PacketMode {
+        self.inner.mode()
+    }
+
+    fn poll(&mut self) -> usize {
+        self.inner.poll()
+    }
+}
+
+// ================================================================
 // Tests
 // ================================================================
 
@@ -190,6 +252,52 @@ mod tests {
     #[test]
     fn loopback_tun_mode() {
         let net = LoopbackPacketNet::new(PacketMode::Tun);
+        assert_eq!(net.mode(), PacketMode::Tun);
+        assert_eq!(net.mtu(), 1500);
+    }
+
+    #[test]
+    fn policy_allow_all_passes() {
+        let inner = Box::new(LoopbackPacketNet::new(PacketMode::Tap));
+        let mut net = PolicyPacketNet::allow_all(inner);
+        assert!(net.transmit(b"hello").is_ok());
+        assert!(net.has_pending());
+        let mut buf = [0u8; 100];
+        let n = net.receive(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"hello");
+    }
+
+    #[test]
+    fn policy_deny_all_blocks() {
+        let inner = Box::new(LoopbackPacketNet::new(PacketMode::Tap));
+        let mut net = PolicyPacketNet::deny_all(inner);
+        assert_eq!(net.transmit(b"hello"), Err(PacketNetError::PermissionDenied));
+        assert!(!net.has_pending());
+    }
+
+    #[test]
+    fn policy_custom_check() {
+        let inner = Box::new(LoopbackPacketNet::new(PacketMode::Tun));
+        // Only allow packets starting with 0x45 (IPv4)
+        let check: PolicyCheck = Box::new(|data, _mode| {
+            if !data.is_empty() && data[0] == 0x45 {
+                Ok(())
+            } else {
+                Err(PacketNetError::PermissionDenied)
+            }
+        });
+        let mut net = PolicyPacketNet::new(inner, check);
+
+        // IPv4 packet passes
+        assert!(net.transmit(&[0x45, 0, 0, 20]).is_ok());
+        // Non-IPv4 blocked
+        assert_eq!(net.transmit(&[0x60, 0, 0, 0]), Err(PacketNetError::PermissionDenied));
+    }
+
+    #[test]
+    fn policy_preserves_mode_and_mtu() {
+        let inner = Box::new(LoopbackPacketNet::new(PacketMode::Tun));
+        let net = PolicyPacketNet::allow_all(inner);
         assert_eq!(net.mode(), PacketMode::Tun);
         assert_eq!(net.mtu(), 1500);
     }
