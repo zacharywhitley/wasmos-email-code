@@ -137,15 +137,18 @@ pub fn mark_pty_opened() {
     }
 }
 
-/// Check if all three conditions for Interactive are met.
+/// Check if conditions for Interactive are met.
+///
+/// Requires: PTY_OPENED + FIRST_OUTPUT (machine is producing output).
+/// Does NOT require FIRST_INPUT — that would create a deadlock since
+/// the input gate blocks delivery until Interactive is reached.
 fn check_interactive() {
     if FIRST_OUTPUT_SEEN.load(Ordering::Relaxed)
-        && FIRST_INPUT_SEEN.load(Ordering::Relaxed)
         && PTY_OPENED.load(Ordering::Relaxed)
     {
         let cur = current_state();
         if cur != ConsoleState::Interactive && cur != ConsoleState::Closed && cur != ConsoleState::Failed {
-            let _ = transition(ConsoleState::Interactive, "output + input + pty confirmed");
+            let _ = transition(ConsoleState::Interactive, "output + pty confirmed");
         }
     }
 }
@@ -519,10 +522,13 @@ mod tests {
         transition(ConsoleState::RuntimeStarting, "test").unwrap();
         transition(ConsoleState::StdioAttached, "test").unwrap();
         transition(ConsoleState::ProcessStarting, "test").unwrap();
-        // Mark all three conditions — should auto-transition
+        // Interactive requires PTY_OPENED + FIRST_OUTPUT (not FIRST_INPUT)
         mark_pty_opened(); // already at StdioAttached, won't double-emit
         PTY_OPENED.store(true, Ordering::Relaxed); // ensure set
         mark_first_output(10);
+        // Should be Interactive without needing first input
+        assert_eq!(current_state(), ConsoleState::Interactive);
+        // First input is recorded but not required for Interactive
         mark_first_input();
         assert_eq!(current_state(), ConsoleState::Interactive);
     }

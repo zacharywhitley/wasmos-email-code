@@ -228,10 +228,13 @@ echo "--- Step 6: Emit demo bundle ---"
 # Move snapshot into demo directory
 mv "$SNAP_DIR/$SNAPSHOT_ID" "$DEMO_DIR/snapshots/$SNAPSHOT_CLASS"
 
-# Copy virtio state file into snapshot directory if it exists
-if [ -f "$SNAPSHOT_DIR/virtio-state.json" ]; then
+# Virtio state is now co-located in the snapshot dir (same wasmtime run).
+# Fall back to root-level file for backward compat with older snapshots.
+if [ -f "$DEMO_DIR/snapshots/$SNAPSHOT_CLASS/virtio-state.json" ]; then
+    echo "  virtio-state: co-located (same run)"
+elif [ -f "$SNAPSHOT_DIR/virtio-state.json" ]; then
     cp "$SNAPSHOT_DIR/virtio-state.json" "$DEMO_DIR/snapshots/$SNAPSHOT_CLASS/virtio-state.json"
-    echo "  virtio-state: copied"
+    echo "  virtio-state: copied from root (legacy)"
 fi
 
 # Copy base artifacts needed for cold boot.

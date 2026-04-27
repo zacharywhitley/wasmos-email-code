@@ -287,6 +287,70 @@ impl NetworkPolicy {
     }
 }
 
+impl NetworkPolicy {
+    /// Build a PacketNet policy check function from this policy.
+    ///
+    /// The returned closure checks destination IP of each transmitted
+    /// packet against the policy's TUN CIDRs and ICMP/DNS flags.
+    pub fn to_packet_check(&self) -> v86_devices::packet_net::PolicyCheck {
+        let tun_cidrs = self.tun_cidrs.clone();
+        let allow_icmp = self.allow_icmp;
+        let allow_dns = self.allow_dns;
+        let policy = self.clone();
+
+        Box::new(move |data: &[u8], mode: v86_devices::packet_net::PacketMode| {
+            use v86_devices::packet_net::{PacketMode, PacketNetError};
+            match mode {
+                PacketMode::Tun => {
+                    // Extract destination IP from IPv4 header
+                    if data.len() < 20 {
+                        return Err(PacketNetError::PermissionDenied);
+                    }
+                    let dst_ip: [u8; 4] = [data[16], data[17], data[18], data[19]];
+                    let protocol = data[9];
+
+                    // Check ICMP (protocol 1)
+                    if protocol == 1 && !allow_icmp {
+                        return Err(PacketNetError::PermissionDenied);
+                    }
+                    // Check DNS (UDP port 53)
+                    if protocol == 17 && data.len() >= 24 && allow_dns {
+                        let dst_port = u16::from_be_bytes([data[22], data[23]]);
+                        if dst_port == 53 {
+                            return Ok(());
+                        }
+                    }
+                    // Check against TUN CIDRs
+                    if policy.ip_allowed(dst_ip, &tun_cidrs) {
+                        Ok(())
+                    } else {
+                        Err(PacketNetError::PermissionDenied)
+                    }
+                }
+                PacketMode::Tap => {
+                    // TAP: extract IP from Ethernet frame (offset 14)
+                    if data.len() < 34 {
+                        return Err(PacketNetError::PermissionDenied);
+                    }
+                    let ethertype = u16::from_be_bytes([data[12], data[13]]);
+                    if ethertype == 0x0806 {
+                        return Ok(()); // Allow ARP
+                    }
+                    if ethertype != 0x0800 {
+                        return Err(PacketNetError::PermissionDenied);
+                    }
+                    let dst_ip: [u8; 4] = [data[30], data[31], data[32], data[33]];
+                    if policy.ip_allowed(dst_ip, &tun_cidrs) {
+                        Ok(())
+                    } else {
+                        Err(PacketNetError::PermissionDenied)
+                    }
+                }
+            }
+        })
+    }
+}
+
 fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
     let parts: Vec<&str> = s.split('.').collect();
     if parts.len() != 4 {

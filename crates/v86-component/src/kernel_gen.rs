@@ -790,6 +790,7 @@ pub fn all_named_profiles() -> Vec<KernelProfile> {
         network_profile(),
         agent_profile(),
         recovery_profile(),
+        dev_virtionet_profile(),
     ]
 }
 
@@ -862,6 +863,38 @@ pub fn recovery_profile() -> KernelProfile {
     }
 }
 
+/// Dev profile — agent + virtio-net paravirt NIC.
+/// For workloads that need kernel-level networking with better
+/// performance than NE2K (DMA vs port I/O).
+pub fn dev_virtionet_profile() -> KernelProfile {
+    KernelProfile {
+        name: "dev-virtionet".into(),
+        arch: "x86".into(),
+        boot_mode: BootMode::InitramfsAssisted,
+        device_surface: DeviceSurface {
+            serial_console: true,
+            block_ata: false,
+            pci: true,
+            network: NetworkSurface::VirtioNet,
+            virtio_fs: true,
+            framebuffer: false,
+        },
+        filesystem_support: FilesystemSupport {
+            ext4: false,
+            fat: false,
+            tmpfs: true,
+            proc: true,
+            sysfs: true,
+            devtmpfs: true,
+        },
+        networking: true,
+        modules: false,
+        debug: DebugLevel::Minimal,
+        optimization: OptimizationIntent::Balanced,
+        overrides: BTreeMap::new(),
+    }
+}
+
 // ----------------------------------------------------------------
 // Kernel Profile Catalog (standard profiles as references)
 // ----------------------------------------------------------------
@@ -901,6 +934,7 @@ pub fn profile_by_name(name: &str) -> Option<KernelProfile> {
         "kernel-agent" | "agent" => Some(agent_profile()),
         "kernel-dev" | "debug-direct-root" => Some(debug_direct_root()),
         "kernel-recovery" | "recovery" => Some(recovery_profile()),
+        "kernel-virtionet" | "dev-virtionet" => Some(dev_virtionet_profile()),
         _ => None,
     }
 }
@@ -917,6 +951,7 @@ pub fn kernel_catalog() -> Vec<KernelProfileRef> {
         ("kernel-agent", agent_profile()),
         ("kernel-dev", debug_direct_root()),
         ("kernel-recovery", recovery_profile()),
+        ("kernel-virtionet", dev_virtionet_profile()),
     ];
 
     profiles.into_iter().map(|(name, profile)| {
@@ -1281,7 +1316,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let results = materialize_all_fragments(&dir);
 
-        assert_eq!(results.len(), 6); // 6 named profiles
+        assert_eq!(results.len(), 7); // 7 named profiles
         for (name, path, hash) in &results {
             assert!(!name.is_empty());
             assert!(!hash.is_empty());

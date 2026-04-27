@@ -3500,9 +3500,10 @@ exec sh </dev/ttyS0 >/dev/ttyS0 2>&1\n";
                             trigger,
                         );
 
-                        // Save virtio device state alongside the snapshot
+                        // Save virtio device state — captured in same run as snapshot
                         let virtio_state = v86_devices::virtio::save_state();
                         let virtio_json = serde_json::to_string(&virtio_state).unwrap_or_default();
+                        // Write to root for backward compat
                         let _ = std::fs::write("/snapshots/virtio-state.json", &virtio_json);
                         eprintln!("v86 wasip2: saved virtio state ({} bytes, {} devices)",
                             virtio_json.len(), virtio_state.devices.len());
@@ -3518,6 +3519,16 @@ exec sh </dev/ttyS0 >/dev/ttyS0 2>&1\n";
                                 std::env::var("V86_SNAPSHOT_COMPRESS").is_ok(),
                             ) {
                                 Ok(snap_ref) => {
+                                    // Write virtio state INTO the snapshot directory
+                                    // so it's co-located with cpu/memory/devices
+                                    let snap_dir = format!(
+                                        "{}/{}/{}",
+                                        snapshot_root, machine_id, snap_ref.snapshot_id,
+                                    );
+                                    let _ = std::fs::write(
+                                        format!("{}/virtio-state.json", snap_dir),
+                                        &virtio_json,
+                                    );
                                     eprintln!(
                                         "v86 wasip2: runtime snapshot captured — id={} root={}",
                                         snap_ref.snapshot_id,
