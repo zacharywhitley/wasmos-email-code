@@ -104,10 +104,12 @@ pub struct DeviceSurface {
     pub serial_console: bool,
     /// Block storage (ATA/PATA).
     pub block_ata: bool,
-    /// PCI bus (needed for NE2K NIC, etc.).
+    /// PCI bus (needed for virtio, NE2K, etc.).
     pub pci: bool,
     /// NE2000 PCI NIC.
     pub ne2k_pci: bool,
+    /// Virtio-fs (FUSE over virtio — paravirt filesystem).
+    pub virtio_fs: bool,
     /// Framebuffer/VGA.
     pub framebuffer: bool,
 }
@@ -133,11 +135,12 @@ impl KernelProfile {
         lines.push(format!("  modules: {}", self.modules));
         lines.push(format!("  net:     {}", self.networking));
         lines.push(format!(
-            "  devices: serial={} ata={} pci={} ne2k={} fb={}",
+            "  devices: serial={} ata={} pci={} ne2k={} virtiofs={} fb={}",
             self.device_surface.serial_console,
             self.device_surface.block_ata,
             self.device_surface.pci,
             self.device_surface.ne2k_pci,
+            self.device_surface.virtio_fs,
             self.device_surface.framebuffer,
         ));
         lines.push(format!(
@@ -168,6 +171,7 @@ pub fn minimal_direct_root() -> KernelProfile {
             block_ata: false,
             pci: false,
             ne2k_pci: false,
+            virtio_fs: false,
             framebuffer: false,
         },
         filesystem_support: FilesystemSupport {
@@ -197,6 +201,7 @@ pub fn debug_direct_root() -> KernelProfile {
             block_ata: false,
             pci: false,
             ne2k_pci: false,
+            virtio_fs: false,
             framebuffer: false,
         },
         filesystem_support: FilesystemSupport {
@@ -226,6 +231,7 @@ pub fn storage_profile() -> KernelProfile {
             block_ata: true,
             pci: true,
             ne2k_pci: false,
+            virtio_fs: false,
             framebuffer: false,
         },
         filesystem_support: FilesystemSupport {
@@ -255,6 +261,7 @@ pub fn network_profile() -> KernelProfile {
             block_ata: true,
             pci: true,
             ne2k_pci: true,
+            virtio_fs: false,
             framebuffer: false,
         },
         filesystem_support: FilesystemSupport {
@@ -366,6 +373,16 @@ pub fn resolve_config_requirements(profile: &KernelProfile) -> BTreeMap<String, 
         config.insert("CONFIG_PCI".into(), "y".into());
     } else {
         set_unset(&mut config, "CONFIG_PCI");
+    }
+
+    // Virtio-fs (FUSE over virtio — paravirt filesystem)
+    if profile.device_surface.virtio_fs {
+        config.insert("CONFIG_PCI".into(), "y".into());
+        config.insert("CONFIG_VIRTIO".into(), "y".into());
+        config.insert("CONFIG_VIRTIO_PCI".into(), "y".into());
+        config.insert("CONFIG_VIRTIO_MENU".into(), "y".into());
+        config.insert("CONFIG_FUSE_FS".into(), "y".into());
+        config.insert("CONFIG_VIRTIO_FS".into(), "y".into());
     }
 
     // NE2K PCI NIC
@@ -562,11 +579,12 @@ pub fn build_artifact_metadata(
     // IPC is control-plane, not kernel
 
     let device_summary = format!(
-        "serial={} ata={} pci={} ne2k={} fb={}",
+        "serial={} ata={} pci={} ne2k={} virtiofs={} fb={}",
         profile.device_surface.serial_console,
         profile.device_surface.block_ata,
         profile.device_surface.pci,
         profile.device_surface.ne2k_pci,
+        profile.device_surface.virtio_fs,
         profile.device_surface.framebuffer,
     );
 
@@ -676,6 +694,8 @@ pub fn profile_from_resources(
         || resources.contains(&ResourceClass::Projection);
     let needs_pci = needs_block || needs_network;
 
+    let needs_virtiofs = resources.contains(&ResourceClass::Filesystem) && !needs_block;
+
     KernelProfile {
         name: name.into(),
         arch: "x86".into(),
@@ -683,8 +703,9 @@ pub fn profile_from_resources(
         device_surface: DeviceSurface {
             serial_console: true,
             block_ata: needs_block,
-            pci: needs_pci,
+            pci: needs_pci || needs_virtiofs,
             ne2k_pci: needs_network,
+            virtio_fs: needs_virtiofs,
             framebuffer: false,
         },
         filesystem_support: FilesystemSupport {
@@ -732,9 +753,10 @@ pub fn agent_profile() -> KernelProfile {
         boot_mode: BootMode::InitramfsAssisted,
         device_surface: DeviceSurface {
             serial_console: true,
-            block_ata: false, // no disk — virtiofs is the filesystem
-            pci: true,        // needed for virtio-pci
-            ne2k_pci: true,   // network for HTTP/fetch
+            block_ata: false,  // no disk — virtiofs is the filesystem
+            pci: true,         // needed for virtio-pci + ne2k
+            ne2k_pci: true,    // network for HTTP/fetch
+            virtio_fs: true,   // paravirt filesystem
             framebuffer: false,
         },
         filesystem_support: FilesystemSupport {
@@ -749,16 +771,7 @@ pub fn agent_profile() -> KernelProfile {
         modules: false,
         debug: DebugLevel::None,
         optimization: OptimizationIntent::Size,
-        overrides: {
-            let mut m = BTreeMap::new();
-            // Virtio-fs requires FUSE + VIRTIO_FS + VIRTIO_PCI
-            m.insert("CONFIG_VIRTIO".into(), "y".into());
-            m.insert("CONFIG_VIRTIO_PCI".into(), "y".into());
-            m.insert("CONFIG_VIRTIO_MENU".into(), "y".into());
-            m.insert("CONFIG_FUSE_FS".into(), "y".into());
-            m.insert("CONFIG_VIRTIO_FS".into(), "y".into());
-            m
-        },
+        overrides: BTreeMap::new(),
     }
 }
 
@@ -773,6 +786,7 @@ pub fn recovery_profile() -> KernelProfile {
             block_ata: true,  // needs disk access for recovery
             pci: true,
             ne2k_pci: false,
+            virtio_fs: false,
             framebuffer: false,
         },
         filesystem_support: FilesystemSupport {
