@@ -193,6 +193,20 @@ export function sendInput(id, data) {
   const session = sessions.get(id)
   if (!session || session.state !== 'running') return
 
+  // C1: Defense-in-depth — buffer input until console is interactive.
+  // Backend gate is authoritative; this prevents unnecessary SAB writes.
+  if (session.consoleState !== 'interactive') {
+    if (!session._pendingInput) session._pendingInput = []
+    session._pendingInput.push(data)
+    return
+  }
+  // Flush any pending pre-Interactive input
+  if (session._pendingInput?.length) {
+    const pending = session._pendingInput
+    session._pendingInput = []
+    for (const p of pending) sendInput(id, p)
+  }
+
   const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data
 
   if (session.stdinRing) {

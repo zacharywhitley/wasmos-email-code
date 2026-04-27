@@ -1171,6 +1171,8 @@ fn run_v86() {
     // fidelity gate path — a restored machine must be indistinguishable
     // from the pre-snapshot machine.
     if let Ok(restore_ref) = std::env::var("V86_RESTORE_SNAPSHOT") {
+        // C1: Transition to Hydrating for snapshot restore path
+        let _ = console::transition(console::ConsoleState::Hydrating, "snapshot restore");
         let mut timer = restore_timing::RestoreTimer::new();
 
         timer.begin("env-resolve");
@@ -4491,6 +4493,24 @@ fn poll_stdin() {
             }
             // C0: Mark first input accepted
             console::mark_first_input();
+            // C1: Gate input on console Interactive state.
+            // Buffer pre-Interactive bytes and flush when ready.
+            static STDIN_GATE_BUF: std::sync::Mutex<Vec<u8>> =
+                std::sync::Mutex::new(Vec::new());
+            if !console::is_input_allowed() {
+                STDIN_GATE_BUF.lock().unwrap().extend_from_slice(&real);
+                return;
+            }
+            // Flush any buffered pre-Interactive input first
+            let mut pending = STDIN_GATE_BUF.lock().unwrap();
+            if !pending.is_empty() {
+                let flushed = std::mem::take(&mut *pending);
+                drop(pending);
+                v86_devices::uart::push_rx(&flushed);
+                v86_devices::virtio::console_push_rx(&flushed);
+            } else {
+                drop(pending);
+            }
             v86_devices::uart::push_rx(&real);
             v86_devices::virtio::console_push_rx(&real);
         }
