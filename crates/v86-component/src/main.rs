@@ -1472,6 +1472,13 @@ fn run_v86() {
         set_stdin_nonblocking();
         timer.end();
 
+        // Re-initialize virtio devices on restore (host-side state is lost).
+        v86_devices::virtio::init();
+        let workspace_dir = std::env::var("V86_WORKSPACE").unwrap_or_else(|_| "/workspace".into());
+        let _ = std::fs::create_dir_all(&workspace_dir);
+        v86_devices::virtio::init_fs(&workspace_dir);
+        eprintln!("v86 restore: virtio-fs workspace at {}", workspace_dir);
+
         // S1.3: Re-install IDE disk on restore.
         // When V86_DISK is set, use the external disk file instead of
         // the snapshot's disk overlay. Set V86_SKIP_DISK_OVERLAY=1 so
