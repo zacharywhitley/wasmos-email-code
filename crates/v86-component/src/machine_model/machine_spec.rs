@@ -33,6 +33,12 @@ pub struct MachineSpec {
     /// Capability profile governing what this machine can do.
     pub capability_profile: CapabilityProfile,
 
+    /// Kernel profile from the standard catalog (infrastructure, not identity).
+    /// When present, declares what kind of kernel the machine needs.
+    /// The actual kernel binary is resolved from the catalog or from kernel_ref.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kernel_profile: Option<crate::kernel_gen::KernelProfileRef>,
+
     /// Kernel reference (bzImage).
     pub kernel_ref: ArtifactRef,
     /// Root filesystem / initrd reference.
@@ -338,6 +344,7 @@ pub fn minimal_spec(name: &str, kernel_digest: &str) -> MachineSpec {
             memory_bytes: 64 * 1024 * 1024,
             cpus: 1,
         },
+        kernel_profile: None,
         kernel_ref: artifact_ref(kernel_digest, 4_000_000, MEDIA_BZIMAGE),
         rootfs_ref: None,
         disk_refs: Vec::new(),

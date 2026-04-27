@@ -498,6 +498,7 @@ mod tests {
                 memory_bytes: 64 * 1024 * 1024,
                 cpus: 1,
             },
+            kernel_profile: None,
             kernel_ref: artifact_ref(&kernel_digest, kernel_data.len() as u64, MEDIA_BZIMAGE),
             rootfs_ref: Some(artifact_ref(&rootfs_digest, rootfs_data.len() as u64, MEDIA_INITRD)),
             disk_refs: Vec::new(),

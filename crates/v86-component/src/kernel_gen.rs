@@ -714,7 +714,149 @@ pub fn all_named_profiles() -> Vec<KernelProfile> {
         debug_direct_root(),
         storage_profile(),
         network_profile(),
+        agent_profile(),
+        recovery_profile(),
     ]
+}
+
+// ----------------------------------------------------------------
+// Additional standard profiles
+// ----------------------------------------------------------------
+
+/// Agent profile — filesystem + network + virtio-fs workspace.
+/// The standard workload kernel for agent execution.
+pub fn agent_profile() -> KernelProfile {
+    KernelProfile {
+        name: "agent".into(),
+        arch: "x86".into(),
+        boot_mode: BootMode::InitramfsAssisted,
+        device_surface: DeviceSurface {
+            serial_console: true,
+            block_ata: false, // no disk — virtiofs is the filesystem
+            pci: true,        // needed for virtio-pci
+            ne2k_pci: true,   // network for HTTP/fetch
+            framebuffer: false,
+        },
+        filesystem_support: FilesystemSupport {
+            ext4: false,
+            fat: false,
+            tmpfs: true,
+            proc: true,
+            sysfs: true,
+            devtmpfs: true,
+        },
+        networking: true,
+        modules: false,
+        debug: DebugLevel::None,
+        optimization: OptimizationIntent::Size,
+        overrides: {
+            let mut m = BTreeMap::new();
+            // Virtio-fs requires FUSE + VIRTIO_FS + VIRTIO_PCI
+            m.insert("CONFIG_VIRTIO".into(), "y".into());
+            m.insert("CONFIG_VIRTIO_PCI".into(), "y".into());
+            m.insert("CONFIG_VIRTIO_MENU".into(), "y".into());
+            m.insert("CONFIG_FUSE_FS".into(), "y".into());
+            m.insert("CONFIG_VIRTIO_FS".into(), "y".into());
+            m
+        },
+    }
+}
+
+/// Recovery profile — minimal + restore/verify/inspect.
+pub fn recovery_profile() -> KernelProfile {
+    KernelProfile {
+        name: "recovery".into(),
+        arch: "x86".into(),
+        boot_mode: BootMode::InitramfsAssisted,
+        device_surface: DeviceSurface {
+            serial_console: true,
+            block_ata: true,  // needs disk access for recovery
+            pci: true,
+            ne2k_pci: false,
+            framebuffer: false,
+        },
+        filesystem_support: FilesystemSupport {
+            ext4: true,
+            fat: false,
+            tmpfs: true,
+            proc: true,
+            sysfs: true,
+            devtmpfs: true,
+        },
+        networking: false,
+        modules: false,
+        debug: DebugLevel::Minimal,
+        optimization: OptimizationIntent::Balanced,
+        overrides: BTreeMap::new(),
+    }
+}
+
+// ----------------------------------------------------------------
+// Kernel Profile Catalog (standard profiles as references)
+// ----------------------------------------------------------------
+
+/// A reference to a standard kernel profile in the catalog.
+///
+/// This is what MachineSpec uses to declare which kind of kernel
+/// the machine needs — without embedding the raw kernel binary.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct KernelProfileRef {
+    /// Profile name from the standard catalog.
+    pub profile_name: String,
+    /// Profile version (bumped when the profile's config changes).
+    pub profile_version: u32,
+    /// Hash of the resolved config requirements (deterministic).
+    pub config_hash: String,
+    /// Resolved artifact reference (if available).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_ref: Option<crate::machine_model::artifact_ref::ArtifactRef>,
+}
+
+impl KernelProfileRef {
+    /// Look up the KernelProfile for this ref from the catalog.
+    pub fn resolve_profile(&self) -> Option<KernelProfile> {
+        kernel_catalog().into_iter()
+            .find(|r| r.profile_name == self.profile_name)
+            .and_then(|_| profile_by_name(&self.profile_name))
+    }
+}
+
+/// Get a KernelProfile by name.
+pub fn profile_by_name(name: &str) -> Option<KernelProfile> {
+    match name {
+        "kernel-minimal" | "minimal-direct-root" => Some(minimal_direct_root()),
+        "kernel-storage" | "storage" => Some(storage_profile()),
+        "kernel-network" | "network" => Some(network_profile()),
+        "kernel-agent" | "agent" => Some(agent_profile()),
+        "kernel-dev" | "debug-direct-root" => Some(debug_direct_root()),
+        "kernel-recovery" | "recovery" => Some(recovery_profile()),
+        _ => None,
+    }
+}
+
+/// The standard kernel profile catalog.
+///
+/// Returns references to all 6 standard profiles with their
+/// config hashes. These are infrastructure, not identity.
+pub fn kernel_catalog() -> Vec<KernelProfileRef> {
+    let profiles = vec![
+        ("kernel-minimal", minimal_direct_root()),
+        ("kernel-storage", storage_profile()),
+        ("kernel-network", network_profile()),
+        ("kernel-agent", agent_profile()),
+        ("kernel-dev", debug_direct_root()),
+        ("kernel-recovery", recovery_profile()),
+    ];
+
+    profiles.into_iter().map(|(name, profile)| {
+        let (_, config_hash) = generate_profile_fragment(&profile);
+        KernelProfileRef {
+            profile_name: name.into(),
+            profile_version: 1,
+            config_hash,
+            artifact_ref: None,
+        }
+    }).collect()
 }
 
 /// Generate fragment for a named profile and return (profile, fragment, config_hash).
@@ -1066,7 +1208,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let results = materialize_all_fragments(&dir);
 
-        assert_eq!(results.len(), 4); // 4 named profiles
+        assert_eq!(results.len(), 6); // 6 named profiles
         for (name, path, hash) in &results {
             assert!(!name.is_empty());
             assert!(!hash.is_empty());

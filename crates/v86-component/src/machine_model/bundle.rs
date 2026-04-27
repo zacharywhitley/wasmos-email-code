@@ -418,6 +418,7 @@ mod tests {
                 memory_bytes: 64 * 1024 * 1024,
                 cpus: 1,
             },
+            kernel_profile: None,
             kernel_ref,
             rootfs_ref: Some(rootfs_ref),
             disk_refs: Vec::new(),
