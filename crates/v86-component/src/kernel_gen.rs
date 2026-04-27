@@ -106,12 +106,42 @@ pub struct DeviceSurface {
     pub block_ata: bool,
     /// PCI bus (needed for virtio, NE2K, etc.).
     pub pci: bool,
-    /// NE2000 PCI NIC.
-    pub ne2k_pci: bool,
+    /// Network attachment model.
+    #[serde(default)]
+    pub network: NetworkSurface,
     /// Virtio-fs (FUSE over virtio — paravirt filesystem).
     pub virtio_fs: bool,
     /// Framebuffer/VGA.
     pub framebuffer: bool,
+}
+
+/// Network device surface — how the kernel accesses the network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NetworkSurface {
+    /// No kernel NIC — guest has no network device.
+    #[default]
+    None,
+    /// Legacy: NE2000 PCI NIC emulation (full Ethernet, ne2k-pci driver).
+    Ne2kPci,
+    /// Paravirt: virtio-net device (kernel needs virtio-net driver).
+    VirtioNet,
+    /// Direct: TUN/TAP packet-net attachment (future kernel driver).
+    PacketNet,
+    /// No kernel NIC — apps use WASI sockets directly (no guest networking).
+    WasiOnly,
+}
+
+impl NetworkSurface {
+    /// Whether this surface requires kernel networking support.
+    pub fn needs_kernel_net(&self) -> bool {
+        matches!(self, Self::Ne2kPci | Self::VirtioNet | Self::PacketNet)
+    }
+
+    /// Whether this surface requires PCI.
+    pub fn needs_pci(&self) -> bool {
+        matches!(self, Self::Ne2kPci | Self::VirtioNet)
+    }
 }
 
 /// Required filesystem support.
@@ -135,11 +165,11 @@ impl KernelProfile {
         lines.push(format!("  modules: {}", self.modules));
         lines.push(format!("  net:     {}", self.networking));
         lines.push(format!(
-            "  devices: serial={} ata={} pci={} ne2k={} virtiofs={} fb={}",
+            "  devices: serial={} ata={} pci={} net={:?} virtiofs={} fb={}",
             self.device_surface.serial_console,
             self.device_surface.block_ata,
             self.device_surface.pci,
-            self.device_surface.ne2k_pci,
+            self.device_surface.network,
             self.device_surface.virtio_fs,
             self.device_surface.framebuffer,
         ));
@@ -170,7 +200,7 @@ pub fn minimal_direct_root() -> KernelProfile {
             serial_console: true,
             block_ata: false,
             pci: false,
-            ne2k_pci: false,
+            network: NetworkSurface::None,
             virtio_fs: false,
             framebuffer: false,
         },
@@ -200,7 +230,7 @@ pub fn debug_direct_root() -> KernelProfile {
             serial_console: true,
             block_ata: false,
             pci: false,
-            ne2k_pci: false,
+            network: NetworkSurface::None,
             virtio_fs: false,
             framebuffer: false,
         },
@@ -230,7 +260,7 @@ pub fn storage_profile() -> KernelProfile {
             serial_console: true,
             block_ata: true,
             pci: true,
-            ne2k_pci: false,
+            network: NetworkSurface::None,
             virtio_fs: false,
             framebuffer: false,
         },
@@ -260,7 +290,7 @@ pub fn network_profile() -> KernelProfile {
             serial_console: true,
             block_ata: true,
             pci: true,
-            ne2k_pci: true,
+            network: NetworkSurface::Ne2kPci,
             virtio_fs: false,
             framebuffer: false,
         },
@@ -385,17 +415,32 @@ pub fn resolve_config_requirements(profile: &KernelProfile) -> BTreeMap<String, 
         config.insert("CONFIG_VIRTIO_FS".into(), "y".into());
     }
 
-    // NE2K PCI NIC
-    // Dependency chain: NETDEVICES → ETHERNET → NET_VENDOR_NATSEMI
-    //   → NET_VENDOR_8390 → NE2K_PCI (+ depends on PCI)
-    if profile.device_surface.ne2k_pci {
-        config.insert("CONFIG_PCI".into(), "y".into());
-        config.insert("CONFIG_NET".into(), "y".into());
-        config.insert("CONFIG_NETDEVICES".into(), "y".into());
-        config.insert("CONFIG_ETHERNET".into(), "y".into());
-        config.insert("CONFIG_NET_VENDOR_NATSEMI".into(), "y".into());
-        config.insert("CONFIG_NET_VENDOR_8390".into(), "y".into());
-        config.insert("CONFIG_NE2K_PCI".into(), "y".into());
+    // Network device surface
+    match profile.device_surface.network {
+        NetworkSurface::Ne2kPci => {
+            // NE2K PCI NIC
+            // Dependency chain: NETDEVICES → ETHERNET → NET_VENDOR_NATSEMI
+            //   → NET_VENDOR_8390 → NE2K_PCI (+ depends on PCI)
+            config.insert("CONFIG_PCI".into(), "y".into());
+            config.insert("CONFIG_NET".into(), "y".into());
+            config.insert("CONFIG_NETDEVICES".into(), "y".into());
+            config.insert("CONFIG_ETHERNET".into(), "y".into());
+            config.insert("CONFIG_NET_VENDOR_NATSEMI".into(), "y".into());
+            config.insert("CONFIG_NET_VENDOR_8390".into(), "y".into());
+            config.insert("CONFIG_NE2K_PCI".into(), "y".into());
+        }
+        NetworkSurface::VirtioNet => {
+            // Virtio-net paravirt NIC
+            config.insert("CONFIG_PCI".into(), "y".into());
+            config.insert("CONFIG_NET".into(), "y".into());
+            config.insert("CONFIG_NETDEVICES".into(), "y".into());
+            config.insert("CONFIG_VIRTIO".into(), "y".into());
+            config.insert("CONFIG_VIRTIO_PCI".into(), "y".into());
+            config.insert("CONFIG_VIRTIO_NET".into(), "y".into());
+        }
+        NetworkSurface::PacketNet | NetworkSurface::WasiOnly | NetworkSurface::None => {
+            // No kernel NIC driver needed
+        }
     }
 
     // Framebuffer
@@ -579,11 +624,11 @@ pub fn build_artifact_metadata(
     // IPC is control-plane, not kernel
 
     let device_summary = format!(
-        "serial={} ata={} pci={} ne2k={} virtiofs={} fb={}",
+        "serial={} ata={} pci={} net={:?} virtiofs={} fb={}",
         profile.device_surface.serial_console,
         profile.device_surface.block_ata,
         profile.device_surface.pci,
-        profile.device_surface.ne2k_pci,
+        profile.device_surface.network,
         profile.device_surface.virtio_fs,
         profile.device_surface.framebuffer,
     );
@@ -704,7 +749,7 @@ pub fn profile_from_resources(
             serial_console: true,
             block_ata: needs_block,
             pci: needs_pci || needs_virtiofs,
-            ne2k_pci: needs_network,
+            network: if needs_network { NetworkSurface::Ne2kPci } else { NetworkSurface::None },
             virtio_fs: needs_virtiofs,
             framebuffer: false,
         },
@@ -755,7 +800,7 @@ pub fn agent_profile() -> KernelProfile {
             serial_console: true,
             block_ata: false,  // no disk — virtiofs is the filesystem
             pci: true,         // needed for virtio-pci + ne2k
-            ne2k_pci: true,    // network for HTTP/fetch
+            network: NetworkSurface::Ne2kPci,  // network for HTTP/fetch
             virtio_fs: true,   // paravirt filesystem
             framebuffer: false,
         },
@@ -785,7 +830,7 @@ pub fn recovery_profile() -> KernelProfile {
             serial_console: true,
             block_ata: true,  // needs disk access for recovery
             pci: true,
-            ne2k_pci: false,
+            network: NetworkSurface::None,
             virtio_fs: false,
             framebuffer: false,
         },
@@ -952,7 +997,7 @@ mod tests {
     #[test]
     fn network_profile_has_ne2k_and_net() {
         let p = network_profile();
-        assert!(p.device_surface.ne2k_pci);
+        assert_eq!(p.device_surface.network, NetworkSurface::Ne2kPci);
         assert!(p.networking);
         assert!(p.device_surface.block_ata);
     }
@@ -1156,7 +1201,7 @@ mod tests {
     #[test]
     fn profile_from_network_resources() {
         let p = profile_from_resources("test", &[ResourceClass::Network]);
-        assert!(p.device_surface.ne2k_pci);
+        assert_eq!(p.device_surface.network, NetworkSurface::Ne2kPci);
         assert!(p.networking);
     }
 
@@ -1164,7 +1209,7 @@ mod tests {
     fn profile_from_projection_enables_network() {
         let p = profile_from_resources("test", &[ResourceClass::Projection]);
         assert!(p.networking);
-        assert!(p.device_surface.ne2k_pci);
+        assert_eq!(p.device_surface.network, NetworkSurface::Ne2kPci);
     }
 
     #[test]
@@ -1183,6 +1228,7 @@ mod tests {
         let explain = p.explain();
         assert!(explain.contains("storage"));
         assert!(explain.contains("ata=true"));
+        assert!(explain.contains("net=None"));
         assert!(explain.contains("ext4=true"));
     }
 
@@ -1196,6 +1242,7 @@ mod tests {
         assert!(explain.contains("network"));
         assert!(explain.contains("6.8.12"));
         assert!(explain.contains("net:       true"));
+        assert!(explain.contains("net=Ne2kPci"));
     }
 
     // -- K2: Fragment materialization --
