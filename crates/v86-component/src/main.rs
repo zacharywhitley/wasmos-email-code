@@ -501,6 +501,8 @@ fn run_v86() {
     // Holds the NetworkDataPlane for the NE2000 when it is present.
     // Populated by attach_ne2k_contract in linux / netboot modes.
     let mut ne2k_data_plane: Option<Box<dyn device::NetworkDataPlane>> = None;
+    // WireGuard VPN tunnel (optional, activated by V86_WG_PRIVATE_KEY).
+    let mut wireguard_net: Option<v86_devices::net_bridge::wireguard_adapter::WireguardPacketNet> = None;
 
     let mode = std::env::var("V86_MODE").unwrap_or_else(|_| "seabios".to_string());
     eprintln!("v86 wasip2: V86_MODE={}", mode);
@@ -2501,6 +2503,52 @@ fn run_v86() {
                 ne2k_data_plane = Some(attach_ne2k_contract(&mut contract_registry));
             }
 
+            // WireGuard VPN attachment (optional).
+            // V86_WG_PRIVATE_KEY=hex-encoded-32-bytes enables WireGuard.
+            // V86_WG_PEER_PUBKEY + V86_WG_ENDPOINT + V86_WG_ALLOWED_IPS configure the peer.
+            if let Ok(key_hex) = std::env::var("V86_WG_PRIVATE_KEY") {
+                if let Some(key) = hex_decode_32(&key_hex) {
+                    let mut wg = v86_devices::net_bridge::wireguard_adapter::WireguardPacketNet::new(key);
+                    eprintln!("wireguard: tunnel created (pubkey={})", hex::encode(wg.public_key()));
+
+                    // Add peer if configured
+                    if let Ok(peer_pub_hex) = std::env::var("V86_WG_PEER_PUBKEY") {
+                        if let Some(peer_pub) = hex_decode_32(&peer_pub_hex) {
+                            let endpoint = std::env::var("V86_WG_ENDPOINT").ok();
+                            let allowed_ips_str = std::env::var("V86_WG_ALLOWED_IPS")
+                                .unwrap_or_else(|_| "0.0.0.0/0".into());
+                            let allowed_ips: Vec<wireguard_core::AllowedIp> = allowed_ips_str
+                                .split(',')
+                                .filter_map(|cidr| {
+                                    let parts: Vec<&str> = cidr.trim().split('/').collect();
+                                    if parts.len() != 2 { return None; }
+                                    let addr: Vec<u8> = parts[0].split('.')
+                                        .filter_map(|o| o.parse().ok())
+                                        .collect();
+                                    if addr.len() != 4 { return None; }
+                                    let prefix_len: u8 = parts[1].parse().ok()?;
+                                    Some(wireguard_core::AllowedIp { addr, prefix_len })
+                                })
+                                .collect();
+
+                            let config = v86_devices::net_bridge::wireguard_adapter::WgPeerConfig {
+                                public_key: peer_pub,
+                                preshared_key: None,
+                                allowed_ips,
+                                endpoint,
+                                keepalive: std::env::var("V86_WG_KEEPALIVE")
+                                    .ok().and_then(|s| s.parse().ok()).unwrap_or(25),
+                            };
+                            match wg.add_peer(&config) {
+                                Ok(idx) => eprintln!("wireguard: peer {} added", idx),
+                                Err(e) => eprintln!("wireguard: add_peer failed: {}", e),
+                            }
+                        }
+                    }
+                    wireguard_net = Some(wg);
+                }
+            }
+
             // Virtio devices: console, net, filesystem
             v86_devices::virtio::init();
             let workspace_dir = std::env::var("V86_WORKSPACE").unwrap_or_else(|_| "/workspace".into());
@@ -3452,6 +3500,10 @@ exec sh </dev/ttyS0 >/dev/ttyS0 2>&1\n";
                 }
             }
             v86_devices::tick_virtio(memory::mem8);
+            // WireGuard tick: drive tunnel I/O (keepalives, handshakes, packet relay)
+            if let Some(ref mut wg) = wireguard_net {
+                v86_devices::net_bridge::wireguard_host::tick_wireguard(wg);
+            }
             poll_stdin();
 
             // Drain UART TX and write to stdout (guest serial output).
@@ -3881,6 +3933,14 @@ unsafe fn dump_cpu_state() {
         }
         eprintln!();
     }
+}
+
+fn hex_decode_32(hex: &str) -> Option<[u8; 32]> {
+    let bytes = hex::decode(hex.trim()).ok()?;
+    if bytes.len() != 32 { return None; }
+    let mut arr = [0u8; 32];
+    arr.copy_from_slice(&bytes);
+    Some(arr)
 }
 
 fn env_or(key: &str, default: &str) -> String {
