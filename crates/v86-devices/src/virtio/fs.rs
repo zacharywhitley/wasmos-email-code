@@ -895,3 +895,218 @@ fn append_dirent(buf: &mut Vec<u8>, ino: u64, off: u64, typ: u32, name: &str) {
     let pad = (8 - (name_bytes.len() % 8)) % 8;
     buf.extend(std::iter::repeat(0u8).take(pad));
 }
+
+// ================================================================
+// Tests — virtio-fs FUSE protocol e2e
+// ================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a FUSE request with the given opcode, nodeid, and body.
+    fn fuse_request(opcode: u32, unique: u64, nodeid: u64, body: &[u8]) -> Vec<u8> {
+        let header = FuseInHeader {
+            len: (std::mem::size_of::<FuseInHeader>() + body.len()) as u32,
+            opcode,
+            unique,
+            nodeid,
+            uid: 0,
+            gid: 0,
+            pid: 1,
+            _padding: 0,
+        };
+        let mut buf = Vec::new();
+        buf.extend_from_slice(as_bytes(&header));
+        buf.extend_from_slice(body);
+        buf
+    }
+
+    /// Extract the error field from a FUSE response.
+    fn response_error(resp: &[u8]) -> i32 {
+        if resp.len() < std::mem::size_of::<FuseOutHeader>() {
+            return -999;
+        }
+        let header: FuseOutHeader = unsafe {
+            std::ptr::read(resp.as_ptr() as *const FuseOutHeader)
+        };
+        header.error
+    }
+
+    #[test]
+    fn fuse_init_succeeds() {
+        let dir = std::env::temp_dir().join("v86-fs-test-init");
+        let _ = std::fs::create_dir_all(&dir);
+        let mut fs = VirtioFs::new(12, "test", dir.to_str().unwrap());
+
+        let init_body = FuseInitIn {
+            major: 7,
+            minor: 31,
+            max_readahead: 65536,
+            flags: 0,
+        };
+        let req = fuse_request(FUSE_INIT, 1, 0, as_bytes(&init_body));
+        let resp = fs.handle_fuse_request(&req);
+        assert_eq!(response_error(&resp), 0, "INIT should succeed");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fuse_create_write_read_roundtrip() {
+        let dir = std::env::temp_dir().join("v86-fs-test-roundtrip");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let mut fs = VirtioFs::new(12, "test", dir.to_str().unwrap());
+
+        // INIT
+        let init_body = FuseInitIn {
+            major: 7, minor: 31, max_readahead: 65536, flags: 0,
+        };
+        fs.handle_fuse_request(&fuse_request(FUSE_INIT, 1, 0, as_bytes(&init_body)));
+
+        // CREATE "hello.txt" in root (nodeid=1)
+        // FUSE_CREATE body: FuseCreateIn { flags, mode, umask, open_flags }
+        // followed by null-terminated filename
+        let mut create_body = Vec::new();
+        create_body.extend_from_slice(&0u32.to_le_bytes()); // flags (O_WRONLY)
+        create_body.extend_from_slice(&0o644u32.to_le_bytes()); // mode
+        create_body.extend_from_slice(&0u32.to_le_bytes()); // umask
+        create_body.extend_from_slice(&0u32.to_le_bytes()); // open_flags
+        create_body.extend_from_slice(b"hello.txt\0");
+        let resp = fs.handle_fuse_request(&fuse_request(FUSE_CREATE, 2, 1, &create_body));
+        assert_eq!(response_error(&resp), 0, "CREATE should succeed");
+
+        // Extract file handle (fh) from CREATE response
+        // Response: FuseOutHeader(16) + FuseEntryOut(128) + FuseOpenOut(16)
+        let header_size = std::mem::size_of::<FuseOutHeader>();
+        // FuseEntryOut is 128 bytes, FuseOpenOut starts at offset 144
+        // fh is at FuseOpenOut offset 0 (u64)
+        let fh_offset = header_size + 128; // after FuseOutHeader + FuseEntryOut
+        let fh = if resp.len() >= fh_offset + 8 {
+            u64::from_le_bytes(resp[fh_offset..fh_offset+8].try_into().unwrap())
+        } else {
+            panic!("CREATE response too short: {} bytes", resp.len());
+        };
+
+        // Also extract nodeid from FuseEntryOut (first 8 bytes after header)
+        let file_nodeid = u64::from_le_bytes(
+            resp[header_size..header_size+8].try_into().unwrap()
+        );
+
+        // WRITE "Hello, virtio-fs!" to the file
+        let write_data = b"Hello, virtio-fs!";
+        let mut write_body = Vec::new();
+        write_body.extend_from_slice(&fh.to_le_bytes()); // fh
+        write_body.extend_from_slice(&0u64.to_le_bytes()); // offset
+        write_body.extend_from_slice(&(write_data.len() as u32).to_le_bytes()); // size
+        write_body.extend_from_slice(&0u32.to_le_bytes()); // write_flags
+        write_body.extend_from_slice(&0u64.to_le_bytes()); // lock_owner
+        write_body.extend_from_slice(&0u32.to_le_bytes()); // flags
+        write_body.extend_from_slice(&0u32.to_le_bytes()); // padding
+        write_body.extend_from_slice(write_data);
+        let resp = fs.handle_fuse_request(&fuse_request(FUSE_WRITE, 3, file_nodeid, &write_body));
+        assert_eq!(response_error(&resp), 0, "WRITE should succeed");
+
+        // Verify host file exists and has correct content
+        let host_path = dir.join("hello.txt");
+        assert!(host_path.exists(), "host file should exist");
+        let content = std::fs::read_to_string(&host_path).unwrap();
+        assert_eq!(content, "Hello, virtio-fs!");
+
+        // READ the file back through FUSE
+        let mut read_body = Vec::new();
+        read_body.extend_from_slice(&fh.to_le_bytes()); // fh
+        read_body.extend_from_slice(&0u64.to_le_bytes()); // offset
+        read_body.extend_from_slice(&4096u32.to_le_bytes()); // size
+        read_body.extend_from_slice(&0u32.to_le_bytes()); // read_flags
+        read_body.extend_from_slice(&0u64.to_le_bytes()); // lock_owner
+        read_body.extend_from_slice(&0u32.to_le_bytes()); // flags
+        read_body.extend_from_slice(&0u32.to_le_bytes()); // padding
+        let resp = fs.handle_fuse_request(&fuse_request(FUSE_READ, 4, file_nodeid, &read_body));
+        assert_eq!(response_error(&resp), 0, "READ should succeed");
+        // READ response: FuseOutHeader(16) + data
+        let read_data = &resp[std::mem::size_of::<FuseOutHeader>()..];
+        assert_eq!(read_data, b"Hello, virtio-fs!");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fuse_mkdir_and_lookup() {
+        let dir = std::env::temp_dir().join("v86-fs-test-mkdir");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let mut fs = VirtioFs::new(12, "test", dir.to_str().unwrap());
+
+        // INIT
+        let init_body = FuseInitIn {
+            major: 7, minor: 31, max_readahead: 65536, flags: 0,
+        };
+        fs.handle_fuse_request(&fuse_request(FUSE_INIT, 1, 0, as_bytes(&init_body)));
+
+        // MKDIR "subdir" in root
+        let mut mkdir_body = Vec::new();
+        mkdir_body.extend_from_slice(&0o755u32.to_le_bytes()); // mode
+        mkdir_body.extend_from_slice(&0u32.to_le_bytes()); // umask
+        mkdir_body.extend_from_slice(b"subdir\0");
+        let resp = fs.handle_fuse_request(&fuse_request(FUSE_MKDIR, 2, 1, &mkdir_body));
+        assert_eq!(response_error(&resp), 0, "MKDIR should succeed");
+        assert!(dir.join("subdir").is_dir(), "host directory should exist");
+
+        // LOOKUP "subdir" from root
+        let resp = fs.handle_fuse_request(&fuse_request(FUSE_LOOKUP, 3, 1, b"subdir\0"));
+        assert_eq!(response_error(&resp), 0, "LOOKUP should succeed");
+
+        // LOOKUP nonexistent
+        let resp = fs.handle_fuse_request(&fuse_request(FUSE_LOOKUP, 4, 1, b"nope\0"));
+        assert_ne!(response_error(&resp), 0, "LOOKUP of missing file should fail");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fuse_persistence_across_instances() {
+        // Simulate snapshot restore: create file with one VirtioFs instance,
+        // then create a NEW instance on the same directory and verify the
+        // file is still accessible through FUSE.
+        let dir = std::env::temp_dir().join("v86-fs-test-persist");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+
+        // Instance 1: create a file
+        {
+            let mut fs = VirtioFs::new(12, "test", dir.to_str().unwrap());
+            let init_body = FuseInitIn {
+                major: 7, minor: 31, max_readahead: 65536, flags: 0,
+            };
+            fs.handle_fuse_request(&fuse_request(FUSE_INIT, 1, 0, as_bytes(&init_body)));
+
+            let mut create_body = Vec::new();
+            create_body.extend_from_slice(&0u32.to_le_bytes());
+            create_body.extend_from_slice(&0o644u32.to_le_bytes());
+            create_body.extend_from_slice(&0u32.to_le_bytes());
+            create_body.extend_from_slice(&0u32.to_le_bytes());
+            create_body.extend_from_slice(b"persist.txt\0");
+            fs.handle_fuse_request(&fuse_request(FUSE_CREATE, 2, 1, &create_body));
+
+            // Write via host (simulating what virtio-fs does)
+            std::fs::write(dir.join("persist.txt"), "survived").unwrap();
+        }
+
+        // Instance 2: new VirtioFs on same directory (simulates restore)
+        {
+            let mut fs = VirtioFs::new(12, "test", dir.to_str().unwrap());
+            let init_body = FuseInitIn {
+                major: 7, minor: 31, max_readahead: 65536, flags: 0,
+            };
+            fs.handle_fuse_request(&fuse_request(FUSE_INIT, 1, 0, as_bytes(&init_body)));
+
+            // LOOKUP should find the file
+            let resp = fs.handle_fuse_request(&fuse_request(FUSE_LOOKUP, 2, 1, b"persist.txt\0"));
+            assert_eq!(response_error(&resp), 0, "file should survive instance restart");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
