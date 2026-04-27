@@ -301,4 +301,121 @@ mod tests {
         assert!(!tx.is_empty(), "should have handshake initiation");
         assert_eq!(tx[0].len(), 148, "handshake initiation is 148 bytes");
     }
+
+    #[test]
+    fn two_tunnel_handshake_and_data_transfer() {
+        use wireguard_core::x25519_dalek::{StaticSecret, PublicKey};
+
+        // Generate two keypairs
+        let priv_a = [1u8; 32]; // deterministic for test
+        let priv_b = [2u8; 32];
+        let pub_a = PublicKey::from(&StaticSecret::from(priv_a)).to_bytes();
+        let pub_b = PublicKey::from(&StaticSecret::from(priv_b)).to_bytes();
+
+        // Create two tunnels
+        let tunnel_a = Tunnel::new(priv_a);
+        let tunnel_b = Tunnel::new(priv_b);
+
+        // Set time on both
+        tunnel_a.set_time(1000);
+        tunnel_b.set_time(1000);
+
+        // Configure A → B peer
+        tunnel_a.add_peer(
+            pub_b,
+            None,
+            vec![AllowedIp { addr: vec![10, 0, 0, 2], prefix_len: 32 }],
+            Some("10.0.0.2:51820"),
+            0,
+        ).unwrap();
+
+        // Configure B → A peer
+        tunnel_b.add_peer(
+            pub_a,
+            None,
+            vec![AllowedIp { addr: vec![10, 0, 0, 1], prefix_len: 32 }],
+            Some("10.0.0.1:51820"),
+            0,
+        ).unwrap();
+
+        // Step 1: A sends an IP packet → triggers handshake initiation
+        let ip_packet = build_test_ip_packet([10, 0, 0, 1], [10, 0, 0, 2], b"hello wireguard");
+        let result_a = tunnel_a.handle_outgoing(&ip_packet);
+        let initiation = match result_a {
+            TunnResult::WriteToNetwork(pkt) => pkt,
+            TunnResult::Err(e) => panic!("A handle_outgoing failed: {}", e),
+            other => panic!("A handle_outgoing unexpected: {:?}", std::mem::discriminant(&other)),
+        };
+        assert_eq!(initiation.len(), 148, "handshake initiation is 148 bytes");
+
+        // Step 2: B receives initiation → produces response
+        tunnel_b.set_time(1001);
+        let result_b = tunnel_b.handle_incoming(&initiation);
+        let response = match result_b {
+            TunnResult::WriteToNetwork(pkt) => pkt,
+            TunnResult::Err(e) => panic!("B handle_incoming failed: {}", e),
+            other => panic!("B handle_incoming unexpected: {:?}", std::mem::discriminant(&other)),
+        };
+        assert_eq!(response.len(), 92, "handshake response is 92 bytes");
+
+        // Step 3: A receives response → handshake complete
+        tunnel_a.set_time(1002);
+        let result_a2 = tunnel_a.handle_incoming(&response);
+        match result_a2 {
+            TunnResult::Done => {} // handshake complete, no data yet
+            TunnResult::WriteToNetwork(_) => {} // might send queued data
+            TunnResult::WriteToTunnel(_) => {} // might deliver queued data
+            TunnResult::Err(e) => panic!("A handle_incoming(response) failed: {}", e),
+        }
+
+        // Step 4: Now A has a session. Send an IP packet.
+        tunnel_a.set_time(1003);
+        let result_data = tunnel_a.handle_outgoing(&ip_packet);
+        let encrypted = match result_data {
+            TunnResult::WriteToNetwork(pkt) => pkt,
+            TunnResult::Err(e) => panic!("A handle_outgoing(data) failed: {}", e),
+            other => panic!("A handle_outgoing(data) unexpected: {:?}", std::mem::discriminant(&other)),
+        };
+        // Encrypted packet: 16-byte header + encrypted(ip_packet) + 16-byte poly1305 tag
+        assert!(encrypted.len() > ip_packet.len(), "encrypted should be larger than plaintext");
+
+        // Step 5: B receives encrypted data → produces decrypted IP packet
+        tunnel_b.set_time(1004);
+        let result_decrypt = tunnel_b.handle_incoming(&encrypted);
+        let decrypted = match result_decrypt {
+            TunnResult::WriteToTunnel(pkt) => pkt,
+            TunnResult::Err(e) => panic!("B handle_incoming(data) failed: {}", e),
+            other => panic!("B handle_incoming(data) unexpected: {:?}", std::mem::discriminant(&other)),
+        };
+
+        // The decrypted packet should be the original IP packet
+        assert_eq!(decrypted, ip_packet, "decrypted packet must match original");
+        eprintln!(
+            "SUCCESS: {} bytes encrypted → {} bytes on wire → {} bytes decrypted",
+            ip_packet.len(), encrypted.len(), decrypted.len(),
+        );
+    }
+
+    /// Build a minimal IPv4/UDP packet for testing.
+    fn build_test_ip_packet(src: [u8; 4], dst: [u8; 4], payload: &[u8]) -> Vec<u8> {
+        let udp_len = 8 + payload.len();
+        let total_len = 20 + udp_len;
+        let mut pkt = vec![0u8; total_len];
+        // IPv4 header
+        pkt[0] = 0x45; // version 4, IHL 5
+        pkt[2] = (total_len >> 8) as u8;
+        pkt[3] = (total_len & 0xFF) as u8;
+        pkt[8] = 64; // TTL
+        pkt[9] = 17; // UDP
+        pkt[12..16].copy_from_slice(&src);
+        pkt[16..20].copy_from_slice(&dst);
+        // UDP header
+        pkt[20] = 0x10; pkt[21] = 0x00; // src port 4096
+        pkt[22] = 0x10; pkt[23] = 0x01; // dst port 4097
+        pkt[24] = (udp_len >> 8) as u8;
+        pkt[25] = (udp_len & 0xFF) as u8;
+        // payload
+        pkt[28..28+payload.len()].copy_from_slice(payload);
+        pkt
+    }
 }
