@@ -391,7 +391,7 @@ impl VirtioFs {
                 // No response for FORGET
                 Vec::new()
             }
-            FUSE_FSYNC | FUSE_FLUSH => self.ok_response(header.unique),
+            FUSE_FSYNC | FUSE_FLUSH | 50 => self.ok_response(header.unique), // 50 = SYNCFS
             FUSE_DESTROY => self.ok_response(header.unique),
             _ => {
                 eprintln!("virtio-fs: unsupported opcode {}", header.opcode);
