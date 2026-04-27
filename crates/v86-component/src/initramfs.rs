@@ -53,7 +53,7 @@ printf '  \\033[0;37mLinux %s | %s vCPU | %s MiB RAM\\033[0m\\n' \"$(uname -r)\"
 printf '  \\033[0;90mType \"help\" for available commands\\033[0m\\n'\n\
 printf '\\n'\n\
 echo 'SNAPSHOT_READY'\n\
-setsid sh -c 'exec sh </dev/ttyS0 >/dev/ttyS0 2>&1'\n";
+exec sh\n";
 
 /// Build the full cpio archive and return it.  Caller supplies the
 /// busybox binary as a byte slice (read from the host filesystem at

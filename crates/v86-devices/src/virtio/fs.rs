@@ -375,6 +375,11 @@ impl VirtioFs {
 
         match header.opcode {
             FUSE_INIT => self.handle_init(&header, body),
+            50 => {
+                // SYNCFS — accept silently
+                eprintln!("virtio-fs: SYNCFS handled OK (v2)");
+                self.ok_response(header.unique)
+            }
             FUSE_LOOKUP => self.handle_lookup(&header, body),
             FUSE_GETATTR => self.handle_getattr(&header),
             FUSE_SETATTR => self.handle_setattr(&header),
