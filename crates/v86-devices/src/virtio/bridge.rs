@@ -19,7 +19,7 @@ pub const VIRTIO_NET_IRQ: u8 = 10;
 
 pub const VIRTIO_FS_IO_BASE: u16 = 0xC400;
 pub const VIRTIO_FS_IO_SIZE: u16 = 128;
-pub const VIRTIO_FS_IRQ: u8 = 11;
+pub const VIRTIO_FS_IRQ: u8 = 12;
 
 pub const VIRTIO_NET_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0xAB, 0xCD, 0xEF];
 

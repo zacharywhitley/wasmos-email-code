@@ -87,6 +87,7 @@ struct FuseInHeader {
 struct FuseOutHeader {
     len: u32,
     error: i32,
+    unique: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -326,6 +327,10 @@ impl VirtioFs {
             }
 
             let response = self.handle_fuse_request(&request);
+            eprintln!("virtio-fs: response {} bytes, chain has {} descs (readable={}, writable={})",
+                response.len(), chain.descriptors.len(),
+                chain.descriptors.iter().filter(|d| !d.is_write()).count(),
+                chain.descriptors.iter().filter(|d| d.is_write()).count());
 
             // Write response to device-writable descriptors
             let mut remaining = response.as_slice();
@@ -363,6 +368,10 @@ impl VirtioFs {
             std::ptr::read(data.as_ptr() as *const FuseInHeader)
         };
         let body = &data[std::mem::size_of::<FuseInHeader>()..];
+
+        static OP_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let oc = OP_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        eprintln!("virtio-fs: op={} nodeid={} len={} (request #{})", header.opcode, header.nodeid, data.len(), oc);
 
         match header.opcode {
             FUSE_INIT => self.handle_init(&header, body),
@@ -513,6 +522,7 @@ impl VirtioFs {
         let out_header = FuseOutHeader {
             len: (std::mem::size_of::<FuseOutHeader>() + slice.len()) as u32,
             error: FUSE_OK,
+            unique: header.unique,
         };
         let mut resp = Vec::with_capacity(std::mem::size_of::<FuseOutHeader>() + slice.len());
         resp.extend_from_slice(as_bytes(&out_header));
@@ -616,6 +626,7 @@ impl VirtioFs {
         let out_header = FuseOutHeader {
             len: (std::mem::size_of::<FuseOutHeader>() + slice.len()) as u32,
             error: FUSE_OK,
+            unique: header.unique,
         };
         let mut resp = Vec::with_capacity(std::mem::size_of::<FuseOutHeader>() + slice.len());
         resp.extend_from_slice(as_bytes(&out_header));
@@ -674,6 +685,7 @@ impl VirtioFs {
                 + std::mem::size_of::<FuseEntryOut>()
                 + std::mem::size_of::<FuseOpenOut>()) as u32,
             error: FUSE_OK,
+            unique: header.unique,
         };
         let mut resp = Vec::new();
         resp.extend_from_slice(as_bytes(&out_header));
@@ -805,6 +817,7 @@ impl VirtioFs {
         let header = FuseOutHeader {
             len: (std::mem::size_of::<FuseOutHeader>() + std::mem::size_of::<T>()) as u32,
             error: FUSE_OK,
+            unique,
         };
         let mut resp = Vec::with_capacity(header.len as usize);
         resp.extend_from_slice(as_bytes(&header));
@@ -813,9 +826,13 @@ impl VirtioFs {
     }
 
     fn error_response(&self, unique: u64, error: i32) -> Vec<u8> {
+        if error != FUSE_OK && error != FUSE_ENOENT {
+            eprintln!("virtio-fs: error response unique={} error={}", unique, error);
+        }
         let header = FuseOutHeader {
             len: std::mem::size_of::<FuseOutHeader>() as u32,
             error,
+            unique,
         };
         as_bytes(&header).to_vec()
     }
