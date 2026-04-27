@@ -502,7 +502,7 @@ fn run_v86() {
     // Populated by attach_ne2k_contract in linux / netboot modes.
     let mut ne2k_data_plane: Option<Box<dyn device::NetworkDataPlane>> = None;
     // WireGuard VPN tunnel (optional, activated by V86_WG_PRIVATE_KEY).
-    let mut wireguard_net: Option<v86_devices::net_bridge::wireguard_adapter::WireguardPacketNet> = None;
+    let mut _wireguard_active = false;
 
     let mode = std::env::var("V86_MODE").unwrap_or_else(|_| "seabios".to_string());
     eprintln!("v86 wasip2: V86_MODE={}", mode);
@@ -2545,7 +2545,19 @@ fn run_v86() {
                             }
                         }
                     }
-                    wireguard_net = Some(wg);
+                    // Wire tunnel into the guest NIC. poll() drives UDP I/O
+                    // internally, so the tunnel is self-contained once handed off.
+                    if use_ne2k {
+                        // NE2K path: tunnel replaces the bridge as the network backend
+                        v86_devices::ne2k_pci::set_packet_net(Box::new(wg));
+                        eprintln!("wireguard: wired as NE2K PacketNet backend");
+                    } else {
+                        // WasiOnly: wire into virtio-net so the guest kernel can
+                        // use the VPN directly (if a kernel NIC driver is loaded)
+                        v86_devices::virtio::net_set_packet_net(Box::new(wg));
+                        eprintln!("wireguard: wired as virtio-net PacketNet backend");
+                    }
+                    _wireguard_active = true;
                 }
             }
 
@@ -3500,10 +3512,6 @@ exec sh </dev/ttyS0 >/dev/ttyS0 2>&1\n";
                 }
             }
             v86_devices::tick_virtio(memory::mem8);
-            // WireGuard tick: drive tunnel I/O (keepalives, handshakes, packet relay)
-            if let Some(ref mut wg) = wireguard_net {
-                v86_devices::net_bridge::wireguard_host::tick_wireguard(wg);
-            }
             poll_stdin();
 
             // Drain UART TX and write to stdout (guest serial output).

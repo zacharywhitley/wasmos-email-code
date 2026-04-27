@@ -35,7 +35,9 @@ pub struct WgPeerConfig {
 ///
 /// Operates in TUN mode (L3 IP packets). The guest sends/receives raw
 /// IP packets. The adapter encrypts/decrypts them through the WireGuard
-/// tunnel and queues the encrypted UDP packets for the host to transmit.
+/// tunnel. poll() drives UDP I/O (send/receive encrypted packets) so the
+/// adapter is fully self-contained — hand it to set_packet_net() and it
+/// manages its own network transport.
 pub struct WireguardPacketNet {
     tunnel: Tunnel,
     /// Decrypted IP packets ready for the guest to receive.
@@ -44,16 +46,25 @@ pub struct WireguardPacketNet {
     tx_queue: VecDeque<Vec<u8>>,
     /// Current tunnel time (seconds since epoch).
     time_secs: u64,
+    /// Peer endpoint for sending (parsed from config).
+    endpoint: Option<String>,
+    /// Listen port for receiving (0 = no listener).
+    listen_port: u16,
 }
 
 impl WireguardPacketNet {
     /// Create a new WireGuard adapter with the given private key.
     pub fn new(private_key: [u8; 32]) -> Self {
+        let endpoint = std::env::var("V86_WG_ENDPOINT").ok();
+        let listen_port = std::env::var("V86_WG_LISTEN_PORT")
+            .ok().and_then(|s| s.parse().ok()).unwrap_or(0);
         Self {
             tunnel: Tunnel::new(private_key),
             rx_queue: VecDeque::new(),
             tx_queue: VecDeque::new(),
             time_secs: 0,
+            endpoint,
+            listen_port,
         }
     }
 
@@ -163,6 +174,13 @@ impl PacketNet for WireguardPacketNet {
     }
 
     fn poll(&mut self) -> usize {
+        // Update tunnel clock
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        self.tunnel.set_time(now);
+
         // Drive tunnel maintenance (keepalives, handshakes, rekeys)
         loop {
             match self.tunnel.tick() {
@@ -177,6 +195,11 @@ impl PacketNet for WireguardPacketNet {
                 _ => break,
             }
         }
+
+        // Drive UDP I/O: send encrypted packets, receive incoming
+        super::wireguard_host::send_tx_packets(&mut self.tx_queue, self.endpoint.as_deref());
+        super::wireguard_host::receive_rx_packets(&self.tunnel, &mut self.rx_queue, self.listen_port);
+
         self.rx_queue.len()
     }
 }
