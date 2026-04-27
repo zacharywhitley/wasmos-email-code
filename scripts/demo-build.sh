@@ -228,6 +228,12 @@ echo "--- Step 6: Emit demo bundle ---"
 # Move snapshot into demo directory
 mv "$SNAP_DIR/$SNAPSHOT_ID" "$DEMO_DIR/snapshots/$SNAPSHOT_CLASS"
 
+# Copy virtio state file into snapshot directory if it exists
+if [ -f "$SNAPSHOT_DIR/virtio-state.json" ]; then
+    cp "$SNAPSHOT_DIR/virtio-state.json" "$DEMO_DIR/snapshots/$SNAPSHOT_CLASS/virtio-state.json"
+    echo "  virtio-state: copied"
+fi
+
 # Copy base artifacts needed for cold boot.
 ARTIFACTS_JSON="[]"
 if [ "$DEMO_NAME" = "linux-shell" ]; then
