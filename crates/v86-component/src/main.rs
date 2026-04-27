@@ -1482,6 +1482,16 @@ fn run_v86() {
         v86_devices::virtio::init_fs(&workspace_dir);
         eprintln!("v86 restore: virtio-fs workspace at {}", workspace_dir);
 
+        // Restore virtio device state from snapshot (queue addresses, status)
+        if let Ok(state_json) = std::fs::read_to_string("/snapshots/virtio-state.json") {
+            if let Ok(state) = serde_json::from_str::<v86_devices::virtio::state::AllVirtioState>(&state_json) {
+                v86_devices::virtio::restore_state(&state);
+                eprintln!("v86 restore: virtio state restored ({} devices)", state.devices.len());
+            }
+        } else {
+            eprintln!("v86 restore: no virtio-state.json found — FUSE may not work");
+        }
+
         // S1.3: Re-install IDE disk on restore.
         // When V86_DISK is set, use the external disk file instead of
         // the snapshot's disk overlay. Set V86_SKIP_DISK_OVERLAY=1 so
@@ -3410,6 +3420,14 @@ exec sh </dev/ttyS0 >/dev/ttyS0 2>&1\n";
                             "v86 wasip2: snapshot trigger '{}' matched + guest in HLT — capturing quiescent snapshot",
                             trigger,
                         );
+
+                        // Save virtio device state alongside the snapshot
+                        let virtio_state = v86_devices::virtio::save_state();
+                        let virtio_json = serde_json::to_string(&virtio_state).unwrap_or_default();
+                        let _ = std::fs::write("/snapshots/virtio-state.json", &virtio_json);
+                        eprintln!("v86 wasip2: saved virtio state ({} bytes, {} devices)",
+                            virtio_json.len(), virtio_state.devices.len());
+
                         match disk_snapshot_mgr.create_snapshot(
                                 &machine_id,
                                 GUEST_MEMORY_SIZE as u64,

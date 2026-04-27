@@ -31,6 +31,7 @@ pub mod console;
 pub mod fs;
 pub mod net;
 pub mod queue;
+pub mod state;
 pub mod types;
 
 pub use bridge::*;

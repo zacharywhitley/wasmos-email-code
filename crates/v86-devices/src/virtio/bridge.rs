@@ -421,3 +421,54 @@ pub fn net_read_isr() -> u8 {
     let mut guard = NET.lock().unwrap();
     guard.as_mut().map(|n| n.read_isr()).unwrap_or(0)
 }
+
+// ---- State save/restore for snapshots ----
+
+use super::state::{self, AllVirtioState, VirtioDeviceState};
+
+/// Save all virtio device state for snapshot.
+pub fn save_state() -> AllVirtioState {
+    let mut devices = Vec::new();
+
+    if let Some(c) = CONSOLE.lock().unwrap().as_ref() {
+        devices.push(state::capture_state(&c.config, &c.queues));
+    }
+    if let Some(n) = NET.lock().unwrap().as_ref() {
+        devices.push(state::capture_state(&n.config, &n.queues));
+    }
+    if let Some(f) = FS.lock().unwrap().as_ref() {
+        devices.push(state::capture_state(&f.config, &f.queues));
+    }
+
+    AllVirtioState { devices }
+}
+
+/// Restore all virtio device state from snapshot.
+pub fn restore_state(all: &AllVirtioState) {
+    for dev_state in &all.devices {
+        match dev_state.device_type {
+            super::types::VIRTIO_DEVICE_CONSOLE => {
+                if let Some(c) = CONSOLE.lock().unwrap().as_mut() {
+                    state::restore_state(dev_state, &mut c.config, &mut c.queues);
+                    eprintln!("virtio: restored console state (status=0x{:02x})", dev_state.device_status);
+                }
+            }
+            super::types::VIRTIO_DEVICE_NET => {
+                if let Some(n) = NET.lock().unwrap().as_mut() {
+                    state::restore_state(dev_state, &mut n.config, &mut n.queues);
+                    eprintln!("virtio: restored net state (status=0x{:02x})", dev_state.device_status);
+                }
+            }
+            super::types::VIRTIO_DEVICE_FS => {
+                if let Some(f) = FS.lock().unwrap().as_mut() {
+                    state::restore_state(dev_state, &mut f.config, &mut f.queues);
+                    eprintln!("virtio: restored fs state (status=0x{:02x}, q0_desc=0x{:x}, q1_desc=0x{:x})",
+                        dev_state.device_status,
+                        dev_state.queues.get(0).map(|q| q.desc_addr).unwrap_or(0),
+                        dev_state.queues.get(1).map(|q| q.desc_addr).unwrap_or(0));
+                }
+            }
+            _ => {}
+        }
+    }
+}
