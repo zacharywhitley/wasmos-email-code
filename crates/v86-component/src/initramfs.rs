@@ -32,7 +32,7 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin\n\
 export HOME=/root\n\
 export TERM=xterm\n\
 mkdir -p /root /workspace\n\
-if mount -t virtiofs workspace /workspace 2>/dev/null; then\n\
+if mount -t virtiofs workspace /workspace; then\n\
   echo \"  fs: virtiofs mounted at /workspace\"\n\
 elif [ -b /dev/sda ]; then\n\
   if ! mount -t ext2 -o noatime,sync /dev/sda /workspace 2>/dev/null; then\n\

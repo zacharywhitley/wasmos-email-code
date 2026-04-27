@@ -384,7 +384,13 @@ function attachToSession(id, spinnerLabel = null) {
         const nl = stderrBuf.indexOf('\n')
         const line = stderrBuf.slice(0, nl).trim()
         stderrBuf = stderrBuf.slice(nl + 1)
-        if (line) console.log('[v86]', line)
+        // Only log important messages
+        if (line && !line.includes('cycle ') && !line.includes('insns=')
+            && (line.includes('virtio') || line.includes('fuse') || line.includes('workspace')
+            || line.includes('error') || line.includes('panic') || line.includes('FAIL')
+            || line.includes('[timing]') || line.includes('mount'))) {
+          console.log('[v86]', line)
+        }
       }
     }
   })
