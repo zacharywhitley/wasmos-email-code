@@ -1,0 +1,184 @@
+//! WasmMachine daemon — machine lifecycle, transport, WireGuard peering.
+//!
+//! WasmMachine daemons peer over WireGuard. The WireGuard overlay is the
+//! default private control and transport plane for daemon discovery, cache
+//! negotiation, machine transport, and attachment coordination.
+
+mod config;
+mod daemon;
+mod machine;
+mod runner;
+mod cache;
+mod api;
+mod wireguard;
+mod peers;
+mod transport;
+mod client;
+
+use clap::Parser;
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(name = "wasmmachine", about = "WasmMachine daemon")]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+
+    /// Config file path
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+}
+
+#[derive(clap::Subcommand)]
+enum Commands {
+    /// Daemon management
+    Daemon {
+        #[command(subcommand)]
+        action: DaemonAction,
+    },
+    /// Machine lifecycle
+    Machine {
+        #[command(subcommand)]
+        action: MachineAction,
+    },
+    /// Transport a machine to another daemon
+    Transport {
+        /// Machine ID or name
+        machine: String,
+        /// Target daemon (wm://host-b)
+        #[arg(long)]
+        to: String,
+        /// Source daemon (for pull transport)
+        #[arg(long)]
+        from: Option<String>,
+        /// Transport mode
+        #[arg(long, default_value = "stop-and-copy")]
+        mode: String,
+        /// Network handling
+        #[arg(long, default_value = "reattach")]
+        network: String,
+    },
+    /// Cache management
+    Cache {
+        #[command(subcommand)]
+        action: CacheAction,
+    },
+}
+
+#[derive(clap::Subcommand)]
+enum DaemonAction {
+    /// Start the daemon
+    Start {
+        /// Run in foreground (don't daemonize)
+        #[arg(long)]
+        foreground: bool,
+    },
+    /// Show daemon status
+    Status,
+    /// Peer management
+    Peer {
+        #[command(subcommand)]
+        action: PeerAction,
+    },
+}
+
+#[derive(clap::Subcommand)]
+enum PeerAction {
+    /// Add a daemon peer
+    Add {
+        name: String,
+        #[arg(long)]
+        wg_pubkey: String,
+        #[arg(long)]
+        endpoint: String,
+        #[arg(long, default_value = "0.0.0.0/0")]
+        allowed_ip: String,
+    },
+    /// List known peers
+    List,
+    /// Remove a peer
+    Remove { name: String },
+}
+
+#[derive(clap::Subcommand)]
+enum MachineAction {
+    /// Start a machine from a spec file
+    Start {
+        /// Path to machine spec (JSON or TOML)
+        spec: PathBuf,
+    },
+    /// Stop a running machine
+    Stop { id: String },
+    /// List all machines
+    List,
+    /// Show machine status
+    Status { id: String },
+}
+
+#[derive(clap::Subcommand)]
+enum CacheAction {
+    /// List cached artifacts
+    List,
+    /// Show cache status
+    Status,
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "wasmmachine=info".parse().unwrap()),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    let config = config::load_config(cli.config.as_deref());
+
+    match cli.command {
+        Commands::Daemon { action } => match action {
+            DaemonAction::Start { foreground: _ } => {
+                daemon::run(config).await;
+            }
+            DaemonAction::Status => {
+                client::daemon_status(&config).await;
+            }
+            DaemonAction::Peer { action } => match action {
+                PeerAction::Add { name, wg_pubkey, endpoint, allowed_ip } => {
+                    client::peer_add(&config, &name, &wg_pubkey, &endpoint, &allowed_ip).await;
+                }
+                PeerAction::List => {
+                    client::peer_list(&config).await;
+                }
+                PeerAction::Remove { name } => {
+                    client::peer_remove(&config, &name).await;
+                }
+            },
+        },
+        Commands::Machine { action } => match action {
+            MachineAction::Start { spec } => {
+                client::machine_start(&config, &spec).await;
+            }
+            MachineAction::Stop { id } => {
+                client::machine_stop(&config, &id).await;
+            }
+            MachineAction::List => {
+                client::machine_list(&config).await;
+            }
+            MachineAction::Status { id } => {
+                client::machine_status(&config, &id).await;
+            }
+        },
+        Commands::Transport { machine, to, from: _, mode, network: _ } => {
+            client::transport(&config, &machine, &to, &mode).await;
+        }
+        Commands::Cache { action } => match action {
+            CacheAction::List => {
+                client::cache_list(&config).await;
+            }
+            CacheAction::Status => {
+                client::cache_status(&config).await;
+            }
+        },
+    }
+}

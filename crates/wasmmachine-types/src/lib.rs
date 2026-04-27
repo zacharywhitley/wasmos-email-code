@@ -1,0 +1,13 @@
+//! wasmmachine-types — platform-independent types for WasmMachine.
+//!
+//! Shared between the WASM component (v86-component) and the native
+//! daemon (wasmmachine-daemon). No WASI or platform-specific dependencies.
+
+pub mod artifact;
+pub mod machine;
+pub mod instance;
+pub mod event;
+pub mod admission;
+pub mod transport;
+pub mod cache;
+pub mod session;

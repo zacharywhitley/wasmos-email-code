@@ -6,6 +6,8 @@ members = [
     "crates/v86-devices",
     "crates/v86-host-shim",
     "crates/wireguard-core",
+    "crates/wasmmachine-types",
+    "crates/wasmmachine-daemon",
 ]
 
 [workspace.package]
