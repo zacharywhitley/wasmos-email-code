@@ -18,6 +18,7 @@ pub const VIRTIO_STATUS_FAILED: u8 = 128;
 pub const VIRTIO_DEVICE_NET: u32 = 1;
 pub const VIRTIO_DEVICE_BLOCK: u32 = 2;
 pub const VIRTIO_DEVICE_CONSOLE: u32 = 3;
+pub const VIRTIO_DEVICE_FS: u32 = 26;
 
 // ----------------------------------------------------------------
 // Descriptor flags (§2.7.5)
@@ -133,6 +134,7 @@ pub const VIRTIO_PCI_VENDOR_ID: u16 = 0x1AF4;
 pub const VIRTIO_PCI_DEVICE_ID_NET: u16 = 0x1041;
 pub const VIRTIO_PCI_DEVICE_ID_BLOCK: u16 = 0x1042;
 pub const VIRTIO_PCI_DEVICE_ID_CONSOLE: u16 = 0x1043;
+pub const VIRTIO_PCI_DEVICE_ID_FS: u16 = 0x105A;
 
 // ----------------------------------------------------------------
 // VirtioDeviceConfig — common configuration (§4.1.4.3)

@@ -143,6 +143,7 @@ fn disk_cylinders() -> u32 {
 
 /// Install a disk image (backward-compatible Vec<u8> path).
 pub fn install_disk(bytes: Vec<u8>) {
+    eprintln!("v86 ide: install_disk(VecDisk) {} bytes — OVERWRITING any previous device", bytes.len());
     let mut disk = DISK.lock().unwrap();
     *disk = Some(Box::new(VecDisk(bytes)));
 }
@@ -380,10 +381,7 @@ fn execute_command(ide: &mut Ide, cmd: u8) {
         }
         0x30 => {
             // WRITE SECTORS (LBA28).
-            static WS_LOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            if !WS_LOG.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                eprintln!("v86 ide: WRITE SECTORS command received");
-            }
+            eprintln!("v86 ide: WRITE SECTORS lba={} count={}", compute_lba28(ide), ide.sector_count);
             let lba = compute_lba28(ide);
             let count = if ide.sector_count == 0 {
                 256
@@ -418,6 +416,24 @@ fn execute_command(ide: &mut Ide, cmd: u8) {
             }
             ide.status = IDLE_STATUS;
             queue_irq();
+        }
+        0xC4 => {
+            // READ MULTIPLE — same as READ SECTORS for single-sector transfers.
+            let lba = compute_lba28(ide);
+            let count = if ide.sector_count == 0 { 256 } else { ide.sector_count as u32 };
+            ide.current_lba = lba;
+            ide.sectors_left = count;
+            load_next_sector(ide);
+        }
+        0xC5 => {
+            // WRITE MULTIPLE — same as WRITE SECTORS for single-sector transfers.
+            let lba = compute_lba28(ide);
+            let count = if ide.sector_count == 0 { 256 } else { ide.sector_count as u32 };
+            ide.current_lba = lba;
+            ide.sectors_left = count;
+            ide.buffer_pos = 0;
+            ide.buffer_len = SECTOR_BYTES;
+            ide.status = DRQ_STATUS;
         }
         0x91 | 0xC6 | 0xEF => {
             // Accepted no-ops: init-params, set-multiple, set-features.

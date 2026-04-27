@@ -28,12 +28,14 @@
 pub mod bridge;
 pub mod config_io;
 pub mod console;
+pub mod fs;
 pub mod net;
 pub mod queue;
 pub mod types;
 
 pub use bridge::*;
 pub use console::VirtioConsole;
+pub use fs::VirtioFs;
 pub use net::VirtioNet;
 pub use queue::Virtqueue;
 pub use types::*;
