@@ -874,6 +874,8 @@ name = "v86-devices"
 version = "0.1.0"
 dependencies = [
  "futures-lite",
+ "serde",
+ "serde_json",
  "sha2",
  "smoltcp",
  "v86-core",

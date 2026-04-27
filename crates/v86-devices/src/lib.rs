@@ -20,6 +20,7 @@ pub mod ide;
 pub mod io;
 pub mod ne2k_pci;
 pub mod net_bridge;
+pub mod packet_net;
 pub mod pci;
 pub mod pit;
 pub mod stubs;
