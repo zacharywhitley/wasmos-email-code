@@ -13,3 +13,4 @@ pub mod cache;
 pub mod session;
 pub mod package;
 pub mod vtpm;
+pub mod capability;
