@@ -7,8 +7,8 @@
     {
       "name": "ssh-client",
       "artifact": {
-        "digest": "sha256:b875a382f2a8463bb0e9fc2de6bfde35bc3615aac53ed13d248fcf8918fa19f4",
-        "size": 64171,
+        "digest": "sha256:df21160483ef0a21b7648fe6a5a1cc6f4896a0d8a0c72d847e47ea9df4f685b9",
+        "size": 124675,
         "media_type": "application/wasm",
         "sources": [
           {
