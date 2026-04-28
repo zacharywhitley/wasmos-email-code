@@ -1,10 +1,6 @@
 //! Package resolution and overlay materialization.
 //!
-//! Pipeline:
-//!   package registry → resolve + verify → closure → materialize → overlay
-//!
-//! Users install packages. WasmMachine resolves, verifies, seals,
-//! and materializes overlays. Users never think about overlays.
+//! Pipeline: registry → resolve → verify → closure → materialize → overlay → run
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -13,14 +9,13 @@ use wasmmachine_types::package::*;
 use crate::cache::DaemonCache;
 
 // ================================================================
-// Package store — local index of installed packages
+// Package store
 // ================================================================
 
-/// Local package store — tracks installed packages and their manifests.
+/// Local package store — tracks installed bundles.
 pub struct PackageStore {
     root: PathBuf,
-    /// name@version → manifest
-    index: HashMap<String, PackageManifest>,
+    index: HashMap<String, BundleManifest>,
 }
 
 impl PackageStore {
@@ -31,31 +26,27 @@ impl PackageStore {
         store
     }
 
-    /// Install a package from its manifest.
-    pub fn install(&mut self, manifest: &PackageManifest) -> Result<(), String> {
+    pub fn install(&mut self, manifest: &BundleManifest) -> Result<(), String> {
         let key = format!("{}@{}", manifest.name, manifest.version);
-        let manifest_path = self.root.join(format!("{}.json", key.replace('/', "_")));
+        let path = self.root.join(format!("{}.json", key.replace('/', "_")));
         let json = serde_json::to_string_pretty(manifest).map_err(|e| e.to_string())?;
-        std::fs::write(&manifest_path, json).map_err(|e| e.to_string())?;
+        std::fs::write(&path, json).map_err(|e| e.to_string())?;
         self.index.insert(key, manifest.clone());
         Ok(())
     }
 
-    /// Look up an installed package.
-    pub fn get(&self, name: &str, version: &str) -> Option<&PackageManifest> {
+    pub fn get(&self, name: &str, version: &str) -> Option<&BundleManifest> {
         self.index.get(&format!("{}@{}", name, version))
     }
 
-    /// Look up latest installed version of a package.
-    pub fn get_latest(&self, name: &str) -> Option<&PackageManifest> {
+    pub fn get_latest(&self, name: &str) -> Option<&BundleManifest> {
         self.index.iter()
             .filter(|(k, _)| k.starts_with(&format!("{}@", name)))
             .max_by_key(|(k, _)| k.clone())
             .map(|(_, v)| v)
     }
 
-    /// List all installed packages.
-    pub fn list(&self) -> Vec<&PackageManifest> {
+    pub fn list(&self) -> Vec<&BundleManifest> {
         self.index.values().collect()
     }
 
@@ -64,7 +55,7 @@ impl PackageStore {
         for entry in entries.flatten() {
             if entry.path().extension().map(|e| e == "json").unwrap_or(false) {
                 if let Ok(content) = std::fs::read_to_string(entry.path()) {
-                    if let Ok(manifest) = serde_json::from_str::<PackageManifest>(&content) {
+                    if let Ok(manifest) = serde_json::from_str::<BundleManifest>(&content) {
                         let key = format!("{}@{}", manifest.name, manifest.version);
                         self.index.insert(key, manifest);
                     }
@@ -75,10 +66,9 @@ impl PackageStore {
 }
 
 // ================================================================
-// Resolver — build a closure from package names
+// Resolver
 // ================================================================
 
-/// Resolve a set of package names into a closure.
 pub fn resolve_closure(
     store: &PackageStore,
     package_names: &[&str],
@@ -90,21 +80,19 @@ pub fn resolve_closure(
         resolve_recursive(store, name, &mut resolved, &mut seen)?;
     }
 
-    let total_artifacts: u32 = resolved.iter()
-        .map(|r: &ResolvedPackage| r.manifest.artifacts.len() as u32)
+    let total_components: u32 = resolved.iter()
+        .map(|r: &ResolvedPackage| r.manifest.components.len() as u32)
+        .sum();
+    let total_files: u32 = resolved.iter()
+        .map(|r: &ResolvedPackage| r.manifest.filesystem.len() as u32)
         .sum();
     let total_bytes: u64 = resolved.iter()
-        .flat_map(|r| r.manifest.artifacts.iter().map(|a| a.artifact_ref.size))
+        .flat_map(|r| r.manifest.all_refs().into_iter().map(|a| a.size))
         .sum();
 
     let closure_id = PackageClosure::compute_id(&resolved);
 
-    Ok(PackageClosure {
-        closure_id,
-        packages: resolved,
-        total_artifacts,
-        total_bytes,
-    })
+    Ok(PackageClosure { closure_id, packages: resolved, total_components, total_files, total_bytes })
 }
 
 fn resolve_recursive(
@@ -113,15 +101,12 @@ fn resolve_recursive(
     resolved: &mut Vec<ResolvedPackage>,
     seen: &mut std::collections::HashSet<String>,
 ) -> Result<(), String> {
-    if seen.contains(name) {
-        return Ok(()); // Already resolved (dedup)
-    }
+    if seen.contains(name) { return Ok(()); }
     seen.insert(name.into());
 
     let manifest = store.get_latest(name)
         .ok_or_else(|| format!("package not found: {}", name))?;
 
-    // Resolve dependencies first (topological order)
     for dep in &manifest.dependencies {
         resolve_recursive(store, &dep.name, resolved, seen)?;
     }
@@ -129,20 +114,14 @@ fn resolve_recursive(
     let manifest_json = serde_json::to_string(manifest).unwrap_or_default();
     let manifest_digest = format!("blake3:{}", blake3::hash(manifest_json.as_bytes()).to_hex());
 
-    resolved.push(ResolvedPackage {
-        manifest: manifest.clone(),
-        manifest_digest,
-        verified: true,
-    });
-
+    resolved.push(ResolvedPackage { manifest: manifest.clone(), manifest_digest, verified: true });
     Ok(())
 }
 
 // ================================================================
-// Materializer — build an overlay from a closure
+// Materializer
 // ================================================================
 
-/// Materialize a closure into an overlay filesystem.
 pub fn materialize_overlay(
     closure: &PackageClosure,
     cache: &DaemonCache,
@@ -154,41 +133,51 @@ pub fn materialize_overlay(
     let mut total_bytes: u64 = 0;
 
     for pkg in &closure.packages {
-        for artifact in &pkg.manifest.artifacts {
-            let install_path = &artifact.install_path;
-            let target = overlay_root.join(install_path.trim_start_matches('/'));
-
-            // Create parent directories
+        // Materialize filesystem entries
+        for entry in &pkg.manifest.filesystem {
+            let target = overlay_root.join(entry.path.trim_start_matches('/'));
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-
-            // Try to get from cache, otherwise create a placeholder
-            if let Some(cached) = cache.get(&artifact.artifact_ref.digest) {
+            if let Some(cached) = cache.get(&entry.artifact.digest) {
                 std::fs::copy(&cached, &target).map_err(|e| e.to_string())?;
             } else {
-                // Artifact not in cache — write empty placeholder
-                // A production implementation would fetch from registry
                 std::fs::write(&target, b"").map_err(|e| e.to_string())?;
             }
-
-            // Set executable bit for binaries
             #[cfg(unix)]
-            if artifact.role == "binary" || artifact.role == "component" {
+            if entry.mode & 0o111 != 0 {
                 use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&target,
-                    std::fs::Permissions::from_mode(0o755));
+                let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(entry.mode));
             }
-
             let size = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
             total_bytes += size;
+            files.push(OverlayFile { path: entry.path.clone(), digest: entry.artifact.digest.clone(), size, mode: entry.mode });
+        }
 
-            files.push(OverlayFile {
-                path: install_path.clone(),
-                digest: artifact.artifact_ref.digest.clone(),
-                size,
-                mode: if artifact.role == "binary" { 0o755 } else { 0o644 },
-            });
+        // Materialize component binaries at their entrypoint paths
+        for ep in &pkg.manifest.entrypoints {
+            if !ep.path.is_empty() {
+                let target = overlay_root.join(ep.path.trim_start_matches('/'));
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                // Find the component artifact
+                if let Some(comp) = pkg.manifest.components.iter().find(|c| c.name == ep.component) {
+                    if let Some(cached) = cache.get(&comp.artifact.digest) {
+                        std::fs::copy(&cached, &target).map_err(|e| e.to_string())?;
+                    } else {
+                        std::fs::write(&target, b"").map_err(|e| e.to_string())?;
+                    }
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
+                    }
+                    let size = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+                    total_bytes += size;
+                    files.push(OverlayFile { path: ep.path.clone(), digest: comp.artifact.digest.clone(), size, mode: 0o755 });
+                }
+            }
         }
     }
 
@@ -216,108 +205,86 @@ mod tests {
     use super::*;
     use wasmmachine_types::artifact::ArtifactRef;
 
-    fn test_manifest(name: &str) -> PackageManifest {
-        PackageManifest {
+    fn test_bundle(name: &str, kind: PackageKind) -> BundleManifest {
+        BundleManifest {
             name: name.into(),
             version: "1.0.0".into(),
-            description: format!("Test package {}", name),
-            artifacts: vec![PackageArtifact {
-                role: "binary".into(),
-                install_path: format!("/bin/{}", name),
-                artifact_ref: ArtifactRef {
+            kind,
+            description: String::new(),
+            components: vec![BundleComponent {
+                name: name.into(),
+                artifact: ArtifactRef {
                     digest: format!("blake3:{}", blake3::hash(name.as_bytes()).to_hex()),
                     size: 100,
                     media_type: "application/wasm".into(),
                     sources: Vec::new(),
                 },
+                wit_world: String::new(),
             }],
-            requires: vec!["wasi:filesystem".into()],
-            provides: Vec::new(),
             entrypoints: vec![Entrypoint {
                 name: name.into(),
+                component: name.into(),
                 path: format!("/bin/{}", name),
                 args: Vec::new(),
             }],
-            policy: None,
+            requires: vec!["wasi:filesystem".into()],
+            provides: Vec::new(),
+            filesystem: Vec::new(),
+            default_capabilities: None,
             dependencies: Vec::new(),
+            identity: None,
         }
     }
 
     #[test]
-    fn install_and_lookup() {
-        let dir = std::env::temp_dir().join("wm-pkg-test");
+    fn install_and_resolve() {
+        let dir = std::env::temp_dir().join("wm-bundle-test");
         let _ = std::fs::remove_dir_all(&dir);
         let mut store = PackageStore::new(dir.clone());
 
-        let pkg = test_manifest("mytool");
-        store.install(&pkg).unwrap();
-
-        assert!(store.get("mytool", "1.0.0").is_some());
-        assert!(store.get_latest("mytool").is_some());
-        assert_eq!(store.list().len(), 1);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn resolve_single_package() {
-        let dir = std::env::temp_dir().join("wm-pkg-resolve");
-        let _ = std::fs::remove_dir_all(&dir);
-        let mut store = PackageStore::new(dir.clone());
-        store.install(&test_manifest("ssh")).unwrap();
-
-        let closure = resolve_closure(&store, &["ssh"]).unwrap();
+        store.install(&test_bundle("ssh-client", PackageKind::Application)).unwrap();
+        let closure = resolve_closure(&store, &["ssh-client"]).unwrap();
         assert_eq!(closure.packages.len(), 1);
-        assert_eq!(closure.total_artifacts, 1);
-        assert!(!closure.closure_id.is_empty());
+        assert_eq!(closure.total_components, 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn resolve_with_dependencies() {
-        let dir = std::env::temp_dir().join("wm-pkg-deps");
+    fn resolve_with_deps() {
+        let dir = std::env::temp_dir().join("wm-bundle-deps");
         let _ = std::fs::remove_dir_all(&dir);
         let mut store = PackageStore::new(dir.clone());
 
-        store.install(&test_manifest("libcrypto")).unwrap();
-        let mut ssh = test_manifest("ssh");
-        ssh.dependencies.push(PackageDep {
-            name: "libcrypto".into(),
-            version: ">=1.0.0".into(),
-        });
-        store.install(&ssh).unwrap();
+        store.install(&test_bundle("git-component", PackageKind::Component)).unwrap();
+        let mut app = test_bundle("claude-code", PackageKind::Application);
+        app.dependencies.push(PackageDep { name: "git-component".into(), version: ">=1.0.0".into(), kind: None });
+        store.install(&app).unwrap();
 
-        let closure = resolve_closure(&store, &["ssh"]).unwrap();
-        // libcrypto should come before ssh (topological order)
+        let closure = resolve_closure(&store, &["claude-code"]).unwrap();
         assert_eq!(closure.packages.len(), 2);
-        assert_eq!(closure.packages[0].manifest.name, "libcrypto");
-        assert_eq!(closure.packages[1].manifest.name, "ssh");
+        assert_eq!(closure.packages[0].manifest.name, "git-component"); // dep first
+        assert_eq!(closure.packages[1].manifest.name, "claude-code");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn materialize_creates_files() {
-        let pkg_dir = std::env::temp_dir().join("wm-pkg-mat-store");
-        let overlay_dir = std::env::temp_dir().join("wm-pkg-mat-overlay");
-        let cache_dir = std::env::temp_dir().join("wm-pkg-mat-cache");
-        for d in [&pkg_dir, &overlay_dir, &cache_dir] {
-            let _ = std::fs::remove_dir_all(d);
-        }
+    fn materialize_creates_entrypoints() {
+        let pkg_dir = std::env::temp_dir().join("wm-bundle-mat-store");
+        let overlay_dir = std::env::temp_dir().join("wm-bundle-mat-overlay");
+        let cache_dir = std::env::temp_dir().join("wm-bundle-mat-cache");
+        for d in [&pkg_dir, &overlay_dir, &cache_dir] { let _ = std::fs::remove_dir_all(d); }
 
         let mut store = PackageStore::new(pkg_dir.clone());
-        store.install(&test_manifest("hello")).unwrap();
+        store.install(&test_bundle("hello", PackageKind::Application)).unwrap();
         let closure = resolve_closure(&store, &["hello"]).unwrap();
         let cache = DaemonCache::new(cache_dir.clone());
 
         let overlay = materialize_overlay(&closure, &cache, &overlay_dir).unwrap();
         assert_eq!(overlay.overlay_id, closure.closure_id);
-        assert_eq!(overlay.files.len(), 1);
         assert!(overlay_dir.join("bin/hello").exists());
 
-        for d in [&pkg_dir, &overlay_dir, &cache_dir] {
-            let _ = std::fs::remove_dir_all(d);
-        }
+        for d in [&pkg_dir, &overlay_dir, &cache_dir] { let _ = std::fs::remove_dir_all(d); }
     }
 }

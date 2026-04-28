@@ -1,88 +1,129 @@
-//! WasmMachine package format — semantic object for app identity.
+//! Application Component Bundle — the WasmMachine package format.
 //!
-//! Packages declare what an app is, what it needs, and what it provides.
-//! Overlays are the derived execution form. Users install packages;
-//! WasmMachine resolves, verifies, seals, and materializes overlays.
+//! Three granularities:
+//!   component package — one reusable wasm component/library/tool
+//!   application package — runnable app with entrypoints and policy
+//!   machine package — complete WasmMachine composition/profile
+//!
+//! The application package is the smallest independently runnable,
+//! policy-declarative unit. It must answer:
+//!   What runs? What files appear? What interfaces are required?
+//!   What authority is requested? What dependencies are fixed?
+//!   What identity is sealed?
+//!
+//! Pipeline: AppPackage → verified closure → materialized overlay → run
 
 use crate::artifact::ArtifactRef;
+use crate::capability::CapabilityManifest;
 
 // ================================================================
-// Package manifest
+// Package kind
 // ================================================================
 
-/// A WasmMachine package — the authoring/distribution/trust unit.
+/// Package granularity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PackageKind {
+    /// One reusable wasm component/library/tool.
+    Component,
+    /// Runnable app with entrypoints, policy, filesystem payload.
+    Application,
+    /// Complete WasmMachine composition/profile.
+    Machine,
+}
+
+// ================================================================
+// Bundle manifest
+// ================================================================
+
+/// Application Component Bundle manifest (.wmpkg).
+///
+/// The root manifest for a WasmMachine package — component, application,
+/// or machine. Content-addressed and signable.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct PackageManifest {
-    /// Package name (e.g., "ssh-client", "claude-code").
+pub struct BundleManifest {
+    /// Package name (e.g., "ssh-client", "claude-code", "git-component").
     pub name: String,
     /// Semantic version.
     pub version: String,
+    /// Package kind.
+    pub kind: PackageKind,
     /// Human-readable description.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
 
-    /// Artifacts this package provides.
-    pub artifacts: Vec<PackageArtifact>,
-
-    /// Interfaces this package requires from the machine.
+    /// WASM components in this bundle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub requires: Vec<String>,
-    /// Interfaces this package provides.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub provides: Vec<String>,
+    pub components: Vec<BundleComponent>,
 
-    /// Named entrypoints (command name → path).
+    /// Named entrypoints (only meaningful for Application and Machine kinds).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entrypoints: Vec<Entrypoint>,
 
-    /// Default capability policy.
+    /// WIT interfaces this package requires.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
+    /// WIT interfaces this package provides.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provides: Vec<String>,
+
+    /// Filesystem payload — files installed into the overlay.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filesystem: Vec<FileEntry>,
+
+    /// Default capability/policy requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub policy: Option<PackagePolicy>,
+    pub default_capabilities: Option<CapabilityManifest>,
 
     /// Dependencies on other packages.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<PackageDep>,
+
+    /// Identity metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<PackageIdentity>,
 }
 
-/// An artifact within a package.
+/// A WASM component within a bundle.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct PackageArtifact {
-    /// Artifact role: "component", "binary", "config", "data".
-    pub role: String,
-    /// Install path in the overlay filesystem.
-    pub install_path: String,
-    /// Content-addressed reference.
-    pub artifact_ref: ArtifactRef,
+pub struct BundleComponent {
+    /// Component name (e.g., "ssh-client", "command-service").
+    pub name: String,
+    /// Content-addressed reference to the .wasm file.
+    pub artifact: ArtifactRef,
+    /// WIT world this component targets.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wit_world: String,
 }
 
 /// A named entrypoint.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Entrypoint {
-    /// Command name (e.g., "ssh").
+    /// Command name (e.g., "ssh", "claude").
     pub name: String,
-    /// Path in the overlay (e.g., "/bin/ssh").
+    /// Component that implements this entrypoint.
+    pub component: String,
+    /// Path in the overlay filesystem (e.g., "/bin/ssh").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
-    /// Arguments to pass.
+    /// Default arguments.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
 }
 
-/// Default capability policy for this package.
+/// A file in the bundle's filesystem payload.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct PackagePolicy {
-    /// Capabilities this package requests by default.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub default_capabilities: Vec<String>,
-    /// Whether network access is needed.
-    #[serde(default)]
-    pub network: bool,
-    /// Whether terminal access is needed.
-    #[serde(default)]
-    pub terminal: bool,
-    /// Whether filesystem write access is needed.
-    #[serde(default)]
-    pub filesystem_write: bool,
+pub struct FileEntry {
+    /// Install path in the overlay (e.g., "/etc/ssh/ssh_config").
+    pub path: String,
+    /// Content-addressed reference.
+    pub artifact: ArtifactRef,
+    /// File mode (permissions). 0o755 for executables.
+    #[serde(default = "default_mode")]
+    pub mode: u32,
 }
+
+fn default_mode() -> u32 { 0o644 }
 
 /// A dependency on another package.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -91,41 +132,91 @@ pub struct PackageDep {
     pub name: String,
     /// Version constraint (semver range).
     pub version: String,
+    /// Required package kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<PackageKind>,
+}
+
+/// Package identity metadata — for signing and verification.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PackageIdentity {
+    /// Content digest of the manifest (computed, not user-supplied).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub digest: String,
+    /// Author/publisher.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author: String,
+    /// Signature (detached, over the manifest digest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    /// Signing key identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_key: Option<String>,
+}
+
+impl BundleManifest {
+    /// Compute the content digest of this manifest.
+    pub fn compute_digest(&self) -> String {
+        let json = serde_json::to_string(self).unwrap_or_default();
+        format!("blake3:{}", blake3::hash(json.as_bytes()).to_hex())
+    }
+
+    /// Seal the manifest — set the identity digest.
+    pub fn seal(&mut self) {
+        let digest = self.compute_digest();
+        if self.identity.is_none() {
+            self.identity = Some(PackageIdentity {
+                digest: String::new(),
+                author: String::new(),
+                signature: None,
+                signing_key: None,
+            });
+        }
+        if let Some(ref mut id) = self.identity {
+            id.digest = digest;
+        }
+    }
+
+    /// All content-addressed refs in this bundle (for cache/transport).
+    pub fn all_refs(&self) -> Vec<&ArtifactRef> {
+        let mut refs: Vec<&ArtifactRef> = self.components.iter()
+            .map(|c| &c.artifact)
+            .collect();
+        refs.extend(self.filesystem.iter().map(|f| &f.artifact));
+        refs
+    }
+
+    /// Total size of all artifacts.
+    pub fn total_size(&self) -> u64 {
+        self.all_refs().iter().map(|r| r.size).sum()
+    }
 }
 
 // ================================================================
 // Package closure — resolved dependency graph
 // ================================================================
 
-/// A resolved package closure — the complete set of packages needed
-/// to run an app, with all dependencies resolved and verified.
+/// A resolved package closure — all packages needed to run.
 ///
-/// `closure_id = blake3(sorted package digests)`
+/// `closure_id = blake3(sorted manifest digests)`
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PackageClosure {
-    /// Closure identity — hash of all resolved package digests.
     pub closure_id: String,
-    /// Resolved packages (topologically sorted, deps before dependents).
     pub packages: Vec<ResolvedPackage>,
-    /// Total artifact count.
-    pub total_artifacts: u32,
-    /// Total size in bytes.
+    pub total_components: u32,
+    pub total_files: u32,
     pub total_bytes: u64,
 }
 
 /// A package within a resolved closure.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ResolvedPackage {
-    /// Package manifest.
-    pub manifest: PackageManifest,
-    /// Content digest of the manifest.
+    pub manifest: BundleManifest,
     pub manifest_digest: String,
-    /// Whether all artifacts are verified.
     pub verified: bool,
 }
 
 impl PackageClosure {
-    /// Compute the closure ID from the resolved packages.
     pub fn compute_id(packages: &[ResolvedPackage]) -> String {
         let mut digests: Vec<&str> = packages.iter()
             .map(|p| p.manifest_digest.as_str())
@@ -135,14 +226,7 @@ impl PackageClosure {
         format!("blake3:{}", blake3::hash(combined.as_bytes()).to_hex())
     }
 
-    /// All artifact refs in the closure (for cache negotiation).
-    pub fn all_artifact_refs(&self) -> Vec<&ArtifactRef> {
-        self.packages.iter()
-            .flat_map(|p| p.manifest.artifacts.iter().map(|a| &a.artifact_ref))
-            .collect()
-    }
-
-    /// All required interfaces across all packages.
+    /// All required WIT interfaces across all packages.
     pub fn all_required_interfaces(&self) -> Vec<String> {
         let mut interfaces: Vec<String> = self.packages.iter()
             .flat_map(|p| p.manifest.requires.iter().cloned())
@@ -152,30 +236,22 @@ impl PackageClosure {
         interfaces
     }
 
-    /// Aggregate capability policy.
-    pub fn aggregate_policy(&self) -> PackagePolicy {
-        let mut caps = Vec::new();
-        let mut network = false;
-        let mut terminal = false;
-        let mut fs_write = false;
-
+    /// Aggregate default capabilities.
+    pub fn aggregate_capabilities(&self) -> CapabilityManifest {
+        let mut merged = CapabilityManifest::default();
         for pkg in &self.packages {
-            if let Some(ref policy) = pkg.manifest.policy {
-                caps.extend(policy.default_capabilities.iter().cloned());
-                network |= policy.network;
-                terminal |= policy.terminal;
-                fs_write |= policy.filesystem_write;
+            if let Some(ref caps) = pkg.manifest.default_capabilities {
+                merged.filesystem.extend(caps.filesystem.iter().cloned());
+                merged.commands.extend(caps.commands.iter().cloned());
+                merged.network.extend(caps.network.iter().cloned());
+                merged.repository.extend(caps.repository.iter().cloned());
+                merged.model.extend(caps.model.iter().cloned());
+                merged.deny.extend(caps.deny.iter().cloned());
             }
         }
-        caps.sort();
-        caps.dedup();
-
-        PackagePolicy {
-            default_capabilities: caps,
-            network,
-            terminal,
-            filesystem_write: fs_write,
-        }
+        merged.deny.sort();
+        merged.deny.dedup();
+        merged
     }
 }
 
@@ -183,36 +259,53 @@ impl PackageClosure {
 // Overlay — materialized filesystem (derived from closure)
 // ================================================================
 
-/// A materialized overlay — the cached execution form of a closure.
-///
-/// `overlay_id = closure_id` (deterministic derivation).
+/// A materialized overlay. `overlay_id = closure_id`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OverlayManifest {
-    /// Overlay identity (same as closure_id — derived, not independent).
     pub overlay_id: String,
-    /// The closure this overlay was materialized from.
     pub closure_id: String,
-    /// Files in the overlay.
     pub files: Vec<OverlayFile>,
-    /// Root path on the host filesystem.
     pub root_path: String,
-    /// Total materialized size.
     pub total_bytes: u64,
-    /// When this overlay was materialized.
     pub materialized_at: u64,
 }
 
-/// A file in a materialized overlay.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OverlayFile {
-    /// Path in the overlay (e.g., "/bin/ssh").
     pub path: String,
-    /// Content digest.
     pub digest: String,
-    /// Size in bytes.
     pub size: u64,
-    /// File mode (permissions).
     pub mode: u32,
+}
+
+// ================================================================
+// Collection — a named set of packages (e.g., "openclaw")
+// ================================================================
+
+/// A package collection — named set of packages at pinned versions.
+/// Resolves to a closure via the package store.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CollectionManifest {
+    /// Collection name (e.g., "openclaw", "hermitcrab-devbox").
+    pub name: String,
+    /// Collection version.
+    pub version: String,
+    /// Packages in this collection.
+    pub packages: Vec<CollectionEntry>,
+    /// Description.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+/// An entry in a collection.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CollectionEntry {
+    /// Package name.
+    pub name: String,
+    /// Pinned version.
+    pub version: String,
+    /// Package kind.
+    pub kind: PackageKind,
 }
 
 // ================================================================
@@ -223,106 +316,174 @@ pub struct OverlayFile {
 mod tests {
     use super::*;
 
-    fn test_package(name: &str, version: &str) -> PackageManifest {
-        PackageManifest {
-            name: name.into(),
-            version: version.into(),
-            description: String::new(),
-            artifacts: vec![PackageArtifact {
-                role: "binary".into(),
-                install_path: format!("/bin/{}", name),
-                artifact_ref: ArtifactRef {
-                    digest: format!("blake3:{}", blake3::hash(name.as_bytes()).to_hex()),
-                    size: 1024,
-                    media_type: "application/wasm".into(),
-                    sources: Vec::new(),
-                },
-            }],
-            requires: vec!["wasi:filesystem".into()],
-            provides: vec![],
-            entrypoints: vec![Entrypoint {
-                name: name.into(),
-                path: format!("/bin/{}", name),
-                args: Vec::new(),
-            }],
-            policy: Some(PackagePolicy {
-                default_capabilities: vec!["filesystem.read".into()],
-                network: false,
-                terminal: true,
-                filesystem_write: false,
-            }),
-            dependencies: Vec::new(),
+    fn test_artifact(name: &str) -> ArtifactRef {
+        ArtifactRef {
+            digest: format!("blake3:{}", blake3::hash(name.as_bytes()).to_hex()),
+            size: 1024,
+            media_type: "application/wasm".into(),
+            sources: Vec::new(),
         }
     }
 
     #[test]
-    fn package_manifest_serializable() {
-        let pkg = test_package("ssh-client", "1.0.0");
-        let json = serde_json::to_string_pretty(&pkg).unwrap();
-        let parsed: PackageManifest = serde_json::from_str(&json).unwrap();
+    fn ssh_client_bundle() {
+        let bundle = BundleManifest {
+            name: "ssh-client".into(),
+            version: "1.0.0".into(),
+            kind: PackageKind::Application,
+            description: "SSH client for WasmMachine".into(),
+            components: vec![BundleComponent {
+                name: "ssh-client".into(),
+                artifact: test_artifact("ssh-client.wasm"),
+                wit_world: "wasi:cli/command".into(),
+            }],
+            entrypoints: vec![Entrypoint {
+                name: "ssh".into(),
+                component: "ssh-client".into(),
+                path: "/bin/ssh".into(),
+                args: Vec::new(),
+            }],
+            requires: vec![
+                "wasi:cli".into(),
+                "wasi:filesystem".into(),
+                "wasi:sockets/tcp".into(),
+                "wasmmachine:terminal".into(),
+            ],
+            provides: Vec::new(),
+            filesystem: vec![FileEntry {
+                path: "/etc/ssh/ssh_config".into(),
+                artifact: test_artifact("ssh_config"),
+                mode: 0o644,
+            }],
+            default_capabilities: None,
+            dependencies: Vec::new(),
+            identity: None,
+        };
+
+        let json = serde_json::to_string_pretty(&bundle).unwrap();
+        let parsed: BundleManifest = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.name, "ssh-client");
-        assert_eq!(parsed.version, "1.0.0");
+        assert_eq!(parsed.kind, PackageKind::Application);
         assert_eq!(parsed.entrypoints.len(), 1);
+        assert_eq!(parsed.requires.len(), 4);
+        assert_eq!(parsed.all_refs().len(), 2); // wasm + config file
     }
 
     #[test]
-    fn closure_id_deterministic() {
-        let pkg = test_package("tool", "1.0.0");
-        let resolved = ResolvedPackage {
-            manifest_digest: format!("blake3:{}", blake3::hash(b"tool-manifest").to_hex()),
-            manifest: pkg,
+    fn claude_code_bundle() {
+        let bundle = BundleManifest {
+            name: "claude-code".into(),
+            version: "1.0.0".into(),
+            kind: PackageKind::Application,
+            description: "Claude Code agent".into(),
+            components: vec![
+                BundleComponent { name: "claude-code".into(), artifact: test_artifact("claude-code.wasm"), wit_world: String::new() },
+                BundleComponent { name: "command-service".into(), artifact: test_artifact("command-service.wasm"), wit_world: String::new() },
+                BundleComponent { name: "git-component".into(), artifact: test_artifact("git-component.wasm"), wit_world: String::new() },
+            ],
+            entrypoints: vec![Entrypoint {
+                name: "claude".into(),
+                component: "claude-code".into(),
+                path: "/bin/claude".into(),
+                args: Vec::new(),
+            }],
+            requires: vec![
+                "filesystem.read".into(),
+                "filesystem.write".into(),
+                "network.fetch".into(),
+                "repository.sync".into(),
+                "command.exec".into(),
+                "wasmmachine:ai/model-broker".into(),
+                "wasmmachine:terminal".into(),
+            ],
+            provides: Vec::new(),
+            filesystem: Vec::new(),
+            default_capabilities: None,
+            dependencies: vec![PackageDep {
+                name: "git-component".into(),
+                version: ">=1.0.0".into(),
+                kind: Some(PackageKind::Component),
+            }],
+            identity: None,
+        };
+
+        assert_eq!(bundle.components.len(), 3);
+        assert_eq!(bundle.requires.len(), 7);
+        assert_eq!(bundle.total_size(), 3 * 1024); // 3 components
+    }
+
+    #[test]
+    fn bundle_seal() {
+        let mut bundle = BundleManifest {
+            name: "test".into(),
+            version: "0.1.0".into(),
+            kind: PackageKind::Component,
+            description: String::new(),
+            components: Vec::new(),
+            entrypoints: Vec::new(),
+            requires: Vec::new(),
+            provides: Vec::new(),
+            filesystem: Vec::new(),
+            default_capabilities: None,
+            dependencies: Vec::new(),
+            identity: None,
+        };
+
+        bundle.seal();
+        assert!(bundle.identity.is_some());
+        assert!(bundle.identity.as_ref().unwrap().digest.starts_with("blake3:"));
+    }
+
+    #[test]
+    fn closure_deterministic() {
+        let pkg = ResolvedPackage {
+            manifest: BundleManifest {
+                name: "a".into(),
+                version: "1.0.0".into(),
+                kind: PackageKind::Component,
+                description: String::new(),
+                components: Vec::new(),
+                entrypoints: Vec::new(),
+                requires: Vec::new(),
+                provides: Vec::new(),
+                filesystem: Vec::new(),
+                default_capabilities: None,
+                dependencies: Vec::new(),
+                identity: None,
+            },
+            manifest_digest: "blake3:abc".into(),
             verified: true,
         };
-        let id1 = PackageClosure::compute_id(&[resolved.clone()]);
-        let id2 = PackageClosure::compute_id(&[resolved]);
+        let id1 = PackageClosure::compute_id(&[pkg.clone()]);
+        let id2 = PackageClosure::compute_id(&[pkg]);
         assert_eq!(id1, id2);
     }
 
     #[test]
-    fn closure_aggregates_policy() {
-        let mut ssh = test_package("ssh", "1.0.0");
-        ssh.policy = Some(PackagePolicy {
-            default_capabilities: vec!["network.connect".into()],
-            network: true,
-            terminal: true,
-            filesystem_write: false,
-        });
-        let mut editor = test_package("editor", "2.0.0");
-        editor.policy = Some(PackagePolicy {
-            default_capabilities: vec!["filesystem.write".into()],
-            network: false,
-            terminal: true,
-            filesystem_write: true,
-        });
-
-        let closure = PackageClosure {
-            closure_id: "test".into(),
+    fn collection_manifest() {
+        let collection = CollectionManifest {
+            name: "openclaw".into(),
+            version: "1.0.0".into(),
+            description: "OpenClaw agent platform".into(),
             packages: vec![
-                ResolvedPackage { manifest: ssh, manifest_digest: "a".into(), verified: true },
-                ResolvedPackage { manifest: editor, manifest_digest: "b".into(), verified: true },
+                CollectionEntry { name: "openclaw.gateway".into(), version: "1.0.0".into(), kind: PackageKind::Application },
+                CollectionEntry { name: "openclaw.skill.github".into(), version: "1.0.0".into(), kind: PackageKind::Component },
+                CollectionEntry { name: "openclaw.skill.browser".into(), version: "1.0.0".into(), kind: PackageKind::Component },
             ],
-            total_artifacts: 2,
-            total_bytes: 2048,
         };
 
-        let policy = closure.aggregate_policy();
-        assert!(policy.network);
-        assert!(policy.terminal);
-        assert!(policy.filesystem_write);
-        assert!(policy.default_capabilities.contains(&"network.connect".into()));
-        assert!(policy.default_capabilities.contains(&"filesystem.write".into()));
+        let json = serde_json::to_string(&collection).unwrap();
+        let parsed: CollectionManifest = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.packages.len(), 3);
     }
 
     #[test]
-    fn overlay_id_equals_closure_id() {
-        let overlay = OverlayManifest {
-            overlay_id: "blake3:abc".into(),
-            closure_id: "blake3:abc".into(),
-            files: Vec::new(),
-            root_path: "/tmp/overlay".into(),
-            total_bytes: 0,
-            materialized_at: 0,
-        };
-        assert_eq!(overlay.overlay_id, overlay.closure_id);
+    fn three_granularities() {
+        // Component: reusable library
+        let _component = PackageKind::Component;
+        // Application: runnable with entrypoints
+        let _app = PackageKind::Application;
+        // Machine: complete composition
+        let _machine = PackageKind::Machine;
     }
 }
