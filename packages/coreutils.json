@@ -1,0 +1,2152 @@
+{
+  "name": "coreutils",
+  "version": "0.1.0",
+  "kind": "component",
+  "description": "GNU coreutils as WASM components (101 tools)",
+  "components": [
+    {
+      "name": "arch",
+      "artifact": {
+        "digest": "sha256:b94a5ec250198e5412ea16cf10b56dbe1226dcebfdec9d11d5aede06cbc927b0",
+        "size": 129769,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/arch-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "b2sum",
+      "artifact": {
+        "digest": "sha256:cbd55888888394dbe323bb8f9df3b8876227249e007eee94e42403ad4563ae6b",
+        "size": 169951,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/b2sum-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "base32",
+      "artifact": {
+        "digest": "sha256:00e4e79bca6f145ecc32a1e9c570e85d524c80cdf74b6db5f001227c0d5bf0cf",
+        "size": 266851,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/base32-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "base64",
+      "artifact": {
+        "digest": "sha256:907c38319c078aef980c4abc141d6b60d82b4398d60a7d3d4c2aedde1a8aaecb",
+        "size": 267925,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/base64-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "basename",
+      "artifact": {
+        "digest": "sha256:3b15e1e6b704a2546636f2a2dbbf2380deb45fcd3bd35d45cd8e203384fe7a46",
+        "size": 170374,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/basename-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "basenc",
+      "artifact": {
+        "digest": "sha256:5f0592bbd42d0e9a200bfe38a59d410f9f1a4e3414fe16737ed11ecfd9b95f41",
+        "size": 272699,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/basenc-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "cat",
+      "artifact": {
+        "digest": "sha256:4ebae819a3f1b7368e91d60a1e954c0a51d31395cd1b6167786bf09ce4a02d11",
+        "size": 257847,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/cat-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "chgrp",
+      "artifact": {
+        "digest": "sha256:65153ffc97c58390dc2324c4a6b96ee651ed33b2426d4016bedbc7a08e8e4f28",
+        "size": 263201,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/chgrp-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "chmod",
+      "artifact": {
+        "digest": "sha256:c3946adaf56acb048f3a92b1634aafa0f4a9f8c6e7d512b9a84437bfa340efc0",
+        "size": 260230,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/chmod-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "chown",
+      "artifact": {
+        "digest": "sha256:f4ebd74c5566dff1553a22981d2e51834529dfd70d519d6d2f1a805925f4fb4e",
+        "size": 265907,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/chown-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "chroot",
+      "artifact": {
+        "digest": "sha256:2d86fba79a3536eea25f54fd83495f0aa30f6d9bf37f3a7c481c088e72dfb02f",
+        "size": 166789,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/chroot-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "cksum",
+      "artifact": {
+        "digest": "sha256:9ac73f2053d628237ee8baf618671bfff9509e841a27d3737987f73c5d234de9",
+        "size": 258526,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/cksum-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "cmp",
+      "artifact": {
+        "digest": "sha256:04ffe858b82ec5f8033432fbbd94677bd2cf2bd69819d734d88eb89820c51614",
+        "size": 258182,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/cmp-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "comm",
+      "artifact": {
+        "digest": "sha256:2223250af9b61f5dc66f1e92d1ddfc2040bcdf6d14545869c978b9f409f64378",
+        "size": 257480,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/comm-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "cp",
+      "artifact": {
+        "digest": "sha256:c89431a9632b45349d109e71512f732e77255e8dfd9de57a664cc35764209fcc",
+        "size": 262752,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/cp-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "csplit",
+      "artifact": {
+        "digest": "sha256:be397a8bd709fba58f84ab3fc26f86efbbbbdb6e95bdac4f760478c8532ca32b",
+        "size": 262002,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/csplit-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "cut",
+      "artifact": {
+        "digest": "sha256:0d8276603932150b1e7a47a418a88ea2385720e3e2f1cbec4688fcf68a0d63c2",
+        "size": 268354,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/cut-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "date",
+      "artifact": {
+        "digest": "sha256:c7324a93d67d4c74566903d3306563a2259f9b184c086075a1d8bf56e84427e8",
+        "size": 205624,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/date-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "dd",
+      "artifact": {
+        "digest": "sha256:53cc58a8fd2d3842b7096e06b8aa0850f77908812eb2c2d912c53186b278bfac",
+        "size": 251230,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/dd-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "df",
+      "artifact": {
+        "digest": "sha256:4f896200eaa498ee72841a0458a189bf6180685d157412622f2e266f51e44419",
+        "size": 239365,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/df-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "dir",
+      "artifact": {
+        "digest": "sha256:3a17389bdc1fe6d865fd0f452a29d3d1aa824f7d4bdb5f6020318e3df628f07e",
+        "size": 253110,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/dir-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "dircolors",
+      "artifact": {
+        "digest": "sha256:7bd1e11c1bbc56fc40e8626933ed1feed2bfc0a635c213dfae415d87b7abf2e2",
+        "size": 170517,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/dircolors-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "dirname",
+      "artifact": {
+        "digest": "sha256:a74a6b0aef238f6e6e73559fa873f2fd842e9aebf8be0f4e4d0d91febcbc358d",
+        "size": 170010,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/dirname-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "du",
+      "artifact": {
+        "digest": "sha256:5e80d963e29b1d05a7a27370e6fdaf4a9e0e1e96fb032f0c41e0cb0face232fb",
+        "size": 259344,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/du-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "echo",
+      "artifact": {
+        "digest": "sha256:d7af8b45c23f3d344e00653c5d13c96375951ed7472472c44e30d741a63f57b5",
+        "size": 130409,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/echo-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "env",
+      "artifact": {
+        "digest": "sha256:6414c6d2eb3c4afac371080c8292362ee4f4d585ffecbe003ad30cde546a8943",
+        "size": 188436,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/env-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "expand",
+      "artifact": {
+        "digest": "sha256:2f9dfd430b88817166420e5151a314e2a3a01fd13b4daffe0f2e1a89eaa08012",
+        "size": 260931,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/expand-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "expr",
+      "artifact": {
+        "digest": "sha256:011cd05c9962f0d8fdf66ae20812a3a6dd262ba1ca3d5e9841ce030dd12061f9",
+        "size": 181089,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/expr-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "factor",
+      "artifact": {
+        "digest": "sha256:806c4614b40affa55cf0e35081c0137d76f211c55d73f6829a16eed85401eefa",
+        "size": 185971,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/factor-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "false",
+      "artifact": {
+        "digest": "sha256:329da9189e0be2be4621abe6872573b1e2350aa66cb6a002961522a4f166cdb5",
+        "size": 126579,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/false-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "fmt",
+      "artifact": {
+        "digest": "sha256:52e5b8036ab8b470a566efc5e236c7e9de17afbd4a0a2b9908b3890ba62ba60f",
+        "size": 263966,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/fmt-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "fold",
+      "artifact": {
+        "digest": "sha256:c446f840815d95abe53abc9200a22cb48770325d184c24aa66737be42c1fad22",
+        "size": 261001,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/fold-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "groups",
+      "artifact": {
+        "digest": "sha256:3b58fb2ec1c974258818d1db5228e510013ce649e5ac05ff0278504d4011fb99",
+        "size": 174710,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/groups-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "head",
+      "artifact": {
+        "digest": "sha256:60a781af2fb8273d729788cb715ed26ea2f3cb0848a87d7c8a9294e7d1947e37",
+        "size": 262301,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/head-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "hostid",
+      "artifact": {
+        "digest": "sha256:247867255b58ecb693c2dc7884ed6bea9a118eb61f5d3ca145c144936131a9b4",
+        "size": 129794,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/hostid-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "hostname",
+      "artifact": {
+        "digest": "sha256:49dd4e890d5a397e9cded6359efdaa54d7d57a70c794c38c18cd8f6f39e53007",
+        "size": 179880,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/hostname-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "id",
+      "artifact": {
+        "digest": "sha256:0bce4bce4b7242d7a2b1212b0e28c2db8d45daf24234da52e60370863794040b",
+        "size": 179760,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/id-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "install",
+      "artifact": {
+        "digest": "sha256:11c120362c3856c29b0a76b5f9450130838d6a5813f5fb14ab21de8a258d10b9",
+        "size": 267670,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/install-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "join",
+      "artifact": {
+        "digest": "sha256:531db873111c46dfed6ba8f1d58095f12f4bd648f9ec64485edf757c90a603c4",
+        "size": 262979,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/join-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "kill",
+      "artifact": {
+        "digest": "sha256:07739065b3057489f74aade8c64517555d7b4e4541ccc79cadf904ee3995f460",
+        "size": 174448,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/kill-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "link",
+      "artifact": {
+        "digest": "sha256:cdd66de32661c3fa0aef33c770104b533986182722ec2e423c5d0af90ccd1e56",
+        "size": 210650,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/link-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "ln",
+      "artifact": {
+        "digest": "sha256:a06e1bc27957562bcadc0da29def364ee5c0f431608ab798cf31f0e41eca19e8",
+        "size": 248888,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/ln-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "logname",
+      "artifact": {
+        "digest": "sha256:394ebf57a479af79c2911ce407a2886ea131e0a9e709c46bed3bef43b5cec5cf",
+        "size": 138223,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/logname-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "ls",
+      "artifact": {
+        "digest": "sha256:fe5f005c2151fcd7e540dabdbefc4f4f856a4e53462857c8c932fcdf7528537c",
+        "size": 287058,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/ls-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "md5sum",
+      "artifact": {
+        "digest": "sha256:93a74574046b3d71bbbe5cfd0682f70dbcdfe70729627285796e139d549ae6bd",
+        "size": 257919,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/md5sum-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "mkdir",
+      "artifact": {
+        "digest": "sha256:0ee0aef3fb8bcfdc142ecb24d5411d5af92400cad03e5098ddcf95619ad005ff",
+        "size": 249379,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/mkdir-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "mkfifo",
+      "artifact": {
+        "digest": "sha256:dfeec4cb6022eefc36917c938e11d971f0096a2651d4971356668704405f9d32",
+        "size": 173065,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/mkfifo-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "mknod",
+      "artifact": {
+        "digest": "sha256:e34a4c0afd69fedf2064d218d7792bcf22473c2fa43719e4647530326821b5f8",
+        "size": 173599,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/mknod-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "mv",
+      "artifact": {
+        "digest": "sha256:6c49b709a3468114b0825219544ac42164eeb0b346783be12174eb4e07a01217",
+        "size": 248054,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/mv-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "nice",
+      "artifact": {
+        "digest": "sha256:22b838c6afa9b4786eafd505e053aa5bd042b018860a690ad91f9fcf8eb20061",
+        "size": 171717,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/nice-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "nl",
+      "artifact": {
+        "digest": "sha256:c6fe786978fbbbbd4d702e24de22879a39523e79ba9215c09489845d6833c893",
+        "size": 259647,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/nl-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "nohup",
+      "artifact": {
+        "digest": "sha256:7d22cfbfd78a58c5e29ca97680d4a39d24167bfc57dcc769868b4dd974ad645c",
+        "size": 241808,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/nohup-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "nproc",
+      "artifact": {
+        "digest": "sha256:8a393e14ff52b78e1c249e5315d4a6ed2e15e624e281f8a615bacdf8b2268690",
+        "size": 170869,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/nproc-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "numfmt",
+      "artifact": {
+        "digest": "sha256:e8ea25fb30417e70d09968ebe9627941c7833b7595c48e1c08a17b92844d8f69",
+        "size": 180828,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/numfmt-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "od",
+      "artifact": {
+        "digest": "sha256:66c044b62bb73a8607d234d3e0d9fea765b5688ba087f62ee60ea3a4eb62635a",
+        "size": 261392,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/od-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "paste",
+      "artifact": {
+        "digest": "sha256:97d6f7dacc7b6ee08e7e6c28b37d85bde3cbbd2638de6b6275ecb625d0844a0e",
+        "size": 260780,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/paste-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "pathchk",
+      "artifact": {
+        "digest": "sha256:a3033eb9341d8bdc6212c13238594cda7f462e13cfc8382fc6b2cd5e98d3e0f3",
+        "size": 167085,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/pathchk-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "pinky",
+      "artifact": {
+        "digest": "sha256:3c28e9e7e35c4ead240523d8cbf39ba1d3031946003ced7ff28adce7edfd0760",
+        "size": 178134,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/pinky-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "pr",
+      "artifact": {
+        "digest": "sha256:73473c0e6fdeeb5e4118d1b2a396075d6d24e8508ad880e2ab950a6f2e3442ef",
+        "size": 292792,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/pr-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "printenv",
+      "artifact": {
+        "digest": "sha256:4b9f2c04dec8d47fcedbecc1423c074193a666dfdc4fcef9722eaadbcd36d95b",
+        "size": 138951,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/printenv-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "printf",
+      "artifact": {
+        "digest": "sha256:1aeb6678cfc0f6f711706769afbd3092d4ad8fa0b4695959c3a233b7eb11ecd4",
+        "size": 192684,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/printf-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "ptx",
+      "artifact": {
+        "digest": "sha256:7d526cce785d6b64d700107a360bebb73803e5336192fc3fcd0dfaad41d72ddb",
+        "size": 265302,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/ptx-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "pwd",
+      "artifact": {
+        "digest": "sha256:dd2243b1444cf75d577f5a58bee7e13701c94503c27aadb86dcccf01515efe64",
+        "size": 185877,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/pwd-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "readlink",
+      "artifact": {
+        "digest": "sha256:8924905a030737aa524153841185729f3d67cb83760acd894829d20fb2f6f84b",
+        "size": 254048,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/readlink-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "realpath",
+      "artifact": {
+        "digest": "sha256:f063ea64792e816b3091fa9fa99df662aa965688e564d53e88ee726e9839e719",
+        "size": 254941,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/realpath-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "rm",
+      "artifact": {
+        "digest": "sha256:28b70d893c0c44e02fad279d70719578134f0972ef9abf0719f62c1e70ad35f8",
+        "size": 258896,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/rm-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "rmdir",
+      "artifact": {
+        "digest": "sha256:0729f15985f614bedaeda982d623f138c6937c86df5fae9627f805294b24e40f",
+        "size": 236578,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/rmdir-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "seq",
+      "artifact": {
+        "digest": "sha256:69409f95b3fae9b66936e9a489f5a084c8295654be89a84cc0e9be91d5b9483b",
+        "size": 196647,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/seq-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "sha1sum",
+      "artifact": {
+        "digest": "sha256:04fd986261d23689ef7d15f1da6a2c8e57d32a65f6b9e2ad2ddf177aa825d2cd",
+        "size": 257935,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/sha1sum-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "sha256sum",
+      "artifact": {
+        "digest": "sha256:4d2fc4e4eaab4eceb3abd8ee0fa940b3a052df7b766e5d172ba9b56ebba5f18d",
+        "size": 257967,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/sha256sum-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "sha512sum",
+      "artifact": {
+        "digest": "sha256:206c71c9edf58b9904ea8ec5bc764966649e08f7189596590c363ec0051a46f1",
+        "size": 258030,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/sha512sum-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "shred",
+      "artifact": {
+        "digest": "sha256:f7e817c2109ea87bcc6ab6cc3a6bdf3cd065f585d4f61cee49fddd74448bf801",
+        "size": 257400,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/shred-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "shuf",
+      "artifact": {
+        "digest": "sha256:25838fddb3ffc86c8e7dee5cb20093aa3cb8b53c8774acffed1281c1765b7b09",
+        "size": 262916,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/shuf-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "sleep",
+      "artifact": {
+        "digest": "sha256:01138e56c064035b6fb26aa8f6d09bec8a5ceb35f1c89ed7aa0f7aab8bc2943b",
+        "size": 207743,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/sleep-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "sort",
+      "artifact": {
+        "digest": "sha256:361cfca8388b9f4fd94c3b124ddf6e9bd56a21330bc6651f1cc2b7911b7eec4d",
+        "size": 286071,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/sort-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "split",
+      "artifact": {
+        "digest": "sha256:ae0ee0ceeb96a5eef9df2cf6ced1ebe9f8aa8d579a6ec3e4e0948c875c4275f1",
+        "size": 275494,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/split-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "stat",
+      "artifact": {
+        "digest": "sha256:8b58e31987b3d4becb9fa3ac480ef8a4d28b0dd71364d5cd7f81f4cddbdc82a8",
+        "size": 274239,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/stat-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "stdbuf",
+      "artifact": {
+        "digest": "sha256:73415be6279c0c19d7c64a98768264478301b3e4f5d8952a9640d388a494b960",
+        "size": 171755,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/stdbuf-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "sum",
+      "artifact": {
+        "digest": "sha256:e6becbc622bf3676aa914e2eab668cd30b1b7c95b19b2f46a5d54983163e881b",
+        "size": 257917,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/sum-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "sync",
+      "artifact": {
+        "digest": "sha256:e512db7fec3d06f912d20d996cc8a08386cdc637b03e564770273c373fdaf588",
+        "size": 126614,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/sync-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "tac",
+      "artifact": {
+        "digest": "sha256:832f0039973eb5d73bb7d68f1440f72251a7141721f78f930bbfefba7d6f347b",
+        "size": 256931,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/tac-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "tail",
+      "artifact": {
+        "digest": "sha256:7e7f9884cf7a3af2b09df2b4bff0c553fbcafda048601ef663f0a672e40c1921",
+        "size": 262535,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/tail-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "tee",
+      "artifact": {
+        "digest": "sha256:d3c49a3817b2c23be87af1cc8aa8f9cf064853ae984219d78e21a4b9afbe6b7c",
+        "size": 261634,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/tee-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "timeout",
+      "artifact": {
+        "digest": "sha256:66fabb79bce9f3f8d1ae44653d754d2a192be0a7d233f89d8e1411395b287d22",
+        "size": 191090,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/timeout-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "touch",
+      "artifact": {
+        "digest": "sha256:9b1c41a3d35122adb76949e0b96eeca98a3e19e92620c8ff70bb56b89bbc5e38",
+        "size": 243514,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/touch-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "tr",
+      "artifact": {
+        "digest": "sha256:9bc66982f9b20c4ad98038bd725e6ce05a14ff6accf8f687710ca45625996290",
+        "size": 173141,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/tr-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "true",
+      "artifact": {
+        "digest": "sha256:d1f254e6c9bb90faa1064b9d55de14a2697c0d477598092928f7934ed1b1fd03",
+        "size": 126579,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/true-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "truncate",
+      "artifact": {
+        "digest": "sha256:136feb0407c342786ec84b15edc72e089489518ec9c3ff419f88dd1bf959278b",
+        "size": 255989,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/truncate-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "tsort",
+      "artifact": {
+        "digest": "sha256:a6f2a6a54727b94e3d1197310e3a5430bd28eb477e41bb4261a4106e462daa79",
+        "size": 263781,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/tsort-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "tty",
+      "artifact": {
+        "digest": "sha256:4176a96b12b45d2ef32f90429c6b4e60a7e71ed97980349df5258abd82813f7f",
+        "size": 130098,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/tty-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "uname",
+      "artifact": {
+        "digest": "sha256:e7306502b428ab75291e9a7e37b2e64fa5aaf9e8dfc07650c08aa80be487334a",
+        "size": 176081,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/uname-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "unexpand",
+      "artifact": {
+        "digest": "sha256:7e56ac4610654f4a306df2c2b778bdcb2521c8fa194dd1356e537ba84301dff8",
+        "size": 261119,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/unexpand-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "uniq",
+      "artifact": {
+        "digest": "sha256:d0321563cbb5c0b37c0c83f7e62d17ddb5ac005ad6fcc825f67192c7d71cab4a",
+        "size": 261823,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/uniq-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "unlink",
+      "artifact": {
+        "digest": "sha256:8b3a55ab611cb280ffd3b09f15f2d1f032892d48b8b919bd7021130008fcc776",
+        "size": 210437,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/unlink-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "uptime",
+      "artifact": {
+        "digest": "sha256:1670135f5ef54a666540282dd3150a694f641e4286fe8316d2c0c4c38b72c3f2",
+        "size": 204050,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/uptime-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "users",
+      "artifact": {
+        "digest": "sha256:36244451a7e2027399db9923b544dd7a275cb1543898d718a913c5f77dc99035",
+        "size": 138174,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/users-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "vdir",
+      "artifact": {
+        "digest": "sha256:f9107d43d6ad4d07e8252dd7560271a71d9b77355f350ec75b1225337f9403b7",
+        "size": 286387,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/vdir-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "wc",
+      "artifact": {
+        "digest": "sha256:c448dae1246b721241c263d16ad89c5599f46bc2ac75cbe29a266e00ef00fb6e",
+        "size": 259168,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/wc-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "who",
+      "artifact": {
+        "digest": "sha256:1d07cbee1959c2e51e6b50e7788ba13a1a8627fb9fd804de3283f37d5bb6d30d",
+        "size": 209396,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/who-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "whoami",
+      "artifact": {
+        "digest": "sha256:91a6800f65e16ca8416203aa32361662cb16e115462f660754031913f436bde2",
+        "size": 138200,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/whoami-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    },
+    {
+      "name": "yes",
+      "artifact": {
+        "digest": "sha256:6ccbcb786c0f58688746d998e4ce0f5863023b01794f4efb00182b7320c936a6",
+        "size": 169111,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/coreutils-wasm/build/yes-component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    }
+  ],
+  "entrypoints": [
+    {
+      "name": "arch",
+      "component": "arch",
+      "path": "/bin/arch",
+      "args": []
+    },
+    {
+      "name": "b2sum",
+      "component": "b2sum",
+      "path": "/bin/b2sum",
+      "args": []
+    },
+    {
+      "name": "base32",
+      "component": "base32",
+      "path": "/bin/base32",
+      "args": []
+    },
+    {
+      "name": "base64",
+      "component": "base64",
+      "path": "/bin/base64",
+      "args": []
+    },
+    {
+      "name": "basename",
+      "component": "basename",
+      "path": "/bin/basename",
+      "args": []
+    },
+    {
+      "name": "basenc",
+      "component": "basenc",
+      "path": "/bin/basenc",
+      "args": []
+    },
+    {
+      "name": "cat",
+      "component": "cat",
+      "path": "/bin/cat",
+      "args": []
+    },
+    {
+      "name": "chgrp",
+      "component": "chgrp",
+      "path": "/bin/chgrp",
+      "args": []
+    },
+    {
+      "name": "chmod",
+      "component": "chmod",
+      "path": "/bin/chmod",
+      "args": []
+    },
+    {
+      "name": "chown",
+      "component": "chown",
+      "path": "/bin/chown",
+      "args": []
+    },
+    {
+      "name": "chroot",
+      "component": "chroot",
+      "path": "/bin/chroot",
+      "args": []
+    },
+    {
+      "name": "cksum",
+      "component": "cksum",
+      "path": "/bin/cksum",
+      "args": []
+    },
+    {
+      "name": "cmp",
+      "component": "cmp",
+      "path": "/bin/cmp",
+      "args": []
+    },
+    {
+      "name": "comm",
+      "component": "comm",
+      "path": "/bin/comm",
+      "args": []
+    },
+    {
+      "name": "cp",
+      "component": "cp",
+      "path": "/bin/cp",
+      "args": []
+    },
+    {
+      "name": "csplit",
+      "component": "csplit",
+      "path": "/bin/csplit",
+      "args": []
+    },
+    {
+      "name": "cut",
+      "component": "cut",
+      "path": "/bin/cut",
+      "args": []
+    },
+    {
+      "name": "date",
+      "component": "date",
+      "path": "/bin/date",
+      "args": []
+    },
+    {
+      "name": "dd",
+      "component": "dd",
+      "path": "/bin/dd",
+      "args": []
+    },
+    {
+      "name": "df",
+      "component": "df",
+      "path": "/bin/df",
+      "args": []
+    },
+    {
+      "name": "dir",
+      "component": "dir",
+      "path": "/bin/dir",
+      "args": []
+    },
+    {
+      "name": "dircolors",
+      "component": "dircolors",
+      "path": "/bin/dircolors",
+      "args": []
+    },
+    {
+      "name": "dirname",
+      "component": "dirname",
+      "path": "/bin/dirname",
+      "args": []
+    },
+    {
+      "name": "du",
+      "component": "du",
+      "path": "/bin/du",
+      "args": []
+    },
+    {
+      "name": "echo",
+      "component": "echo",
+      "path": "/bin/echo",
+      "args": []
+    },
+    {
+      "name": "env",
+      "component": "env",
+      "path": "/bin/env",
+      "args": []
+    },
+    {
+      "name": "expand",
+      "component": "expand",
+      "path": "/bin/expand",
+      "args": []
+    },
+    {
+      "name": "expr",
+      "component": "expr",
+      "path": "/bin/expr",
+      "args": []
+    },
+    {
+      "name": "factor",
+      "component": "factor",
+      "path": "/bin/factor",
+      "args": []
+    },
+    {
+      "name": "false",
+      "component": "false",
+      "path": "/bin/false",
+      "args": []
+    },
+    {
+      "name": "fmt",
+      "component": "fmt",
+      "path": "/bin/fmt",
+      "args": []
+    },
+    {
+      "name": "fold",
+      "component": "fold",
+      "path": "/bin/fold",
+      "args": []
+    },
+    {
+      "name": "groups",
+      "component": "groups",
+      "path": "/bin/groups",
+      "args": []
+    },
+    {
+      "name": "head",
+      "component": "head",
+      "path": "/bin/head",
+      "args": []
+    },
+    {
+      "name": "hostid",
+      "component": "hostid",
+      "path": "/bin/hostid",
+      "args": []
+    },
+    {
+      "name": "hostname",
+      "component": "hostname",
+      "path": "/bin/hostname",
+      "args": []
+    },
+    {
+      "name": "id",
+      "component": "id",
+      "path": "/bin/id",
+      "args": []
+    },
+    {
+      "name": "install",
+      "component": "install",
+      "path": "/bin/install",
+      "args": []
+    },
+    {
+      "name": "join",
+      "component": "join",
+      "path": "/bin/join",
+      "args": []
+    },
+    {
+      "name": "kill",
+      "component": "kill",
+      "path": "/bin/kill",
+      "args": []
+    },
+    {
+      "name": "link",
+      "component": "link",
+      "path": "/bin/link",
+      "args": []
+    },
+    {
+      "name": "ln",
+      "component": "ln",
+      "path": "/bin/ln",
+      "args": []
+    },
+    {
+      "name": "logname",
+      "component": "logname",
+      "path": "/bin/logname",
+      "args": []
+    },
+    {
+      "name": "ls",
+      "component": "ls",
+      "path": "/bin/ls",
+      "args": []
+    },
+    {
+      "name": "md5sum",
+      "component": "md5sum",
+      "path": "/bin/md5sum",
+      "args": []
+    },
+    {
+      "name": "mkdir",
+      "component": "mkdir",
+      "path": "/bin/mkdir",
+      "args": []
+    },
+    {
+      "name": "mkfifo",
+      "component": "mkfifo",
+      "path": "/bin/mkfifo",
+      "args": []
+    },
+    {
+      "name": "mknod",
+      "component": "mknod",
+      "path": "/bin/mknod",
+      "args": []
+    },
+    {
+      "name": "mv",
+      "component": "mv",
+      "path": "/bin/mv",
+      "args": []
+    },
+    {
+      "name": "nice",
+      "component": "nice",
+      "path": "/bin/nice",
+      "args": []
+    },
+    {
+      "name": "nl",
+      "component": "nl",
+      "path": "/bin/nl",
+      "args": []
+    },
+    {
+      "name": "nohup",
+      "component": "nohup",
+      "path": "/bin/nohup",
+      "args": []
+    },
+    {
+      "name": "nproc",
+      "component": "nproc",
+      "path": "/bin/nproc",
+      "args": []
+    },
+    {
+      "name": "numfmt",
+      "component": "numfmt",
+      "path": "/bin/numfmt",
+      "args": []
+    },
+    {
+      "name": "od",
+      "component": "od",
+      "path": "/bin/od",
+      "args": []
+    },
+    {
+      "name": "paste",
+      "component": "paste",
+      "path": "/bin/paste",
+      "args": []
+    },
+    {
+      "name": "pathchk",
+      "component": "pathchk",
+      "path": "/bin/pathchk",
+      "args": []
+    },
+    {
+      "name": "pinky",
+      "component": "pinky",
+      "path": "/bin/pinky",
+      "args": []
+    },
+    {
+      "name": "pr",
+      "component": "pr",
+      "path": "/bin/pr",
+      "args": []
+    },
+    {
+      "name": "printenv",
+      "component": "printenv",
+      "path": "/bin/printenv",
+      "args": []
+    },
+    {
+      "name": "printf",
+      "component": "printf",
+      "path": "/bin/printf",
+      "args": []
+    },
+    {
+      "name": "ptx",
+      "component": "ptx",
+      "path": "/bin/ptx",
+      "args": []
+    },
+    {
+      "name": "pwd",
+      "component": "pwd",
+      "path": "/bin/pwd",
+      "args": []
+    },
+    {
+      "name": "readlink",
+      "component": "readlink",
+      "path": "/bin/readlink",
+      "args": []
+    },
+    {
+      "name": "realpath",
+      "component": "realpath",
+      "path": "/bin/realpath",
+      "args": []
+    },
+    {
+      "name": "rm",
+      "component": "rm",
+      "path": "/bin/rm",
+      "args": []
+    },
+    {
+      "name": "rmdir",
+      "component": "rmdir",
+      "path": "/bin/rmdir",
+      "args": []
+    },
+    {
+      "name": "seq",
+      "component": "seq",
+      "path": "/bin/seq",
+      "args": []
+    },
+    {
+      "name": "sha1sum",
+      "component": "sha1sum",
+      "path": "/bin/sha1sum",
+      "args": []
+    },
+    {
+      "name": "sha256sum",
+      "component": "sha256sum",
+      "path": "/bin/sha256sum",
+      "args": []
+    },
+    {
+      "name": "sha512sum",
+      "component": "sha512sum",
+      "path": "/bin/sha512sum",
+      "args": []
+    },
+    {
+      "name": "shred",
+      "component": "shred",
+      "path": "/bin/shred",
+      "args": []
+    },
+    {
+      "name": "shuf",
+      "component": "shuf",
+      "path": "/bin/shuf",
+      "args": []
+    },
+    {
+      "name": "sleep",
+      "component": "sleep",
+      "path": "/bin/sleep",
+      "args": []
+    },
+    {
+      "name": "sort",
+      "component": "sort",
+      "path": "/bin/sort",
+      "args": []
+    },
+    {
+      "name": "split",
+      "component": "split",
+      "path": "/bin/split",
+      "args": []
+    },
+    {
+      "name": "stat",
+      "component": "stat",
+      "path": "/bin/stat",
+      "args": []
+    },
+    {
+      "name": "stdbuf",
+      "component": "stdbuf",
+      "path": "/bin/stdbuf",
+      "args": []
+    },
+    {
+      "name": "sum",
+      "component": "sum",
+      "path": "/bin/sum",
+      "args": []
+    },
+    {
+      "name": "sync",
+      "component": "sync",
+      "path": "/bin/sync",
+      "args": []
+    },
+    {
+      "name": "tac",
+      "component": "tac",
+      "path": "/bin/tac",
+      "args": []
+    },
+    {
+      "name": "tail",
+      "component": "tail",
+      "path": "/bin/tail",
+      "args": []
+    },
+    {
+      "name": "tee",
+      "component": "tee",
+      "path": "/bin/tee",
+      "args": []
+    },
+    {
+      "name": "timeout",
+      "component": "timeout",
+      "path": "/bin/timeout",
+      "args": []
+    },
+    {
+      "name": "touch",
+      "component": "touch",
+      "path": "/bin/touch",
+      "args": []
+    },
+    {
+      "name": "tr",
+      "component": "tr",
+      "path": "/bin/tr",
+      "args": []
+    },
+    {
+      "name": "true",
+      "component": "true",
+      "path": "/bin/true",
+      "args": []
+    },
+    {
+      "name": "truncate",
+      "component": "truncate",
+      "path": "/bin/truncate",
+      "args": []
+    },
+    {
+      "name": "tsort",
+      "component": "tsort",
+      "path": "/bin/tsort",
+      "args": []
+    },
+    {
+      "name": "tty",
+      "component": "tty",
+      "path": "/bin/tty",
+      "args": []
+    },
+    {
+      "name": "uname",
+      "component": "uname",
+      "path": "/bin/uname",
+      "args": []
+    },
+    {
+      "name": "unexpand",
+      "component": "unexpand",
+      "path": "/bin/unexpand",
+      "args": []
+    },
+    {
+      "name": "uniq",
+      "component": "uniq",
+      "path": "/bin/uniq",
+      "args": []
+    },
+    {
+      "name": "unlink",
+      "component": "unlink",
+      "path": "/bin/unlink",
+      "args": []
+    },
+    {
+      "name": "uptime",
+      "component": "uptime",
+      "path": "/bin/uptime",
+      "args": []
+    },
+    {
+      "name": "users",
+      "component": "users",
+      "path": "/bin/users",
+      "args": []
+    },
+    {
+      "name": "vdir",
+      "component": "vdir",
+      "path": "/bin/vdir",
+      "args": []
+    },
+    {
+      "name": "wc",
+      "component": "wc",
+      "path": "/bin/wc",
+      "args": []
+    },
+    {
+      "name": "who",
+      "component": "who",
+      "path": "/bin/who",
+      "args": []
+    },
+    {
+      "name": "whoami",
+      "component": "whoami",
+      "path": "/bin/whoami",
+      "args": []
+    },
+    {
+      "name": "yes",
+      "component": "yes",
+      "path": "/bin/yes",
+      "args": []
+    }
+  ],
+  "requires": [
+    "wasi:cli/command@0.2.0",
+    "wasi:filesystem/types@0.2.0"
+  ],
+  "provides": [],
+  "filesystem": [],
+  "default_capabilities": {
+    "filesystem": [
+      {
+        "path": "/**",
+        "mode": "read"
+      }
+    ],
+    "commands": [],
+    "network": [],
+    "repository": [],
+    "model": [],
+    "deny": []
+  },
+  "dependencies": [],
+  "identity": null
+}
