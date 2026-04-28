@@ -25,6 +25,11 @@ pub struct MachineSpec {
     pub tool_refs: Vec<ToolRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_policy: Option<RestorePolicy>,
+    /// vTPM binding — the machine's cryptographic authority personality.
+    /// vtpm_id is stable; keys are mutable state inside the vTPM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vtpm_binding: Option<crate::vtpm::VtpmBinding>,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub network_attachments: Vec<NetworkAttachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

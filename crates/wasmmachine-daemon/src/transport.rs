@@ -53,6 +53,7 @@ impl TransportHandler {
                 snapshot_refs: Vec::new(),
                 tool_refs: Vec::new(),
                 restore_policy: None,
+                vtpm_binding: None,
                 network_attachments: Vec::new(),
                 network_policy: None,
                 policy_ref: None,
