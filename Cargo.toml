@@ -8,6 +8,8 @@ members = [
     "crates/wireguard-core",
     "crates/wasmmachine-types",
     "crates/wasmmachine-daemon",
+    "crates/wasmmachine-controld",
+    "crates/wasmmachine-execd",
 ]
 
 [workspace.package]

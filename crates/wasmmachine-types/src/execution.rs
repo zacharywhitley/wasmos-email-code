@@ -1,0 +1,250 @@
+//! Execution plane types — cells, execution requests, host capacity.
+//!
+//! execd is a multi-tenant execution host. One execd hosts many cells.
+//! A cell is one isolated machine instance.
+//!
+//! Two scheduling levels:
+//!   global placement: controld → execd
+//!   local placement:  execd → cell
+
+use crate::machine::MachineSpec;
+use crate::capability::CapabilityManifest;
+
+// ================================================================
+// Execution request (controld → execd, signed)
+// ================================================================
+
+/// A signed execution request from controld to execd.
+///
+/// execd MUST verify the signature before materializing.
+/// execd MUST NOT expand authority beyond what is admitted.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ExecutionRequest {
+    /// Machine identity.
+    pub machine_id: String,
+    /// Digest of the machine spec (for verification).
+    pub machine_spec_digest: String,
+    /// The full machine spec.
+    pub spec: MachineSpec,
+    /// Admitted artifacts (content-addressed, pre-verified by controld).
+    pub admitted_artifacts: Vec<AdmittedArtifact>,
+    /// Admitted capabilities for this execution.
+    pub capabilities: CapabilityManifest,
+    /// Runtime backend preference.
+    pub runtime_backend: RuntimeBackend,
+    /// Resource limits for the cell.
+    pub resource_limits: CellResourceLimits,
+    /// Environment variables.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environment: Vec<(String, String)>,
+    /// Restore from snapshot (if any).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_from: Option<String>,
+    /// Signature from controld (over the request minus this field).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub signature: String,
+    /// Signing key identifier.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub signing_key: String,
+}
+
+/// An artifact admitted for this execution.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AdmittedArtifact {
+    pub digest: String,
+    pub size: u64,
+    pub role: String,
+}
+
+/// Runtime backend for execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuntimeBackend {
+    /// Wasmtime CLI subprocess.
+    Wasmtime,
+    /// Browser WebAssembly runtime.
+    Browser,
+    /// Container (for non-WASM workloads).
+    Container,
+    /// MicroVM (Firecracker, etc.).
+    MicroVm,
+}
+
+impl Default for RuntimeBackend {
+    fn default() -> Self { Self::Wasmtime }
+}
+
+// ================================================================
+// Execution cell
+// ================================================================
+
+/// An execution cell — one isolated machine instance inside execd.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CellInfo {
+    /// Cell identifier (unique within this execd).
+    pub cell_id: String,
+    /// Machine identity.
+    pub machine_id: String,
+    /// Machine name (human-readable).
+    pub name: String,
+    /// Cell state.
+    pub state: CellState,
+    /// Resource usage.
+    pub resources: CellResourceUsage,
+    /// Uptime in seconds (if running).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uptime_secs: Option<u64>,
+}
+
+/// Cell lifecycle state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CellState {
+    /// Request received, materializing artifacts.
+    Preparing,
+    /// Artifacts ready, runtime starting.
+    Starting,
+    /// Machine executing.
+    Running,
+    /// Machine paused (snapshot-safe).
+    Paused,
+    /// Machine stopped (exited or killed).
+    Stopped,
+    /// Machine failed.
+    Failed,
+}
+
+/// Resource limits for a cell.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CellResourceLimits {
+    /// Maximum memory in bytes.
+    pub memory_bytes: u64,
+    /// Maximum CPU cores (fractional).
+    pub cpus: f32,
+    /// Maximum disk in bytes.
+    pub disk_bytes: u64,
+    /// Network bandwidth limit (bytes/sec, 0 = unlimited).
+    #[serde(default)]
+    pub network_bps: u64,
+}
+
+impl Default for CellResourceLimits {
+    fn default() -> Self {
+        Self {
+            memory_bytes: 256 * 1024 * 1024, // 256 MiB
+            cpus: 1.0,
+            disk_bytes: 1024 * 1024 * 1024, // 1 GiB
+            network_bps: 0,
+        }
+    }
+}
+
+/// Current resource usage for a cell.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct CellResourceUsage {
+    pub memory_bytes: u64,
+    pub cpu_secs: f64,
+    pub disk_bytes: u64,
+    pub network_rx_bytes: u64,
+    pub network_tx_bytes: u64,
+}
+
+// ================================================================
+// Execution host (execd self-description)
+// ================================================================
+
+/// Execution host capacity — what execd reports to controld.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct HostCapacity {
+    /// Execution host identifier.
+    pub host_id: String,
+    /// Total cells running.
+    pub active_cells: u32,
+    /// Maximum cells this host can run.
+    pub max_cells: u32,
+    /// Available memory.
+    pub available_memory_bytes: u64,
+    /// Available disk.
+    pub available_disk_bytes: u64,
+    /// Available CPU cores.
+    pub available_cpus: f32,
+    /// Runtime backends supported.
+    pub supported_backends: Vec<RuntimeBackend>,
+    /// Cached artifact digests (for placement optimization).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cached_artifacts: Vec<String>,
+}
+
+// ================================================================
+// Prepared / running responses
+// ================================================================
+
+/// Response after preparing a cell.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PreparedCell {
+    pub cell_id: String,
+    pub machine_id: String,
+    /// Artifacts materialized.
+    pub materialized_artifacts: u32,
+    /// Total bytes materialized.
+    pub materialized_bytes: u64,
+}
+
+/// Response after starting a cell.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct StartedCell {
+    pub cell_id: String,
+    pub machine_id: String,
+    /// Process/runtime identifier.
+    pub runtime_id: String,
+}
+
+// ================================================================
+// Tests
+// ================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cell_state_lifecycle() {
+        let states = [
+            CellState::Preparing,
+            CellState::Starting,
+            CellState::Running,
+            CellState::Paused,
+            CellState::Stopped,
+        ];
+        for state in &states {
+            let json = serde_json::to_string(state).unwrap();
+            let parsed: CellState = serde_json::from_str(&json).unwrap();
+            assert_eq!(*state, parsed);
+        }
+    }
+
+    #[test]
+    fn host_capacity_serializable() {
+        let cap = HostCapacity {
+            host_id: "execd-1".into(),
+            active_cells: 3,
+            max_cells: 20,
+            available_memory_bytes: 8 * 1024 * 1024 * 1024,
+            available_disk_bytes: 100 * 1024 * 1024 * 1024,
+            available_cpus: 4.0,
+            supported_backends: vec![RuntimeBackend::Wasmtime, RuntimeBackend::Browser],
+            cached_artifacts: vec!["blake3:abc".into()],
+        };
+        let json = serde_json::to_string(&cap).unwrap();
+        let parsed: HostCapacity = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.active_cells, 3);
+        assert_eq!(parsed.supported_backends.len(), 2);
+    }
+
+    #[test]
+    fn default_resource_limits() {
+        let limits = CellResourceLimits::default();
+        assert_eq!(limits.memory_bytes, 256 * 1024 * 1024);
+        assert_eq!(limits.cpus, 1.0);
+    }
+}
