@@ -1,0 +1,24 @@
+services:
+  controld:
+    image: wasmmachine-controld
+    ports:
+      - "9090:9090"
+    environment:
+      RUST_LOG: wasmmachine_controld=info
+
+  execd:
+    image: wasmmachine-execd
+    ports:
+      - "9091:9091"
+    environment:
+      RUST_LOG: wasmmachine_execd=info
+    volumes:
+      - execd-data:/var/lib/wasmmachine/execd
+    depends_on:
+      - controld
+
+volumes:
+  execd-data:
+
+# Build with: scripts/docker-build.sh
+# Then: docker compose up
