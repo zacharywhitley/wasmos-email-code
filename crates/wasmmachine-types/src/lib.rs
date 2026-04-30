@@ -15,3 +15,4 @@ pub mod package;
 pub mod vtpm;
 pub mod capability;
 pub mod execution;
+pub mod workload;
