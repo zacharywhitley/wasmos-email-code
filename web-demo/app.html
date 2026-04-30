@@ -157,6 +157,19 @@
           <option value="cold">Cold boot</option>
         </select>
       </label>
+      <label style="display:flex;justify-content:space-between;margin-bottom:4px">
+        <span>Backend</span>
+        <select id="cfg-backend" style="width:80px;font-size:11px;background:#0f3460;color:#e0e0e0;border:1px solid #533483;border-radius:3px">
+          <option value="local" selected>Local</option>
+          <option value="remote">Remote</option>
+        </select>
+      </label>
+      <div id="remote-config" style="display:none;margin-top:4px">
+        <label style="display:flex;justify-content:space-between;margin-bottom:4px">
+          <span>controld</span>
+          <input id="cfg-controld-url" type="text" value="http://localhost:9090" style="width:140px;font-size:10px;background:#0f3460;color:#e0e0e0;border:1px solid #533483;border-radius:3px;padding:2px 4px">
+        </label>
+      </div>
     </div>
     <h2>Storage <span id="storage-backend" style="font-size:9px;color:#7a7a7a;text-transform:none;letter-spacing:0"></span></h2>
     <div id="storage-list"></div>

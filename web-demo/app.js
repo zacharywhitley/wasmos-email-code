@@ -10,6 +10,7 @@ import { createBackend } from './terminal-backend.js'
 import { ConsoleController, runSyntheticHarness } from './console-controller.js'
 import * as diskStore from './disk-store.js'
 import { backend } from './disk-store.js'
+import * as remote from './remote-session.js'
 
 // ---- DOM refs ----
 const terminalContainer = document.getElementById('terminal-container')
@@ -21,6 +22,9 @@ const statusEl = document.getElementById('status')
 const storageList = document.getElementById('storage-list')
 const cfgMemory = document.getElementById('cfg-memory')
 const cfgBoot = document.getElementById('cfg-boot')
+const cfgBackend = document.getElementById('cfg-backend')
+const cfgControldUrl = document.getElementById('cfg-controld-url')
+const remoteConfig = document.getElementById('remote-config')
 const consoleStateEl = document.getElementById('console-state')
 
 let terminal = null  // DemoTerminalBackend instance
@@ -302,6 +306,14 @@ async function unpackBundle(buffer) {
 // ---- Session operations ----
 
 async function createAndStartSession() {
+  const backendMode = cfgBackend?.value || 'local'
+
+  // Remote backend: talk to controld/execd
+  if (backendMode === 'remote') {
+    return createRemoteSession()
+  }
+
+  // Local backend: spawn Worker with WASM component
   if (!demoManifest) return
 
   const bootMode = cfgBoot?.value || 'snapshot'
@@ -368,6 +380,58 @@ async function createAndStartSession() {
   attachToSession(id, bootMode === 'cold' ? 'Booting' : 'Restoring snapshot')
   sm.startSession(id)
   updateSessionList()
+}
+
+async function createRemoteSession() {
+  const controldUrl = cfgControldUrl?.value || 'http://localhost:9090'
+  const specName = machineSpec?.name || demoManifest?.name || 'wasmmachine'
+  const memMiB = parseInt(cfgMemory?.value || '64')
+
+  setStatus('Connecting to controld...')
+  terminal.writeln(`\x1b[90m→ ${controldUrl}\x1b[0m`)
+
+  try {
+    // Check controld health
+    const health = await remote.getHealth(controldUrl)
+    terminal.writeln(`\x1b[32m✓ controld: ${health.status}\x1b[0m`)
+
+    // Check available hosts
+    const hosts = await remote.listHosts(controldUrl)
+    if (hosts.length === 0) {
+      terminal.writeln('\x1b[31m✗ no execution hosts registered\x1b[0m')
+      terminal.writeln('\x1b[90m  Start execd and register it:\x1b[0m')
+      terminal.writeln('\x1b[90m  wasmmachine-execd start\x1b[0m')
+      terminal.writeln(`\x1b[90m  curl -X POST ${controldUrl}/v1/hosts/register -d '{"id":"execd-1","endpoint":"http://localhost:9091"}'\x1b[0m`)
+      setStatus('No execution hosts')
+      return
+    }
+    terminal.writeln(`\x1b[32m✓ ${hosts.length} execution host(s)\x1b[0m`)
+
+    // Build machine spec
+    const spec = remote.buildMachineSpec(specName, { memoryMiB: memMiB })
+
+    // Schedule via controld
+    setStatus('Scheduling machine...')
+    const result = await remote.startRemoteMachine(controldUrl, spec)
+    terminal.writeln(`\x1b[32m✓ scheduled on ${result.hostId}\x1b[0m`)
+    terminal.writeln(`\x1b[90m  machine: ${result.machineId?.slice(0, 30)}...\x1b[0m`)
+    terminal.writeln(`\x1b[90m  cell:    ${result.cellId}\x1b[0m`)
+    terminal.writeln('')
+
+    setStatus(`Running (${result.cellId})`)
+    activeSessionId = result.cellId
+
+    // Poll for cell status
+    const execdUrl = hosts[0].endpoint || 'http://localhost:9091'
+    const abort = new AbortController()
+    remote.pollCellOutput(execdUrl, result.cellId, (text) => {
+      terminal.write(text)
+    }, abort.signal)
+
+  } catch (e) {
+    terminal.writeln(`\x1b[31m✗ ${e.message}\x1b[0m`)
+    setStatus('Remote session failed')
+  }
 }
 
 function attachToSession(id, spinnerLabel = null) {
@@ -452,6 +516,15 @@ function stopSpinner() {
 btnNew.addEventListener('click', () => createAndStartSession())
 btnTerminate.addEventListener('click', terminateActive)
 btnReset.addEventListener('click', resetActive)
+
+// Toggle remote config visibility
+if (cfgBackend) {
+  cfgBackend.addEventListener('change', () => {
+    if (remoteConfig) {
+      remoteConfig.style.display = cfgBackend.value === 'remote' ? 'block' : 'none'
+    }
+  })
+}
 
 // ---- Init ----
 

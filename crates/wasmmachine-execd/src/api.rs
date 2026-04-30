@@ -3,12 +3,15 @@
 //! Called by controld with signed execution requests.
 
 use axum::{extract::{Path, State}, response::Json, routing::{get, post}, Router};
+use tower_http::cors::CorsLayer;
 use serde_json::{json, Value};
 
 use crate::ExecState;
 use wasmmachine_types::execution::ExecutionRequest;
 
 pub fn router(state: ExecState) -> Router {
+    let cors = CorsLayer::permissive();
+
     Router::new()
         .route("/v1/cells/prepare", post(prepare_cell))
         .route("/v1/cells/{id}/start", post(start_cell))
@@ -19,6 +22,7 @@ pub fn router(state: ExecState) -> Router {
         .route("/v1/cells", get(list_cells))
         .route("/v1/capacity", get(capacity))
         .route("/health", get(health))
+        .layer(cors)
         .with_state(state)
 }
 

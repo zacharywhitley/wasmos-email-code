@@ -2336,6 +2336,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmmachine-controld"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "blake3",
+ "clap",
+ "ed25519-dalek",
+ "rand_core 0.6.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "wasmmachine-types",
+ "wireguard-core",
+]
+
+[[package]]
 name = "wasmmachine-daemon"
 version = "0.1.0"
 dependencies = [
@@ -2353,6 +2375,25 @@ dependencies = [
  "uuid",
  "wasmmachine-types",
  "wireguard-core",
+]
+
+[[package]]
+name = "wasmmachine-execd"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "blake3",
+ "clap",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "wasmmachine-types",
 ]
 
 [[package]]

@@ -1,6 +1,7 @@
 //! Control plane HTTP API.
 
 use axum::{extract::State, response::Json, routing::{get, post}, Router};
+use tower_http::cors::CorsLayer;
 use serde_json::{json, Value};
 
 use crate::ControlState;
@@ -8,6 +9,8 @@ use wasmmachine_types::admission::StartRequest;
 use wasmmachine_types::execution::HostCapacity;
 
 pub fn router(state: ControlState) -> Router {
+    let cors = CorsLayer::permissive();
+
     Router::new()
         .route("/v1/machines/admit", post(admit_machine))
         .route("/v1/machines/schedule", post(schedule_machine))
@@ -15,6 +18,7 @@ pub fn router(state: ControlState) -> Router {
         .route("/v1/hosts/register", post(register_host))
         .route("/v1/hosts/capacity", post(update_capacity))
         .route("/health", get(health))
+        .layer(cors)
         .with_state(state)
 }
 

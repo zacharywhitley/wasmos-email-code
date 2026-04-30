@@ -218,6 +218,7 @@ if command -v jco &>/dev/null; then
     cp "$REPO_ROOT/web-demo/console-controller.js" "$DEMO_DIR/"
     cp "$REPO_ROOT/web-demo/terminal-backend.js" "$DEMO_DIR/"
     cp "$REPO_ROOT/web-demo/disk-store.js" "$DEMO_DIR/"
+    cp "$REPO_ROOT/web-demo/remote-session.js" "$DEMO_DIR/"
     cp "$REPO_ROOT/web-demo/server.py" "$DEMO_DIR/"
     echo "  web demo:   app.html + app.js + session-manager.js + console-controller.js + loader.js + worker.js"
 else
