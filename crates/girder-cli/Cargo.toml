@@ -1,0 +1,17 @@
+# girder-cli: operator entry point (DESIGN.md §16).
+# Phase 0: dependency-free stub; wires girder-runtime/tokio at M0.
+[package]
+name = "girder-cli"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "girder"
+path = "src/main.rs"
+
+[dependencies]
+girder-core = { workspace = true }
+# TODO(M0): girder-runtime = { workspace = true }
+# TODO(M0): tokio = { workspace = true }

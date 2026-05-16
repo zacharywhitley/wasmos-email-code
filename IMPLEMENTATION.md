@@ -1,0 +1,246 @@
+# Girder Implementation Plan
+
+Companion to `DESIGN.md` v0.7. Section refs (§) point into `DESIGN.md`.
+
+## Strategy
+
+- **Walking skeleton, then vertical slices.** Each milestone is end-to-end and
+  demonstrable, not a horizontal layer.
+- **Primary-goal-first ordering** (chosen): prove multicore speedup (§2.1) as
+  early as physically possible; defer the riskiest novel mode (SIR) until the
+  spine is proven; capabilities-`Managed` last (it is explicitly incremental,
+  §9.4).
+- **Acceptance gates are §18 success criteria**, made measurable per milestone.
+  A milestone is not done until its gate is met by a committed benchmark/test.
+- **Unmanaged is the critical path** — and it is *less* code (no host cap
+  subsystem, §9.1). The MVP default path is the cheapest to build.
+
+Scope boundary = §15.2 (distributed, migration, hot reload, persistent
+snapshots, full lineage, guest-observable async, per-subtree cap mode, and full
+`Managed` delegation/revocation delivery are all OUT).
+
+---
+
+## Design spikes (resolve before the milestone that needs them)
+
+| Spike | Question | Blocks | When |
+|---|---|---|---|
+| ~~**S0 — Component actor WIT world**~~ | **RESOLVED** → `wit/actor.wit` + `docs/S0-actor-world.md`. Two worlds (`turn-actor`/`loop-actor`), host-owned correlation, non-blocking `send`, host-async `call`/`recv`. Unmanaged; Managed is additive. | M0 | ✅ done |
+| **S1 — SIR core-module ABI** | Custom host ABI for core-module SIR actors: message in/out via (ptr,len) in memory-0; shared dataset via memory-1; how the *one* actor loop drives a core module like it drives a component (§13.3). | M3 | Before M3 |
+| **S2 — Capability shim** | The §9.3 guest-side library: no-ops + unguarded imports under `Unmanaged`; real `CapabilityId`s + guarded imports under `Managed`. Source-portable, not binary-portable. | M4 | Before M4 |
+
+---
+
+## Phase 0 — Workspace & toolchain bootstrap
+
+- Cargo workspace, 4 crates (§16): `girder-core`, `girder-runtime`,
+  `girder-wasmtime`, `girder-cli`.
+- Pin deps (§10.1): `wasmtime = "~44.0.1"` (features: `component-model`,
+  `async`, `pooling-allocator`), `tokio = "1"` (`rt-multi-thread`, `macros`,
+  `sync`, `time`), `tracing`. **No** `wasmtime-wasi` / `wasmtime-wasi-io`.
+- `girder-core`: foundational types everything depends on — `IncarnationId`
+  (u128 newtype), `ActorName`, `ActorRef { name, incarnation }`, `Message`
+  (§6.2), `Lane`, `FailureClass` (§8.4), error enums, budget/`SpawnSpec`
+  structs (§8.5).
+- Guest test-fixture toolchain: choose component build path (`cargo component`
+  / `wit-bindgen`) for component actors; a minimal core-module fixture
+  (Rust→`cdylib` wasm or hand WAT) for deterministic unit tests. Commit
+  fixtures + a build script. *This is a real blocker for M0 — establish it
+  early or it slows everything.*
+- Resolve **S0** here. ✅ (`wit/actor.wit`, `docs/S0-actor-world.md`)
+
+**Decisions made:**
+- *Hermetic skeleton:* §10.1 pins recorded in `[workspace.dependencies]`;
+  `wasmtime`/`tokio` wired in at the milestone that needs them (M0+), so
+  Phase 0 builds offline and the unverified Wasmtime-44 API is isolated to M0.
+- *`girder-core` is dependency-free* (manual `Display`/`Error`), native `u128`
+  for `IncarnationId` (the WIT hi/lo split was only a WIT limitation).
+- *Cargo.lock committed* (this is an application/runtime — reproducibility,
+  §11.3).
+- *Guest fixture toolchain (sub-decision):* `cargo component` / `wit-bindgen`
+  for component-actor fixtures; hand-written WAT or a tiny core module for
+  deterministic unit tests. Needs network/toolchain → validated at M0 start,
+  where the first fixture is built (it is M0's first task anyway).
+
+**Status: ✅ COMPLETE.** `cargo build --workspace` green offline (4 crates);
+`cargo test -p girder-core` 3/3. The "trivial component fixture" moved to M0
+(it needs the guest toolchain + network and is M0's first task regardless).
+
+---
+
+## M0 — Walking skeleton (single-threaded, one round-trip)
+
+**Goal:** the spine works end-to-end on one thread. No parallelism,
+preemption, supervision, or capabilities (Unmanaged = no cap code).
+
+- `girder-wasmtime`: `Engine`/`Config` builder (`async_support=true`;
+  pooling allocator on; `memory_init_cow(true)`; component-model;
+  `epoch_interruption(true)` configured but ticker not yet running). Component
+  compile + instantiate; S0 world bindings.
+- `girder-runtime`: the unified **actor loop** (one Tokio task + one `Store`
+  per actor) in turn-based mode; `ActorRegistry` (`ActorName`→incarnation→
+  handle); two-lane bounded mailbox (non-blocking `try_send` → `MailboxFull`;
+  reserved reply lane, §6.1/§6.5); request/reply with `correlation_id`;
+  `ActorRef` stale detection (§5.3).
+- `girder-cli`: spawn one actor from a `.wasm`, send a message, print reply.
+
+**Acceptance gate:** a message round-trips through a real Wasm component
+instance; overflow returns `MailboxFull` (no blocking → no deadlock by
+construction, §6.5); a stale `ActorRef` is rejected with `StaleReference`.
+
+**Risks:** Wasmtime 44 component-async API surface; `call_async` + Store-per-
+actor + `Send` across awaits; guest toolchain friction.
+
+---
+
+## M1 — Multicore parallelism — THE PRIMARY GOAL
+
+**Goal:** prove §2.1 — throughput scales with worker/core count. The project's
+entire reason to exist. If this fails, the premise is revisited before
+building further.
+
+- Tokio multi-thread runtime; many actors, each its own `Store` (Store is
+  `Send`) → genuine parallel execution across worker threads.
+- Scheduler v0: round-robin / least-loaded placement (§4, MVP-trivial);
+  work-stealing deferred (§7.3).
+- Pooling allocator tuned (`PoolingAllocationConfig`) for thousands of
+  instances (§10.4); `Component` compiled once, shared `Send+Sync`, cheap
+  per-actor instantiate; `memory_init_cow`.
+- Fiber-stack accounting baseline: verify turn-based actors release stack
+  between turns; measure idle-actor memory ≈ 0 stack (§10.4).
+- Benchmark harness (§17): **parallel map/reduce + speedup-vs-core-count**
+  (the headline gate), actor spawn rate, message throughput.
+
+**Acceptance gate (§18, primary):** measured speedup scaling with worker/core
+count under parallel map/reduce; thousands of actors within pooling/stack
+budgets; acceptable spawn rate. *Honest scope:* M1 uses well-behaved
+(short/cooperative) guests — fairness under CPU-bound adversaries is M2's gate,
+not M1's. Do not claim fairness yet.
+
+**Risks (highest in the project):** runtime/registry/mailbox contention under
+many actors; pooling-allocator limits; Store `Send` ergonomics across awaits.
+
+---
+
+## M2 — Epoch preemption + minimal supervision
+
+**Goal:** a single CPU-bound actor cannot starve its worker (§18); failures
+isolated and recovered (§8, minimal).
+
+- Epoch ticker (background timer thread) + per-Store epoch deadline; fiber
+  yields to Tokio every N epochs (§7.4 — the reduction model). Define
+  `scheduler_latency` = yield→resume (§14.1).
+- Failure taxonomy wired (§8.4): trap / `ResourceLimiter` / epoch-deadline /
+  kill → `Trap` / `ResourceExhausted` / `DeadlineExceeded` /
+  `SupervisorKilled`.
+- `StoreLimits`/`ResourceLimiter` for memory budgets (§13.2); fuel optional,
+  off by default (§7.4).
+- Minimal supervisor: `ONE_FOR_ONE`; restart = discard instance +
+  re-instantiate from **persisted `SpawnSpec`** + new `IncarnationId` +
+  `ActorName` rebind; monitors emit `Down`/`Restarted`; restart limits +
+  exponential backoff (§8.3); incarnation-scoped correlation (late reply from
+  a dead incarnation dropped, §5.3).
+- Cancellation semantics (§6.6): finish-and-discard default; trap+restart on
+  deadline.
+- Re-run M1 benchmarks **with a CPU-bound adversary actor** → fairness holds.
+
+**Acceptance gate (§18):** CPU-bound actor doesn't starve its worker;
+supervised restart recovers via fresh incarnation from persisted `SpawnSpec`;
+stale refs / late replies handled; scoped determinism (§11.1) holds.
+
+**Risks:** epoch interruption × async fiber interaction (deepest engine
+unknown); deadline tuning for deadlock detection.
+
+---
+
+## M3 — SIR (Shared Immutable Regions)  *(resolve S1 first)*
+
+**Goal:** zero-copy read-only fan-out for trusted core-module actors (§13.3);
+the §19.2 data plane.
+
+- `Config` enables shared-memory + multi-memory (**SIR path only**;
+  component/Unmanaged actors still import no shared memory — regression-guard
+  that the default path stays shared-nothing).
+- `wasmtime::SharedMemory`: allocate → producer fill → **seal** →
+  `SharedRegionId` → Arc-refcounted → wire as memory-1 import into
+  core-module instances per `SpawnSpec`.
+- Core-module actor flavor driven by the *same* actor loop via the S1 ABI.
+- Budgets: SIR count + total shared bytes (§13.2).
+- Benchmark: **SIR zero-copy fan-out vs boundary-copy** — N actors scanning a
+  shared columnar buffer vs copy-per-actor (§17/§18).
+- Tests pinning the honest limits: a deliberate bad write corrupts shared
+  bytes for all readers but does **not** escape the sandbox or touch private
+  memory — the confined-fault behavior (§13.3, limitation 2). Document; do not
+  pretend immutability is engine-enforced.
+
+**Acceptance gate (§18):** measurable zero-copy win vs copy; confined-fault
+demonstrated; default component path provably still shared-nothing.
+
+**Risks:** actor-model split doubles `girder-wasmtime` surface (acknowledged,
+§0/§5.4 — budget for it); SharedMemory × async × pooling-allocator
+interactions; Wasmtime 44 multi-memory.
+
+---
+
+## M4 — Managed capabilities (incremental)  *(resolve S2 first)*
+
+**Goal:** enforced inter-actor authority when selected (§9); source-portable
+with `Unmanaged` (§9.3).
+
+- `CapabilityMode` runtime config (runtime-global; per-subtree deferred).
+- **Increment 1 — enforced grants:** opaque `CapabilityId`; O(1) validity/
+  ownership check at guarded imports; `Unmanaged` stays a zero-overhead
+  no-cap-code path.
+- **Increment 2 — delegation + revocation:** transport-mediated scope-narrowed
+  child minting (§12); DFS revocation; `CapabilityRevoked` soft /
+  `SupervisorKilled` hard.
+- S2 guest-side shim → same actor source builds for both modes.
+- Metrics: grant/revoke counts (§14.1).
+
+**Acceptance gate (§18):** `Unmanaged` adds zero host overhead and is default;
+`Managed` enforces unforgeably; identical actor source runs both modes.
+
+**Risks:** highest-effort subsystem (design-flagged) — keep strictly behind
+the mode flag; ship enforcement before delegation/revocation.
+
+---
+
+## Cross-cutting (continuous from M0, not a milestone)
+
+- **Observability (§14):** counters + `tracing` spans on `correlation_id`
+  from M0; core/worker-utilization & parallel-speedup is the M1 headline
+  metric.
+- **Benchmark suite (§17):** grows per milestone; each lands as a CI
+  regression gate with a smoke threshold.
+- **Test strategy:** unit (core types, mailbox overflow/FIFO, registry,
+  stale-ref) → integration (actor loop + real tiny guests) → property
+  (mailbox invariants) → confined-fault SIR test → benchmarks-as-acceptance.
+- **CI:** build workspace + guest fixtures; run tests + bench smoke.
+
+---
+
+## Risk register (top)
+
+1. **M1 thesis risk** — if multicore speedup doesn't materialize (runtime
+   contention, Store ergonomics), the premise is revisited. *This is why M1 is
+   early.*
+2. **Wasmtime async × epoch × fiber-stack** (M2) — deepest engine-integration
+   unknown; prototype in isolation.
+3. **Actor-model split** (M3) — SIR ~doubles the wasmtime-layer surface;
+   schedule for it explicitly.
+4. **Guest toolchain friction** (Phase 0/M0) — establish first or it taxes
+   every milestone.
+5. **Cooperative immutability** (M3) — a documented *non-enforced* property;
+   tests must pin the confined behavior, not assert enforcement.
+
+---
+
+## Immediate next steps
+
+1. ~~S0: component actor WIT world~~ — **done** (`wit/actor.wit`).
+2. ~~Scaffold the 4-crate workspace; pin deps~~ — **done** (builds offline).
+3. ~~Define `girder-core` types~~ — **done** (3/3 tests).
+4. **M0**, starting with: build the first component fixture against
+   `wit/actor.wit` (validates the guest toolchain), then wire `wasmtime`
+   (§10.1 pin) into `girder-wasmtime` and confirm the Wasmtime-44 API. ← next
+5. Continue M0: actor loop + two-lane mailbox + registry → round-trip gate.

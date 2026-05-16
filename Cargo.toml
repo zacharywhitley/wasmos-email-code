@@ -1,0 +1,34 @@
+# Girder workspace. See DESIGN.md §16 (crate layout) and IMPLEMENTATION.md.
+[workspace]
+resolver = "2"
+members = [
+    "crates/girder-core",
+    "crates/girder-wasmtime",
+    "crates/girder-runtime",
+    "crates/girder-cli",
+]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://example.invalid/girder"
+
+# §10.1 dependency pins, recorded here now; wired into the crates that need
+# them at their milestone (M0+), not fetched during Phase 0 (keeps the
+# skeleton hermetically buildable; isolates the unverified Wasmtime-44 API
+# surface to M0). `wasmtime` major/minor pinned, patch-flexible (§10.1).
+[workspace.dependencies]
+wasmtime = { version = "~44.0.1", default-features = false, features = [
+    "component-model",
+    "async",
+    "pooling-allocator",
+    "cranelift",
+] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1"
+girder-core = { path = "crates/girder-core" }
+girder-wasmtime = { path = "crates/girder-wasmtime" }
+girder-runtime = { path = "crates/girder-runtime" }
+
+[profile.release]
+lto = "thin"
