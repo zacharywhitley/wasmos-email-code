@@ -732,6 +732,23 @@ impl GirderEngine {
         })
     }
 
+    /// Borrow the underlying `wasmtime::Engine`. Needed by external
+    /// integrators that wire their own `Linker` / `Store` lifecycle for
+    /// host-imported core modules whose surface is bigger than SIR
+    /// (e.g. Fiji's libjvm.wasm: ~52 imports incl. wasi:* + env:*).
+    /// Reuses Girder's configured engine (epoch preemption, multi-memory,
+    /// shared memory, etc.) without bypassing it.
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    /// Whether epoch preemption (§7.4) is active. Integrators that drive
+    /// their own `Store` must set `store.set_epoch_deadline` when this is
+    /// true; instantiation traps otherwise.
+    pub fn preempt(&self) -> bool {
+        self.preempt
+    }
+
     /// Compile once, reuse (§10.4). Subsequent spawns of the same module clone
     /// the cached `Component` and only pay instantiation cost.
     pub fn load_component(&self, path: &str) -> wasmtime::Result<Component> {
