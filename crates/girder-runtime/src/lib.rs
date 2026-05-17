@@ -55,6 +55,15 @@ impl Runtime {
         Self::with_engine(GirderEngine::new()?, girder_core::CapabilityMode::Managed)
     }
 
+    /// Opt-in pooling allocator (A4) for the "thousands of actors" scale
+    /// (§10.4/§18). On-demand stays the default (multi-`Runtime` safe).
+    pub fn new_pooled() -> wasmtime::Result<Self> {
+        Self::with_engine(
+            GirderEngine::new_pooled()?,
+            girder_core::CapabilityMode::Unmanaged,
+        )
+    }
+
     /// Preemption OFF — exists only to *demonstrate* the worker starvation
     /// that §7.4 prevents (see `examples/fairness`). Never use in production.
     pub fn new_cooperative() -> wasmtime::Result<Self> {

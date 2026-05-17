@@ -493,3 +493,29 @@ async fn a2_capabilities_are_incarnation_scoped() {
         "the re-granted root must work for the restarted incarnation"
     );
 }
+
+// --- A4: thousands of actors within pooling budgets (§18) ----------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a4_pooled_thousands_of_actors() {
+    ensure_fixtures();
+    const N: usize = 10_000;
+    let rt = Runtime::new_pooled().unwrap();
+    let w = wasm("echo-actor", "echo_actor");
+    for i in 0..N {
+        rt.spawn(spec(w.clone(), &format!("e{i}"), &[])).unwrap();
+    }
+    // Sample across the whole range; each must round-trip — proving the
+    // instances are live within the pooling budgets (the §18 "thousands of
+    // isolated actors" criterion, never exercised before A4: M1 used 24).
+    for i in (0..N).step_by(1250).chain(std::iter::once(N - 1)) {
+        let r = timeout(
+            SLOW,
+            rt.call(&ActorName::new(format!("e{i}")), "m", b"ping".to_vec()),
+        )
+        .await
+        .expect("call timed out")
+        .expect("call");
+        assert_eq!(r, b"ping", "actor e{i} must be live under pooling");
+    }
+}

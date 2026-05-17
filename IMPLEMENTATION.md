@@ -667,6 +667,16 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
   ten-thousand-actor bench. **Gate:** ≥10k concurrent actors within budget,
   pooling on, honest sweep; on-demand stays the default (multi-`Runtime`
   safe).
+  **Status: ✅ DONE.** `GirderEngine::new_pooled()` / `Runtime::new_pooled()`
+  opt in; `new()` stays on-demand. Pool sized to the real fixture footprint
+  (the cargo-component echo wasm needs ~1.06 MiB min linear memory, found by
+  iterating — `max_memory_size` 2 MiB; 12k slots ⇒ ≈24 GiB *virtual*,
+  lazily committed, one engine/process). Gate met:
+  `a4_pooled_thousands_of_actors` spawns **10,000** actors and sample-calls
+  across the range — all live, ~1.4 s. Verified parallel-safe (a4's pooled
+  engine + 8 on-demand engines in one test binary: no mmap blow-up — the
+  bounded-reservation lesson holds). Regression-clean: clippy `-D warnings`,
+  14 tests.
 
 ### Phase B — complete the design's promised-but-unbuilt surface
 

@@ -485,15 +485,28 @@ pub struct GirderEngine {
 }
 
 impl GirderEngine {
-    /// Production constructor: §7.4 epoch preemption ON.
+    /// Production constructor: §7.4 epoch preemption ON, on-demand allocation.
     pub fn new() -> wasmtime::Result<Self> {
-        Self::build(true)
+        Self::build_with(true, false)
+    }
+
+    /// Opt-in pooling allocator (A4): cheap spawn/churn at the "thousands of
+    /// actors" scale (§10.4/§18). Pre-reserves bounded *virtual* space, so it
+    /// is **not** the default (a multi-`Runtime` process must stay safe — the
+    /// lesson from the integration-suite mmap blow-up). One pooled engine per
+    /// process is fine.
+    pub fn new_pooled() -> wasmtime::Result<Self> {
+        Self::build_with(true, true)
     }
 
     /// Build with preemption optionally disabled. `preempt = false` exists to
     /// *demonstrate* the starvation it prevents (see `examples/fairness`);
     /// never use it in production.
     pub fn build(preempt: bool) -> wasmtime::Result<Self> {
+        Self::build_with(preempt, false)
+    }
+
+    fn build_with(preempt: bool, pooled: bool) -> wasmtime::Result<Self> {
         let mut config = Config::new();
         // async is always available in wasmtime 44 (the old `async_support`
         // toggle is deprecated/no-op).
@@ -522,6 +535,29 @@ impl GirderEngine {
         // default; its real numbers come from the §17 benchmark (still
         // deferred per §10.4). Spawn cost is amortized in practice (spawn
         // once, dispatch many), so the §2.1 speedup gate is unaffected.
+        if pooled {
+            // Bounded so a single engine's virtual reservation is sane
+            // (≈ total_memories × max_memory_size ≈ 16 GiB here — fine for
+            // one engine/process; the old blow-up was *many* engines in a
+            // parallel test binary). Sized for ≥10k concurrent actors;
+            // real numbers still come from the §17 benchmark.
+            // Sized for ≥10k actors; `max_memory_size` must clear the
+            // cargo-component fixture's ~1.06 MiB linear-memory minimum, so
+            // 2 MiB (with headroom). Single-engine virtual reservation ≈
+            // 12k × 2 MiB ≈ 24 GiB — fine for one engine/process (lazily
+            // committed); real numbers still come from the §17 benchmark.
+            let mut pool = wasmtime::PoolingAllocationConfig::new();
+            pool.total_component_instances(12_000);
+            pool.total_core_instances(12_000);
+            pool.total_memories(12_000);
+            pool.total_tables(12_000);
+            pool.total_stacks(12_000);
+            pool.max_component_instance_size(1 << 21);
+            pool.max_core_instance_size(1 << 21);
+            pool.max_memory_size(2 << 20);
+            pool.table_elements(8_192);
+            config.allocation_strategy(wasmtime::InstanceAllocationStrategy::Pooling(pool));
+        }
         let engine = Engine::new(&config)?;
 
         // Epoch heartbeat, owned by a `Ticker` so it is stopped + joined when
