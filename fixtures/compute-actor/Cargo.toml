@@ -1,0 +1,22 @@
+# M1 fixture: a CPU-bound turn-actor for the parallel map/reduce benchmark.
+# Standalone (excluded from the host workspace); built with cargo-component
+# for wasm32-unknown-unknown (no WASI adapter → no wasi:* imports, §11).
+[package]
+name = "compute-actor"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "girder:compute-actor"
+
+[package.metadata.component.target]
+path = "../../wit/actor.wit"
+world = "turn-actor"
+
+[package.metadata.component.dependencies]

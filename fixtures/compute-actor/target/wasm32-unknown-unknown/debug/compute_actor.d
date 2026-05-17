@@ -1,0 +1,1 @@
+/Users/zacharywhitley/git/girder/fixtures/compute-actor/target/wasm32-unknown-unknown/debug/compute_actor.wasm: /Users/zacharywhitley/git/girder/fixtures/compute-actor/src/bindings.rs /Users/zacharywhitley/git/girder/fixtures/compute-actor/src/lib.rs

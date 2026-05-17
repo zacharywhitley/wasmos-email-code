@@ -8,6 +8,8 @@
 #![forbid(unsafe_code)]
 
 use girder_core::{ActorName, IncarnationId};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Config, Engine, Store};
 
@@ -111,6 +113,9 @@ fn tracing_event(level: tracing::Level, msg: &str) {
 #[derive(Clone)]
 pub struct GirderEngine {
     engine: Engine,
+    /// Compile-once cache (§10.4): `Component` is `Send + Sync` and cheap to
+    /// clone; spawning N actors from one module must not recompile N times.
+    components: Arc<Mutex<HashMap<String, Component>>>,
 }
 
 impl GirderEngine {
@@ -126,16 +131,39 @@ impl GirderEngine {
         // instruction traps `interrupt`. M2 adds `epoch_interruption(true)`
         // together with `set_epoch_deadline` and the ticker.
         config.memory_init_cow(true);
-        // Default (on-demand) allocation for M0. Pooling-allocator tuning for
-        // "thousands of instances" is an M1/§10.4 concern with its own
-        // benchmark gate; default limits would otherwise reject components.
+        // M1 (§10.4): tuned pooling allocator so spawn is cheap and thousands
+        // of instances fit. `total_stacks` matters specifically because async
+        // fibers draw from the stack pool. Generous limits; real values come
+        // from the §17 benchmark.
+        let mut pool = wasmtime::PoolingAllocationConfig::new();
+        pool.total_component_instances(10_000);
+        pool.total_core_instances(10_000);
+        pool.total_memories(10_000);
+        pool.total_tables(10_000);
+        pool.total_stacks(10_000);
+        pool.max_component_instance_size(1 << 20);
+        pool.max_core_instance_size(1 << 20);
+        pool.max_memory_size(64 << 20);
+        pool.table_elements(10_000);
+        config.allocation_strategy(wasmtime::InstanceAllocationStrategy::Pooling(pool));
         Ok(Self {
             engine: Engine::new(&config)?,
+            components: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
+    /// Compile once, reuse (§10.4). Subsequent spawns of the same module clone
+    /// the cached `Component` and only pay instantiation cost.
     pub fn load_component(&self, path: &str) -> wasmtime::Result<Component> {
-        Component::from_file(&self.engine, path)
+        if let Some(c) = self.components.lock().unwrap().get(path) {
+            return Ok(c.clone());
+        }
+        let c = Component::from_file(&self.engine, path)?;
+        self.components
+            .lock()
+            .unwrap()
+            .insert(path.to_string(), c.clone());
+        Ok(c)
     }
 
     fn linker(&self) -> wasmtime::Result<Linker<HostState>> {

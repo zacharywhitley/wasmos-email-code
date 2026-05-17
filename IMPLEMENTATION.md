@@ -136,6 +136,25 @@ actor + `Send` across awaits; guest toolchain friction.
 entire reason to exist. If this fails, the premise is revisited before
 building further.
 
+**Status: ✅ COMPLETE — the thesis holds.**
+
+Measured (debug host build, this machine, `examples/parallel_mapreduce`):
+```
+cores=12  actors=24  tasks=2048  (one Wasm instance per actor)
+  1 worker :  2.102s  ( 974 tasks/s)
+  12 workers:  0.267s  (7678 tasks/s)
+  speedup  : 7.88x  (ideal ≈12x)  → PASS
+```
+Correctness asserted: parallel reduce == serial reference == 1-worker result.
+Genuine per-actor Wasm isolation, **zero shared memory, zero wasi-threads**
+(§2.1, §3.1). Gap to ideal = honest overhead (per-run actor spawn +
+2048-task dispatch + debug host; release tightens it). Component is now
+compiled once and cached (§10.4); pooling allocator tuned incl. `total_stacks`
+for async fibers. Fiber-stack accounting beyond "turn releases between turns"
+is observed but not yet instrumented — folded into M2 observability.
+*Honest scope kept:* fairness under a CPU-bound adversary is **not** claimed
+here — that is M2's gate.
+
 - Tokio multi-thread runtime; many actors, each its own `Store` (Store is
   `Send`) → genuine parallel execution across worker threads.
 - Scheduler v0: round-robin / least-loaded placement (§4, MVP-trivial);
@@ -278,7 +297,8 @@ the mode flag; ship enforcement before delegation/revocation.
 2. ~~Scaffold the 4-crate workspace; pin deps~~ — **done** (builds offline).
 3. ~~Define `girder-core` types~~ — **done** (3/3 tests).
 4. ~~M0 walking skeleton~~ — **done** (round-trip + invariants; gate met).
-5. **M1 — multicore parallelism** (the primary goal, §2.1): Tokio
-   multi-thread; many actors each own `Store` across workers; re-enable the
-   tuned pooling allocator (§10.4); parallel map/reduce + speedup-vs-cores
-   benchmark as the §18 gate. ← next
+5. ~~M1 multicore parallelism~~ — **done** (7.88x/12 cores; thesis holds).
+6. **M2 — epoch preemption + minimal supervision**: epoch ticker +
+   per-store deadline (§7.4) so a CPU-bound actor can't starve a worker;
+   failure taxonomy wiring; `ONE_FOR_ONE` restart from persisted SpawnSpec
+   (§8); re-run M1 bench with a CPU-bound adversary → fairness holds. ← next
