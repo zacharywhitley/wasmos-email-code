@@ -905,15 +905,23 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
     XOR-reduces it **in place** — no host call, no canonical ABI (SIR S1
     ABI, identical shape). Runs on the plain `GirderEngine` — zero-copy
     *correctness* needs no config change; the `memory_may_move(false)`
-    *perf* tuning stays a separate, experiment-de-risked follow-up.
-    Per-actor by nature (a `Memory` is store-bound; cross-actor sharing
-    is SIR's `SharedMemory`). Gate `s6c_imported_memory_zero_copy_reduce`:
-    host fills N u64s, guest reduces in place, == serial reference.
-    Suite 19→**20**; full `ci-local` ALL GREEN.
-  - *Still remaining (honest):* the `memory_may_move(false)` perf tuning
-    on `GirderEngine` (de-risked by the experiment; a measured follow-up,
-    not a correctness gap); cross-actor-shared *raw* substrate (needs an
-    upstream `add_raw_shared` or a Girder lock-per-call wrapper); >4 GB
+    *perf* tuning is applied (below). Per-actor by nature (a `Memory` is
+    store-bound; cross-actor sharing is SIR's `SharedMemory`). Gate
+    `s6c_imported_memory_zero_copy_reduce`: host fills N u64s, guest
+    reduces in place, == serial reference. Suite 19→**20**.
+  - *Phase 6b — `memory_may_move(false)` perf tuning, DONE.* Applied to
+    `GirderEngine::build_with` (`memory_may_move(false)` + `multi_memory`
+    + `custom_page_sizes`, mirroring tvm-wasm's `imported_region_engine_
+    config`): with `ImportedRegion`'s `max == min` memory types the JIT
+    hoists the region base pointer out of hot loops (LICM). Engine-wide,
+    so validated by the **whole suite staying green across every flavor**
+    (component/loop/SIR/raw/tvm/imported, on-demand + pooled a4 10k) —
+    exactly what the experiment (P1/P2/P4) predicted. Artifact:
+    `examples/tvm_zerocopy` (request-time bulk bytes 0 vs whole-dataset;
+    correctness == reference; wall-clock *observed*, not a rigorous A/B —
+    the §17 benchmark harness stays deferred).
+  - *Still remaining (honest):* cross-actor-shared *raw* substrate
+    (upstream `add_raw_shared` — in progress, tvm-wasm repo); >4 GB
     composed regions (heavy — `#[ignore]`/nightly; tvm-wasm covers it
     directly). See `docs/S6-tvm-fast-path.md`.
 - **C2 Backlog**, deferred with rationale, each a one-liner until promoted:

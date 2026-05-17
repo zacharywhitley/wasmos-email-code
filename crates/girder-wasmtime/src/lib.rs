@@ -650,6 +650,20 @@ impl GirderEngine {
         // component path (components never import a shared memory).
         config.wasm_threads(true);
         config.shared_memory(true);
+        // S6-C perf tuning (spike S6 D2; the `s6c_engine_config_experiment`
+        // module de-risked exactly this composition — P1 builds on-demand+
+        // pooled, P2 SIR `SharedMemory` still works, P4 §7.4 preemption
+        // survives). These mirror tvm-wasm's `imported_region_engine_config`
+        // so imported-region actors (S6-C) get true zero-copy *speed*, not
+        // just zero-copy correctness: with `max == min` memory types
+        // (`ImportedRegion`), `memory_may_move(false)` lets the JIT hoist the
+        // memory base pointer out of hot loops (LICM) and reserve exactly the
+        // declared bytes. Safe and correctness-neutral for every other flavor
+        // (component/loop/SIR/raw) — validated by the full suite staying
+        // green. Determinism (§11.1) unaffected (no clock/random).
+        config.memory_may_move(false);
+        config.wasm_multi_memory(true);
+        config.wasm_custom_page_sizes(true);
         // §10.4: allocation strategy. Default is **on-demand** (correctness-
         // identical to pooling; M0 proved it). The pooling allocator makes
         // spawn/churn cheap at the "thousands of actors" scale (§18) but

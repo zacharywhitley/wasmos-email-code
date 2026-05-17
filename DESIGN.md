@@ -513,9 +513,11 @@ pooling) and tvm imported-region (`memory_may_move(false)`, multi-memory,
 custom page sizes) — no separate engine, no SIR regression, preemption
 intact. **S6-C is built & gated** (T1 phase 6): an `ImportedRegion`-backed
 core-module actor, host-filled, the guest XOR-reduces it in place — true
-zero-copy, parallel to SIR. Remaining is only the `memory_may_move(false)`
-*perf* tuning on `GirderEngine` (experiment-de-risked, a measured
-follow-up — not a correctness gap) — `docs/S6-tvm-fast-path.md`.
+zero-copy, parallel to SIR. The `memory_may_move(false)` (+ multi-memory
++ custom-page-sizes) **perf tuning is now applied to `GirderEngine`**
+(experiment-de-risked; full suite green across every flavor) so hot loops
+over imported regions get base-pointer LICM; `examples/tvm_zerocopy` is
+the observed artifact — `docs/S6-tvm-fast-path.md`.
 
 Consequences:
 - **No ambient OS authority by default** → §9 capabilities remain pure

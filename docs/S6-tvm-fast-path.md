@@ -75,9 +75,12 @@ the plain `GirderEngine` — zero-copy *correctness* needs no config change.
 
 ## Deliberate omissions (forward-compatible, not gaps)
 
-The `memory_may_move(false)` *perf* tuning is **not** applied to
-`GirderEngine` here: the experiment de-risked it (P1/P2/P4), but it is a
-*speed* knob, not a correctness gap, so it stays a separate measured
-follow-up. >4 GB composed regions stay heavy/`#[ignore]`-tier (tvm-wasm
-covers them directly); a cross-actor-shared *raw* substrate still needs an
-upstream `add_raw_shared`.
+The `memory_may_move(false)` *perf* tuning **is now applied** to
+`GirderEngine::build_with` (with `wasm_multi_memory` + custom-page-sizes,
+mirroring `imported_region_engine_config`): the full suite stays green
+across every flavor (the experiment's P1/P2/P4 predicted this), and
+`examples/tvm_zerocopy` is the observed artifact (structural gate
+deterministic; wall-clock observed, not a rigorous A/B — §17 harness
+deferred). >4 GB composed regions stay heavy/`#[ignore]`-tier (tvm-wasm
+covers them directly); a cross-actor-shared *raw* substrate is the
+remaining upstream item (`add_raw_shared` in the tvm-wasm repo).
