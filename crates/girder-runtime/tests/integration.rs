@@ -93,6 +93,13 @@ fn tvm_raw_wat() -> String {
         .into_owned()
 }
 
+fn tvm_imported_wat() -> String {
+    workspace_root()
+        .join("fixtures/tvm-imported-actor/tvm_imported_actor.wat")
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn spec(module: String, name: &str, grants: &[&str]) -> SpawnSpec {
     SpawnSpec {
         module: ModuleRef::Path(module),
@@ -935,5 +942,43 @@ async fn s6b_raw_tvm_round_trips_via_raw_imports() {
     assert_eq!(
         got, expected,
         "bytes must round-trip through the tvm region via raw imports"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s6c_imported_memory_zero_copy_reduce() {
+    ensure_fixtures();
+    // A dataset the host writes into a tvm ImportedRegion; the guest
+    // XOR-reduces it IN PLACE via its directly-imported memory (true
+    // zero-copy — no host call, no canonical ABI), like SIR but the region
+    // is tvm-managed. Same reduce-vs-serial-reference shape as m3_sir.
+    const N: usize = 4096; // u64s
+    let mut data = Vec::with_capacity(N * 8);
+    let mut expected = 0u64;
+    for i in 0..N as u64 {
+        let v = i.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        expected ^= v;
+        data.extend_from_slice(&v.to_le_bytes());
+    }
+    let rt = Runtime::new().unwrap();
+    rt.spawn_tvm_imported(
+        ActorName::new("imp"),
+        &tvm_imported_wat(),
+        data,
+        Budgets::default(),
+    )
+    .unwrap();
+
+    // (offset_bytes=0, count=N) — reduce the whole host-filled region.
+    let mut req = 0u64.to_le_bytes().to_vec();
+    req.extend_from_slice(&(N as u64).to_le_bytes());
+    let reply = timeout(SLOW, rt.call(&ActorName::new("imp"), "reduce", req))
+        .await
+        .expect("imported-tvm call timed out")
+        .expect("imported-tvm reply");
+    let got = u64::from_le_bytes(reply.try_into().expect("8-byte result"));
+    assert_eq!(
+        got, expected,
+        "guest must XOR-reduce the host-filled tvm region in place (zero-copy)"
     );
 }

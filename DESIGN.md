@@ -12,7 +12,7 @@ Version 0.9 Draft
 
 | Change | Why | Section |
 |---|---|---|
-| **§11 stance amended: a typed host WIT surface is admissible.** The absolute "Girder actors import **no `wasi:*`**" softens to: *no ambient OS authority; a typed host WIT surface — `wasi:*` used as typed capabilities, and sibling substrates such as `tvm:memory` (spike S5) — is admissible, minimal-by-default and justified per surface.* SIR (§13.3) is unchanged; tvm-wasm is **complementary**, the planned §19.2 data-plane substrate (>4 GB, tiering/spill, component-clean). | User direction: `~/git/tvm-wasm` and Girder are both deep infrastructure; upgrade-cadence coupling accepted; wasi is a legitimate core-Wasm interface to depend on. Determinism scoping (§11.1) is now **conditional** on which imports a world takes (importing `wasi:clock`/`wasi:random` reintroduces nondeterminism). **Phases 1–5 built & gated (milestone T1):** the `tvm-actor` world wires `tvm:memory/{manager,bytes}` into a Girder turn-actor; cross-actor region sharing via one runtime-owned `SharedTvmHost`, a disk-backed `spill`/`load` lifecycle (SIR cannot do this), §8.4-aligned **graceful** fault taxonomy (a tvm fault is not incarnation-fatal — the substrate outlives the incarnation), region-to-region bulk movement that skips guest linear memory, and (S6-B) a trusted **core-module raw-imports** flavor (no canonical ABI, 1 host copy; parallel to SIR) are integration-tested. Spike S6 resolved the fast-path question; the S6-C engine-config experiment has been run (committed regression test) — a single unified engine is viable (no separate engine, no SIR regression, §7.4 preemption intact), so S6-C is unblocked, with only its imported-memory zero-copy actor-flavor implementation remaining. | §11, §11.1; spikes S5/S6 / `docs/S5-tvm-wasm.md`, `docs/S6-tvm-fast-path.md` |
+| **§11 stance amended: a typed host WIT surface is admissible.** The absolute "Girder actors import **no `wasi:*`**" softens to: *no ambient OS authority; a typed host WIT surface — `wasi:*` used as typed capabilities, and sibling substrates such as `tvm:memory` (spike S5) — is admissible, minimal-by-default and justified per surface.* SIR (§13.3) is unchanged; tvm-wasm is **complementary**, the planned §19.2 data-plane substrate (>4 GB, tiering/spill, component-clean). | User direction: `~/git/tvm-wasm` and Girder are both deep infrastructure; upgrade-cadence coupling accepted; wasi is a legitimate core-Wasm interface to depend on. Determinism scoping (§11.1) is now **conditional** on which imports a world takes (importing `wasi:clock`/`wasi:random` reintroduces nondeterminism). **Phases 1–6 built & gated (milestone T1):** the `tvm-actor` world wires `tvm:memory/{manager,bytes}` into a Girder turn-actor; cross-actor region sharing via one runtime-owned `SharedTvmHost`, a disk-backed `spill`/`load` lifecycle (SIR cannot do this), §8.4-aligned **graceful** fault taxonomy (a tvm fault is not incarnation-fatal — the substrate outlives the incarnation), region-to-region bulk movement that skips guest linear memory, (S6-B) a trusted **core-module raw-imports** flavor (no canonical ABI, 1 host copy; parallel to SIR), and (S6-C) **imported-memory true zero-copy** (a host-filled tvm `ImportedRegion` read in place, parallel to SIR) are integration-tested. Spike S6 resolved the fast-path question; its engine-config experiment was run (committed regression test) and confirmed a single unified engine viable (no separate engine, no SIR regression, §7.4 preemption intact). | §11, §11.1; spikes S5/S6 / `docs/S5-tvm-wasm.md`, `docs/S6-tvm-fast-path.md` |
 
 ### v0.7 → v0.8
 
@@ -511,8 +511,11 @@ question, and the **S6-C engine-config experiment** has now been run
 unified engine satisfies both Girder (epoch §7.4, SIR `SharedMemory`,
 pooling) and tvm imported-region (`memory_may_move(false)`, multi-memory,
 custom page sizes) — no separate engine, no SIR regression, preemption
-intact. **S6-C is unblocked**; only its imported-memory zero-copy
-*actor-flavor implementation* remains (de-risked) — `docs/S6-tvm-fast-path.md`.
+intact. **S6-C is built & gated** (T1 phase 6): an `ImportedRegion`-backed
+core-module actor, host-filled, the guest XOR-reduces it in place — true
+zero-copy, parallel to SIR. Remaining is only the `memory_may_move(false)`
+*perf* tuning on `GirderEngine` (experiment-de-risked, a measured
+follow-up — not a correctness gap) — `docs/S6-tvm-fast-path.md`.
 
 Consequences:
 - **No ambient OS authority by default** → §9 capabilities remain pure

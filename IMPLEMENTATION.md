@@ -28,8 +28,8 @@ snapshots, full lineage, guest-observable async, per-subtree cap mode, and full
 | ~~**S0 — Component actor WIT world**~~ | **RESOLVED** → `wit/actor.wit` + `docs/S0-actor-world.md`. Two worlds (`turn-actor`/`loop-actor`), host-owned correlation, non-blocking `send`, host-async `call`/`recv`. Unmanaged; Managed is additive. | M0 | ✅ done |
 | ~~**S1 — SIR core-module ABI**~~ | **RESOLVED** (simpler than planned): the SIR core module's *only* memory is the imported shared region (no multi-memory, no private memory, no ptr/len marshalling). ABI: `handle(offset_i64, count_i64) -> i64`, scalars in/out, dataset read in place. Fixture is hand-written `.wat` (`fixtures/sir-actor/sir_actor.wat`); sidesteps the Rust-multi-memory toolchain gap. | M3 | ✅ done |
 | ~~**S2 — Capability shim**~~ | **RESOLVED (no shim needed for MVP):** the enforced-grants increment (§9.4) keeps the guest contract *identical* across modes — only host-side enforcement on the existing `call` import differs by `CapabilityMode`. Source **and** binary portable (better than the planned shim). The full opaque-`CapabilityId` + delegation/revocation model (which *does* need the §9.3 shim, because import sets differ) stays deferred (§15.2). | M4 | ✅ done |
-| ~~**S5 — tvm-wasm data-plane substrate**~~ | **RESOLVED (evaluation)** → `docs/S5-tvm-wasm.md`. `~/git/tvm-wasm` is a sibling memory substrate (component-model `tvm:memory@0.1.0`, Wasmtime 44.0.1), **not** Apache TVM. Finding: **complementary to SIR, not a replacement** — keep SIR (§13.3) for whole-dataset zero-copy-into-guest; adopt tvm-wasm as the **§19.2 data-plane** substrate (>4 GB, tiering/spill, component-clean, capability-handle discipline). Carries a **§11 amendment** (typed host WIT incl. `wasi:*` now admissible; recorded in `DESIGN.md` §0/§11). Promoted & **phases 1–5 built** — see milestone **T1** below. | §19.2 data plane | ✅ T1 ph.1–5 done |
-| ~~**S6 — tvm fast path: region-to-region vs raw/imported**~~ | **RESOLVED** → `docs/S6-tvm-fast-path.md`. Finding: it is **two strategies, not one**. (a) **WIT region-to-region** (`copy-region`/`read-into`/`write-from`) is **already reachable** — the `bytes` interface is fully imported; **no fork, no engine-config change** → built as **T1 phase 4** (DONE & gated). (b) **Raw imports + imported-memory zero-copy** use the core-wasm linker → a **core-module trusted-actor flavor fork** (sibling of SIR), with an *unresolved* engine-config conflict (`memory_may_move(false)` + pooling/epochs — a build experiment) → **S6-B (raw imports) built & gated** (no engine-config change); **S6-C engine-config experiment RUN — unified config viable** (P1–P4 pass: merged Config builds on-demand+pooled, SIR `SharedMemory` coexists, imported-memory zero-copy works, §7.4 epoch survives `memory_may_move(false)`; committed as regression test `s6c_engine_config_experiment`). S6-C is **unblocked**; only its actor-flavor *implementation* remains (de-risked). | D1+S6-B done / S6-C unblocked | ✅ resolved |
+| ~~**S5 — tvm-wasm data-plane substrate**~~ | **RESOLVED (evaluation)** → `docs/S5-tvm-wasm.md`. `~/git/tvm-wasm` is a sibling memory substrate (component-model `tvm:memory@0.1.0`, Wasmtime 44.0.1), **not** Apache TVM. Finding: **complementary to SIR, not a replacement** — keep SIR (§13.3) for whole-dataset zero-copy-into-guest; adopt tvm-wasm as the **§19.2 data-plane** substrate (>4 GB, tiering/spill, component-clean, capability-handle discipline). Carries a **§11 amendment** (typed host WIT incl. `wasi:*` now admissible; recorded in `DESIGN.md` §0/§11). Promoted & **phases 1–6 built** — see milestone **T1** below. | §19.2 data plane | ✅ T1 ph.1–6 done |
+| ~~**S6 — tvm fast path: region-to-region vs raw/imported**~~ | **RESOLVED** → `docs/S6-tvm-fast-path.md`. Finding: it is **two strategies, not one**. (a) **WIT region-to-region** (`copy-region`/`read-into`/`write-from`) is **already reachable** — the `bytes` interface is fully imported; **no fork, no engine-config change** → built as **T1 phase 4** (DONE & gated). (b) **Raw imports + imported-memory zero-copy** use the core-wasm linker → a **core-module trusted-actor flavor fork** (sibling of SIR), with an *unresolved* engine-config conflict (`memory_may_move(false)` + pooling/epochs — a build experiment) → **S6-B (raw imports) built & gated** (no engine-config change); **S6-C engine-config experiment RUN — unified config viable** (P1–P4 pass: merged Config builds on-demand+pooled, SIR `SharedMemory` coexists, imported-memory zero-copy works, §7.4 epoch survives `memory_may_move(false)`; committed as regression test `s6c_engine_config_experiment`). **S6-C actor flavor now built & gated** (T1 phase 6): an `ImportedRegion`-backed core-module actor, host-filled, guest reduces in place (true zero-copy, parallel to SIR). | D1+S6-B+S6-C done | ✅ resolved |
 
 ---
 
@@ -797,11 +797,13 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
     connection manager, failure mapping). Doing it hastily would risk the
     green core; the session's rule is *spike before big work, never commit
     shaky*. The spike is resolved so the next session can implement directly.
-- **T1 tvm-wasm integration, phases 1–5 (spike S5 → milestone)** —
+- **T1 tvm-wasm integration, phases 1–6 (spike S5 → milestone)** —
   **Status: 🟢 DONE & gated.** The §19.2 data-plane substrate wired into a
   real Girder actor: cross-actor sharing, the spill/load lifecycle SIR
-  cannot do, honest §8.4-aligned fault taxonomy, and region-to-region
-  bulk movement that skips guest linear memory.
+  cannot do, honest §8.4-aligned fault taxonomy, region-to-region bulk
+  movement that skips guest linear memory, a raw-imports core-module
+  flavor (S6-B), and imported-memory true zero-copy (S6-C, parallel to
+  SIR — engine-config experiment resolved).
   - *WIT.* New `wit-tvm/` composes `world tvm-actor` = the turn-actor
     contract (`init`/`handle`, `girder:actor/host`) **+** `tvm:memory/
     {manager,bytes}`. Cross-package refs are version-qualified
@@ -894,14 +896,26 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
     in-place write, no copy call); **P4** §7.4 epoch preemption still
     traps `Interrupt`. Conclusion: **one unified engine — no separate
     engine, no SIR regression, preemption intact.** S6-C blocker gone.
-  - *Still remaining:* the S6-C **actor-flavor implementation** itself
-    (an `ImportedRegion`-backed core-module actor wired into Girder + a
-    gate) — de-risked by the experiment, a further gated increment
-    reusing the SIR-parallel machinery S6-B established;
-    cross-actor-shared *raw* substrate (needs an upstream
-    `add_raw_shared` or a Girder lock-per-call wrapper); >4 GB composed
-    regions (heavy — `#[ignore]`/nightly; tvm-wasm covers it directly).
-    See `docs/S6-tvm-fast-path.md`.
+  - *Phase 6 — S6-C imported-memory TRUE zero-copy flavor, DONE & gated.*
+    `ImportedTvmActorInstance` (girder-wasmtime) + `imported_tvm.rs`
+    supervised loop + `Runtime::spawn_tvm_imported`, parallel to SIR/S6-B.
+    Core-module fixture `fixtures/tvm-imported-actor/tvm_imported_actor.wat`
+    whose **only memory** is a host-filled tvm `ImportedRegion`
+    (`AllocatorKind::Bump`, `PlacementPolicy::for_kind`); the guest
+    XOR-reduces it **in place** — no host call, no canonical ABI (SIR S1
+    ABI, identical shape). Runs on the plain `GirderEngine` — zero-copy
+    *correctness* needs no config change; the `memory_may_move(false)`
+    *perf* tuning stays a separate, experiment-de-risked follow-up.
+    Per-actor by nature (a `Memory` is store-bound; cross-actor sharing
+    is SIR's `SharedMemory`). Gate `s6c_imported_memory_zero_copy_reduce`:
+    host fills N u64s, guest reduces in place, == serial reference.
+    Suite 19→**20**; full `ci-local` ALL GREEN.
+  - *Still remaining (honest):* the `memory_may_move(false)` perf tuning
+    on `GirderEngine` (de-risked by the experiment; a measured follow-up,
+    not a correctness gap); cross-actor-shared *raw* substrate (needs an
+    upstream `add_raw_shared` or a Girder lock-per-call wrapper); >4 GB
+    composed regions (heavy — `#[ignore]`/nightly; tvm-wasm covers it
+    directly). See `docs/S6-tvm-fast-path.md`.
 - **C2 Backlog**, deferred with rationale, each a one-liner until promoted:
   *work-stealing* (honest reassessment: tokio already work-steals actor-loop
   tasks — an explicit Girder placement engine is only needed for NUMA/

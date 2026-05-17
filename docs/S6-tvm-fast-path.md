@@ -66,15 +66,18 @@ The experiment was run (`girder-wasmtime` test module
 | **P4** §7.4 epoch preemption survives `memory_may_move(false)` (infinite loop still traps `Interrupt`) | ✅ **preemption intact** |
 
 **Conclusion: a single unified engine config is viable.** No separate
-engine, no SIR regression, preemption preserved. S6-C's blocker is gone;
-what remains is the *implementation* of an imported-memory zero-copy actor
-flavor (de-risked, not blocked) — a further gated increment, reusing the
-SIR-parallel machinery S6-B established.
+engine, no SIR regression, preemption preserved. S6-C's blocker is gone —
+and the **S6-C actor flavor is now built & gated** (T1 phase 6):
+`ImportedTvmActorInstance` + `imported_tvm.rs` + `Runtime::spawn_tvm_imported`,
+a core-module actor whose only memory is a host-filled tvm `ImportedRegion`
+the guest reduces in place (true zero-copy, parallel to SIR). It runs on
+the plain `GirderEngine` — zero-copy *correctness* needs no config change.
 
 ## Deliberate omissions (forward-compatible, not gaps)
 
-S6-C's actor-flavor implementation (an `ImportedRegion`-backed core-module
-actor wired into Girder + its own gate) is not built here — the experiment
-proves it *feasible*; building it is the next increment. >4 GB composed
-regions stay heavy/`#[ignore]`-tier (tvm-wasm covers them directly);
-cross-actor-shared *raw* substrate still needs an upstream `add_raw_shared`.
+The `memory_may_move(false)` *perf* tuning is **not** applied to
+`GirderEngine` here: the experiment de-risked it (P1/P2/P4), but it is a
+*speed* knob, not a correctness gap, so it stays a separate measured
+follow-up. >4 GB composed regions stay heavy/`#[ignore]`-tier (tvm-wasm
+covers them directly); a cross-actor-shared *raw* substrate still needs an
+upstream `add_raw_shared`.

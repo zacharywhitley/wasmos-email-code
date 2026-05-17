@@ -1270,6 +1270,107 @@ impl RawTvmActorInstance {
 }
 
 // ---------------------------------------------------------------------------
+// S6-C — tvm-wasm imported-memory TRUE zero-copy actor flavor (spike S6 D2;
+// engine-config experiment resolved → unified engine viable). A trusted
+// core-module actor whose ONLY memory is a tvm `ImportedRegion` (a bounded
+// `wasmtime::Memory`) the host fills; the guest reads it IN PLACE — no host
+// call, no canonical ABI. Like SIR, but the region is tvm-managed (alloc/
+// generation/pin/policy). Per-actor by nature (a `Memory` is store-bound;
+// cross-actor sharing is SIR's `SharedMemory`). Runs on the plain
+// `GirderEngine` — zero-copy correctness needs no config change; the
+// `memory_may_move(false)` *perf* tuning is separately de-risked by the
+// experiment above and applied as a follow-up, not bundled here.
+// ---------------------------------------------------------------------------
+
+/// One core-module actor reading a host-filled tvm imported region in place.
+/// ABI (SIR S1): `handle(offset_bytes, count_u64) -> i64` XOR-reduce.
+pub struct ImportedTvmActorInstance {
+    store: Store<HostState>,
+    handle: wasmtime::TypedFunc<(i64, i64), i64>,
+    /// Keeps the region (and its `Memory`/metadata) alive for the instance.
+    _region: tvm_wasmtime::prelude::ImportedRegion,
+    base_off: i64,
+}
+
+impl ImportedTvmActorInstance {
+    pub async fn spawn(
+        engine: &GirderEngine,
+        module: &Module,
+        name: &ActorName,
+        incarnation: IncarnationId,
+        limits: ActorLimits,
+        dataset: &[u8],
+    ) -> wasmtime::Result<Self> {
+        use tvm_wasmtime::prelude::{AllocatorKind, ImportedRegion, PlacementPolicy, RegionKind};
+        use wasmtime::AsContextMut;
+
+        let mut store = Store::new(&engine.engine, HostState::new(name, incarnation, limits));
+        store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
+        if engine.preempt {
+            store.set_epoch_deadline(EPOCH_SLICE);
+            store.epoch_deadline_callback(|mut ctx| {
+                let hs = ctx.data_mut();
+                hs.turn_slices += 1;
+                if hs.turn_slices <= hs.max_turn_slices {
+                    Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
+                } else {
+                    Err(wasmtime::Error::msg("girder: per-turn deadline exceeded"))
+                }
+            });
+        }
+        // Create the tvm region (its `Memory`) in this store, then host-fill
+        // it. The guest will read these bytes directly (zero-copy).
+        let capacity = dataset.len().max(1) as u32;
+        let mut region = {
+            let mut cx = store.as_context_mut();
+            ImportedRegion::new(
+                &mut cx,
+                0,
+                RegionKind::HotHeap,
+                capacity,
+                AllocatorKind::Bump,
+                PlacementPolicy::for_kind(RegionKind::HotHeap),
+            )
+            .map_err(|e| wasmtime::Error::msg(format!("tvm imported-region: {e:?}")))?
+        };
+        let h = region
+            .alloc(dataset.len() as u32)
+            .map_err(|e| wasmtime::Error::msg(format!("tvm alloc: {e:?}")))?;
+        region
+            .write(&mut store, h, dataset)
+            .map_err(|e| wasmtime::Error::msg(format!("tvm host-fill write: {e:?}")))?;
+
+        let mut linker = wasmtime::Linker::new(&engine.engine);
+        let iname = region.import_name();
+        linker.define(&store, "tvm", &iname, region.memory())?;
+        let instance = linker.instantiate_async(&mut store, module).await?;
+        let handle = instance.get_typed_func::<(i64, i64), i64>(&mut store, "handle")?;
+        Ok(Self {
+            store,
+            handle,
+            _region: region,
+            base_off: h.offset as i64,
+        })
+    }
+
+    /// One turn (SIR S1 ABI): XOR-reduce `count` u64s at `offset` bytes into
+    /// the host-filled region, read in place (zero-copy) — no per-actor copy.
+    pub async fn handle(&mut self, offset: u64, count: u64) -> wasmtime::Result<u64> {
+        self.store.data_mut().turn_slices = 0;
+        let off = self.base_off + offset as i64;
+        let r = self
+            .handle
+            .call_async(&mut self.store, (off, count as i64))
+            .await?;
+        Ok(r as u64)
+    }
+
+    pub fn mem_tripped(&self) -> bool {
+        self.store.data().mem_tripped
+    }
+}
+
+// ---------------------------------------------------------------------------
 // S6-C engine-config build experiment (spike S6 D2; "uncertain outcome is
 // what makes it an experiment"). Question: can ONE wasmtime Config satisfy
 // both Girder's needs (epoch interruption §7.4, threads/shared-mem for SIR,

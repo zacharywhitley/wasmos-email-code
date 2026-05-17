@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod actor_loop;
+mod imported_tvm;
 mod mailbox;
 mod raw_tvm;
 mod registry;
@@ -291,6 +292,43 @@ impl Runtime {
             self.engine.clone(),
             module,
             region_capacity,
+            name.clone(),
+            budgets,
+            self.registry.clone(),
+            self.next_incarnation.clone(),
+            mon_tx,
+            incarnation,
+            rx,
+        ));
+        Ok(ActorRef { name, incarnation })
+    }
+
+    /// S6-C (spike S6 D2; engine-config experiment resolved): spawn a trusted
+    /// **core-module** actor whose only memory is a host-filled tvm
+    /// `ImportedRegion`, read **in place** (true zero-copy, like SIR — no
+    /// host call, no canonical ABI). `dataset` is filled into the region at
+    /// spawn and re-filled on each supervised restart. Per-actor by nature
+    /// (a `Memory` is store-bound; cross-actor sharing is `spawn_sir`).
+    pub fn spawn_tvm_imported(
+        &self,
+        name: ActorName,
+        wat_path: &str,
+        dataset: Vec<u8>,
+        budgets: girder_core::Budgets,
+    ) -> wasmtime::Result<ActorRef> {
+        let module = self.engine.load_module(wat_path)?;
+        let incarnation = self.fresh_incarnation();
+        let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
+        self.registry.register(name.clone(), incarnation, mailbox);
+        let (mon_tx, _) = broadcast::channel(64);
+        self.monitors
+            .lock()
+            .unwrap()
+            .insert(name.clone(), mon_tx.clone());
+        tokio::spawn(imported_tvm::supervise_imported_tvm(
+            self.engine.clone(),
+            module,
+            std::sync::Arc::new(dataset),
             name.clone(),
             budgets,
             self.registry.clone(),
