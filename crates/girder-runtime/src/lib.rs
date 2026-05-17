@@ -162,23 +162,9 @@ impl Runtime {
             .unwrap()
             .insert(spec.name.clone(), mon_tx.clone());
 
-        // Full Managed model (§9): materialize each `call:<target>` grant as a
-        // root capability owned by this actor's name. Name-scoped, so it
-        // remains valid across restarts (same name) without re-minting.
-        let my_caps: Vec<u64> = if self.cap_mode == girder_core::CapabilityMode::Managed {
-            let mut t = self.cap_table.lock().unwrap();
-            spec.capability_grants
-                .iter()
-                .filter_map(|g| {
-                    g.kind
-                        .strip_prefix("call:")
-                        .map(|target| t.mint_root(target, &spec.name.0))
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-
+        // §9 / A2: root caps are minted by the supervisor *per incarnation*
+        // (owned by the incarnation, re-derived from the persisted SpawnSpec
+        // on each restart) — so spawn no longer pre-mints.
         let name = spec.name.clone();
         tokio::spawn(supervisor::supervise(
             self.engine.clone(),
@@ -190,7 +176,6 @@ impl Runtime {
             self.cap_mode,
             self.router_tx.clone(),
             self.cap_table.clone(),
-            my_caps,
             incarnation,
             rx,
         ));

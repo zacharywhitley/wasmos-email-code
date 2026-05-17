@@ -458,10 +458,11 @@ Moves the full model out of §15.2-deferred into **done**.
 - Regression-clean: clippy clean, tests 5/5, **all 7 gates PASS**.
 
 **Design choices made (honest, documented):**
-- *Name-scoped ownership.* A capability is bound to the owner **actor name**
-  (host-established from `self_ref`, unforgeable). Incarnation-scoped binding
-  (strictly "caps die on restart", §5.2/§8.5) is a refinement — it needs a
-  name→incarnation resolver across the wasmtime/runtime boundary; deferred.
+- *~~Name-scoped ownership~~ → **incarnation-scoped (resolved in A2)**.*
+  Capabilities are now bound to the owning incarnation; a restart mints a new
+  incarnation so handles tied to the dead one stop verifying ("caps die on
+  restart", §5.2/§8.5). The name→incarnation resolver (spike S3) is injected
+  via `RoutingCtx` — no new crate dependency. See the A2 roadmap entry.
 - *Explicit `delegate` import* realizes §9.2's semantics without the
   "transport intercepts a `CapabilityId` in the payload" mechanism, which
   would require typed (non-opaque) message payloads. Same security
@@ -631,6 +632,20 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
   girder-wasmtime→girder-runtime dep). **Gate:** integration test — a
   delegated cap is rejected once the owner restarts as a new incarnation;
   pre-restart handles `unauthorized`.
+  **Status: ✅ DONE.** `CapEntry.owner` is now the owning *incarnation*
+  (u128), not the actor name; `caller_incarnation()` is host-established from
+  `self_ref`. Spike S3 resolved as planned: `RoutingCtx.resolver:
+  IncResolver` (`Arc<dyn Fn(&str)->Option<u128>>`), built by the supervisor
+  capturing the registry — no new dep, no async channel; `delegate` binds the
+  child to the target's *live* incarnation. Roots are now minted by the
+  supervisor **per incarnation** (re-derived from the persisted SpawnSpec on
+  every restart, §8.5), so a restarted actor regains its grants as fresh ids
+  while handles tied to a dead incarnation stop verifying. Gate met:
+  `a2_capabilities_are_incarnation_scoped` (delegate-holder restart → cap
+  unauthorized; root-owner restart → old root unauthorized + re-minted root
+  works). Regression-clean: clippy `-D warnings`, 13 tests
+  (`full_managed_caps`, `m4_capability_modes` still green — behaviour
+  preserved under incarnation scoping).
 - **A3 Typed `unauthorized` variant.** Today capability-denied is a
   `callee-failed` marker string. Add `cap-error::unauthorized` use at the
   `call` boundary. *Honest cost:* adding a case to a component-model

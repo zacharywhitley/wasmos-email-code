@@ -31,6 +31,9 @@ impl Guest for Component {
             .map_err(|_| ActorError::InvalidMessage("payload must be UTF-8".into()))?;
         let mut it = cmd.split_whitespace();
         match it.next() {
+            // Deliberate trap → fatal → supervised restart (new incarnation).
+            // Used to prove capabilities are incarnation-scoped (A2).
+            Some("trap") => panic!("caps-actor: deliberate trap"),
             Some("whoami") => {
                 let ids = host::my_caps()
                     .iter()

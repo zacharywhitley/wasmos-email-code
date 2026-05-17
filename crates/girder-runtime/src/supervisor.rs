@@ -7,8 +7,8 @@
 use crate::actor_loop::run_incarnation;
 use crate::mailbox::{Mailbox, MailboxReceiver};
 use crate::registry::Registry;
-use girder_core::{CapabilityMode, IncarnationId, MonitorEvent, SpawnSpec, Termination};
-use girder_wasmtime::{ActorLimits, CapTable, GirderEngine, RouteTx, RoutingCtx};
+use girder_core::{ActorName, CapabilityMode, IncarnationId, MonitorEvent, SpawnSpec, Termination};
+use girder_wasmtime::{ActorLimits, CapTable, GirderEngine, IncResolver, RouteTx, RoutingCtx};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,7 +26,6 @@ pub async fn supervise(
     cap_mode: CapabilityMode,
     router_tx: RouteTx,
     cap_table: Arc<Mutex<CapTable>>,
-    my_caps: Vec<u64>,
     mut incarnation: IncarnationId,
     mut inbox: MailboxReceiver,
 ) {
@@ -35,22 +34,48 @@ pub async fn supervise(
         max_memory_bytes: spec.budgets.max_linear_memory_bytes as usize,
         max_turn_slices: spec.budgets.max_turn_slices,
     };
-    // §9: a guest-initiated `call` is enforced (in Managed mode) against this
-    // actor's grants. The context is identical across restarts (§8.5).
-    let routing = RoutingCtx {
-        router: Some(router_tx),
-        mode: Some(cap_mode),
-        grants: spec
-            .capability_grants
+    // Stable across incarnations: name-pattern grants (MVP `call` path) and
+    // the A2 name→incarnation resolver (spike S3) — built once, capturing the
+    // registry; `delegate` needs the target's *live* incarnation.
+    let grant_patterns: Vec<String> = spec
+        .capability_grants
+        .iter()
+        .map(|g| g.kind.clone())
+        .collect();
+    let resolver: IncResolver = {
+        let reg = registry.clone();
+        Arc::new(move |n: &str| reg.current_ref(&ActorName::new(n)).map(|r| r.incarnation.0))
+    };
+    // §9 / A2: root caps are minted *per incarnation*, owned by that
+    // incarnation, re-derived from the persisted `SpawnSpec` on every restart
+    // (§8.5). A restarted actor regains its granted roots as fresh ids owned
+    // by the new incarnation, while any handle tied to the dead incarnation
+    // stops verifying — capabilities do not survive restart (§5.2/§8.5).
+    let mint_roots = |inc: IncarnationId| -> Vec<u64> {
+        if cap_mode != CapabilityMode::Managed {
+            return Vec::new();
+        }
+        let mut t = cap_table.lock().unwrap();
+        spec.capability_grants
             .iter()
-            .map(|g| g.kind.clone())
-            .collect(),
-        cap_table: Some(cap_table),
-        my_caps,
+            .filter_map(|g| {
+                g.kind
+                    .strip_prefix("call:")
+                    .map(|tgt| t.mint_root(tgt, inc.0))
+            })
+            .collect()
     };
     let mut restarts: u32 = 0;
 
     loop {
+        let routing = RoutingCtx {
+            router: Some(router_tx.clone()),
+            mode: Some(cap_mode),
+            grants: grant_patterns.clone(),
+            cap_table: Some(cap_table.clone()),
+            my_caps: mint_roots(incarnation),
+            resolver: Some(resolver.clone()),
+        };
         let term = run_incarnation(
             &engine,
             &component,
@@ -58,7 +83,7 @@ pub async fn supervise(
             incarnation,
             &spec.init_args,
             limits,
-            routing.clone(),
+            routing,
             &mut inbox,
         )
         .await;

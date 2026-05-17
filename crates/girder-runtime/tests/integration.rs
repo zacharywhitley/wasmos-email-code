@@ -422,3 +422,74 @@ async fn full_managed_caps_delegate_and_revoke_cascade() {
         "revocation must cascade to delegated child, got {after}"
     );
 }
+
+// --- A2: capabilities are incarnation-scoped (die on restart) ------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a2_capabilities_are_incarnation_scoped() {
+    ensure_fixtures();
+    let rt = Runtime::new_managed().unwrap();
+    rt.spawn(spec(wasm("echo-actor", "echo_actor"), "service", &[]))
+        .unwrap();
+    rt.spawn(spec(
+        wasm("caps-actor", "caps_actor"),
+        "alice",
+        &["call:service"],
+    ))
+    .unwrap();
+    rt.spawn(spec(wasm("caps-actor", "caps_actor"), "bob", &[]))
+        .unwrap();
+    let mut amon = rt.monitor(&ActorName::new("alice")).unwrap();
+    let mut bmon = rt.monitor(&ActorName::new("bob")).unwrap();
+
+    let root: u64 = ask(&rt, "alice", "whoami").await.trim().parse().unwrap();
+    assert!(ask(&rt, "alice", &format!("call {root} service"))
+        .await
+        .starts_with("OK:"));
+    let child: u64 = ask(&rt, "alice", &format!("delegate {root} bob"))
+        .await
+        .strip_prefix("CAP:")
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(ask(&rt, "bob", &format!("call {child} service"))
+        .await
+        .starts_with("OK:"));
+
+    // Restart the *delegate holder* (bob): its delegated cap is bound to the
+    // dead incarnation, so it must stop verifying (§5.2/§8.5).
+    let _ = rt.call(&ActorName::new("bob"), "x", b"trap".to_vec()).await;
+    match timeout(SLOW, bmon.recv()).await.unwrap().unwrap() {
+        MonitorEvent::Restarted { old, new, .. } => assert_ne!(old, new),
+        e => panic!("expected bob Restarted, got {e:?}"),
+    }
+    let after = ask(&rt, "bob", &format!("call {child} service")).await;
+    assert!(
+        after.starts_with("ERR:") && after.to_lowercase().contains("unauthorized"),
+        "delegated cap must die when its holder restarts; got {after}"
+    );
+
+    // Restart the *root owner* (alice): the old root dies, but the grant is
+    // re-minted for the new incarnation from the persisted SpawnSpec (§8.5).
+    let _ = rt
+        .call(&ActorName::new("alice"), "x", b"trap".to_vec())
+        .await;
+    match timeout(SLOW, amon.recv()).await.unwrap().unwrap() {
+        MonitorEvent::Restarted { old, new, .. } => assert_ne!(old, new),
+        e => panic!("expected alice Restarted, got {e:?}"),
+    }
+    let stale = ask(&rt, "alice", &format!("call {root} service")).await;
+    assert!(
+        stale.starts_with("ERR:") && stale.to_lowercase().contains("unauthorized"),
+        "the pre-restart root must not work for the new incarnation; got {stale}"
+    );
+    let root2: u64 = ask(&rt, "alice", "whoami").await.trim().parse().unwrap();
+    assert_ne!(root, root2, "restart must re-mint a fresh root id");
+    assert!(
+        ask(&rt, "alice", &format!("call {root2} service"))
+            .await
+            .starts_with("OK:"),
+        "the re-granted root must work for the restarted incarnation"
+    );
+}

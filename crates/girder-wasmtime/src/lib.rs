@@ -63,11 +63,14 @@ pub type RouteTx = tokio::sync::mpsc::UnboundedSender<RouteRequest>;
 
 /// Full Managed capability model (§9.2/§9.3). Host-side, per-runtime; shared
 /// into every actor's `RoutingCtx` so delegation crosses actors and
-/// revocation is global. **Ownership is name-scoped**: the caller's name is
-/// host-established from `self_ref` (a guest cannot lie about it), so handles
-/// are unforgeable — knowing the integer is not enough. Incarnation-scoped
-/// ownership is a stricter refinement (deferred; would require a name→
-/// incarnation resolver across the wasmtime/runtime layer boundary).
+/// revocation is global. **Ownership is incarnation-scoped (A2):** a handle
+/// is bound to the owning *incarnation*, not the actor name. The caller's
+/// incarnation is host-established from `self_ref` (a guest cannot lie about
+/// it), so handles are unforgeable; and because a restart mints a new
+/// incarnation (§5.2/§8.5), a capability owned by a dead incarnation is
+/// automatically unusable — caps do not survive restart. The owner's
+/// re-granted roots are re-minted for the new incarnation by the supervisor
+/// from the persisted `SpawnSpec`.
 #[derive(Default)]
 pub struct CapTable {
     map: HashMap<u64, CapEntry>,
@@ -76,7 +79,7 @@ pub struct CapTable {
 
 struct CapEntry {
     target: String, // the actor this capability authorizes calling
-    owner: String,  // the actor-name that may use it
+    owner: u128,    // the *incarnation* that may use it (A2)
     revoked: bool,
     children: Vec<u64>,
 }
@@ -94,14 +97,15 @@ impl CapTable {
         self.next
     }
 
-    /// Mint a root capability owned by `owner`, authorizing calls to `target`.
-    pub fn mint_root(&mut self, target: &str, owner: &str) -> u64 {
+    /// Mint a root capability owned by incarnation `owner`, authorizing calls
+    /// to `target`.
+    pub fn mint_root(&mut self, target: &str, owner: u128) -> u64 {
         let id = self.fresh();
         self.map.insert(
             id,
             CapEntry {
                 target: target.to_string(),
-                owner: owner.to_string(),
+                owner,
                 revoked: false,
                 children: Vec::new(),
             },
@@ -109,8 +113,8 @@ impl CapTable {
         id
     }
 
-    /// Verify `cap` is usable by `caller` to call `target` (§9).
-    pub fn check(&self, cap: u64, caller: &str, target: &str) -> Result<(), CapCheck> {
+    /// Verify `cap` is usable by incarnation `caller` to call `target` (§9).
+    pub fn check(&self, cap: u64, caller: u128, target: &str) -> Result<(), CapCheck> {
         let e = self.map.get(&cap).ok_or(CapCheck::NoSuch)?;
         if e.revoked {
             return Err(CapCheck::Revoked);
@@ -121,13 +125,14 @@ impl CapTable {
         Ok(())
     }
 
-    /// Mint a scoped child of `parent` owned by `new_owner` (§9.2). Same
-    /// target (scope cannot broaden); caller must own an Active `parent`.
+    /// Mint a scoped child of `parent` owned by incarnation `new_owner`
+    /// (§9.2). Same target (scope cannot broaden); `caller` must own an
+    /// Active `parent`.
     pub fn delegate(
         &mut self,
         parent: u64,
-        caller: &str,
-        new_owner: &str,
+        caller: u128,
+        new_owner: u128,
     ) -> Result<u64, CapCheck> {
         let target = {
             let p = self.map.get(&parent).ok_or(CapCheck::NoSuch)?;
@@ -144,7 +149,7 @@ impl CapTable {
             id,
             CapEntry {
                 target,
-                owner: new_owner.to_string(),
+                owner: new_owner,
                 revoked: false,
                 children: Vec::new(),
             },
@@ -153,9 +158,9 @@ impl CapTable {
         Ok(id)
     }
 
-    /// Revoke `cap` and every transitive descendant (DFS, §9.3). Caller must
-    /// own `cap`. Idempotent.
-    pub fn revoke(&mut self, cap: u64, caller: &str) -> Result<(), CapCheck> {
+    /// Revoke `cap` and every transitive descendant (DFS, §9.3). `caller`
+    /// must own `cap`. Idempotent.
+    pub fn revoke(&mut self, cap: u64, caller: u128) -> Result<(), CapCheck> {
         match self.map.get(&cap) {
             None => return Err(CapCheck::NoSuch),
             Some(e) if e.owner != caller => return Err(CapCheck::Unauthorized),
@@ -172,6 +177,12 @@ impl CapTable {
     }
 }
 
+/// Resolves an actor name to its *current* incarnation (A2 / spike S3). The
+/// runtime builds this capturing its registry; this crate only calls it, so
+/// there is no `girder-wasmtime → girder-runtime` dependency and no async
+/// channel — `delegate` needs the target's live incarnation synchronously.
+pub type IncResolver = Arc<dyn Fn(&str) -> Option<u128> + Send + Sync>;
+
 /// Routing + capability context injected per actor (§9). Default = no router,
 /// `Unmanaged` (the MVP critical path: zero host capability code).
 #[derive(Clone, Default)]
@@ -184,6 +195,8 @@ pub struct RoutingCtx {
     /// root capability handles (from `SpawnSpec`).
     pub cap_table: Option<Arc<Mutex<CapTable>>>,
     pub my_caps: Vec<u64>,
+    /// Name → current incarnation, for `delegate` (A2 / S3).
+    pub resolver: Option<IncResolver>,
 }
 
 /// Per-store host state.
@@ -307,9 +320,9 @@ impl bind::girder::actor::host::Host for HostState {
                 "girder: call-cap requires Managed mode".into(),
             ));
         };
-        let caller = self.caller();
+        let caller = self.caller_incarnation();
         // Scope the lock: never held across the await.
-        let verdict = table.lock().unwrap().check(cap, &caller, &to);
+        let verdict = table.lock().unwrap().check(cap, caller, &to);
         match verdict {
             Ok(()) => {}
             Err(CapCheck::Revoked) => {
@@ -341,8 +354,14 @@ impl bind::girder::actor::host::Host for HostState {
             .cap_table
             .clone()
             .ok_or(wit::CapError::Unauthorized)?;
-        let caller = self.caller();
-        let r = table.lock().unwrap().delegate(parent, &caller, &to);
+        let caller = self.caller_incarnation();
+        // Resolve the target's *current* incarnation (A2 / S3): the child is
+        // bound to it, so it dies if the target later restarts.
+        let new_owner = match &self.routing.resolver {
+            Some(r) => r(&to).ok_or(wit::CapError::NoSuchCapability)?,
+            None => return Err(wit::CapError::Unauthorized),
+        };
+        let r = table.lock().unwrap().delegate(parent, caller, new_owner);
         r.map_err(cap_check_to_wit)
     }
 
@@ -352,8 +371,8 @@ impl bind::girder::actor::host::Host for HostState {
             .cap_table
             .clone()
             .ok_or(wit::CapError::Unauthorized)?;
-        let caller = self.caller();
-        let r = table.lock().unwrap().revoke(cap, &caller);
+        let caller = self.caller_incarnation();
+        let r = table.lock().unwrap().revoke(cap, caller);
         r.map_err(cap_check_to_wit)
     }
 
@@ -382,11 +401,13 @@ impl bind::girder::actor::host::Host for HostState {
 }
 
 impl HostState {
-    /// The calling actor's name — host-established at spawn from `self_ref`;
-    /// a guest cannot lie about it. This is what makes capability handles
-    /// unforgeable under name-scoped ownership (§9).
-    fn caller(&self) -> String {
-        self.self_ref.name.clone()
+    /// The calling actor's *incarnation* — host-established at spawn from
+    /// `self_ref` (a guest cannot lie about it). This is what makes
+    /// capability handles unforgeable *and* incarnation-scoped: a restart
+    /// mints a new incarnation, so handles owned by the dead one stop
+    /// verifying (§5.2/§8.5, A2).
+    fn caller_incarnation(&self) -> u128 {
+        ((self.self_ref.incarnation.hi as u128) << 64) | (self.self_ref.incarnation.lo as u128)
     }
 
     /// Shared routing tail for `call` / `call-cap` (authorization already
