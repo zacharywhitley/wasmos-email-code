@@ -1,14 +1,15 @@
-//! One actor incarnation's turn loop (DESIGN.md §5.4). Returns a
-//! [`Termination`] so the supervisor (§8) can decide on restart. A graceful
-//! guest `actor-error` keeps the instance alive (reported to the caller); a
-//! trap/deadline/resource error is fatal and ends the incarnation (S0 D8,
-//! §8.4).
+//! One actor incarnation (DESIGN.md §5.4). Returns a [`Termination`] so the
+//! supervisor (§8) can decide on restart. Two flavors share this entry:
+//! **turn** (host calls `handle` per message; a graceful guest `actor-error`
+//! keeps the instance alive, a trap/deadline/resource error is fatal, S0 D8 /
+//! §8.4) and **loop** (B1: the guest's `run()` drives its own `recv`/`reply`;
+//! mailbox-close = graceful `Completed`).
 
-use crate::mailbox::MailboxReceiver;
-use girder_core::{ActorName, CallError, IncarnationId, Termination};
+use crate::mailbox::{Envelope, MailboxReceiver};
+use girder_core::{ActorName, CallError, ExecMode, IncarnationId, Termination};
 use girder_wasmtime::{
-    classify_failure, wit_message, ActorLimits, GirderEngine, RoutingCtx, TurnActorInstance,
-    TurnOutcome,
+    classify_failure, wit_message, ActorLimits, GirderEngine, LoopActorInstance, LoopMsg,
+    RoutingCtx, TurnActorInstance, TurnOutcome,
 };
 use wasmtime::component::Component;
 
@@ -21,7 +22,49 @@ pub async fn run_incarnation(
     init_args: &[u8],
     limits: ActorLimits,
     routing: RoutingCtx,
-    inbox: &mut MailboxReceiver,
+    exec_mode: ExecMode,
+    inbox: MailboxReceiver,
+) -> Termination {
+    match exec_mode {
+        ExecMode::Turn => {
+            run_turn(
+                engine,
+                component,
+                name,
+                incarnation,
+                init_args,
+                limits,
+                routing,
+                inbox,
+            )
+            .await
+        }
+        ExecMode::Loop => {
+            run_loop(
+                engine,
+                component,
+                name,
+                incarnation,
+                init_args,
+                limits,
+                routing,
+                inbox,
+            )
+            .await
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_turn(
+    engine: &GirderEngine,
+    component: &Component,
+    name: &ActorName,
+    incarnation: IncarnationId,
+    init_args: &[u8],
+    limits: ActorLimits,
+    routing: RoutingCtx,
+    mut inbox: MailboxReceiver,
 ) -> Termination {
     let mut instance = match TurnActorInstance::spawn(
         engine,
@@ -44,7 +87,7 @@ pub async fn run_incarnation(
     tracing::debug!(actor = %name, ?incarnation, "READY");
 
     while let Some(env) = inbox.recv().await {
-        let crate::mailbox::Envelope { message, reply } = env;
+        let Envelope { message, reply } = env;
         let wit = wit_message(message); // moved, not deep-copied
         match instance.handle(wit).await {
             Ok(TurnOutcome::Reply(bytes)) => {
@@ -53,7 +96,6 @@ pub async fn run_incarnation(
                 }
             }
             Ok(TurnOutcome::ActorError(msg)) => {
-                // Instance is alive; report to the caller and keep serving.
                 if let Some(reply) = reply {
                     let _ = reply.send(Err(CallError::CalleeFailed(msg)));
                 } else {
@@ -61,8 +103,6 @@ pub async fn run_incarnation(
                 }
             }
             Err(e) => {
-                // Fatal: the Wasm instance is dead. Classify and terminate the
-                // incarnation; the supervisor decides whether to restart.
                 let class = classify_failure(&e, instance.mem_tripped());
                 if let Some(reply) = reply {
                     let _ = reply.send(Err(CallError::CalleeFailed(format!("{class}"))));
@@ -73,4 +113,65 @@ pub async fn run_incarnation(
         }
     }
     Termination::Completed // mailbox closed → no more work
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_loop(
+    engine: &GirderEngine,
+    component: &Component,
+    name: &ActorName,
+    incarnation: IncarnationId,
+    init_args: &[u8],
+    limits: ActorLimits,
+    routing: RoutingCtx,
+    mut inbox: MailboxReceiver,
+) -> Termination {
+    // Bridge the real mailbox into the guest-facing loop inbox. The bridge
+    // runs concurrently with `run()` under `select!`: when `run()` ends we
+    // drop the bridge (stops, mailbox receiver dropped); when the bridge ends
+    // (mailbox closed → shutdown/restart) we cancel `run()` — the graceful
+    // loop-actor termination (`recv`'s `-> message` cannot signal "closed").
+    let (loop_tx, loop_rx) = tokio::sync::mpsc::channel::<LoopMsg>(64);
+    let mut inst = match LoopActorInstance::spawn(
+        engine,
+        component,
+        name,
+        incarnation,
+        init_args,
+        limits,
+        routing,
+        loop_rx,
+    )
+    .await
+    {
+        Ok(i) => i,
+        Err(e) => {
+            let class = classify_failure(&e, false);
+            tracing::error!(actor = %name, "loop spawn/init failed: {e:#}");
+            return Termination::Failed(class);
+        }
+    };
+    tracing::debug!(actor = %name, ?incarnation, "LOOP READY");
+
+    let bridge = async {
+        while let Some(env) = inbox.recv().await {
+            let Envelope { message, reply } = env;
+            if loop_tx.send((message, reply)).await.is_err() {
+                break;
+            }
+        }
+    };
+    tokio::pin!(bridge);
+
+    tokio::select! {
+        r = inst.run() => match r {
+            Ok(()) => Termination::Completed,
+            Err(e) => {
+                let class = classify_failure(&e, inst.mem_tripped());
+                tracing::warn!(actor = %name, ?incarnation, "loop fatal: {class}");
+                Termination::Failed(class)
+            }
+        },
+        _ = &mut bridge => Termination::Completed, // mailbox closed → graceful
+    }
 }

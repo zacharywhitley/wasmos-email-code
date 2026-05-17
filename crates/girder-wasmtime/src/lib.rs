@@ -33,6 +33,24 @@ pub mod bind {
     });
 }
 
+/// B1: the opt-in long-running loop flavor (§5.4) — exports `run`, drives its
+/// own `recv`/`reply`. Reuses the *same* generated `host`/`types` via `with`,
+/// so `HostState`'s single `Host` impl serves both worlds (no duplicate
+/// trait, one set of types).
+pub mod bind_loop {
+    wasmtime::component::bindgen!({
+        world: "loop-actor",
+        path: "../../wit/actor.wit",
+        imports: { default: async },
+        exports: { default: async },
+        require_store_data_send: true,
+        with: {
+            "girder:actor/types": crate::bind::girder::actor::types,
+            "girder:actor/host": crate::bind::girder::actor::host,
+        },
+    });
+}
+
 use bind::girder::actor::types as wit;
 
 /// Per-actor enforcement limits (§13.2 / §7.4), derived from `Budgets`.
@@ -212,7 +230,21 @@ pub struct HostState {
     mem_tripped: bool,
     /// §9 capability context for guest-initiated `call`.
     routing: RoutingCtx,
+    /// B1 loop-actor only: the guest-facing inbox the runtime bridges the
+    /// real mailbox into, plus pending request/reply oneshots keyed by a
+    /// host-assigned correlation. `None`/empty for turn-based actors (they
+    /// never call `recv`/`reply`).
+    loop_rx: Option<tokio::sync::mpsc::Receiver<LoopMsg>>,
+    pending: HashMap<u64, LoopReply>,
+    next_corr: u64,
 }
+
+/// Where a loop-actor's reply goes (the original caller's oneshot).
+pub type LoopReply = tokio::sync::oneshot::Sender<Result<Vec<u8>, girder_core::CallError>>;
+/// One item bridged from the real mailbox into a loop actor's `recv`.
+pub type LoopMsg = (girder_core::Message, Option<LoopReply>);
+/// Runtime → loop-actor inbox sender (the bridge end).
+pub type LoopInboxTx = tokio::sync::mpsc::Sender<LoopMsg>;
 
 impl HostState {
     pub fn new(name: &ActorName, incarnation: IncarnationId, limits: ActorLimits) -> Self {
@@ -229,11 +261,20 @@ impl HostState {
             max_memory_bytes: limits.max_memory_bytes,
             mem_tripped: false,
             routing: RoutingCtx::default(),
+            loop_rx: None,
+            pending: HashMap::new(),
+            next_corr: 1,
         }
     }
 
     pub fn with_routing(mut self, routing: RoutingCtx) -> Self {
         self.routing = routing;
+        self
+    }
+
+    /// Loop-actor only: install the bridged inbox (B1).
+    pub fn with_loop_inbox(mut self, rx: tokio::sync::mpsc::Receiver<LoopMsg>) -> Self {
+        self.loop_rx = Some(rx);
         self
     }
 }
@@ -374,13 +415,43 @@ impl bind::girder::actor::host::Host for HostState {
         }
     }
 
+    /// B1: block (host-async, suspends the fiber, §5.4/§10.3) until the next
+    /// message. On mailbox close (shutdown/restart) we *park forever* — the
+    /// runtime cancels the `run` future when its bridge ends, which is the
+    /// graceful loop-actor termination path (`recv`'s `-> message` signature
+    /// has no way to signal "closed").
     async fn recv(&mut self) -> wit::Message {
-        // Turn-actors never call recv; loop-actors get a real impl in M2.
-        unreachable!("recv is loop-actor only (M2)")
+        let item = match self.loop_rx.as_mut() {
+            Some(rx) => rx.recv().await,
+            None => None,
+        };
+        match item {
+            Some((msg, reply)) => {
+                let correlation = reply.map(|tx| {
+                    let c = self.next_corr;
+                    self.next_corr += 1;
+                    self.pending.insert(c, tx);
+                    c
+                });
+                let mut wm = wit_message(msg);
+                wm.correlation = correlation;
+                wm
+            }
+            None => std::future::pending().await,
+        }
     }
 
-    async fn reply(&mut self, _correlation: u64, _payload: Vec<u8>) -> Result<(), wit::SendError> {
-        Err(wit::SendError::NoSuchActor)
+    /// B1: fulfil a previously `recv`d request by its host-assigned
+    /// correlation. Unknown/duplicate correlation → `no-such-actor` (the
+    /// caller is already gone or it was fire-and-forget).
+    async fn reply(&mut self, correlation: u64, payload: Vec<u8>) -> Result<(), wit::SendError> {
+        match self.pending.remove(&correlation) {
+            Some(tx) => {
+                let _ = tx.send(Ok(payload));
+                Ok(())
+            }
+            None => Err(wit::SendError::NoSuchActor),
+        }
     }
 }
 
@@ -678,6 +749,70 @@ impl TurnActorInstance {
     }
 
     /// Whether the linear-memory budget was hit (for failure classification).
+    pub fn mem_tripped(&self) -> bool {
+        self.store.data().mem_tripped
+    }
+}
+
+/// B1: one instantiated **loop** actor (§5.4). Exports `run`, which drives
+/// its own `recv`/`reply` (the host suspends the fiber on `recv`). Unlike a
+/// turn actor, epoch interruption only *yields* for fairness — a loop actor
+/// legitimately runs for its whole life, so there is no per-turn
+/// `DeadlineExceeded` budget (a tight-loop hang with no `recv`/await is a
+/// harder problem, documented as deferred).
+pub struct LoopActorInstance {
+    store: Store<HostState>,
+    bindings: bind_loop::LoopActor,
+}
+
+impl LoopActorInstance {
+    #[allow(clippy::too_many_arguments)]
+    pub async fn spawn(
+        engine: &GirderEngine,
+        component: &Component,
+        name: &ActorName,
+        incarnation: IncarnationId,
+        init_args: &[u8],
+        limits: ActorLimits,
+        routing: RoutingCtx,
+        loop_rx: tokio::sync::mpsc::Receiver<LoopMsg>,
+    ) -> wasmtime::Result<Self> {
+        let linker = engine.linker()?; // same shared `host` (bindgen `with`)
+        let mut store = Store::new(
+            &engine.engine,
+            HostState::new(name, incarnation, limits)
+                .with_routing(routing)
+                .with_loop_inbox(loop_rx),
+        );
+        store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
+        if engine.preempt {
+            // Fairness only: yield every slice, never trap (a loop actor runs
+            // for life; the turn-deadline trap would be wrong here).
+            store.set_epoch_deadline(EPOCH_SLICE);
+            store.epoch_deadline_async_yield_and_update(EPOCH_SLICE);
+        }
+        let bindings =
+            bind_loop::LoopActor::instantiate_async(&mut store, component, &linker).await?;
+        bindings
+            .call_init(&mut store, init_args)
+            .await?
+            .map_err(|e| wasmtime::Error::msg(format!("init failed: {e:?}")))?;
+        Ok(Self { store, bindings })
+    }
+
+    /// Run the guest's `run()` to completion. `Ok` = graceful (returned, or
+    /// returned an `actor-error` — logged); `Err` = a fatal trap, classify
+    /// with [`classify_failure`].
+    pub async fn run(&mut self) -> wasmtime::Result<()> {
+        match self.bindings.call_run(&mut self.store).await? {
+            Ok(()) => Ok(()),
+            Err(ae) => {
+                tracing::warn!("loop actor run() returned actor-error: {ae:?}");
+                Ok(())
+            }
+        }
+    }
+
     pub fn mem_tripped(&self) -> bool {
         self.store.data().mem_tripped
     }

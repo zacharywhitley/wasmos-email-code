@@ -687,6 +687,21 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
   in the unified actor loop; honour `max_resident_loop_stacks` (§10.4).
   **Gate:** a `loop-actor` fixture that `recv`s N messages and `reply`s,
   supervised-restart-safe; integration test + a fiber-stack-budget test.
+  **Status: ✅ DONE.** Second bindgen world `bind_loop` reuses the shared
+  `host`/`types` via `with` (one `Host` impl, no duplication — the key
+  de-risk). `HostState` gained a bridged loop inbox + pending-reply map;
+  `recv` blocks host-async and parks forever on close, `reply` fulfils the
+  caller's oneshot by host-assigned correlation. `LoopActorInstance` drives
+  `run`; `run_incarnation` branches on `exec_mode`, the loop path bridges the
+  real mailbox into the guest inbox and `select!`s run-vs-bridge (mailbox
+  close ⇒ graceful `Completed`; trap ⇒ `Failed` → supervised restart).
+  Loop actors get fairness-yield only, no per-turn `DeadlineExceeded` (a loop
+  legitimately runs for life; a tight-loop-no-recv hang is documented as
+  deferred). Gate met: `b1_loop_actor_request_reply_and_restart`
+  (request/reply ×2, trap → restart → serves). Regression-clean: the
+  `run_incarnation` refactor preserved the turn path — full local CI ALL
+  GREEN (10 integration tests, all 6 demos). The supervisor now passes the
+  inbox by value (recreated per restart) + `exec_mode`.
 - **B2 SIR supervision.** M3 was explicitly minimal (no restart/
   classification for SIR). Fold SIR actors into the §8 supervisor + the §8.4
   taxonomy. **Gate:** a SIR actor that traps is restarted from its spawn

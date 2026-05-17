@@ -1,0 +1,22 @@
+# B1 fixture: a LOOP actor (world `loop-actor`, §5.4) — exports `run`, drives
+# its own recv/reply. Echoes; panics on b"trap" to exercise supervised
+# restart. Built for wasm32-unknown-unknown (no wasi:* — DESIGN.md §11).
+[package]
+name = "loop-echo"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "girder:loop-echo"
+
+[package.metadata.component.target]
+path = "../../wit/actor.wit"
+world = "loop-actor"
+
+[package.metadata.component.dependencies]

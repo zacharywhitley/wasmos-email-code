@@ -15,7 +15,7 @@ echo "==> clippy (warnings = errors)"
 cargo clippy --workspace --all-targets -- -D warnings
 
 echo "==> build fixtures (wasm32-unknown-unknown; no wasi:* — DESIGN.md §11)"
-for f in echo-actor compute-actor faulty-actor reduce-actor caller-actor caps-actor; do
+for f in echo-actor compute-actor faulty-actor reduce-actor caller-actor caps-actor loop-echo; do
   cargo component build --manifest-path "fixtures/$f/Cargo.toml" --target wasm32-unknown-unknown
 done
 

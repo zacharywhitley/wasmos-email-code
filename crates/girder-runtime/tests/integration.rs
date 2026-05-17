@@ -48,6 +48,7 @@ fn ensure_fixtures() {
             "reduce-actor",
             "caller-actor",
             "caps-actor",
+            "loop-echo",
         ] {
             let status = Command::new("cargo")
                 .current_dir(&root)
@@ -518,4 +519,46 @@ async fn a4_pooled_thousands_of_actors() {
         .expect("call");
         assert_eq!(r, b"ping", "actor e{i} must be live under pooling");
     }
+}
+
+// --- B1: loop-actor mode (the unbuilt half of the §5.4 hybrid model) -----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn b1_loop_actor_request_reply_and_restart() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    let mut s = spec(wasm("loop-echo", "loop_echo"), "lp", &[]);
+    s.exec_mode = ExecMode::Loop;
+    s.budgets.restart_limit = 2;
+    rt.spawn(s).unwrap();
+    let mut mon = rt.monitor(&ActorName::new("lp")).unwrap();
+
+    // run() + recv() + reply() + the guest's own loop: two request/replies.
+    assert_eq!(
+        rt.call(&ActorName::new("lp"), "m", b"a".to_vec())
+            .await
+            .unwrap(),
+        b"a"
+    );
+    assert_eq!(
+        rt.call(&ActorName::new("lp"), "m", b"bb".to_vec())
+            .await
+            .unwrap(),
+        b"bb"
+    );
+
+    // A loop actor traps too → fatal → supervised restart (new incarnation)
+    // → the restarted loop serves again.
+    let _ = rt.call(&ActorName::new("lp"), "x", b"trap".to_vec()).await;
+    match timeout(SLOW, mon.recv()).await.unwrap().unwrap() {
+        MonitorEvent::Restarted { old, new, .. } => assert_ne!(old, new),
+        e => panic!("expected loop Restarted, got {e:?}"),
+    }
+    assert_eq!(
+        timeout(SLOW, rt.call(&ActorName::new("lp"), "m", b"after".to_vec()))
+            .await
+            .expect("post-restart call timed out")
+            .expect("post-restart call"),
+        b"after"
+    );
 }

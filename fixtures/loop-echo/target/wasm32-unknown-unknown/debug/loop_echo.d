@@ -1,0 +1,1 @@
+/Users/zacharywhitley/git/girder/fixtures/loop-echo/target/wasm32-unknown-unknown/debug/loop_echo.wasm: /Users/zacharywhitley/git/girder/fixtures/loop-echo/src/bindings.rs /Users/zacharywhitley/git/girder/fixtures/loop-echo/src/lib.rs

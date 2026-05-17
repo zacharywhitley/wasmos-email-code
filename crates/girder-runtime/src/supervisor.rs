@@ -84,7 +84,8 @@ pub async fn supervise(
             &spec.init_args,
             limits,
             routing,
-            &mut inbox,
+            spec.exec_mode,
+            inbox, // moved; the Failed arm rebinds a fresh receiver
         )
         .await;
 
