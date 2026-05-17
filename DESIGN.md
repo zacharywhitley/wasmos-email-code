@@ -2,13 +2,19 @@
 
 **A Multicore Execution Substrate for WebAssembly** *(actor-structured, BEAM-influenced)*
 
-Version 0.7 Draft
+Version 0.8 Draft
 
 ---
 
 ## 0. Changelog
 
-### v0.6 → v0.7 (this revision)
+### v0.7 → v0.8 (this revision)
+
+| Change | Why | Section |
+|---|---|---|
+| **Parallelism goal/criterion stated honestly for heterogeneous cores.** The target is *near-linear scaling across physical performance cores*, judged by a scaling **sweep** — not "ideal = logical-core count". On a heterogeneous SoC (e.g. Apple P+E cores) or under SMT, `available_parallelism()` over-counts usable CPU-bound throughput, so a flat logical-core target is misleading. *No design change* — corrects a measurement/framing risk; the implementation confirmed near-linear scaling across the performance cores with **no software serial bottleneck** (the prior "7.2x/12" was 8 P + 4 E cores; near-linear to 8, the +1.2x to 12 is the slow E-cores). | §2.1, §17, §18 |
+
+### v0.6 → v0.7
 
 | Change | Why | Section |
 |---|---|---|
@@ -90,7 +96,10 @@ Targets: Wasmtime 44.x · Component Model / WIT (interfaces only) · Tokio.
 
 1. **Robust multicore Wasm execution** as a working alternative to wasi-threads
    / shared-memory threading.
-2. **Scalable parallelism**: throughput scales with worker/core count.
+2. **Scalable parallelism**: throughput scales near-linearly across physical
+   *performance* cores — measured by a scaling sweep, not against
+   `available_parallelism()` (heterogeneous SoCs / SMT make a flat
+   logical-core target misleading; §17, §18).
 3. **Async message-passing concurrency** above the Wasm substrate.
 4. **Reusable orchestration infrastructure** for parallel/compute systems.
 5. **Composable execution graphs.**
@@ -619,13 +628,23 @@ rate (validates §10.4) · restart throughput · scheduler fairness (validates
 §7.4) · buffer-lease overhead · (Managed) delegation/revocation cost ·
 **SIR zero-copy fan-out vs boundary-copy** (validates the §13.3 win).
 
+**Methodology.** Report parallel speedup as a *sweep* (1, 2, 4, …, N
+workers), not a single 1-vs-N number, and judge it against **physical
+performance cores** — not `available_parallelism()`. On heterogeneous SoCs
+(Apple P+E) or SMT hosts the latter over-counts CPU-bound throughput and
+makes a flat "ideal = logical" target misleading; the sweep shows the true
+saturation point. (Observed: near-linear to the performance-core count, then
+flattening — that flattening is hardware, not software serial overhead.)
+
 ---
 
 ## 18. Success Criteria
 Girder MVP succeeds when:
-- **Throughput scales with worker/core count** under parallel map/reduce; the
-  default component path requires no shared memory or wasi-threads (primary
-  goal). SIR is opt-in (§13.3).
+- **Throughput scales near-linearly across physical performance cores** under
+  parallel map/reduce — judged by a scaling sweep, not a fixed "ideal =
+  logical-core count" (heterogeneous SoCs / SMT make that misleading, §17);
+  the default component path requires no shared memory or wasi-threads
+  (primary goal). SIR is opt-in (§13.3).
 - A single CPU-bound actor cannot starve its worker (epoch preemption, §7.4).
 - Thousands of isolated actors run within pooling/stack budgets (§10.4).
 - Failures stay isolated and correctly classified (§8.4); minimal supervision
