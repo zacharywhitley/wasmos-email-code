@@ -61,13 +61,129 @@ pub enum RouteFail {
 
 pub type RouteTx = tokio::sync::mpsc::UnboundedSender<RouteRequest>;
 
+/// Full Managed capability model (§9.2/§9.3). Host-side, per-runtime; shared
+/// into every actor's `RoutingCtx` so delegation crosses actors and
+/// revocation is global. **Ownership is name-scoped**: the caller's name is
+/// host-established from `self_ref` (a guest cannot lie about it), so handles
+/// are unforgeable — knowing the integer is not enough. Incarnation-scoped
+/// ownership is a stricter refinement (deferred; would require a name→
+/// incarnation resolver across the wasmtime/runtime layer boundary).
+#[derive(Default)]
+pub struct CapTable {
+    map: HashMap<u64, CapEntry>,
+    next: u64,
+}
+
+struct CapEntry {
+    target: String, // the actor this capability authorizes calling
+    owner: String,  // the actor-name that may use it
+    revoked: bool,
+    children: Vec<u64>,
+}
+
+/// Why a capability check failed (§9.3).
+pub enum CapCheck {
+    NoSuch,
+    Revoked,
+    Unauthorized,
+}
+
+impl CapTable {
+    fn fresh(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    /// Mint a root capability owned by `owner`, authorizing calls to `target`.
+    pub fn mint_root(&mut self, target: &str, owner: &str) -> u64 {
+        let id = self.fresh();
+        self.map.insert(
+            id,
+            CapEntry {
+                target: target.to_string(),
+                owner: owner.to_string(),
+                revoked: false,
+                children: Vec::new(),
+            },
+        );
+        id
+    }
+
+    /// Verify `cap` is usable by `caller` to call `target` (§9).
+    pub fn check(&self, cap: u64, caller: &str, target: &str) -> Result<(), CapCheck> {
+        let e = self.map.get(&cap).ok_or(CapCheck::NoSuch)?;
+        if e.revoked {
+            return Err(CapCheck::Revoked);
+        }
+        if e.owner != caller || (e.target != target && e.target != "*") {
+            return Err(CapCheck::Unauthorized);
+        }
+        Ok(())
+    }
+
+    /// Mint a scoped child of `parent` owned by `new_owner` (§9.2). Same
+    /// target (scope cannot broaden); caller must own an Active `parent`.
+    pub fn delegate(
+        &mut self,
+        parent: u64,
+        caller: &str,
+        new_owner: &str,
+    ) -> Result<u64, CapCheck> {
+        let target = {
+            let p = self.map.get(&parent).ok_or(CapCheck::NoSuch)?;
+            if p.revoked {
+                return Err(CapCheck::Revoked);
+            }
+            if p.owner != caller {
+                return Err(CapCheck::Unauthorized);
+            }
+            p.target.clone()
+        };
+        let id = self.fresh();
+        self.map.insert(
+            id,
+            CapEntry {
+                target,
+                owner: new_owner.to_string(),
+                revoked: false,
+                children: Vec::new(),
+            },
+        );
+        self.map.get_mut(&parent).unwrap().children.push(id);
+        Ok(id)
+    }
+
+    /// Revoke `cap` and every transitive descendant (DFS, §9.3). Caller must
+    /// own `cap`. Idempotent.
+    pub fn revoke(&mut self, cap: u64, caller: &str) -> Result<(), CapCheck> {
+        match self.map.get(&cap) {
+            None => return Err(CapCheck::NoSuch),
+            Some(e) if e.owner != caller => return Err(CapCheck::Unauthorized),
+            Some(_) => {}
+        }
+        let mut stack = vec![cap];
+        while let Some(id) = stack.pop() {
+            if let Some(e) = self.map.get_mut(&id) {
+                e.revoked = true;
+                stack.extend(e.children.iter().copied());
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Routing + capability context injected per actor (§9). Default = no router,
 /// `Unmanaged` (the MVP critical path: zero host capability code).
 #[derive(Clone, Default)]
 pub struct RoutingCtx {
     pub router: Option<RouteTx>,
     pub mode: Option<girder_core::CapabilityMode>,
+    /// MVP enforced-grants (§9.4): `call:<to>`/`call:*` name patterns.
     pub grants: Vec<String>,
+    /// Full model (§9.2/§9.3): shared host capability table + this actor's
+    /// root capability handles (from `SpawnSpec`).
+    pub cap_table: Option<Arc<Mutex<CapTable>>>,
+    pub my_caps: Vec<u64>,
 }
 
 /// Per-store host state.
@@ -172,28 +288,73 @@ impl bind::girder::actor::host::Host for HostState {
                 )));
             }
         }
-        let Some(router) = &self.routing.router else {
-            return Err(wit::CallError::NoSuchActor);
+        self.route(to, message_type, payload).await
+    }
+
+    /// Full Managed model (§9.2/§9.3): the host verifies `cap` is Active and
+    /// owned by this caller and authorizes `to` *before* routing. The handle
+    /// is unforgeable — the caller's name is host-established, so knowing the
+    /// integer is not enough.
+    async fn call_cap(
+        &mut self,
+        cap: u64,
+        to: String,
+        message_type: String,
+        payload: Vec<u8>,
+    ) -> Result<Vec<u8>, wit::CallError> {
+        let Some(table) = self.routing.cap_table.clone() else {
+            return Err(wit::CallError::CalleeFailed(
+                "girder: call-cap requires Managed mode".into(),
+            ));
         };
-        let (rtx, rrx) = tokio::sync::oneshot::channel();
-        if router
-            .send(RouteRequest {
-                to,
-                message_type,
-                payload,
-                reply: rtx,
-            })
-            .is_err()
-        {
-            return Err(wit::CallError::NoSuchActor);
+        let caller = self.caller();
+        // Scope the lock: never held across the await.
+        let verdict = table.lock().unwrap().check(cap, &caller, &to);
+        match verdict {
+            Ok(()) => {}
+            Err(CapCheck::Revoked) => {
+                return Err(wit::CallError::CalleeFailed(
+                    "girder: capability revoked".into(),
+                ))
+            }
+            Err(CapCheck::Unauthorized) => {
+                return Err(wit::CallError::CalleeFailed(
+                    "girder: capability unauthorized".into(),
+                ))
+            }
+            Err(CapCheck::NoSuch) => {
+                return Err(wit::CallError::CalleeFailed(
+                    "girder: no such capability".into(),
+                ))
+            }
         }
-        match rrx.await {
-            Ok(Ok(bytes)) => Ok(bytes),
-            Ok(Err(RouteFail::NoSuchActor)) => Err(wit::CallError::NoSuchActor),
-            Ok(Err(RouteFail::MailboxFull)) => Err(wit::CallError::MailboxFull),
-            Ok(Err(RouteFail::CalleeFailed(m))) => Err(wit::CallError::CalleeFailed(m)),
-            Ok(Err(RouteFail::Cancelled)) | Err(_) => Err(wit::CallError::Cancelled),
-        }
+        self.route(to, message_type, payload).await
+    }
+
+    async fn my_caps(&mut self) -> Vec<u64> {
+        self.routing.my_caps.clone()
+    }
+
+    async fn delegate(&mut self, parent: u64, to: String) -> Result<u64, wit::CapError> {
+        let table = self
+            .routing
+            .cap_table
+            .clone()
+            .ok_or(wit::CapError::Unauthorized)?;
+        let caller = self.caller();
+        let r = table.lock().unwrap().delegate(parent, &caller, &to);
+        r.map_err(cap_check_to_wit)
+    }
+
+    async fn revoke(&mut self, cap: u64) -> Result<(), wit::CapError> {
+        let table = self
+            .routing
+            .cap_table
+            .clone()
+            .ok_or(wit::CapError::Unauthorized)?;
+        let caller = self.caller();
+        let r = table.lock().unwrap().revoke(cap, &caller);
+        r.map_err(cap_check_to_wit)
     }
 
     async fn self_ref(&mut self) -> wit::ActorRef {
@@ -217,6 +378,55 @@ impl bind::girder::actor::host::Host for HostState {
 
     async fn reply(&mut self, _correlation: u64, _payload: Vec<u8>) -> Result<(), wit::SendError> {
         Err(wit::SendError::NoSuchActor)
+    }
+}
+
+impl HostState {
+    /// The calling actor's name — host-established at spawn from `self_ref`;
+    /// a guest cannot lie about it. This is what makes capability handles
+    /// unforgeable under name-scoped ownership (§9).
+    fn caller(&self) -> String {
+        self.self_ref.name.clone()
+    }
+
+    /// Shared routing tail for `call` / `call-cap` (authorization already
+    /// done). Never holds a lock across this await.
+    async fn route(
+        &self,
+        to: String,
+        message_type: String,
+        payload: Vec<u8>,
+    ) -> Result<Vec<u8>, wit::CallError> {
+        let Some(router) = &self.routing.router else {
+            return Err(wit::CallError::NoSuchActor);
+        };
+        let (rtx, rrx) = tokio::sync::oneshot::channel();
+        if router
+            .send(RouteRequest {
+                to,
+                message_type,
+                payload,
+                reply: rtx,
+            })
+            .is_err()
+        {
+            return Err(wit::CallError::NoSuchActor);
+        }
+        match rrx.await {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(RouteFail::NoSuchActor)) => Err(wit::CallError::NoSuchActor),
+            Ok(Err(RouteFail::MailboxFull)) => Err(wit::CallError::MailboxFull),
+            Ok(Err(RouteFail::CalleeFailed(m))) => Err(wit::CallError::CalleeFailed(m)),
+            Ok(Err(RouteFail::Cancelled)) | Err(_) => Err(wit::CallError::Cancelled),
+        }
+    }
+}
+
+fn cap_check_to_wit(c: CapCheck) -> wit::CapError {
+    match c {
+        CapCheck::NoSuch => wit::CapError::NoSuchCapability,
+        CapCheck::Revoked => wit::CapError::Revoked,
+        CapCheck::Unauthorized => wit::CapError::Unauthorized,
     }
 }
 

@@ -8,9 +8,9 @@ use crate::actor_loop::run_incarnation;
 use crate::mailbox::{Mailbox, MailboxReceiver};
 use crate::registry::Registry;
 use girder_core::{CapabilityMode, IncarnationId, MonitorEvent, SpawnSpec, Termination};
-use girder_wasmtime::{ActorLimits, GirderEngine, RouteTx, RoutingCtx};
+use girder_wasmtime::{ActorLimits, CapTable, GirderEngine, RouteTx, RoutingCtx};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast;
 use wasmtime::component::Component;
@@ -25,6 +25,8 @@ pub async fn supervise(
     monitors: broadcast::Sender<MonitorEvent>,
     cap_mode: CapabilityMode,
     router_tx: RouteTx,
+    cap_table: Arc<Mutex<CapTable>>,
+    my_caps: Vec<u64>,
     mut incarnation: IncarnationId,
     mut inbox: MailboxReceiver,
 ) {
@@ -43,6 +45,8 @@ pub async fn supervise(
             .iter()
             .map(|g| g.kind.clone())
             .collect(),
+        cap_table: Some(cap_table),
+        my_caps,
     };
     let mut restarts: u32 = 0;
 

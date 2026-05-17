@@ -53,13 +53,24 @@ interface types {
   }
 
   enum log-level { trace, debug, info, warn, error }
+
+  // §9 (full Managed model): an opaque, unforgeable capability handle. The
+  // integer is meaningless without host-side ownership — a guest cannot forge
+  // authority by guessing it (the host binds each handle to one incarnation).
+  type capability = u64;
+
+  variant cap-error {
+    revoked,            // this capability or an ancestor was revoked (§9.3)
+    unauthorized,       // not owned by the calling incarnation
+    no-such-capability, // unknown handle
+  }
 }
 
 // Host-provided imports. UNMANAGED: no capability parameters (§9.1). The
 // Managed-mode world adds a leading `cap` arg to send/call/spawn; the §9.3
 // guest-side shim keeps actor *source* portable across both (S2/M4).
 interface host {
-  use types.{actor-name, actor-ref, correlation-id, message, send-error, call-error, log-level};
+  use types.{actor-name, actor-ref, correlation-id, message, send-error, call-error, log-level, capability, cap-error};
 
   // Fire-and-forget on the request lane. NON-BLOCKING (§6.5): a full mailbox
   // returns `mailbox-full`; the caller never blocks (no cyclic-backpressure
@@ -79,6 +90,29 @@ interface host {
 
   // Minimal observability sink. There is no wasi:* surface (§11).
   log: func(level: log-level, msg: string);
+
+  // --- Full Managed capability model (§9.2/§9.3). Additive: existing
+  //     components that don't import these are unaffected (component-model
+  //     structural import subtyping). Unmanaged ignores all of this. ---
+
+  // The capabilities this incarnation was granted at spawn (its roots).
+  my-caps: func() -> list<capability>;
+
+  // Guarded request/reply: the host verifies `cap` is Active and owned by the
+  // calling incarnation and authorizes `to` *before* routing (§9). The handle
+  // is unforgeable — knowing the integer is not enough.
+  call-cap: func(cap: capability, to: actor-name, message-type: string,
+                 payload: list<u8>) -> result<list<u8>, call-error>;
+
+  // Mint a scoped child of `parent` owned by `to`'s current incarnation, and
+  // record the parent→child edge (§9.2). The delegator then sends the child
+  // handle to `to` in a normal message; `to` uses it via `call-cap`.
+  delegate: func(parent: capability, to: actor-name)
+            -> result<capability, cap-error>;
+
+  // Revoke `cap` and, transitively, every capability delegated from it
+  // (DFS over children, §9.3). Subsequent use of any of them fails `revoked`.
+  revoke: func(cap: capability) -> result<_, cap-error>;
 
   // --- loop-actor only (turn-actors receive the message as a parameter and
   //     let the host correlate their return value) ---

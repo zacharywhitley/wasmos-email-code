@@ -401,10 +401,12 @@ the mode flag; ship enforcement before delegation/revocation.
    enforced, same binary; PASS).
 
 **✅ MVP COMPLETE (§15.1).** All milestones M0–M4 done; every §18 gate
-demonstrated with a counterfactual and committed. Post-MVP per §15.2:
-distributed transport, transparent migration, hot reload, full
-`Managed` delegation/revocation, persistent snapshots, full lineage,
-guest-observable component-model async, SIR supervision.
+demonstrated with a counterfactual and committed. Then hardened, **and the
+full Managed capability model delivered** (see the two sections below).
+Still post-MVP per §15.2: distributed transport, transparent migration, hot
+reload, persistent snapshots, full lineage, guest-observable
+component-model async, SIR supervision, and the two documented capability
+refinements (incarnation-scoped ownership; the §9.3 source-portability shim).
 
 ---
 
@@ -431,3 +433,41 @@ guest-observable component-model async, SIR supervision.
    runner/remote).*
 
 Regression-clean after all of the above: tests 5/5, all 6 gates PASS.
+
+---
+
+## Post-MVP: full Managed capability model (§9.2/§9.3)
+
+Moves the full model out of §15.2-deferred into **done**.
+
+- **WIT (additive).** `wit/actor.wit` `host` gains `capability` (opaque u64),
+  `cap-error`, and `my-caps` / `call-cap` / `delegate` / `revoke`. Additive on
+  purpose: the **five existing fixtures were NOT rebuilt** and still
+  instantiate — confirming component-model structural import subtyping (a
+  component importing a subset is satisfied by a superset host). Verified by
+  the full regression.
+- **Host capability table** (`girder-wasmtime`): `mint_root` / `check` /
+  `delegate` / `revoke` (DFS cascade). Shared per-runtime via
+  `Arc<Mutex<CapTable>>` in `RoutingCtx`; root caps minted from
+  `SpawnSpec.capability_grants` at spawn.
+- **Demonstrated** (`examples/full_caps`, Managed):
+  ```
+  cap confers authority · forgery by a non-owner → unauthorized ·
+  delegate → scoped child · revoke(root) → child cascaded revoked  → PASS
+  ```
+- Regression-clean: clippy clean, tests 5/5, **all 7 gates PASS**.
+
+**Design choices made (honest, documented):**
+- *Name-scoped ownership.* A capability is bound to the owner **actor name**
+  (host-established from `self_ref`, unforgeable). Incarnation-scoped binding
+  (strictly "caps die on restart", §5.2/§8.5) is a refinement — it needs a
+  name→incarnation resolver across the wasmtime/runtime boundary; deferred.
+- *Explicit `delegate` import* realizes §9.2's semantics without the
+  "transport intercepts a `CapabilityId` in the payload" mechanism, which
+  would require typed (non-opaque) message payloads. Same security
+  properties; simpler and implementable on the current `list<u8>` payloads.
+- *§9.3 source-portability shim still deferred.* It is portability sugar
+  (one source → both modes), not a security property; the security model
+  above is complete and demonstrated without it. The additive WIT means
+  `Unmanaged` actors simply don't import the cap funcs — no shim needed for
+  correctness, only for single-source ergonomics across modes.

@@ -18,7 +18,7 @@ use girder_core::{
     ActorName, ActorRef, CallError, CorrelationId, IncarnationId, Lane, Message, ModuleRef,
     MonitorEvent, SendError, SharedRegionId, SpawnSpec,
 };
-use girder_wasmtime::{ActorLimits, GirderEngine, SharedRegion};
+use girder_wasmtime::{ActorLimits, CapTable, GirderEngine, SharedRegion};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,6 +34,10 @@ pub struct Runtime {
     regions: Arc<Mutex<HashMap<u64, SharedRegion>>>,
     next_region: Arc<AtomicU64>,
     cap_mode: girder_core::CapabilityMode,
+    /// Full Managed model (§9.2/§9.3): one host capability table per runtime,
+    /// shared into every actor so delegation crosses actors and revocation is
+    /// global.
+    cap_table: Arc<Mutex<CapTable>>,
     /// Sink for guest-initiated `call`s (§9); serviced by the router task.
     router_tx: girder_wasmtime::RouteTx,
 }
@@ -78,6 +82,7 @@ impl Runtime {
             regions: Arc::new(Mutex::new(HashMap::new())),
             next_region: Arc::new(AtomicU64::new(1)),
             cap_mode,
+            cap_table: Arc::new(Mutex::new(CapTable::default())),
             router_tx,
         })
     }
@@ -157,6 +162,23 @@ impl Runtime {
             .unwrap()
             .insert(spec.name.clone(), mon_tx.clone());
 
+        // Full Managed model (§9): materialize each `call:<target>` grant as a
+        // root capability owned by this actor's name. Name-scoped, so it
+        // remains valid across restarts (same name) without re-minting.
+        let my_caps: Vec<u64> = if self.cap_mode == girder_core::CapabilityMode::Managed {
+            let mut t = self.cap_table.lock().unwrap();
+            spec.capability_grants
+                .iter()
+                .filter_map(|g| {
+                    g.kind
+                        .strip_prefix("call:")
+                        .map(|target| t.mint_root(target, &spec.name.0))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         let name = spec.name.clone();
         tokio::spawn(supervisor::supervise(
             self.engine.clone(),
@@ -167,6 +189,8 @@ impl Runtime {
             mon_tx,
             self.cap_mode,
             self.router_tx.clone(),
+            self.cap_table.clone(),
+            my_caps,
             incarnation,
             rx,
         ));
