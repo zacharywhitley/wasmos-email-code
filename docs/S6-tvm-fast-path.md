@@ -92,6 +92,16 @@ reducer suite/`read_gather`/`copy_region`/`last_error`; additive-only,
 uncached for memory ops, `last_raw_error` shared-racy caveat documented).
 No per-op Girder gate — the integration path is already gated and the
 new ops ride the identical linker path (duplicating it in the heavier
-layer adds nothing, same rationale as >4 GB). **Only remaining:** >4 GB
-composed regions (heavy/`#[ignore]`-tier; tvm-wasm covers them
-directly).
+layer adds nothing).
+
+**>4 GB composed regions — done (opt-in gated).** Earlier text here
+called this "heavy" — a framing error: that's true only of the
+Vec-backed path. Reading tvm-wasm's own `cross_region_above_4gib`
+corrected it: with `memory_may_move(false)` + bounded `MemoryType`
+(GirderEngine has both since the perf tuning) three 2 GiB *imported*
+regions are ~6 GiB **virtual** but <1 MiB physical RSS (sparse touch) —
+~10 ms, not heavy. `s6c_engine_config_experiment::
+p5_compose_above_4gib_under_girder_config` proves it on the actual
+`GirderEngine` config; `#[ignore]`d (opt-in) only to bound the PR-gate
+process's address-space reservation and avoid duplicating tvm-wasm's
+direct coverage. **Nothing remains** on the tvm-wasm program.

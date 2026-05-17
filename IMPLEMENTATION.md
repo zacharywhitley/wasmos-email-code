@@ -950,9 +950,27 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
     Honest caveat: `last_raw_error` is shared/racy across concurrent
     shared actors — the per-call return code is the primary, correct
     error channel.
-  - *Still remaining (honest):* >4 GB composed regions only (heavy —
-    `#[ignore]`/nightly; tvm-wasm covers it directly).
-    See `docs/S6-tvm-fast-path.md`.
+  - *Phase 6e — >4 GB composed regions, DONE (opt-in gated).*
+    **Framing correction (honest):** earlier docs called this
+    "heavy/runner-hostile" — that conflated the Vec-backed path with
+    the *imported* path. Reading tvm-wasm's own
+    `cross_region_above_4gib` showed the truth: with
+    `memory_may_move(false)` + bounded `MemoryType` (both already in
+    `GirderEngine` since phase 6b) three 2 GiB imported regions are
+    ~6 GiB *virtual* but **<1 MiB physical RSS** (only touched pages
+    fault) — it runs in ~10 ms, not heavy. Added
+    `s6c_engine_config_experiment::p5_compose_above_4gib_under_girder_config`:
+    on the *actual* `GirderEngine` config (`merged_config`), composes
+    3×2 GiB, sparse sentinels at start/mid/end-8 of each, guest reads
+    them back via native `i64.load $rN` — proving >4 GiB aggregate
+    addressing past the single-memory ceiling. **`#[ignore]`d** (opt-in
+    `cargo test -p girder-wasmtime -- --ignored`) — not for slowness but
+    to keep the PR-gate process's address-space reservation bounded and
+    because tvm-wasm gates the mechanism directly. Verified passing;
+    `#[ignore]` confirmed (default gate: `4 passed; 1 ignored`).
+  - *Nothing remaining* on the tvm-wasm program — see
+    `docs/S6-tvm-fast-path.md`. (Operator-only: A1 billing +
+    `TVM_WASM_PAT`.)
 - **C2 Backlog**, deferred with rationale, each a one-liner until promoted:
   *work-stealing* (honest reassessment: tokio already work-steals actor-loop
   tasks — an explicit Girder placement engine is only needed for NUMA/

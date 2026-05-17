@@ -1659,4 +1659,82 @@ mod s6c_engine_config_experiment {
             "epoch interruption must still fire under memory_may_move(false), got: {err:?}"
         );
     }
+
+    // P5: >4 GiB composed regions UNDER GIRDER'S ENGINE CONFIG. Not heavy:
+    // with `memory_may_move(false)` + bounded `MemoryType` (both already in
+    // `GirderEngine`), three 2 GiB imported regions are ~6 GiB *virtual*
+    // address space but only the touched pages fault in (<1 MiB RSS) — same
+    // sparse technique tvm-wasm's own `cross_region_above_4gib` uses. It's
+    // `#[ignore]`d (not because it's slow — it runs in ms — but to keep the
+    // PR-gate test process's address-space reservation bounded, and because
+    // tvm-wasm already gates the composition mechanism directly). Opt in:
+    // `cargo test -p girder-wasmtime -- --ignored`.
+    #[test]
+    #[ignore = "reserves ~6 GiB virtual addr space; mechanism gated upstream — opt-in"]
+    fn p5_compose_above_4gib_under_girder_config() {
+        use tvm_wasmtime::{create_imported_in_store, prelude::RegionKind, TvmHost};
+
+        const RB: u32 = 1u32 << 31; // 2 GiB per region
+        const N: u16 = 3; // 6 GiB aggregate > the 4 GiB single-memory ceiling
+        let engine = Engine::new(&merged_config(false)).unwrap(); // == GirderEngine
+        let mut store = Store::new(&engine, TvmHost::new());
+        // epoch_interruption(true) ⇒ default deadline 0 (instant Interrupt);
+        // Girder sets it per-store in spawn. Far out here — not preemption.
+        store.set_epoch_deadline(u64::MAX);
+        for _ in 0..N {
+            create_imported_in_store(&mut store, RegionKind::HotHeap, RB).unwrap();
+        }
+        assert!(
+            RB as u64 * N as u64 > (1u64 << 32),
+            "aggregate must exceed 4 GiB"
+        );
+
+        // Sparse sentinels at start / middle / end-8 of each region — the
+        // middle/end offsets sit well past 1 GiB within a region, and the
+        // aggregate spans >4 GiB.
+        let offsets = [0u32, RB / 2, RB - 8];
+        for r in 0..N {
+            let mem = store.data().imported_region(r).unwrap().memory();
+            let base = 0xDEAD_0000_0000_0000u64 | r as u64;
+            for (s, off) in offsets.iter().enumerate() {
+                let v = base.wrapping_add(s as u64 * 0x1_0000);
+                mem.write(&mut store, *off as usize, &v.to_le_bytes())
+                    .unwrap();
+            }
+        }
+
+        let names: Vec<(String, Memory)> = store
+            .data()
+            .imported
+            .iter()
+            .map(|r| (r.import_name(), r.memory()))
+            .collect();
+        let wat = r#"(module
+          (import "tvm" "r0" (memory $r0 1))
+          (import "tvm" "r1" (memory $r1 1))
+          (import "tvm" "r2" (memory $r2 1))
+          (func (export "g0") (param i32) (result i64) (i64.load $r0 (local.get 0)))
+          (func (export "g1") (param i32) (result i64) (i64.load $r1 (local.get 0)))
+          (func (export "g2") (param i32) (result i64) (i64.load $r2 (local.get 0))))"#;
+        let module = Module::new(&engine, wat).unwrap();
+        let mut linker: Linker<TvmHost> = Linker::new(&engine);
+        for (n, m) in &names {
+            linker.define(&store, "tvm", n, *m).unwrap();
+        }
+        let inst = linker.instantiate(&mut store, &module).unwrap();
+        for r in 0..N {
+            let g = inst
+                .get_typed_func::<i32, i64>(&mut store, &format!("g{r}"))
+                .unwrap();
+            let base = 0xDEAD_0000_0000_0000u64 | r as u64;
+            for (s, off) in offsets.iter().enumerate() {
+                let expected = base.wrapping_add(s as u64 * 0x1_0000);
+                let got = g.call(&mut store, *off as i32).unwrap() as u64;
+                assert_eq!(
+                    got, expected,
+                    "region {r} off {off}: composed >4 GiB read-back must match"
+                );
+            }
+        }
+    }
 }
