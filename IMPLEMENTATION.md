@@ -616,6 +616,14 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
   exact gate, and pre-empt likely Linux/slow-runner deltas (cargo-component
   install time; the timing tests are already slow-runner-safe). **Gate:** one
   green CI run on a remote (the push itself is the operator's step).
+  **Status: 🟡 partially done.** `scripts/ci-local.sh` delivered and
+  dogfooded end-to-end (fmt-check, clippy `-D warnings`, fixtures, 12 tests,
+  6 demos → ALL GREEN) — "green here ⇒ green on a runner". The push was made;
+  the run (`gh run 25980193129`) **could not start: GitHub billing block**
+  ("recent account payments have failed / spending limit") — *not* a code or
+  workflow defect (the YAML parsed; the job was created, never started). The
+  green-on-runner gate is blocked on org billing (`tegmentum`), an operator
+  action outside the repo; everything reproducible without a runner is green.
 - **A2 Incarnation-scoped capability ownership.** Debt vs §5.2/§8.5: caps are
   name-scoped, so they survive an owner restart (a delegated cap should die).
   **Spike S3:** a name→incarnation resolver across the wasmtime↔runtime

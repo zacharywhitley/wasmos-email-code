@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Reproduces the .github/workflows/ci.yml gate locally, in the same order,
+# with the same strict flags. "Green here" ⇒ "green on a runner" (modulo the
+# runner itself starting). Assumes the toolchain, wasm targets, and
+# cargo-component are already installed (CI installs them; a dev box has them).
+#
+# Usage: scripts/ci-local.sh
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+echo "==> fmt --check"
+cargo fmt --all -- --check
+
+echo "==> clippy (warnings = errors)"
+cargo clippy --workspace --all-targets -- -D warnings
+
+echo "==> build fixtures (wasm32-unknown-unknown; no wasi:* — DESIGN.md §11)"
+for f in echo-actor compute-actor faulty-actor reduce-actor caller-actor caps-actor; do
+  cargo component build --manifest-path "fixtures/$f/Cargo.toml" --target wasm32-unknown-unknown
+done
+
+echo "==> test suite (authoritative gate)"
+cargo test --workspace
+
+echo "==> demos (defence-in-depth; self-assert on failure)"
+cargo run -q -p girder-cli
+for ex in parallel_mapreduce fairness supervision sir_zerocopy managed_caps full_caps; do
+  cargo run -q -p girder-runtime --example "$ex"
+done
+
+echo "==> ci-local: ALL GREEN"
