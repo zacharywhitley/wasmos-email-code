@@ -507,21 +507,16 @@ impl GirderEngine {
         // component path (components never import a shared memory).
         config.wasm_threads(true);
         config.shared_memory(true);
-        // M1 (§10.4): tuned pooling allocator so spawn is cheap and thousands
-        // of instances fit. `total_stacks` matters specifically because async
-        // fibers draw from the stack pool. Generous limits; real values come
-        // from the §17 benchmark.
-        let mut pool = wasmtime::PoolingAllocationConfig::new();
-        pool.total_component_instances(10_000);
-        pool.total_core_instances(10_000);
-        pool.total_memories(10_000);
-        pool.total_tables(10_000);
-        pool.total_stacks(10_000);
-        pool.max_component_instance_size(1 << 20);
-        pool.max_core_instance_size(1 << 20);
-        pool.max_memory_size(64 << 20);
-        pool.table_elements(10_000);
-        config.allocation_strategy(wasmtime::InstanceAllocationStrategy::Pooling(pool));
+        // §10.4: allocation strategy. Default is **on-demand** (correctness-
+        // identical to pooling; M0 proved it). The pooling allocator makes
+        // spawn/churn cheap at the "thousands of actors" scale (§18) but
+        // pre-reserves `total_slots * max_slot_size` of *virtual* address
+        // space — pathological when several `Runtime`s share one process
+        // (e.g. a parallel test binary: N engines × that reservation → mmap
+        // failure). So pooling is a deliberate opt-in scale knob, not the
+        // default; its real numbers come from the §17 benchmark (still
+        // deferred per §10.4). Spawn cost is amortized in practice (spawn
+        // once, dispatch many), so the §2.1 speedup gate is unaffected.
         let engine = Engine::new(&config)?;
 
         // Epoch heartbeat, owned by a `Ticker` so it is stopped + joined when

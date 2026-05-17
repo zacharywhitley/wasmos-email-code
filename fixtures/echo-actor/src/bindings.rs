@@ -539,6 +539,43 @@ pub mod girder {
                     }
                 }
             }
+            /// §9 (full Managed model): an opaque, unforgeable capability handle. The
+            /// integer is meaningless without host-side ownership — a guest cannot forge
+            /// authority by guessing it (the host binds each handle to one incarnation).
+            pub type Capability = u64;
+            #[derive(Clone, Copy)]
+            pub enum CapError {
+                Revoked,
+                /// this capability or an ancestor was revoked (§9.3)
+                Unauthorized,
+                /// not owned by the calling incarnation
+                NoSuchCapability,
+            }
+            impl ::core::fmt::Debug for CapError {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    match self {
+                        CapError::Revoked => f.debug_tuple("CapError::Revoked").finish(),
+                        CapError::Unauthorized => {
+                            f.debug_tuple("CapError::Unauthorized").finish()
+                        }
+                        CapError::NoSuchCapability => {
+                            f.debug_tuple("CapError::NoSuchCapability").finish()
+                        }
+                    }
+                }
+            }
+            impl ::core::fmt::Display for CapError {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    write!(f, "{:?}", self)
+                }
+            }
+            impl std::error::Error for CapError {}
         }
         /// Host-provided imports. UNMANAGED: no capability parameters (§9.1). The
         /// Managed-mode world adds a leading `cap` arg to send/call/spawn; the §9.3
@@ -556,6 +593,8 @@ pub mod girder {
             pub type SendError = super::super::super::girder::actor::types::SendError;
             pub type CallError = super::super::super::girder::actor::types::CallError;
             pub type LogLevel = super::super::super::girder::actor::types::LogLevel;
+            pub type Capability = super::super::super::girder::actor::types::Capability;
+            pub type CapError = super::super::super::girder::actor::types::CapError;
             #[allow(unused_unsafe, clippy::all)]
             /// Fire-and-forget on the request lane. NON-BLOCKING (§6.5): a full mailbox
             /// returns `mailbox-full`; the caller never blocks (no cyclic-backpressure
@@ -839,6 +878,286 @@ pub mod girder {
                 }
             }
             #[allow(unused_unsafe, clippy::all)]
+            /// --- Full Managed capability model (§9.2/§9.3). Additive: existing
+            ///     components that don't import these are unaffected (component-model
+            ///     structural import subtyping). Unmanaged ignores all of this. ---
+            /// The capabilities this incarnation was granted at spawn (its roots).
+            pub fn my_caps() -> _rt::Vec<Capability> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 2 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 2
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "girder:actor/host@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "my-caps"]
+                        fn wit_import1(_: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(ptr0) };
+                    let l2 = *ptr0.add(0).cast::<*mut u8>();
+                    let l3 = *ptr0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len4 = l3;
+                    let result5 = _rt::Vec::from_raw_parts(l2.cast(), len4, len4);
+                    result5
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Guarded request/reply: the host verifies `cap` is Active and owned by the
+            /// calling incarnation and authorizes `to` *before* routing (§9). The handle
+            /// is unforgeable — knowing the integer is not enough.
+            pub fn call_cap(
+                cap: Capability,
+                to: &str,
+                message_type: &str,
+                payload: &[u8],
+            ) -> Result<_rt::Vec<u8>, CallError> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 4 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 4
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = to;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let vec1 = message_type;
+                    let ptr1 = vec1.as_ptr().cast::<u8>();
+                    let len1 = vec1.len();
+                    let vec2 = payload;
+                    let ptr2 = vec2.as_ptr().cast::<u8>();
+                    let len2 = vec2.len();
+                    let ptr3 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "girder:actor/host@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "call-cap"]
+                        fn wit_import4(
+                            _: i64,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                        );
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import4(
+                        _: i64,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import4(
+                            _rt::as_i64(cap),
+                            ptr0.cast_mut(),
+                            len0,
+                            ptr1.cast_mut(),
+                            len1,
+                            ptr2.cast_mut(),
+                            len2,
+                            ptr3,
+                        )
+                    };
+                    let l5 = i32::from(*ptr3.add(0).cast::<u8>());
+                    let result14 = match l5 {
+                        0 => {
+                            let e = {
+                                let l6 = *ptr3
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l7 = *ptr3
+                                    .add(2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len8 = l7;
+                                _rt::Vec::from_raw_parts(l6.cast(), len8, len8)
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l9 = i32::from(
+                                    *ptr3.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                use super::super::super::girder::actor::types::CallError as V13;
+                                let v13 = match l9 {
+                                    0 => V13::MailboxFull,
+                                    1 => V13::NoSuchActor,
+                                    2 => V13::StaleReference,
+                                    3 => {
+                                        let e13 = {
+                                            let l10 = *ptr3
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l11 = *ptr3
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            let len12 = l11;
+                                            let bytes12 = _rt::Vec::from_raw_parts(
+                                                l10.cast(),
+                                                len12,
+                                                len12,
+                                            );
+                                            _rt::string_lift(bytes12)
+                                        };
+                                        V13::CalleeFailed(e13)
+                                    }
+                                    4 => V13::Timeout,
+                                    n => {
+                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
+                                        V13::Cancelled
+                                    }
+                                };
+                                v13
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result14
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Mint a scoped child of `parent` owned by `to`'s current incarnation, and
+            /// record the parent→child edge (§9.2). The delegator then sends the child
+            /// handle to `to` in a normal message; `to` uses it via `call-cap`.
+            pub fn delegate(
+                parent: Capability,
+                to: &str,
+            ) -> Result<Capability, CapError> {
+                unsafe {
+                    #[repr(align(8))]
+                    struct RetArea([::core::mem::MaybeUninit<u8>; 16]);
+                    let mut ret_area = RetArea([::core::mem::MaybeUninit::uninit(); 16]);
+                    let vec0 = to;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "girder:actor/host@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "delegate"]
+                        fn wit_import2(_: i64, _: *mut u8, _: usize, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(
+                        _: i64,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import2(_rt::as_i64(parent), ptr0.cast_mut(), len0, ptr1)
+                    };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result7 = match l3 {
+                        0 => {
+                            let e = {
+                                let l4 = *ptr1.add(8).cast::<i64>();
+                                l4 as u64
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l5 = i32::from(*ptr1.add(8).cast::<u8>());
+                                use super::super::super::girder::actor::types::CapError as V6;
+                                let v6 = match l5 {
+                                    0 => V6::Revoked,
+                                    1 => V6::Unauthorized,
+                                    n => {
+                                        debug_assert_eq!(n, 2, "invalid enum discriminant");
+                                        V6::NoSuchCapability
+                                    }
+                                };
+                                v6
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result7
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Revoke `cap` and, transitively, every capability delegated from it
+            /// (DFS over children, §9.3). Subsequent use of any of them fails `revoked`.
+            pub fn revoke(cap: Capability) -> Result<(), CapError> {
+                unsafe {
+                    #[repr(align(1))]
+                    struct RetArea([::core::mem::MaybeUninit<u8>; 2]);
+                    let mut ret_area = RetArea([::core::mem::MaybeUninit::uninit(); 2]);
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "girder:actor/host@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "revoke"]
+                        fn wit_import1(_: i64, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: i64, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(_rt::as_i64(cap), ptr0) };
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result5 = match l2 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l3 = i32::from(*ptr0.add(1).cast::<u8>());
+                                use super::super::super::girder::actor::types::CapError as V4;
+                                let v4 = match l3 {
+                                    0 => V4::Revoked,
+                                    1 => V4::Unauthorized,
+                                    n => {
+                                        debug_assert_eq!(n, 2, "invalid enum discriminant");
+                                        V4::NoSuchCapability
+                                    }
+                                };
+                                v4
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result5
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
             /// --- loop-actor only (turn-actors receive the message as a parameter and
             ///     let the host correlate their return value) ---
             /// Blocking-looking receive; host-async, suspends the fiber until a message
@@ -1078,13 +1397,6 @@ mod _rt {
             String::from_utf8_unchecked(bytes)
         }
     }
-    pub unsafe fn cabi_dealloc(ptr: *mut u8, size: usize, align: usize) {
-        if size == 0 {
-            return;
-        }
-        let layout = alloc::Layout::from_size_align_unchecked(size, align);
-        alloc::dealloc(ptr, layout);
-    }
     pub fn as_i64<T: AsI64>(t: T) -> i64 {
         t.as_i64()
     }
@@ -1107,6 +1419,13 @@ mod _rt {
         fn as_i64(self) -> i64 {
             self as i64
         }
+    }
+    pub unsafe fn cabi_dealloc(ptr: *mut u8, size: usize, align: usize) {
+        if size == 0 {
+            return;
+        }
+        let layout = alloc::Layout::from_size_align_unchecked(size, align);
+        alloc::dealloc(ptr, layout);
     }
     #[cfg(target_arch = "wasm32")]
     pub fn run_ctors_once() {
@@ -1150,9 +1469,9 @@ pub(crate) use __export_turn_actor_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 1294] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x8d\x09\x01A\x02\x01\
-A\x15\x01B\x18\x01s\x04\0\x0aactor-name\x03\0\0\x01r\x02\x02hiw\x02low\x04\0\x0e\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 1578] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xa9\x0b\x01A\x02\x01\
+A\x17\x01B\x1c\x01s\x04\0\x0aactor-name\x03\0\0\x01r\x02\x02hiw\x02low\x04\0\x0e\
 incarnation-id\x03\0\x02\x01r\x02\x04name\x01\x0bincarnation\x03\x04\0\x09actor-\
 ref\x03\0\x04\x01w\x04\0\x0ecorrelation-id\x03\0\x06\x01m\x02\x07request\x05repl\
 y\x04\0\x04lane\x03\0\x08\x01k\x07\x01p}\x01o\x02ss\x01p\x0c\x01r\x08\x06source\x05\
@@ -1163,24 +1482,31 @@ lbox-full\0\0\x0dno-such-actor\0\0\x0fstale-reference\0\0\x04\0\x0asend-error\x0
 \0\x12\x01q\x06\x0cmailbox-full\0\0\x0dno-such-actor\0\0\x0fstale-reference\0\0\x0d\
 callee-failed\x01s\0\x07timeout\0\0\x09cancelled\0\0\x04\0\x0acall-error\x03\0\x14\
 \x01m\x05\x05trace\x05debug\x04info\x04warn\x05error\x04\0\x09log-level\x03\0\x16\
-\x03\0\x18girder:actor/types@0.1.0\x05\0\x02\x03\0\0\x07message\x03\0\x07message\
-\x03\0\x01\x02\x03\0\0\x0bactor-error\x03\0\x0bactor-error\x03\0\x03\x02\x03\0\0\
-\x0aactor-name\x02\x03\0\0\x09actor-ref\x02\x03\0\0\x0ecorrelation-id\x02\x03\0\0\
-\x0asend-error\x02\x03\0\0\x0acall-error\x02\x03\0\0\x09log-level\x01B\x1d\x02\x03\
-\x02\x01\x05\x04\0\x0aactor-name\x03\0\0\x02\x03\x02\x01\x06\x04\0\x09actor-ref\x03\
-\0\x02\x02\x03\x02\x01\x07\x04\0\x0ecorrelation-id\x03\0\x04\x02\x03\x02\x01\x01\
-\x04\0\x07message\x03\0\x06\x02\x03\x02\x01\x08\x04\0\x0asend-error\x03\0\x08\x02\
-\x03\x02\x01\x09\x04\0\x0acall-error\x03\0\x0a\x02\x03\x02\x01\x0a\x04\0\x09log-\
-level\x03\0\x0c\x01p}\x01j\0\x01\x09\x01@\x03\x02to\x01\x0cmessage-types\x07payl\
-oad\x0e\0\x0f\x04\0\x04send\x01\x10\x01j\x01\x0e\x01\x0b\x01@\x03\x02to\x01\x0cm\
-essage-types\x07payload\x0e\0\x11\x04\0\x04call\x01\x12\x01@\0\0\x03\x04\0\x08se\
-lf-ref\x01\x13\x01@\x02\x05level\x0d\x03msgs\x01\0\x04\0\x03log\x01\x14\x01@\0\0\
-\x07\x04\0\x04recv\x01\x15\x01@\x02\x0bcorrelation\x05\x07payload\x0e\0\x0f\x04\0\
-\x05reply\x01\x16\x03\0\x17girder:actor/host@0.1.0\x05\x0b\x01p}\x01j\0\x01\x04\x01\
-@\x01\x04args\x0c\0\x0d\x04\0\x04init\x01\x0e\x01j\x01\x0c\x01\x04\x01@\x01\x03m\
-sg\x02\0\x0f\x04\0\x06handle\x01\x10\x04\0\x1dgirder:actor/turn-actor@0.1.0\x04\0\
-\x0b\x10\x01\0\x0aturn-actor\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0d\
-wit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+\x01w\x04\0\x0acapability\x03\0\x18\x01q\x03\x07revoked\0\0\x0cunauthorized\0\0\x12\
+no-such-capability\0\0\x04\0\x09cap-error\x03\0\x1a\x03\0\x18girder:actor/types@\
+0.1.0\x05\0\x02\x03\0\0\x07message\x03\0\x07message\x03\0\x01\x02\x03\0\0\x0bact\
+or-error\x03\0\x0bactor-error\x03\0\x03\x02\x03\0\0\x0aactor-name\x02\x03\0\0\x09\
+actor-ref\x02\x03\0\0\x0ecorrelation-id\x02\x03\0\0\x0asend-error\x02\x03\0\0\x0a\
+call-error\x02\x03\0\0\x09log-level\x02\x03\0\0\x0acapability\x02\x03\0\0\x09cap\
+-error\x01B,\x02\x03\x02\x01\x05\x04\0\x0aactor-name\x03\0\0\x02\x03\x02\x01\x06\
+\x04\0\x09actor-ref\x03\0\x02\x02\x03\x02\x01\x07\x04\0\x0ecorrelation-id\x03\0\x04\
+\x02\x03\x02\x01\x01\x04\0\x07message\x03\0\x06\x02\x03\x02\x01\x08\x04\0\x0asen\
+d-error\x03\0\x08\x02\x03\x02\x01\x09\x04\0\x0acall-error\x03\0\x0a\x02\x03\x02\x01\
+\x0a\x04\0\x09log-level\x03\0\x0c\x02\x03\x02\x01\x0b\x04\0\x0acapability\x03\0\x0e\
+\x02\x03\x02\x01\x0c\x04\0\x09cap-error\x03\0\x10\x01p}\x01j\0\x01\x09\x01@\x03\x02\
+to\x01\x0cmessage-types\x07payload\x12\0\x13\x04\0\x04send\x01\x14\x01j\x01\x12\x01\
+\x0b\x01@\x03\x02to\x01\x0cmessage-types\x07payload\x12\0\x15\x04\0\x04call\x01\x16\
+\x01@\0\0\x03\x04\0\x08self-ref\x01\x17\x01@\x02\x05level\x0d\x03msgs\x01\0\x04\0\
+\x03log\x01\x18\x01p\x0f\x01@\0\0\x19\x04\0\x07my-caps\x01\x1a\x01@\x04\x03cap\x0f\
+\x02to\x01\x0cmessage-types\x07payload\x12\0\x15\x04\0\x08call-cap\x01\x1b\x01j\x01\
+\x0f\x01\x11\x01@\x02\x06parent\x0f\x02to\x01\0\x1c\x04\0\x08delegate\x01\x1d\x01\
+j\0\x01\x11\x01@\x01\x03cap\x0f\0\x1e\x04\0\x06revoke\x01\x1f\x01@\0\0\x07\x04\0\
+\x04recv\x01\x20\x01@\x02\x0bcorrelation\x05\x07payload\x12\0\x13\x04\0\x05reply\
+\x01!\x03\0\x17girder:actor/host@0.1.0\x05\x0d\x01p}\x01j\0\x01\x04\x01@\x01\x04\
+args\x0e\0\x0f\x04\0\x04init\x01\x10\x01j\x01\x0e\x01\x04\x01@\x01\x03msg\x02\0\x11\
+\x04\0\x06handle\x01\x12\x04\0\x1dgirder:actor/turn-actor@0.1.0\x04\0\x0b\x10\x01\
+\0\x0aturn-actor\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-componen\
+t\x070.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

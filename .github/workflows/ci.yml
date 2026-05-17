@@ -30,38 +30,32 @@ jobs:
       - name: Clippy (warnings = errors)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Unit tests
-        run: cargo test --workspace
-
       - name: Install cargo-component
         run: cargo install cargo-component --locked
 
       # Guest fixtures are standalone (excluded from the host workspace) and
       # target wasm32-unknown-unknown so they import no wasi:* (DESIGN.md §11).
+      # Built BEFORE the test suite — the integration tests use them.
       - name: Build fixtures
         run: |
-          for f in echo-actor compute-actor faulty-actor reduce-actor caller-actor; do
+          for f in echo-actor compute-actor faulty-actor reduce-actor caller-actor caps-actor; do
             cargo component build \
               --manifest-path "fixtures/$f/Cargo.toml" \
               --target wasm32-unknown-unknown
           done
 
-      # Every §18 acceptance gate, run as a smoke check. Each prints a
-      # `verdict : PASS …` line; fail the job if any does not.
-      - name: Acceptance gates
+      # Authoritative correctness gate: the integration suite asserts every
+      # §18 behaviour deterministically (crates/girder-runtime/tests).
+      - name: Test suite
+        run: cargo test --workspace
+
+      # Examples are the human-readable demos / perf numbers. They also
+      # self-assert (panic/expect → non-zero exit) so this is defence in
+      # depth; the test suite above is the gate.
+      - name: Demos
         run: |
           set -euo pipefail
-          # $1 = label, $2 = substring that must appear, rest = command.
-          run_gate() {
-            echo "::group::$1"
-            out="$("${@:3}")"
-            echo "$out"
-            echo "$out" | grep -q -- "$2" || { echo "::error::gate '$1' failed"; exit 1; }
-            echo "::endgroup::"
-          }
-          run_gate m0-echo        "reply:" cargo run -q -p girder-cli
-          run_gate m1-mapreduce   "PASS"   cargo run -q -p girder-runtime --example parallel_mapreduce
-          run_gate m2-fairness    "PASS"   cargo run -q -p girder-runtime --example fairness
-          run_gate m2-supervision "PASS"   cargo run -q -p girder-runtime --example supervision
-          run_gate m3-sir         "PASS"   cargo run -q -p girder-runtime --example sir_zerocopy
-          run_gate m4-caps        "PASS"   cargo run -q -p girder-runtime --example managed_caps
+          cargo run -q -p girder-cli
+          for ex in parallel_mapreduce fairness supervision sir_zerocopy managed_caps full_caps; do
+            cargo run -q -p girder-runtime --example "$ex"
+          done

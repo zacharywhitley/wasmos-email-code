@@ -471,3 +471,37 @@ Moves the full model out of §15.2-deferred into **done**.
   above is complete and demonstrated without it. The additive WIT means
   `Unmanaged` actors simply don't import the cap funcs — no shim needed for
   correctness, only for single-source ergonomics across modes.
+
+---
+
+## Post-MVP: integration test suite
+
+Converts the project from "demonstrated once + CI greps stdout" to
+**deterministic regression protection** — the highest-leverage gap at this
+maturity.
+
+- `crates/girder-runtime/tests/integration.rs`: 7 `#[tokio::test]`s asserting
+  every §18 behaviour — round-trip + `NoSuchActor`; parallel map/reduce
+  correctness vs a serial reference; epoch preemption (a tiny call must
+  return under a multi-second hog on a 1-worker runtime — deterministic);
+  supervision restart + recovery + stale-ref + `Down`; SIR in-place reduce ==
+  reference; capability modes; full delegation + transitive revocation.
+  Correctness is asserted here; the `examples/` keep the demos + perf numbers.
+- `ensure_fixtures()` builds the six component fixtures once (idempotent,
+  `OnceLock`-guarded), so `cargo test` is self-contained.
+- Totals: **12 tests** (3 core + 2 runtime unit + 7 integration), all green;
+  clippy clean incl. the suite.
+- CI reordered: cargo-component + fixtures build **before** `cargo test`,
+  which is now the authoritative gate; examples run after as
+  defence-in-depth demos.
+
+**Design correction surfaced by parallel tests (honest):** the §10.4 pooling
+allocator pre-reserves `total_slots × max_slot_size` of *virtual* address
+space (~hundreds of GB with the placeholder limits). Fine for one engine per
+process (the examples) but pathological when a parallel test binary builds N
+engines → multi-TB mmap → failure. Resolution: **default to on-demand
+allocation** (correctness-identical; M0 proved it; spawn cost is amortized so
+the §2.1 speedup gate is unaffected — re-verified). The pooling allocator
+becomes a deliberate opt-in scale knob whose real numbers come from the §17
+benchmark (already deferred per §10.4) — not the default. This also makes
+embedding multiple `Runtime`s in one process sane.
