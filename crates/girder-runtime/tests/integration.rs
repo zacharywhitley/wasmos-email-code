@@ -370,8 +370,8 @@ async fn m4_capability_modes() {
     assert!(ask(&m, "good", "target").await.starts_with("OK:"));
     let denied = ask(&m, "bad", "secret").await;
     assert!(
-        denied.starts_with("ERR:") && denied.contains("capability denied"),
-        "ungranted call must be denied host-side, got {denied}"
+        denied.starts_with("ERR:") && denied.to_lowercase().contains("unauthorized"),
+        "ungranted call must be denied host-side (typed Unauthorized, A3), got {denied}"
     );
 }
 

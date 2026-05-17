@@ -151,6 +151,10 @@ pub enum CallError {
     CalleeFailed(String),
     Timeout,
     Cancelled,
+    /// §9: the host refused the call (no valid capability / grant).
+    Unauthorized,
+    /// §9.3: the capability (or an ancestor) was revoked.
+    Revoked,
 }
 
 impl fmt::Display for CallError {
@@ -162,6 +166,8 @@ impl fmt::Display for CallError {
             CallError::CalleeFailed(m) => write!(f, "callee failed: {m}"),
             CallError::Timeout => f.write_str("call timed out"),
             CallError::Cancelled => f.write_str("call cancelled"),
+            CallError::Unauthorized => f.write_str("unauthorized (no capability)"),
+            CallError::Revoked => f.write_str("capability revoked"),
         }
     }
 }

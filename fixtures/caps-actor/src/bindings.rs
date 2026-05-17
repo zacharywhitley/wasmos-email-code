@@ -463,6 +463,11 @@ pub mod girder {
                 CalleeFailed(_rt::String),
                 Timeout,
                 Cancelled,
+                /// §9: the host refused the call — the caller lacks a valid capability
+                /// (or grant), or the capability was revoked. Typed so callers can branch
+                /// (replaces the prior `callee-failed` marker string; A3).
+                Unauthorized,
+                Revoked,
             }
             impl ::core::fmt::Debug for CallError {
                 fn fmt(
@@ -487,6 +492,12 @@ pub mod girder {
                         }
                         CallError::Cancelled => {
                             f.debug_tuple("CallError::Cancelled").finish()
+                        }
+                        CallError::Unauthorized => {
+                            f.debug_tuple("CallError::Unauthorized").finish()
+                        }
+                        CallError::Revoked => {
+                            f.debug_tuple("CallError::Revoked").finish()
                         }
                     }
                 }
@@ -795,9 +806,11 @@ pub mod girder {
                                         V13::CalleeFailed(e13)
                                     }
                                     4 => V13::Timeout,
+                                    5 => V13::Cancelled,
+                                    6 => V13::Unauthorized,
                                     n => {
-                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
-                                        V13::Cancelled
+                                        debug_assert_eq!(n, 7, "invalid enum discriminant");
+                                        V13::Revoked
                                     }
                                 };
                                 v13
@@ -1032,9 +1045,11 @@ pub mod girder {
                                         V13::CalleeFailed(e13)
                                     }
                                     4 => V13::Timeout,
+                                    5 => V13::Cancelled,
+                                    6 => V13::Unauthorized,
                                     n => {
-                                        debug_assert_eq!(n, 5, "invalid enum discriminant");
-                                        V13::Cancelled
+                                        debug_assert_eq!(n, 7, "invalid enum discriminant");
+                                        V13::Revoked
                                     }
                                 };
                                 v13
@@ -1469,8 +1484,8 @@ pub(crate) use __export_turn_actor_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 1578] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xa9\x0b\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 1603] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xc2\x0b\x01A\x02\x01\
 A\x17\x01B\x1c\x01s\x04\0\x0aactor-name\x03\0\0\x01r\x02\x02hiw\x02low\x04\0\x0e\
 incarnation-id\x03\0\x02\x01r\x02\x04name\x01\x0bincarnation\x03\x04\0\x09actor-\
 ref\x03\0\x04\x01w\x04\0\x0ecorrelation-id\x03\0\x06\x01m\x02\x07request\x05repl\
@@ -1479,34 +1494,35 @@ y\x04\0\x04lane\x03\0\x08\x01k\x07\x01p}\x01o\x02ss\x01p\x0c\x01r\x08\x06source\
 ta\x0d\x09timestampw\x04lane\x09\x04\0\x07message\x03\0\x0e\x01q\x02\x0finvalid-\
 message\x01s\0\x08internal\x01s\0\x04\0\x0bactor-error\x03\0\x10\x01q\x03\x0cmai\
 lbox-full\0\0\x0dno-such-actor\0\0\x0fstale-reference\0\0\x04\0\x0asend-error\x03\
-\0\x12\x01q\x06\x0cmailbox-full\0\0\x0dno-such-actor\0\0\x0fstale-reference\0\0\x0d\
-callee-failed\x01s\0\x07timeout\0\0\x09cancelled\0\0\x04\0\x0acall-error\x03\0\x14\
-\x01m\x05\x05trace\x05debug\x04info\x04warn\x05error\x04\0\x09log-level\x03\0\x16\
-\x01w\x04\0\x0acapability\x03\0\x18\x01q\x03\x07revoked\0\0\x0cunauthorized\0\0\x12\
-no-such-capability\0\0\x04\0\x09cap-error\x03\0\x1a\x03\0\x18girder:actor/types@\
-0.1.0\x05\0\x02\x03\0\0\x07message\x03\0\x07message\x03\0\x01\x02\x03\0\0\x0bact\
-or-error\x03\0\x0bactor-error\x03\0\x03\x02\x03\0\0\x0aactor-name\x02\x03\0\0\x09\
-actor-ref\x02\x03\0\0\x0ecorrelation-id\x02\x03\0\0\x0asend-error\x02\x03\0\0\x0a\
-call-error\x02\x03\0\0\x09log-level\x02\x03\0\0\x0acapability\x02\x03\0\0\x09cap\
--error\x01B,\x02\x03\x02\x01\x05\x04\0\x0aactor-name\x03\0\0\x02\x03\x02\x01\x06\
-\x04\0\x09actor-ref\x03\0\x02\x02\x03\x02\x01\x07\x04\0\x0ecorrelation-id\x03\0\x04\
-\x02\x03\x02\x01\x01\x04\0\x07message\x03\0\x06\x02\x03\x02\x01\x08\x04\0\x0asen\
-d-error\x03\0\x08\x02\x03\x02\x01\x09\x04\0\x0acall-error\x03\0\x0a\x02\x03\x02\x01\
-\x0a\x04\0\x09log-level\x03\0\x0c\x02\x03\x02\x01\x0b\x04\0\x0acapability\x03\0\x0e\
-\x02\x03\x02\x01\x0c\x04\0\x09cap-error\x03\0\x10\x01p}\x01j\0\x01\x09\x01@\x03\x02\
-to\x01\x0cmessage-types\x07payload\x12\0\x13\x04\0\x04send\x01\x14\x01j\x01\x12\x01\
-\x0b\x01@\x03\x02to\x01\x0cmessage-types\x07payload\x12\0\x15\x04\0\x04call\x01\x16\
-\x01@\0\0\x03\x04\0\x08self-ref\x01\x17\x01@\x02\x05level\x0d\x03msgs\x01\0\x04\0\
-\x03log\x01\x18\x01p\x0f\x01@\0\0\x19\x04\0\x07my-caps\x01\x1a\x01@\x04\x03cap\x0f\
-\x02to\x01\x0cmessage-types\x07payload\x12\0\x15\x04\0\x08call-cap\x01\x1b\x01j\x01\
-\x0f\x01\x11\x01@\x02\x06parent\x0f\x02to\x01\0\x1c\x04\0\x08delegate\x01\x1d\x01\
-j\0\x01\x11\x01@\x01\x03cap\x0f\0\x1e\x04\0\x06revoke\x01\x1f\x01@\0\0\x07\x04\0\
-\x04recv\x01\x20\x01@\x02\x0bcorrelation\x05\x07payload\x12\0\x13\x04\0\x05reply\
-\x01!\x03\0\x17girder:actor/host@0.1.0\x05\x0d\x01p}\x01j\0\x01\x04\x01@\x01\x04\
-args\x0e\0\x0f\x04\0\x04init\x01\x10\x01j\x01\x0e\x01\x04\x01@\x01\x03msg\x02\0\x11\
-\x04\0\x06handle\x01\x12\x04\0\x1dgirder:actor/turn-actor@0.1.0\x04\0\x0b\x10\x01\
-\0\x0aturn-actor\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-componen\
-t\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+\0\x12\x01q\x08\x0cmailbox-full\0\0\x0dno-such-actor\0\0\x0fstale-reference\0\0\x0d\
+callee-failed\x01s\0\x07timeout\0\0\x09cancelled\0\0\x0cunauthorized\0\0\x07revo\
+ked\0\0\x04\0\x0acall-error\x03\0\x14\x01m\x05\x05trace\x05debug\x04info\x04warn\
+\x05error\x04\0\x09log-level\x03\0\x16\x01w\x04\0\x0acapability\x03\0\x18\x01q\x03\
+\x07revoked\0\0\x0cunauthorized\0\0\x12no-such-capability\0\0\x04\0\x09cap-error\
+\x03\0\x1a\x03\0\x18girder:actor/types@0.1.0\x05\0\x02\x03\0\0\x07message\x03\0\x07\
+message\x03\0\x01\x02\x03\0\0\x0bactor-error\x03\0\x0bactor-error\x03\0\x03\x02\x03\
+\0\0\x0aactor-name\x02\x03\0\0\x09actor-ref\x02\x03\0\0\x0ecorrelation-id\x02\x03\
+\0\0\x0asend-error\x02\x03\0\0\x0acall-error\x02\x03\0\0\x09log-level\x02\x03\0\0\
+\x0acapability\x02\x03\0\0\x09cap-error\x01B,\x02\x03\x02\x01\x05\x04\0\x0aactor\
+-name\x03\0\0\x02\x03\x02\x01\x06\x04\0\x09actor-ref\x03\0\x02\x02\x03\x02\x01\x07\
+\x04\0\x0ecorrelation-id\x03\0\x04\x02\x03\x02\x01\x01\x04\0\x07message\x03\0\x06\
+\x02\x03\x02\x01\x08\x04\0\x0asend-error\x03\0\x08\x02\x03\x02\x01\x09\x04\0\x0a\
+call-error\x03\0\x0a\x02\x03\x02\x01\x0a\x04\0\x09log-level\x03\0\x0c\x02\x03\x02\
+\x01\x0b\x04\0\x0acapability\x03\0\x0e\x02\x03\x02\x01\x0c\x04\0\x09cap-error\x03\
+\0\x10\x01p}\x01j\0\x01\x09\x01@\x03\x02to\x01\x0cmessage-types\x07payload\x12\0\
+\x13\x04\0\x04send\x01\x14\x01j\x01\x12\x01\x0b\x01@\x03\x02to\x01\x0cmessage-ty\
+pes\x07payload\x12\0\x15\x04\0\x04call\x01\x16\x01@\0\0\x03\x04\0\x08self-ref\x01\
+\x17\x01@\x02\x05level\x0d\x03msgs\x01\0\x04\0\x03log\x01\x18\x01p\x0f\x01@\0\0\x19\
+\x04\0\x07my-caps\x01\x1a\x01@\x04\x03cap\x0f\x02to\x01\x0cmessage-types\x07payl\
+oad\x12\0\x15\x04\0\x08call-cap\x01\x1b\x01j\x01\x0f\x01\x11\x01@\x02\x06parent\x0f\
+\x02to\x01\0\x1c\x04\0\x08delegate\x01\x1d\x01j\0\x01\x11\x01@\x01\x03cap\x0f\0\x1e\
+\x04\0\x06revoke\x01\x1f\x01@\0\0\x07\x04\0\x04recv\x01\x20\x01@\x02\x0bcorrelat\
+ion\x05\x07payload\x12\0\x13\x04\0\x05reply\x01!\x03\0\x17girder:actor/host@0.1.\
+0\x05\x0d\x01p}\x01j\0\x01\x04\x01@\x01\x04args\x0e\0\x0f\x04\0\x04init\x01\x10\x01\
+j\x01\x0e\x01\x04\x01@\x01\x03msg\x02\0\x11\x04\0\x06handle\x01\x12\x04\0\x1dgir\
+der:actor/turn-actor@0.1.0\x04\0\x0b\x10\x01\0\x0aturn-actor\x03\0\0\0G\x09produ\
+cers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x06\
+0.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

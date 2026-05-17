@@ -50,6 +50,11 @@ interface types {
     callee-failed(string),
     timeout,
     cancelled,
+    // §9: the host refused the call — the caller lacks a valid capability
+    // (or grant), or the capability was revoked. Typed so callers can branch
+    // (replaces the prior `callee-failed` marker string; A3).
+    unauthorized,
+    revoked,
   }
 
   enum log-level { trace, debug, info, warn, error }

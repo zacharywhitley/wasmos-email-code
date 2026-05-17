@@ -292,13 +292,8 @@ impl bind::girder::actor::host::Host for HostState {
                 .iter()
                 .any(|g| g == &want || g == "call:*");
             if !ok {
-                // S0 `call-error` has no `unauthorized` variant; adding one
-                // would force every fixture to rebuild (component-model
-                // variants are exact). Mapped to `callee-failed` with a clear
-                // marker; a dedicated variant is a post-MVP WIT change.
-                return Err(wit::CallError::CalleeFailed(format!(
-                    "girder: capability denied (no grant for {want})"
-                )));
+                // A3: typed (was a `callee-failed` marker string).
+                return Err(wit::CallError::Unauthorized);
             }
         }
         self.route(to, message_type, payload).await
@@ -325,21 +320,10 @@ impl bind::girder::actor::host::Host for HostState {
         let verdict = table.lock().unwrap().check(cap, caller, &to);
         match verdict {
             Ok(()) => {}
-            Err(CapCheck::Revoked) => {
-                return Err(wit::CallError::CalleeFailed(
-                    "girder: capability revoked".into(),
-                ))
-            }
-            Err(CapCheck::Unauthorized) => {
-                return Err(wit::CallError::CalleeFailed(
-                    "girder: capability unauthorized".into(),
-                ))
-            }
-            Err(CapCheck::NoSuch) => {
-                return Err(wit::CallError::CalleeFailed(
-                    "girder: no such capability".into(),
-                ))
-            }
+            // A3: typed call-error cases (were `callee-failed` markers).
+            Err(CapCheck::Revoked) => return Err(wit::CallError::Revoked),
+            Err(CapCheck::Unauthorized) => return Err(wit::CallError::Unauthorized),
+            Err(CapCheck::NoSuch) => return Err(wit::CallError::Unauthorized),
         }
         self.route(to, message_type, payload).await
     }

@@ -334,10 +334,10 @@ Regression-clean: tests 5/5 + all 6 gate examples PASS.
 
 **Deferred (documented, per §9.4/§15.2):** full opaque-`CapabilityId`,
 cross-actor delegation, revocation, per-subtree `CapabilityMode`, and the
-§9.3 binary-portability shim — all post-MVP. A capability-denied result is
-mapped to `call-error::callee-failed` with a marker string (a dedicated
-`unauthorized` variant is a post-MVP WIT change; component-model variants are
-exact so it would force all fixtures to rebuild).
+§9.3 binary-portability shim — all post-MVP. ~~A capability-denied result is
+mapped to `call-error::callee-failed` with a marker string~~ → **resolved in
+A3**: typed `call-error::unauthorized` / `revoked` (all fixtures rebuilt, the
+acknowledged component-model cost).
 
 - `CapabilityMode` runtime config (runtime-global; per-subtree deferred).
 - **Increment 1 — enforced grants:** opaque `CapabilityId`; O(1) validity/
@@ -652,6 +652,14 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
   `variant` is breaking — **all fixtures must rebuild** (acknowledged in the
   M4 notes). **Gate:** `full_caps`/`m4` tests assert the typed variant; all
   fixtures rebuilt; suite green.
+  **Status: ✅ DONE.** Added `unauthorized` + `revoked` to the `call-error`
+  WIT variant (both §9.3-meaningful, caller-branchable; one breaking change
+  regardless, so do both) + `girder_core::CallError::{Unauthorized,Revoked}`.
+  The MVP `call` deny path and `call_cap` (Unauthorized/Revoked; NoSuch also
+  → Unauthorized, no oracle) return the typed cases; the marker strings are
+  gone. All 6 fixtures rebuilt (component-model variant exactness).
+  `m4_capability_modes` updated to assert the typed variant. Regression-
+  clean: clippy `-D warnings`, 13 tests.
 - **A4 Pooling opt-in + the at-scale criterion.** §18 claims "thousands of
   isolated actors within budgets" but nothing exercises it (M1 used 24). Make
   pooling a `GirderEngine` config opt-in (sized from the §17 benchmark, not

@@ -88,7 +88,7 @@ async fn main() {
 
     let ok_unmanaged = unmanaged.starts_with("OK:");
     let ok_authorized = authorized.starts_with("OK:");
-    let ok_denied = denied.starts_with("ERR:") && denied.contains("capability denied");
+    let ok_denied = denied.starts_with("ERR:") && denied.to_lowercase().contains("unauthorized");
     println!(
         "verdict : {}",
         if ok_unmanaged && ok_authorized && ok_denied {
