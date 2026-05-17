@@ -809,6 +809,20 @@ impl TurnActorInstance {
     }
 }
 
+/// T1 phase 3 (spike S5): surface a guest `actor-error` as its **clean inner
+/// message**, not the `{:?}` Debug of the enum. A tvm fault the guest mapped
+/// (e.g. `tvm resource-exhausted: allocation-failed`) reaches the caller
+/// readable and taxonomy-aligned (§8.4 vocabulary) instead of as
+/// `Internal("...nested escaped Debug...")`. tvm-path-scoped: the turn/loop
+/// paths are intentionally unchanged (their error strings are asserted by
+/// the existing suite; widening this is a separate, out-of-scope change).
+fn actor_error_msg(ae: wit::ActorError) -> String {
+    match ae {
+        wit::ActorError::Internal(s) => s,
+        wit::ActorError::InvalidMessage(s) => format!("invalid-message: {s}"),
+    }
+}
+
 /// T1 (spike S5): one instantiated **tvm-flavored** turn actor. Identical
 /// lifecycle/contract to [`TurnActorInstance`] (init → handle, host-correlated
 /// reply, per-turn deadline) — the only difference is the `tvm-actor` world
@@ -864,7 +878,7 @@ impl TvmTurnActorInstance {
         self.store.data_mut().turn_slices = 0;
         match self.bindings.call_handle(&mut self.store, &msg).await? {
             Ok(bytes) => Ok(TurnOutcome::Reply(bytes)),
-            Err(ae) => Ok(TurnOutcome::ActorError(format!("{ae:?}"))),
+            Err(ae) => Ok(TurnOutcome::ActorError(actor_error_msg(ae))),
         }
     }
 

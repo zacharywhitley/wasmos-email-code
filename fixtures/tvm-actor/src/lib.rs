@@ -18,13 +18,38 @@ mod bindings;
 use bindings::girder::actor::types::{ActorError, Message};
 use bindings::tvm::memory::bytes;
 use bindings::tvm::memory::manager;
-use bindings::tvm::memory::types::{Handle, RegionKind};
+use bindings::tvm::memory::types::{Handle, RegionKind, TvmError};
 use bindings::Guest;
 
 struct Component;
 
-fn err<E: core::fmt::Debug>(ctx: &str) -> impl Fn(E) -> ActorError + '_ {
-    move |e| ActorError::Internal(format!("{ctx}: {e:?}"))
+/// T1 phase 3 (spike S5): map a typed `tvm-error` to a **clean message in
+/// Girder §8.4 vocabulary**, not the nested `{:?}` Debug. The guest is the
+/// only party that sees the typed error (it flows through its `result`), so
+/// the taxonomy lives here by necessity (host-side enforcement for
+/// *untrusted* tvm actors is a deeper deferred item — IMPLEMENTATION.md).
+///
+/// All tvm faults are surfaced **gracefully** (the actor survives): a tvm
+/// fault is never incarnation-fatal because `SharedTvmHost` outlives the
+/// incarnation — a restart cannot remediate it (contrast §13.2 linear
+/// memory, which *is* fatal because killing the actor frees it). So a
+/// region-full / spilled / bad-handle condition becomes a clean
+/// caller-visible error, not a pointless crash-loop.
+fn tvm_msg(op: &str, e: TvmError) -> String {
+    let kind = match e {
+        TvmError::RegionNotFound(id) => format!("invalid-op: region-not-found ({id})"),
+        TvmError::StaleHandle => "invalid-op: stale-handle".into(),
+        TvmError::OutOfBounds => "invalid-op: out-of-bounds".into(),
+        TvmError::NotResident => "not-resident: region spilled, load it first".into(),
+        TvmError::AllocationFailed => "resource-exhausted: allocation-failed".into(),
+        TvmError::BackingStore(s) => format!("backing-store: {s}"),
+        TvmError::Pinned => "invalid-op: region pinned".into(),
+    };
+    format!("tvm {kind} (during {op})")
+}
+
+fn err(op: &str) -> impl Fn(TvmError) -> ActorError + '_ {
+    move |e| ActorError::Internal(tvm_msg(op, e))
 }
 
 /// Create a fresh region and write `data`; return its `(Handle, len)`.

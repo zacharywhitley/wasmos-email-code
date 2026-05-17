@@ -828,3 +828,43 @@ async fn t1_tvm_region_survives_spill_and_load() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t1_tvm_fault_is_graceful_and_typed() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    let mut s = spec(wasm("tvm-actor", "tvm_actor"), "fz", &[]);
+    s.exec_mode = ExecMode::Tvm;
+    rt.spawn(s).unwrap();
+
+    // A 12-byte handle (region_id, generation, offset, len LE) pointing at a
+    // region that does not exist → tvm rejects it. The fault must surface
+    // cleanly and the actor must SURVIVE (a tvm fault is never
+    // incarnation-fatal: SharedTvmHost outlives the incarnation, so a
+    // restart cannot remediate it — §8.4 rationale, contrast §13.2).
+    let bogus = vec![0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0];
+    let e = timeout(SLOW, rt.call(&ActorName::new("fz"), "read", bogus))
+        .await
+        .expect("read timed out")
+        .expect_err("a bad handle must be an error");
+    match e {
+        CallError::CalleeFailed(m) => {
+            assert!(m.starts_with("tvm "), "taxonomy-prefixed, got: {m}");
+            assert!(
+                !m.contains("ActorError") && !m.contains("Internal("),
+                "no nested Debug leak, got: {m}"
+            );
+        }
+        other => panic!("expected CalleeFailed, got {other:?}"),
+    }
+
+    // The same incarnation still serves — the fault was graceful, not fatal.
+    let ok = timeout(
+        SLOW,
+        rt.call(&ActorName::new("fz"), "m", b"still-alive".to_vec()),
+    )
+    .await
+    .expect("post-fault call timed out")
+    .expect("actor must survive a tvm fault");
+    assert_eq!(ok, b"still-alive", "actor survives a tvm fault (graceful)");
+}
