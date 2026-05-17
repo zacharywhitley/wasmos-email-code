@@ -81,6 +81,12 @@ mirroring `imported_region_engine_config`): the full suite stays green
 across every flavor (the experiment's P1/P2/P4 predicted this), and
 `examples/tvm_zerocopy` is the observed artifact (structural gate
 deterministic; wall-clock observed, not a rigorous A/B — §17 harness
-deferred). >4 GB composed regions stay heavy/`#[ignore]`-tier (tvm-wasm
-covers them directly); a cross-actor-shared *raw* substrate is the
-remaining upstream item (`add_raw_shared` in the tvm-wasm repo).
+deferred). The cross-actor-shared *raw* substrate is **done**: upstream
+`add_raw_shared` (tvm-wasm `b75e5dd`, minimal correct subset — uncached +
+lock-per-call, avoiding the per-store `cached_memory` hazard) + Girder's
+`SharedRawTvmActorInstance`/`shared_raw_tvm.rs`, gated by
+`s6b_raw_shared_cross_actor` (actor A raw-writes, actor B raw-reads, same
+shared region). Remaining: >4 GB composed regions stay
+heavy/`#[ignore]`-tier (tvm-wasm covers them directly); the reducer/
+`read_gather`/`copy_region`/`last_error` suite on the *shared* raw path
+is documented future upstream work.

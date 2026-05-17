@@ -920,10 +920,24 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
     `examples/tvm_zerocopy` (request-time bulk bytes 0 vs whole-dataset;
     correctness == reference; wall-clock *observed*, not a rigorous A/B —
     the §17 benchmark harness stays deferred).
-  - *Still remaining (honest):* cross-actor-shared *raw* substrate
-    (upstream `add_raw_shared` — in progress, tvm-wasm repo); >4 GB
-    composed regions (heavy — `#[ignore]`/nightly; tvm-wasm covers it
-    directly). See `docs/S6-tvm-fast-path.md`.
+  - *Phase 6c — cross-actor-shared raw substrate, DONE & gated.*
+    Upstream `add_raw_shared` landed in tvm-wasm (`b75e5dd`): the
+    *minimal correct subset* (alloc/write/read) — locks the shared
+    `TvmHost` per call and fetches guest memory **uncached** so no
+    per-store `cached_memory` pointer crosses stores (the hazard the
+    earlier framing missed; surfaced from source, not hacked). Girder:
+    `create_shared_region` + `SharedRawTvmState`/
+    `SharedRawTvmActorInstance` (girder-wasmtime) + `shared_raw_tvm.rs`
+    + `Runtime::{create_tvm_region, spawn_tvm_raw_shared}`. Fixture
+    `fixtures/tvm-raw-shared-actor/…wat` (wr/rd). Gate
+    `s6b_raw_shared_cross_actor`: actor A raw-writes a region in the
+    runtime's shared substrate, actor B raw-reads the handle, exact
+    bytes. Suite 20→**21**; tvm-wasm + Girder full suites green.
+  - *Still remaining (honest):* >4 GB composed regions (heavy —
+    `#[ignore]`/nightly; tvm-wasm covers it directly). The reducer/
+    `read_gather`/`copy_region`/`last_error` suite on the *shared* raw
+    path stays future upstream work (documented in `add_raw_shared`).
+    See `docs/S6-tvm-fast-path.md`.
 - **C2 Backlog**, deferred with rationale, each a one-liner until promoted:
   *work-stealing* (honest reassessment: tokio already work-steals actor-loop
   tasks — an explicit Girder placement engine is only needed for NUMA/

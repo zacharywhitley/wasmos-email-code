@@ -100,6 +100,13 @@ fn tvm_imported_wat() -> String {
         .into_owned()
 }
 
+fn tvm_raw_shared_wat() -> String {
+    workspace_root()
+        .join("fixtures/tvm-raw-shared-actor/tvm_raw_shared_actor.wat")
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn spec(module: String, name: &str, grants: &[&str]) -> SpawnSpec {
     SpawnSpec {
         module: ModuleRef::Path(module),
@@ -980,5 +987,46 @@ async fn s6c_imported_memory_zero_copy_reduce() {
     assert_eq!(
         got, expected,
         "guest must XOR-reduce the host-filled tvm region in place (zero-copy)"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s6b_raw_shared_cross_actor() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    // One region in the runtime's SHARED tvm substrate (the same
+    // SharedTvmHost component tvm actors use). Raw imports expose no
+    // `create` — the host pre-creates it.
+    let region = rt.create_tvm_region(1 << 16).unwrap();
+    for n in ["wA", "rB"] {
+        rt.spawn_tvm_raw_shared(ActorName::new(n), &tvm_raw_shared_wat(), Budgets::default())
+            .unwrap();
+    }
+    let n: u64 = 4096;
+
+    // Actor A raw-allocs+writes the shared region; returns the packed handle.
+    let mut wreq = (region as u64).to_le_bytes().to_vec();
+    wreq.extend_from_slice(&n.to_le_bytes());
+    let h = timeout(SLOW, rt.call(&ActorName::new("wA"), "write", wreq))
+        .await
+        .expect("write timed out")
+        .expect("shared-raw write");
+    let packed = u64::from_le_bytes(h.try_into().expect("8-byte handle"));
+    assert_ne!(packed, 0, "alloc/write produced a handle");
+
+    // A *different* raw actor reads that handle via the SAME shared
+    // substrate (upstream add_raw_shared) — cross-actor raw visibility,
+    // no per-store cached-memory corruption.
+    let mut rreq = packed.to_le_bytes().to_vec();
+    rreq.extend_from_slice(&n.to_le_bytes());
+    let sum = timeout(SLOW, rt.call(&ActorName::new("rB"), "read", rreq))
+        .await
+        .expect("read timed out")
+        .expect("shared-raw read");
+    let got = u64::from_le_bytes(sum.try_into().expect("8-byte checksum"));
+    let expected: u64 = (0..n).map(|i| i & 0xff).sum();
+    assert_eq!(
+        got, expected,
+        "actor B must read exactly what actor A wrote, via the shared raw substrate"
     );
 }

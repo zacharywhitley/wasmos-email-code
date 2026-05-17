@@ -1284,6 +1284,147 @@ impl RawTvmActorInstance {
 }
 
 // ---------------------------------------------------------------------------
+// S6-B cross-actor — raw fast path on the *shared* substrate (upstream
+// `add_raw_shared`, tvm-wasm b75e5dd). Unlike `RawTvmActorInstance` (per-actor
+// `TvmHost`), this projects to the runtime's one `SharedTvmHost`, so a region
+// written by one raw actor is visible to another — the raw analogue of the
+// component path's `add_shared_to_linker`. `add_raw_shared` provides the
+// minimal correct subset (alloc/write/read; uncached + lock-per-call).
+// ---------------------------------------------------------------------------
+
+/// Host-side: create a region in the shared substrate (raw imports expose
+/// no `create`). Keeps the tvm-wasm `ManagerHost`/`RegionKind` dependency
+/// inside this crate (girder-runtime depends on girder-wasmtime only).
+pub fn create_shared_region(shared: &SharedTvmHost, capacity: u32) -> wasmtime::Result<u16> {
+    use tvm_wasmtime::prelude::RegionKind;
+    let mut g = shared.lock();
+    g.create_region(RegionKind::HotHeap, capacity)
+        .map_err(|e| wasmtime::Error::msg(format!("tvm create-region: {e:?}")))
+}
+
+/// Per-actor store data for the *shared* raw path: a clone of the runtime's
+/// `SharedTvmHost` (so regions are visible across raw actors) + the
+/// epoch/limiter subset.
+pub struct SharedRawTvmState {
+    tvm: SharedTvmHost,
+    turn_slices: u64,
+    max_turn_slices: u64,
+    max_memory_bytes: usize,
+    mem_tripped: bool,
+}
+
+impl SharedRawTvmState {
+    fn new(limits: ActorLimits, tvm: SharedTvmHost) -> Self {
+        Self {
+            tvm,
+            turn_slices: 0,
+            max_turn_slices: limits.max_turn_slices,
+            max_memory_bytes: limits.max_memory_bytes,
+            mem_tripped: false,
+        }
+    }
+}
+
+/// Lets `tvm_wasmtime::add_raw_shared::<SharedRawTvmState>` project to the
+/// shared host.
+impl AsMut<SharedTvmHost> for SharedRawTvmState {
+    fn as_mut(&mut self) -> &mut SharedTvmHost {
+        &mut self.tvm
+    }
+}
+
+impl wasmtime::ResourceLimiter for SharedRawTvmState {
+    fn memory_growing(
+        &mut self,
+        _current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        if desired > self.max_memory_bytes {
+            self.mem_tripped = true;
+            Ok(false)
+        } else {
+            Ok(true)
+        }
+    }
+    fn table_growing(
+        &mut self,
+        _current: usize,
+        _desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        Ok(true)
+    }
+}
+
+/// One raw-tvm actor on the shared substrate. Two exports: `wr(region, n)`
+/// fills+allocs+writes and returns the packed handle; `rd(handle, n)` reads
+/// it back and returns a checksum. Negative returns are error sentinels.
+pub struct SharedRawTvmActorInstance {
+    store: Store<SharedRawTvmState>,
+    wr: wasmtime::TypedFunc<(i64, i64), i64>,
+    rd: wasmtime::TypedFunc<(i64, i64), i64>,
+}
+
+impl SharedRawTvmActorInstance {
+    pub async fn spawn(
+        engine: &GirderEngine,
+        module: &Module,
+        _name: &ActorName,
+        _incarnation: IncarnationId,
+        limits: ActorLimits,
+        tvm: SharedTvmHost,
+    ) -> wasmtime::Result<Self> {
+        let mut store = Store::new(&engine.engine, SharedRawTvmState::new(limits, tvm));
+        store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
+        if engine.preempt {
+            store.set_epoch_deadline(EPOCH_SLICE);
+            store.epoch_deadline_callback(|mut ctx| {
+                let st = ctx.data_mut();
+                st.turn_slices += 1;
+                if st.turn_slices <= st.max_turn_slices {
+                    Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
+                } else {
+                    Err(wasmtime::Error::msg("girder: per-turn deadline exceeded"))
+                }
+            });
+        }
+        let mut linker = wasmtime::Linker::new(&engine.engine);
+        tvm_wasmtime::add_raw_shared(&mut linker)?;
+        let instance = linker.instantiate_async(&mut store, module).await?;
+        let wr = instance.get_typed_func::<(i64, i64), i64>(&mut store, "wr")?;
+        let rd = instance.get_typed_func::<(i64, i64), i64>(&mut store, "rd")?;
+        Ok(Self { store, wr, rd })
+    }
+
+    /// Fill + alloc + write `n` bytes into shared region `region_id`;
+    /// returns the packed handle (or a negative sentinel).
+    pub async fn write(&mut self, region_id: u16, n: u64) -> wasmtime::Result<i64> {
+        self.store.data_mut().turn_slices = 0;
+        let r = self
+            .wr
+            .call_async(&mut self.store, (region_id as i64, n as i64))
+            .await?;
+        Ok(r)
+    }
+
+    /// Read the packed handle's `n` bytes back; returns their checksum (or a
+    /// negative sentinel). Visible cross-actor via the shared substrate.
+    pub async fn read(&mut self, packed: i64, n: u64) -> wasmtime::Result<i64> {
+        self.store.data_mut().turn_slices = 0;
+        let r = self
+            .rd
+            .call_async(&mut self.store, (packed, n as i64))
+            .await?;
+        Ok(r)
+    }
+
+    pub fn mem_tripped(&self) -> bool {
+        self.store.data().mem_tripped
+    }
+}
+
+// ---------------------------------------------------------------------------
 // S6-C — tvm-wasm imported-memory TRUE zero-copy actor flavor (spike S6 D2;
 // engine-config experiment resolved → unified engine viable). A trusted
 // core-module actor whose ONLY memory is a tvm `ImportedRegion` (a bounded

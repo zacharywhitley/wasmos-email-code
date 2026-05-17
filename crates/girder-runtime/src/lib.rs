@@ -10,6 +10,7 @@ mod imported_tvm;
 mod mailbox;
 mod raw_tvm;
 mod registry;
+mod shared_raw_tvm;
 mod sir;
 mod supervisor;
 
@@ -329,6 +330,48 @@ impl Runtime {
             self.engine.clone(),
             module,
             std::sync::Arc::new(dataset),
+            name.clone(),
+            budgets,
+            self.registry.clone(),
+            self.next_incarnation.clone(),
+            mon_tx,
+            incarnation,
+            rx,
+        ));
+        Ok(ActorRef { name, incarnation })
+    }
+
+    /// S6-B cross-actor: create a region in the runtime's **shared** tvm
+    /// substrate (the same `SharedTvmHost` component tvm actors use). Raw
+    /// imports expose no `create`; pre-create here, then hand the returned
+    /// id to `spawn_tvm_raw_shared` actors so they share one region.
+    pub fn create_tvm_region(&self, capacity: u32) -> wasmtime::Result<u16> {
+        girder_wasmtime::create_shared_region(&self.tvm, capacity)
+    }
+
+    /// S6-B cross-actor: spawn a trusted **core-module** raw-tvm actor bound
+    /// to the runtime's shared substrate (upstream `add_raw_shared`). A
+    /// region written by one such actor is readable by another — the raw
+    /// analogue of the component shared path. ONE_FOR_ONE supervised.
+    pub fn spawn_tvm_raw_shared(
+        &self,
+        name: ActorName,
+        wat_path: &str,
+        budgets: girder_core::Budgets,
+    ) -> wasmtime::Result<ActorRef> {
+        let module = self.engine.load_module(wat_path)?;
+        let incarnation = self.fresh_incarnation();
+        let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
+        self.registry.register(name.clone(), incarnation, mailbox);
+        let (mon_tx, _) = broadcast::channel(64);
+        self.monitors
+            .lock()
+            .unwrap()
+            .insert(name.clone(), mon_tx.clone());
+        tokio::spawn(shared_raw_tvm::supervise_shared_raw_tvm(
+            self.engine.clone(),
+            module,
+            self.tvm.clone(),
             name.clone(),
             budgets,
             self.registry.clone(),
