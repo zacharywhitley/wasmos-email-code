@@ -12,10 +12,11 @@
 
 use girder_core::{ActorName, IncarnationId};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use wasmtime::component::{Component, Linker};
-use wasmtime::{Module, SharedMemory};
 use wasmtime::{Config, Engine, Store};
+use wasmtime::{Module, SharedMemory};
 
 /// Generated bindings for `wit/actor.wit`, world `turn-actor` (S0).
 /// `async: true` so exports run on a fiber and host imports can suspend it
@@ -214,11 +215,7 @@ impl bind::girder::actor::host::Host for HostState {
         unreachable!("recv is loop-actor only (M2)")
     }
 
-    async fn reply(
-        &mut self,
-        _correlation: u64,
-        _payload: Vec<u8>,
-    ) -> Result<(), wit::SendError> {
+    async fn reply(&mut self, _correlation: u64, _payload: Vec<u8>) -> Result<(), wit::SendError> {
         Err(wit::SendError::NoSuchActor)
     }
 }
@@ -240,6 +237,23 @@ const EPOCH_PERIOD: std::time::Duration = std::time::Duration::from_millis(1);
 /// Epochs a running guest may consume before it yields back to Tokio.
 const EPOCH_SLICE: u64 = 5;
 
+/// Owns the epoch heartbeat thread and stops + joins it when the last
+/// [`GirderEngine`] clone is dropped (graceful shutdown — no detached thread
+/// outliving the runtime).
+struct Ticker {
+    running: Arc<AtomicBool>,
+    handle: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl Drop for Ticker {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Relaxed);
+        if let Some(h) = self.handle.lock().unwrap().take() {
+            let _ = h.join();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct GirderEngine {
     engine: Engine,
@@ -251,6 +265,8 @@ pub struct GirderEngine {
     /// Whether §7.4 epoch preemption is active. `false` only for the fairness
     /// demonstration (the cooperative-starvation counterfactual).
     preempt: bool,
+    /// Kept solely so the epoch thread is stopped + joined on last-clone drop.
+    _ticker: Option<Arc<Ticker>>,
 }
 
 impl GirderEngine {
@@ -298,25 +314,36 @@ impl GirderEngine {
         config.allocation_strategy(wasmtime::InstanceAllocationStrategy::Pooling(pool));
         let engine = Engine::new(&config)?;
 
-        if preempt {
-            // Detached epoch heartbeat for the process lifetime (graceful stop
-            // is a later refinement; the runtime lives as long as the
-            // process). Holds its own `Engine` clone (`Engine: Send + Sync`).
-            let engine = engine.clone();
-            std::thread::Builder::new()
+        // Epoch heartbeat, owned by a `Ticker` so it is stopped + joined when
+        // the last `GirderEngine` clone drops (no detached thread leak).
+        let ticker = if preempt {
+            let running = Arc::new(AtomicBool::new(true));
+            let stop = running.clone();
+            let eng = engine.clone();
+            let handle = std::thread::Builder::new()
                 .name("girder-epoch".into())
-                .spawn(move || loop {
-                    std::thread::sleep(EPOCH_PERIOD);
-                    engine.increment_epoch();
+                .spawn(move || {
+                    // Exits within one EPOCH_PERIOD of `running` clearing.
+                    while stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(EPOCH_PERIOD);
+                        eng.increment_epoch();
+                    }
                 })
                 .expect("spawn epoch ticker");
-        }
+            Some(Arc::new(Ticker {
+                running,
+                handle: Mutex::new(Some(handle)),
+            }))
+        } else {
+            None
+        };
 
         Ok(Self {
             engine,
             components: Arc::new(Mutex::new(HashMap::new())),
             modules: Arc::new(Mutex::new(HashMap::new())),
             preempt,
+            _ticker: ticker,
         })
     }
 
@@ -385,8 +412,7 @@ impl TurnActorInstance {
                 }
             });
         }
-        let bindings =
-            bind::TurnActor::instantiate_async(&mut store, component, &linker).await?;
+        let bindings = bind::TurnActor::instantiate_async(&mut store, component, &linker).await?;
         bindings
             .call_init(&mut store, init_args)
             .await?
@@ -436,8 +462,10 @@ pub fn classify_failure(err: &wasmtime::Error, mem_tripped: bool) -> girder_core
 }
 
 /// Re-export the generated WIT message type so the runtime can build it.
-pub use bind::girder::actor::types::{ActorRef as WitActorRef, IncarnationId as WitIncarnationId,
-    Lane as WitLane, Message as WitMessage};
+pub use bind::girder::actor::types::{
+    ActorRef as WitActorRef, IncarnationId as WitIncarnationId, Lane as WitLane,
+    Message as WitMessage,
+};
 
 /// Convert a core message into the generated WIT message (keeps bindgen-type
 /// construction inside this crate; the runtime stays Wasmtime-agnostic).
@@ -478,7 +506,10 @@ impl GirderEngine {
             return Ok(m.clone());
         }
         let m = Module::from_file(&self.engine, path)?;
-        self.modules.lock().unwrap().insert(path.to_string(), m.clone());
+        self.modules
+            .lock()
+            .unwrap()
+            .insert(path.to_string(), m.clone());
         Ok(m)
     }
 
@@ -499,7 +530,10 @@ impl GirderEngine {
             let dst = mem.data().as_ptr() as *mut u8;
             std::ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len());
         }
-        Ok(SharedRegion { mem, len: data.len() })
+        Ok(SharedRegion {
+            mem,
+            len: data.len(),
+        })
     }
 }
 
@@ -556,8 +590,7 @@ impl SirActorInstance {
         let mut linker = wasmtime::Linker::new(&engine.engine);
         linker.define(&store, "girder:sir", "region", region.mem.clone())?;
         let instance = linker.instantiate_async(&mut store, module).await?;
-        let handle =
-            instance.get_typed_func::<(i64, i64), i64>(&mut store, "handle")?;
+        let handle = instance.get_typed_func::<(i64, i64), i64>(&mut store, "handle")?;
         Ok(Self { store, handle })
     }
 

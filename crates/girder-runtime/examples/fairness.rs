@@ -57,7 +57,8 @@ fn run(preempt: bool, wasm: &str) -> (f64, f64) {
 
         rt.spawn(spec("hog", wasm)).expect("spawn hog");
         for i in 0..TINY_ACTORS {
-            rt.spawn(spec(&format!("tiny-{i}"), wasm)).expect("spawn tiny");
+            rt.spawn(spec(&format!("tiny-{i}"), wasm))
+                .expect("spawn tiny");
         }
 
         let g0 = Instant::now();
@@ -100,9 +101,7 @@ fn main() {
         std::process::exit(2);
     }
 
-    println!(
-        "single Tokio worker; 1 CPU hog + {TINY_CALLS} tiny calls / {TINY_ACTORS} actors"
-    );
+    println!("single Tokio worker; 1 CPU hog + {TINY_CALLS} tiny calls / {TINY_ACTORS} actors");
 
     let (coop_tiny, coop_hog) = run(false, &wasm);
     println!(

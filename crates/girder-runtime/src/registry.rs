@@ -18,10 +18,13 @@ pub struct Registry {
 
 impl Registry {
     pub fn register(&self, name: ActorName, incarnation: IncarnationId, mailbox: Mailbox) {
-        self.inner
-            .lock()
-            .unwrap()
-            .insert(name, Entry { incarnation, mailbox });
+        self.inner.lock().unwrap().insert(
+            name,
+            Entry {
+                incarnation,
+                mailbox,
+            },
+        );
     }
 
     /// Remove a name binding (actor terminated for good, §8).
@@ -95,7 +98,8 @@ mod tests {
         assert!(reg.with_mailbox(&name, |_| ()).is_ok());
         // And an unknown name is NoSuchActor, not stale.
         assert_eq!(
-            reg.with_mailbox(&ActorName::new("nope"), |_| ()).unwrap_err(),
+            reg.with_mailbox(&ActorName::new("nope"), |_| ())
+                .unwrap_err(),
             SendError::NoSuchActor
         );
     }

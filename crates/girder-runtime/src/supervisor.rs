@@ -38,7 +38,11 @@ pub async fn supervise(
     let routing = RoutingCtx {
         router: Some(router_tx),
         mode: Some(cap_mode),
-        grants: spec.capability_grants.iter().map(|g| g.kind.clone()).collect(),
+        grants: spec
+            .capability_grants
+            .iter()
+            .map(|g| g.kind.clone())
+            .collect(),
     };
     let mut restarts: u32 = 0;
 

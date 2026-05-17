@@ -20,7 +20,12 @@ pub async fn run_sir_incarnation(
     mut inbox: MailboxReceiver,
 ) {
     let mut inst = match SirActorInstance::spawn(
-        &engine, &module, &region, &name, incarnation, limits,
+        &engine,
+        &module,
+        &region,
+        &name,
+        incarnation,
+        limits,
     )
     .await
     {

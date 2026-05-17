@@ -31,8 +31,10 @@ async fn main() {
 
     let rt = Runtime::new().expect("runtime");
     let name = ActorName::new("faulty");
-    let mut budgets = Budgets::default();
-    budgets.restart_limit = RESTART_LIMIT;
+    let budgets = Budgets {
+        restart_limit: RESTART_LIMIT,
+        ..Budgets::default()
+    };
     rt.spawn(SpawnSpec {
         module: ModuleRef::Path(wasm),
         name: name.clone(),
@@ -46,13 +48,19 @@ async fn main() {
     let mut mon = rt.monitor(&name).expect("monitor");
 
     // 1. Alive initially.
-    let r = timeout(Duration::from_secs(5), rt.call(&name, "echo", b"ok".to_vec()))
-        .await
-        .expect("call timed out")
-        .expect("initial call");
+    let r = timeout(
+        Duration::from_secs(5),
+        rt.call(&name, "echo", b"ok".to_vec()),
+    )
+    .await
+    .expect("call timed out")
+    .expect("initial call");
     assert_eq!(r, b"ok", "actor should echo before any crash");
     let old_ref = rt.actor_ref(&name).expect("ref");
-    println!("1. alive: echo ok   (incarnation {:?})", old_ref.incarnation);
+    println!(
+        "1. alive: echo ok   (incarnation {:?})",
+        old_ref.incarnation
+    );
 
     // 2. Crash → fatal → restart as a new incarnation.
     let _ = rt.call(&name, "x", b"trap".to_vec()).await; // returns Err (died)
@@ -65,14 +73,20 @@ async fn main() {
         other => panic!("expected Restarted, got {other:?}"),
     };
     assert_ne!(old, new, "restart must mint a new incarnation");
-    assert_eq!(old, old_ref.incarnation, "old incarnation should match pre-crash ref");
+    assert_eq!(
+        old, old_ref.incarnation,
+        "old incarnation should match pre-crash ref"
+    );
     println!("2. trap → Restarted: {old:?} → {new:?}");
 
     // 3. Restarted incarnation serves (recovery from persisted SpawnSpec).
-    let r = timeout(Duration::from_secs(5), rt.call(&name, "echo", b"alive".to_vec()))
-        .await
-        .expect("post-restart call timed out")
-        .expect("post-restart call");
+    let r = timeout(
+        Duration::from_secs(5),
+        rt.call(&name, "echo", b"alive".to_vec()),
+    )
+    .await
+    .expect("post-restart call timed out")
+    .expect("post-restart call");
     assert_eq!(r, b"alive");
     println!("3. recovered: restarted incarnation echoes ok");
 

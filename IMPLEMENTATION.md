@@ -405,3 +405,29 @@ demonstrated with a counterfactual and committed. Post-MVP per §15.2:
 distributed transport, transparent migration, hot reload, full
 `Managed` delegation/revocation, persistent snapshots, full lineage,
 guest-observable component-model async, SIR supervision.
+
+---
+
+## Hardening pass (post-MVP)
+
+1. **`fmt` + `clippy` gate.** `cargo fmt --all` applied; `cargo clippy
+   --workspace --all-targets` is **clean** (the only 2 warnings were trivial
+   and in example code — library/runtime crates were already clippy-clean).
+   CI enforces both with warnings-as-errors.
+2. **Graceful epoch-ticker shutdown.** The detached forever-thread is now
+   owned by a `Ticker` (`Arc`-shared); when the last `GirderEngine` clone
+   drops, `Drop` clears a flag and **joins** the thread (exits within one
+   `EPOCH_PERIOD`). No detached thread outliving the runtime.
+3. **Release-profile numbers.** M1 `7.23x`/12 cores (1w 2.037s, 12w 0.282s);
+   SIR 0.001s vs COPY 0.015s. *Honest finding:* release ≈ debug, because the
+   parallelized compute runs as wasmtime-JITted guest code (cranelift's opt
+   level, independent of the host cargo profile) — the host profile only
+   affects orchestration overhead, and the speedup ceiling is Amdahl
+   (per-run actor spawn + task dispatch), not host codegen.
+4. **CI** (`.github/workflows/ci.yml`): toolchain + wasm targets, rust-cache,
+   `fmt --check`, `clippy -D warnings`, `cargo test`, build all 5 buildable
+   fixtures, then run all 6 §18 gates as smoke checks (grep their verdicts).
+   *Authored and locally verified command-by-command; not executed here (no
+   runner/remote).*
+
+Regression-clean after all of the above: tests 5/5, all 6 gates PASS.

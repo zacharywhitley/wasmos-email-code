@@ -24,7 +24,7 @@ fn work(n: u64) -> u64 {
     let mut acc: u64 = 0xcbf2_9ce4_8422_2325;
     let mut i: u64 = 0;
     while i < n {
-        acc = acc.wrapping_mul(0x1_0000_0001_b3).wrapping_add(i);
+        acc = acc.wrapping_mul(0x0100_0000_01b3).wrapping_add(i);
         acc ^= acc >> 33;
         i += 1;
     }
@@ -89,22 +89,25 @@ fn run(workers: usize, actors: usize, wasm: &str) -> (f64, u64) {
 }
 
 fn main() {
-    let wasm = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| WASM.to_string());
+    let wasm = std::env::args().nth(1).unwrap_or_else(|| WASM.to_string());
     if !std::path::Path::new(&wasm).exists() {
         eprintln!("fixture not found: {wasm}\nbuild it first (see file header).");
         std::process::exit(2);
     }
 
-    let p = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let p = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
     let actors = (2 * p).max(2);
     let expected = serial_reference();
     println!("cores={p}  actors={actors}  tasks={TASKS}  (one Wasm instance per actor)");
 
     let (t1, r1) = run(1, actors, &wasm);
     assert_eq!(r1, expected, "1-worker result must match serial reference");
-    println!("  1 worker : {t1:8.3}s  ({:>8.0} tasks/s)", TASKS as f64 / t1);
+    println!(
+        "  1 worker : {t1:8.3}s  ({:>8.0} tasks/s)",
+        TASKS as f64 / t1
+    );
 
     if p == 1 {
         println!("single core: speedup not measurable here; correctness OK.");
@@ -115,7 +118,10 @@ fn main() {
     assert_eq!(rp, expected, "P-worker result must match serial reference");
     assert_eq!(rp, r1, "parallel result must equal serial-order result");
     let speedup = t1 / tp;
-    println!("  {p} workers: {tp:8.3}s  ({:>8.0} tasks/s)", TASKS as f64 / tp);
+    println!(
+        "  {p} workers: {tp:8.3}s  ({:>8.0} tasks/s)",
+        TASKS as f64 / tp
+    );
     println!("  speedup  : {speedup:.2}x  (ideal ≈ {p}x; Amdahl + spawn/instantiate overhead)");
     println!(
         "  verdict  : {}",

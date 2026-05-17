@@ -9,7 +9,9 @@
 //! Run: `cargo run -p girder-runtime --example managed_caps`
 //! (build fixtures: echo-actor and caller-actor for wasm32-unknown-unknown).
 
-use girder_core::{ActorFlavor, ActorName, Budgets, CapabilityGrant, ExecMode, ModuleRef, SpawnSpec};
+use girder_core::{
+    ActorFlavor, ActorName, Budgets, CapabilityGrant, ExecMode, ModuleRef, SpawnSpec,
+};
 use girder_runtime::Runtime;
 
 const ECHO: &str = "fixtures/echo-actor/target/wasm32-unknown-unknown/debug/echo_actor.wasm";
@@ -37,14 +39,20 @@ fn caller(name: &str, grants: &[&str]) -> SpawnSpec {
         budgets: Budgets::default(),
         capability_grants: grants
             .iter()
-            .map(|g| CapabilityGrant { kind: g.to_string() })
+            .map(|g| CapabilityGrant {
+                kind: g.to_string(),
+            })
             .collect(),
     }
 }
 
 async fn ask(rt: &Runtime, caller_name: &str, target: &str) -> String {
     let r = rt
-        .call(&ActorName::new(caller_name), "go", target.as_bytes().to_vec())
+        .call(
+            &ActorName::new(caller_name),
+            "go",
+            target.as_bytes().to_vec(),
+        )
         .await
         .expect("call");
     String::from_utf8_lossy(&r).into_owned()

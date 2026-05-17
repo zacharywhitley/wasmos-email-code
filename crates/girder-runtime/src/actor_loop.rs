@@ -24,17 +24,23 @@ pub async fn run_incarnation(
     inbox: &mut MailboxReceiver,
 ) -> Termination {
     let mut instance = match TurnActorInstance::spawn(
-        engine, component, name, incarnation, init_args, limits, routing,
+        engine,
+        component,
+        name,
+        incarnation,
+        init_args,
+        limits,
+        routing,
     )
     .await
     {
-            Ok(i) => i,
-            Err(e) => {
-                let class = classify_failure(&e, false);
-                tracing::error!(actor = %name, "spawn/init failed: {e:#}");
-                return Termination::Failed(class);
-            }
-        };
+        Ok(i) => i,
+        Err(e) => {
+            let class = classify_failure(&e, false);
+            tracing::error!(actor = %name, "spawn/init failed: {e:#}");
+            return Termination::Failed(class);
+        }
+    };
     tracing::debug!(actor = %name, ?incarnation, "READY");
 
     while let Some(env) = inbox.recv().await {

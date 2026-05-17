@@ -46,7 +46,9 @@ async fn main() {
     }
     let (data, reference) = dataset();
     let chunk = N_U64 / TASKS; // u64s per task
-    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
     let actors = (2 * cores).max(2);
     println!(
         "dataset {} MiB, {TASKS} tasks, {actors} actors/path",
@@ -127,7 +129,11 @@ async fn main() {
     let zero_copy = sir_bulk_bytes == 0 && copy_bulk_bytes >= data.len();
     println!(
         "  correctness: {}   zero-copy: SIR moved 0 vs COPY moved whole dataset",
-        if correct { "ok (both == serial reference)" } else { "FAIL" }
+        if correct {
+            "ok (both == serial reference)"
+        } else {
+            "FAIL"
+        }
     );
     println!(
         "  verdict : {}",

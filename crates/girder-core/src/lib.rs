@@ -325,8 +325,14 @@ mod tests {
     #[test]
     fn stale_reference_is_inequality_of_incarnation_not_name() {
         let name = ActorName::new("worker-1");
-        let live = ActorRef { name: name.clone(), incarnation: IncarnationId(1) };
-        let stale = ActorRef { name: name.clone(), incarnation: IncarnationId(2) };
+        let live = ActorRef {
+            name: name.clone(),
+            incarnation: IncarnationId(1),
+        };
+        let stale = ActorRef {
+            name: name.clone(),
+            incarnation: IncarnationId(2),
+        };
         // Same name, different incarnation → not equal → host rejects as stale.
         assert_ne!(live, stale);
         assert_eq!(live.name, stale.name);
