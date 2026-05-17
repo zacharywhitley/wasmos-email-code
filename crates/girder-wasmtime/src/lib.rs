@@ -1268,3 +1268,139 @@ impl RawTvmActorInstance {
         self.store.data().mem_tripped
     }
 }
+
+// ---------------------------------------------------------------------------
+// S6-C engine-config build experiment (spike S6 D2; "uncertain outcome is
+// what makes it an experiment"). Question: can ONE wasmtime Config satisfy
+// both Girder's needs (epoch interruption §7.4, threads/shared-mem for SIR,
+// on-demand + pooling) AND tvm-wasm imported-region needs (memory_may_move
+// (false), multi-memory, custom-page-sizes) — so imported-memory TRUE
+// zero-copy works while SIR and §7.4 preemption survive — or is a SEPARATE
+// engine required for S6-C actors? This module *runs* it and records the
+// empirical truth (see docs/S6-tvm-fast-path.md for the conclusion).
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod s6c_engine_config_experiment {
+    use wasmtime::{Config, Engine, Linker, Memory, MemoryType, Module, SharedMemory, Store, Trap};
+
+    /// Girder's `build_with` config + the tvm imported-region additions.
+    fn merged_config(pooled: bool) -> Config {
+        let mut c = Config::new();
+        // Girder (build_with):
+        c.epoch_interruption(true);
+        c.memory_init_cow(true);
+        c.wasm_threads(true);
+        c.shared_memory(true);
+        // tvm-wasm imported_region_engine_config():
+        c.wasm_multi_memory(true);
+        c.memory_may_move(false);
+        c.wasm_custom_page_sizes(true);
+        if pooled {
+            let mut p = wasmtime::PoolingAllocationConfig::new();
+            p.total_core_instances(64);
+            p.total_memories(128);
+            p.total_tables(64);
+            p.total_stacks(64);
+            p.max_memory_size(8 << 20);
+            c.allocation_strategy(wasmtime::InstanceAllocationStrategy::Pooling(p));
+        }
+        c
+    }
+
+    // P1: does the merged Config even build an Engine? (on-demand + pooled)
+    #[test]
+    fn p1_merged_config_builds() {
+        Engine::new(&merged_config(false)).expect("on-demand merged engine");
+        Engine::new(&merged_config(true)).expect("pooled merged engine");
+    }
+
+    // P2: SIR coexistence — under memory_may_move(false), can we still make a
+    // GROWABLE shared memory (SIR: MemoryType::shared(1, 65536), max≫min) AND
+    // a bounded imported memory (ImportedRegion: max==min) in the same store?
+    #[test]
+    fn p2_sir_growable_shared_and_bounded_coexist() {
+        let engine = Engine::new(&merged_config(false)).unwrap();
+        // SIR makes its shared region via `SharedMemory::new` (exactly as
+        // `GirderEngine::create_region` does), not `Memory::new`.
+        let sir = SharedMemory::new(&engine, MemoryType::shared(1, 65536));
+        assert!(
+            sir.is_ok(),
+            "SIR-style growable shared memory must still build under \
+             memory_may_move(false): {sir:?}"
+        );
+        let mut store = Store::new(&engine, ());
+        let bounded = Memory::new(&mut store, MemoryType::new(4, Some(4)));
+        assert!(
+            bounded.is_ok(),
+            "ImportedRegion-style bounded memory must build: {bounded:?}"
+        );
+    }
+
+    // P3: imported-memory TRUE zero-copy — guest writes the imported memory
+    // directly; host reads the SAME Memory's bytes with NO copy call.
+    #[test]
+    fn p3_imported_memory_is_zero_copy() {
+        let engine = Engine::new(&merged_config(false)).unwrap();
+        let mut store = Store::new(&engine, ());
+        // epoch_interruption(true) ⇒ default deadline is 0 (instant trap);
+        // Girder sets a per-store deadline in spawn. Set it far out here so
+        // the trivial `poke` is not preempted (P4 covers preemption).
+        store.set_epoch_deadline(u64::MAX);
+        let mem = Memory::new(&mut store, MemoryType::new(1, Some(1))).unwrap();
+        let module = Module::new(
+            &engine,
+            r#"(module
+                 (import "tvm" "region" (memory 1))
+                 (func (export "poke") (param i32 i32)
+                   (i32.store8 (local.get 0) (local.get 1))))"#,
+        )
+        .unwrap();
+        let mut linker = Linker::new(&engine);
+        linker.define(&store, "tvm", "region", mem).unwrap();
+        let inst = linker.instantiate(&mut store, &module).unwrap();
+        let poke = inst
+            .get_typed_func::<(i32, i32), ()>(&mut store, "poke")
+            .unwrap();
+        poke.call(&mut store, (7, 0x5A)).unwrap();
+        // Host reads the imported Memory directly — no read()/copy call.
+        assert_eq!(
+            mem.data(&store)[7],
+            0x5A,
+            "host must see the guest's write in-place (zero-copy)"
+        );
+    }
+
+    // P4: §7.4 preemption must SURVIVE memory_may_move(false). An infinite
+    // guest loop under an epoch deadline must still trap Interrupt.
+    #[test]
+    fn p4_epoch_preemption_still_fires() {
+        let engine = Engine::new(&merged_config(false)).unwrap();
+        let module = Module::new(
+            &engine,
+            r#"(module (func (export "spin") (loop $l (br $l))))"#,
+        )
+        .unwrap();
+        let mut store = Store::new(&engine, ());
+        store.set_epoch_deadline(1);
+        // Background advance (mirrors Girder's Ticker).
+        let e2 = engine.clone();
+        let h = std::thread::spawn(move || {
+            for _ in 0..50 {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                e2.increment_epoch();
+            }
+        });
+        let inst = Linker::new(&engine)
+            .instantiate(&mut store, &module)
+            .unwrap();
+        let spin = inst.get_typed_func::<(), ()>(&mut store, "spin").unwrap();
+        let err = spin
+            .call(&mut store, ())
+            .expect_err("spin must be preempted");
+        let _ = h.join();
+        assert!(
+            matches!(err.downcast_ref::<Trap>(), Some(Trap::Interrupt)),
+            "epoch interruption must still fire under memory_may_move(false), got: {err:?}"
+        );
+    }
+}

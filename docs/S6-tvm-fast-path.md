@@ -39,25 +39,42 @@ variant of the component `tvm-actor` world.
 | D3 | **Perf is asserted by tvm-wasm's own benches, not re-measured in Girder CI.** Phase-4's gate asserts *correctness* of the region-to-region path under the runtime/supervisor; the copy-count win is cited from `docs/fast-paths.md`. | Project stance (§18): integration tests hold correctness; `examples/` + upstream benches hold perf. Re-measuring copies in CI is flaky and duplicative. |
 | D4 | **When S6-B/C is promoted it reuses SIR's machinery**, not the component path: a `SirActorInstance`-parallel core-module instance, `Module` (compile-once cache already exists), a `run_sir`-style supervised loop, a custom export ABI (SIR's is `handle(off_i64,count_i64)->i64`), `i32` tvm error codes (already defined in `raw_linker.rs`: 0 ok … 9 other). | The trusted core-module lane already exists for SIR; the raw tvm actor is the same shape with `add_raw_imports` instead of an imported shared memory. Don't invent a parallel mechanism. |
 
-## The deferred fork's open question (why S6-B/C needs its own spike)
+## Status of the fork
 
+**S6-B (raw imports) — BUILT & gated** (T1 phase 5, commit `a1a37b4`): a
+trusted core-module flavor parallel to SIR; no engine-config change was
+needed (raw imports are plain `func_wrap`). See IMPLEMENTATION.md.
+
+**S6-C (imported-memory true zero-copy) — engine-config question RESOLVED
+by experiment.** This was the one open question:
 `imported_region_engine_config()` sets `wasm_multi_memory(true)`,
 `memory_init_cow(true)`, `wasm_custom_page_sizes(true)`, and crucially
-**`memory_may_move(false)`** (lets the JIT hoist the memory base pointer —
-the zero-copy enabler). Girder's `GirderEngine` already runs
-`wasm_multi_memory` + `threads` + `SharedMemory` (for SIR §13.3), the
-**pooling allocator** (A4), and **epoch interruption** (§7.4). Whether
-`memory_may_move(false)` + custom page sizes compose with Girder's pooling
-allocator and epoch model — or force a *separate engine* for tvm-raw actors
-(as SIR-vs-component already nearly does) — is a **build-experiment
-question**, not answerable on paper. That is exactly why S6-B/C is a
-resolved-later spike, not a phase-4 task: building it hastily against an
-unverified engine-config interaction would risk the green core (the
-session's rule: *spike before big work, never commit shaky*).
+**`memory_may_move(false)`** (the JIT base-pointer-LICM enabler). Girder's
+`GirderEngine` already runs `threads` + `SharedMemory` (SIR §13.3), the
+pooling allocator (A4), and epoch interruption (§7.4). Whether these
+*compose in one engine* — or force a separate engine for S6-C actors — was
+explicitly a **build-experiment question, not answerable on paper.**
+
+The experiment was run (`girder-wasmtime` test module
+`s6c_engine_config_experiment`, 4 probes, committed as a regression test):
+
+| Probe | Result |
+|---|---|
+| **P1** merged Config (Girder + tvm imported-region) → `Engine::new` | ✅ builds, **on-demand and pooled** |
+| **P2** SIR growable `SharedMemory` (`shared(1,65536)`) + bounded imported `Memory` coexist under `memory_may_move(false)` | ✅ **no SIR breakage** |
+| **P3** imported-memory true zero-copy (guest writes; host reads the *same* `Memory` bytes, no copy call) | ✅ works |
+| **P4** §7.4 epoch preemption survives `memory_may_move(false)` (infinite loop still traps `Interrupt`) | ✅ **preemption intact** |
+
+**Conclusion: a single unified engine config is viable.** No separate
+engine, no SIR regression, preemption preserved. S6-C's blocker is gone;
+what remains is the *implementation* of an imported-memory zero-copy actor
+flavor (de-risked, not blocked) — a further gated increment, reusing the
+SIR-parallel machinery S6-B established.
 
 ## Deliberate omissions (forward-compatible, not gaps)
 
-No benchmark in CI, no core-module fixture, no `add_raw_imports` wiring,
-no engine-config change. Phase 4 (D1) is the next gated increment; S6-B/C
-is promoted only on a measured need, and gets its own resolution of the
-engine-config question first.
+S6-C's actor-flavor implementation (an `ImportedRegion`-backed core-module
+actor wired into Girder + its own gate) is not built here — the experiment
+proves it *feasible*; building it is the next increment. >4 GB composed
+regions stay heavy/`#[ignore]`-tier (tvm-wasm covers them directly);
+cross-actor-shared *raw* substrate still needs an upstream `add_raw_shared`.
