@@ -275,9 +275,11 @@ scope risk (component path vs core-module SIR path). Regression-clean: tests
 5/5, echo, M1, fairness, supervision all still PASS.
 
 **Honest M3 scoping (deferred, documented):**
-- *SIR supervision/restart/classification* — SIR actors are trusted compute;
-  the minimal loop reports a fatal error and ends (no restart). Folding SIR
-  into the §8 supervisor is post-MVP.
+- *~~SIR supervision/restart/classification~~ → **resolved in B2**.* SIR
+  actors are now `ONE_FOR_ONE`-supervised (`supervise_sir`): a trap is
+  classified (§8.4) and restarted from the spawn inputs; `Runtime::monitor`
+  works for them. (SIR `ResourceExhausted` accounting — its store has no
+  `ResourceLimiter` — remains a minor refinement.)
 - *Confined-fault* (§13.3 limitation 2) is **by construction**, not a code
   demo: Wasm memory isolation (wasmtime-enforced) bounds any rogue write to
   the region's own pages — it cannot reach host or another actor's private
@@ -706,6 +708,15 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
   classification for SIR). Fold SIR actors into the §8 supervisor + the §8.4
   taxonomy. **Gate:** a SIR actor that traps is restarted from its spawn
   spec; integration test.
+  **Status: ✅ DONE.** `run_sir_incarnation` now returns `Termination` +
+  `classify_failure`; `supervise_sir` mirrors the component supervisor
+  (`ONE_FOR_ONE`, restart-limit + backoff, registry rebind, `Restarted`/
+  `Down` monitors). `spawn_sir` registers a monitor channel and spawns the
+  supervisor. Gate met: `b2_sir_actor_is_supervised` (valid call OK →
+  out-of-bounds offset traps → supervised restart → restarted SIR serves).
+  Regression-clean: clippy `-D warnings`, 16 tests. *Minor refinement:* SIR
+  stores have no `ResourceLimiter`, so `mem_tripped=false` (SIR resource
+  accounting deferred — documented).
 - **B3 Polish.** UUIDv7 `IncarnationId` (the counter is *technically* fine —
   unique, opaque, non-memory-derived — so this is low-value tidiness, noted
   honestly); precompiled-artifact `ModuleRef::CompiledId` (currently errors).

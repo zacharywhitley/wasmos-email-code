@@ -18,7 +18,7 @@ use girder_core::{
     ActorName, ActorRef, CallError, CorrelationId, IncarnationId, Lane, Message, ModuleRef,
     MonitorEvent, SendError, SharedRegionId, SpawnSpec,
 };
-use girder_wasmtime::{ActorLimits, CapTable, GirderEngine, SharedRegion};
+use girder_wasmtime::{CapTable, GirderEngine, SharedRegion};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -109,7 +109,8 @@ impl Runtime {
     /// Spawn a trusted **core-module SIR actor** (§13.3) bound to `region`.
     /// Uniform on the call side: `call(name, _, payload)` where payload is
     /// 16 bytes `(offset_le_u64, count_le_u64)` and the reply is 8 bytes.
-    /// M3-minimal: no supervisor/restart for SIR actors (trusted compute).
+    /// B2: SIR actors are now `ONE_FOR_ONE`-supervised (restart from the
+    /// spawn inputs; `Runtime::monitor` works for them too).
     pub fn spawn_sir(
         &self,
         name: ActorName,
@@ -128,17 +129,21 @@ impl Runtime {
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
         self.registry.register(name.clone(), incarnation, mailbox);
-        let limits = ActorLimits {
-            max_memory_bytes: budgets.max_linear_memory_bytes as usize,
-            max_turn_slices: budgets.max_turn_slices,
-        };
-        tokio::spawn(sir::run_sir_incarnation(
+        let (mon_tx, _) = broadcast::channel(64);
+        self.monitors
+            .lock()
+            .unwrap()
+            .insert(name.clone(), mon_tx.clone());
+        tokio::spawn(sir::supervise_sir(
             self.engine.clone(),
             module,
             region,
             name.clone(),
+            budgets,
+            self.registry.clone(),
+            self.next_incarnation.clone(),
+            mon_tx,
             incarnation,
-            limits,
             rx,
         ));
         Ok(ActorRef { name, incarnation })

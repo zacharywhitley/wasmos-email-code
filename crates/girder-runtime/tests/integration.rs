@@ -562,3 +562,50 @@ async fn b1_loop_actor_request_reply_and_restart() {
         b"after"
     );
 }
+
+// --- B2: SIR actors are supervised (restart on trap) ---------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn b2_sir_actor_is_supervised() {
+    ensure_fixtures();
+    const N: usize = 4096;
+    let mut data = Vec::with_capacity(N * 8);
+    for i in 0..N as u64 {
+        data.extend_from_slice(&i.wrapping_mul(0x9E37_79B9_7F4A_7C15).to_le_bytes());
+    }
+    let rt = Runtime::new().unwrap();
+    let region = rt.create_region(&data).unwrap();
+    let budgets = Budgets {
+        restart_limit: 2,
+        ..Budgets::default()
+    };
+    rt.spawn_sir(ActorName::new("s"), &sir_wat(), region, budgets)
+        .unwrap();
+    let mut mon = rt.monitor(&ActorName::new("s")).unwrap();
+
+    let k = 1000u64;
+    let expected = (0..k).fold(0u64, |a, i| a ^ i.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let mut req = 0u64.to_le_bytes().to_vec();
+    req.extend_from_slice(&k.to_le_bytes());
+    let r = rt
+        .call(&ActorName::new("s"), "sir", req.clone())
+        .await
+        .unwrap();
+    assert_eq!(u64::from_le_bytes(r.try_into().unwrap()), expected);
+
+    // Out-of-bounds offset → wasm trap → classified → supervised restart.
+    let mut bad = 4_000_000_000u64.to_le_bytes().to_vec();
+    bad.extend_from_slice(&1u64.to_le_bytes());
+    let _ = rt.call(&ActorName::new("s"), "sir", bad).await;
+    match timeout(SLOW, mon.recv()).await.unwrap().unwrap() {
+        MonitorEvent::Restarted { old, new, .. } => assert_ne!(old, new),
+        e => panic!("expected SIR Restarted, got {e:?}"),
+    }
+
+    // The restarted SIR incarnation serves a valid call again.
+    let r2 = timeout(SLOW, rt.call(&ActorName::new("s"), "sir", req))
+        .await
+        .expect("post-restart SIR call timed out")
+        .expect("post-restart SIR call");
+    assert_eq!(u64::from_le_bytes(r2.try_into().unwrap()), expected);
+}
