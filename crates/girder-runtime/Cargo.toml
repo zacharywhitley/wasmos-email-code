@@ -13,6 +13,7 @@ repository.workspace = true
 [dependencies]
 girder-core = { workspace = true }
 girder-wasmtime = { workspace = true }
+girder-transport = { workspace = true }
 wasmtime = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

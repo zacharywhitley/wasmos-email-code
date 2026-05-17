@@ -658,3 +658,45 @@ async fn b3_precompiled_module_and_opaque_incarnations() {
     // An unknown CompiledId is a fail-fast error.
     assert!(rt.spawn(mk(ModuleRef::CompiledId(999_999), "p3")).is_err());
 }
+
+// --- C1: two nodes, request/reply over the loopback transport ------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn c1_two_nodes_request_reply_over_loopback() {
+    ensure_fixtures();
+    // Node B hosts an echo actor; node A does not have it locally.
+    let b = Runtime::new().unwrap();
+    b.spawn(spec(wasm("echo-actor", "echo_actor"), "svc", &[]))
+        .unwrap();
+    let a = Runtime::new().unwrap();
+    assert_ne!(a.node_id(), b.node_id(), "nodes have distinct ids");
+
+    // Link them; each end serves the peer's inbound requests.
+    let (ea, eb) = girder_runtime::loopback();
+    a.connect(b.node_id(), ea);
+    b.connect(a.node_id(), eb);
+
+    // A → B by (NodeId, ActorName). B resolves "svc" through its *ordinary*
+    // local registry (§5.3 unchanged); the WireMsg is really serialized.
+    let r = a
+        .call_remote(b.node_id(), "svc", "m", b"ping".to_vec())
+        .await
+        .expect("remote call");
+    assert_eq!(r, b"ping", "cross-node request/reply must round-trip");
+
+    // A remote error (no such actor on B) propagates to the caller.
+    assert!(
+        a.call_remote(b.node_id(), "nope", "m", b"x".to_vec())
+            .await
+            .is_err(),
+        "unknown remote actor must surface as an error"
+    );
+
+    // An unknown peer is a fail-fast error (not a hang).
+    assert!(
+        a.call_remote(girder_runtime::NodeId(0xDEAD), "svc", "m", b"x".to_vec())
+            .await
+            .is_err(),
+        "unknown peer must error"
+    );
+}

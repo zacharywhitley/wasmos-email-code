@@ -740,8 +740,21 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
   QUIC. **Gate:** two nodes exchange request/reply over TCP; integration
   test; the `ActorName`/incarnation indirection (already designed for this,
   §12) needs no redesign.
-  **Status: 🟡 spike S4 RESOLVED; implementation deliberately deferred**
-  (multi-session subsystem — not attempted-and-broken; see rationale).
+  **Status: 🟢 Phase 1 (loopback) DONE & gated; Phase 2 (TCP) next.**
+  New leaf crate `girder-transport` (serde + postcard; `girder-core`
+  untouched). `WireMsg`/`WireReply` postcard frames; `loopback()` duplex
+  exercises real (de)serialization in-process. `Runtime` gained an opaque
+  `NodeId`, `connect(peer, end)` (spawns a server routing inbound frames
+  through the *unchanged* local registry, one sub-task per request) and
+  `call_remote(peer, name, mt, payload)`. Local `ActorName`/§5.3 semantics
+  unchanged — cross-node address is `(NodeId, ActorName)`, resolved
+  node-side locally (no core redesign, §12). Gate met:
+  `c1_two_nodes_request_reply_over_loopback` (distinct node ids; A→B
+  round-trip with real serialization; remote-error propagation;
+  unknown-peer fail-fast). Regression-clean: clippy `-D warnings`, full
+  local CI ALL GREEN (3 core + 2 unit + 13 integration + 1 transport + 6
+  demos). **Phase 2 = TCP** (`tokio::net`, length+request-id framed,
+  reply demux), **Phase 3 = QUIC**, behind the same seam — next.
 
   **S4 resolution (concrete decisions):**
   - *Node identity.* `NodeId` = opaque random `u128` (same construction as

@@ -6,6 +6,7 @@ members = [
     "crates/girder-wasmtime",
     "crates/girder-runtime",
     "crates/girder-cli",
+    "crates/girder-transport",
 ]
 # Guest fixtures target wasm and use cargo-component; kept out of the host
 # workspace so `cargo build --workspace` never builds them with the host
@@ -35,9 +36,14 @@ wasmtime = { version = "~44.0.1", default-features = false, features = [
 ] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tracing = "0.1"
+# C1 distributed transport (§12.2 / spike S4): leaf crate, serde + postcard
+# only. `girder-core` stays dependency-free (WireMsg is transport-local).
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["use-std"] }
 girder-core = { path = "crates/girder-core" }
 girder-wasmtime = { path = "crates/girder-wasmtime" }
 girder-runtime = { path = "crates/girder-runtime" }
+girder-transport = { path = "crates/girder-transport" }
 
 [profile.release]
 lto = "thin"

@@ -11,6 +11,9 @@ mod registry;
 mod sir;
 mod supervisor;
 
+/// C1 transport types surfaced in `Runtime`'s public API (`connect` /
+/// `call_remote` / `node_id`) so callers need not depend on the crate.
+pub use girder_transport::{loopback, LoopbackEnd, NodeId};
 pub use mailbox::{Envelope, Mailbox, MailboxReceiver};
 pub use registry::Registry;
 
@@ -18,6 +21,7 @@ use girder_core::{
     ActorName, ActorRef, CallError, CorrelationId, IncarnationId, Lane, Message, ModuleRef,
     MonitorEvent, SendError, SharedRegionId, SpawnSpec,
 };
+use girder_transport::{decode, encode, WireMsg, WireReply};
 use girder_wasmtime::{CapTable, GirderEngine, SharedRegion};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,6 +48,11 @@ pub struct Runtime {
     cap_table: Arc<Mutex<CapTable>>,
     /// Sink for guest-initiated `call`s (§9); serviced by the router task.
     router_tx: girder_wasmtime::RouteTx,
+    /// C1: this node's opaque identity, and connected peers by `NodeId`.
+    /// Local `ActorName`/§5.3 semantics are unchanged; cross-node address is
+    /// `(NodeId, ActorName)`, resolved node-side via the ordinary registry.
+    node_id: NodeId,
+    peers: Arc<Mutex<HashMap<u128, LoopbackEnd>>>,
 }
 
 impl Runtime {
@@ -99,7 +108,73 @@ impl Runtime {
             cap_mode,
             cap_table: Arc::new(Mutex::new(CapTable::default())),
             router_tx,
+            node_id: fresh_node_id(),
+            peers: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    /// This node's opaque identity (C1).
+    pub fn node_id(&self) -> NodeId {
+        self.node_id
+    }
+
+    /// Link this node to `peer` over `end` (phase 1: in-process loopback).
+    /// Spawns a server that routes inbound requests through the *local*
+    /// registry (`self.call`) — local `ActorName` semantics unchanged — and
+    /// frames the reply back; one sub-task per request so a slow callee
+    /// never stalls the link.
+    pub fn connect(&self, peer: NodeId, end: LoopbackEnd) {
+        self.peers.lock().unwrap().insert(peer.0, end.clone());
+        let rt = self.clone();
+        tokio::spawn(async move {
+            while let Some((frame, reply_tx)) = end.serve_next().await {
+                let rt = rt.clone();
+                tokio::spawn(async move {
+                    let wire: WireReply = match decode::<WireMsg>(&frame) {
+                        Ok(m) => rt
+                            .call(&ActorName::new(m.to), &m.message_type, m.payload)
+                            .await
+                            .map_err(|e| e.to_string()),
+                        Err(e) => Err(e.to_string()),
+                    };
+                    let _ = reply_tx.send(encode(&wire));
+                });
+            }
+        });
+    }
+
+    /// Request/reply to an actor on `peer` (C1). The destination node is the
+    /// connection; `name` is resolved *locally on the peer*. Serialization is
+    /// real even on loopback.
+    pub async fn call_remote(
+        &self,
+        peer: NodeId,
+        name: &str,
+        message_type: &str,
+        payload: Vec<u8>,
+    ) -> Result<Vec<u8>, CallError> {
+        let end = self
+            .peers
+            .lock()
+            .unwrap()
+            .get(&peer.0)
+            .cloned()
+            .ok_or(CallError::NoSuchActor)?;
+        let frame = encode(&WireMsg {
+            to: name.to_string(),
+            message_type: message_type.to_string(),
+            payload,
+            correlation: 0,
+        });
+        let reply = end
+            .request(frame)
+            .await
+            .map_err(|e| CallError::CalleeFailed(format!("transport: {e}")))?;
+        match decode::<WireReply>(&reply) {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(s)) => Err(CallError::CalleeFailed(s)),
+            Err(e) => Err(CallError::CalleeFailed(format!("transport: {e}"))),
+        }
     }
 
     /// Create a Shared Immutable Region from a dataset (§13.3): the bytes are
@@ -340,6 +415,17 @@ fn splitmix64(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^ (x >> 31)
+}
+
+/// C1: a fresh opaque `NodeId`. A process-wide counter through `splitmix64`
+/// → unique per `Runtime` in this process (enough for phase-1 in-process
+/// loopback; cross-process node identity is a phase-2/TCP concern).
+fn fresh_node_id() -> NodeId {
+    static NODE_SEQ: AtomicU64 = AtomicU64::new(1);
+    let n = NODE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let lo = splitmix64(n);
+    let hi = splitmix64(n ^ 0xD1B5_4A32_D192_ED03);
+    NodeId(((hi as u128) << 64) | (lo as u128))
 }
 
 /// Services guest-initiated `call`s (§9). One sub-task per request so a slow

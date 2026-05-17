@@ -1,0 +1,14 @@
+# girder-transport: C1 distributed transport (§12.2 / spike S4). Leaf crate —
+# serde + postcard + tokio only; `girder-core` stays dependency-free because
+# `WireMsg` is transport-local (the runtime converts).
+[package]
+name = "girder-transport"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+postcard = { workspace = true }
+tokio = { workspace = true }
