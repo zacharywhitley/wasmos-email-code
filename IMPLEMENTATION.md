@@ -621,14 +621,27 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
   exact gate, and pre-empt likely Linux/slow-runner deltas (cargo-component
   install time; the timing tests are already slow-runner-safe). **Gate:** one
   green CI run on a remote (the push itself is the operator's step).
-  **Status: 🟡 partially done.** `scripts/ci-local.sh` delivered and
-  dogfooded end-to-end (fmt-check, clippy `-D warnings`, fixtures, 12 tests,
-  6 demos → ALL GREEN) — "green here ⇒ green on a runner". The push was made;
-  the run (`gh run 25980193129`) **could not start: GitHub billing block**
-  ("recent account payments have failed / spending limit") — *not* a code or
-  workflow defect (the YAML parsed; the job was created, never started). The
-  green-on-runner gate is blocked on org billing (`tegmentum`), an operator
-  action outside the repo; everything reproducible without a runner is green.
+  **Status: 🟡 partially done; one landmine fixed.** `scripts/ci-local.sh`
+  delivered and dogfooded end-to-end (now 19 integration + 4 engine-config
+  + core/transport tests, 6 demos → ALL GREEN) — "green here ⇒ green on a
+  runner". The push was made; the run (`gh run 25980193129`) **could not
+  start: GitHub billing block** ("recent account payments have failed /
+  spending limit") — *not* a code or workflow defect. Blocked on org
+  billing (`tegmentum`), an operator action outside the repo.
+  **Landmine fixed (this revision):** the T1 `tvm-wasmtime` *path*
+  dependency (`../../../tvm-wasm/...`) would have failed `ci.yml` on a
+  fresh runner *independent of billing* — a runner checks out `girder`
+  alone, so cargo could not resolve the sibling. `ci.yml` now does a
+  **dual checkout** (girder + `tegmentum/tvm-wasm` as a sibling, matching
+  the local layout), `working-directory: girder` defaults, cache scoped to
+  `girder`, and its fixture list re-synced with `ci-local.sh` (incl.
+  `tvm-actor`). `ci-local.sh` gained a sibling-presence guard (clear error
+  on a girder-only checkout). **New operator prerequisite (honest,
+  layered on the billing block):** tvm-wasm is private, so the operator
+  must add a read-only `TVM_WASM_PAT` secret (fine-grained PAT / deploy
+  key) for the cross-repo checkout — documented in `ci.yml`. The
+  green-on-runner gate now needs *both* org billing cleared *and* that
+  secret; everything reproducible without a runner stays green.
 - **A2 Incarnation-scoped capability ownership.** Debt vs §5.2/§8.5: caps are
   name-scoped, so they survive an owner restart (a delegated cap should die).
   **Spike S3:** a name→incarnation resolver across the wasmtime↔runtime

@@ -12,8 +12,34 @@ env:
 jobs:
   build-test-gate:
     runs-on: ubuntu-latest
+    # All script steps run inside the `girder` checkout; the sibling
+    # `tvm-wasm` checkout below makes the `tvm-wasmtime` path dependency
+    # (`../../../tvm-wasm/...`, T1 / spike S5) resolvable on a fresh runner —
+    # without this the job fails at cargo-metadata, before any gate.
+    defaults:
+      run:
+        working-directory: girder
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout girder
+        uses: actions/checkout@v4
+        with:
+          path: girder
+
+      # The path dep points at a sibling `tvm-wasm/`. tvm-wasm is a PRIVATE
+      # repo, so the default GITHUB_TOKEN cannot read it — the OPERATOR must
+      # add a read-only token/deploy-key for `tegmentum/tvm-wasm` as the
+      # `TVM_WASM_PAT` secret (fine-grained PAT, Contents: read, or a deploy
+      # key). This is an operator prerequisite, layered on top of the
+      # pre-existing org-billing block (see IMPLEMENTATION.md A1). Without
+      # the secret this step fails with a clear auth error, not a confusing
+      # path error.
+      - name: Checkout tvm-wasm (sibling — for the path dependency)
+        uses: actions/checkout@v4
+        with:
+          repository: tegmentum/tvm-wasm
+          ref: main
+          token: ${{ secrets.TVM_WASM_PAT }}
+          path: tvm-wasm
 
       - name: Toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -21,9 +47,14 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown, wasm32-wasip2
 
-      # Caches the (large) wasmtime/cranelift build between runs.
+      # Caches the (large) wasmtime/cranelift build between runs. Scoped to
+      # the girder workspace (the sibling tvm-wasm is a path dep of it).
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: girder
 
+      # `--all` recurses into the tvm-wasm path dep; tvm-wasm is kept
+      # rustfmt-clean in its own repo so this mirrors scripts/ci-local.sh.
       - name: Format
         run: cargo fmt --all -- --check
 
@@ -35,17 +66,20 @@ jobs:
 
       # Guest fixtures are standalone (excluded from the host workspace) and
       # target wasm32-unknown-unknown so they import no wasi:* (DESIGN.md §11).
-      # Built BEFORE the test suite — the integration tests use them.
+      # Built BEFORE the test suite — the integration tests use them. List
+      # MUST match scripts/ci-local.sh (the .wat SIR/raw-tvm fixtures need
+      # no build).
       - name: Build fixtures
         run: |
-          for f in echo-actor compute-actor faulty-actor reduce-actor caller-actor caps-actor loop-echo; do
+          for f in echo-actor compute-actor faulty-actor reduce-actor caller-actor caps-actor loop-echo tvm-actor; do
             cargo component build \
               --manifest-path "fixtures/$f/Cargo.toml" \
               --target wasm32-unknown-unknown
           done
 
       # Authoritative correctness gate: the integration suite asserts every
-      # §18 behaviour deterministically (crates/girder-runtime/tests).
+      # §18 behaviour deterministically (crates/girder-runtime/tests) plus
+      # the girder-wasmtime unit tests (incl. the S6-C engine-config probes).
       - name: Test suite
         run: cargo test --workspace
 

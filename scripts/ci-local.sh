@@ -8,6 +8,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# girder-wasmtime has a path dep on a sibling `tvm-wasm` checkout (T1 /
+# spike S5; cadence coupling accepted, DESIGN v0.9 §11). Fail early with a
+# clear message instead of a cryptic cargo path error on a girder-only
+# checkout. CI replicates this layout via a dual checkout (ci.yml).
+if [ ! -d "../tvm-wasm/crates/tvm-wasmtime" ]; then
+  echo "ERROR: sibling tvm-wasm checkout not found at ../tvm-wasm" >&2
+  echo "  girder-wasmtime depends on ../../../tvm-wasm/crates/tvm-wasmtime." >&2
+  echo "  Clone tegmentum/tvm-wasm next to this repo (../tvm-wasm)." >&2
+  exit 1
+fi
+
 echo "==> fmt --check"
 # `--all` recurses into the tvm-wasm path dep (T1 / spike S5); tvm-wasm is
 # kept rustfmt-clean in its own repo so this mirrors ci.yml exactly.
