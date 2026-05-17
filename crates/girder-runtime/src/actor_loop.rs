@@ -9,7 +9,7 @@ use crate::mailbox::{Envelope, MailboxReceiver};
 use girder_core::{ActorName, CallError, ExecMode, IncarnationId, Termination};
 use girder_wasmtime::{
     classify_failure, wit_message, ActorLimits, GirderEngine, LoopActorInstance, LoopMsg,
-    RoutingCtx, TurnActorInstance, TurnOutcome,
+    RoutingCtx, SharedTvmHost, TurnActorInstance, TurnOutcome, TvmTurnActorInstance,
 };
 use wasmtime::component::Component;
 
@@ -23,6 +23,7 @@ pub async fn run_incarnation(
     limits: ActorLimits,
     routing: RoutingCtx,
     exec_mode: ExecMode,
+    tvm: SharedTvmHost,
     inbox: MailboxReceiver,
 ) -> Termination {
     match exec_mode {
@@ -48,6 +49,20 @@ pub async fn run_incarnation(
                 init_args,
                 limits,
                 routing,
+                inbox,
+            )
+            .await
+        }
+        ExecMode::Tvm => {
+            run_tvm(
+                engine,
+                component,
+                name,
+                incarnation,
+                init_args,
+                limits,
+                routing,
+                tvm,
                 inbox,
             )
             .await
@@ -113,6 +128,72 @@ async fn run_turn(
         }
     }
     Termination::Completed // mailbox closed → no more work
+}
+
+/// T1 (spike S5): identical to [`run_turn`] but on the `tvm-actor` world,
+/// with the runtime's shared tvm substrate injected. Same per-turn lifecycle,
+/// reply correlation, and failure classification — the actor model is
+/// unchanged; only the host import surface grew.
+#[allow(clippy::too_many_arguments)]
+async fn run_tvm(
+    engine: &GirderEngine,
+    component: &Component,
+    name: &ActorName,
+    incarnation: IncarnationId,
+    init_args: &[u8],
+    limits: ActorLimits,
+    routing: RoutingCtx,
+    tvm: SharedTvmHost,
+    mut inbox: MailboxReceiver,
+) -> Termination {
+    let mut instance = match TvmTurnActorInstance::spawn(
+        engine,
+        component,
+        name,
+        incarnation,
+        init_args,
+        limits,
+        routing,
+        tvm,
+    )
+    .await
+    {
+        Ok(i) => i,
+        Err(e) => {
+            let class = classify_failure(&e, false);
+            tracing::error!(actor = %name, "tvm spawn/init failed: {e:#}");
+            return Termination::Failed(class);
+        }
+    };
+    tracing::debug!(actor = %name, ?incarnation, "READY (tvm)");
+
+    while let Some(env) = inbox.recv().await {
+        let Envelope { message, reply } = env;
+        let wit = wit_message(message); // moved, not deep-copied
+        match instance.handle(wit).await {
+            Ok(TurnOutcome::Reply(bytes)) => {
+                if let Some(reply) = reply {
+                    let _ = reply.send(Ok(bytes));
+                }
+            }
+            Ok(TurnOutcome::ActorError(msg)) => {
+                if let Some(reply) = reply {
+                    let _ = reply.send(Err(CallError::CalleeFailed(msg)));
+                } else {
+                    tracing::warn!(actor = %name, "actor-error (fire-and-forget): {msg}");
+                }
+            }
+            Err(e) => {
+                let class = classify_failure(&e, instance.mem_tripped());
+                if let Some(reply) = reply {
+                    let _ = reply.send(Err(CallError::CalleeFailed(format!("{class}"))));
+                }
+                tracing::warn!(actor = %name, ?incarnation, "fatal: {class}");
+                return Termination::Failed(class);
+            }
+        }
+    }
+    Termination::Completed
 }
 
 #[allow(clippy::too_many_arguments)]

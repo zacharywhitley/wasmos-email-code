@@ -261,6 +261,11 @@ pub enum ActorFlavor {
 pub enum ExecMode {
     Turn,
     Loop,
+    /// T1 (spike S5 / DESIGN v0.9 §11): a turn-actor (same `init`/`handle`
+    /// contract) on the `tvm-actor` world — additionally imports the tvm-wasm
+    /// memory substrate. Parallel to `Loop` (B1): a new world selected here,
+    /// not a SpawnSpec-shape change.
+    Tvm,
 }
 
 /// Reference to a pre-compiled module/component. Compiled once and shared

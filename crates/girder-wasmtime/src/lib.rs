@@ -51,6 +51,35 @@ pub mod bind_loop {
     });
 }
 
+/// T1 (spike S5 / DESIGN v0.9 §11): the `tvm-actor` world — a turn-actor
+/// (same `init`/`handle` contract) that ALSO imports the tvm-wasm memory
+/// substrate (`tvm:memory/{manager,bytes}`). Girder's `host`/`types` are
+/// reused via `with` (single `Host` impl, like B1); the tvm interfaces are
+/// reused from `tvm_wasmtime::bindings` and provided by
+/// `tvm_wasmtime::add_shared_to_linker` — no duplicate trait impls. WIT path
+/// `wit-tvm/` carries the composed world + deps (girder-actor symlinked to
+/// the canonical contract, tvm-memory vendored from tvm-wasm).
+pub mod bind_tvm {
+    wasmtime::component::bindgen!({
+        world: "tvm-actor",
+        path: "../../wit-tvm",
+        imports: { default: async },
+        exports: { default: async },
+        require_store_data_send: true,
+        with: {
+            "girder:actor/types": crate::bind::girder::actor::types,
+            "girder:actor/host": crate::bind::girder::actor::host,
+            "tvm:memory/types": tvm_wasmtime::bindings::tvm::memory::types,
+            "tvm:memory/manager": tvm_wasmtime::bindings::tvm::memory::manager,
+            "tvm:memory/bytes": tvm_wasmtime::bindings::tvm::memory::bytes,
+        },
+    });
+}
+
+/// T1: re-exported so `girder-runtime` (which depends on this crate, not
+/// tvm-wasmtime directly) can own/clone the shared substrate.
+pub use tvm_wasmtime::SharedTvmHost;
+
 use bind::girder::actor::types as wit;
 
 /// Per-actor enforcement limits (§13.2 / §7.4), derived from `Budgets`.
@@ -237,6 +266,11 @@ pub struct HostState {
     loop_rx: Option<tokio::sync::mpsc::Receiver<LoopMsg>>,
     pending: HashMap<u64, LoopReply>,
     next_corr: u64,
+    /// T1 (spike S5): the tvm-wasm memory substrate. Cloned from the
+    /// runtime's single `SharedTvmHost` for tvm-flavored actors (cross-actor
+    /// shared regions — the point of `SharedTvmHost`); a fresh harmless
+    /// default for every other actor (they never import `tvm:memory`).
+    tvm: tvm_wasmtime::SharedTvmHost,
 }
 
 /// Where a loop-actor's reply goes (the original caller's oneshot).
@@ -264,6 +298,7 @@ impl HostState {
             loop_rx: None,
             pending: HashMap::new(),
             next_corr: 1,
+            tvm: tvm_wasmtime::SharedTvmHost::new(),
         }
     }
 
@@ -272,10 +307,26 @@ impl HostState {
         self
     }
 
+    /// T1: install the runtime's shared tvm substrate (tvm-flavored actors
+    /// only). Sharing one `SharedTvmHost` across actors is what makes a
+    /// region written by one actor visible to another.
+    pub fn with_tvm(mut self, tvm: tvm_wasmtime::SharedTvmHost) -> Self {
+        self.tvm = tvm;
+        self
+    }
+
     /// Loop-actor only: install the bridged inbox (B1).
     pub fn with_loop_inbox(mut self, rx: tokio::sync::mpsc::Receiver<LoopMsg>) -> Self {
         self.loop_rx = Some(rx);
         self
+    }
+}
+
+/// T1: lets `tvm_wasmtime::add_shared_to_linker::<HostState>` project the
+/// store data to the shared tvm substrate.
+impl AsMut<tvm_wasmtime::SharedTvmHost> for HostState {
+    fn as_mut(&mut self) -> &mut tvm_wasmtime::SharedTvmHost {
+        &mut self.tvm
     }
 }
 
@@ -684,6 +735,10 @@ impl GirderEngine {
             &mut linker,
             |s: &mut HostState| s,
         )?;
+        // T1 (spike S5): the tvm-wasm substrate on the SAME shared linker.
+        // Harmless for turn/loop actors — a component only binds the imports
+        // it declares; only tvm-flavored actors import `tvm:memory`.
+        tvm_wasmtime::add_shared_to_linker(&mut linker)?;
         Ok(linker)
     }
 }
@@ -749,6 +804,70 @@ impl TurnActorInstance {
     }
 
     /// Whether the linear-memory budget was hit (for failure classification).
+    pub fn mem_tripped(&self) -> bool {
+        self.store.data().mem_tripped
+    }
+}
+
+/// T1 (spike S5): one instantiated **tvm-flavored** turn actor. Identical
+/// lifecycle/contract to [`TurnActorInstance`] (init → handle, host-correlated
+/// reply, per-turn deadline) — the only difference is the `tvm-actor` world
+/// (extra `tvm:memory` imports) and the injected shared substrate.
+pub struct TvmTurnActorInstance {
+    store: Store<HostState>,
+    bindings: bind_tvm::TvmActor,
+}
+
+impl TvmTurnActorInstance {
+    #[allow(clippy::too_many_arguments)]
+    pub async fn spawn(
+        engine: &GirderEngine,
+        component: &Component,
+        name: &ActorName,
+        incarnation: IncarnationId,
+        init_args: &[u8],
+        limits: ActorLimits,
+        routing: RoutingCtx,
+        tvm: tvm_wasmtime::SharedTvmHost,
+    ) -> wasmtime::Result<Self> {
+        let linker = engine.linker()?; // same shared linker (girder + tvm)
+        let mut store = Store::new(
+            &engine.engine,
+            HostState::new(name, incarnation, limits)
+                .with_routing(routing)
+                .with_tvm(tvm),
+        );
+        store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
+        if engine.preempt {
+            store.set_epoch_deadline(EPOCH_SLICE);
+            store.epoch_deadline_callback(|mut ctx| {
+                let hs = ctx.data_mut();
+                hs.turn_slices += 1;
+                if hs.turn_slices <= hs.max_turn_slices {
+                    Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
+                } else {
+                    Err(wasmtime::Error::msg("girder: per-turn deadline exceeded"))
+                }
+            });
+        }
+        let bindings =
+            bind_tvm::TvmActor::instantiate_async(&mut store, component, &linker).await?;
+        bindings
+            .call_init(&mut store, init_args)
+            .await?
+            .map_err(|e| wasmtime::Error::msg(format!("init failed: {e:?}")))?;
+        Ok(Self { store, bindings })
+    }
+
+    /// One turn (same semantics as [`TurnActorInstance::handle`]).
+    pub async fn handle(&mut self, msg: wit::Message) -> wasmtime::Result<TurnOutcome> {
+        self.store.data_mut().turn_slices = 0;
+        match self.bindings.call_handle(&mut self.store, &msg).await? {
+            Ok(bytes) => Ok(TurnOutcome::Reply(bytes)),
+            Err(ae) => Ok(TurnOutcome::ActorError(format!("{ae:?}"))),
+        }
+    }
+
     pub fn mem_tripped(&self) -> bool {
         self.store.data().mem_tripped
     }

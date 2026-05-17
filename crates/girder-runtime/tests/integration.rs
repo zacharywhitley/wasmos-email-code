@@ -49,6 +49,7 @@ fn ensure_fixtures() {
             "caller-actor",
             "caps-actor",
             "loop-echo",
+            "tvm-actor",
         ] {
             let status = Command::new("cargo")
                 .current_dir(&root)
@@ -698,5 +699,69 @@ async fn c1_two_nodes_request_reply_over_loopback() {
             .await
             .is_err(),
         "unknown peer must error"
+    );
+}
+
+// --- T1: tvm-wasm memory substrate wired into a Girder actor (spike S5) ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t1_tvm_actor_roundtrips_a_region() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    let mut s = spec(wasm("tvm-actor", "tvm_actor"), "tv", &[]);
+    s.exec_mode = ExecMode::Tvm; // tvm-actor world; tvm:memory wired in
+    rt.spawn(s).unwrap();
+
+    // The payload round-trips create-region → alloc → write → read, entirely
+    // through the tvm-wasm host, under the ordinary Girder runtime/scheduler/
+    // supervisor and request/reply path (§5.4 contract unchanged).
+    let r = timeout(
+        SLOW,
+        rt.call(&ActorName::new("tv"), "m", b"payload-through-tvm".to_vec()),
+    )
+    .await
+    .expect("tvm call timed out")
+    .expect("tvm actor reply");
+    assert_eq!(
+        r, b"payload-through-tvm",
+        "payload must round-trip through a tvm-wasm region"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t1_tvm_two_actors_share_one_substrate() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    // Two distinct tvm actors on the SAME runtime → same `SharedTvmHost`.
+    for n in ["wr", "rd"] {
+        let mut s = spec(wasm("tvm-actor", "tvm_actor"), n, &[]);
+        s.exec_mode = ExecMode::Tvm;
+        rt.spawn(s).unwrap();
+    }
+
+    // Actor "wr" writes a region and returns its handle.
+    let handle = timeout(
+        SLOW,
+        rt.call(
+            &ActorName::new("wr"),
+            "write",
+            b"cross-actor-region".to_vec(),
+        ),
+    )
+    .await
+    .expect("write timed out")
+    .expect("write reply");
+    assert_eq!(handle.len(), 12, "packed (region,gen,offset,len)");
+
+    // A *different* actor reads that same region by handle — only possible
+    // because both share the runtime's one tvm substrate (the point of
+    // integrating tvm-wasm: the §19.2 data plane, cross-actor, no re-copy).
+    let got = timeout(SLOW, rt.call(&ActorName::new("rd"), "read", handle))
+        .await
+        .expect("read timed out")
+        .expect("read reply");
+    assert_eq!(
+        got, b"cross-actor-region",
+        "a region written by one actor must be readable by another via the shared substrate"
     );
 }

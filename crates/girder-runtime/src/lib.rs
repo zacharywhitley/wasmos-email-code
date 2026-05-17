@@ -14,6 +14,9 @@ mod supervisor;
 /// C1 transport types surfaced in `Runtime`'s public API (`connect` /
 /// `call_remote` / `node_id`) so callers need not depend on the crate.
 pub use girder_transport::{loopback, LoopbackEnd, NodeId};
+/// T1 (spike S5): the tvm-wasm shared substrate, surfaced so callers/tests
+/// can address tvm-flavored actors without depending on tvm-wasmtime.
+pub use girder_wasmtime::SharedTvmHost;
 pub use mailbox::{Envelope, Mailbox, MailboxReceiver};
 pub use registry::Registry;
 
@@ -53,6 +56,10 @@ pub struct Runtime {
     /// `(NodeId, ActorName)`, resolved node-side via the ordinary registry.
     node_id: NodeId,
     peers: Arc<Mutex<HashMap<u128, LoopbackEnd>>>,
+    /// T1 (spike S5): one shared tvm-wasm substrate per runtime, cloned into
+    /// every tvm-flavored actor — a region written by one is visible to
+    /// another (cross-actor sharing is the point of `SharedTvmHost`).
+    tvm: SharedTvmHost,
 }
 
 impl Runtime {
@@ -110,6 +117,7 @@ impl Runtime {
             router_tx,
             node_id: fresh_node_id(),
             peers: Arc::new(Mutex::new(HashMap::new())),
+            tvm: SharedTvmHost::new(),
         })
     }
 
@@ -291,6 +299,7 @@ impl Runtime {
             self.cap_mode,
             self.router_tx.clone(),
             self.cap_table.clone(),
+            self.tvm.clone(),
             incarnation,
             rx,
         ));

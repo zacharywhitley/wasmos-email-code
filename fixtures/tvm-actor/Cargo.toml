@@ -1,0 +1,33 @@
+# T1 guest fixture (spike S5 / DESIGN v0.9 §11). A Girder turn-actor that also
+# imports the tvm-wasm memory substrate. Standalone (excluded from the host
+# workspace) so it builds with cargo-component for wasm32-unknown-unknown — no
+# wasi:* (DESIGN.md §11).
+[package]
+name = "tvm-actor"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "girder:tvm-actor"
+
+# Composed world: girder:actor/host + tvm:memory/{manager,bytes}. The WIT dir
+# carries both packages under deps/ (girder-actor, tvm-memory vendored).
+[package.metadata.component.target]
+path = "../../wit-tvm/world.wit"
+world = "tvm-actor"
+
+# cargo-component does NOT honor the wasm-tools `deps/` convention for an
+# external target dir — deps are declared explicitly. `girder:actor` is
+# sourced from the canonical contract (single source of truth); `tvm:memory`
+# is vendored from tvm-wasm (provenance in the vendored file).
+[package.metadata.component.target.dependencies]
+"girder:actor" = { path = "../../wit/actor.wit" }
+"tvm:memory" = { path = "../../wit-tvm/vendor/tvm-memory/tvm.wit" }
+
+[package.metadata.component.dependencies]

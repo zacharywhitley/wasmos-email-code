@@ -28,6 +28,7 @@ snapshots, full lineage, guest-observable async, per-subtree cap mode, and full
 | ~~**S0 — Component actor WIT world**~~ | **RESOLVED** → `wit/actor.wit` + `docs/S0-actor-world.md`. Two worlds (`turn-actor`/`loop-actor`), host-owned correlation, non-blocking `send`, host-async `call`/`recv`. Unmanaged; Managed is additive. | M0 | ✅ done |
 | ~~**S1 — SIR core-module ABI**~~ | **RESOLVED** (simpler than planned): the SIR core module's *only* memory is the imported shared region (no multi-memory, no private memory, no ptr/len marshalling). ABI: `handle(offset_i64, count_i64) -> i64`, scalars in/out, dataset read in place. Fixture is hand-written `.wat` (`fixtures/sir-actor/sir_actor.wat`); sidesteps the Rust-multi-memory toolchain gap. | M3 | ✅ done |
 | ~~**S2 — Capability shim**~~ | **RESOLVED (no shim needed for MVP):** the enforced-grants increment (§9.4) keeps the guest contract *identical* across modes — only host-side enforcement on the existing `call` import differs by `CapabilityMode`. Source **and** binary portable (better than the planned shim). The full opaque-`CapabilityId` + delegation/revocation model (which *does* need the §9.3 shim, because import sets differ) stays deferred (§15.2). | M4 | ✅ done |
+| ~~**S5 — tvm-wasm data-plane substrate**~~ | **RESOLVED (evaluation)** → `docs/S5-tvm-wasm.md`. `~/git/tvm-wasm` is a sibling memory substrate (component-model `tvm:memory@0.1.0`, Wasmtime 44.0.1), **not** Apache TVM. Finding: **complementary to SIR, not a replacement** — keep SIR (§13.3) for whole-dataset zero-copy-into-guest; adopt tvm-wasm as the **§19.2 data-plane** substrate (>4 GB, tiering/spill, component-clean, capability-handle discipline). Carries a **§11 amendment** (typed host WIT incl. `wasi:*` now admissible; recorded in `DESIGN.md` §0/§11). Promoted & **phase 1 built** — see milestone **T1** below. | §19.2 data plane | ✅ T1 ph.1 done |
 
 ---
 
@@ -782,6 +783,40 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
     connection manager, failure mapping). Doing it hastily would risk the
     green core; the session's rule is *spike before big work, never commit
     shaky*. The spike is resolved so the next session can implement directly.
+- **T1 tvm-wasm integration, phase 1 (spike S5 → milestone)** —
+  **Status: 🟢 DONE & gated.** The §19.2 data-plane substrate wired into a
+  real Girder actor.
+  - *WIT.* New `wit-tvm/` composes `world tvm-actor` = the turn-actor
+    contract (`init`/`handle`, `girder:actor/host`) **+** `tvm:memory/
+    {manager,bytes}`. Cross-package refs are version-qualified
+    (`@0.1.0`). Dual-resolver layout: `deps/` symlinks (wasm-tools /
+    `bindgen!`) + explicit Cargo.toml target deps (cargo-component);
+    `girder:actor` symlinked to the canonical contract (no dup),
+    `tvm:memory` vendored from tvm-wasm with provenance.
+  - *Host.* `girder-wasmtime` gains `tvm-wasmtime` (path dep) + a third
+    `bindgen!` (`bind_tvm`) reusing Girder's `host`/`types` **and**
+    tvm-wasm's generated bindings via `with:` (no duplicate trait impls);
+    `HostState: AsMut<SharedTvmHost>`; `add_shared_to_linker` on the one
+    shared linker (sync tvm imports coexist with Girder's async ones);
+    `TvmTurnActorInstance` mirrors `TurnActorInstance`.
+  - *Runtime.* `ExecMode::Tvm` (parallel to B1's `Loop`); the `Runtime`
+    owns one `SharedTvmHost`, threaded supervisor→`run_incarnation`→
+    `run_tvm`, cloned into every tvm actor — so a region written by one
+    actor is readable by another (the point of the integration).
+  - *Gate.* `t1_tvm_actor_roundtrips_a_region` (payload through a region
+    under the runtime) + `t1_tvm_two_actors_share_one_substrate`
+    (cross-actor shared region). Integration suite 13→**15**; full
+    `ci-local` ALL GREEN (fmt mirrors ci.yml, clippy `-D`, 8 fixtures,
+    workspace tests, 6 demos).
+  - *Coupling (honest).* tvm-wasm is a path dep; `cargo fmt --all`
+    recurses into it, so **tvm-wasm must stay rustfmt-clean in its own
+    repo** for ci.yml/ci-local — done, but those formatting changes live
+    in the tvm-wasm working tree and must be committed there for a fresh
+    checkout / CI runner to be green (cross-repo; operator action).
+  - *Next phases (deferred, each its own gate):* raw/imported-memory
+    fast path (`add_raw_imports`, zero-ABI hot loop), tiering/spill
+    (`pin`/`demote`/`spill`), >4 GB composed regions, failure mapping
+    `tvm-error`→`FailureClass` (§8.4).
 - **C2 Backlog**, deferred with rationale, each a one-liner until promoted:
   *work-stealing* (honest reassessment: tokio already work-steals actor-loop
   tasks — an explicit Girder placement engine is only needed for NUMA/

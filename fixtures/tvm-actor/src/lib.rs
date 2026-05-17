@@ -1,0 +1,87 @@
+//! T1 fixture (spike S5 / DESIGN v0.9 §11): a Girder **turn-actor** that uses
+//! the tvm-wasm memory substrate. Branches on message-type so one fixture
+//! proves both properties:
+//!
+//! * `"m"` — self-contained round-trip: create region, write the payload,
+//!   read it back, return it. Proves the substrate is wired into a real
+//!   Girder actor under the runtime/scheduler/supervisor.
+//! * `"write"` — create a region, write the payload, return the 12-byte
+//!   handle `(region_id, generation, offset, len)` LE.
+//! * `"read"` — parse a 12-byte handle from the payload and return the bytes
+//!   read from it. Combined with a *different* actor doing `"write"`, this
+//!   proves cross-actor sharing: both actors share the runtime's one
+//!   `SharedTvmHost`, so a region written by one is readable by another
+//!   (the whole point of integrating tvm-wasm — the §19.2 data plane).
+#[allow(warnings)]
+mod bindings;
+
+use bindings::girder::actor::types::{ActorError, Message};
+use bindings::tvm::memory::bytes;
+use bindings::tvm::memory::manager;
+use bindings::tvm::memory::types::{Handle, RegionKind};
+use bindings::Guest;
+
+struct Component;
+
+fn err<E: core::fmt::Debug>(ctx: &str) -> impl Fn(E) -> ActorError + '_ {
+    move |e| ActorError::Internal(format!("{ctx}: {e:?}"))
+}
+
+/// Create a fresh region and write `data`; return its `(Handle, len)`.
+fn write_region(data: &[u8]) -> Result<(Handle, u32), ActorError> {
+    let size = data.len().max(1) as u32;
+    let region = manager::create_region(RegionKind::HotHeap, size.saturating_add(4096))
+        .map_err(err("create-region"))?;
+    let h = manager::alloc(region, size).map_err(err("alloc"))?;
+    bytes::write(h, data).map_err(err("write"))?;
+    Ok((h, size))
+}
+
+fn pack(h: Handle, len: u32) -> Vec<u8> {
+    let mut v = Vec::with_capacity(12);
+    v.extend_from_slice(&h.region_id.to_le_bytes());
+    v.extend_from_slice(&h.generation.to_le_bytes());
+    v.extend_from_slice(&h.offset.to_le_bytes());
+    v.extend_from_slice(&len.to_le_bytes());
+    v
+}
+
+fn unpack(b: &[u8]) -> Result<(Handle, u32), ActorError> {
+    if b.len() != 12 {
+        return Err(ActorError::InvalidMessage(format!("handle len {}", b.len())));
+    }
+    Ok((
+        Handle {
+            region_id: u16::from_le_bytes([b[0], b[1]]),
+            generation: u16::from_le_bytes([b[2], b[3]]),
+            offset: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
+        },
+        u32::from_le_bytes([b[8], b[9], b[10], b[11]]),
+    ))
+}
+
+impl Guest for Component {
+    fn init(_args: Vec<u8>) -> Result<(), ActorError> {
+        Ok(())
+    }
+
+    fn handle(msg: Message) -> Result<Vec<u8>, ActorError> {
+        match msg.message_type.as_str() {
+            "write" => {
+                let (h, len) = write_region(&msg.payload)?;
+                Ok(pack(h, len))
+            }
+            "read" => {
+                let (h, len) = unpack(&msg.payload)?;
+                bytes::read(h, len).map_err(err("read"))
+            }
+            // default ("m"): self-contained round-trip through a region.
+            _ => {
+                let (h, len) = write_region(&msg.payload)?;
+                bytes::read(h, len).map_err(err("read"))
+            }
+        }
+    }
+}
+
+bindings::export!(Component with_types_in bindings);

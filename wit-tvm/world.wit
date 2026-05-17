@@ -1,0 +1,24 @@
+// T1 (spike S5 / DESIGN v0.9 §11): a Girder turn-actor that ALSO imports the
+// tvm-wasm memory substrate (`tvm:memory@0.1.0`, vendored under deps/). This
+// is the smallest gated increment proving the tvm-wasm host wires into a real
+// Girder actor under the Girder runtime/scheduler/supervisor.
+//
+// The actor contract (init/handle, girder:actor/host) is UNCHANGED — this is
+// purely additive: extra imports of tvm:memory's `manager`/`bytes`. SIR
+// (§13.3) is untouched; tvm-wasm is the complementary §19.2 data-plane path.
+package girder:tvm-actor@0.1.0;
+
+world tvm-actor {
+  // Girder's existing actor contract (reused host-side via bindgen `with:`).
+  import girder:actor/host@0.1.0;
+  use girder:actor/types@0.1.0.{message, actor-error};
+
+  // The tvm-wasm substrate (host impl provided by tvm-wasmtime's
+  // add_shared_to_linker; bindings reused host-side via bindgen `with:`).
+  import tvm:memory/manager@0.1.0;
+  import tvm:memory/bytes@0.1.0;
+
+  // Same turn-actor exports as `girder:actor/turn-actor` (§5.4).
+  export init: func(args: list<u8>) -> result<_, actor-error>;
+  export handle: func(msg: message) -> result<list<u8>, actor-error>;
+}

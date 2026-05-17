@@ -2,13 +2,19 @@
 
 **A Multicore Execution Substrate for WebAssembly** *(actor-structured, BEAM-influenced)*
 
-Version 0.8 Draft
+Version 0.9 Draft
 
 ---
 
 ## 0. Changelog
 
-### v0.7 → v0.8 (this revision)
+### v0.8 → v0.9 (this revision)
+
+| Change | Why | Section |
+|---|---|---|
+| **§11 stance amended: a typed host WIT surface is admissible.** The absolute "Girder actors import **no `wasi:*`**" softens to: *no ambient OS authority; a typed host WIT surface — `wasi:*` used as typed capabilities, and sibling substrates such as `tvm:memory` (spike S5) — is admissible, minimal-by-default and justified per surface.* SIR (§13.3) is unchanged; tvm-wasm is **complementary**, the planned §19.2 data-plane substrate (>4 GB, tiering/spill, component-clean). | User direction: `~/git/tvm-wasm` and Girder are both deep infrastructure; upgrade-cadence coupling accepted; wasi is a legitimate core-Wasm interface to depend on. Determinism scoping (§11.1) is now **conditional** on which imports a world takes (importing `wasi:clock`/`wasi:random` reintroduces nondeterminism). **Phase 1 built & gated (milestone T1):** the `tvm-actor` world wires `tvm:memory/{manager,bytes}` into a Girder turn-actor; cross-actor region sharing via one runtime-owned `SharedTvmHost` is integration-tested. | §11, §11.1; spike S5 / `docs/S5-tvm-wasm.md` |
+
+### v0.7 → v0.8
 
 | Change | Why | Section |
 |---|---|---|
@@ -476,12 +482,27 @@ Mandatory:
 
 Girder uses the **Component Model / WIT purely as the typed interface layer**
 between guest and host (the actor's `handle`/`run`/`recv` and Girder's guarded
-imports). Girder actors import **no `wasi:*` packages** — no filesystem,
-sockets, clocks, random, or `cli/command` world.
+imports). The **default** actor world imports **no `wasi:*` packages** — no
+filesystem, sockets, clocks, random, or `cli/command` world.
+
+**Amended in v0.9 (spike S5).** The stance is *no ambient OS authority*, not
+*no host WIT*. A **typed** host WIT surface is admissible where it is a
+justified, per-surface capability rather than ambient authority: `wasi:*`
+interfaces used as explicit typed capabilities, and sibling substrates such
+as `tvm:memory` (`~/git/tvm-wasm`, the planned §19.2 data-plane substrate —
+complementary to SIR §13.3, see `docs/S5-tvm-wasm.md`). Minimal-by-default
+holds: a world takes such imports only when the capability is needed, and
+each is reviewed on its own merits. tvm-wasm integration **phase 1 is built
+& gated** (milestone T1, IMPLEMENTATION.md): a `tvm-actor` world imports
+`tvm:memory/{manager,bytes}`; the runtime owns one `SharedTvmHost` cloned
+into tvm-flavored actors, so a region written by one actor is readable by
+another (cross-actor data plane). Deeper phases (raw/imported-memory
+fast path, tiering/spill) are the next gated increments.
 
 Consequences:
-- **No ambient OS authority exists** to wrap or deny → §9 capabilities are
-  pure Girder constructs; the v0.2 WASI-reconciliation tension is gone.
+- **No ambient OS authority by default** → §9 capabilities remain pure
+  Girder constructs; the v0.2 WASI-reconciliation tension is gone. A world
+  that opts into a typed host WIT surface scopes that authority explicitly.
 - **WASIp1 is irrelevant** — it was never a target; it is the threading model
   Girder *replaces* (§1, §2).
 - Async `recv` / guarded imports are custom host functions on
@@ -494,6 +515,11 @@ guest computation given fixed inputs and no nondeterministic imports**. With no
 global message arrival order (explicitly **not** ordered across actors —
 impossible under multi-thread Tokio + work stealing) and float NaN bits.
 Downstream systems must not assume a globally deterministic substrate.
+Post-v0.9 (§11): this guarantee is **per-world conditional** — it holds for
+worlds whose imports are deterministic; a world that opts into
+`wasi:clock`/`wasi:random` (or any nondeterministic host WIT) forfeits it
+*for that world only*. The default world is unchanged and still deterministic.
+A pure data substrate like `tvm:memory` (S5) does not affect it.
 
 ---
 

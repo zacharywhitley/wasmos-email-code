@@ -8,7 +8,9 @@ use crate::actor_loop::run_incarnation;
 use crate::mailbox::{Mailbox, MailboxReceiver};
 use crate::registry::Registry;
 use girder_core::{ActorName, CapabilityMode, IncarnationId, MonitorEvent, SpawnSpec, Termination};
-use girder_wasmtime::{ActorLimits, CapTable, GirderEngine, IncResolver, RouteTx, RoutingCtx};
+use girder_wasmtime::{
+    ActorLimits, CapTable, GirderEngine, IncResolver, RouteTx, RoutingCtx, SharedTvmHost,
+};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,6 +28,7 @@ pub async fn supervise(
     cap_mode: CapabilityMode,
     router_tx: RouteTx,
     cap_table: Arc<Mutex<CapTable>>,
+    tvm: SharedTvmHost,
     mut incarnation: IncarnationId,
     mut inbox: MailboxReceiver,
 ) {
@@ -85,7 +88,8 @@ pub async fn supervise(
             limits,
             routing,
             spec.exec_mode,
-            inbox, // moved; the Failed arm rebinds a fresh receiver
+            tvm.clone(), // shared across incarnations + actors (the point)
+            inbox,       // moved; the Failed arm rebinds a fresh receiver
         )
         .await;
 

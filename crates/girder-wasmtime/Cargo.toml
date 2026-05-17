@@ -19,3 +19,7 @@ tracing = { workspace = true }
 # M4: the `call` host import routes guest-initiated requests back to the
 # runtime over a channel (decouples this crate from girder-runtime).
 tokio = { workspace = true }
+# T1 (spike S5 / DESIGN v0.9 §11): the tvm-wasm memory substrate, wired into
+# the actor linker via `add_shared_to_linker`. Path dep on the sibling repo —
+# upgrade-cadence coupling is accepted (both deep infra, same wasmtime 44.0.1).
+tvm-wasmtime = { path = "../../../tvm-wasm/crates/tvm-wasmtime" }

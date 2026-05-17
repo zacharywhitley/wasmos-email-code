@@ -9,13 +9,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 echo "==> fmt --check"
+# `--all` recurses into the tvm-wasm path dep (T1 / spike S5); tvm-wasm is
+# kept rustfmt-clean in its own repo so this mirrors ci.yml exactly.
 cargo fmt --all -- --check
 
 echo "==> clippy (warnings = errors)"
 cargo clippy --workspace --all-targets -- -D warnings
 
 echo "==> build fixtures (wasm32-unknown-unknown; no wasi:* — DESIGN.md §11)"
-for f in echo-actor compute-actor faulty-actor reduce-actor caller-actor caps-actor loop-echo; do
+for f in echo-actor compute-actor faulty-actor reduce-actor caller-actor caps-actor loop-echo tvm-actor; do
   cargo component build --manifest-path "fixtures/$f/Cargo.toml" --target wasm32-unknown-unknown
 done
 
