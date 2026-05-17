@@ -868,3 +868,30 @@ async fn t1_tvm_fault_is_graceful_and_typed() {
     .expect("actor must survive a tvm fault");
     assert_eq!(ok, b"still-alive", "actor survives a tvm fault (graceful)");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t1_tvm_region_to_region_copy() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    let mut s = spec(wasm("tvm-actor", "tvm_actor"), "cp", &[]);
+    s.exec_mode = ExecMode::Tvm;
+    rt.spawn(s).unwrap();
+
+    // The actor moves the payload region A -> region B via `copy-region`
+    // (host scratch only, never through guest linear memory — the §19.2
+    // bulk-movement path, spike S6 D1) and reads B back. Correctness of
+    // that path under the runtime/supervisor is the gate; the copy-count
+    // win is asserted by tvm-wasm's own benches (S6 D3 / §18).
+    let payload = b"region-to-region-no-guest-roundtrip".to_vec();
+    let got = timeout(
+        SLOW,
+        rt.call(&ActorName::new("cp"), "copy", payload.clone()),
+    )
+    .await
+    .expect("copy timed out")
+    .expect("copy reply");
+    assert_eq!(
+        got, payload,
+        "copy-region must move bytes A->B intact, host-side"
+    );
+}

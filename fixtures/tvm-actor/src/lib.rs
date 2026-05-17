@@ -62,6 +62,14 @@ fn write_region(data: &[u8], kind: RegionKind) -> Result<(Handle, u32), ActorErr
     Ok((h, size))
 }
 
+/// Create a fresh region and reserve `size` bytes — **no write**. The bytes
+/// arrive via a region-to-region copy, never through guest linear memory.
+fn alloc_region(kind: RegionKind, size: u32) -> Result<Handle, ActorError> {
+    let region =
+        manager::create_region(kind, size.saturating_add(4096)).map_err(err("create-region"))?;
+    manager::alloc(region, size).map_err(err("alloc"))
+}
+
 fn pack(h: Handle, len: u32) -> Vec<u8> {
     let mut v = Vec::with_capacity(12);
     v.extend_from_slice(&h.region_id.to_le_bytes());
@@ -106,6 +114,19 @@ impl Guest for Component {
             "read" => {
                 let (h, len) = unpack(&msg.payload)?;
                 bytes::read(h, len).map_err(err("read"))
+            }
+            // T1 phase 4 (spike S6 D1): the §19.2 bulk-movement path.
+            // Move the payload region A -> region B with `copy-region`,
+            // which goes region -> host scratch -> region and **never
+            // touches guest linear memory** (fast-paths.md). The only
+            // guest<->region copies here are the setup write and the
+            // verification read; the A->B move itself is host-side.
+            "copy" => {
+                let (a, len) = write_region(&msg.payload, RegionKind::HotHeap)?;
+                let b = alloc_region(RegionKind::HotHeap, len)?;
+                bytes::copy_region(a.region_id, a.offset, b.region_id, b.offset, len)
+                    .map_err(err("copy-region"))?;
+                bytes::read(b, len).map_err(err("read-b"))
             }
             // T1 phase 2: lifecycle. Spill the region behind a handle to the
             // host's backing store (frees memory), or load it back. The

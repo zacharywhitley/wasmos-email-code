@@ -28,8 +28,8 @@ snapshots, full lineage, guest-observable async, per-subtree cap mode, and full
 | ~~**S0 — Component actor WIT world**~~ | **RESOLVED** → `wit/actor.wit` + `docs/S0-actor-world.md`. Two worlds (`turn-actor`/`loop-actor`), host-owned correlation, non-blocking `send`, host-async `call`/`recv`. Unmanaged; Managed is additive. | M0 | ✅ done |
 | ~~**S1 — SIR core-module ABI**~~ | **RESOLVED** (simpler than planned): the SIR core module's *only* memory is the imported shared region (no multi-memory, no private memory, no ptr/len marshalling). ABI: `handle(offset_i64, count_i64) -> i64`, scalars in/out, dataset read in place. Fixture is hand-written `.wat` (`fixtures/sir-actor/sir_actor.wat`); sidesteps the Rust-multi-memory toolchain gap. | M3 | ✅ done |
 | ~~**S2 — Capability shim**~~ | **RESOLVED (no shim needed for MVP):** the enforced-grants increment (§9.4) keeps the guest contract *identical* across modes — only host-side enforcement on the existing `call` import differs by `CapabilityMode`. Source **and** binary portable (better than the planned shim). The full opaque-`CapabilityId` + delegation/revocation model (which *does* need the §9.3 shim, because import sets differ) stays deferred (§15.2). | M4 | ✅ done |
-| ~~**S5 — tvm-wasm data-plane substrate**~~ | **RESOLVED (evaluation)** → `docs/S5-tvm-wasm.md`. `~/git/tvm-wasm` is a sibling memory substrate (component-model `tvm:memory@0.1.0`, Wasmtime 44.0.1), **not** Apache TVM. Finding: **complementary to SIR, not a replacement** — keep SIR (§13.3) for whole-dataset zero-copy-into-guest; adopt tvm-wasm as the **§19.2 data-plane** substrate (>4 GB, tiering/spill, component-clean, capability-handle discipline). Carries a **§11 amendment** (typed host WIT incl. `wasi:*` now admissible; recorded in `DESIGN.md` §0/§11). Promoted & **phases 1–3 built** — see milestone **T1** below. | §19.2 data plane | ✅ T1 ph.1–3 done |
-| ~~**S6 — tvm fast path: region-to-region vs raw/imported**~~ | **RESOLVED** → `docs/S6-tvm-fast-path.md`. Finding: it is **two strategies, not one**. (a) **WIT region-to-region** (`copy-region`/`read-into`/`write-from`) is **already reachable** — the `bytes` interface is fully imported; **no fork, no engine-config change** → this is **T1 phase 4**. (b) **Raw imports + imported-memory zero-copy** use the core-wasm linker → a **core-module trusted-actor flavor fork** (sibling of SIR), with an *unresolved* engine-config conflict (`memory_may_move(false)` + pooling/epochs — a build experiment) → **deferred (S6-B/C)** behind its own resolution, reusing SIR machinery when promoted. | T1 ph.4 / deferred fork | ✅ resolved |
+| ~~**S5 — tvm-wasm data-plane substrate**~~ | **RESOLVED (evaluation)** → `docs/S5-tvm-wasm.md`. `~/git/tvm-wasm` is a sibling memory substrate (component-model `tvm:memory@0.1.0`, Wasmtime 44.0.1), **not** Apache TVM. Finding: **complementary to SIR, not a replacement** — keep SIR (§13.3) for whole-dataset zero-copy-into-guest; adopt tvm-wasm as the **§19.2 data-plane** substrate (>4 GB, tiering/spill, component-clean, capability-handle discipline). Carries a **§11 amendment** (typed host WIT incl. `wasi:*` now admissible; recorded in `DESIGN.md` §0/§11). Promoted & **phases 1–4 built** — see milestone **T1** below. | §19.2 data plane | ✅ T1 ph.1–4 done |
+| ~~**S6 — tvm fast path: region-to-region vs raw/imported**~~ | **RESOLVED** → `docs/S6-tvm-fast-path.md`. Finding: it is **two strategies, not one**. (a) **WIT region-to-region** (`copy-region`/`read-into`/`write-from`) is **already reachable** — the `bytes` interface is fully imported; **no fork, no engine-config change** → built as **T1 phase 4** (DONE & gated). (b) **Raw imports + imported-memory zero-copy** use the core-wasm linker → a **core-module trusted-actor flavor fork** (sibling of SIR), with an *unresolved* engine-config conflict (`memory_may_move(false)` + pooling/epochs — a build experiment) → **deferred (S6-B/C)** behind its own resolution, reusing SIR machinery when promoted. | D1 done / D2 deferred | ✅ resolved |
 
 ---
 
@@ -784,10 +784,11 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
     connection manager, failure mapping). Doing it hastily would risk the
     green core; the session's rule is *spike before big work, never commit
     shaky*. The spike is resolved so the next session can implement directly.
-- **T1 tvm-wasm integration, phases 1–3 (spike S5 → milestone)** —
+- **T1 tvm-wasm integration, phases 1–4 (spike S5 → milestone)** —
   **Status: 🟢 DONE & gated.** The §19.2 data-plane substrate wired into a
   real Girder actor: cross-actor sharing, the spill/load lifecycle SIR
-  cannot do, and honest §8.4-aligned fault taxonomy.
+  cannot do, honest §8.4-aligned fault taxonomy, and region-to-region
+  bulk movement that skips guest linear memory.
   - *WIT.* New `wit-tvm/` composes `world tvm-actor` = the turn-actor
     contract (`init`/`handle`, `girder:actor/host`) **+** `tvm:memory/
     {manager,bytes}`. Cross-package refs are version-qualified
@@ -836,19 +837,24 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
     cross-actor, under the runtime/supervisor). Ph.3:
     `t1_tvm_fault_is_graceful_and_typed` — a bad handle yields a clean
     `tvm …` taxonomy message (no Debug leak) **and** the same
-    incarnation still serves (graceful, not fatal). Suite 13→**17**;
-    full `ci-local` ALL GREEN (fmt mirrors ci.yml, clippy `-D`, 8
+    incarnation still serves (graceful, not fatal). Ph.4:
+    `t1_tvm_region_to_region_copy` — the actor moves a payload region
+    A→B via `copy-region` (host scratch only, never through guest
+    linear memory) and reads B back intact. Suite 13→**18**; full
+    `ci-local` ALL GREEN (fmt mirrors ci.yml, clippy `-D`, 8
     fixtures, workspace tests, 6 demos).
   - *Coupling (honest).* tvm-wasm is a path dep; `cargo fmt --all`
     recurses into it, so tvm-wasm is kept rustfmt-clean in its own repo
     (committed there: `style: apply rustfmt`). A fresh CI checkout needs
     **both** repos at their tips (cross-repo; push both together).
-  - *Phase 4 (next gated increment, spike S6 D1):* **WIT
-    region-to-region** — a fixture op moving data region→region via
-    `copy-region`/`read-into`/`write-from` (host scratch only, never
-    through guest linear memory), gated. Component lane, **no fork, no
-    engine-config change**; reuses phases 1–3 wholesale. The §19.2
-    bulk-movement win at near-zero risk.
+  - *Phase 4 — WIT region-to-region (spike S6 D1), DONE & gated.* New
+    fixture `copy` op + `alloc_region` helper: payload region A→B via
+    `bytes::copy_region` (host scratch only, never through guest linear
+    memory). Component lane — **no fork, no engine-config change, no new
+    flavor**; reuses phases 1–3 wholesale. The §19.2 bulk-movement win
+    at near-zero risk. Perf (copy-count) stays asserted by tvm-wasm's
+    own benches (S6 D3 / §18); the gate asserts correctness under the
+    runtime/supervisor.
   - *Deferred fork (spike S6 D2, S6-B/C):* raw imports
     (`add_raw_imports`) + imported-memory zero-copy — a **core-module
     trusted-actor flavor** (sibling of SIR), Rust/C-only guests, with an

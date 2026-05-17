@@ -12,7 +12,7 @@ Version 0.9 Draft
 
 | Change | Why | Section |
 |---|---|---|
-| **§11 stance amended: a typed host WIT surface is admissible.** The absolute "Girder actors import **no `wasi:*`**" softens to: *no ambient OS authority; a typed host WIT surface — `wasi:*` used as typed capabilities, and sibling substrates such as `tvm:memory` (spike S5) — is admissible, minimal-by-default and justified per surface.* SIR (§13.3) is unchanged; tvm-wasm is **complementary**, the planned §19.2 data-plane substrate (>4 GB, tiering/spill, component-clean). | User direction: `~/git/tvm-wasm` and Girder are both deep infrastructure; upgrade-cadence coupling accepted; wasi is a legitimate core-Wasm interface to depend on. Determinism scoping (§11.1) is now **conditional** on which imports a world takes (importing `wasi:clock`/`wasi:random` reintroduces nondeterminism). **Phases 1–3 built & gated (milestone T1):** the `tvm-actor` world wires `tvm:memory/{manager,bytes}` into a Girder turn-actor; cross-actor region sharing via one runtime-owned `SharedTvmHost`, a disk-backed `spill`/`load` lifecycle (SIR cannot do this), and §8.4-aligned **graceful** fault taxonomy (a tvm fault is not incarnation-fatal — the substrate outlives the incarnation) are integration-tested. | §11, §11.1; spike S5 / `docs/S5-tvm-wasm.md` |
+| **§11 stance amended: a typed host WIT surface is admissible.** The absolute "Girder actors import **no `wasi:*`**" softens to: *no ambient OS authority; a typed host WIT surface — `wasi:*` used as typed capabilities, and sibling substrates such as `tvm:memory` (spike S5) — is admissible, minimal-by-default and justified per surface.* SIR (§13.3) is unchanged; tvm-wasm is **complementary**, the planned §19.2 data-plane substrate (>4 GB, tiering/spill, component-clean). | User direction: `~/git/tvm-wasm` and Girder are both deep infrastructure; upgrade-cadence coupling accepted; wasi is a legitimate core-Wasm interface to depend on. Determinism scoping (§11.1) is now **conditional** on which imports a world takes (importing `wasi:clock`/`wasi:random` reintroduces nondeterminism). **Phases 1–4 built & gated (milestone T1):** the `tvm-actor` world wires `tvm:memory/{manager,bytes}` into a Girder turn-actor; cross-actor region sharing via one runtime-owned `SharedTvmHost`, a disk-backed `spill`/`load` lifecycle (SIR cannot do this), §8.4-aligned **graceful** fault taxonomy (a tvm fault is not incarnation-fatal — the substrate outlives the incarnation), and region-to-region bulk movement that skips guest linear memory are integration-tested. Spike S6 resolved the fast-path question (the deeper zero-copy path is a deferred core-module fork). | §11, §11.1; spikes S5/S6 / `docs/S5-tvm-wasm.md`, `docs/S6-tvm-fast-path.md` |
 
 ### v0.7 → v0.8
 
@@ -492,18 +492,21 @@ interfaces used as explicit typed capabilities, and sibling substrates such
 as `tvm:memory` (`~/git/tvm-wasm`, the planned §19.2 data-plane substrate —
 complementary to SIR §13.3, see `docs/S5-tvm-wasm.md`). Minimal-by-default
 holds: a world takes such imports only when the capability is needed, and
-each is reviewed on its own merits. tvm-wasm integration **phases 1–3 are
+each is reviewed on its own merits. tvm-wasm integration **phases 1–4 are
 built & gated** (milestone T1, IMPLEMENTATION.md): a `tvm-actor` world
 imports `tvm:memory/{manager,bytes}`; the runtime owns one `SharedTvmHost`
 cloned into tvm-flavored actors, so a region written by one actor is
 readable by another (cross-actor data plane); a disk-backed `spill`/`load`
 lifecycle lets a region outlive memory — the differentiator SIR (§13.3)
-structurally cannot provide; and tvm faults surface in **§8.4 vocabulary**,
+structurally cannot provide; tvm faults surface in **§8.4 vocabulary**,
 **gracefully** — a tvm fault is never incarnation-fatal because
 `SharedTvmHost` outlives the incarnation (a restart cannot remediate it,
-contrast §13.2 where killing the actor frees its linear memory). Deeper
-phases (the raw/imported-memory fast path — a core-module actor flavor
-fork warranting its own spike; >4 GB composed regions) are next.
+contrast §13.2 where killing the actor frees its linear memory); and
+region-to-region bulk movement (`copy-region`) skips guest linear memory
+entirely. Spike **S6** resolved the fast-path question: the deeper
+raw/imported-memory zero-copy path is a core-module actor flavor fork
+(sibling of SIR), deferred behind its own engine-config resolution and a
+measured need (`docs/S6-tvm-fast-path.md`).
 
 Consequences:
 - **No ambient OS authority by default** → §9 capabilities remain pure
