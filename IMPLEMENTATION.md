@@ -583,3 +583,100 @@ flaky/vacuous net is worse than none).
   runner (this repo has no remote; I cannot push). Final CI validation
   requires a `git push` to a remote — the one step that remains the
   operator's, called out so it is not mistaken for done.
+
+---
+
+## Post-MVP roadmap (remaining items)
+
+**Sequencing principle** (the discipline that paid off twice this session —
+the test suite caught the pooling bug, the Amdahl probe caught a framing
+overclaim): *close correctness/trust debts on already-shipped subsystems, and
+make the foundation provably trustworthy, before adding net-new scope.* Every
+item is "done" only with a committed **integration test** (suite discipline,
+not a one-off demo); perf items need an **honest sweep**; items with an open
+design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
+
+| ID | Item | Phase | Effort | Risk |
+|----|------|-------|--------|------|
+| A1 | CI green on a real runner | A | S | M |
+| A2 | Incarnation-scoped capability ownership | A | M | M |
+| A3 | Typed `cap-error::unauthorized` WIT variant | A | S | M |
+| A4 | Pooling-allocator opt-in + "thousands of actors" §18 bench | A | M | M |
+| B1 | Loop-actor mode (the unbuilt half of §5.4) | B | M | M |
+| B2 | SIR supervision (M3 was explicitly minimal) | B | M | M |
+| B3 | Polish: UUIDv7 `IncarnationId`, `ModuleRef::CompiledId` | B | S | L |
+| C1 | Distributed transport (§12.2) | C | L | H |
+| C2 | Backlog (§15.2 remainder) | C | — | — |
+
+### Phase A — make the foundation provably trustworthy
+
+- **A1 CI on a real runner.** The workflow is authored + strict-verified
+  locally but has never executed on a runner (no remote; operator must
+  `git push`). *We* de-risk it: add a `scripts/ci-local.sh` that runs the
+  exact gate, and pre-empt likely Linux/slow-runner deltas (cargo-component
+  install time; the timing tests are already slow-runner-safe). **Gate:** one
+  green CI run on a remote (the push itself is the operator's step).
+- **A2 Incarnation-scoped capability ownership.** Debt vs §5.2/§8.5: caps are
+  name-scoped, so they survive an owner restart (a delegated cap should die).
+  **Spike S3:** a name→incarnation resolver across the wasmtime↔runtime
+  boundary — reuse the router-channel decoupling pattern (don't add a
+  girder-wasmtime→girder-runtime dep). **Gate:** integration test — a
+  delegated cap is rejected once the owner restarts as a new incarnation;
+  pre-restart handles `unauthorized`.
+- **A3 Typed `unauthorized` variant.** Today capability-denied is a
+  `callee-failed` marker string. Add `cap-error::unauthorized` use at the
+  `call` boundary. *Honest cost:* adding a case to a component-model
+  `variant` is breaking — **all fixtures must rebuild** (acknowledged in the
+  M4 notes). **Gate:** `full_caps`/`m4` tests assert the typed variant; all
+  fixtures rebuilt; suite green.
+- **A4 Pooling opt-in + the at-scale criterion.** §18 claims "thousands of
+  isolated actors within budgets" but nothing exercises it (M1 used 24). Make
+  pooling a `GirderEngine` config opt-in (sized from the §17 benchmark, not
+  the old placeholder that blew up virtual memory) and add a spawn-rate /
+  ten-thousand-actor bench. **Gate:** ≥10k concurrent actors within budget,
+  pooling on, honest sweep; on-demand stays the default (multi-`Runtime`
+  safe).
+
+### Phase B — complete the design's promised-but-unbuilt surface
+
+- **B1 Loop-actor mode.** §5.4 promised a *hybrid* turn + opt-in loop model;
+  only turn-based exists. `recv`/`reply` are still
+  `unreachable!("loop-actor only")`. This is the largest documented-but-
+  unbuilt gap (half the headline execution model). Implement the loop driver
+  in the unified actor loop; honour `max_resident_loop_stacks` (§10.4).
+  **Gate:** a `loop-actor` fixture that `recv`s N messages and `reply`s,
+  supervised-restart-safe; integration test + a fiber-stack-budget test.
+- **B2 SIR supervision.** M3 was explicitly minimal (no restart/
+  classification for SIR). Fold SIR actors into the §8 supervisor + the §8.4
+  taxonomy. **Gate:** a SIR actor that traps is restarted from its spawn
+  spec; integration test.
+- **B3 Polish.** UUIDv7 `IncarnationId` (the counter is *technically* fine —
+  unique, opaque, non-memory-derived — so this is low-value tidiness, noted
+  honestly); precompiled-artifact `ModuleRef::CompiledId` (currently errors).
+  **Gate:** unit tests.
+
+### Phase C — net-new scope (§15.2), largest, spike-gated
+
+- **C1 Distributed transport (§12.2)** — the headline long-term vision and
+  the biggest single effort/risk. **Spike S4:** wire format + `Message`/
+  handle serialization + node identity; cross-node capability delegation is
+  *explicitly out* of the first cut. Sequence: loopback transport → TCP →
+  QUIC. **Gate:** two nodes exchange request/reply over TCP; integration
+  test; the `ActorName`/incarnation indirection (already designed for this,
+  §12) needs no redesign.
+- **C2 Backlog**, deferred with rationale, each a one-liner until promoted:
+  *work-stealing* (honest reassessment: tokio already work-steals actor-loop
+  tasks — an explicit Girder placement engine is only needed for NUMA/
+  distributed, i.e. folds into C1, **not** a standalone item); transparent
+  migration (depends on C1); hot reload; persistent state snapshots; full
+  message-lineage graphs (§14.2); guest-observable component-model async
+  (blocked on WASIp3 maturity — a hard external dependency); per-subtree
+  `CapabilityMode`; the §9.3 source-portability shim (ergonomics-only,
+  lowest value — keep deferred unless single-source multi-mode portability
+  becomes a real user need).
+
+**Recommended order:** A1 → A2 → A3 → A4 → B1 → B2 → B3 → (spike S4) → C1.
+Rationale: A is small and removes credibility/correctness debt on things
+already presented as done; B finishes what the design *promises*; C is the
+only genuinely large new surface and should sit on a fully trustworthy,
+debt-free core.
