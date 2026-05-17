@@ -18,6 +18,13 @@ use std::time::Duration;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+/// Generous ceiling for "must eventually happen" waits. The success paths
+/// return in milliseconds, so a large value is free — it only bounds a true
+/// hang and keeps the suite robust on slow / shared CI runners (the M2 Max
+/// dev box is far faster than a 2-vCPU runner; absolute ms must not be
+/// baked into assertions).
+const SLOW: Duration = Duration::from_secs(15);
+
 // --- fixture build harness ------------------------------------------------
 
 fn workspace_root() -> PathBuf {
@@ -180,37 +187,68 @@ async fn m1_parallel_mapreduce_is_correct() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn m2_preemption_prevents_starvation() {
     ensure_fixtures();
-    // One worker. A multi-second CPU hog runs; a tiny call to another actor
-    // must still return quickly. Without epoch preemption the single worker
-    // is stuck in the hog and the tiny call cannot complete within the
-    // timeout — so this is a deterministic regression catch.
+    // SINGLE worker. Design notes (deterministic + slow-runner-safe + not
+    // vacuous):
+    //  * Warm-up calls pay cold instantiation/init OUTSIDE the measured
+    //    window, so the timed call measures only the preemption property,
+    //    not first-call latency (which could exceed a tight ms budget on a
+    //    slow runner — the old flakiness vector).
+    //  * The hog runs an *effectively unbounded* iteration count: it cannot
+    //    finish within `SLOW` on ANY machine speed. So the logic no longer
+    //    depends on absolute timings — "the tiny call returned at all while
+    //    the only worker is held by an unfinishable hog" is *itself* the
+    //    proof of §7.4 preemption (without it, on one worker, the tiny call
+    //    could never return).
+    //  * The 250 ms settle ensures the hog is firmly mid-fiber before the
+    //    timed call, so the test cannot pass vacuously (tiny finishing
+    //    before the hog starts).
     let rt = Runtime::new().unwrap();
     rt.spawn(spec(wasm("compute-actor", "compute_actor"), "hog", &[]))
         .unwrap();
     rt.spawn(spec(wasm("echo-actor", "echo_actor"), "tiny", &[]))
         .unwrap();
 
+    // Warm both actors (instantiate + init) before timing anything.
+    timeout(
+        SLOW,
+        rt.call(&ActorName::new("tiny"), "m", b"warm".to_vec()),
+    )
+    .await
+    .expect("warm tiny: timed out")
+    .expect("warm tiny");
+    timeout(
+        SLOW,
+        rt.call(&ActorName::new("hog"), "c", 1u64.to_le_bytes().to_vec()),
+    )
+    .await
+    .expect("warm hog: timed out")
+    .expect("warm hog");
+
+    // Unbounded hog (~minutes even at full M2-Max speed; never awaited).
     let rt2 = rt.clone();
     tokio::spawn(async move {
-        // ~ multiple seconds of guest compute.
         let _ = rt2
             .call(
                 &ActorName::new("hog"),
                 "c",
-                800_000_000u64.to_le_bytes().to_vec(),
+                50_000_000_000u64.to_le_bytes().to_vec(),
             )
             .await;
     });
-    tokio::task::yield_now().await; // let the hog enter its fiber
+    // The hog now grinds on the only worker; it only relinquishes it via
+    // §7.4 epoch yields. (This sleep returning at all already exercises that
+    // — without preemption a 1-worker runtime couldn't service the timer.)
+    tokio::time::sleep(Duration::from_millis(250)).await;
 
     let r = timeout(
-        Duration::from_millis(1500),
+        SLOW,
         rt.call(&ActorName::new("tiny"), "m", b"ping".to_vec()),
     )
     .await;
     assert!(
         matches!(&r, Ok(Ok(p)) if p == b"ping"),
-        "tiny call must complete under a CPU hog (preemption); got {r:?}"
+        "tiny call must complete while an unfinishable CPU hog holds the \
+         only worker — proves §7.4 preemption; got {r:?}"
     );
 }
 
@@ -231,11 +269,7 @@ async fn m2_supervision_restart_recovery_and_cascade() {
 
     // Trap → fatal → restart as a new incarnation.
     let _ = rt.call(&ActorName::new("f"), "x", b"trap".to_vec()).await;
-    let (o, n) = match timeout(Duration::from_secs(5), mon.recv())
-        .await
-        .unwrap()
-        .unwrap()
-    {
+    let (o, n) = match timeout(SLOW, mon.recv()).await.unwrap().unwrap() {
         MonitorEvent::Restarted { old, new, .. } => (old, new),
         e => panic!("expected Restarted, got {e:?}"),
     };
@@ -243,13 +277,10 @@ async fn m2_supervision_restart_recovery_and_cascade() {
 
     // Restarted incarnation serves (recovery from persisted SpawnSpec).
     assert_eq!(
-        timeout(
-            Duration::from_secs(5),
-            rt.call(&ActorName::new("f"), "m", b"ok".to_vec())
-        )
-        .await
-        .unwrap()
-        .unwrap(),
+        timeout(SLOW, rt.call(&ActorName::new("f"), "m", b"ok".to_vec()))
+            .await
+            .unwrap()
+            .unwrap(),
         b"ok"
     );
 
@@ -262,11 +293,7 @@ async fn m2_supervision_restart_recovery_and_cascade() {
     // Exceed the restart limit → terminal Down.
     let down = loop {
         let _ = rt.call(&ActorName::new("f"), "x", b"trap".to_vec()).await;
-        match timeout(Duration::from_secs(5), mon.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
+        match timeout(SLOW, mon.recv()).await.unwrap().unwrap() {
             MonitorEvent::Restarted { .. } => continue,
             MonitorEvent::Down { reason, .. } => break reason,
         }

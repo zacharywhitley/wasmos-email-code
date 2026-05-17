@@ -552,3 +552,34 @@ tunable scaling sweep (1,2,4,8,P) with env knobs (`GIRDER_BENCH_TASKS`,
 instead of a misleading "ideal = logical cores". The optimizations stay as
 hygiene; the real lesson is to *measure before optimizing* — the gap was in
 the measurement, not the code.
+
+---
+
+## Post-MVP: regression-net hardening
+
+Made the just-built suite *trustworthy on the machines that run it* (a
+flaky/vacuous net is worse than none).
+
+- **`m2_preemption_prevents_starvation` de-flaked and made non-vacuous.**
+  Old version baked an absolute `1500ms` budget that included *cold
+  component instantiation* (could exceed it on a slow 2-vCPU CI runner →
+  false fail) and used a racy `yield_now` that could let the test pass
+  *before the hog even started* (vacuous). New design: warm both actors
+  outside the timed window; run an *effectively unbounded* hog (cannot
+  finish within `SLOW=15s` at any machine speed); 250 ms settle so the hog
+  is provably mid-fiber first. The property — "the tiny call returns at all
+  while an unfinishable hog holds the only worker" — is now machine-speed
+  independent and a true §7.4 proof.
+- Supervision-test timeouts raised to the generous shared `SLOW` constant
+  (success paths return in ms, so the margin is free; it only bounds a real
+  hang).
+- **Stability verified:** the two timing tests run 3× back-to-back,
+  deterministic ~5.1 s each, 0 variance. Full strict CI gate reproduced
+  locally: `cargo fmt --all -- --check`, `cargo clippy --workspace
+  --all-targets -- -D warnings`, `cargo test --workspace` — all green
+  (12 tests).
+- **Honest caveat:** this validates everything reproducible *without a
+  runner*. The CI workflow has still never executed on a real GitHub
+  runner (this repo has no remote; I cannot push). Final CI validation
+  requires a `git push` to a remote — the one step that remains the
+  operator's, called out so it is not mistaken for done.
