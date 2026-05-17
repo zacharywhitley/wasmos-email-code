@@ -86,7 +86,12 @@ deferred). The cross-actor-shared *raw* substrate is **done**: upstream
 lock-per-call, avoiding the per-store `cached_memory` hazard) + Girder's
 `SharedRawTvmActorInstance`/`shared_raw_tvm.rs`, gated by
 `s6b_raw_shared_cross_actor` (actor A raw-writes, actor B raw-reads, same
-shared region). Remaining: >4 GB composed regions stay
-heavy/`#[ignore]`-tier (tvm-wasm covers them directly); the reducer/
-`read_gather`/`copy_region`/`last_error` suite on the *shared* raw path
-is documented future upstream work.
+shared region). `add_raw_shared` was then completed to a **full drop-in
+peer** of `add_raw_imports` (tvm-wasm `119f593`: all 26 funcs incl. the
+reducer suite/`read_gather`/`copy_region`/`last_error`; additive-only,
+uncached for memory ops, `last_raw_error` shared-racy caveat documented).
+No per-op Girder gate — the integration path is already gated and the
+new ops ride the identical linker path (duplicating it in the heavier
+layer adds nothing, same rationale as >4 GB). **Only remaining:** >4 GB
+composed regions (heavy/`#[ignore]`-tier; tvm-wasm covers them
+directly).

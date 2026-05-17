@@ -933,10 +933,25 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
     `s6b_raw_shared_cross_actor`: actor A raw-writes a region in the
     runtime's shared substrate, actor B raw-reads the handle, exact
     bytes. Suite 20→**21**; tvm-wasm + Girder full suites green.
-  - *Still remaining (honest):* >4 GB composed regions (heavy —
-    `#[ignore]`/nightly; tvm-wasm covers it directly). The reducer/
-    `read_gather`/`copy_region`/`last_error` suite on the *shared* raw
-    path stays future upstream work (documented in `add_raw_shared`).
+  - *Phase 6d — wider shared-raw surface, DONE upstream.*
+    `add_raw_shared` is now a **full drop-in peer** of `add_raw_imports`
+    (tvm-wasm `119f593`): all 26 funcs (+ dealloc/read_gather/
+    copy_region/last_error/the reducer suite), each byte-identical to
+    `add_raw_imports` after the uniform `let host = &mut *g;`
+    substitution; memory-touching ones uncached. Additive only
+    (`add_raw_imports` untouched → existing tvm-wasm suite unaffected);
+    tvm-wasm tests `+raw_shared_wider_surface_parity` (sum_u8 +
+    byte_histogram). **No Girder code/gate change**: the integration
+    path (a Girder shared-raw actor → `add_raw_shared`) is already
+    gated by `s6b_raw_shared_cross_actor`; the 23 new ops ride the
+    *identical* linker path, so per-op Girder gates would only
+    duplicate upstream coverage (same rationale as >4 GB). Girder
+    `ci-local` re-verified ALL GREEN against the expanded path dep.
+    Honest caveat: `last_raw_error` is shared/racy across concurrent
+    shared actors — the per-call return code is the primary, correct
+    error channel.
+  - *Still remaining (honest):* >4 GB composed regions only (heavy —
+    `#[ignore]`/nightly; tvm-wasm covers it directly).
     See `docs/S6-tvm-fast-path.md`.
 - **C2 Backlog**, deferred with rationale, each a one-liner until promoted:
   *work-stealing* (honest reassessment: tokio already work-steals actor-loop
