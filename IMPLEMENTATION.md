@@ -505,3 +505,50 @@ the §2.1 speedup gate is unaffected — re-verified). The pooling allocator
 becomes a deliberate opt-in scale knob whose real numbers come from the §17
 benchmark (already deferred per §10.4) — not the default. This also makes
 embedding multiple `Runtime`s in one process sane.
+
+---
+
+## Post-MVP: the "Amdahl gap" investigation (honest outcome)
+
+**Goal:** close the ~7.2x/12-core speedup gap. **Finding: there is no
+significant software Amdahl bottleneck — the gap was a measurement artifact.**
+
+Two correctness-preserving optimizations were made (kept — net-positive
+hygiene, regression-clean): the registry `Mutex` critical section no longer
+spans the channel send (clone an `Outbox` under the lock, send after), and
+`wit_message` now *moves* the message instead of a per-turn deep copy. They
+did **not** move the macro speedup.
+
+Three hypotheses were then systematically *falsified* by measurement, not
+guesswork:
+1. *Harness single-task fan-in* — bumped to 192 tasks × 8M iters
+   (work-dominated): still ~7.7x. Not it.
+2. *Registry lock / message clone* — repeated runs after the optimizations:
+   still 7.0–7.4x (the one-off 11.4x was machine-load noise: an inflated
+   1-worker baseline). Not it.
+3. *§7.4 epoch preemption* — `GIRDER_BENCH_COOP=1` (preemption off): 7.20x
+   vs 7.19x preemptive. Not it.
+
+**Root cause (CPU topology):** the host is an Apple **M2 Max — 8 performance
++ 4 efficiency cores** (12 physical, no SMT). `available_parallelism()=12`
+over-counts usable CPU-bound throughput; the 1-worker baseline runs on a fast
+P-core. The honest scaling **sweep** now in `examples/parallel_mapreduce`:
+```
+  workers  speedup
+     1      1.00x
+     2      1.99x   near-linear
+     4      3.97x   near-linear
+     8      7.06x   ~88% efficiency across the 8 P-cores
+    12      8.26x   8→12 adds only +1.2x (4 E-cores ≈ 0.3x each)
+```
+Girder scales **near-linearly across the performance cores** — the
+shared-nothing actor model has essentially zero software serial overhead. The
+deficit vs "12" is entirely the slow efficiency cores. §2.1 is *more*
+validated, not less.
+
+**Deliverable = an honest metric.** `examples/parallel_mapreduce` is now a
+tunable scaling sweep (1,2,4,8,P) with env knobs (`GIRDER_BENCH_TASKS`,
+`GIRDER_BENCH_ITERS`, `GIRDER_BENCH_COOP`) that shows the saturation curve
+instead of a misleading "ideal = logical cores". The optimizations stay as
+hygiene; the real lesson is to *measure before optimizing* — the gap was in
+the measurement, not the code.

@@ -44,16 +44,17 @@ pub async fn run_incarnation(
     tracing::debug!(actor = %name, ?incarnation, "READY");
 
     while let Some(env) = inbox.recv().await {
-        let wit = wit_message(&env.message);
+        let crate::mailbox::Envelope { message, reply } = env;
+        let wit = wit_message(message); // moved, not deep-copied
         match instance.handle(wit).await {
             Ok(TurnOutcome::Reply(bytes)) => {
-                if let Some(reply) = env.reply {
+                if let Some(reply) = reply {
                     let _ = reply.send(Ok(bytes));
                 }
             }
             Ok(TurnOutcome::ActorError(msg)) => {
                 // Instance is alive; report to the caller and keep serving.
-                if let Some(reply) = env.reply {
+                if let Some(reply) = reply {
                     let _ = reply.send(Err(CallError::CalleeFailed(msg)));
                 } else {
                     tracing::warn!(actor = %name, "actor-error (fire-and-forget): {msg}");
@@ -63,7 +64,7 @@ pub async fn run_incarnation(
                 // Fatal: the Wasm instance is dead. Classify and terminate the
                 // incarnation; the supervisor decides whether to restart.
                 let class = classify_failure(&e, instance.mem_tripped());
-                if let Some(reply) = env.reply {
+                if let Some(reply) = reply {
                     let _ = reply.send(Err(CallError::CalleeFailed(format!("{class}"))));
                 }
                 tracing::warn!(actor = %name, ?incarnation, "fatal: {class}");

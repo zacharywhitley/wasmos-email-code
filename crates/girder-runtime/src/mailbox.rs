@@ -26,20 +26,37 @@ pub struct MailboxReceiver {
     req_rx: mpsc::Receiver<Envelope>,
 }
 
+/// A cheaply-clonable handle to a mailbox's request lane. The registry hands
+/// one of these out under its lock and the caller sends *after* releasing the
+/// lock — so the global registry mutex never spans a channel send (the hot
+/// dispatch path at scale).
+pub type Outbox = mpsc::Sender<Envelope>;
+
+/// Non-blocking send on an `Outbox` (§6.5): full → `MailboxFull`, dropped
+/// receiver (dead actor) → `NoSuchActor`. Never blocks.
+pub fn send_envelope(tx: &Outbox, env: Envelope) -> Result<(), SendError> {
+    use mpsc::error::TrySendError;
+    tx.try_send(env).map_err(|e| match e {
+        TrySendError::Full(_) => SendError::MailboxFull,
+        TrySendError::Closed(_) => SendError::NoSuchActor,
+    })
+}
+
 impl Mailbox {
     pub fn new(capacity: usize) -> (Mailbox, MailboxReceiver) {
         let (req_tx, req_rx) = mpsc::channel(capacity.max(1));
         (Mailbox { req_tx }, MailboxReceiver { req_rx })
     }
 
-    /// Non-blocking (§6.5). A full request lane returns `MailboxFull`; a
-    /// dropped receiver (dead actor) returns `NoSuchActor`.
+    /// Clone the request-lane sender (cheap: an `Arc` bump).
+    pub fn outbox(&self) -> Outbox {
+        self.req_tx.clone()
+    }
+
+    /// Non-blocking (§6.5). Convenience used by tests; the runtime hot path
+    /// goes via [`outbox`](Self::outbox) + [`send_envelope`].
     pub fn try_send(&self, env: Envelope) -> Result<(), SendError> {
-        use mpsc::error::TrySendError;
-        self.req_tx.try_send(env).map_err(|e| match e {
-            TrySendError::Full(_) => SendError::MailboxFull,
-            TrySendError::Closed(_) => SendError::NoSuchActor,
-        })
+        send_envelope(&self.req_tx, env)
     }
 }
 

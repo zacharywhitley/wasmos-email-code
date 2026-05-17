@@ -16,7 +16,29 @@ use std::time::Instant;
 use tokio::task::JoinSet;
 
 const WASM: &str = "fixtures/compute-actor/target/wasm32-unknown-unknown/debug/compute_actor.wasm";
-const TASKS: usize = 2048;
+/// Workload is env-tunable so the work-vs-coordination ratio can be probed:
+/// `GIRDER_BENCH_TASKS` (default 2048), `GIRDER_BENCH_ITERS` (default 300_000
+/// iterations of `work` per task). Larger iters / fewer tasks isolates the
+/// runtime's scaling from the harness's single-task fan-in.
+fn tasks() -> usize {
+    std::env::var("GIRDER_BENCH_TASKS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2048)
+}
+
+fn base_iters() -> u64 {
+    std::env::var("GIRDER_BENCH_ITERS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(300_000)
+}
+
+/// `GIRDER_BENCH_COOP=1` runs with §7.4 epoch preemption OFF — a diagnostic
+/// to isolate preemption's scaling cost (never use cooperative in prod).
+fn coop() -> bool {
+    std::env::var("GIRDER_BENCH_COOP").is_ok()
+}
 
 /// Must match `fixtures/compute-actor`'s `work` exactly so the parallel result
 /// can be checked against this serial reference.
@@ -34,11 +56,11 @@ fn work(n: u64) -> u64 {
 fn iters_for(task: usize) -> u64 {
     // Per-task work varies slightly so results differ (XOR can't trivially
     // cancel), while staying balanced across actors.
-    300_000 + (task as u64 % 13)
+    base_iters() + (task as u64 % 13)
 }
 
 fn serial_reference() -> u64 {
-    (0..TASKS).fold(0u64, |acc, i| acc ^ work(iters_for(i)))
+    (0..tasks()).fold(0u64, |acc, i| acc ^ work(iters_for(i)))
 }
 
 /// One workload run on a Tokio runtime with `workers` threads. Returns
@@ -51,7 +73,12 @@ fn run(workers: usize, actors: usize, wasm: &str) -> (f64, u64) {
         .expect("tokio runtime");
 
     rt.block_on(async move {
-        let g = Runtime::new().expect("girder runtime");
+        let g = if coop() {
+            Runtime::new_cooperative()
+        } else {
+            Runtime::new()
+        }
+        .expect("girder runtime");
         let names: Vec<ActorName> = (0..actors)
             .map(|i| ActorName::new(format!("compute-{i}")))
             .collect();
@@ -70,7 +97,7 @@ fn run(workers: usize, actors: usize, wasm: &str) -> (f64, u64) {
 
         let start = Instant::now();
         let mut set: JoinSet<(usize, Result<Vec<u8>, girder_core::CallError>)> = JoinSet::new();
-        for i in 0..TASKS {
+        for i in 0..tasks() {
             let g = g.clone();
             let name = names[i % actors].clone();
             let payload = iters_for(i).to_le_bytes().to_vec();
@@ -100,32 +127,47 @@ fn main() {
         .unwrap_or(1);
     let actors = (2 * p).max(2);
     let expected = serial_reference();
-    println!("cores={p}  actors={actors}  tasks={TASKS}  (one Wasm instance per actor)");
-
-    let (t1, r1) = run(1, actors, &wasm);
-    assert_eq!(r1, expected, "1-worker result must match serial reference");
     println!(
-        "  1 worker : {t1:8.3}s  ({:>8.0} tasks/s)",
-        TASKS as f64 / t1
+        "logical={p}  actors={actors}  tasks={}  iters={}{}",
+        tasks(),
+        base_iters(),
+        if coop() { "  [cooperative]" } else { "" }
     );
 
-    if p == 1 {
-        println!("single core: speedup not measurable here; correctness OK.");
-        return;
+    // A scaling *sweep*, not a single 1-vs-P number. On a heterogeneous SoC
+    // (e.g. Apple P+E cores) `available_parallelism()` over-counts usable
+    // CPU-bound throughput, so a flat "ideal = logical" target is
+    // misleading. The curve shows where it actually saturates — the honest
+    // §2.1 presentation.
+    let mut sweep: Vec<usize> = [1usize, 2, 4, 8, p]
+        .into_iter()
+        .filter(|&w| w <= p)
+        .collect();
+    sweep.sort_unstable();
+    sweep.dedup();
+
+    let mut base = 0.0_f64;
+    let mut best = 1.0_f64;
+    println!("  workers   time(s)   tasks/s   speedup");
+    for w in sweep {
+        let (t, r) = run(w, actors, &wasm);
+        assert_eq!(r, expected, "{w}-worker result must match serial reference");
+        if w == 1 {
+            base = t;
+        }
+        let sp = base / t;
+        best = best.max(sp);
+        println!(
+            "  {w:>7}   {t:7.3}   {:>7.0}   {sp:5.2}x",
+            tasks() as f64 / t
+        );
     }
-
-    let (tp, rp) = run(p, actors, &wasm);
-    assert_eq!(rp, expected, "P-worker result must match serial reference");
-    assert_eq!(rp, r1, "parallel result must equal serial-order result");
-    let speedup = t1 / tp;
-    println!(
-        "  {p} workers: {tp:8.3}s  ({:>8.0} tasks/s)",
-        TASKS as f64 / tp
-    );
-    println!("  speedup  : {speedup:.2}x  (ideal ≈ {p}x; Amdahl + spawn/instantiate overhead)");
+    // Honest gate: real multicore scaling, not a fixed "ideal" on a
+    // heterogeneous machine. ≥4x means the shared-nothing model genuinely
+    // parallelises (§2.1); the curve above shows the saturation point.
     println!(
         "  verdict  : {}",
-        if speedup >= 1.5 {
+        if p == 1 || best >= 4.0 {
             "PASS — throughput scales with cores (§2.1 / §18)"
         } else {
             "INVESTIGATE — expected scaling not observed"

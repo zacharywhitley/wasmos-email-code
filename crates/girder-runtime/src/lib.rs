@@ -247,7 +247,8 @@ impl Runtime {
         message_type: &str,
         payload: Vec<u8>,
     ) -> Result<Vec<u8>, CallError> {
-        let (tx, rx) = oneshot::channel();
+        let outbox = self.registry.outbox(name).map_err(map_send)?;
+        let (reply_tx, rx) = oneshot::channel();
         let env = Envelope {
             message: self.build_message(
                 name.clone(),
@@ -255,9 +256,9 @@ impl Runtime {
                 message_type,
                 payload,
             ),
-            reply: Some(tx),
+            reply: Some(reply_tx),
         };
-        send_via(self.registry.with_mailbox(name, |mb| mb.try_send(env)))?;
+        mailbox::send_envelope(&outbox, env).map_err(map_send)?;
         rx.await.map_err(|_| CallError::Cancelled)?
     }
 
@@ -268,7 +269,8 @@ impl Runtime {
         message_type: &str,
         payload: Vec<u8>,
     ) -> Result<Vec<u8>, CallError> {
-        let (tx, rx) = oneshot::channel();
+        let outbox = self.registry.outbox_for_ref(actor).map_err(map_send)?;
+        let (reply_tx, rx) = oneshot::channel();
         let env = Envelope {
             message: self.build_message(
                 actor.name.clone(),
@@ -276,9 +278,9 @@ impl Runtime {
                 message_type,
                 payload,
             ),
-            reply: Some(tx),
+            reply: Some(reply_tx),
         };
-        send_via(self.registry.with_mailbox_ref(actor, |mb| mb.try_send(env)))?;
+        mailbox::send_envelope(&outbox, env).map_err(map_send)?;
         rx.await.map_err(|_| CallError::Cancelled)?
     }
 
@@ -289,18 +291,13 @@ impl Runtime {
         message_type: &str,
         payload: Vec<u8>,
     ) -> Result<(), SendError> {
+        let outbox = self.registry.outbox(name)?;
         let env = Envelope {
             message: self.build_message(name.clone(), None, message_type, payload),
             reply: None,
         };
-        self.registry.with_mailbox(name, |mb| mb.try_send(env))?
+        mailbox::send_envelope(&outbox, env)
     }
-}
-
-/// Flatten "resolve (outer) + try_send (inner)" `SendError`s into `CallError`.
-fn send_via(r: Result<Result<(), SendError>, SendError>) -> Result<(), CallError> {
-    let inner = r.map_err(map_send)?;
-    inner.map_err(map_send)
 }
 
 fn map_send(e: SendError) -> CallError {
@@ -340,14 +337,16 @@ async fn router_task(
                 },
                 reply: Some(rtx),
             };
-            let outcome = match registry.with_mailbox(&to, |mb| mb.try_send(env)) {
+            let outcome = match registry.outbox(&to) {
                 Err(_) => Err(RouteFail::NoSuchActor),
-                Ok(Err(SendError::MailboxFull)) => Err(RouteFail::MailboxFull),
-                Ok(Err(_)) => Err(RouteFail::NoSuchActor),
-                Ok(Ok(())) => match rrx.await {
-                    Ok(Ok(bytes)) => Ok(bytes),
-                    Ok(Err(ce)) => Err(RouteFail::CalleeFailed(format!("{ce}"))),
-                    Err(_) => Err(RouteFail::Cancelled),
+                Ok(outbox) => match mailbox::send_envelope(&outbox, env) {
+                    Err(SendError::MailboxFull) => Err(RouteFail::MailboxFull),
+                    Err(_) => Err(RouteFail::NoSuchActor),
+                    Ok(()) => match rrx.await {
+                        Ok(Ok(bytes)) => Ok(bytes),
+                        Ok(Err(ce)) => Err(RouteFail::CalleeFailed(format!("{ce}"))),
+                        Err(_) => Err(RouteFail::Cancelled),
+                    },
                 },
             };
             let _ = req.reply.send(outcome);

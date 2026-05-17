@@ -672,24 +672,35 @@ pub use bind::girder::actor::types::{
     Message as WitMessage,
 };
 
-/// Convert a core message into the generated WIT message (keeps bindgen-type
-/// construction inside this crate; the runtime stays Wasmtime-agnostic).
-pub fn wit_message(core: &girder_core::Message) -> WitMessage {
+/// Convert a core message into the generated WIT message by **moving** its
+/// fields (no per-turn deep copy — the actor loop owns the message and hands
+/// it over). Keeps bindgen-type construction inside this crate.
+pub fn wit_message(core: girder_core::Message) -> WitMessage {
+    let girder_core::Message {
+        source,
+        destination,
+        correlation,
+        message_type,
+        payload,
+        metadata,
+        timestamp_nanos,
+        lane,
+    } = core;
     WitMessage {
         source: WitActorRef {
-            name: core.source.name.0.clone(),
+            name: source.name.0,
             incarnation: WitIncarnationId {
-                hi: (core.source.incarnation.0 >> 64) as u64,
-                lo: core.source.incarnation.0 as u64,
+                hi: (source.incarnation.0 >> 64) as u64,
+                lo: source.incarnation.0 as u64,
             },
         },
-        destination: core.destination.0.clone(),
-        correlation: core.correlation.map(|c| c.0),
-        message_type: core.message_type.clone(),
-        payload: core.payload.clone(),
-        metadata: core.metadata.clone(),
-        timestamp: core.timestamp_nanos,
-        lane: match core.lane {
+        destination: destination.0,
+        correlation: correlation.map(|c| c.0),
+        message_type,
+        payload,
+        metadata,
+        timestamp: timestamp_nanos,
+        lane: match lane {
             girder_core::Lane::Request => WitLane::Request,
             girder_core::Lane::Reply => WitLane::Reply,
         },
