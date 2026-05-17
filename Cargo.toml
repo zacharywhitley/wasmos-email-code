@@ -27,6 +27,11 @@ wasmtime = { version = "~44.0.1", default-features = false, features = [
     "async",
     "pooling-allocator",
     "cranelift",
+    # M3/SIR (§13.3): `threads` enables shared-memory *type* support (used for
+    # shared **immutable** memory only — no atomics, no wasi-threads, §2.3);
+    # `wat` lets the hand-written core-module SIR fixture load as .wat.
+    "threads",
+    "wat",
 ] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tracing = "0.1"

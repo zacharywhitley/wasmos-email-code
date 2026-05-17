@@ -55,6 +55,10 @@ pub struct ActorRef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CorrelationId(pub u64);
 
+/// Identity of a Shared Immutable Region (§13.3). Opaque host handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SharedRegionId(pub u64);
+
 // ---------------------------------------------------------------------------
 // Messaging (DESIGN.md §6)
 // ---------------------------------------------------------------------------

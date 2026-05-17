@@ -5,12 +5,16 @@
 //! (`init` + `handle`). Host imports are M0 stubs — the echo fixture's
 //! `handle` calls none of them; real impls land with messaging (M1+).
 
-#![forbid(unsafe_code)]
+// `deny` (not `forbid`) so the single, documented SIR producer fill
+// (§13.3 lifecycle: allocate→fill→seal) can opt in locally; everything else
+// stays unsafe-free.
+#![deny(unsafe_code)]
 
 use girder_core::{ActorName, IncarnationId};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use wasmtime::component::{Component, Linker};
+use wasmtime::{Module, SharedMemory};
 use wasmtime::{Config, Engine, Store};
 
 /// Generated bindings for `wit/actor.wit`, world `turn-actor` (S0).
@@ -164,6 +168,8 @@ pub struct GirderEngine {
     /// Compile-once cache (§10.4): `Component` is `Send + Sync` and cheap to
     /// clone; spawning N actors from one module must not recompile N times.
     components: Arc<Mutex<HashMap<String, Component>>>,
+    /// Compile-once cache for core modules (the SIR path, §13.3).
+    modules: Arc<Mutex<HashMap<String, Module>>>,
     /// Whether §7.4 epoch preemption is active. `false` only for the fairness
     /// demonstration (the cooperative-starvation counterfactual).
     preempt: bool,
@@ -191,6 +197,12 @@ impl GirderEngine {
             config.epoch_interruption(true);
         }
         config.memory_init_cow(true);
+        // M3/SIR (§13.3): enable the shared-memory *type* so the SIR core
+        // module can import a shared region. Used for shared **immutable**
+        // memory only — no atomics, no wasi-threads (§2.3). Harmless for the
+        // component path (components never import a shared memory).
+        config.wasm_threads(true);
+        config.shared_memory(true);
         // M1 (§10.4): tuned pooling allocator so spawn is cheap and thousands
         // of instances fit. `total_stacks` matters specifically because async
         // fibers draw from the stack pool. Generous limits; real values come
@@ -225,6 +237,7 @@ impl GirderEngine {
         Ok(Self {
             engine,
             components: Arc::new(Mutex::new(HashMap::new())),
+            modules: Arc::new(Mutex::new(HashMap::new())),
             preempt,
         })
     }
@@ -365,5 +378,115 @@ pub fn wit_message(core: &girder_core::Message) -> WitMessage {
             girder_core::Lane::Request => WitLane::Request,
             girder_core::Lane::Reply => WitLane::Reply,
         },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// M3 — Shared Immutable Regions (DESIGN.md §13.3; spike S1 resolved).
+//
+// The actor-model split the design flagged: a core-module flavor, parallel to
+// the component path above, sharing the engine/epoch/limiter machinery.
+// ---------------------------------------------------------------------------
+
+impl GirderEngine {
+    /// Compile-once core module (the SIR path). `.wat` is accepted (the `wat`
+    /// feature is on); `Module` is `Send + Sync` and cheap to clone.
+    pub fn load_module(&self, path: &str) -> wasmtime::Result<Module> {
+        if let Some(m) = self.modules.lock().unwrap().get(path) {
+            return Ok(m.clone());
+        }
+        let m = Module::from_file(&self.engine, path)?;
+        self.modules.lock().unwrap().insert(path.to_string(), m.clone());
+        Ok(m)
+    }
+
+    /// Create a Shared Immutable Region (§13.3 lifecycle: allocate → fill →
+    /// seal). The dataset is copied **once**, host-side, before any consumer
+    /// instance exists; thereafter SIR actors read it in place (zero per-actor
+    /// copy). `SharedMemory` is internally Arc-backed — clones share the bytes.
+    pub fn create_region(&self, data: &[u8]) -> wasmtime::Result<SharedRegion> {
+        const PAGE: usize = 64 * 1024;
+        let pages = data.len().div_ceil(PAGE).max(1) as u32;
+        let ty = wasmtime::MemoryType::shared(pages, 65536);
+        let mem = SharedMemory::new(&self.engine, ty)?;
+        // SAFETY: single host-side producer; no consumer instance exists yet,
+        // so there is no concurrent access during the fill. This is the only
+        // unsafe in the crate and is confined to the seal step (§13.3).
+        #[allow(unsafe_code)]
+        unsafe {
+            let dst = mem.data().as_ptr() as *mut u8;
+            std::ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len());
+        }
+        Ok(SharedRegion { mem, len: data.len() })
+    }
+}
+
+/// A sealed, host-owned shared **immutable** region (§13.3). Cloning shares
+/// the same bytes (Arc-backed). Immutability is a trust-boundary convention —
+/// the engine cannot mark linear memory read-only (§13.3 limitation 1) — but a
+/// rogue write is *confined*: Wasm memory isolation keeps it within this
+/// region; it can never reach host memory or another actor's private memory.
+#[derive(Clone)]
+pub struct SharedRegion {
+    mem: SharedMemory,
+    len: usize,
+}
+
+impl SharedRegion {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+/// One core-module SIR actor bound to its own `Store`, importing the shared
+/// region as its only linear memory (S1 ABI: `handle(i64,i64)->i64`).
+pub struct SirActorInstance {
+    store: Store<HostState>,
+    handle: wasmtime::TypedFunc<(i64, i64), i64>,
+}
+
+impl SirActorInstance {
+    pub async fn spawn(
+        engine: &GirderEngine,
+        module: &Module,
+        region: &SharedRegion,
+        name: &ActorName,
+        incarnation: IncarnationId,
+        limits: ActorLimits,
+    ) -> wasmtime::Result<Self> {
+        let mut store = Store::new(&engine.engine, HostState::new(name, incarnation, limits));
+        store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
+        if engine.preempt {
+            store.set_epoch_deadline(EPOCH_SLICE);
+            store.epoch_deadline_callback(|mut ctx| {
+                let hs = ctx.data_mut();
+                hs.turn_slices += 1;
+                if hs.turn_slices <= hs.max_turn_slices {
+                    Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
+                } else {
+                    Err(wasmtime::Error::msg("girder: per-turn deadline exceeded"))
+                }
+            });
+        }
+        let mut linker = wasmtime::Linker::new(&engine.engine);
+        linker.define(&store, "girder:sir", "region", region.mem.clone())?;
+        let instance = linker.instantiate_async(&mut store, module).await?;
+        let handle =
+            instance.get_typed_func::<(i64, i64), i64>(&mut store, "handle")?;
+        Ok(Self { store, handle })
+    }
+
+    /// One turn (S1 ABI): reduce `count` u64s at byte `offset` of the shared
+    /// region, in place — no per-actor copy of the dataset.
+    pub async fn handle(&mut self, offset: u64, count: u64) -> wasmtime::Result<u64> {
+        self.store.data_mut().turn_slices = 0;
+        let r = self
+            .handle
+            .call_async(&mut self.store, (offset as i64, count as i64))
+            .await?;
+        Ok(r as u64)
     }
 }

@@ -1,0 +1,22 @@
+# M3 copy-baseline fixture: a COMPONENT turn-actor that XOR-reduces the u64s
+# in its message payload. Receiving the slice by value is exactly the §6.4
+# boundary copy that SIR avoids. Built for wasm32-unknown-unknown (no wasi:*).
+[package]
+name = "reduce-actor"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "girder:reduce-actor"
+
+[package.metadata.component.target]
+path = "../../wit/actor.wit"
+world = "turn-actor"
+
+[package.metadata.component.dependencies]

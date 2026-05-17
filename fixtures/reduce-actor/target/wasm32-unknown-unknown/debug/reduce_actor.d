@@ -1,0 +1,1 @@
+/Users/zacharywhitley/git/girder/fixtures/reduce-actor/target/wasm32-unknown-unknown/debug/reduce_actor.wasm: /Users/zacharywhitley/git/girder/fixtures/reduce-actor/src/bindings.rs /Users/zacharywhitley/git/girder/fixtures/reduce-actor/src/lib.rs

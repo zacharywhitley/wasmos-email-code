@@ -8,6 +8,7 @@
 mod actor_loop;
 mod mailbox;
 mod registry;
+mod sir;
 mod supervisor;
 
 pub use mailbox::{Envelope, Mailbox, MailboxReceiver};
@@ -15,9 +16,9 @@ pub use registry::Registry;
 
 use girder_core::{
     ActorName, ActorRef, CallError, CorrelationId, IncarnationId, Lane, Message, ModuleRef,
-    MonitorEvent, SendError, SpawnSpec,
+    MonitorEvent, SendError, SharedRegionId, SpawnSpec,
 };
-use girder_wasmtime::GirderEngine;
+use girder_wasmtime::{ActorLimits, GirderEngine, SharedRegion};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,6 +31,8 @@ pub struct Runtime {
     registry: Arc<Registry>,
     next_incarnation: Arc<AtomicU64>,
     monitors: Arc<Mutex<HashMap<ActorName, broadcast::Sender<MonitorEvent>>>>,
+    regions: Arc<Mutex<HashMap<u64, SharedRegion>>>,
+    next_region: Arc<AtomicU64>,
 }
 
 impl Runtime {
@@ -49,7 +52,57 @@ impl Runtime {
             registry: Arc::new(Registry::default()),
             next_incarnation: Arc::new(AtomicU64::new(1)),
             monitors: Arc::new(Mutex::new(HashMap::new())),
+            regions: Arc::new(Mutex::new(HashMap::new())),
+            next_region: Arc::new(AtomicU64::new(1)),
         })
+    }
+
+    /// Create a Shared Immutable Region from a dataset (§13.3): the bytes are
+    /// copied **once** here; SIR actors then read them in place (zero
+    /// per-actor copy). The region lives until the runtime is dropped.
+    pub fn create_region(&self, data: &[u8]) -> wasmtime::Result<SharedRegionId> {
+        let region = self.engine.create_region(data)?;
+        let id = self.next_region.fetch_add(1, Ordering::Relaxed);
+        self.regions.lock().unwrap().insert(id, region);
+        Ok(SharedRegionId(id))
+    }
+
+    /// Spawn a trusted **core-module SIR actor** (§13.3) bound to `region`.
+    /// Uniform on the call side: `call(name, _, payload)` where payload is
+    /// 16 bytes `(offset_le_u64, count_le_u64)` and the reply is 8 bytes.
+    /// M3-minimal: no supervisor/restart for SIR actors (trusted compute).
+    pub fn spawn_sir(
+        &self,
+        name: ActorName,
+        wat_path: &str,
+        region: SharedRegionId,
+        budgets: girder_core::Budgets,
+    ) -> wasmtime::Result<ActorRef> {
+        let module = self.engine.load_module(wat_path)?;
+        let region = self
+            .regions
+            .lock()
+            .unwrap()
+            .get(&region.0)
+            .cloned()
+            .ok_or_else(|| wasmtime::Error::msg("unknown SharedRegionId"))?;
+        let incarnation = self.fresh_incarnation();
+        let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
+        self.registry.register(name.clone(), incarnation, mailbox);
+        let limits = ActorLimits {
+            max_memory_bytes: budgets.max_linear_memory_bytes as usize,
+            max_turn_slices: budgets.max_turn_slices,
+        };
+        tokio::spawn(sir::run_sir_incarnation(
+            self.engine.clone(),
+            module,
+            region,
+            name.clone(),
+            incarnation,
+            limits,
+            rx,
+        ));
+        Ok(ActorRef { name, incarnation })
     }
 
     fn fresh_incarnation(&self) -> IncarnationId {

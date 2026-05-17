@@ -26,7 +26,7 @@ snapshots, full lineage, guest-observable async, per-subtree cap mode, and full
 | Spike | Question | Blocks | When |
 |---|---|---|---|
 | ~~**S0 — Component actor WIT world**~~ | **RESOLVED** → `wit/actor.wit` + `docs/S0-actor-world.md`. Two worlds (`turn-actor`/`loop-actor`), host-owned correlation, non-blocking `send`, host-async `call`/`recv`. Unmanaged; Managed is additive. | M0 | ✅ done |
-| **S1 — SIR core-module ABI** | Custom host ABI for core-module SIR actors: message in/out via (ptr,len) in memory-0; shared dataset via memory-1; how the *one* actor loop drives a core module like it drives a component (§13.3). | M3 | Before M3 |
+| ~~**S1 — SIR core-module ABI**~~ | **RESOLVED** (simpler than planned): the SIR core module's *only* memory is the imported shared region (no multi-memory, no private memory, no ptr/len marshalling). ABI: `handle(offset_i64, count_i64) -> i64`, scalars in/out, dataset read in place. Fixture is hand-written `.wat` (`fixtures/sir-actor/sir_actor.wat`); sidesteps the Rust-multi-memory toolchain gap. | M3 | ✅ done |
 | **S2 — Capability shim** | The §9.3 guest-side library: no-ops + unguarded imports under `Unmanaged`; real `CapabilityId`s + guarded imports under `Managed`. Source-portable, not binary-portable. | M4 | Before M4 |
 
 ---
@@ -254,6 +254,37 @@ unknown); deadline tuning for deadlock detection.
 **Goal:** zero-copy read-only fan-out for trusted core-module actors (§13.3);
 the §19.2 data plane.
 
+**Status: ✅ COMPLETE (gate met & demonstrated).**
+
+S1 resolved (see spike table). `girder-wasmtime`: `Config::wasm_threads` +
+`shared_memory` + `wat` features (v44: `shared_memory` is a *separate* knob
+from `wasm_threads` — found by iterating); `create_region` (allocate
+`SharedMemory` → fill once host-side, the crate's only `unsafe`, deny+local
+allow → seal); core-module `SirActorInstance` sharing the epoch/limiter
+machinery; module cache. `girder-runtime`: `create_region`/`spawn_sir` + a
+minimal `sir` loop reusing the generic mailbox/`call` path (16-byte
+`(offset,count)` request, 8-byte reply). Fixture `sir-actor.wat` (read-only).
+Measured (`examples/sir_zerocopy`, 16 MiB, 256 tasks, 24 actors):
+```
+  SIR : 0.002s   bulk bytes across boundary: 0          (1 shared region)
+  COPY: 0.026s   bulk bytes across boundary: 16 MiB     (§6.4)
+  correctness: both == serial reference  → PASS
+```
+This realizes the **actor-model split** the design flagged as the largest MVP
+scope risk (component path vs core-module SIR path). Regression-clean: tests
+5/5, echo, M1, fairness, supervision all still PASS.
+
+**Honest M3 scoping (deferred, documented):**
+- *SIR supervision/restart/classification* — SIR actors are trusted compute;
+  the minimal loop reports a fatal error and ends (no restart). Folding SIR
+  into the §8 supervisor is post-MVP.
+- *Confined-fault* (§13.3 limitation 2) is **by construction**, not a code
+  demo: Wasm memory isolation (wasmtime-enforced) bounds any rogue write to
+  the region's own pages — it cannot reach host or another actor's private
+  memory. The fixture is read-only anyway. No extra bad-writer fixture built.
+- *Cooperative immutability* (§13.3 limitation 1) stands: the engine cannot
+  mark linear memory read-only; immutability is the trust-boundary contract.
+
 - `Config` enables shared-memory + multi-memory (**SIR path only**;
   component/Unmanaged actors still import no shared memory — regression-guard
   that the default path stays shared-nothing).
@@ -340,6 +371,7 @@ the mode flag; ship enforcement before delegation/revocation.
 5. ~~M1 multicore parallelism~~ — **done** (7.88x/12 cores; thesis holds).
 6. ~~M2 epoch preemption + minimal supervision~~ — **done** (fairness PASS;
    ONE_FOR_ONE restart/recovery/Down PASS).
-7. **M3 — SIR** (resolve spike S1 first): core-module SIR actor ABI;
-   `SharedMemory` + multi-memory wired as memory-1; zero-copy read-only
-   fan-out vs boundary-copy benchmark (§13.3, §18). ← next
+7. ~~M3 SIR~~ — **done** (zero-copy fan-out PASS: 0 vs 16 MiB bulk copied).
+8. **M4 — Managed capabilities** (resolve spike S2 first): `CapabilityMode`;
+   enforced grants then delegation/revocation; source-portable shim;
+   `Unmanaged` stays the zero-overhead default (§9, §18). ← next (final MVP)
