@@ -33,6 +33,10 @@ pub struct Runtime {
     monitors: Arc<Mutex<HashMap<ActorName, broadcast::Sender<MonitorEvent>>>>,
     regions: Arc<Mutex<HashMap<u64, SharedRegion>>>,
     next_region: Arc<AtomicU64>,
+    /// B3: precompiled components addressable by `ModuleRef::CompiledId`
+    /// (compile once, spawn many by opaque id instead of re-passing a path).
+    compiled: Arc<Mutex<HashMap<u64, wasmtime::component::Component>>>,
+    next_compiled: Arc<AtomicU64>,
     cap_mode: girder_core::CapabilityMode,
     /// Full Managed model (§9.2/§9.3): one host capability table per runtime,
     /// shared into every actor so delegation crosses actors and revocation is
@@ -90,6 +94,8 @@ impl Runtime {
             monitors: Arc::new(Mutex::new(HashMap::new())),
             regions: Arc::new(Mutex::new(HashMap::new())),
             next_region: Arc::new(AtomicU64::new(1)),
+            compiled: Arc::new(Mutex::new(HashMap::new())),
+            next_compiled: Arc::new(AtomicU64::new(1)),
             cap_mode,
             cap_table: Arc::new(Mutex::new(CapTable::default())),
             router_tx,
@@ -150,9 +156,25 @@ impl Runtime {
     }
 
     fn fresh_incarnation(&self) -> IncarnationId {
-        // M0: a monotonic counter is sufficient (deterministic, unique).
-        // Random / UUIDv7 (§5.2) is a later concern.
-        IncarnationId(self.next_incarnation.fetch_add(1, Ordering::Relaxed) as u128)
+        // B3 (§5.2): opaque, non-sequential, non-memory-derived, **unique**.
+        // A monotonic counter run through `splitmix64` (a bijection) stays
+        // unique but is no longer guessable/sequential. UUIDv7 is
+        // deliberately *not* used — it would add a crate dependency for no
+        // property §5.2 requires (opaque + unique is what matters).
+        let n = self.next_incarnation.fetch_add(1, Ordering::Relaxed);
+        let lo = splitmix64(n);
+        let hi = splitmix64(n ^ 0x9E37_79B9_7F4A_7C15);
+        IncarnationId(((hi as u128) << 64) | (lo as u128))
+    }
+
+    /// B3: compile a component once and address it by opaque
+    /// `ModuleRef::CompiledId` thereafter (no re-passing/re-reading the path
+    /// per spawn). Compile errors surface here (fail-fast).
+    pub fn precompile(&self, path: &str) -> wasmtime::Result<ModuleRef> {
+        let component = self.engine.load_component(path)?;
+        let id = self.next_compiled.fetch_add(1, Ordering::Relaxed);
+        self.compiled.lock().unwrap().insert(id, component);
+        Ok(ModuleRef::CompiledId(id))
     }
 
     /// Spawn a turn-based component actor under `ONE_FOR_ONE` supervision
@@ -161,9 +183,13 @@ impl Runtime {
     pub fn spawn(&self, spec: SpawnSpec) -> wasmtime::Result<ActorRef> {
         let component = match &spec.module {
             ModuleRef::Path(p) => self.engine.load_component(p)?,
-            ModuleRef::CompiledId(_) => {
-                return Err(wasmtime::Error::msg("CompiledId not supported yet"))
-            }
+            ModuleRef::CompiledId(id) => self
+                .compiled
+                .lock()
+                .unwrap()
+                .get(id)
+                .cloned()
+                .ok_or_else(|| wasmtime::Error::msg("unknown CompiledId"))?,
         };
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(spec.budgets.mailbox_capacity as usize);
@@ -305,6 +331,15 @@ fn map_send(e: SendError) -> CallError {
         SendError::NoSuchActor => CallError::NoSuchActor,
         SendError::StaleReference => CallError::StaleReference,
     }
+}
+
+/// SplitMix64 — a bijection on u64 (so a unique input stays unique) that
+/// scrambles a sequential counter into an opaque, non-guessable id (B3/§5.2).
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
 }
 
 /// Services guest-initiated `call`s (§9). One sub-task per request so a slow

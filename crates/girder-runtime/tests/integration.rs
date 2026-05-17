@@ -609,3 +609,52 @@ async fn b2_sir_actor_is_supervised() {
         .expect("post-restart SIR call");
     assert_eq!(u64::from_le_bytes(r2.try_into().unwrap()), expected);
 }
+
+// --- B3: precompiled CompiledId + opaque non-sequential incarnations -----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn b3_precompiled_module_and_opaque_incarnations() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    let m = rt.precompile(&wasm("echo-actor", "echo_actor")).unwrap();
+    let mk = |module: ModuleRef, name: &str| SpawnSpec {
+        module,
+        name: ActorName::new(name),
+        flavor: ActorFlavor::Component,
+        exec_mode: ExecMode::Turn,
+        init_args: vec![],
+        budgets: Budgets::default(),
+        capability_grants: vec![],
+    };
+
+    // Spawn two actors from the *same* compiled id (compile once, spawn many).
+    rt.spawn(mk(m.clone(), "p1")).unwrap();
+    rt.spawn(mk(m, "p2")).unwrap();
+    let r1 = rt.actor_ref(&ActorName::new("p1")).unwrap();
+    let r2 = rt.actor_ref(&ActorName::new("p2")).unwrap();
+    assert_eq!(
+        rt.call(&ActorName::new("p1"), "m", b"x".to_vec())
+            .await
+            .unwrap(),
+        b"x"
+    );
+    assert_eq!(
+        rt.call(&ActorName::new("p2"), "m", b"y".to_vec())
+            .await
+            .unwrap(),
+        b"y"
+    );
+
+    // §5.2/B3: incarnation ids are opaque + non-sequential (not 1,2,…) yet
+    // unique (splitmix64 is a bijection over the counter).
+    assert_ne!(r1.incarnation, r2.incarnation);
+    assert!(
+        r1.incarnation.0 > u64::MAX as u128 || r2.incarnation.0 > u64::MAX as u128,
+        "ids must be scrambled across the full u128, not a small counter: {:?} {:?}",
+        r1.incarnation,
+        r2.incarnation
+    );
+
+    // An unknown CompiledId is a fail-fast error.
+    assert!(rt.spawn(mk(ModuleRef::CompiledId(999_999), "p3")).is_err());
+}

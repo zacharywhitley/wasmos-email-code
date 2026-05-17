@@ -721,6 +721,15 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
   unique, opaque, non-memory-derived — so this is low-value tidiness, noted
   honestly); precompiled-artifact `ModuleRef::CompiledId` (currently errors).
   **Gate:** unit tests.
+  **Status: ✅ DONE.** `IncarnationId` is now a counter run through
+  `splitmix64` (a bijection → still unique, but opaque/non-sequential —
+  §5.2's intent without a `uuid` crate dependency; UUIDv7 deliberately not
+  adopted, documented). `Runtime::precompile(path) -> ModuleRef::CompiledId`
+  + `spawn` resolves CompiledId from a per-runtime registry (unknown id =
+  fail-fast). Gate met: `b3_precompiled_module_and_opaque_incarnations`
+  (compile once → spawn many by id; ids scrambled across the full u128;
+  unknown id errors). Regression-clean: clippy `-D warnings`, 17 tests (the
+  global id change didn't regress any `assert_ne!(old,new)`).
 
 ### Phase C — net-new scope (§15.2), largest, spike-gated
 
