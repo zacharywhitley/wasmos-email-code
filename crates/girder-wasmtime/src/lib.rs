@@ -30,13 +30,28 @@ pub mod bind {
 
 use bind::girder::actor::types as wit;
 
-/// Per-store host state. M0: just identity (for `self-ref`) + a tracing label.
+/// Per-actor enforcement limits (§13.2 / §7.4), derived from `Budgets`.
+#[derive(Clone, Copy, Debug)]
+pub struct ActorLimits {
+    pub max_memory_bytes: usize,
+    pub max_turn_slices: u64,
+}
+
+/// Per-store host state.
 pub struct HostState {
     pub self_ref: wit::ActorRef,
+    /// Epoch slices consumed by the current turn (reset each turn). The epoch
+    /// callback yields under budget and traps over it (§7.4/§8.4).
+    turn_slices: u64,
+    max_turn_slices: u64,
+    /// Linear-memory budget (§13.2). `mem_tripped` lets a fatal error be
+    /// classified `ResourceExhausted` rather than a plain `Trap` (§8.4).
+    max_memory_bytes: usize,
+    mem_tripped: bool,
 }
 
 impl HostState {
-    pub fn new(name: &ActorName, incarnation: IncarnationId) -> Self {
+    pub fn new(name: &ActorName, incarnation: IncarnationId, limits: ActorLimits) -> Self {
         Self {
             self_ref: wit::ActorRef {
                 name: name.0.clone(),
@@ -45,7 +60,35 @@ impl HostState {
                     lo: incarnation.0 as u64,
                 },
             },
+            turn_slices: 0,
+            max_turn_slices: limits.max_turn_slices,
+            max_memory_bytes: limits.max_memory_bytes,
+            mem_tripped: false,
         }
+    }
+}
+
+impl wasmtime::ResourceLimiter for HostState {
+    fn memory_growing(
+        &mut self,
+        _current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        if desired > self.max_memory_bytes {
+            self.mem_tripped = true;
+            Ok(false)
+        } else {
+            Ok(true)
+        }
+    }
+    fn table_growing(
+        &mut self,
+        _current: usize,
+        _desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        Ok(true)
     }
 }
 
@@ -226,16 +269,26 @@ impl TurnActorInstance {
         name: &ActorName,
         incarnation: IncarnationId,
         init_args: &[u8],
+        limits: ActorLimits,
     ) -> wasmtime::Result<Self> {
         let linker = engine.linker()?;
-        let mut store = Store::new(&engine.engine, HostState::new(name, incarnation));
-        // §7.4 reduction model: after EPOCH_SLICE epochs the running guest
-        // yields to Tokio and the deadline auto-extends, so a CPU-bound actor
-        // cannot monopolize its worker. (Hang → DeadlineExceeded via a hard
-        // budget is Stage B.)
+        let mut store = Store::new(&engine.engine, HostState::new(name, incarnation, limits));
+        // §13.2: enforce the linear-memory budget (independent of preemption).
+        store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
+        // §7.4/§8.4 reduction model: the epoch callback yields to Tokio for
+        // fairness up to the per-turn budget, then traps → DeadlineExceeded.
+        // (Cooperative mode — the fairness counterfactual — skips epochs.)
         if engine.preempt {
             store.set_epoch_deadline(EPOCH_SLICE);
-            store.epoch_deadline_async_yield_and_update(EPOCH_SLICE);
+            store.epoch_deadline_callback(|mut ctx| {
+                let hs = ctx.data_mut();
+                hs.turn_slices += 1;
+                if hs.turn_slices <= hs.max_turn_slices {
+                    Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
+                } else {
+                    Err(wasmtime::Error::msg("girder: per-turn deadline exceeded"))
+                }
+            });
         }
         let bindings =
             bind::TurnActor::instantiate_async(&mut store, component, &linker).await?;
@@ -246,14 +299,45 @@ impl TurnActorInstance {
         Ok(Self { store, bindings })
     }
 
-    /// One turn: call `handle`, return the reply bytes (S0 D2: host owns
-    /// correlation; routing the reply is the runtime's job).
-    pub async fn handle(&mut self, msg: wit::Message) -> wasmtime::Result<Vec<u8>> {
-        self.bindings
-            .call_handle(&mut self.store, &msg)
-            .await?
-            .map_err(|e| wasmtime::Error::msg(format!("handle returned actor-error: {e:?}")))
+    /// One turn. `Ok` = instance still alive (a reply or a graceful
+    /// guest `actor-error`); `Err` = a fatal trap/deadline/resource error —
+    /// the instance is dead and the incarnation must terminate (S0 D8, §8.4).
+    pub async fn handle(&mut self, msg: wit::Message) -> wasmtime::Result<TurnOutcome> {
+        self.store.data_mut().turn_slices = 0; // fresh per-turn deadline budget
+        match self.bindings.call_handle(&mut self.store, &msg).await? {
+            Ok(bytes) => Ok(TurnOutcome::Reply(bytes)),
+            Err(ae) => Ok(TurnOutcome::ActorError(format!("{ae:?}"))),
+        }
     }
+
+    /// Whether the linear-memory budget was hit (for failure classification).
+    pub fn mem_tripped(&self) -> bool {
+        self.store.data().mem_tripped
+    }
+}
+
+/// Outcome of one *non-fatal* turn. A fatal trap/deadline/resource error is
+/// the `Err` of [`TurnActorInstance::handle`]; classify it with
+/// [`classify_failure`].
+#[derive(Debug)]
+pub enum TurnOutcome {
+    Reply(Vec<u8>),
+    ActorError(String),
+}
+
+/// Map a fatal `handle` error onto the §8.4 failure taxonomy.
+pub fn classify_failure(err: &wasmtime::Error, mem_tripped: bool) -> girder_core::FailureClass {
+    use girder_core::FailureClass;
+    if mem_tripped {
+        return FailureClass::ResourceExhausted("linear memory budget".into());
+    }
+    if let Some(trap) = err.downcast_ref::<wasmtime::Trap>() {
+        if matches!(trap, wasmtime::Trap::Interrupt) {
+            return FailureClass::DeadlineExceeded;
+        }
+        return FailureClass::Trap(format!("{trap}"));
+    }
+    FailureClass::Trap(format!("{err:#}"))
 }
 
 /// Re-export the generated WIT message type so the runtime can build it.

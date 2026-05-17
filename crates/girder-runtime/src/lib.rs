@@ -8,18 +8,20 @@
 mod actor_loop;
 mod mailbox;
 mod registry;
+mod supervisor;
 
 pub use mailbox::{Envelope, Mailbox, MailboxReceiver};
 pub use registry::Registry;
 
 use girder_core::{
     ActorName, ActorRef, CallError, CorrelationId, IncarnationId, Lane, Message, ModuleRef,
-    SendError, SpawnSpec,
+    MonitorEvent, SendError, SpawnSpec,
 };
 use girder_wasmtime::GirderEngine;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use tokio::sync::oneshot;
+use std::sync::{Arc, Mutex};
+use tokio::sync::{broadcast, oneshot};
 
 /// The runtime handle. Cheap to clone; shares one engine + registry.
 #[derive(Clone)]
@@ -27,6 +29,7 @@ pub struct Runtime {
     engine: GirderEngine,
     registry: Arc<Registry>,
     next_incarnation: Arc<AtomicU64>,
+    monitors: Arc<Mutex<HashMap<ActorName, broadcast::Sender<MonitorEvent>>>>,
 }
 
 impl Runtime {
@@ -45,6 +48,7 @@ impl Runtime {
             engine,
             registry: Arc::new(Registry::default()),
             next_incarnation: Arc::new(AtomicU64::new(1)),
+            monitors: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -54,12 +58,14 @@ impl Runtime {
         IncarnationId(self.next_incarnation.fetch_add(1, Ordering::Relaxed) as u128)
     }
 
-    /// Spawn a turn-based component actor (M0 supports that flavor/mode only).
+    /// Spawn a turn-based component actor under `ONE_FOR_ONE` supervision
+    /// (§8). The component is compiled/cached and load errors surface here
+    /// (fail-fast); subsequent restarts reuse the persisted `SpawnSpec`.
     pub fn spawn(&self, spec: SpawnSpec) -> wasmtime::Result<ActorRef> {
         let component = match &spec.module {
             ModuleRef::Path(p) => self.engine.load_component(p)?,
             ModuleRef::CompiledId(_) => {
-                return Err(wasmtime::Error::msg("CompiledId not supported in M0"))
+                return Err(wasmtime::Error::msg("CompiledId not supported yet"))
             }
         };
         let incarnation = self.fresh_incarnation();
@@ -67,19 +73,35 @@ impl Runtime {
         self.registry
             .register(spec.name.clone(), incarnation, mailbox);
 
-        tokio::spawn(actor_loop::run_turn_actor(
+        let (mon_tx, _) = broadcast::channel(64);
+        self.monitors
+            .lock()
+            .unwrap()
+            .insert(spec.name.clone(), mon_tx.clone());
+
+        let name = spec.name.clone();
+        tokio::spawn(supervisor::supervise(
             self.engine.clone(),
             component,
-            spec.name.clone(),
+            spec,
+            self.registry.clone(),
+            self.next_incarnation.clone(),
+            mon_tx,
             incarnation,
-            spec.init_args.clone(),
             rx,
         ));
 
-        Ok(ActorRef {
-            name: spec.name,
-            incarnation,
-        })
+        Ok(ActorRef { name, incarnation })
+    }
+
+    /// Subscribe to an actor's supervision events (`Restarted`/`Down`, §5.3,
+    /// §8). Subscribe right after `spawn` to avoid missing early events.
+    pub fn monitor(&self, name: &ActorName) -> Option<broadcast::Receiver<MonitorEvent>> {
+        self.monitors
+            .lock()
+            .unwrap()
+            .get(name)
+            .map(|t| t.subscribe())
     }
 
     /// Current live reference for a name (§5.2).

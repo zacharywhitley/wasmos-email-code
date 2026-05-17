@@ -183,7 +183,7 @@ many actors; pooling-allocator limits; Store `Send` ergonomics across awaits.
 **Goal:** a single CPU-bound actor cannot starve its worker (§18); failures
 isolated and recovered (§8, minimal).
 
-**Status: 🟡 Stage A complete; Stage B (supervision) remaining.**
+**Status: ✅ COMPLETE (Stage A + Stage B).**
 
 **Stage A — epoch preemption ✅ (headline gate met & demonstrated).**
 Detached epoch ticker (`girder-epoch` thread, 1 ms) + per-store
@@ -199,13 +199,29 @@ A `preempt:bool` knob (`Runtime::new_cooperative()`) exists *only* to
 demonstrate the counterfactual. M0/M1 regression-clean (M1 7.08x with
 preemption on; ~0.8x yield overhead, acceptable).
 
-**Stage B — failure taxonomy + minimal supervisor (next): ⏳**
-Classify `handle` errors (trap / resource / deadline) → `FailureClass`
-(§8.4); `ONE_FOR_ONE` restart from persisted `SpawnSpec` + new
-`IncarnationId` + monitors (`Down`/`Restarted`) + restart-limit/backoff;
-`DeadlineExceeded` via an epoch-callback hard budget (yield for fairness up to
-a cap, then trap). Then the §18 "supervised restart recovers" criterion is
-met and M2 closes.
+**Stage B — failure taxonomy + minimal supervisor ✅ (demonstrated).**
+`HostState` is now a `ResourceLimiter` (linear-memory budget, §13.2) and the
+epoch async-yield was replaced by an `epoch_deadline_callback` that yields for
+fairness up to `Budgets.max_turn_slices` then traps → `DeadlineExceeded`
+(§7.4/§8.4). `handle` splits fatal (trap/deadline/resource → `Err`,
+incarnation dies) from graceful guest `actor-error` (instance alive, caller
+informed). `classify_failure` maps to the §8.4 taxonomy. A per-actor
+supervisor task does `ONE_FOR_ONE` restart from the persisted `SpawnSpec`
+(fresh `IncarnationId`, fresh mailbox, registry rebind), exponential backoff,
+restart-limit → `Down`, with `Restarted`/`Down` broadcast monitors.
+v44 API confirmed first try (`ResourceLimiter`, `Store::limiter`,
+`epoch_deadline_callback`, `UpdateDeadline::Yield`, `Trap`). Measured
+(`examples/supervision`, restart_limit=2):
+```
+  1 alive: echo ok (incarnation 1)
+  2 trap → Restarted: 1 → 2 (fatal Trap classified)
+  3 recovered: restarted incarnation echoes ok (persisted SpawnSpec)
+  4 pre-crash ref → StaleReference (not retargeted, §5.3)
+  5 limit exceeded after 2 restarts → Down(Failed(Trap("unreachable")))
+  → PASS
+```
+Regression-clean: tests 5/5; echo ok; M1 7.34x; fairness still PASS (the
+callback preserves the yield behavior).
 
 - Epoch ticker (background timer thread) + per-Store epoch deadline; fiber
   yields to Tokio every N epochs (§7.4 — the reduction model). Define
@@ -322,7 +338,8 @@ the mode flag; ship enforcement before delegation/revocation.
 3. ~~Define `girder-core` types~~ — **done** (3/3 tests).
 4. ~~M0 walking skeleton~~ — **done** (round-trip + invariants; gate met).
 5. ~~M1 multicore parallelism~~ — **done** (7.88x/12 cores; thesis holds).
-6. **M2 — epoch preemption + minimal supervision**: epoch ticker +
-   per-store deadline (§7.4) so a CPU-bound actor can't starve a worker;
-   failure taxonomy wiring; `ONE_FOR_ONE` restart from persisted SpawnSpec
-   (§8); re-run M1 bench with a CPU-bound adversary → fairness holds. ← next
+6. ~~M2 epoch preemption + minimal supervision~~ — **done** (fairness PASS;
+   ONE_FOR_ONE restart/recovery/Down PASS).
+7. **M3 — SIR** (resolve spike S1 first): core-module SIR actor ABI;
+   `SharedMemory` + multi-memory wired as memory-1; zero-copy read-only
+   fan-out vs boundary-copy benchmark (§13.3, §18). ← next

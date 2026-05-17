@@ -24,6 +24,11 @@ impl Registry {
             .insert(name, Entry { incarnation, mailbox });
     }
 
+    /// Remove a name binding (actor terminated for good, §8).
+    pub fn unregister(&self, name: &ActorName) {
+        self.inner.lock().unwrap().remove(name);
+    }
+
     /// The current (live-incarnation) reference for a name (§5.2).
     pub fn current_ref(&self, name: &ActorName) -> Option<ActorRef> {
         let g = self.inner.lock().unwrap();

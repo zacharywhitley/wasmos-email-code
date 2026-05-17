@@ -187,6 +187,23 @@ pub enum Termination {
     Failed(FailureClass),
 }
 
+/// Supervision/monitor signal (§5.3, §8). A monitor on an actor receives
+/// `Restarted` when the name rebinds to a new incarnation, and `Down` when the
+/// actor terminates for good (restart limit reached or completed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MonitorEvent {
+    Restarted {
+        name: ActorName,
+        old: IncarnationId,
+        new: IncarnationId,
+    },
+    Down {
+        name: ActorName,
+        incarnation: IncarnationId,
+        reason: Termination,
+    },
+}
+
 /// Actor lifecycle states (§5.5). `Restarting` always transits through a fresh
 /// `Initializing` with a new [`IncarnationId`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,6 +259,10 @@ pub struct Budgets {
     /// Loop-actor fiber-stack budget (§10.4); ignored for turn-based.
     pub max_resident_loop_stacks: u32,
     pub restart_limit: u32,
+    /// Per-turn epoch-slice budget (§7.4/§8.4): a turn yields for fairness up
+    /// to this many slices, then traps `DeadlineExceeded`. Generous by
+    /// default so normal compute never trips; lower it to test hang handling.
+    pub max_turn_slices: u64,
 }
 
 impl Default for Budgets {
@@ -253,6 +274,7 @@ impl Default for Budgets {
             reply_lane_reserve: 64,
             max_resident_loop_stacks: 256,
             restart_limit: 8,
+            max_turn_slices: 2000, // ≈10 s at EPOCH_SLICE≈5 ms
         }
     }
 }
