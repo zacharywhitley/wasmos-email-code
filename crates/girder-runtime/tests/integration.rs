@@ -86,6 +86,13 @@ fn sir_wat() -> String {
         .into_owned()
 }
 
+fn tvm_raw_wat() -> String {
+    workspace_root()
+        .join("fixtures/tvm-raw-actor/tvm_raw_actor.wat")
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn spec(module: String, name: &str, grants: &[&str]) -> SpawnSpec {
     SpawnSpec {
         module: ModuleRef::Path(module),
@@ -893,5 +900,40 @@ async fn t1_tvm_region_to_region_copy() {
     assert_eq!(
         got, payload,
         "copy-region must move bytes A->B intact, host-side"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s6b_raw_tvm_round_trips_via_raw_imports() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    // Trusted core-module actor on the tvm-wasm RAW imports fast path
+    // (module `tvm`, plain core-wasm calls, 1 host copy, no canonical ABI).
+    // Host owns a per-actor 64 KiB region; the guest round-trips `n` bytes
+    // through it via raw alloc/write/read and returns their checksum.
+    rt.spawn_tvm_raw(
+        ActorName::new("rawtvm"),
+        &tvm_raw_wat(),
+        1 << 16,
+        Budgets::default(),
+    )
+    .unwrap();
+
+    let n: u64 = 4096;
+    let reply = timeout(
+        SLOW,
+        rt.call(&ActorName::new("rawtvm"), "go", n.to_le_bytes().to_vec()),
+    )
+    .await
+    .expect("raw-tvm call timed out")
+    .expect("raw-tvm reply");
+    let got = u64::from_le_bytes(reply.try_into().expect("8-byte checksum"));
+    // Reference: the guest writes byte i = i & 0xff, so the round-tripped
+    // checksum is the sum of those — proving the bytes really traversed the
+    // tvm region via the raw path (not a no-op).
+    let expected: u64 = (0..n).map(|i| i & 0xff).sum();
+    assert_eq!(
+        got, expected,
+        "bytes must round-trip through the tvm region via raw imports"
     );
 }

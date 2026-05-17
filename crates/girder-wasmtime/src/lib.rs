@@ -79,6 +79,9 @@ pub mod bind_tvm {
 /// T1: re-exported so `girder-runtime` (which depends on this crate, not
 /// tvm-wasmtime directly) can own/clone the shared substrate.
 pub use tvm_wasmtime::SharedTvmHost;
+/// S6-B (spike S6 D2): the *raw imports* fast path needs `AsMut<TvmHost>`
+/// (no shared variant upstream), so raw-tvm actors own a per-actor host.
+pub use tvm_wasmtime::TvmHost;
 
 use bind::girder::actor::types as wit;
 
@@ -1128,5 +1131,140 @@ impl SirActorInstance {
             .call_async(&mut self.store, (offset as i64, count as i64))
             .await?;
         Ok(r as u64)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// S6-B — tvm-wasm raw-imports fast path (spike S6 D2).
+//
+// A trusted CORE-MODULE actor flavor, parallel to the SIR path above and to
+// the component `tvm-actor` world (T1 ph.1–4). The raw imports skip the
+// component-model canonical ABI entirely: one host scratch copy, i32 error
+// codes. `add_raw_imports` needs `AsMut<TvmHost>` (no shared variant
+// upstream), so the substrate is **per-actor** here — cross-actor-shared
+// raw is a documented next-step (needs an upstream `add_raw_shared` or a
+// Girder lock-per-call wrapper). The region is created host-side (raw
+// imports expose no `create`), mirroring SIR's host-owned region.
+// ---------------------------------------------------------------------------
+
+/// Per-actor store data for the raw-tvm path: an owned `TvmHost` plus the
+/// epoch/limiter subset `SirActorInstance` uses.
+pub struct RawTvmState {
+    tvm: TvmHost,
+    turn_slices: u64,
+    max_turn_slices: u64,
+    max_memory_bytes: usize,
+    mem_tripped: bool,
+}
+
+impl RawTvmState {
+    fn new(limits: ActorLimits) -> Self {
+        Self {
+            tvm: TvmHost::new(),
+            turn_slices: 0,
+            max_turn_slices: limits.max_turn_slices,
+            max_memory_bytes: limits.max_memory_bytes,
+            mem_tripped: false,
+        }
+    }
+}
+
+/// Lets `tvm_wasmtime::add_raw_imports::<RawTvmState>` project to the host.
+impl AsMut<TvmHost> for RawTvmState {
+    fn as_mut(&mut self) -> &mut TvmHost {
+        &mut self.tvm
+    }
+}
+
+impl wasmtime::ResourceLimiter for RawTvmState {
+    fn memory_growing(
+        &mut self,
+        _current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        if desired > self.max_memory_bytes {
+            self.mem_tripped = true;
+            Ok(false)
+        } else {
+            Ok(true)
+        }
+    }
+    fn table_growing(
+        &mut self,
+        _current: usize,
+        _desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        Ok(true)
+    }
+}
+
+/// One core-module raw-tvm actor bound to its own `Store`, with a host-owned
+/// per-actor region. ABI (SIR-style scalar): `handle(region_id, n) -> i64`.
+pub struct RawTvmActorInstance {
+    store: Store<RawTvmState>,
+    handle: wasmtime::TypedFunc<(i64, i64), i64>,
+    region_id: u16,
+}
+
+impl RawTvmActorInstance {
+    pub async fn spawn(
+        engine: &GirderEngine,
+        module: &Module,
+        _name: &ActorName,
+        _incarnation: IncarnationId,
+        limits: ActorLimits,
+        region_capacity: u32,
+    ) -> wasmtime::Result<Self> {
+        let mut store = Store::new(&engine.engine, RawTvmState::new(limits));
+        store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
+        if engine.preempt {
+            store.set_epoch_deadline(EPOCH_SLICE);
+            store.epoch_deadline_callback(|mut ctx| {
+                let st = ctx.data_mut();
+                st.turn_slices += 1;
+                if st.turn_slices <= st.max_turn_slices {
+                    Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
+                } else {
+                    Err(wasmtime::Error::msg("girder: per-turn deadline exceeded"))
+                }
+            });
+        }
+        // Host pre-creates the region (raw imports expose no `create`).
+        let region_id = {
+            use tvm_wasmtime::prelude::RegionKind;
+            store
+                .data_mut()
+                .tvm
+                .create_region(RegionKind::HotHeap, region_capacity)
+                .map_err(|e| wasmtime::Error::msg(format!("tvm create-region: {e:?}")))?
+        };
+        let mut linker = wasmtime::Linker::new(&engine.engine);
+        tvm_wasmtime::add_raw_imports(&mut linker)?;
+        let instance = linker.instantiate_async(&mut store, module).await?;
+        let handle = instance.get_typed_func::<(i64, i64), i64>(&mut store, "handle")?;
+        Ok(Self {
+            store,
+            handle,
+            region_id,
+        })
+    }
+
+    /// One turn: the guest round-trips `n` bytes through its region via the
+    /// raw imports and returns a checksum (>=0), or a negative error
+    /// sentinel (-1 alloc, -2 write, -3 read).
+    pub async fn handle(&mut self, n: u64) -> wasmtime::Result<i64> {
+        self.store.data_mut().turn_slices = 0;
+        let rid = self.region_id as i64;
+        let r = self
+            .handle
+            .call_async(&mut self.store, (rid, n as i64))
+            .await?;
+        Ok(r)
+    }
+
+    pub fn mem_tripped(&self) -> bool {
+        self.store.data().mem_tripped
     }
 }

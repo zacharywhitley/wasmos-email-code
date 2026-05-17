@@ -7,6 +7,7 @@
 
 mod actor_loop;
 mod mailbox;
+mod raw_tvm;
 mod registry;
 mod sir;
 mod supervisor;
@@ -254,6 +255,42 @@ impl Runtime {
             self.engine.clone(),
             module,
             region,
+            name.clone(),
+            budgets,
+            self.registry.clone(),
+            self.next_incarnation.clone(),
+            mon_tx,
+            incarnation,
+            rx,
+        ));
+        Ok(ActorRef { name, incarnation })
+    }
+
+    /// S6-B (spike S6 D2): spawn a trusted **core-module** actor on the
+    /// tvm-wasm *raw imports* fast path. Mirrors [`spawn_sir`] (host-owned
+    /// per-actor region of `region_capacity` bytes, ONE_FOR_ONE supervised);
+    /// the substrate is per-actor here (raw imports have no shared variant
+    /// upstream — see `RawTvmActorInstance`). `wat_path` is the core module.
+    pub fn spawn_tvm_raw(
+        &self,
+        name: ActorName,
+        wat_path: &str,
+        region_capacity: u32,
+        budgets: girder_core::Budgets,
+    ) -> wasmtime::Result<ActorRef> {
+        let module = self.engine.load_module(wat_path)?;
+        let incarnation = self.fresh_incarnation();
+        let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
+        self.registry.register(name.clone(), incarnation, mailbox);
+        let (mon_tx, _) = broadcast::channel(64);
+        self.monitors
+            .lock()
+            .unwrap()
+            .insert(name.clone(), mon_tx.clone());
+        tokio::spawn(raw_tvm::supervise_raw_tvm(
+            self.engine.clone(),
+            module,
+            region_capacity,
             name.clone(),
             budgets,
             self.registry.clone(),
