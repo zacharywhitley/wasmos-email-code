@@ -27,7 +27,7 @@ snapshots, full lineage, guest-observable async, per-subtree cap mode, and full
 |---|---|---|---|
 | ~~**S0 — Component actor WIT world**~~ | **RESOLVED** → `wit/actor.wit` + `docs/S0-actor-world.md`. Two worlds (`turn-actor`/`loop-actor`), host-owned correlation, non-blocking `send`, host-async `call`/`recv`. Unmanaged; Managed is additive. | M0 | ✅ done |
 | ~~**S1 — SIR core-module ABI**~~ | **RESOLVED** (simpler than planned): the SIR core module's *only* memory is the imported shared region (no multi-memory, no private memory, no ptr/len marshalling). ABI: `handle(offset_i64, count_i64) -> i64`, scalars in/out, dataset read in place. Fixture is hand-written `.wat` (`fixtures/sir-actor/sir_actor.wat`); sidesteps the Rust-multi-memory toolchain gap. | M3 | ✅ done |
-| **S2 — Capability shim** | The §9.3 guest-side library: no-ops + unguarded imports under `Unmanaged`; real `CapabilityId`s + guarded imports under `Managed`. Source-portable, not binary-portable. | M4 | Before M4 |
+| ~~**S2 — Capability shim**~~ | **RESOLVED (no shim needed for MVP):** the enforced-grants increment (§9.4) keeps the guest contract *identical* across modes — only host-side enforcement on the existing `call` import differs by `CapabilityMode`. Source **and** binary portable (better than the planned shim). The full opaque-`CapabilityId` + delegation/revocation model (which *does* need the §9.3 shim, because import sets differ) stays deferred (§15.2). | M4 | ✅ done |
 
 ---
 
@@ -314,6 +314,31 @@ interactions; Wasmtime 44 multi-memory.
 **Goal:** enforced inter-actor authority when selected (§9); source-portable
 with `Unmanaged` (§9.3).
 
+**Status: ✅ COMPLETE (gate met & demonstrated). MVP §15.1 closed.**
+
+S2 resolved (no shim for MVP — see spike table). Delivered the *first
+guest-initiated inter-actor `call`* (guest → host import → per-runtime router
+task → target → reply → guest; prior milestones were host-driven only).
+`CapabilityMode` (`Unmanaged` default / `Managed`); `HostState::call` enforces
+`call:<to>`/`call:*` grants from the `SpawnSpec` host-side *before* routing in
+`Managed`, no check in `Unmanaged`. `RoutingCtx` threaded through the
+supervisor (identical across restarts, §8.5). Measured
+(`examples/managed_caps`, one `caller_actor.wasm` binary):
+```
+  Unmanaged          caller→target : OK:ping
+  Managed  +grant    good→target   : OK:ping
+  Managed  no grant  bad→secret    : ERR:…capability denied (no grant for call:secret)
+  → PASS (same binary all modes; denial is host-side, unforgeable)
+```
+Regression-clean: tests 5/5 + all 6 gate examples PASS.
+
+**Deferred (documented, per §9.4/§15.2):** full opaque-`CapabilityId`,
+cross-actor delegation, revocation, per-subtree `CapabilityMode`, and the
+§9.3 binary-portability shim — all post-MVP. A capability-denied result is
+mapped to `call-error::callee-failed` with a marker string (a dedicated
+`unauthorized` variant is a post-MVP WIT change; component-model variants are
+exact so it would force all fixtures to rebuild).
+
 - `CapabilityMode` runtime config (runtime-global; per-subtree deferred).
 - **Increment 1 — enforced grants:** opaque `CapabilityId`; O(1) validity/
   ownership check at guarded imports; `Unmanaged` stays a zero-overhead
@@ -372,6 +397,11 @@ the mode flag; ship enforcement before delegation/revocation.
 6. ~~M2 epoch preemption + minimal supervision~~ — **done** (fairness PASS;
    ONE_FOR_ONE restart/recovery/Down PASS).
 7. ~~M3 SIR~~ — **done** (zero-copy fan-out PASS: 0 vs 16 MiB bulk copied).
-8. **M4 — Managed capabilities** (resolve spike S2 first): `CapabilityMode`;
-   enforced grants then delegation/revocation; source-portable shim;
-   `Unmanaged` stays the zero-overhead default (§9, §18). ← next (final MVP)
+8. ~~M4 Managed capabilities~~ — **done** (Unmanaged default + Managed
+   enforced, same binary; PASS).
+
+**✅ MVP COMPLETE (§15.1).** All milestones M0–M4 done; every §18 gate
+demonstrated with a counterfactual and committed. Post-MVP per §15.2:
+distributed transport, transparent migration, hot reload, full
+`Managed` delegation/revocation, persistent snapshots, full lineage,
+guest-observable component-model async, SIR supervision.

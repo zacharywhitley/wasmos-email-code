@@ -59,6 +59,19 @@ pub struct CorrelationId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SharedRegionId(pub u64);
 
+/// Capability enforcement mode (§9). The guest contract is identical in both
+/// modes (S2 MVP form); only host-side enforcement differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapabilityMode {
+    /// MVP default & critical path (§9.1): no host capability code; a
+    /// guest-initiated `call` reaches any actor. Zero overhead.
+    Unmanaged,
+    /// Opt-in (§9.1): a guest-initiated `call` is allowed only if the calling
+    /// actor was granted `call:<target>` (or `call:*`) in its `SpawnSpec`
+    /// (`capability_grants`). Delegation/revocation are deferred (§15.2).
+    Managed,
+}
+
 // ---------------------------------------------------------------------------
 // Messaging (DESIGN.md §6)
 // ---------------------------------------------------------------------------

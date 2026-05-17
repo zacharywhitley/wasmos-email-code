@@ -7,10 +7,12 @@
 use crate::mailbox::MailboxReceiver;
 use girder_core::{ActorName, CallError, IncarnationId, Termination};
 use girder_wasmtime::{
-    classify_failure, wit_message, ActorLimits, GirderEngine, TurnActorInstance, TurnOutcome,
+    classify_failure, wit_message, ActorLimits, GirderEngine, RoutingCtx, TurnActorInstance,
+    TurnOutcome,
 };
 use wasmtime::component::Component;
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run_incarnation(
     engine: &GirderEngine,
     component: &Component,
@@ -18,12 +20,14 @@ pub async fn run_incarnation(
     incarnation: IncarnationId,
     init_args: &[u8],
     limits: ActorLimits,
+    routing: RoutingCtx,
     inbox: &mut MailboxReceiver,
 ) -> Termination {
-    let mut instance =
-        match TurnActorInstance::spawn(engine, component, name, incarnation, init_args, limits)
-            .await
-        {
+    let mut instance = match TurnActorInstance::spawn(
+        engine, component, name, incarnation, init_args, limits, routing,
+    )
+    .await
+    {
             Ok(i) => i,
             Err(e) => {
                 let class = classify_failure(&e, false);

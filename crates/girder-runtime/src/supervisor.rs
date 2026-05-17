@@ -7,8 +7,8 @@
 use crate::actor_loop::run_incarnation;
 use crate::mailbox::{Mailbox, MailboxReceiver};
 use crate::registry::Registry;
-use girder_core::{IncarnationId, MonitorEvent, SpawnSpec, Termination};
-use girder_wasmtime::{ActorLimits, GirderEngine};
+use girder_core::{CapabilityMode, IncarnationId, MonitorEvent, SpawnSpec, Termination};
+use girder_wasmtime::{ActorLimits, GirderEngine, RouteTx, RoutingCtx};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,6 +23,8 @@ pub async fn supervise(
     registry: Arc<Registry>,
     next_incarnation: Arc<AtomicU64>,
     monitors: broadcast::Sender<MonitorEvent>,
+    cap_mode: CapabilityMode,
+    router_tx: RouteTx,
     mut incarnation: IncarnationId,
     mut inbox: MailboxReceiver,
 ) {
@@ -30,6 +32,13 @@ pub async fn supervise(
     let limits = ActorLimits {
         max_memory_bytes: spec.budgets.max_linear_memory_bytes as usize,
         max_turn_slices: spec.budgets.max_turn_slices,
+    };
+    // §9: a guest-initiated `call` is enforced (in Managed mode) against this
+    // actor's grants. The context is identical across restarts (§8.5).
+    let routing = RoutingCtx {
+        router: Some(router_tx),
+        mode: Some(cap_mode),
+        grants: spec.capability_grants.iter().map(|g| g.kind.clone()).collect(),
     };
     let mut restarts: u32 = 0;
 
@@ -41,6 +50,7 @@ pub async fn supervise(
             incarnation,
             &spec.init_args,
             limits,
+            routing.clone(),
             &mut inbox,
         )
         .await;

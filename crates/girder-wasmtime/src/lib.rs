@@ -41,6 +41,34 @@ pub struct ActorLimits {
     pub max_turn_slices: u64,
 }
 
+/// A guest-initiated `call`, routed back to the runtime (decouples this crate
+/// from `girder-runtime`; the runtime owns the registry).
+pub struct RouteRequest {
+    pub to: String,
+    pub message_type: String,
+    pub payload: Vec<u8>,
+    pub reply: tokio::sync::oneshot::Sender<Result<Vec<u8>, RouteFail>>,
+}
+
+#[derive(Debug)]
+pub enum RouteFail {
+    NoSuchActor,
+    MailboxFull,
+    CalleeFailed(String),
+    Cancelled,
+}
+
+pub type RouteTx = tokio::sync::mpsc::UnboundedSender<RouteRequest>;
+
+/// Routing + capability context injected per actor (§9). Default = no router,
+/// `Unmanaged` (the MVP critical path: zero host capability code).
+#[derive(Clone, Default)]
+pub struct RoutingCtx {
+    pub router: Option<RouteTx>,
+    pub mode: Option<girder_core::CapabilityMode>,
+    pub grants: Vec<String>,
+}
+
 /// Per-store host state.
 pub struct HostState {
     pub self_ref: wit::ActorRef,
@@ -52,6 +80,8 @@ pub struct HostState {
     /// classified `ResourceExhausted` rather than a plain `Trap` (§8.4).
     max_memory_bytes: usize,
     mem_tripped: bool,
+    /// §9 capability context for guest-initiated `call`.
+    routing: RoutingCtx,
 }
 
 impl HostState {
@@ -68,7 +98,13 @@ impl HostState {
             max_turn_slices: limits.max_turn_slices,
             max_memory_bytes: limits.max_memory_bytes,
             mem_tripped: false,
+            routing: RoutingCtx::default(),
         }
+    }
+
+    pub fn with_routing(mut self, routing: RoutingCtx) -> Self {
+        self.routing = routing;
+        self
     }
 }
 
@@ -108,13 +144,55 @@ impl bind::girder::actor::host::Host for HostState {
         Err(wit::SendError::NoSuchActor)
     }
 
+    /// Guest-initiated request/reply (§9). `Managed` mode enforces that the
+    /// caller holds `call:<to>` (or `call:*`) before routing — unforgeably,
+    /// host-side. `Unmanaged` skips the check entirely (zero overhead). The
+    /// guest contract is identical in both modes (S2 MVP form).
     async fn call(
         &mut self,
-        _to: String,
-        _message_type: String,
-        _payload: Vec<u8>,
+        to: String,
+        message_type: String,
+        payload: Vec<u8>,
     ) -> Result<Vec<u8>, wit::CallError> {
-        Err(wit::CallError::NoSuchActor)
+        if self.routing.mode == Some(girder_core::CapabilityMode::Managed) {
+            let want = format!("call:{to}");
+            let ok = self
+                .routing
+                .grants
+                .iter()
+                .any(|g| g == &want || g == "call:*");
+            if !ok {
+                // S0 `call-error` has no `unauthorized` variant; adding one
+                // would force every fixture to rebuild (component-model
+                // variants are exact). Mapped to `callee-failed` with a clear
+                // marker; a dedicated variant is a post-MVP WIT change.
+                return Err(wit::CallError::CalleeFailed(format!(
+                    "girder: capability denied (no grant for {want})"
+                )));
+            }
+        }
+        let Some(router) = &self.routing.router else {
+            return Err(wit::CallError::NoSuchActor);
+        };
+        let (rtx, rrx) = tokio::sync::oneshot::channel();
+        if router
+            .send(RouteRequest {
+                to,
+                message_type,
+                payload,
+                reply: rtx,
+            })
+            .is_err()
+        {
+            return Err(wit::CallError::NoSuchActor);
+        }
+        match rrx.await {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(RouteFail::NoSuchActor)) => Err(wit::CallError::NoSuchActor),
+            Ok(Err(RouteFail::MailboxFull)) => Err(wit::CallError::MailboxFull),
+            Ok(Err(RouteFail::CalleeFailed(m))) => Err(wit::CallError::CalleeFailed(m)),
+            Ok(Err(RouteFail::Cancelled)) | Err(_) => Err(wit::CallError::Cancelled),
+        }
     }
 
     async fn self_ref(&mut self) -> wit::ActorRef {
@@ -283,9 +361,13 @@ impl TurnActorInstance {
         incarnation: IncarnationId,
         init_args: &[u8],
         limits: ActorLimits,
+        routing: RoutingCtx,
     ) -> wasmtime::Result<Self> {
         let linker = engine.linker()?;
-        let mut store = Store::new(&engine.engine, HostState::new(name, incarnation, limits));
+        let mut store = Store::new(
+            &engine.engine,
+            HostState::new(name, incarnation, limits).with_routing(routing),
+        );
         // §13.2: enforce the linear-memory budget (independent of preemption).
         store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
         // §7.4/§8.4 reduction model: the epoch callback yields to Tokio for

@@ -16,3 +16,6 @@ repository.workspace = true
 girder-core = { workspace = true }
 wasmtime = { workspace = true }
 tracing = { workspace = true }
+# M4: the `call` host import routes guest-initiated requests back to the
+# runtime over a channel (decouples this crate from girder-runtime).
+tokio = { workspace = true }

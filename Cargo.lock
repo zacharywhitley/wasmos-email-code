@@ -390,6 +390,7 @@ name = "girder-wasmtime"
 version = "0.1.0"
 dependencies = [
  "girder-core",
+ "tokio",
  "tracing",
  "wasmtime",
 ]

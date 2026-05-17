@@ -33,27 +33,52 @@ pub struct Runtime {
     monitors: Arc<Mutex<HashMap<ActorName, broadcast::Sender<MonitorEvent>>>>,
     regions: Arc<Mutex<HashMap<u64, SharedRegion>>>,
     next_region: Arc<AtomicU64>,
+    cap_mode: girder_core::CapabilityMode,
+    /// Sink for guest-initiated `call`s (§9); serviced by the router task.
+    router_tx: girder_wasmtime::RouteTx,
 }
 
 impl Runtime {
+    /// Default: `Unmanaged` capabilities (the MVP critical path, §9.1 — zero
+    /// host capability code).
     pub fn new() -> wasmtime::Result<Self> {
-        Self::with_engine(GirderEngine::new()?)
+        Self::with_engine(GirderEngine::new()?, girder_core::CapabilityMode::Unmanaged)
+    }
+
+    /// Opt-in `Managed` capabilities (§9): guest-initiated `call` is enforced
+    /// against per-actor grants. Same actor source/binaries as `Unmanaged`.
+    pub fn new_managed() -> wasmtime::Result<Self> {
+        Self::with_engine(GirderEngine::new()?, girder_core::CapabilityMode::Managed)
     }
 
     /// Preemption OFF — exists only to *demonstrate* the worker starvation
     /// that §7.4 prevents (see `examples/fairness`). Never use in production.
     pub fn new_cooperative() -> wasmtime::Result<Self> {
-        Self::with_engine(GirderEngine::build(false)?)
+        Self::with_engine(
+            GirderEngine::build(false)?,
+            girder_core::CapabilityMode::Unmanaged,
+        )
     }
 
-    fn with_engine(engine: GirderEngine) -> wasmtime::Result<Self> {
+    fn with_engine(
+        engine: GirderEngine,
+        cap_mode: girder_core::CapabilityMode,
+    ) -> wasmtime::Result<Self> {
+        let (router_tx, router_rx) = tokio::sync::mpsc::unbounded_channel();
+        let registry = Arc::new(Registry::default());
+        // One router task per runtime: services guest `call`s via the
+        // registry, one spawned sub-task per request so a slow callee never
+        // stalls routing.
+        tokio::spawn(router_task(registry.clone(), router_rx));
         Ok(Self {
             engine,
-            registry: Arc::new(Registry::default()),
+            registry,
             next_incarnation: Arc::new(AtomicU64::new(1)),
             monitors: Arc::new(Mutex::new(HashMap::new())),
             regions: Arc::new(Mutex::new(HashMap::new())),
             next_region: Arc::new(AtomicU64::new(1)),
+            cap_mode,
+            router_tx,
         })
     }
 
@@ -140,6 +165,8 @@ impl Runtime {
             self.registry.clone(),
             self.next_incarnation.clone(),
             mon_tx,
+            self.cap_mode,
+            self.router_tx.clone(),
             incarnation,
             rx,
         ));
@@ -257,5 +284,49 @@ fn map_send(e: SendError) -> CallError {
         SendError::MailboxFull => CallError::MailboxFull,
         SendError::NoSuchActor => CallError::NoSuchActor,
         SendError::StaleReference => CallError::StaleReference,
+    }
+}
+
+/// Services guest-initiated `call`s (§9). One sub-task per request so a slow
+/// callee never stalls routing. Capability enforcement already happened
+/// host-side (`HostState::call`) before the request reached this point.
+async fn router_task(
+    registry: Arc<Registry>,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<girder_wasmtime::RouteRequest>,
+) {
+    use girder_wasmtime::RouteFail;
+    while let Some(req) = rx.recv().await {
+        let registry = registry.clone();
+        tokio::spawn(async move {
+            let (rtx, rrx) = oneshot::channel();
+            let to = ActorName::new(req.to);
+            let env = Envelope {
+                message: Message {
+                    source: ActorRef {
+                        name: ActorName::new("<guest-call>"),
+                        incarnation: IncarnationId(0),
+                    },
+                    destination: to.clone(),
+                    correlation: Some(CorrelationId(0)),
+                    message_type: req.message_type,
+                    payload: req.payload,
+                    metadata: Vec::new(),
+                    timestamp_nanos: 0,
+                    lane: Lane::Request,
+                },
+                reply: Some(rtx),
+            };
+            let outcome = match registry.with_mailbox(&to, |mb| mb.try_send(env)) {
+                Err(_) => Err(RouteFail::NoSuchActor),
+                Ok(Err(SendError::MailboxFull)) => Err(RouteFail::MailboxFull),
+                Ok(Err(_)) => Err(RouteFail::NoSuchActor),
+                Ok(Ok(())) => match rrx.await {
+                    Ok(Ok(bytes)) => Ok(bytes),
+                    Ok(Err(ce)) => Err(RouteFail::CalleeFailed(format!("{ce}"))),
+                    Err(_) => Err(RouteFail::Cancelled),
+                },
+            };
+            let _ = req.reply.send(outcome);
+        });
     }
 }
