@@ -1,0 +1,23 @@
+//! M0 fixture: an echo `turn-actor` (wit/actor.wit). Validates that S0's WIT
+//! is well-formed and that the host actor loop can round-trip a reply.
+#[allow(warnings)]
+mod bindings;
+
+use bindings::girder::actor::types::{ActorError, Message};
+use bindings::Guest;
+
+struct Component;
+
+impl Guest for Component {
+    fn init(_args: Vec<u8>) -> Result<(), ActorError> {
+        Ok(())
+    }
+
+    fn handle(msg: Message) -> Result<Vec<u8>, ActorError> {
+        // Echo the payload back. The host owns correlation and routes this as
+        // the reply iff the inbound message carried one (S0 decision D2).
+        Ok(msg.payload)
+    }
+}
+
+bindings::export!(Component with_types_in bindings);

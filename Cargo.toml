@@ -7,6 +7,10 @@ members = [
     "crates/girder-runtime",
     "crates/girder-cli",
 ]
+# Guest fixtures target wasm and use cargo-component; kept out of the host
+# workspace so `cargo build --workspace` never builds them with the host
+# toolchain.
+exclude = ["fixtures"]
 
 [workspace.package]
 edition = "2021"

@@ -14,4 +14,4 @@ repository.workspace = true
 
 [dependencies]
 girder-core = { workspace = true }
-# TODO(M0): wasmtime = { workspace = true }
+wasmtime = { workspace = true }

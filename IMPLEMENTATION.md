@@ -73,6 +73,19 @@ snapshots, full lineage, guest-observable async, per-subtree cap mode, and full
 **Goal:** the spine works end-to-end on one thread. No parallelism,
 preemption, supervision, or capabilities (Unmanaged = no cap code).
 
+**Progress:**
+- ✅ Environment verified: cargo/rustc 1.93.0; `wasm32-wasip2` +
+  `wasm32-unknown-unknown` targets; `cargo-component` 0.21.1.
+- ✅ **wasmtime 44.0.1 compiles** in `girder-wasmtime` with the §10.1 pin +
+  features (`component-model`,`async`,`pooling-allocator`,`cranelift`) — the
+  biggest M0 risk eliminated.
+- ✅ **S0 WIT validated**: `fixtures/echo-actor` (a `turn-actor`) builds to a
+  real component; host-side binding paths confirmed
+  (`bindings::girder::actor::types::*`, `bindings::Guest`).
+- ⏳ Remaining: `girder-wasmtime` Engine/Config + instantiate + host imports;
+  `girder-runtime` actor loop + two-lane mailbox + registry; `girder-cli`
+  round-trip; acceptance gate.
+
 - `girder-wasmtime`: `Engine`/`Config` builder (`async_support=true`;
   pooling allocator on; `memory_init_cow(true)`; component-model;
   `epoch_interruption(true)` configured but ticker not yet running). Component
