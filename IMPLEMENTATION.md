@@ -740,6 +740,35 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
   QUIC. **Gate:** two nodes exchange request/reply over TCP; integration
   test; the `ActorName`/incarnation indirection (already designed for this,
   §12) needs no redesign.
+  **Status: 🟡 spike S4 RESOLVED; implementation deliberately deferred**
+  (multi-session subsystem — not attempted-and-broken; see rationale).
+
+  **S4 resolution (concrete decisions):**
+  - *Node identity.* `NodeId` = opaque random `u128` (same construction as
+    incarnations). Cross-node address = `(NodeId, ActorName)`. Local
+    `ActorRef` (name+incarnation) and §5.3 semantics are **unchanged**;
+    node-scoping lives in the transport layer, not `girder-core`.
+  - *Crate.* New `girder-transport` (the post-MVP §16 split). It owns
+    serialization; `girder-core` stays dependency-free except an *optional*
+    `serde` feature (default off) for derive on `Message`/ids.
+  - *Wire format.* Length-prefixed frames; body = `postcard`-encoded
+    `WireMsg { to: ActorName, message_type, payload, correlation }`.
+    Request/reply extends the existing router pattern: a remote `call`
+    frames a correlation; the peer routes into its local registry; the
+    reply frames back. Correlation is per-connection.
+  - *Phasing.* (1) in-process `LoopbackTransport` (two `Runtime`s, channel
+    pair) to validate the routing/serialization seam with a deterministic
+    integration test; (2) `tokio::net` TCP; (3) QUIC.
+  - *Explicitly OUT of the first cut (honest scope):* cross-node capability
+    delegation/revocation (per-node `CapTable`; needs a distributed
+    protocol), cross-node supervision (§15.2), partition detection beyond
+    "connection drop → `NoSuchActor`/`Cancelled`", and transport TLS/auth.
+  - *Why not built autonomously.* The smallest honest increment (loopback +
+    TCP request/reply with a real integration-test gate) is still a large,
+    multi-session unit (new crate, serialization, async networking,
+    connection manager, failure mapping). Doing it hastily would risk the
+    green core; the session's rule is *spike before big work, never commit
+    shaky*. The spike is resolved so the next session can implement directly.
 - **C2 Backlog**, deferred with rationale, each a one-liner until promoted:
   *work-stealing* (honest reassessment: tokio already work-steals actor-loop
   tasks — an explicit Girder placement engine is only needed for NUMA/
