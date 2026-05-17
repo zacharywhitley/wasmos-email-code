@@ -82,9 +82,33 @@ preemption, supervision, or capabilities (Unmanaged = no cap code).
 - ✅ **S0 WIT validated**: `fixtures/echo-actor` (a `turn-actor`) builds to a
   real component; host-side binding paths confirmed
   (`bindings::girder::actor::types::*`, `bindings::Guest`).
-- ⏳ Remaining: `girder-wasmtime` Engine/Config + instantiate + host imports;
-  `girder-runtime` actor loop + two-lane mailbox + registry; `girder-cli`
-  round-trip; acceptance gate.
+- ✅ `girder-wasmtime` Engine/Config + component instantiate + host-import
+  surface + turn drive; `girder-runtime` actor loop + two-lane mailbox +
+  registry + `Runtime` (spawn/call/send); `girder-cli` round-trip.
+- ✅ **Acceptance gate met**: round-trip through a real component (CLI:
+  `reply: round-trip works`); `MailboxFull` non-blocking overflow and
+  `StaleReference` rejection are committed tests (girder-runtime 2/2,
+  girder-core 3/3).
+
+**Status: ✅ COMPLETE.**
+
+**v44 API confirmed:** `bindgen!` uses `imports/exports:{default:async}`
+(no `async:true`) + `require_store_data_send:true`; native async-fn trait
+impl (no `async_trait`); `add_to_linker::<_, HasSelf<T>>`;
+`Config::async_support` is deprecated/no-op (async always on).
+
+**Decisions forced by M0 (traceable):**
+- *Epoch interruption → M2.* Enabling `epoch_interruption(true)` without a
+  per-store deadline + ticker traps the first instruction `interrupt`. M2
+  adds it with `set_epoch_deadline` + ticker (§7.4) — it is not a free config
+  toggle.
+- *Pooling allocator → M1.* `PoolingAllocationConfig::default()` limits
+  reject components; tuning belongs with the §10.4/§17 benchmark. M0 uses
+  default on-demand allocation.
+- *Fixtures built for `wasm32-unknown-unknown`.* `cargo-component`'s default
+  `wasm32-wasip1`+adapter injects `wasi:cli/*` imports; §11 mandates **no**
+  `wasi:*` surface. `wasm32-unknown-unknown` yields a component importing
+  only `girder:actor/*`.
 
 - `girder-wasmtime`: `Engine`/`Config` builder (`async_support=true`;
   pooling allocator on; `memory_init_cow(true)`; component-model;
@@ -253,7 +277,8 @@ the mode flag; ship enforcement before delegation/revocation.
 1. ~~S0: component actor WIT world~~ — **done** (`wit/actor.wit`).
 2. ~~Scaffold the 4-crate workspace; pin deps~~ — **done** (builds offline).
 3. ~~Define `girder-core` types~~ — **done** (3/3 tests).
-4. **M0**, starting with: build the first component fixture against
-   `wit/actor.wit` (validates the guest toolchain), then wire `wasmtime`
-   (§10.1 pin) into `girder-wasmtime` and confirm the Wasmtime-44 API. ← next
-5. Continue M0: actor loop + two-lane mailbox + registry → round-trip gate.
+4. ~~M0 walking skeleton~~ — **done** (round-trip + invariants; gate met).
+5. **M1 — multicore parallelism** (the primary goal, §2.1): Tokio
+   multi-thread; many actors each own `Store` across workers; re-enable the
+   tuned pooling allocator (§10.4); parallel map/reduce + speedup-vs-cores
+   benchmark as the §18 gate. ← next

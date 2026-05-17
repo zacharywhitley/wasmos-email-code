@@ -13,5 +13,5 @@ path = "src/main.rs"
 
 [dependencies]
 girder-core = { workspace = true }
-# TODO(M0): girder-runtime = { workspace = true }
-# TODO(M0): tokio = { workspace = true }
+girder-runtime = { workspace = true }
+tokio = { workspace = true }

@@ -1,0 +1,97 @@
+//! Actor registry: `ActorName` → current `IncarnationId` + mailbox, with
+//! stale-reference detection (DESIGN.md §5.2–5.3).
+
+use crate::mailbox::Mailbox;
+use girder_core::{ActorName, ActorRef, IncarnationId, SendError};
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+struct Entry {
+    incarnation: IncarnationId,
+    mailbox: Mailbox,
+}
+
+#[derive(Default)]
+pub struct Registry {
+    inner: Mutex<HashMap<ActorName, Entry>>,
+}
+
+impl Registry {
+    pub fn register(&self, name: ActorName, incarnation: IncarnationId, mailbox: Mailbox) {
+        self.inner
+            .lock()
+            .unwrap()
+            .insert(name, Entry { incarnation, mailbox });
+    }
+
+    /// The current (live-incarnation) reference for a name (§5.2).
+    pub fn current_ref(&self, name: &ActorName) -> Option<ActorRef> {
+        let g = self.inner.lock().unwrap();
+        g.get(name).map(|e| ActorRef {
+            name: name.clone(),
+            incarnation: e.incarnation,
+        })
+    }
+
+    /// Resolve by name (used by `send`/`call` addressed to a name).
+    pub fn with_mailbox<R>(
+        &self,
+        name: &ActorName,
+        f: impl FnOnce(&Mailbox) -> R,
+    ) -> Result<R, SendError> {
+        let g = self.inner.lock().unwrap();
+        let e = g.get(name).ok_or(SendError::NoSuchActor)?;
+        Ok(f(&e.mailbox))
+    }
+
+    /// Resolve by reference: the captured incarnation must still be the bound
+    /// one, else `StaleReference` — never silently retargeted (§5.3).
+    pub fn with_mailbox_ref<R>(
+        &self,
+        r: &ActorRef,
+        f: impl FnOnce(&Mailbox) -> R,
+    ) -> Result<R, SendError> {
+        let g = self.inner.lock().unwrap();
+        let e = g.get(&r.name).ok_or(SendError::NoSuchActor)?;
+        if e.incarnation != r.incarnation {
+            return Err(SendError::StaleReference);
+        }
+        Ok(f(&e.mailbox))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mailbox::Mailbox;
+
+    /// §5.3: a reference whose incarnation no longer matches the binding is
+    /// rejected as stale — never silently delivered to the new incarnation.
+    #[test]
+    fn outdated_reference_is_stale_not_retargeted() {
+        let reg = Registry::default();
+        let name = ActorName::new("w");
+
+        let (mb, _rx) = Mailbox::new(4);
+        reg.register(name.clone(), IncarnationId(1), mb);
+        let live = reg.current_ref(&name).unwrap();
+        assert!(reg.with_mailbox_ref(&live, |_| ()).is_ok());
+
+        // Simulate restart: same name rebinds to a new incarnation (§5.2).
+        let (mb2, _rx2) = Mailbox::new(4);
+        reg.register(name.clone(), IncarnationId(2), mb2);
+
+        // The old ref must be rejected, not routed to the successor.
+        assert_eq!(
+            reg.with_mailbox_ref(&live, |_| ()).unwrap_err(),
+            SendError::StaleReference
+        );
+        // Name-addressed messaging still resolves (to the new incarnation).
+        assert!(reg.with_mailbox(&name, |_| ()).is_ok());
+        // And an unknown name is NoSuchActor, not stale.
+        assert_eq!(
+            reg.with_mailbox(&ActorName::new("nope"), |_| ()).unwrap_err(),
+            SendError::NoSuchActor
+        );
+    }
+}
