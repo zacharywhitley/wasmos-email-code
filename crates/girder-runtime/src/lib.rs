@@ -66,13 +66,37 @@ impl Runtime {
     /// Default: `Unmanaged` capabilities (the MVP critical path, §9.1 — zero
     /// host capability code).
     pub fn new() -> wasmtime::Result<Self> {
-        Self::with_engine(GirderEngine::new()?, girder_core::CapabilityMode::Unmanaged)
+        Self::with_engine(
+            GirderEngine::new()?,
+            girder_core::CapabilityMode::Unmanaged,
+            SharedTvmHost::new(),
+        )
+    }
+
+    /// T1 phase 2 (spike S5): like [`Runtime::new`] but the tvm-wasm
+    /// substrate is **disk-backed** at `dir`, so tvm-flavored actors can
+    /// `spill-region` a region to disk (freeing memory) and `load-region`
+    /// it back — the lifecycle differentiator over SIR (§13.3 / §19.2).
+    /// One backing store, shared across all tvm actors (same as the
+    /// in-memory substrate).
+    pub fn new_tvm_spill(dir: impl AsRef<std::path::Path>) -> wasmtime::Result<Self> {
+        let tvm = SharedTvmHost::with_backing(dir)
+            .map_err(|e| wasmtime::Error::msg(format!("tvm backing store: {e:?}")))?;
+        Self::with_engine(
+            GirderEngine::new()?,
+            girder_core::CapabilityMode::Unmanaged,
+            tvm,
+        )
     }
 
     /// Opt-in `Managed` capabilities (§9): guest-initiated `call` is enforced
     /// against per-actor grants. Same actor source/binaries as `Unmanaged`.
     pub fn new_managed() -> wasmtime::Result<Self> {
-        Self::with_engine(GirderEngine::new()?, girder_core::CapabilityMode::Managed)
+        Self::with_engine(
+            GirderEngine::new()?,
+            girder_core::CapabilityMode::Managed,
+            SharedTvmHost::new(),
+        )
     }
 
     /// Opt-in pooling allocator (A4) for the "thousands of actors" scale
@@ -81,6 +105,7 @@ impl Runtime {
         Self::with_engine(
             GirderEngine::new_pooled()?,
             girder_core::CapabilityMode::Unmanaged,
+            SharedTvmHost::new(),
         )
     }
 
@@ -90,12 +115,14 @@ impl Runtime {
         Self::with_engine(
             GirderEngine::build(false)?,
             girder_core::CapabilityMode::Unmanaged,
+            SharedTvmHost::new(),
         )
     }
 
     fn with_engine(
         engine: GirderEngine,
         cap_mode: girder_core::CapabilityMode,
+        tvm: SharedTvmHost,
     ) -> wasmtime::Result<Self> {
         let (router_tx, router_rx) = tokio::sync::mpsc::unbounded_channel();
         let registry = Arc::new(Registry::default());
@@ -117,7 +144,7 @@ impl Runtime {
             router_tx,
             node_id: fresh_node_id(),
             peers: Arc::new(Mutex::new(HashMap::new())),
-            tvm: SharedTvmHost::new(),
+            tvm,
         })
     }
 

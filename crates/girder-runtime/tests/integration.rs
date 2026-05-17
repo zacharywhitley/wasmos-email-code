@@ -765,3 +765,66 @@ async fn t1_tvm_two_actors_share_one_substrate() {
         "a region written by one actor must be readable by another via the shared substrate"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t1_tvm_region_survives_spill_and_load() {
+    ensure_fixtures();
+    // Unique disk-backed substrate (std only — no extra dep); pid+nanos so
+    // parallel test binaries never collide.
+    let dir = std::env::temp_dir().join(format!(
+        "girder-tvm-spill-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rt = Runtime::new_tvm_spill(&dir).unwrap();
+    for n in ["wr", "rd"] {
+        let mut s = spec(wasm("tvm-actor", "tvm_actor"), n, &[]);
+        s.exec_mode = ExecMode::Tvm;
+        rt.spawn(s).unwrap();
+    }
+
+    let payload = b"survives-a-spill-roundtrip".to_vec();
+    // Spillable region kind (HotHeap is policy-pinned, see fixture).
+    let handle = timeout(
+        SLOW,
+        rt.call(&ActorName::new("wr"), "write-spillable", payload.clone()),
+    )
+    .await
+    .expect("write timed out")
+    .expect("write");
+    assert_eq!(handle.len(), 12);
+
+    // Spill the region to the host backing store (memory freed), then load
+    // it back — the tvm-wasm lifecycle SIR (§13.3) structurally cannot do.
+    let sp = timeout(
+        SLOW,
+        rt.call(&ActorName::new("wr"), "spill", handle.clone()),
+    )
+    .await
+    .expect("spill timed out")
+    .expect("spill");
+    assert_eq!(sp, b"spilled");
+    let ld = timeout(SLOW, rt.call(&ActorName::new("wr"), "load", handle.clone()))
+        .await
+        .expect("load timed out")
+        .expect("load");
+    assert_eq!(ld, b"loaded");
+
+    // A *different* actor reads the same region after the spill/load cycle:
+    // the data survived a disk round-trip AND is still shared across actors
+    // (the §19.2 data plane: lifecycle-managed, cross-actor, under Girder).
+    let got = timeout(SLOW, rt.call(&ActorName::new("rd"), "read", handle))
+        .await
+        .expect("read timed out")
+        .expect("read");
+    assert_eq!(
+        got, payload,
+        "region data must survive spill->load and stay cross-actor visible"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -28,9 +28,9 @@ fn err<E: core::fmt::Debug>(ctx: &str) -> impl Fn(E) -> ActorError + '_ {
 }
 
 /// Create a fresh region and write `data`; return its `(Handle, len)`.
-fn write_region(data: &[u8]) -> Result<(Handle, u32), ActorError> {
+fn write_region(data: &[u8], kind: RegionKind) -> Result<(Handle, u32), ActorError> {
     let size = data.len().max(1) as u32;
-    let region = manager::create_region(RegionKind::HotHeap, size.saturating_add(4096))
+    let region = manager::create_region(kind, size.saturating_add(4096))
         .map_err(err("create-region"))?;
     let h = manager::alloc(region, size).map_err(err("alloc"))?;
     bytes::write(h, data).map_err(err("write"))?;
@@ -68,16 +68,36 @@ impl Guest for Component {
     fn handle(msg: Message) -> Result<Vec<u8>, ActorError> {
         match msg.message_type.as_str() {
             "write" => {
-                let (h, len) = write_region(&msg.payload)?;
+                let (h, len) = write_region(&msg.payload, RegionKind::HotHeap)?;
+                Ok(pack(h, len))
+            }
+            // T1 phase 2: a *spillable* region (HotHeap is policy-pinned —
+            // tvm-core policy: HotHeap/CodeCache/DeviceState are not
+            // spillable; BlobArena/ObjectArena/PageStore are).
+            "write-spillable" => {
+                let (h, len) = write_region(&msg.payload, RegionKind::BlobArena)?;
                 Ok(pack(h, len))
             }
             "read" => {
                 let (h, len) = unpack(&msg.payload)?;
                 bytes::read(h, len).map_err(err("read"))
             }
+            // T1 phase 2: lifecycle. Spill the region behind a handle to the
+            // host's backing store (frees memory), or load it back. The
+            // region id is the handle's first field.
+            "spill" => {
+                let (h, _) = unpack(&msg.payload)?;
+                manager::spill_region(h.region_id).map_err(err("spill-region"))?;
+                Ok(b"spilled".to_vec())
+            }
+            "load" => {
+                let (h, _) = unpack(&msg.payload)?;
+                manager::load_region(h.region_id).map_err(err("load-region"))?;
+                Ok(b"loaded".to_vec())
+            }
             // default ("m"): self-contained round-trip through a region.
             _ => {
-                let (h, len) = write_region(&msg.payload)?;
+                let (h, len) = write_region(&msg.payload, RegionKind::HotHeap)?;
                 bytes::read(h, len).map_err(err("read"))
             }
         }
