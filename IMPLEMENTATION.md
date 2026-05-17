@@ -183,6 +183,30 @@ many actors; pooling-allocator limits; Store `Send` ergonomics across awaits.
 **Goal:** a single CPU-bound actor cannot starve its worker (§18); failures
 isolated and recovered (§8, minimal).
 
+**Status: 🟡 Stage A complete; Stage B (supervision) remaining.**
+
+**Stage A — epoch preemption ✅ (headline gate met & demonstrated).**
+Detached epoch ticker (`girder-epoch` thread, 1 ms) + per-store
+`set_epoch_deadline` + `epoch_deadline_async_yield_and_update` (the §7.4
+reduction model). v44 API confirmed first try. Measured
+(`examples/fairness`, single Tokio worker, ~2 s CPU hog + 200 tiny calls):
+```
+  cooperative (no preempt): all tiny done by 2.013s  (hog 1.980s)  blocked
+  preemptive  (§7.4 epoch): all tiny done by 0.425s  (hog 2.003s)  interleaved
+  → PASS: a CPU-bound actor cannot starve its worker
+```
+A `preempt:bool` knob (`Runtime::new_cooperative()`) exists *only* to
+demonstrate the counterfactual. M0/M1 regression-clean (M1 7.08x with
+preemption on; ~0.8x yield overhead, acceptable).
+
+**Stage B — failure taxonomy + minimal supervisor (next): ⏳**
+Classify `handle` errors (trap / resource / deadline) → `FailureClass`
+(§8.4); `ONE_FOR_ONE` restart from persisted `SpawnSpec` + new
+`IncarnationId` + monitors (`Down`/`Restarted`) + restart-limit/backoff;
+`DeadlineExceeded` via an epoch-callback hard budget (yield for fairness up to
+a cap, then trap). Then the §18 "supervised restart recovers" criterion is
+met and M2 closes.
+
 - Epoch ticker (background timer thread) + per-Store epoch deadline; fiber
   yields to Tokio every N epochs (§7.4 — the reduction model). Define
   `scheduler_latency` = yield→resume (§14.1).

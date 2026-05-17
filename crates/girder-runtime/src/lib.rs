@@ -31,8 +31,18 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new() -> wasmtime::Result<Self> {
+        Self::with_engine(GirderEngine::new()?)
+    }
+
+    /// Preemption OFF — exists only to *demonstrate* the worker starvation
+    /// that §7.4 prevents (see `examples/fairness`). Never use in production.
+    pub fn new_cooperative() -> wasmtime::Result<Self> {
+        Self::with_engine(GirderEngine::build(false)?)
+    }
+
+    fn with_engine(engine: GirderEngine) -> wasmtime::Result<Self> {
         Ok(Self {
-            engine: GirderEngine::new()?,
+            engine,
             registry: Arc::new(Registry::default()),
             next_incarnation: Arc::new(AtomicU64::new(1)),
         })

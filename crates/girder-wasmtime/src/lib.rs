@@ -110,26 +110,43 @@ fn tracing_event(level: tracing::Level, msg: &str) {
 
 /// Shared, compiled-once engine + component (§10.4: `Component` is
 /// `Send + Sync`; per-actor cost is instantiation only).
+/// Epoch ticker period — the runtime's reduction clock (§7.4).
+const EPOCH_PERIOD: std::time::Duration = std::time::Duration::from_millis(1);
+/// Epochs a running guest may consume before it yields back to Tokio.
+const EPOCH_SLICE: u64 = 5;
+
 #[derive(Clone)]
 pub struct GirderEngine {
     engine: Engine,
     /// Compile-once cache (§10.4): `Component` is `Send + Sync` and cheap to
     /// clone; spawning N actors from one module must not recompile N times.
     components: Arc<Mutex<HashMap<String, Component>>>,
+    /// Whether §7.4 epoch preemption is active. `false` only for the fairness
+    /// demonstration (the cooperative-starvation counterfactual).
+    preempt: bool,
 }
 
 impl GirderEngine {
-    /// Build the M0 `Config` (§10.4). Epoch interruption is *configured* here
-    /// but the ticker is not driven until M2 (§7.4).
+    /// Production constructor: §7.4 epoch preemption ON.
     pub fn new() -> wasmtime::Result<Self> {
+        Self::build(true)
+    }
+
+    /// Build with preemption optionally disabled. `preempt = false` exists to
+    /// *demonstrate* the starvation it prevents (see `examples/fairness`);
+    /// never use it in production.
+    pub fn build(preempt: bool) -> wasmtime::Result<Self> {
         let mut config = Config::new();
         // async is always available in wasmtime 44 (the old `async_support`
         // toggle is deprecated/no-op).
         //
-        // Epoch interruption is an M2 concern (§7.4): enabling it requires a
-        // per-store epoch deadline + a ticker, else the *first* guest
-        // instruction traps `interrupt`. M2 adds `epoch_interruption(true)`
-        // together with `set_epoch_deadline` and the ticker.
+        // M2 (§7.4): epoch interruption drives cooperative preemption — each
+        // store yields back to Tokio every `EPOCH_SLICE` epochs (the
+        // reduction-count equivalent) so a CPU-bound actor cannot starve its
+        // worker. A background ticker advances the epoch every `EPOCH_PERIOD`.
+        if preempt {
+            config.epoch_interruption(true);
+        }
         config.memory_init_cow(true);
         // M1 (§10.4): tuned pooling allocator so spawn is cheap and thousands
         // of instances fit. `total_stacks` matters specifically because async
@@ -146,9 +163,26 @@ impl GirderEngine {
         pool.max_memory_size(64 << 20);
         pool.table_elements(10_000);
         config.allocation_strategy(wasmtime::InstanceAllocationStrategy::Pooling(pool));
+        let engine = Engine::new(&config)?;
+
+        if preempt {
+            // Detached epoch heartbeat for the process lifetime (graceful stop
+            // is a later refinement; the runtime lives as long as the
+            // process). Holds its own `Engine` clone (`Engine: Send + Sync`).
+            let engine = engine.clone();
+            std::thread::Builder::new()
+                .name("girder-epoch".into())
+                .spawn(move || loop {
+                    std::thread::sleep(EPOCH_PERIOD);
+                    engine.increment_epoch();
+                })
+                .expect("spawn epoch ticker");
+        }
+
         Ok(Self {
-            engine: Engine::new(&config)?,
+            engine,
             components: Arc::new(Mutex::new(HashMap::new())),
+            preempt,
         })
     }
 
@@ -195,6 +229,14 @@ impl TurnActorInstance {
     ) -> wasmtime::Result<Self> {
         let linker = engine.linker()?;
         let mut store = Store::new(&engine.engine, HostState::new(name, incarnation));
+        // §7.4 reduction model: after EPOCH_SLICE epochs the running guest
+        // yields to Tokio and the deadline auto-extends, so a CPU-bound actor
+        // cannot monopolize its worker. (Hang → DeadlineExceeded via a hard
+        // budget is Stage B.)
+        if engine.preempt {
+            store.set_epoch_deadline(EPOCH_SLICE);
+            store.epoch_deadline_async_yield_and_update(EPOCH_SLICE);
+        }
         let bindings =
             bind::TurnActor::instantiate_async(&mut store, component, &linker).await?;
         bindings
