@@ -65,16 +65,36 @@ directly on S8 (`PeerDown`/`monitor_peer`) and C1 phases 1–3.
 
 ## Status
 
-**RESOLVED — decision + scoped plan, not code.** The §2.3 constraint
-keeps it monitor-only/observation (D1); the mechanism is a runtime
-control vocabulary over the *existing* request/reply (D1/D2) delivering
-the *existing* `MonitorEvent` (D3), with lifetime bounded by the *already
-built* S8 peer-liveness (D4) — transport, core, phases 1–3 and S8 all
-untouched.
+**RESOLVED → BUILT & gated.** Decision resolved first (the §2.3
+constraint keeps it monitor-only/observation), then implemented exactly
+as planned (S4→C1, S5→T1, S6→phases, S7→QUIC, S8→detect):
 
-**Implement next**, exactly as S4→C1, S5→T1, S6→phases, S7→QUIC,
-S8→detect: the `@sub`/`@evt` serve-loop intercepts + `monitor_remote`,
-gated by `c1_remote_actor_down_observed`. On implementation, record the
-§15.2 promotion (cross-node *actor monitor* done; remote
-restart/`link`/trees still deferred) in `DESIGN.md` §0 + §8/§15.2 and
-update the C1 status block.
+- **D1** — `@sub`/`@evt` reserved-`message_type` vocabulary intercepted
+  in `connect()`'s serve loop *before* `self.call`. `girder-transport`
+  and `girder-core` are **byte-for-byte untouched**; the core↔wire
+  conversion is a runtime-local serde mirror (`WireMonitorEvent`/
+  `WireTermination`/`WireFailure`) so `girder-core` stays dep-free.
+- **D2** — each `@evt` is an ordinary `WireMsg` request with an empty
+  reply; no fire-and-forget added to the gated leaf crate.
+- **D3** — `Runtime::monitor_remote(NodeId, ActorName) ->
+  broadcast::Receiver<MonitorEvent>` delivers the *existing*
+  `girder_core::MonitorEvent`; it `await`s the `@sub` ack so the remote
+  forwarder is subscribed before return (no early-event race).
+- **D4** — the forwarder loop dies when `end.request` fails (link dead,
+  the S8 substrate); subscription lifetime is bounded by S8
+  peer-liveness, no new heartbeat. Pairs with `monitor_peer`'s
+  terminal `PeerDown`.
+- **Gate** — `c1_remote_actor_down_observed`: A `monitor_remote(B,"svc")`;
+  B's faulty `svc` traps past its local restart limit; B's *own*
+  supervisor declares `Down`; A observes it as
+  `Termination::Failed(FailureClass::Trap(_))` across the node boundary.
+  Restart events arrive as `Restarted` en route. Deterministic
+  (loopback; reuses `faulty-actor` + existing supervision). Full
+  `ci-local` ALL GREEN (default + `--features quic` leg).
+
+Remote `link`/restart/supervision-trees, reconnect resync,
+unsubscribe-GC, and windowed backpressure remain deferred with
+rationale. The §15.2 promotion (cross-node *actor monitor* done; remote
+restart/`link`/trees still deferred) is recorded in `DESIGN.md` §0 +
+§15.2. Transport, core, phases 1–3 and S8 are untouched.
+**Nothing remains on the cross-node actor monitor.**

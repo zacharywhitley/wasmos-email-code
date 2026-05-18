@@ -45,10 +45,123 @@ pub use mailbox::{Envelope, Mailbox, MailboxReceiver};
 pub use registry::Registry;
 
 use girder_core::{
-    ActorName, ActorRef, CallError, CorrelationId, IncarnationId, Lane, Message, ModuleRef,
-    MonitorEvent, SendError, SharedRegionId, SpawnSpec,
+    ActorName, ActorRef, CallError, CorrelationId, FailureClass, IncarnationId, Lane, Message,
+    ModuleRef, MonitorEvent, SendError, SharedRegionId, SpawnSpec, Termination,
 };
 use girder_transport::{decode, encode, WireMsg, WireReply};
+
+// --- S9: cross-node actor monitor wire vocabulary (runtime control layer
+//     over the existing request/reply; `girder-transport` + `girder-core`
+//     untouched — the documented "runtime converts core↔wire" seam). ---
+
+/// Per-`(peer-node, actor-name)` remote-monitor fan-out (S9). Aliased to
+/// keep the `Runtime` field within clippy's type-complexity budget.
+type RemoteMonitors = Arc<Mutex<HashMap<(u128, String), broadcast::Sender<MonitorEvent>>>>;
+
+/// `WireMsg.message_type` for "subscribe me to this actor's `MonitorEvent`s"
+/// (`WireMsg.to` = the actor name). `@`-prefixed so it cannot collide with
+/// a guest message type (`ActorName`/types are opaque-by-convention).
+const CTRL_SUB: &str = "@sub";
+/// `WireMsg.message_type` for "here is one `MonitorEvent` for `to`"
+/// (`WireMsg.payload` = postcard `WireMonitorEvent`).
+const CTRL_EVT: &str = "@evt";
+
+/// Transport mirror of [`girder_core::FailureClass`] (core stays dep-free).
+#[derive(serde::Serialize, serde::Deserialize)]
+enum WireFailure {
+    Trap(String),
+    ResourceExhausted(String),
+    DeadlineExceeded,
+    SupervisorKilled,
+}
+/// Transport mirror of [`girder_core::Termination`].
+#[derive(serde::Serialize, serde::Deserialize)]
+enum WireTermination {
+    Completed,
+    Failed(WireFailure),
+}
+/// Transport mirror of [`girder_core::MonitorEvent`] — S9 `@evt` payload.
+#[derive(serde::Serialize, serde::Deserialize)]
+enum WireMonitorEvent {
+    Restarted {
+        name: String,
+        old: u128,
+        new: u128,
+    },
+    Down {
+        name: String,
+        incarnation: u128,
+        reason: WireTermination,
+    },
+}
+
+impl WireMonitorEvent {
+    fn from_core(e: &MonitorEvent) -> Self {
+        fn fc(c: &FailureClass) -> WireFailure {
+            match c {
+                FailureClass::Trap(s) => WireFailure::Trap(s.clone()),
+                FailureClass::ResourceExhausted(s) => WireFailure::ResourceExhausted(s.clone()),
+                FailureClass::DeadlineExceeded => WireFailure::DeadlineExceeded,
+                FailureClass::SupervisorKilled => WireFailure::SupervisorKilled,
+            }
+        }
+        fn tm(t: &Termination) -> WireTermination {
+            match t {
+                Termination::Completed => WireTermination::Completed,
+                Termination::Failed(c) => WireTermination::Failed(fc(c)),
+            }
+        }
+        match e {
+            MonitorEvent::Restarted { name, old, new } => WireMonitorEvent::Restarted {
+                name: name.0.clone(),
+                old: old.0,
+                new: new.0,
+            },
+            MonitorEvent::Down {
+                name,
+                incarnation,
+                reason,
+            } => WireMonitorEvent::Down {
+                name: name.0.clone(),
+                incarnation: incarnation.0,
+                reason: tm(reason),
+            },
+        }
+    }
+
+    fn into_core(self) -> MonitorEvent {
+        fn fc(c: WireFailure) -> FailureClass {
+            match c {
+                WireFailure::Trap(s) => FailureClass::Trap(s),
+                WireFailure::ResourceExhausted(s) => FailureClass::ResourceExhausted(s),
+                WireFailure::DeadlineExceeded => FailureClass::DeadlineExceeded,
+                WireFailure::SupervisorKilled => FailureClass::SupervisorKilled,
+            }
+        }
+        fn tm(t: WireTermination) -> Termination {
+            match t {
+                WireTermination::Completed => Termination::Completed,
+                WireTermination::Failed(c) => Termination::Failed(fc(c)),
+            }
+        }
+        match self {
+            WireMonitorEvent::Restarted { name, old, new } => MonitorEvent::Restarted {
+                name: ActorName(name),
+                old: IncarnationId(old),
+                new: IncarnationId(new),
+            },
+            WireMonitorEvent::Down {
+                name,
+                incarnation,
+                reason,
+            } => MonitorEvent::Down {
+                name: ActorName(name),
+                incarnation: IncarnationId(incarnation),
+                reason: tm(reason),
+            },
+        }
+    }
+}
 use girder_wasmtime::{CapTable, GirderEngine, SharedRegion};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -85,6 +198,10 @@ pub struct Runtime {
     /// Emitted when a peer link dies (`serve_next() → None`, the
     /// already-gated phase-2/3 substrate); `girder-core` is untouched.
     peer_monitors: Arc<Mutex<HashMap<u128, broadcast::Sender<PeerDown>>>>,
+    /// S9: per-`(peer, actor-name)` remote-monitor observers. The remote
+    /// node's *own* supervisor still owns restart — this only *delivers*
+    /// its `MonitorEvent`s (BEAM `monitor`, never `link`; §2.3).
+    remote_monitors: RemoteMonitors,
     /// T1 (spike S5): one shared tvm-wasm substrate per runtime, cloned into
     /// every tvm-flavored actor — a region written by one is visible to
     /// another (cross-actor sharing is the point of `SharedTvmHost`).
@@ -174,6 +291,7 @@ impl Runtime {
             node_id: fresh_node_id(),
             peers: Arc::new(Mutex::new(HashMap::new())),
             peer_monitors: Arc::new(Mutex::new(HashMap::new())),
+            remote_monitors: Arc::new(Mutex::new(HashMap::new())),
             tvm,
         })
     }
@@ -197,8 +315,59 @@ impl Runtime {
         tokio::spawn(async move {
             while let Some((frame, reply_tx)) = end.serve_next().await {
                 let rt = rt.clone();
+                let end_fwd = end.clone();
                 tokio::spawn(async move {
                     let wire: WireReply = match decode::<WireMsg>(&frame) {
+                        // S9 `@sub`: a peer wants this node's local
+                        // `MonitorEvent`s for actor `to`. Subscribe to the
+                        // *local* supervisor (no remote control — §2.3) and
+                        // spawn a forwarder that re-sends each event as an
+                        // `@evt`. Subscribe BEFORE acking so the requester's
+                        // `monitor_remote` await cannot miss early events.
+                        Ok(m) if m.message_type == CTRL_SUB => {
+                            if let Some(mut rx) = rt.monitor(&ActorName::new(&m.to)) {
+                                let name = m.to.clone();
+                                tokio::spawn(async move {
+                                    loop {
+                                        match rx.recv().await {
+                                            Ok(ev) => {
+                                                let f = encode(&WireMsg {
+                                                    to: name.clone(),
+                                                    message_type: CTRL_EVT.to_string(),
+                                                    payload: encode(&WireMonitorEvent::from_core(
+                                                        &ev,
+                                                    )),
+                                                    correlation: 0,
+                                                });
+                                                // Link dead (S8 substrate) ⇒
+                                                // stop; bounded by peer-life.
+                                                if end_fwd.request(f).await.is_err() {
+                                                    break;
+                                                }
+                                            }
+                                            Err(broadcast::error::RecvError::Closed) => break,
+                                            Err(broadcast::error::RecvError::Lagged(_)) => {}
+                                        }
+                                    }
+                                });
+                            }
+                            Ok(Vec::new())
+                        }
+                        // S9 `@evt`: this node is the subscriber. Deliver the
+                        // remote actor's event to the `(peer, name)` channel.
+                        Ok(m) if m.message_type == CTRL_EVT => {
+                            if let Ok(w) = decode::<WireMonitorEvent>(&m.payload) {
+                                if let Some(tx) = rt
+                                    .remote_monitors
+                                    .lock()
+                                    .unwrap()
+                                    .get(&(peer.0, m.to.clone()))
+                                {
+                                    let _ = tx.send(w.into_core());
+                                }
+                            }
+                            Ok(Vec::new())
+                        }
                         Ok(m) => rt
                             .call(&ActorName::new(m.to), &m.message_type, m.payload)
                             .await
@@ -229,6 +398,46 @@ impl Runtime {
         m.entry(node.0)
             .or_insert_with(|| broadcast::channel(16).0)
             .subscribe()
+    }
+
+    /// S9: observe a **remote** actor's supervision events. Subscribes to
+    /// `name`'s `MonitorEvent`s on `peer` and delivers them locally. This is
+    /// the BEAM `monitor` subset, **never `link`** (§2.3): the remote node's
+    /// own supervisor still owns restart — you only *observe*. Lifetime is
+    /// bounded by S8 peer-liveness (link death ⇒ the stream ends; pair this
+    /// with [`monitor_peer`] for the terminal `PeerDown`).
+    ///
+    /// `await`s the `@sub` ack, so on return the remote forwarder is
+    /// subscribed (no early-event race). The actor must already exist on
+    /// `peer`; `peer` must be `connect`ed. Errors if the peer is unknown.
+    pub async fn monitor_remote(
+        &self,
+        peer: NodeId,
+        name: ActorName,
+    ) -> Result<broadcast::Receiver<MonitorEvent>, CallError> {
+        let rx = {
+            let mut m = self.remote_monitors.lock().unwrap();
+            m.entry((peer.0, name.0.clone()))
+                .or_insert_with(|| broadcast::channel(64).0)
+                .subscribe()
+        };
+        let link = self
+            .peers
+            .lock()
+            .unwrap()
+            .get(&peer.0)
+            .cloned()
+            .ok_or(CallError::NoSuchActor)?;
+        let frame = encode(&WireMsg {
+            to: name.0,
+            message_type: CTRL_SUB.to_string(),
+            payload: Vec::new(),
+            correlation: 0,
+        });
+        link.request(frame)
+            .await
+            .map_err(|e| CallError::CalleeFailed(format!("transport: {e}")))?;
+        Ok(rx)
     }
 
     /// Request/reply to an actor on `peer` (C1). The destination node is the

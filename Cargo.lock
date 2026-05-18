@@ -622,6 +622,7 @@ dependencies = [
  "girder-core",
  "girder-transport",
  "girder-wasmtime",
+ "serde",
  "tokio",
  "tracing",
  "wasmtime",

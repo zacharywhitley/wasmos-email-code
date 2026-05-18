@@ -871,6 +871,63 @@ async fn c1_peer_down_observed() {
     );
 }
 
+// --- S9: cross-node actor monitor — a remote actor's Down is observed ----
+// BEAM `monitor` subset (§2.3): B's *own* supervisor owns restart; A only
+// observes. Mirrors the local supervision Down test, but the Down crosses
+// the link via the `@sub`/`@evt` runtime control vocabulary.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn c1_remote_actor_down_observed() {
+    ensure_fixtures();
+    let a = Runtime::new().unwrap();
+    let b = Runtime::new().unwrap();
+    let (a_id, b_id) = (a.node_id(), b.node_id());
+
+    // B hosts a faulty "svc"; its local supervisor bounds restarts at 2.
+    let mut s = spec(wasm("faulty-actor", "faulty_actor"), "svc", &[]);
+    s.budgets.restart_limit = 2;
+    b.spawn(s).unwrap();
+
+    // One loopback pair: A→B carries @sub + the trap calls; B→A carries @evt.
+    let (ea, eb) = girder_runtime::loopback();
+    a.connect(b_id, ea);
+    b.connect(a_id, eb);
+
+    // Subscribe across the node boundary. The await returns only after B's
+    // forwarder is subscribed to its local supervisor (no early-event race).
+    let mut rx = a
+        .monitor_remote(b_id, ActorName::new("svc"))
+        .await
+        .expect("remote subscribe");
+
+    // Drive crashes from A; B's local supervisor restarts then (past the
+    // limit) declares Down — which must arrive on A as a real Trap failure.
+    let down = loop {
+        let _ = a.call_remote(b_id, "svc", "x", b"trap".to_vec()).await;
+        match timeout(SLOW, rx.recv())
+            .await
+            .expect("a remote MonitorEvent must arrive, not hang")
+            .expect("remote-monitor channel live")
+        {
+            MonitorEvent::Restarted { name, .. } => {
+                assert_eq!(name.0, "svc", "restart event must be for svc");
+                continue;
+            }
+            MonitorEvent::Down { name, reason, .. } => {
+                assert_eq!(name.0, "svc", "down event must be for svc");
+                break reason;
+            }
+        }
+    };
+    assert!(
+        matches!(
+            down,
+            girder_core::Termination::Failed(girder_core::FailureClass::Trap(_))
+        ),
+        "the remote actor's real fault class must cross the node boundary, got {down:?}"
+    );
+}
+
 // --- T1: tvm-wasm memory substrate wired into a Girder actor (spike S5) ----
 
 #[tokio::test(flavor = "multi_thread")]

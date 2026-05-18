@@ -17,6 +17,10 @@ girder-transport = { workspace = true }
 wasmtime = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+# S9: serde mirror of `girder-core::MonitorEvent` for the `@evt` wire frame.
+# `girder-core` stays dependency-free (the runtime converts core↔wire — the
+# documented C1 seam); postcard is reached via `girder-transport`'s codec.
+serde = { workspace = true }
 
 [features]
 # Off by default — forwards to girder-transport's QUIC (spike S7, phase 3).
