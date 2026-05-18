@@ -21,6 +21,10 @@ mod supervisor;
 /// internal and intentionally *not* re-exported — `mailbox::Envelope` owns
 /// that name in this crate's surface).
 pub use girder_transport::{loopback, tcp_connect, LoopbackEnd, NodeId, PeerLink, TcpListener};
+/// Phase 3 / spike S7: QUIC peers, surfaced only under the off-by-default
+/// `quic` feature. Same `connect` seam via `PeerLink::Quic`.
+#[cfg(feature = "quic")]
+pub use girder_transport::{quic_connect, QuicEnd, QuicListener};
 /// T1 (spike S5): the tvm-wasm shared substrate, surfaced so callers/tests
 /// can address tvm-flavored actors without depending on tvm-wasmtime.
 pub use girder_wasmtime::SharedTvmHost;

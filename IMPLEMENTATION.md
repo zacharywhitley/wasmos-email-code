@@ -30,7 +30,7 @@ snapshots, full lineage, guest-observable async, per-subtree cap mode, and full
 | ~~**S2 — Capability shim**~~ | **RESOLVED (no shim needed for MVP):** the enforced-grants increment (§9.4) keeps the guest contract *identical* across modes — only host-side enforcement on the existing `call` import differs by `CapabilityMode`. Source **and** binary portable (better than the planned shim). The full opaque-`CapabilityId` + delegation/revocation model (which *does* need the §9.3 shim, because import sets differ) stays deferred (§15.2). | M4 | ✅ done |
 | ~~**S5 — tvm-wasm data-plane substrate**~~ | **RESOLVED (evaluation)** → `docs/S5-tvm-wasm.md`. `~/git/tvm-wasm` is a sibling memory substrate (component-model `tvm:memory@0.1.0`, Wasmtime 44.0.1), **not** Apache TVM. Finding: **complementary to SIR, not a replacement** — keep SIR (§13.3) for whole-dataset zero-copy-into-guest; adopt tvm-wasm as the **§19.2 data-plane** substrate (>4 GB, tiering/spill, component-clean, capability-handle discipline). Carries a **§11 amendment** (typed host WIT incl. `wasi:*` now admissible; recorded in `DESIGN.md` §0/§11). Promoted & **phases 1–6 built** — see milestone **T1** below. | §19.2 data plane | ✅ T1 ph.1–6 done |
 | ~~**S6 — tvm fast path: region-to-region vs raw/imported**~~ | **RESOLVED** → `docs/S6-tvm-fast-path.md`. Finding: it is **two strategies, not one**. (a) **WIT region-to-region** (`copy-region`/`read-into`/`write-from`) is **already reachable** — the `bytes` interface is fully imported; **no fork, no engine-config change** → built as **T1 phase 4** (DONE & gated). (b) **Raw imports + imported-memory zero-copy** use the core-wasm linker → a **core-module trusted-actor flavor fork** (sibling of SIR), with an *unresolved* engine-config conflict (`memory_may_move(false)` + pooling/epochs — a build experiment) → **S6-B (raw imports) built & gated** (no engine-config change); **S6-C engine-config experiment RUN — unified config viable** (P1–P4 pass: merged Config builds on-demand+pooled, SIR `SharedMemory` coexists, imported-memory zero-copy works, §7.4 epoch survives `memory_may_move(false)`; committed as regression test `s6c_engine_config_experiment`). **S6-C actor flavor now built & gated** (T1 phase 6): an `ImportedRegion`-backed core-module actor, host-filled, guest reduces in place (true zero-copy, parallel to SIR). | D1+S6-B+S6-C done | ✅ resolved |
-| ~~**S7 — C1 phase 3: QUIC transport**~~ | **RESOLVED (decision + scoped plan, not code)** → `docs/S7-quic-transport.md`. QUIC contradicts two documented stances at once — the leaf-crate "no new deps" discipline and S4's "TLS/auth out of first cut" — so it is spiked, not hacked. Resolution: (D1/D2) `quinn`+`rustls`+`rcgen` behind an **off-by-default `quic` cargo feature** (default build stays serde+postcard+tokio; pure-Rust crypto keeps the A1 CI runner free of a C toolchain) — leaf-crate discipline amended exactly as §11 was; (D3) QUIC-TLS adopted as **transport substrate only** (ephemeral self-signed cert, verification off for the `127.0.0.1` gate — the QUIC analogue of loopback/TCP having no auth); real PKI/mTLS stays S4-deferred; (D4) `QuicEnd` reuses the **identical** phase-2 `Envelope` framing/demux/`closed`-fast-fail over one bi-stream, behind `PeerLink::Quic`, phases 1–2 byte-for-byte untouched; (D5) gate `c1_two_nodes_request_reply_over_quic` mirrors phases 1–2. Perf/auth (D6–D8) explicitly deferred. **Implement next** (S4→C1, S5→T1, S6→phases pattern). | C1 phase 3 | ✅ resolved |
+| ~~**S7 — C1 phase 3: QUIC transport**~~ | **RESOLVED → BUILT & gated** → `docs/S7-quic-transport.md`. QUIC contradicted two documented stances at once — the leaf-crate "no new deps" discipline and S4's "TLS/auth out of first cut" — so it was spiked, not hacked, then implemented as planned. (D1/D2) `quinn`+`rustls`(ring)+`rcgen` `optional` behind an **off-by-default `quic` cargo feature** (default build byte-for-byte the phases-1/2 dep set; pure-Rust crypto keeps the A1 CI runner C-toolchain-free) — leaf-crate discipline amended exactly as §11 was; (D3) QUIC-TLS adopted as **transport substrate only** (per-listener self-signed cert, verification off for the `127.0.0.1` gate — the QUIC analogue of loopback/TCP having no auth); real PKI/mTLS stays deferred; (D4) `QuicEnd` reuses the **identical** phase-2 `Envelope` framing/demux/`closed`-fast-fail over one role-acquired bi-stream, third `PeerLink::Quic` variant, phases 1–2 + runtime seam byte-for-byte untouched; (D5) gate `c1_two_nodes_request_reply_over_quic` + transport unit tests, scoped `--features quic` CI leg, full default `ci-local` unchanged & green. Perf/auth (D6–D8) explicitly deferred. | C1 phase 3 | ✅ built & gated |
 
 ---
 
@@ -756,8 +756,9 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
   QUIC. **Gate:** two nodes exchange request/reply over TCP; integration
   test; the `ActorName`/incarnation indirection (already designed for this,
   §12) needs no redesign.
-  **Status: 🟢 Phase 1 (loopback) + Phase 2 (TCP) DONE & gated;
-  Phase 3 (QUIC) next.**
+  **Status: 🟢 Phase 1 (loopback) + Phase 2 (TCP) + Phase 3 (QUIC, spike
+  S7, off-by-default `quic` feature) all DONE & gated. C1 complete bar
+  the S4/S7-deferred distributed concerns (auth, supervision, migration).**
   New leaf crate `girder-transport` (serde + postcard + tokio; `girder-core`
   untouched). `WireMsg`/`WireReply` postcard frames; `loopback()` duplex
   exercises real (de)serialization in-process. `Runtime` gained an opaque
@@ -787,11 +788,28 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
   `tcp_connection_drop_fails_fast`. Regression-clean: clippy
   `-D warnings`, fmt-clean, full girder workspace green (3 core + 2 unit
   + 22 integration + 3 transport + 4 wasmtime[+1 ignored] + 7 demos +
-  cli). **Phase 3 = QUIC: spike S7 RESOLVED** → `docs/S7-quic-transport.md`
-  (deps feature-gated behind `quic`; QUIC-TLS adopted as substrate-only
-  with a throwaway localhost cert; `QuicEnd` reuses the phase-2 Envelope
-  framing/demux behind `PeerLink::Quic`; gate mirrors phases 1–2).
-  **Implement next** — nothing built yet; phases 1–2 untouched.
+  cli).
+  **Phase 3 (QUIC) — spike S7 RESOLVED → BUILT & gated** →
+  `docs/S7-quic-transport.md`. `quinn`+`rustls`(ring)+`rcgen` are
+  `optional` behind the **off-by-default `quic`** feature
+  (`girder-runtime`'s `quic` forwards into `girder-transport`'s) — the
+  default build is byte-for-byte the phases-1/2 dep set, leaf-crate
+  discipline amended exactly as §11 was (minimal-by-default, opt-in).
+  `QuicEnd` is a `TcpEnd` twin reusing `datagram()`/`Envelope`/demux/
+  `closed`-fast-fail verbatim over one role-acquired bi-stream; QUIC-TLS
+  is substrate-only (per-listener self-signed `rcgen` cert, verification
+  off for the `127.0.0.1` gate — real PKI/mTLS S4/S7-deferred). Third
+  `PeerLink::Quic` variant, all `#[cfg(feature="quic")]`; phases 1–2 and
+  the runtime seam untouched. Gates: `c1_two_nodes_request_reply_over_quic`
+  (same two-node assertions over real QUIC) + transport unit tests
+  `quic_concurrent_demux_round_trip` / `quic_connection_drop_fails_fast`;
+  `ci-local.sh` + `ci.yml` gained a scoped `--features quic` leg after
+  the default gate. Full `ci-local` ALL GREEN (default path unchanged +
+  QUIC leg). Deferred with rationale (S7 D6–D8): cross-node auth/mTLS,
+  QUIC perf (per-request streams / 0-RTT / datagram / migration), and
+  QUIC-as-default. C1 phases complete; the remaining C1 surface is the
+  S4-deferred distributed concerns (supervision, migration, partition
+  detection), tracked separately.
 
   **S4 resolution (concrete decisions):**
   - *Node identity.* `NodeId` = opaque random `u128` (same construction as

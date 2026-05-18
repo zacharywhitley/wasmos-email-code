@@ -13,14 +13,27 @@
 //! *same* `request`/`serve_next` shape as [`LoopbackEnd`]; the two are united
 //! by [`PeerLink`] so the runtime seam is transport-agnostic.
 //!
-//! The phase-2 "behind the same seam" generalization is a closed `enum`
+//! **Phase 3: QUIC** (spike S7), behind the **off-by-default `quic`
+//! feature**. [`QuicEnd`] is structurally a twin of [`TcpEnd`]: it reuses
+//! the *identical* `datagram()` / [`Envelope`] framing, reader-demux,
+//! single-writer and `closed`-fast-fail — only the bytes move over one
+//! QUIC bidirectional stream. QUIC's mandatory TLS 1.3 is adopted as wire
+//! *substrate* only (ephemeral self-signed cert, verification off for the
+//! `127.0.0.1` gate — the QUIC analogue of loopback/TCP having no auth;
+//! real PKI/mTLS is S4/S7-deferred). It is a third [`PeerLink`] variant
+//! (`#[cfg(feature = "quic")]`); the default build never compiles it.
+//!
+//! The "behind the same seam" generalization is a closed `enum`
 //! ([`PeerLink`]), **not** a `dyn Transport` trait: the transport set is
 //! finite (loopback / TCP / QUIC), `async fn` in object-safe traits would
-//! pull in `async-trait`, and the leaf-crate discipline forbids new deps.
-//! Static dispatch, zero new crates, phase 1 byte-for-byte untouched.
-//! Phase 3 (QUIC) adds a third variant behind the identical shape.
+//! pull in `async-trait`. Static dispatch, phases 1–2 byte-for-byte
+//! untouched. The leaf-crate discipline is **minimal-by-default**: the
+//! default build is still serde+postcard+tokio only; QUIC's
+//! quinn/rustls/rcgen compile *only* under `--features quic` (the
+//! §11-shaped, additive, opt-in amendment — see `docs/S7-quic-transport.md`).
 //!
-//! Layering: this crate is a leaf (serde/postcard/tokio only). It does **not**
+//! Layering: this crate is a leaf (serde/postcard/tokio by default; QUIC
+//! deps are feature-gated). It does **not**
 //! depend on `girder-core`/`girder-runtime`; `WireMsg` is transport-local and
 //! the runtime converts. Inbound requests are handed back to the runtime,
 //! which routes them through its *unchanged* local `ActorName` registry
@@ -324,7 +337,381 @@ impl TcpListener {
 }
 
 // ---------------------------------------------------------------------------
-// PeerLink: the transport-agnostic seam (loopback | TCP; QUIC slots in here)
+// Phase 3 / spike S7: QUIC transport (off-by-default `quic` feature)
+// ---------------------------------------------------------------------------
+
+/// QUIC peer link. Off by default — compiles only with `--features quic`.
+///
+/// `QuicEnd` is structurally a twin of [`TcpEnd`] (S7 D4): it reuses the
+/// **identical** `datagram()` / [`Envelope`] framing, the reader-demux /
+/// single-writer split, and the `closed`-flag fast-fail — only the bytes
+/// move over one QUIC **bidirectional stream** instead of a `TcpStream`.
+/// The connector opens the bi-stream; the acceptor accepts it. QUIC's
+/// mandatory TLS 1.3 is adopted as transport *substrate* only: an
+/// ephemeral self-signed cert with verification disabled for the
+/// `127.0.0.1` gate (S7 D3 — the QUIC analogue of loopback/TCP having no
+/// auth). Real PKI/mTLS is S4/S7-deferred.
+#[cfg(feature = "quic")]
+pub mod quic {
+    use super::{datagram, decode, Envelope, Frame, TransportError, MAX_FRAME};
+    use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex as StdMutex};
+    use std::{collections::HashMap, io};
+    use tokio::sync::{mpsc, oneshot, Mutex};
+
+    const ALPN: &[u8] = b"girder-c1";
+
+    fn io_err<E: std::fmt::Display>(e: E) -> io::Error {
+        io::Error::other(e.to_string())
+    }
+
+    /// Disables certificate/identity checking. Sound here *only* because the
+    /// gate is `127.0.0.1` with a throwaway per-process cert and QUIC's TLS
+    /// is used as wire substrate, not authentication (S7 D3). Promoting to
+    /// real PKI/mTLS is the deferred D6.
+    #[derive(Debug)]
+    struct SkipServerVerify(Arc<rustls::crypto::CryptoProvider>);
+
+    impl rustls::client::danger::ServerCertVerifier for SkipServerVerify {
+        fn verify_server_cert(
+            &self,
+            _end_entity: &rustls::pki_types::CertificateDer<'_>,
+            _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+            _server_name: &rustls::pki_types::ServerName<'_>,
+            _ocsp: &[u8],
+            _now: rustls::pki_types::UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(
+            &self,
+            _message: &[u8],
+            _cert: &rustls::pki_types::CertificateDer<'_>,
+            _dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+        fn verify_tls13_signature(
+            &self,
+            _message: &[u8],
+            _cert: &rustls::pki_types::CertificateDer<'_>,
+            _dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            self.0.signature_verification_algorithms.supported_schemes()
+        }
+    }
+
+    fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+        Arc::new(rustls::crypto::ring::default_provider())
+    }
+
+    /// Server endpoint with a fresh self-signed cert (S7 D3).
+    fn server_config() -> io::Result<quinn::ServerConfig> {
+        let ck =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).map_err(io_err)?;
+        let cert = ck.cert.der().clone();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(ck.key_pair.serialize_der()),
+        );
+        let mut tls = rustls::ServerConfig::builder_with_provider(provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(io_err)?
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .map_err(io_err)?;
+        tls.alpn_protocols = vec![ALPN.to_vec()];
+        let qsc = quinn::crypto::rustls::QuicServerConfig::try_from(tls).map_err(io_err)?;
+        Ok(quinn::ServerConfig::with_crypto(Arc::new(qsc)))
+    }
+
+    /// Client config that trusts the throwaway cert (S7 D3).
+    fn client_config() -> io::Result<quinn::ClientConfig> {
+        let p = provider();
+        let mut tls = rustls::ClientConfig::builder_with_provider(p.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(io_err)?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(SkipServerVerify(p)))
+            .with_no_client_auth();
+        tls.alpn_protocols = vec![ALPN.to_vec()];
+        let qcc = quinn::crypto::rustls::QuicClientConfig::try_from(tls).map_err(io_err)?;
+        Ok(quinn::ClientConfig::new(Arc::new(qcc)))
+    }
+
+    /// Whether this end opened the connection (so it `open_bi`s) or accepted
+    /// it (so it `accept_bi`s) — S7 D4's "one client-opened bi-stream".
+    enum Role {
+        Connector,
+        Acceptor,
+    }
+
+    /// A multiplexed request/reply link over one QUIC bi-stream. Same
+    /// `request` / `serve_next` surface as [`TcpEnd`] / `LoopbackEnd`, so
+    /// it flows through the identical runtime seam via `PeerLink::Quic`.
+    /// Cheap to clone (shared `Arc`s + `quinn::Connection` is itself an
+    /// `Arc` handle); the `Endpoint` is kept alive for the link's life.
+    #[derive(Clone)]
+    pub struct QuicEnd {
+        writer: mpsc::UnboundedSender<Vec<u8>>,
+        pending: Arc<StdMutex<HashMap<u64, oneshot::Sender<Vec<u8>>>>>,
+        next_id: Arc<AtomicU64>,
+        closed: Arc<AtomicBool>,
+        inbound: Arc<Mutex<mpsc::UnboundedReceiver<Frame>>>,
+        _endpoint: Arc<quinn::Endpoint>,
+        _conn: quinn::Connection,
+    }
+
+    impl QuicEnd {
+        fn spawn(endpoint: Arc<quinn::Endpoint>, conn: quinn::Connection, role: Role) -> Self {
+            let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+            let (inbound_tx, inbound_rx) = mpsc::unbounded_channel::<Frame>();
+            let pending: Arc<StdMutex<HashMap<u64, oneshot::Sender<Vec<u8>>>>> =
+                Arc::new(StdMutex::new(HashMap::new()));
+            let closed = Arc::new(AtomicBool::new(false));
+
+            let pend = pending.clone();
+            let closed_io = closed.clone();
+            let wtx_inbound = writer_tx.clone();
+            let conn_io = conn.clone();
+            tokio::spawn(async move {
+                // Acquire the single bi-stream by role (D4). Errors here mean
+                // the link never came up → poison so `request` fails fast.
+                let opened = match role {
+                    Role::Connector => conn_io.open_bi().await,
+                    Role::Acceptor => conn_io.accept_bi().await,
+                };
+                let (mut send, mut recv) = match opened {
+                    Ok(pair) => pair,
+                    Err(_) => {
+                        closed_io.store(true, Ordering::SeqCst);
+                        pend.lock().unwrap().clear();
+                        return;
+                    }
+                };
+
+                // Writer subtask: drains the queue onto the send stream.
+                let writer = tokio::spawn(async move {
+                    while let Some(buf) = writer_rx.recv().await {
+                        if send.write_all(&buf).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+
+                // Reader loop: frame datagrams, demux replies, dispatch
+                // requests — byte-identical logic to `TcpEnd::from_stream`.
+                loop {
+                    let mut len = [0u8; 4];
+                    if recv.read_exact(&mut len).await.is_err() {
+                        break;
+                    }
+                    let n = u32::from_be_bytes(len);
+                    if n == 0 || n > MAX_FRAME {
+                        break;
+                    }
+                    let mut buf = vec![0u8; n as usize];
+                    if recv.read_exact(&mut buf).await.is_err() {
+                        break;
+                    }
+                    let env: Envelope = match decode(&buf) {
+                        Ok(e) => e,
+                        Err(_) => break,
+                    };
+                    if env.reply {
+                        if let Some(tx) = pend.lock().unwrap().remove(&env.id) {
+                            let _ = tx.send(env.body);
+                        }
+                    } else {
+                        let (rtx, rrx) = oneshot::channel::<Vec<u8>>();
+                        if inbound_tx.send((env.body, rtx)).is_err() {
+                            break;
+                        }
+                        let wtx = wtx_inbound.clone();
+                        let id = env.id;
+                        tokio::spawn(async move {
+                            if let Ok(reply) = rrx.await {
+                                let _ = wtx.send(datagram(id, true, reply));
+                            }
+                        });
+                    }
+                }
+                // Link down: poison, fail every waiter, stop the writer.
+                closed_io.store(true, Ordering::SeqCst);
+                pend.lock().unwrap().clear();
+                writer.abort();
+            });
+
+            QuicEnd {
+                writer: writer_tx,
+                pending,
+                next_id: Arc::new(AtomicU64::new(1)),
+                closed,
+                inbound: Arc::new(Mutex::new(inbound_rx)),
+                _endpoint: endpoint,
+                _conn: conn,
+            }
+        }
+
+        /// Send a frame and await its reply; a torn link is `Closed`, never
+        /// a hang (identical contract to [`TcpEnd::request`]).
+        pub async fn request(&self, frame: Vec<u8>) -> Result<Vec<u8>, TransportError> {
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(TransportError::Closed);
+            }
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let (tx, rx) = oneshot::channel();
+            self.pending.lock().unwrap().insert(id, tx);
+            if self.closed.load(Ordering::SeqCst) {
+                self.pending.lock().unwrap().remove(&id);
+                return Err(TransportError::Closed);
+            }
+            if self.writer.send(datagram(id, false, frame)).is_err() {
+                self.pending.lock().unwrap().remove(&id);
+                return Err(TransportError::Closed);
+            }
+            rx.await.map_err(|_| TransportError::Closed)
+        }
+
+        /// Next inbound request + its reply channel; `None` once the link
+        /// ends (mirrors [`TcpEnd::serve_next`]).
+        pub async fn serve_next(&self) -> Option<(Vec<u8>, oneshot::Sender<Vec<u8>>)> {
+            self.inbound.lock().await.recv().await
+        }
+    }
+
+    /// Dial a QUIC peer (S7 D3 skip-verify client). Mirrors `tcp_connect`.
+    pub async fn quic_connect(addr: SocketAddr) -> io::Result<QuicEnd> {
+        let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().expect("loopback bind"))?;
+        endpoint.set_default_client_config(client_config()?);
+        let conn = endpoint
+            .connect(addr, "localhost")
+            .map_err(io_err)?
+            .await
+            .map_err(io_err)?;
+        Ok(QuicEnd::spawn(Arc::new(endpoint), conn, Role::Connector))
+    }
+
+    /// A bound QUIC acceptor — symmetric to [`super::TcpListener`]; each
+    /// `accept()` is one peer link ([`QuicEnd`]).
+    pub struct QuicListener {
+        endpoint: Arc<quinn::Endpoint>,
+    }
+
+    impl QuicListener {
+        /// Bind `addr` (use port `0` for an ephemeral port in tests). A
+        /// fresh self-signed cert is minted per listener (S7 D3).
+        pub async fn bind(addr: SocketAddr) -> io::Result<Self> {
+            let endpoint = quinn::Endpoint::server(server_config()?, addr)?;
+            Ok(Self {
+                endpoint: Arc::new(endpoint),
+            })
+        }
+
+        /// The actually-bound address (resolves an ephemeral `:0` port).
+        pub fn local_addr(&self) -> io::Result<SocketAddr> {
+            self.endpoint.local_addr()
+        }
+
+        /// Accept one peer connection as a [`QuicEnd`]. Returns once the
+        /// QUIC handshake completes; the bi-stream is accepted lazily in
+        /// the IO task (so an idle peer never blocks `accept`).
+        pub async fn accept(&self) -> io::Result<QuicEnd> {
+            let incoming = self
+                .endpoint
+                .accept()
+                .await
+                .ok_or_else(|| io_err("quic endpoint closed"))?;
+            let conn = incoming.await.map_err(io_err)?;
+            Ok(QuicEnd::spawn(self.endpoint.clone(), conn, Role::Acceptor))
+        }
+    }
+
+    #[cfg(test)]
+    mod quic_tests {
+        use super::*;
+        use std::time::Duration;
+
+        // Phase-3 parity with the TCP demux gate: many requests in flight on
+        // ONE QUIC bi-stream, each reply matched to its request by id.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn quic_concurrent_demux_round_trip() {
+            let listener = QuicListener::bind("127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let addr = listener.local_addr().unwrap();
+
+            tokio::spawn(async move {
+                let server = listener.accept().await.unwrap();
+                while let Some((body, reply)) = server.serve_next().await {
+                    let mut echo = b"re:".to_vec();
+                    echo.extend_from_slice(&body);
+                    let _ = reply.send(echo);
+                }
+            });
+
+            let client = quic_connect(addr).await.unwrap();
+            let mut handles = Vec::new();
+            for i in 0u8..16 {
+                let c = client.clone();
+                handles.push(tokio::spawn(async move {
+                    let want = vec![i; (i as usize) + 1];
+                    let got = c.request(want.clone()).await.unwrap();
+                    let mut exp = b"re:".to_vec();
+                    exp.extend_from_slice(&want);
+                    assert_eq!(got, exp, "reply {i} demuxed to the wrong request");
+                }));
+            }
+            for h in handles {
+                h.await.unwrap();
+            }
+        }
+
+        // S4/S7 invariant over QUIC: a dropped connection makes `request`
+        // fail fast (`Closed`), never hang. Server accepts then closes the
+        // connection immediately.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn quic_connection_drop_fails_fast() {
+            let endpoint =
+                quinn::Endpoint::server(server_config().unwrap(), "127.0.0.1:0".parse().unwrap())
+                    .unwrap();
+            let addr = endpoint.local_addr().unwrap();
+            tokio::spawn(async move {
+                if let Some(inc) = endpoint.accept().await {
+                    if let Ok(conn) = inc.await {
+                        conn.close(0u32.into(), b"bye");
+                    }
+                }
+                // Keep the endpoint alive briefly so the CLOSE frame flushes.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            });
+
+            // A connect that itself fails is already fail-fast (not a hang).
+            let client = match quic_connect(addr).await {
+                Ok(c) => c,
+                Err(_) => return,
+            };
+            let mut errored = false;
+            for _ in 0..50 {
+                if client.request(b"ping".to_vec()).await.is_err() {
+                    errored = true;
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert!(errored, "dropped QUIC connection must surface as Closed");
+        }
+    }
+}
+
+#[cfg(feature = "quic")]
+pub use quic::{quic_connect, QuicEnd, QuicListener};
+
+// ---------------------------------------------------------------------------
+// PeerLink: the transport-agnostic seam (loopback | TCP | QUIC)
 // ---------------------------------------------------------------------------
 
 /// What the runtime holds per peer. A closed enum, not a `dyn` trait: the
@@ -335,6 +722,8 @@ impl TcpListener {
 pub enum PeerLink {
     Loopback(LoopbackEnd),
     Tcp(TcpEnd),
+    #[cfg(feature = "quic")]
+    Quic(QuicEnd),
 }
 
 impl From<LoopbackEnd> for PeerLink {
@@ -349,12 +738,21 @@ impl From<TcpEnd> for PeerLink {
     }
 }
 
+#[cfg(feature = "quic")]
+impl From<QuicEnd> for PeerLink {
+    fn from(e: QuicEnd) -> Self {
+        PeerLink::Quic(e)
+    }
+}
+
 impl PeerLink {
     /// Send a frame to the peer and await its reply (transport-dispatched).
     pub async fn request(&self, frame: Vec<u8>) -> Result<Vec<u8>, TransportError> {
         match self {
             PeerLink::Loopback(e) => e.request(frame).await,
             PeerLink::Tcp(e) => e.request(frame).await,
+            #[cfg(feature = "quic")]
+            PeerLink::Quic(e) => e.request(frame).await,
         }
     }
 
@@ -363,6 +761,8 @@ impl PeerLink {
         match self {
             PeerLink::Loopback(e) => e.serve_next().await,
             PeerLink::Tcp(e) => e.serve_next().await,
+            #[cfg(feature = "quic")]
+            PeerLink::Quic(e) => e.serve_next().await,
         }
     }
 }

@@ -17,3 +17,9 @@ girder-transport = { workspace = true }
 wasmtime = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+
+[features]
+# Off by default — forwards to girder-transport's QUIC (spike S7, phase 3).
+# The default runtime build is unchanged (loopback + TCP).
+default = []
+quic = ["girder-transport/quic"]

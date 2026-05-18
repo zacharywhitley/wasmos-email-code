@@ -775,6 +775,63 @@ async fn c1_two_nodes_request_reply_over_tcp() {
     );
 }
 
+// --- C1 phase 3 (spike S7): the SAME two-node gate, now over real QUIC ----
+// Off by default; runs only under `--features quic` (S7 D5).
+
+#[cfg(feature = "quic")]
+#[tokio::test(flavor = "multi_thread")]
+async fn c1_two_nodes_request_reply_over_quic() {
+    ensure_fixtures();
+    // Node B hosts an echo actor; node A does not have it locally.
+    let b = Runtime::new().unwrap();
+    b.spawn(spec(wasm("echo-actor", "echo_actor"), "svc", &[]))
+        .unwrap();
+    let a = Runtime::new().unwrap();
+    assert_ne!(a.node_id(), b.node_id(), "nodes have distinct ids");
+
+    // A real QUIC connection on the loopback interface (ephemeral port,
+    // throwaway self-signed cert — S7 D3). One client-opened bi-stream
+    // carries the same Envelope framing as TCP; the runtime seam (connect /
+    // call_remote / PeerLink) is byte-for-byte the phases 1-2 code.
+    let listener = girder_runtime::QuicListener::bind("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    // The server must drive accept() for the client handshake to complete.
+    let accept = tokio::spawn(async move { listener.accept().await.unwrap() });
+    let a_end = girder_runtime::quic_connect(addr).await.unwrap();
+    let b_end = accept.await.unwrap();
+    a.connect(b.node_id(), a_end);
+    b.connect(a.node_id(), b_end);
+
+    // A → B by (NodeId, ActorName), really serialized over QUIC; B resolves
+    // "svc" through its ordinary local registry.
+    let r = a
+        .call_remote(b.node_id(), "svc", "m", b"ping".to_vec())
+        .await
+        .expect("remote call over quic");
+    assert_eq!(
+        r, b"ping",
+        "cross-node request/reply must round-trip over QUIC"
+    );
+
+    // A remote error (no such actor on B) propagates back through the frame.
+    assert!(
+        a.call_remote(b.node_id(), "nope", "m", b"x".to_vec())
+            .await
+            .is_err(),
+        "unknown remote actor must surface as an error over QUIC"
+    );
+
+    // An unknown peer is a fail-fast error, never a hang.
+    assert!(
+        a.call_remote(girder_runtime::NodeId(0xDEAD), "svc", "m", b"x".to_vec())
+            .await
+            .is_err(),
+        "unknown peer must error"
+    );
+}
+
 // --- T1: tvm-wasm memory substrate wired into a Girder actor (spike S5) ----
 
 #[tokio::test(flavor = "multi_thread")]

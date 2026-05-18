@@ -35,6 +35,15 @@ done
 echo "==> test suite (authoritative gate)"
 cargo test --workspace
 
+# C1 phase 3 / spike S7: QUIC is an OFF-BY-DEFAULT feature. The default
+# gate above proves the leaf-crate default path is unchanged; this leg
+# proves the opt-in QUIC path (deps + QuicEnd + PeerLink::Quic + the
+# c1_two_nodes_request_reply_over_quic gate). Scoped to the two crates
+# that define `quic` (girder-transport forwards into girder-runtime).
+echo "==> QUIC leg (spike S7, phase 3 — off-by-default feature)"
+cargo clippy -p girder-transport -p girder-runtime --all-targets --features quic -- -D warnings
+cargo test -p girder-transport -p girder-runtime --features quic
+
 echo "==> demos (defence-in-depth; self-assert on failure)"
 cargo run -q -p girder-cli
 for ex in parallel_mapreduce fairness supervision sir_zerocopy tvm_zerocopy managed_caps full_caps; do

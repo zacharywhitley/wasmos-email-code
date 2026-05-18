@@ -2,13 +2,19 @@
 
 **A Multicore Execution Substrate for WebAssembly** *(actor-structured, BEAM-influenced)*
 
-Version 0.9 Draft
+Version 0.10 Draft
 
 ---
 
 ## 0. Changelog
 
-### v0.8 → v0.9 (this revision)
+### v0.9 → v0.10 (this revision)
+
+| Change | Why | Section |
+|---|---|---|
+| **Leaf-crate dependency discipline amended (same shape as the §11 stance): minimal-by-default, opt-in QUIC.** `girder-transport` stays *serde + postcard + tokio* in the default build; the C1 phase-3 **QUIC** transport (`quinn` + `rustls`/ring + `rcgen`) is admissible **behind an off-by-default `quic` cargo feature** — not compiled unless explicitly enabled, justified per surface. QUIC's mandatory **TLS 1.3 is adopted as wire *substrate* only** (ephemeral per-listener self-signed cert, verification disabled for the `127.0.0.1` gate — the QUIC analogue of loopback/TCP having no auth); this narrowly amends S4's "transport TLS/auth out of first cut" for *encryption substrate*, **not** authentication — real PKI/mTLS/peer-identity stays deferred. | C1 phase 3 needs QUIC; QUIC has no std/tokio-native impl and mandates TLS. Spiked not hacked (S7): the feature gate keeps the dep-minimal common path byte-for-byte unchanged (same intent as §11's minimal-by-default), and substrate-only TLS keeps S4's *auth* deferral honest. **Built & gated:** `QuicEnd` (a `TcpEnd` twin reusing the phase-2 `Envelope` framing/demux/`closed`-fast-fail over one bi-stream), third `PeerLink::Quic` variant, `c1_two_nodes_request_reply_over_quic` + transport unit tests, scoped `--features quic` CI leg after the unchanged default gate. Pure-Rust crypto (ring) keeps the A1 CI runner C-toolchain-free. | §10.1, §12; spike S7 / `docs/S7-quic-transport.md` |
+
+### v0.8 → v0.9
 
 | Change | Why | Section |
 |---|---|---|
@@ -451,6 +457,14 @@ tokio    = "1"
 `Config` enables shared-memory + multi-memory **for the SIR mode only**
 (§13.3); component/`Unmanaged` actors import no shared memory and the default
 path stays shared-nothing.
+
+`girder-transport` (§12, C1) is *serde + postcard + tokio* in the **default
+build**. The C1 phase-3 **QUIC** transport adds `quinn` + `rustls` (ring,
+pure-Rust) + `rcgen`, all `optional` behind the **off-by-default `quic`
+cargo feature** (`girder-runtime`'s `quic` forwards into it). Not compiled
+unless `--features quic`; the dep-minimal common path is byte-for-byte
+unchanged. QUIC-TLS is wire substrate only — see the v0.9→v0.10 changelog
+and spike S7 (`docs/S7-quic-transport.md`).
 
 ### 10.2 Component Model
 Target: WIT + Component Model (interfaces only) — the default actor flavor.

@@ -51,17 +51,29 @@ both conflicts narrowly and additively.
 
 ## Status
 
-**RESOLVED — decision + scoped plan, not code.** Both conflicts resolved
-narrowly and additively: deps feature-gated (D1/D2), TLS adopted as
-substrate-only with a throwaway localhost cert (D3), the increment is a
-framing-reusing `TcpEnd` twin behind `PeerLink::Quic` (D4) with a
-gate that mirrors phases 1–2 (D5). Authentication and QUIC-perf are
-explicitly deferred with rationale (D6–D8).
+**RESOLVED → BUILT & gated.** The decision (D1–D8) was resolved first,
+then implemented exactly as planned (S4→C1-ph1/2, S5→T1, S6→phases):
 
-**Implement next**, exactly as S4→C1-ph1/2, S5→T1, S6→phases:
-`PeerLink::Quic(QuicEnd)` + `quic_connect` / `QuicListener` (mirroring
-`tcp_connect` / `TcpListener`) under `#[cfg(feature = "quic")]`, gated by
-`c1_two_nodes_request_reply_over_quic`. On implementation, reflect the
-D2/D3 amendments in `DESIGN.md` §0 changelog + §10.1/§11 and update the
-C1 status block + the `girder-transport` crate docstring. Nothing here
-touches phases 1–2 or the runtime seam.
+- **D1/D2** — `quinn` 0.11 + `rustls` 0.23 (ring, pure-Rust) + `rcgen`
+  0.13, all `optional = true` behind the off-by-default `quic` cargo
+  feature; `girder-runtime`'s `quic` feature forwards into it. The
+  default build is byte-for-byte the phases-1/2 dep set (verified: the
+  full default `ci-local` is unchanged and green).
+- **D3** — `quic::SkipServerVerify` + a per-listener `rcgen` self-signed
+  cert; TLS 1.3-only configs built with an explicit ring provider (no
+  process-global provider, no C toolchain on the runner).
+- **D4** — `QuicEnd` reuses `datagram()`/`Envelope`/`MAX_FRAME`, the
+  reader-demux, single-writer and `closed`-fast-fail verbatim from
+  `TcpEnd`, over one role-acquired bi-stream (`open_bi` connector /
+  `accept_bi` acceptor). New `PeerLink::Quic` variant + `From`, all
+  `#[cfg(feature = "quic")]`; phases 1–2 and the runtime seam untouched.
+- **D5** — `c1_two_nodes_request_reply_over_quic` (the same two-node
+  assertions over a real QUIC connection) + transport unit tests
+  `quic_concurrent_demux_round_trip` / `quic_connection_drop_fails_fast`.
+  `ci-local.sh` + `ci.yml` gained a scoped `--features quic` leg
+  (clippy `-D warnings` + tests) *after* the default gate.
+
+Authentication (D6) and QUIC-perf — per-request streams / 0-RTT /
+datagram / migration (D7) — and QUIC-as-default (D8) remain deferred
+with rationale. The D2/D3 stance amendments are recorded in `DESIGN.md`
+§0 changelog + §10.1/§11. **Nothing remains on C1 phase 3.**

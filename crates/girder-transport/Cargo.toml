@@ -1,8 +1,12 @@
-# girder-transport: C1 distributed transport (§12.2 / spike S4). Leaf crate —
-# serde + postcard + tokio only; `girder-core` stays dependency-free because
-# `WireMsg` is transport-local (the runtime converts). Phase 2 adds the
-# `net`/`io-util` tokio surface for the real `tokio::net` TCP transport; still
-# no new crates (the leaf-crate discipline holds — no `async-trait`).
+# girder-transport: C1 distributed transport (§12.2 / spikes S4/S7). Leaf
+# crate — serde + postcard + tokio by default; `girder-core` stays
+# dependency-free because `WireMsg` is transport-local (the runtime
+# converts). Phase 2 added the `net`/`io-util` tokio surface for the real
+# `tokio::net` TCP transport (still no new crates). Phase 3 (spike S7) adds
+# QUIC behind the OFF-BY-DEFAULT `quic` feature: the default build is
+# unchanged (serde+postcard+tokio); quinn/rustls/rcgen compile only with
+# `--features quic`. This is the §11-shaped, additive, opt-in amendment of
+# the leaf-crate discipline — minimal-by-default, justified per surface.
 [package]
 name = "girder-transport"
 version = "0.1.0"
@@ -17,3 +21,21 @@ postcard = { workspace = true }
 # `AsyncReadExt`/`AsyncWriteExt`). Cargo unions features across the workspace;
 # scoping the addition here keeps it visible to this crate's purpose.
 tokio = { workspace = true, features = ["net", "io-util"] }
+
+# --- Phase 3 / spike S7: QUIC. Off by default — these compile ONLY with
+#     `--features quic`. quinn is tokio-native; rustls is pure-Rust crypto
+#     (ring) so the A1 CI runner needs no C toolchain; rcgen mints the
+#     ephemeral self-signed cert (S7 D3 — substrate, not auth). ---
+quinn = { version = "0.11", optional = true, default-features = false, features = [
+    "runtime-tokio",
+    "rustls-ring",
+] }
+rustls = { version = "0.23", optional = true, default-features = false, features = [
+    "ring",
+] }
+rcgen = { version = "0.13", optional = true }
+
+[features]
+# Default stays empty — the leaf-crate dep-minimal common path is unchanged.
+default = []
+quic = ["dep:quinn", "dep:rustls", "dep:rcgen"]

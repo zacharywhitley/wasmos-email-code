@@ -83,6 +83,17 @@ jobs:
       - name: Test suite
         run: cargo test --workspace
 
+      # C1 phase 3 / spike S7: QUIC is off by default so the gate above
+      # proves the leaf-crate default path is unchanged. This leg proves
+      # the opt-in QUIC path (quinn/rustls/rcgen + QuicEnd + PeerLink::Quic
+      # + c1_two_nodes_request_reply_over_quic). Pure-Rust crypto (ring) —
+      # no C toolchain needed on the runner (S7 D1). Scoped to the two
+      # crates that define the `quic` feature.
+      - name: QUIC leg (spike S7 — off-by-default feature)
+        run: |
+          cargo clippy -p girder-transport -p girder-runtime --all-targets --features quic -- -D warnings
+          cargo test -p girder-transport -p girder-runtime --features quic
+
       # Examples are the human-readable demos / perf numbers. They also
       # self-assert (panic/expect → non-zero exit) so this is defence in
       # depth; the test suite above is the gate.
