@@ -1,6 +1,8 @@
 # girder-transport: C1 distributed transport (§12.2 / spike S4). Leaf crate —
 # serde + postcard + tokio only; `girder-core` stays dependency-free because
-# `WireMsg` is transport-local (the runtime converts).
+# `WireMsg` is transport-local (the runtime converts). Phase 2 adds the
+# `net`/`io-util` tokio surface for the real `tokio::net` TCP transport; still
+# no new crates (the leaf-crate discipline holds — no `async-trait`).
 [package]
 name = "girder-transport"
 version = "0.1.0"
@@ -11,4 +13,7 @@ repository.workspace = true
 [dependencies]
 serde = { workspace = true }
 postcard = { workspace = true }
-tokio = { workspace = true }
+# `net` + `io-util`: phase-2 TCP transport (`TcpStream`/`TcpListener`,
+# `AsyncReadExt`/`AsyncWriteExt`). Cargo unions features across the workspace;
+# scoping the addition here keeps it visible to this crate's purpose.
+tokio = { workspace = true, features = ["net", "io-util"] }

@@ -755,21 +755,38 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
   QUIC. **Gate:** two nodes exchange request/reply over TCP; integration
   test; the `ActorName`/incarnation indirection (already designed for this,
   §12) needs no redesign.
-  **Status: 🟢 Phase 1 (loopback) DONE & gated; Phase 2 (TCP) next.**
-  New leaf crate `girder-transport` (serde + postcard; `girder-core`
+  **Status: 🟢 Phase 1 (loopback) + Phase 2 (TCP) DONE & gated;
+  Phase 3 (QUIC) next.**
+  New leaf crate `girder-transport` (serde + postcard + tokio; `girder-core`
   untouched). `WireMsg`/`WireReply` postcard frames; `loopback()` duplex
   exercises real (de)serialization in-process. `Runtime` gained an opaque
   `NodeId`, `connect(peer, end)` (spawns a server routing inbound frames
   through the *unchanged* local registry, one sub-task per request) and
   `call_remote(peer, name, mt, payload)`. Local `ActorName`/§5.3 semantics
   unchanged — cross-node address is `(NodeId, ActorName)`, resolved
-  node-side locally (no core redesign, §12). Gate met:
-  `c1_two_nodes_request_reply_over_loopback` (distinct node ids; A→B
-  round-trip with real serialization; remote-error propagation;
-  unknown-peer fail-fast). Regression-clean: clippy `-D warnings`, full
-  local CI ALL GREEN (3 core + 2 unit + 13 integration + 1 transport + 6
-  demos). **Phase 2 = TCP** (`tokio::net`, length+request-id framed,
-  reply demux), **Phase 3 = QUIC**, behind the same seam — next.
+  node-side locally (no core redesign, §12).
+  **Phase 2 (TCP):** `TcpEnd` — a multiplexed request/reply link over one
+  `tokio::net::TcpStream`: `u32`-BE-length-prefixed postcard `Envelope`
+  datagrams, a per-connection request-id table demuxing concurrent
+  in-flight replies, one writer task serializing socket writes, and
+  connection-drop → `Closed` for every waiter (a `closed` flag makes a
+  *post-drop* `request` fail fast, never hang — S4 invariant). The
+  "behind the same seam" generalization is a closed `enum PeerLink`
+  (Loopback | Tcp), **not** a `dyn Transport` trait — the transport set
+  is finite and object-safe `async fn` would pull in `async-trait`,
+  which the leaf-crate discipline forbids; `connect` takes
+  `impl Into<PeerLink>` so phase 1 is byte-for-byte untouched. Phase 3
+  (QUIC) is a third variant behind the identical shape.
+  Gates met: `c1_two_nodes_request_reply_over_loopback` **and**
+  `c1_two_nodes_request_reply_over_tcp` (the *same* two-node assertions —
+  A→B round-trip with real serialization, remote-error propagation,
+  unknown-peer fail-fast — now over a real `127.0.0.1` socket), plus
+  transport unit tests `tcp_concurrent_demux_round_trip` (16 in-flight
+  requests on one connection, replies matched by id not order) and
+  `tcp_connection_drop_fails_fast`. Regression-clean: clippy
+  `-D warnings`, fmt-clean, full girder workspace green (3 core + 2 unit
+  + 22 integration + 3 transport + 4 wasmtime[+1 ignored] + 7 demos +
+  cli). **Phase 3 = QUIC**, behind the same `PeerLink` seam — next.
 
   **S4 resolution (concrete decisions):**
   - *Node identity.* `NodeId` = opaque random `u128` (same construction as

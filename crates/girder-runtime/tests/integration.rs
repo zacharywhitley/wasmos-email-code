@@ -723,6 +723,58 @@ async fn c1_two_nodes_request_reply_over_loopback() {
     );
 }
 
+// --- C1 phase 2: the SAME two-node gate, now over a real TCP socket -------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn c1_two_nodes_request_reply_over_tcp() {
+    ensure_fixtures();
+    // Node B hosts an echo actor; node A does not have it locally.
+    let b = Runtime::new().unwrap();
+    b.spawn(spec(wasm("echo-actor", "echo_actor"), "svc", &[]))
+        .unwrap();
+    let a = Runtime::new().unwrap();
+    assert_ne!(a.node_id(), b.node_id(), "nodes have distinct ids");
+
+    // A real loopback-interface TCP connection (ephemeral port). One
+    // full-duplex socket; `TcpEnd` is symmetric, so a single connection
+    // serves both directions — the runtime seam is unchanged from phase 1.
+    let listener = girder_runtime::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let a_end = girder_runtime::tcp_connect(addr).await.unwrap();
+    let b_end = listener.accept().await.unwrap();
+    a.connect(b.node_id(), a_end);
+    b.connect(a.node_id(), b_end);
+
+    // A → B by (NodeId, ActorName), really serialized over the socket and
+    // length-framed; B resolves "svc" through its ordinary local registry.
+    let r = a
+        .call_remote(b.node_id(), "svc", "m", b"ping".to_vec())
+        .await
+        .expect("remote call over tcp");
+    assert_eq!(
+        r, b"ping",
+        "cross-node request/reply must round-trip over TCP"
+    );
+
+    // A remote error (no such actor on B) propagates back through the frame.
+    assert!(
+        a.call_remote(b.node_id(), "nope", "m", b"x".to_vec())
+            .await
+            .is_err(),
+        "unknown remote actor must surface as an error over TCP"
+    );
+
+    // An unknown peer is a fail-fast error, never a hang.
+    assert!(
+        a.call_remote(girder_runtime::NodeId(0xDEAD), "svc", "m", b"x".to_vec())
+            .await
+            .is_err(),
+        "unknown peer must error"
+    );
+}
+
 // --- T1: tvm-wasm memory substrate wired into a Girder actor (spike S5) ----
 
 #[tokio::test(flavor = "multi_thread")]

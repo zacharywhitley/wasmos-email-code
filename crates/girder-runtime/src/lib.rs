@@ -16,7 +16,11 @@ mod supervisor;
 
 /// C1 transport types surfaced in `Runtime`'s public API (`connect` /
 /// `call_remote` / `node_id`) so callers need not depend on the crate.
-pub use girder_transport::{loopback, LoopbackEnd, NodeId};
+/// Phase 2 adds the real-TCP peers (`tcp_connect` / `TcpListener`); they
+/// flow through the same `connect` via `PeerLink` (transport `Envelope` is
+/// internal and intentionally *not* re-exported — `mailbox::Envelope` owns
+/// that name in this crate's surface).
+pub use girder_transport::{loopback, tcp_connect, LoopbackEnd, NodeId, PeerLink, TcpListener};
 /// T1 (spike S5): the tvm-wasm shared substrate, surfaced so callers/tests
 /// can address tvm-flavored actors without depending on tvm-wasmtime.
 pub use girder_wasmtime::SharedTvmHost;
@@ -58,7 +62,7 @@ pub struct Runtime {
     /// Local `ActorName`/§5.3 semantics are unchanged; cross-node address is
     /// `(NodeId, ActorName)`, resolved node-side via the ordinary registry.
     node_id: NodeId,
-    peers: Arc<Mutex<HashMap<u128, LoopbackEnd>>>,
+    peers: Arc<Mutex<HashMap<u128, PeerLink>>>,
     /// T1 (spike S5): one shared tvm-wasm substrate per runtime, cloned into
     /// every tvm-flavored actor — a region written by one is visible to
     /// another (cross-actor sharing is the point of `SharedTvmHost`).
@@ -156,12 +160,15 @@ impl Runtime {
         self.node_id
     }
 
-    /// Link this node to `peer` over `end` (phase 1: in-process loopback).
-    /// Spawns a server that routes inbound requests through the *local*
-    /// registry (`self.call`) — local `ActorName` semantics unchanged — and
-    /// frames the reply back; one sub-task per request so a slow callee
-    /// never stalls the link.
-    pub fn connect(&self, peer: NodeId, end: LoopbackEnd) {
+    /// Link this node to `peer` over `end` — a loopback pair (phase 1) or a
+    /// real TCP link (phase 2, `tcp_connect` / `TcpListener::accept`); both
+    /// coerce into `PeerLink`, so this seam is transport-agnostic. Spawns a
+    /// server that routes inbound requests through the *local* registry
+    /// (`self.call`) — local `ActorName` semantics unchanged — and frames
+    /// the reply back; one sub-task per request so a slow callee never
+    /// stalls the link.
+    pub fn connect(&self, peer: NodeId, end: impl Into<PeerLink>) {
+        let end: PeerLink = end.into();
         self.peers.lock().unwrap().insert(peer.0, end.clone());
         let rt = self.clone();
         tokio::spawn(async move {
