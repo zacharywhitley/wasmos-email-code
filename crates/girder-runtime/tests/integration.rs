@@ -832,6 +832,45 @@ async fn c1_two_nodes_request_reply_over_quic() {
     );
 }
 
+// --- S8: cross-node failure detection v1 (peer-down, observation-only) ----
+// Deterministic over loopback; PeerDown is emitted purely from
+// `serve_next() → None`, which is transport-agnostic — the TCP/QUIC
+// link-death → None path is already gated by the transport unit tests
+// `{tcp,quic}_connection_drop_fails_fast` (S8 D2/D5).
+
+#[tokio::test(flavor = "multi_thread")]
+async fn c1_peer_down_observed() {
+    let a = Runtime::new().unwrap();
+    let b_id = girder_runtime::NodeId(0xB);
+
+    let (ea, eb) = girder_runtime::loopback();
+    // Subscribe BEFORE the link dies (node-scoped, observation-only — §2.3:
+    // no remote restart; this is not the local MonitorEvent path).
+    let mut down = a.monitor_peer(b_id);
+    a.connect(b_id, ea);
+
+    // Kill the peer end → A's serve loop sees `serve_next() → None`.
+    drop(eb);
+
+    let evt = timeout(SLOW, down.recv())
+        .await
+        .expect("PeerDown must arrive, not hang")
+        .expect("monitor channel live");
+    assert_eq!(
+        evt,
+        girder_runtime::PeerDown { node: b_id },
+        "a dead peer link must surface as a node-scoped PeerDown"
+    );
+
+    // The peer is dropped from the table → a fresh remote call fails fast.
+    assert!(
+        a.call_remote(b_id, "svc", "m", b"x".to_vec())
+            .await
+            .is_err(),
+        "after PeerDown a remote call must fail fast, never hang"
+    );
+}
+
 // --- T1: tvm-wasm memory substrate wired into a Girder actor (spike S5) ----
 
 #[tokio::test(flavor = "multi_thread")]

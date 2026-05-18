@@ -73,16 +73,34 @@ protocol). S8 resolves (a) as the increment and defers (b) behind it.
 
 ## Status
 
-**RESOLVED — decision + scoped plan, not code.** The constraint (§2.3
-non-transparency) fixes the shape: observation-only, node-scoped, core
-untouched (D1). Detection v1 reuses the *already-built-and-gated*
-phase-2/3 `closed`/`serve_next→None` substrate (D2), surfaced as a
-node-local `PeerDown` on `monitor_peer` (D3); per-remote-actor down and
-heartbeat are deferred behind it with rationale (D4 + omissions).
+**RESOLVED → BUILT & gated.** Decision resolved first (the §2.3
+non-transparency constraint fixes the shape — observation-only,
+node-scoped, core untouched), then implemented exactly as planned
+(S4→C1, S5→T1, S6→phases, S7→QUIC):
 
-**Implement next**, exactly as S4→C1, S5→T1, S6→phases, S7→QUIC:
-`Runtime::monitor_peer(NodeId)` + the emit-on-link-end hook in
-`connect()`, gated by `c1_peer_down_observed` (loopback/TCP, +QUIC under
-the feature). On implementation, record the §15.2 promotion in
-`DESIGN.md` §0 changelog + §8.4/§15.2 and update the C1 status block.
-Phases 1–3, the runtime seam, and `girder-core` are untouched.
+- **D1** — `PeerDown { node: NodeId }` lives in `girder-runtime`, **not**
+  `girder-core`; it is *not* a `MonitorEvent`/`FailureClass` and confers
+  no remote restart/`link`. Local supervision (`supervise`,
+  `FailureClass`, ONE_FOR_ONE, `MonitorEvent`) is byte-for-byte untouched.
+- **D2/D5** — emit hook added at the end of `connect()`'s serve loop:
+  when `serve_next() → None` (the already-built-and-gated phase-2/3
+  link-death substrate) the peer is removed from the table and a
+  `PeerDown` is broadcast. No new wire format; no heartbeat.
+- **D3** — `Runtime::monitor_peer(NodeId) -> broadcast::Receiver<PeerDown>`
+  (lazy channel, subscribe before/after `connect`). In-flight
+  `call_remote` keeps its shipped `CalleeFailed` mapping; a *post-down*
+  call fails fast (`NoSuchActor`, peer dropped). No C1-surface churn.
+- **Gate** — `c1_peer_down_observed`: subscribe, `connect`, drop the peer
+  end, assert `PeerDown { node }` arrives (bounded, never hangs) and a
+  fresh `call_remote` fails fast. Deterministic over loopback; the
+  transport-agnostic `serve_next→None` path for TCP/QUIC is already gated
+  by `{tcp,quic}_connection_drop_fails_fast`. Full `ci-local` ALL GREEN
+  (default + `--features quic` leg).
+
+Per-remote-actor down (the wire `Down`-push protocol — the genuine
+§15.2 cross-node *supervision* item), heartbeat/keepalive,
+partition-vs-death, remote restart/`link`, and migration remain deferred
+with rationale (D4 + omissions). The §15.2 promotion (cross-node
+*detection* v1 done; cross-node *supervision* still deferred) is recorded
+in `DESIGN.md` §0 changelog + §8.4/§15.2. Phases 1–3, the runtime seam,
+and `girder-core` are untouched. **Nothing remains on detection v1.**

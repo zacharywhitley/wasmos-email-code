@@ -28,6 +28,19 @@ pub use girder_transport::{quic_connect, QuicEnd, QuicListener};
 /// T1 (spike S5): the tvm-wasm shared substrate, surfaced so callers/tests
 /// can address tvm-flavored actors without depending on tvm-wasmtime.
 pub use girder_wasmtime::SharedTvmHost;
+
+/// S8: a peer link died (`serve_next() → None`). **Node-scoped and
+/// observation-only** — §2.3 forbids transparent distribution, so this is
+/// *not* a `MonitorEvent`/`FailureClass` (those stay local-incarnation
+/// concepts in `girder-core`) and it confers **no remote restart/`link`**.
+/// It only tells a local observer "the peer is no longer reachable on this
+/// link"; every actor on a dead node is unreachable, so peer-down subsumes
+/// node-death (S8 D3/D4). Per-remote-*actor* down while its node lives is
+/// the deferred wire-protocol extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerDown {
+    pub node: NodeId,
+}
 pub use mailbox::{Envelope, Mailbox, MailboxReceiver};
 pub use registry::Registry;
 
@@ -67,6 +80,11 @@ pub struct Runtime {
     /// `(NodeId, ActorName)`, resolved node-side via the ordinary registry.
     node_id: NodeId,
     peers: Arc<Mutex<HashMap<u128, PeerLink>>>,
+    /// S8: per-peer down-observers. A node-scoped, observation-only signal
+    /// (§2.3: not transparent distribution — no remote restart/`link`).
+    /// Emitted when a peer link dies (`serve_next() → None`, the
+    /// already-gated phase-2/3 substrate); `girder-core` is untouched.
+    peer_monitors: Arc<Mutex<HashMap<u128, broadcast::Sender<PeerDown>>>>,
     /// T1 (spike S5): one shared tvm-wasm substrate per runtime, cloned into
     /// every tvm-flavored actor — a region written by one is visible to
     /// another (cross-actor sharing is the point of `SharedTvmHost`).
@@ -155,6 +173,7 @@ impl Runtime {
             router_tx,
             node_id: fresh_node_id(),
             peers: Arc::new(Mutex::new(HashMap::new())),
+            peer_monitors: Arc::new(Mutex::new(HashMap::new())),
             tvm,
         })
     }
@@ -189,7 +208,27 @@ impl Runtime {
                     let _ = reply_tx.send(encode(&wire));
                 });
             }
+            // S8 D2/D5: the link is dead (`serve_next() → None`, the
+            // already-gated phase-2/3 substrate). Drop the peer so a new
+            // `call_remote` fails fast (`NoSuchActor`), then notify any
+            // node-scoped observers. Observation only — no remote restart.
+            rt.peers.lock().unwrap().remove(&peer.0);
+            if let Some(tx) = rt.peer_monitors.lock().unwrap().get(&peer.0) {
+                let _ = tx.send(PeerDown { node: peer });
+            }
         });
+    }
+
+    /// S8: observe peer-link liveness for `node`. Returns a subscription
+    /// that yields [`PeerDown`] when the link to `node` dies. **Node-scoped,
+    /// observation-only** (§2.3): this confers no remote restart/`link` and
+    /// is *not* the local supervision/`MonitorEvent` path. Lazily creates
+    /// the channel, so you may subscribe before `connect`.
+    pub fn monitor_peer(&self, node: NodeId) -> broadcast::Receiver<PeerDown> {
+        let mut m = self.peer_monitors.lock().unwrap();
+        m.entry(node.0)
+            .or_insert_with(|| broadcast::channel(16).0)
+            .subscribe()
     }
 
     /// Request/reply to an actor on `peer` (C1). The destination node is the
