@@ -1001,6 +1001,75 @@ async fn c1_relocation_respawns_on_target() {
     );
 }
 
+// --- S11: the failure detector catches a WEDGED-but-connected peer ------
+// The decisive new power over S8: the link is never closed (we hold the
+// peer end), so `serve_next()→None` never fires — only the heartbeat can
+// detect that nobody is answering. Drives the existing PeerDown path.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn c1_membership_detects_wedged_peer() {
+    let a = Runtime::new().unwrap();
+    let b_id = girder_runtime::NodeId(0xB);
+
+    // Connect A→B, then keep B's end alive but NEVER serve it: pings are
+    // delivered into B's queue and never answered, yet the link stays open
+    // (dropping `_wedged` would close it → that's the S8 path, not this).
+    let (ea, eb) = girder_runtime::loopback();
+    a.connect(b_id, ea);
+    let _wedged = eb;
+
+    let mut mem = a.monitor_membership();
+    let mut pd = a.monitor_peer(b_id);
+
+    a.join_membership(
+        &[b_id],
+        girder_runtime::MembershipConfig {
+            interval: Duration::from_millis(50),
+            suspect_after: 1,
+            down_after: 2,
+        },
+    );
+
+    // The view must pass through Suspect before the terminal Down.
+    let mut saw_suspect = false;
+    loop {
+        let ev = timeout(SLOW, mem.recv())
+            .await
+            .expect("a membership transition must arrive, not hang")
+            .expect("membership channel live");
+        assert_eq!(ev.node, b_id, "event is for the wedged peer");
+        match ev.state {
+            girder_runtime::MembershipState::Suspect => saw_suspect = true,
+            girder_runtime::MembershipState::Down => break,
+            girder_runtime::MembershipState::Up => {}
+        }
+    }
+    assert!(
+        saw_suspect,
+        "must transit Up→Suspect→Down, not jump to Down"
+    );
+
+    // …and the same Down funnels through the existing S8 PeerDown path
+    // (so S10 relocation composes for free) — without any link close.
+    let pdown = timeout(SLOW, pd.recv())
+        .await
+        .expect("PeerDown must fire from the heartbeat timeout")
+        .expect("peer-monitor channel live");
+    assert_eq!(
+        pdown,
+        girder_runtime::PeerDown { node: b_id },
+        "heartbeat-detected down must drive the existing PeerDown"
+    );
+
+    // A fresh remote call now fails fast (peer dropped by the funnel).
+    assert!(
+        a.call_remote(b_id, "svc", "m", b"x".to_vec())
+            .await
+            .is_err(),
+        "after membership Down a remote call must fail fast"
+    );
+}
+
 // --- T1: tvm-wasm memory substrate wired into a Girder actor (spike S5) ----
 
 #[tokio::test(flavor = "multi_thread")]

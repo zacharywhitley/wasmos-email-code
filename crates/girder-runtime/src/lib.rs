@@ -41,6 +41,51 @@ pub use girder_wasmtime::SharedTvmHost;
 pub struct PeerDown {
     pub node: NodeId,
 }
+
+/// S11 per-peer liveness state. `Up` → `Suspect` (some missed beats) →
+/// `Down` (terminal for v1 — no auto-rejoin). A partition is reported
+/// *as* `Down` (one node cannot disambiguate partition from death; see
+/// `docs/S11-cluster-membership.md`). This drives — does not replace —
+/// the S8 `PeerDown` / S10 `relocate_on_down` primitives (§2.3:
+/// explicit, not transparent clustering).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MembershipState {
+    Up,
+    Suspect,
+    Down,
+}
+
+/// S11 membership transition for `node`. Delivered on
+/// [`Runtime::monitor_membership`]; a `Down` also fires the existing
+/// [`PeerDown`] (and thus any [`Runtime::relocate_on_down`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MembershipEvent {
+    pub node: NodeId,
+    pub state: MembershipState,
+}
+
+/// S11 failure-detector tuning. Defaults are production-ish; tests use a
+/// short interval + tiny thresholds for determinism.
+#[derive(Debug, Clone, Copy)]
+pub struct MembershipConfig {
+    /// Beat period *and* per-beat reply deadline.
+    pub interval: std::time::Duration,
+    /// Consecutive missed beats → `Suspect`.
+    pub suspect_after: u32,
+    /// Consecutive missed beats → `Down` (terminal). Must be ≥ `suspect_after`.
+    pub down_after: u32,
+}
+
+impl Default for MembershipConfig {
+    fn default() -> Self {
+        Self {
+            interval: std::time::Duration::from_millis(500),
+            suspect_after: 2,
+            down_after: 4,
+        }
+    }
+}
+
 pub use mailbox::{Envelope, Mailbox, MailboxReceiver};
 pub use registry::Registry;
 
@@ -65,6 +110,10 @@ const CTRL_SUB: &str = "@sub";
 /// `WireMsg.message_type` for "here is one `MonitorEvent` for `to`"
 /// (`WireMsg.payload` = postcard `WireMonitorEvent`).
 const CTRL_EVT: &str = "@evt";
+/// S11 heartbeat liveness probe. The *pong* is just the empty `Ok` reply
+/// to this request (positive liveness over the existing request/reply —
+/// no new wire frame, same trick as S9's empty-reply `@evt`).
+const CTRL_PING: &str = "@ping";
 
 /// Transport mirror of [`girder_core::FailureClass`] (core stays dep-free).
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -202,6 +251,10 @@ pub struct Runtime {
     /// node's *own* supervisor still owns restart — this only *delivers*
     /// its `MonitorEvent`s (BEAM `monitor`, never `link`; §2.3).
     remote_monitors: RemoteMonitors,
+    /// S11: runtime-wide membership transitions (opt-in via
+    /// [`Runtime::join_membership`]). Explicit failure-detector, **not**
+    /// transparent clustering (§2.3); a `Down` here also fires `PeerDown`.
+    membership: broadcast::Sender<MembershipEvent>,
     /// T1 (spike S5): one shared tvm-wasm substrate per runtime, cloned into
     /// every tvm-flavored actor — a region written by one is visible to
     /// another (cross-actor sharing is the point of `SharedTvmHost`).
@@ -292,6 +345,7 @@ impl Runtime {
             peers: Arc::new(Mutex::new(HashMap::new())),
             peer_monitors: Arc::new(Mutex::new(HashMap::new())),
             remote_monitors: Arc::new(Mutex::new(HashMap::new())),
+            membership: broadcast::channel(64).0,
             tvm,
         })
     }
@@ -368,6 +422,9 @@ impl Runtime {
                             }
                             Ok(Vec::new())
                         }
+                        // S11 `@ping`: positive-liveness probe. The pong is
+                        // this empty `Ok` reply — registry untouched, fast.
+                        Ok(m) if m.message_type == CTRL_PING => Ok(Vec::new()),
                         Ok(m) => rt
                             .call(&ActorName::new(m.to), &m.message_type, m.payload)
                             .await
@@ -378,13 +435,9 @@ impl Runtime {
                 });
             }
             // S8 D2/D5: the link is dead (`serve_next() → None`, the
-            // already-gated phase-2/3 substrate). Drop the peer so a new
-            // `call_remote` fails fast (`NoSuchActor`), then notify any
-            // node-scoped observers. Observation only — no remote restart.
-            rt.peers.lock().unwrap().remove(&peer.0);
-            if let Some(tx) = rt.peer_monitors.lock().unwrap().get(&peer.0) {
-                let _ = tx.send(PeerDown { node: peer });
-            }
+            // already-gated phase-2/3 substrate). One funnel (idempotent):
+            // drop the peer + fire `PeerDown` + S11 membership `Down`.
+            rt.signal_peer_down(peer);
         });
     }
 
@@ -398,6 +451,89 @@ impl Runtime {
         m.entry(node.0)
             .or_insert_with(|| broadcast::channel(16).0)
             .subscribe()
+    }
+
+    /// The single, **idempotent** "this peer is gone" funnel. Drops the
+    /// peer from the table (so a new `call_remote` fails fast) and — only
+    /// if it was still present (first caller wins; guards the S8-link-close
+    /// vs S11-heartbeat race) — fires `PeerDown` (S8/S10 path) **and** the
+    /// S11 membership `Down`. Reached from `connect()`'s link-death tail
+    /// and from a heartbeat exhausting `down_after`.
+    fn signal_peer_down(&self, node: NodeId) {
+        let was_present = self.peers.lock().unwrap().remove(&node.0).is_some();
+        if !was_present {
+            return;
+        }
+        if let Some(tx) = self.peer_monitors.lock().unwrap().get(&node.0) {
+            let _ = tx.send(PeerDown { node });
+        }
+        let _ = self.membership.send(MembershipEvent {
+            node,
+            state: MembershipState::Down,
+        });
+    }
+
+    /// S11: subscribe to membership transitions (`Up`/`Suspect`/`Down`) for
+    /// every peer this runtime is heartbeating. Explicit failure-detector,
+    /// **not** transparent clustering (§2.3) — it *drives* `PeerDown`/
+    /// `relocate_on_down`, it does not replace explicit addressing.
+    pub fn monitor_membership(&self) -> broadcast::Receiver<MembershipEvent> {
+        self.membership.subscribe()
+    }
+
+    /// S11: start an opt-in fixed-interval `@ping` heartbeat to each of
+    /// `peers` (each must already be [`connect`](Self::connect)ed). Misses
+    /// drive a per-peer `Up→Suspect→Down` view on
+    /// [`monitor_membership`](Self::monitor_membership); `Down` is terminal
+    /// (v1 — no auto-rejoin) and funnels through [`Self::signal_peer_down`]
+    /// so it *also* fires `PeerDown` (and any `relocate_on_down`). This is
+    /// the **positive-liveness** S8 deferred: it catches a peer that is
+    /// wedged-but-still-connected, which link-close alone cannot.
+    pub fn join_membership(&self, peers: &[NodeId], cfg: MembershipConfig) {
+        for &node in peers {
+            let rt = self.clone();
+            tokio::spawn(async move {
+                let mut misses: u32 = 0;
+                let mut state = MembershipState::Up;
+                loop {
+                    let Some(link) = rt.peers.lock().unwrap().get(&node.0).cloned() else {
+                        rt.signal_peer_down(node); // already gone
+                        break;
+                    };
+                    let ping = encode(&WireMsg {
+                        to: String::new(),
+                        message_type: CTRL_PING.to_string(),
+                        payload: Vec::new(),
+                        correlation: 0,
+                    });
+                    let alive = matches!(
+                        tokio::time::timeout(cfg.interval, link.request(ping)).await,
+                        Ok(Ok(_))
+                    );
+                    if alive {
+                        misses = 0;
+                        if state != MembershipState::Up {
+                            state = MembershipState::Up;
+                            let _ = rt.membership.send(MembershipEvent { node, state });
+                        }
+                        tokio::time::sleep(cfg.interval).await;
+                    } else {
+                        misses += 1;
+                        if misses >= cfg.down_after {
+                            // Terminal: the one funnel emits PeerDown +
+                            // membership Down (idempotent vs link-close).
+                            rt.signal_peer_down(node);
+                            break;
+                        } else if misses >= cfg.suspect_after && state != MembershipState::Suspect {
+                            state = MembershipState::Suspect;
+                            let _ = rt.membership.send(MembershipEvent { node, state });
+                        }
+                        // The timed-out beat already consumed ~`interval`;
+                        // no extra sleep (keeps detection latency bounded).
+                    }
+                }
+            });
+        }
     }
 
     /// S9: observe a **remote** actor's supervision events. Subscribes to

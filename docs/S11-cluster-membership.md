@@ -63,24 +63,41 @@ the built primitives — nothing more for v1.
 
 ## Status
 
-**RESOLVED — decision + scoped plan, not code.** The reframing (D1:
-explicit failure-detector driving the built primitives, *not* transparent
-clustering) is the deliverable; the mechanism is the proven S9 control-
-vocabulary pattern carrying `@ping`/`@pong` (D2) into a 3-state view (D3)
-that *feeds* the existing `PeerDown`/`relocate_on_down` (D4) — transport,
-core, S8–S10 untouched, no new failure surface.
+**RESOLVED → BUILT & gated. The C1 distributed track stops here (by
+decision).** The reframing was banked, the scoping call surfaced, and
+the in-scope half implemented exactly as planned:
 
-**Decision point before implementing.** This is the **edge of the
-defensible distributed surface**: S11 is the last increment that is clear
-composition rather than new speculative infrastructure, and everything
-past it (gossip, quorum, transparent clustering) is anti-goal-adjacent or
-needs a use-case. Whether to build D5 now, or bank the reframing and stop
-the distributed track here, is a scoping call worth surfacing — and it is
-worth weighing against the standing **operator-side** blocker (A1: no
-green CI run on a real runner — org billing + `TVM_WASM_PAT`), which no
-further feature work closes. On a decision to proceed: implement D5
-(`join_membership`/`monitor_membership` + `c1_membership_detects_wedged_peer`),
-then record the §15.2 update (explicit failure-detector → done;
-transparent clustering → still anti-goal-adjacent) in `DESIGN.md`
-§0 + §12/§15.2. Phases 1–3, S8–S10, the runtime seam, and `girder-core`
-stay untouched either way.
+- **D1** — `MembershipState`/`MembershipEvent`/`MembershipConfig` +
+  `join_membership`/`monitor_membership` live in `girder-runtime`;
+  `girder-core` and `girder-transport` byte-for-byte untouched. No new
+  `girder-core` failure surface — membership *drives* the built
+  primitives. Transparent clustering / gossip / quorum **not built**
+  (anti-goal-adjacent, §2.3).
+- **D2** — `@ping` is a reserved-`message_type` request whose *pong* is
+  the empty `Ok` reply (the exact S9 control-vocabulary trick;
+  `tokio::time::timeout` per beat). Fixed miss-count thresholds, not
+  φ-accrual.
+- **D3** — per-peer `Up→Suspect→Down`, `Down` terminal v1; the heartbeat
+  emits `Up`/`Suspect`, and `Down` funnels through the single idempotent
+  `signal_peer_down` (the link-close-vs-heartbeat race is resolved by a
+  "first caller wins" `peers.remove(..).is_some()` guard).
+- **D4** — `signal_peer_down` is now the *one* "peer is gone" funnel:
+  `connect()`'s link-death tail and a heartbeat exhausting `down_after`
+  both call it; it fires the existing `PeerDown` (so S10
+  `relocate_on_down` composes for free) **and** `MembershipEvent::Down`.
+- **Gate** `c1_membership_detects_wedged_peer`: the peer end is held
+  open but never served, so `serve_next()→None` (S8) *never* fires —
+  only the heartbeat can detect it; the view transits `Up→Suspect→Down`,
+  `PeerDown` fires, and a fresh `call_remote` fails fast. Deterministic
+  (50 ms interval, suspect=1, down=2). Full `ci-local` ALL GREEN
+  (default + `--features quic`).
+
+The §15.2 update (explicit failure-detector → **done**; transparent
+clustering → still anti-goal-adjacent) is recorded in `DESIGN.md` §0 +
+§12/§15.2. Phases 1–3, S8–S10, the runtime seam, and `girder-core` are
+untouched. **The C1 distributed arc is complete at its principled
+boundary; no further distributed scope is planned** — the remaining
+named items (gossip, quorum, transparent clustering, remote
+`link`/restart-trees) are anti-goal-adjacent or need a real
+deployment/use-case, and the standing gap is the operator-side **A1**
+(green CI on a real runner: org billing + `TVM_WASM_PAT`).
