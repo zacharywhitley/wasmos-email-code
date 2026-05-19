@@ -62,21 +62,30 @@ and S7 "contradicts two documented stances").
 
 ## Status
 
-**RESOLVED — decision + scoped plan, not code.** The spike's deliverable
-is the reframing: transparent live-state migration is the §2.3 anti-goal
-(D1), not a backlog item; the honest primitive is **supervised
-relocation** — §8.5 restart pointed at another node, failure-driven via
-the S8/S9 substrates, explicit addressing (D2/D3), code-already-present
-(D4). It composes existing pieces and adds no new wire/core/state
-mechanism.
+**RESOLVED → BUILT & gated.** The reframing was banked first
+(transparent live-state migration = §2.3 anti-goal, D1), the scoping
+call was surfaced (not auto-decided), and on the decision to proceed the
+in-scope primitive was implemented exactly as planned:
 
-**Decision point before implementing.** Unlike S8/S9 (unambiguous
-foundational primitives), S10 *narrows what "migration" means*. The
-in-scope D5 increment is real and in-discipline, but whether to build it
-now — or stop at the reframing because relocation's value largely
-arrives with the deferred cluster/membership layer — is a scoping call
-worth surfacing, not auto-deciding. On a decision to proceed: implement
-D5 (relocation helper + `c1_relocation_respawns_on_target`), then record
-the §15.2 rewording (transparent migration → **anti-goal**; supervised
-relocation → done) in `DESIGN.md` §0 + §8.5/§15.2. Phases 1–3, S8, S9,
-the runtime seam, and `girder-core` stay untouched either way.
+- **D2/D3** — `Runtime::relocate_on_down(target, spec, events)`: watches
+  an S9 `monitor_remote` stream and, on the actor's terminal **failure**
+  `Down`, `target.spawn(spec)` — a fresh `IncarnationId` on a new node,
+  **no** linear-memory / in-flight transfer. A `Completed` down is not a
+  failure → no relocation. Addressing stays explicit: the gate asserts
+  the old node's name is **not** silently rebound (`StaleReference`/error
+  on B; the relocated actor is a *new* incarnation on C — §5.3 untouched).
+- **D4** — `target` instantiates `spec`'s `ModuleRef` itself (same
+  `ModuleRef::Path`); no code-over-wire.
+- **D5 gate** — `c1_relocation_respawns_on_target`: B's faulty `svc`
+  traps past its restart limit; the watcher relocates it onto node C;
+  C's `svc` serves under a fresh incarnation; B's name does not rebind.
+  Deterministic (crash-driving paced by B's authoritative local
+  supervisor stream; reuses `faulty-actor` + S9 + the persisted-
+  `SpawnSpec` restart path). Full `ci-local` ALL GREEN (default +
+  `--features quic`).
+
+No new wire/core/state mechanism — pure composition of §8.5 restart +
+the S8/S9 detectors. The §15.2 rewording (transparent migration →
+**anti-goal**; supervised relocation → done) is recorded in `DESIGN.md`
+§0 + §8.5/§15.2. Phases 1–3, S8, S9, the runtime seam, and `girder-core`
+are untouched. **Nothing remains on supervised relocation v1.**

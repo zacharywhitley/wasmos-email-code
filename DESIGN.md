@@ -15,6 +15,7 @@ Version 0.10 Draft
 | **Leaf-crate dependency discipline amended (same shape as the §11 stance): minimal-by-default, opt-in QUIC.** `girder-transport` stays *serde + postcard + tokio* in the default build; the C1 phase-3 **QUIC** transport (`quinn` + `rustls`/ring + `rcgen`) is admissible **behind an off-by-default `quic` cargo feature** — not compiled unless explicitly enabled, justified per surface. QUIC's mandatory **TLS 1.3 is adopted as wire *substrate* only** (ephemeral per-listener self-signed cert, verification disabled for the `127.0.0.1` gate — the QUIC analogue of loopback/TCP having no auth); this narrowly amends S4's "transport TLS/auth out of first cut" for *encryption substrate*, **not** authentication — real PKI/mTLS/peer-identity stays deferred. | C1 phase 3 needs QUIC; QUIC has no std/tokio-native impl and mandates TLS. Spiked not hacked (S7): the feature gate keeps the dep-minimal common path byte-for-byte unchanged (same intent as §11's minimal-by-default), and substrate-only TLS keeps S4's *auth* deferral honest. **Built & gated:** `QuicEnd` (a `TcpEnd` twin reusing the phase-2 `Envelope` framing/demux/`closed`-fast-fail over one bi-stream), third `PeerLink::Quic` variant, `c1_two_nodes_request_reply_over_quic` + transport unit tests, scoped `--features quic` CI leg after the unchanged default gate. Pure-Rust crypto (ring) keeps the A1 CI runner C-toolchain-free. | §10.1, §12; spike S7 / `docs/S7-quic-transport.md` |
 | **§15.2 partially promoted: cross-node failure *detection* v1 (observation-only) is done; cross-node *supervision* stays deferred.** A node may now `monitor_peer(NodeId)` and receive a node-scoped `PeerDown { node }` when a peer link dies. This is **observation only** — *not* transparent distribution (§2.3): no remote restart, no remote `link`, `girder-core`'s local fault taxonomy (`FailureClass`/`MonitorEvent`) and `supervise` loop are **untouched**. Per-remote-*actor* `Down` while its node lives (a wire-push protocol) — the genuine "cross-node supervision" item — remains deferred. | You cannot supervise/migrate a remote actor you cannot detect dead; detection is the foundational primitive after C1 ph.1–3 (S8). Reuses the already-built-and-gated phase-2/3 `serve_next→None` substrate — no new wire format, no heartbeat. The §2.3 non-transparency line fixes the shape (observation-only); the deferred wire-`Down` protocol is what "cross-node supervision" actually means. **Built & gated:** `PeerDown` + `Runtime::monitor_peer` + emit-on-link-end hook in `connect()`, gate `c1_peer_down_observed`, full `ci-local` ALL GREEN (default + `--features quic`). | §8.4, §12, §15.2; spike S8 / `docs/S8-cross-node-failure-detection.md` |
 | **§15.2 further promoted: cross-node *actor monitor* is done; remote restart/`link`/supervision-trees stay deferred.** A node may now `monitor_remote(NodeId, ActorName)` and receive that *specific remote actor's* `MonitorEvent`s (`Restarted`/`Down` with the real `FailureClass`) while its node stays up — the finer-grained successor to S8's peer-granularity `PeerDown`. Still the **BEAM `monitor` subset, never `link`** (§2.3): the remote node's *own* supervisor owns restart; this only *observes*. | S8 detects coarse peer/node loss; supervising/migrating a remote actor needs its actual lifecycle events (S9). Mechanism is a runtime `@sub`/`@evt` control vocabulary over the *existing* request/reply — `girder-transport` and `girder-core` byte-for-byte untouched (a runtime-local serde mirror keeps core dep-free); lifetime bounded by the already-built S8 peer-liveness (no new heartbeat). The §2.3 line keeps it observation-only; remote restart/`link`/supervision-*trees* (transparent distribution) stay deferred. **Built & gated:** `Runtime::monitor_remote` + `@sub`/`@evt` serve-loop intercepts, gate `c1_remote_actor_down_observed`, full `ci-local` ALL GREEN (default + `--features quic`). | §8, §12, §15.2; spike S9 / `docs/S9-cross-node-actor-monitor.md` |
+| **"Migration" reframed: transparent live-state migration is an explicit *anti-goal*; *supervised relocation* is the in-scope primitive (built).** Moving a running actor's linear memory / in-flight work across nodes is **out of model** — the §2.3 non-goal verbatim (§2.3, §165 "actors never observe migration"; §5.3 forbids silent retarget), doubly blocked even if wanted (§15.2 persistent state-snapshots deferred — §8.5 *discards* memory; cluster-wide transparent re-addressing = §15.2 distributed clustering), and not what BEAM does (§20). What *is* done: `Runtime::relocate_on_down` — failure-driven respawn of the persisted `SpawnSpec` on another node (new `IncarnationId`, **no state transfer**), §8.5 restart pointed across the node boundary, triggered by the S9 detector. Addressing stays explicit (relocated = a new incarnation on a new node; old refs `StaleReference`, no silent rebind). | S8/S9 detect failure; the natural next question "then move it" conflates a non-goal with a primitive. Drawing the line *before* code (spike S10) prevents drift into transparent distribution under the word "migration"; BEAM hot-standby (restart-from-spec on a standby, code pre-loaded) is the precedent. Pure composition of §8.5 + S9 — no new wire/core/state mechanism; `girder-core` untouched. **Built & gated:** `relocate_on_down` + gate `c1_relocation_respawns_on_target`, full `ci-local` ALL GREEN (default + `--features quic`). | §2.3, §8.5, §15.2; spike S10 / `docs/S10-actor-relocation.md` |
 
 ### v0.8 → v0.9
 
@@ -381,6 +382,11 @@ messages lost) and re-instantiate from the **persisted Spawn Spec**:
 `{ module_or_component_id, exec_mode, init_args, capability_grants, budgets,
 supervisor }`. New `IncarnationId`; `ActorName` rebinds; monitors get
 `Restarted`. Persistent actor *state* snapshots remain deferred (§15.2).
+**Cross-node (S10):** the same restart-from-persisted-Spec model, pointed
+at *another* node, is **supervised relocation** (`relocate_on_down`,
+failure-driven via S9) — a fresh incarnation on a new node, no state
+carried. Transparent live-state migration is an explicit anti-goal
+(§2.3 / §15.2), not this.
 
 ---
 
@@ -657,13 +663,16 @@ path / default; `Managed` mode (host manager) opt-in and incremental.
 mailboxes with non-blocking overflow; metrics + spans incl. parallel-speedup.
 
 ### 15.2 Deferred
-Distributed clustering · transparent migration · hot reload · cross-node
-supervision *(remote **restart / `link` / supervision-trees** — note:
-cross-node **observation** is **done**: peer-loss `PeerDown` via
+Distributed clustering · transparent live-state migration *(an explicit
+**anti-goal** §2.3, not a backlog item — see S10; the in-scope
+**supervised relocation** `relocate_on_down`, respawn-from-Spec on
+another node with no state transfer, is **done**)* · hot reload ·
+cross-node supervision *(remote **restart / `link` / supervision-trees**
+— note: cross-node **observation** is **done**: peer-loss `PeerDown` via
 `monitor_peer` (spike S8) and per-remote-actor `MonitorEvent` via
-`monitor_remote` (spike S9); only remote **control** — restart/`link`/
-trees, i.e. transparent distribution (§2.3) — remains deferred)* ·
-shared-**mutable**-memory / wasi-threads execution ·
+`monitor_remote` (spike S9); cross-node **relocation** done (S10); only
+remote **control** — `link`/trees, i.e. transparent distribution (§2.3)
+— remains deferred)* · shared-**mutable**-memory / wasi-threads execution ·
 network-transparent messaging ·
 guest-visible threads · cross-instance GC · persistent actor state snapshots ·
 full message-lineage graphs · guest-observable component-model async ·

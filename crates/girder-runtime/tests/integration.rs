@@ -928,6 +928,79 @@ async fn c1_remote_actor_down_observed() {
     );
 }
 
+// --- S10: supervised relocation — respawn the SpawnSpec on a new node ----
+// NOT transparent migration (§2.3): no state transfer, new incarnation,
+// addressing stays explicit. §8.5 restart across the node boundary,
+// failure-driven via the S9 detector.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn c1_relocation_respawns_on_target() {
+    ensure_fixtures();
+    let a = Runtime::new().unwrap(); // observer
+    let b = Runtime::new().unwrap(); // original host
+    let c = Runtime::new().unwrap(); // relocation target (already resolves the module)
+    let (a_id, b_id) = (a.node_id(), b.node_id());
+
+    let mut svc = spec(wasm("faulty-actor", "faulty_actor"), "svc", &[]);
+    svc.budgets.restart_limit = 2;
+    b.spawn(svc.clone()).unwrap();
+    // B's authoritative local supervisor stream — used only to *pace* the
+    // crash driver deterministically (one trap per observed event), exactly
+    // as `c1_remote_actor_down_observed` does.
+    let mut bmon = b.monitor(&ActorName::new("svc")).unwrap();
+
+    let (ea, eb) = girder_runtime::loopback();
+    a.connect(b_id, ea);
+    b.connect(a_id, eb);
+
+    // S9: observe svc's lifecycle on B; S10: relocate it onto C on failure.
+    let rx = a
+        .monitor_remote(b_id, ActorName::new("svc"))
+        .await
+        .expect("remote subscribe");
+    let reloc = Runtime::relocate_on_down(c.clone(), svc.clone(), rx);
+
+    // Drive crashes, paced by B's local supervisor, until svc is Down on B.
+    loop {
+        let _ = a.call_remote(b_id, "svc", "x", b"trap".to_vec()).await;
+        match timeout(SLOW, bmon.recv())
+            .await
+            .expect("a B supervisor event must arrive")
+            .expect("B monitor live")
+        {
+            MonitorEvent::Restarted { .. } => continue,
+            MonitorEvent::Down { .. } => break,
+        }
+    }
+
+    // The relocation watcher must respawn svc on C (fresh incarnation).
+    let relocated = timeout(SLOW, reloc)
+        .await
+        .expect("relocation must occur, not hang")
+        .expect("relocation task joined")
+        .expect("svc respawned on C");
+    assert_eq!(relocated.name.0, "svc", "relocated actor keeps its name");
+
+    // The relocated incarnation serves locally on C…
+    assert_eq!(
+        timeout(SLOW, c.call(&ActorName::new("svc"), "m", b"ok".to_vec()))
+            .await
+            .expect("call C svc")
+            .expect("svc on C serves"),
+        b"ok",
+        "the relocated actor serves under a fresh incarnation on the target"
+    );
+
+    // …and addressing stays explicit (§5.3): B's name is NOT silently
+    // rebound — svc is gone on B, not retargeted to C.
+    assert!(
+        a.call_remote(b_id, "svc", "m", b"ok".to_vec())
+            .await
+            .is_err(),
+        "no silent cross-node rebinding — B's svc is down, not retargeted"
+    );
+}
+
 // --- T1: tvm-wasm memory substrate wired into a Girder actor (spike S5) ----
 
 #[tokio::test(flavor = "multi_thread")]

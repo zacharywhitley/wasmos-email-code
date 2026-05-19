@@ -440,6 +440,52 @@ impl Runtime {
         Ok(rx)
     }
 
+    /// S10: **supervised relocation** — failure-driven, no state transfer.
+    /// Watches an S9 [`monitor_remote`](Self::monitor_remote) stream and, on
+    /// the actor's terminal **failure** `Down`, respawns its persisted
+    /// `spec` on `target` — a fresh incarnation on a new node. This is §8.5
+    /// restart pointed across the node boundary, **not** transparent
+    /// migration (§2.3): no linear memory / in-flight is carried, addressing
+    /// stays explicit (old refs remain `StaleReference`, §5.3 — callers
+    /// re-resolve), and `target` must already resolve `spec`'s `ModuleRef`
+    /// (S10 D4). A `Completed` down is *not* a failure → no relocation.
+    /// Returns the relocated actor's new `ActorRef` on `target`.
+    pub fn relocate_on_down(
+        target: Runtime,
+        spec: SpawnSpec,
+        mut events: broadcast::Receiver<MonitorEvent>,
+    ) -> tokio::task::JoinHandle<wasmtime::Result<ActorRef>> {
+        tokio::spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok(MonitorEvent::Down {
+                        reason: Termination::Failed(_),
+                        ..
+                    }) => return target.spawn(spec),
+                    // Normal completion is not a failure — nothing to relocate.
+                    Ok(MonitorEvent::Down {
+                        reason: Termination::Completed,
+                        ..
+                    }) => {
+                        return Err(wasmtime::Error::msg(
+                            "actor completed (not a failure); no relocation",
+                        ))
+                    }
+                    // Restarts en route: the remote supervisor is still
+                    // recovering it locally — keep watching for terminal.
+                    Ok(MonitorEvent::Restarted { .. }) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => {
+                        return Err(wasmtime::Error::msg(
+                            "monitor stream ended before a failure Down \
+                             (peer link likely died — see monitor_peer)",
+                        ))
+                    }
+                }
+            }
+        })
+    }
+
     /// Request/reply to an actor on `peer` (C1). The destination node is the
     /// connection; `name` is resolved *locally on the peer*. Serialization is
     /// real even on loopback.
