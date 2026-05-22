@@ -1,1 +1,0 @@
-/Users/zacharywhitley/git/girder/fixtures/faulty-actor/target/wasm32-unknown-unknown/debug/faulty_actor.wasm: /Users/zacharywhitley/git/girder/fixtures/faulty-actor/src/bindings.rs /Users/zacharywhitley/git/girder/fixtures/faulty-actor/src/lib.rs
