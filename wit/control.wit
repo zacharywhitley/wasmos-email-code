@@ -1,0 +1,65 @@
+// Girder control-plane contract — S12 (docs/S12-control-plane-as-wasm-actor.md).
+//
+// The supervision *policy* — restart-vs-escalate — expressed as a wasm
+// component the native host consults. This is the S12 "control-plane-in-wasm"
+// half: the native host owns the *mechanism* (instantiation, mailbox,
+// registry, backoff, restart counting); this world owns only the *decision*.
+//
+// It is deliberately the COLD control plane (S12 D2): `on-child-exit` fires
+// once per child failure — rare — so the host↔wasm boundary cost lands where
+// it is cheap. The hot data path (per-message routing, per-turn scheduling)
+// stays native and does NOT cross this boundary.
+//
+// No host imports: the control-actor decides purely from the event it is
+// handed. The host already maintains the per-child restart count (it needs it
+// for backoff), so it is passed in — keeping the control-actor a stateless
+// policy function (per-child correct for free) while the *rule* lives in wasm.
+package girder:control@0.1.0;
+
+interface types {
+  // Mirror of girder-core `FailureClass` (§8.4), flattened for WIT. The detail
+  // string (trap / resource message) is dropped on purpose: policy branches on
+  // the *class*, not the message.
+  enum failure-class {
+    trap,
+    resource-exhausted,
+    deadline-exceeded,
+    supervisor-killed,
+  }
+
+  // What the supervisor will do with the failed child. The host *executes*
+  // this; the control-actor only chooses it.
+  enum decision {
+    restart,
+    escalate,
+  }
+
+  // The supervision event handed to the control-actor on each child failure.
+  record child-exit {
+    // Registry name of the failed child (§5.2) — lets a policy branch per
+    // child as well as per class.
+    name: string,
+    // How the incarnation died (§8.4).
+    failure: failure-class,
+    // Host-maintained restart count for this child, this failure included
+    // (the host owns the bookkeeping; the policy applies the rule to it).
+    restarts: u32,
+  }
+}
+
+// The control-actor world: a policy component the native supervisor consults.
+// It is itself a wasm component — "the supervisor is a process" (S12 D4) — but
+// the root is bootstrapped natively (the host is a microkernel, not a
+// zero-kernel). v1 is single-node, control-plane-only.
+world control {
+  use types.{child-exit, decision};
+
+  // Optional policy configuration at instantiation (e.g. a restart-intensity
+  // limit). Empty args = the policy's built-in defaults.
+  export init: func(args: list<u8>) -> result<_, string>;
+
+  // Decide what to do about a failed child. A pure decision: the host carries
+  // it out. The rule lives here (wasm); the count + the restart mechanism
+  // stay host-side.
+  export on-child-exit: func(exit: child-exit) -> decision;
+}

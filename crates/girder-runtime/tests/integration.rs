@@ -7,10 +7,11 @@
 //! `cargo test` is self-contained wherever `cargo-component` is installed.
 
 use girder_core::{
-    ActorFlavor, ActorName, Budgets, CallError, CapabilityGrant, ExecMode, ModuleRef, MonitorEvent,
-    SpawnSpec,
+    ActorFlavor, ActorName, Budgets, CallError, CapabilityGrant, ExecMode, FailureClass, ModuleRef,
+    MonitorEvent, SpawnSpec,
 };
 use girder_runtime::Runtime;
+use girder_wasmtime::{ControlActorInstance, ControlDecision, GirderEngine};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -50,6 +51,7 @@ fn ensure_fixtures() {
             "caps-actor",
             "loop-echo",
             "tvm-actor",
+            "control-actor",
         ] {
             let status = Command::new("cargo")
                 .current_dir(&root)
@@ -1375,5 +1377,56 @@ async fn s6b_raw_shared_cross_actor() {
     assert_eq!(
         got, expected,
         "actor B must read exactly what actor A wrote, via the shared raw substrate"
+    );
+}
+
+// --- S12: control plane as a wasm actor (spike S12 / D5) ------------------
+
+/// D5a — the seam in isolation: a wasm **control-actor** (the `girder:control`
+/// world) makes the supervisor's restart-vs-escalate decision. This proves the
+/// S12 thesis at the smallest scope — *a wasm component returns a supervision
+/// decision the host could execute* — before any supervisor wiring (D5b).
+///
+/// The policy limit is configured via `init` args (here 2). The control-actor
+/// is a stateless policy function: the host passes the running restart count,
+/// the wasm applies the rule (S12 D2). So the boundary the test drives is the
+/// real one the supervisor will use in D5b.
+#[tokio::test(flavor = "multi_thread")]
+async fn c12_control_actor_decides() {
+    ensure_fixtures();
+    let engine = GirderEngine::new().unwrap();
+    let component = engine
+        .load_component(&wasm("control-actor", "control_actor"))
+        .unwrap();
+    // Policy limit = 2 (set through `init`, not baked host-side).
+    let mut ctrl = ControlActorInstance::spawn(&engine, &component, &[2])
+        .await
+        .unwrap();
+
+    // restarts 1,2 → Restart (within the wasm policy limit).
+    for r in 1..=2 {
+        assert_eq!(
+            ctrl.on_child_exit("svc", &FailureClass::Trap("x".into()), r)
+                .await
+                .unwrap(),
+            ControlDecision::Restart,
+            "restart #{r} is within the wasm policy limit (2)"
+        );
+    }
+    // restart 3 → Escalate (the wasm policy, not the host, drew the line).
+    assert_eq!(
+        ctrl.on_child_exit("svc", &FailureClass::Trap("x".into()), 3)
+            .await
+            .unwrap(),
+        ControlDecision::Escalate,
+        "exceeding the wasm policy limit escalates"
+    );
+    // A supervisor/operator kill is never fought, regardless of count.
+    assert_eq!(
+        ctrl.on_child_exit("svc", &FailureClass::SupervisorKilled, 1)
+            .await
+            .unwrap(),
+        ControlDecision::Escalate,
+        "an operator kill is policy, not a fault — escalate"
     );
 }

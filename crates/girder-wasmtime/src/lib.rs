@@ -10,7 +10,7 @@
 // stays unsafe-free.
 #![deny(unsafe_code)]
 
-use girder_core::{ActorName, IncarnationId};
+use girder_core::{ActorName, FailureClass, IncarnationId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -73,6 +73,21 @@ pub mod bind_tvm {
             "tvm:memory/manager": tvm_wasmtime::bindings::tvm::memory::manager,
             "tvm:memory/bytes": tvm_wasmtime::bindings::tvm::memory::bytes,
         },
+    });
+}
+
+/// S12: generated bindings for `wit/control.wit`, world `control` — the
+/// supervision-**policy** component the supervisor consults (D5,
+/// docs/S12-control-plane-as-wasm-actor.md). The `types` interface is
+/// type-only (no host functions), so there is nothing to add to the linker;
+/// exports run async like every other world.
+pub mod bind_control {
+    wasmtime::component::bindgen!({
+        world: "control",
+        path: "../../wit/control.wit",
+        imports: { default: async },
+        exports: { default: async },
+        require_store_data_send: true,
     });
 }
 
@@ -854,6 +869,91 @@ fn actor_error_msg(ae: wit::ActorError) -> String {
     match ae {
         wit::ActorError::Internal(s) => s,
         wit::ActorError::InvalidMessage(s) => format!("invalid-message: {s}"),
+    }
+}
+
+/// S12 (spike S12 / D5): the supervisor's restart-vs-escalate decision, as
+/// returned by a wasm **control-actor**. The host *executes* it; the
+/// control-actor only chooses it (docs/S12-control-plane-as-wasm-actor.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlDecision {
+    Restart,
+    Escalate,
+}
+
+impl From<bind_control::girder::control::types::Decision> for ControlDecision {
+    fn from(d: bind_control::girder::control::types::Decision) -> Self {
+        match d {
+            bind_control::girder::control::types::Decision::Restart => ControlDecision::Restart,
+            bind_control::girder::control::types::Decision::Escalate => ControlDecision::Escalate,
+        }
+    }
+}
+
+/// S12 (spike S12 / D5): one instantiated **control-actor** — the *cold*-path
+/// supervision policy running as a wasm component. The native supervisor
+/// consults it once per child failure (rare, so the boundary cost is cheap);
+/// the host keeps the *mechanism* — restart count, backoff, re-instantiation.
+/// The `control` world has no host imports, so the linker is empty and the
+/// store data is `()`. See docs/S12-control-plane-as-wasm-actor.md.
+pub struct ControlActorInstance {
+    store: Store<()>,
+    bindings: bind_control::Control,
+}
+
+impl ControlActorInstance {
+    /// Instantiate + run `init` once (policy configuration; empty args = the
+    /// policy's built-in defaults).
+    pub async fn spawn(
+        engine: &GirderEngine,
+        component: &Component,
+        init_args: &[u8],
+    ) -> wasmtime::Result<Self> {
+        let linker: Linker<()> = Linker::new(&engine.engine);
+        let mut store = Store::new(&engine.engine, ());
+        // The engine has epoch preemption on, so every store starts at
+        // deadline 0 and would trap immediately. The control-actor is trusted,
+        // tiny, cold-path policy code — we do *not* deadline-kill it; it simply
+        // yields to Tokio on each epoch tick and runs to completion.
+        if engine.preempt {
+            store.set_epoch_deadline(EPOCH_SLICE);
+            store.epoch_deadline_async_yield_and_update(EPOCH_SLICE);
+        }
+        let bindings =
+            bind_control::Control::instantiate_async(&mut store, component, &linker).await?;
+        bindings
+            .call_init(&mut store, init_args)
+            .await?
+            .map_err(|e| wasmtime::Error::msg(format!("control init failed: {e}")))?;
+        Ok(Self { store, bindings })
+    }
+
+    /// Consult the policy about a failed child. `restarts` is the host's
+    /// running restart count for this child (this failure included) — the host
+    /// owns the bookkeeping, the wasm applies the rule (S12 D2).
+    pub async fn on_child_exit(
+        &mut self,
+        name: &str,
+        failure: &FailureClass,
+        restarts: u32,
+    ) -> wasmtime::Result<ControlDecision> {
+        use bind_control::girder::control::types as ct;
+        let failure = match failure {
+            FailureClass::Trap(_) => ct::FailureClass::Trap,
+            FailureClass::ResourceExhausted(_) => ct::FailureClass::ResourceExhausted,
+            FailureClass::DeadlineExceeded => ct::FailureClass::DeadlineExceeded,
+            FailureClass::SupervisorKilled => ct::FailureClass::SupervisorKilled,
+        };
+        let exit = ct::ChildExit {
+            name: name.to_string(),
+            failure,
+            restarts,
+        };
+        let d = self
+            .bindings
+            .call_on_child_exit(&mut self.store, &exit)
+            .await?;
+        Ok(d.into())
     }
 }
 

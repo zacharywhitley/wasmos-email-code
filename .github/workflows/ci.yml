@@ -71,7 +71,7 @@ jobs:
       # no build).
       - name: Build fixtures
         run: |
-          for f in echo-actor compute-actor faulty-actor reduce-actor caller-actor caps-actor loop-echo tvm-actor; do
+          for f in echo-actor compute-actor faulty-actor reduce-actor caller-actor caps-actor loop-echo tvm-actor control-actor; do
             cargo component build \
               --manifest-path "fixtures/$f/Cargo.toml" \
               --target wasm32-unknown-unknown

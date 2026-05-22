@@ -1,0 +1,24 @@
+# S12 fixture: the control plane as a wasm actor. Implements `girder:control`
+# (docs/S12-control-plane-as-wasm-actor.md) — a supervision *policy* component
+# the native host consults to decide restart-vs-escalate. Standalone; built
+# with cargo-component for wasm32-unknown-unknown (no wasi:* imports, §11; the
+# `control` world has no imports at all).
+[package]
+name = "control-actor"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "girder:control-actor"
+
+[package.metadata.component.target]
+path = "../../wit/control.wit"
+world = "control"
+
+[package.metadata.component.dependencies]
