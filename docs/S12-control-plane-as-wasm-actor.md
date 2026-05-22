@@ -122,14 +122,21 @@ restart count (it needs it for backoff), which also makes the
 control-actor a **stateless** policy function — per-child correct for
 free (D2).
 
-**Scope, held honestly:** D5 governs the **component** supervisor only —
-the SIR / tvm supervisors keep the native path (a trivial follow-up, not
-done). It is **single-node, control-plane-only**: the hot data plane
-(message routing, per-turn scheduling) never crosses the boundary, and
-`girder-core` / `girder-transport` are **untouched** (the seam lives in
-the runtime, like C1 node-scoping). The **C1 distributed track remains
-closed** (S11) — S12 is a different axis and does **not** reopen
-distribution. Remaining scoped follow-ups: the `girder:host`
-pass-through; placement / membership decisions through the same seam; the
-SIR/tvm supervisors; live policy hot-swap. The standing operator-side
-gap is still **A1** (green CI on a real runner).
+**All supervisor flavors covered.** `set_control_actor` initially governed
+only the *component* supervisor; that consistency gap is now closed — a
+shared `supervisor::should_escalate` helper routes the decision for the
+component, SIR, raw-tvm, imported-tvm, and shared-raw-tvm supervisors
+alike (gate `c12_control_governs_sir_supervisor` proves it on the
+non-component SIR path: native limit 50 but wasm policy limit 2 ⇒ `Down`
+after exactly 2 restarts).
+
+**Scope, held honestly:** S12 is **single-node, control-plane-only**: the
+hot data plane (message routing, per-turn scheduling) never crosses the
+boundary, and `girder-core` / `girder-transport` are **untouched** (the
+seam lives in the runtime, like C1 node-scoping). The **C1 distributed
+track remains closed** (S11) — S12 is a different axis and does **not**
+reopen distribution. Remaining scoped follow-ups: the `girder:host`
+pass-through (the first increment where the control plane must *drive*
+mechanism — e.g. a one-for-all strategy that restarts siblings); live
+policy hot-swap. The standing operator-side gap is still **A1** (green CI
+on a real runner).
