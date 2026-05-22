@@ -4,11 +4,18 @@
 use crate::mailbox::{Mailbox, Outbox};
 use girder_core::{ActorName, ActorRef, IncarnationId, SendError};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 struct Entry {
     incarnation: IncarnationId,
     mailbox: Mailbox,
+    /// S12 #2a: set by [`Registry::request_stop`] to mark an external stop
+    /// (`Runtime::stop_actor`). The supervisor holds a clone of this flag (from
+    /// [`Registry::register`]) so it can still read it *after* its mailbox is
+    /// closed — a closed mailbox surfaces as `Completed`, and the flag is what
+    /// distinguishes a stop (`SupervisorKilled`) from a natural completion.
+    stop: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -17,19 +24,48 @@ pub struct Registry {
 }
 
 impl Registry {
-    pub fn register(&self, name: ActorName, incarnation: IncarnationId, mailbox: Mailbox) {
+    /// Bind (or rebind) a name to a live incarnation + mailbox. Returns a fresh
+    /// stop flag for *this* binding (S12 #2a): the supervisor holds it to read
+    /// the stop intent after its mailbox closes. A rebind (restart) mints a new
+    /// flag, so a restarted actor starts un-stopped.
+    pub fn register(
+        &self,
+        name: ActorName,
+        incarnation: IncarnationId,
+        mailbox: Mailbox,
+    ) -> Arc<AtomicBool> {
+        let stop = Arc::new(AtomicBool::new(false));
         self.inner.lock().unwrap().insert(
             name,
             Entry {
                 incarnation,
                 mailbox,
+                stop: stop.clone(),
             },
         );
+        stop
     }
 
     /// Remove a name binding (actor terminated for good, §8).
     pub fn unregister(&self, name: &ActorName) {
         self.inner.lock().unwrap().remove(name);
+    }
+
+    /// S12 #2a: request an external stop of `name`. Sets the binding's stop flag
+    /// (so its supervisor reports `SupervisorKilled`) and removes the binding —
+    /// dropping the mailbox sender, so an idle actor's `recv()` returns `None`
+    /// and the incarnation ends. Returns whether a binding was present.
+    /// Cooperative: an actor mid-turn stops after the current turn returns.
+    pub fn request_stop(&self, name: &ActorName) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        match g.get(name) {
+            Some(e) => {
+                e.stop.store(true, Ordering::SeqCst);
+                g.remove(name);
+                true
+            }
+            None => false,
+        }
     }
 
     /// The current (live-incarnation) reference for a name (§5.2).

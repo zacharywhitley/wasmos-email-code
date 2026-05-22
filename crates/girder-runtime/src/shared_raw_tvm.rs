@@ -20,7 +20,7 @@ use girder_core::{ActorName, Budgets, CallError, IncarnationId, MonitorEvent, Te
 use girder_wasmtime::{
     classify_failure, ActorLimits, GirderEngine, SharedRawTvmActorInstance, SharedTvmHost,
 };
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -122,6 +122,7 @@ pub async fn supervise_shared_raw_tvm(
     next_incarnation: Arc<AtomicU64>,
     monitors: broadcast::Sender<MonitorEvent>,
     control: Option<ControlHandle>,
+    mut stop: Arc<AtomicBool>,
     mut incarnation: IncarnationId,
     mut inbox: MailboxReceiver,
 ) {
@@ -143,10 +144,17 @@ pub async fn supervise_shared_raw_tvm(
         .await;
         match term {
             Termination::Completed => {
+                // S12 #2a: a closed mailbox completes the incarnation; the stop
+                // flag marks an external `stop_actor` as `SupervisorKilled`.
+                let reason = if stop.load(Ordering::SeqCst) {
+                    Termination::Failed(girder_core::FailureClass::SupervisorKilled)
+                } else {
+                    Termination::Completed
+                };
                 let _ = monitors.send(MonitorEvent::Down {
                     name: name.clone(),
                     incarnation,
-                    reason: Termination::Completed,
+                    reason,
                 });
                 registry.unregister(&name);
                 return;
@@ -169,7 +177,7 @@ pub async fn supervise_shared_raw_tvm(
                 incarnation =
                     IncarnationId(next_incarnation.fetch_add(1, Ordering::Relaxed) as u128);
                 let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
-                registry.register(name.clone(), incarnation, mailbox);
+                stop = registry.register(name.clone(), incarnation, mailbox);
                 inbox = rx;
                 tracing::info!(actor = %name, ?old, new = ?incarnation, restarts, "shared-raw-tvm restarting ({class})");
                 let _ = monitors.send(MonitorEvent::Restarted {

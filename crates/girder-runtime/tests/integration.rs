@@ -1574,6 +1574,66 @@ async fn c12_control_governs_sir_supervisor() {
     );
 }
 
+/// S12 #2a — the runtime's first external actor-control primitive, and the
+/// foundation the *acting* control plane (one-for-all) will build on. A healthy
+/// actor is stopped from outside its own supervisor; it ends terminally with
+/// `SupervisorKilled` (never restarted — a stop is policy, not a fault) and its
+/// name is gone. This finally produces the long-defined-but-unused
+/// `SupervisorKilled`.
+#[tokio::test(flavor = "multi_thread")]
+async fn c12_stop_actor_supervisor_killed() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    rt.spawn(spec(wasm("echo-actor", "echo_actor"), "svc", &[]))
+        .unwrap();
+    let mut mon = rt.monitor(&ActorName::new("svc")).unwrap();
+
+    // Healthy and serving first.
+    assert_eq!(
+        rt.call(&ActorName::new("svc"), "m", b"ping".to_vec())
+            .await
+            .unwrap(),
+        b"ping"
+    );
+
+    // External stop → terminal SupervisorKilled, never a restart.
+    assert!(
+        rt.stop_actor(&ActorName::new("svc")),
+        "stop_actor finds the live actor"
+    );
+    // A stop closes the mailbox → terminal Down directly; no restart precedes it.
+    let reason = match timeout(SLOW, mon.recv()).await.unwrap().unwrap() {
+        MonitorEvent::Restarted { .. } => panic!("a stop must never restart the actor"),
+        MonitorEvent::Down { reason, .. } => reason,
+    };
+    assert!(
+        matches!(
+            reason,
+            girder_core::Termination::Failed(FailureClass::SupervisorKilled)
+        ),
+        "a stop yields a terminal SupervisorKilled, got {reason:?}"
+    );
+
+    // The name is gone — not restarted, not retargeted (§5.3).
+    assert!(
+        rt.actor_ref(&ActorName::new("svc")).is_none(),
+        "a stopped actor is unregistered"
+    );
+    assert!(
+        matches!(
+            rt.call(&ActorName::new("svc"), "m", b"x".to_vec()).await,
+            Err(CallError::NoSuchActor)
+        ),
+        "a stopped actor no longer resolves"
+    );
+
+    // Stopping an already-gone actor is a no-op.
+    assert!(
+        !rt.stop_actor(&ActorName::new("svc")),
+        "stopping an absent actor returns false"
+    );
+}
+
 /// D5b — the seam end to end: a wasm control-actor governs a *real* component
 /// supervisor's restart-vs-escalate decision. The proof is that the **native**
 /// restart limit is set absurdly high (1000) while the **wasm** policy limit is

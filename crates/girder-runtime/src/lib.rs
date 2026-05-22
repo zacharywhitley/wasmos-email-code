@@ -702,7 +702,7 @@ impl Runtime {
             .ok_or_else(|| wasmtime::Error::msg("unknown SharedRegionId"))?;
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
-        self.registry.register(name.clone(), incarnation, mailbox);
+        let stop = self.registry.register(name.clone(), incarnation, mailbox);
         let (mon_tx, _) = broadcast::channel(64);
         self.monitors
             .lock()
@@ -718,6 +718,7 @@ impl Runtime {
             self.next_incarnation.clone(),
             mon_tx,
             self.control.lock().unwrap().clone(),
+            stop,
             incarnation,
             rx,
         ));
@@ -739,7 +740,7 @@ impl Runtime {
         let module = self.engine.load_module(wat_path)?;
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
-        self.registry.register(name.clone(), incarnation, mailbox);
+        let stop = self.registry.register(name.clone(), incarnation, mailbox);
         let (mon_tx, _) = broadcast::channel(64);
         self.monitors
             .lock()
@@ -755,6 +756,7 @@ impl Runtime {
             self.next_incarnation.clone(),
             mon_tx,
             self.control.lock().unwrap().clone(),
+            stop,
             incarnation,
             rx,
         ));
@@ -777,7 +779,7 @@ impl Runtime {
         let module = self.engine.load_module(wat_path)?;
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
-        self.registry.register(name.clone(), incarnation, mailbox);
+        let stop = self.registry.register(name.clone(), incarnation, mailbox);
         let (mon_tx, _) = broadcast::channel(64);
         self.monitors
             .lock()
@@ -793,6 +795,7 @@ impl Runtime {
             self.next_incarnation.clone(),
             mon_tx,
             self.control.lock().unwrap().clone(),
+            stop,
             incarnation,
             rx,
         ));
@@ -820,7 +823,7 @@ impl Runtime {
         let module = self.engine.load_module(wat_path)?;
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
-        self.registry.register(name.clone(), incarnation, mailbox);
+        let stop = self.registry.register(name.clone(), incarnation, mailbox);
         let (mon_tx, _) = broadcast::channel(64);
         self.monitors
             .lock()
@@ -836,6 +839,7 @@ impl Runtime {
             self.next_incarnation.clone(),
             mon_tx,
             self.control.lock().unwrap().clone(),
+            stop,
             incarnation,
             rx,
         ));
@@ -880,7 +884,8 @@ impl Runtime {
         };
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(spec.budgets.mailbox_capacity as usize);
-        self.registry
+        let stop = self
+            .registry
             .register(spec.name.clone(), incarnation, mailbox);
 
         let (mon_tx, _) = broadcast::channel(64);
@@ -908,11 +913,23 @@ impl Runtime {
             self.cap_table.clone(),
             self.tvm.clone(),
             control,
+            stop,
             incarnation,
             rx,
         ));
 
         Ok(ActorRef { name, incarnation })
+    }
+
+    /// S12 #2a: cooperatively **stop** an actor — the runtime's first external
+    /// actor-control primitive. Sets the binding's stop flag and closes its
+    /// mailbox; the supervisor then ends the actor terminally with
+    /// `FailureClass::SupervisorKilled` (never restarted — a stop is policy, not
+    /// a fault). Returns whether the actor was registered. Cooperative: an actor
+    /// mid-turn stops once the current turn returns; in-flight messages are
+    /// dropped (§8.5). Works for every actor flavor (component, SIR, tvm).
+    pub fn stop_actor(&self, name: &ActorName) -> bool {
+        self.registry.request_stop(name)
     }
 
     /// S12 (spike S12 / D5): install a wasm **control-actor** (the
