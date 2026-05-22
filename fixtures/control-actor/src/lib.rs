@@ -8,10 +8,15 @@
 //! coldest, simplest decision: a wasm component governs supervision while the
 //! data plane stays native.
 //!
-//! Policy (v1):
-//!   - `supervisor-killed` → always `escalate` (never fight an operator kill).
-//!   - everything else → `restart` while `restarts <= limit`, then `escalate`.
-//! The limit is set from `init` args (first byte), defaulting to 2.
+//! Policy (v1) — *class-aware*, which is the whole point: the native
+//! supervisor has a single class-blind `restart_limit`, so this expresses
+//! something it structurally cannot.
+//!   - `trap` → `restart` while `restarts <= limit`, then `escalate`
+//!     (transient faults are retryable up to a bound).
+//!   - `resource-exhausted` / `deadline-exceeded` → `escalate` immediately
+//!     (a memory-blowing or wedged actor is treated as non-retryable).
+//!   - `supervisor-killed` → `escalate` (never fight an operator kill).
+//! The trap limit is set from `init` args (first byte), defaulting to 2.
 #[allow(warnings)]
 mod bindings;
 
@@ -37,18 +42,22 @@ impl Guest for Component {
 
     fn on_child_exit(exit: ChildExit) -> Decision {
         match exit.failure {
-            // An operator/supervisor kill is policy, not a fault — do not
-            // restart against it.
-            FailureClass::SupervisorKilled => Decision::Escalate,
-            // Bounded restart intensity: the host's running count crossing the
-            // policy limit is what flips restart → escalate.
-            _ => {
+            // Transient faults are retryable up to a bound: the host's running
+            // count crossing the policy limit is what flips restart → escalate.
+            FailureClass::Trap => {
                 if exit.restarts > LIMIT.load(Ordering::Relaxed) {
                     Decision::Escalate
                 } else {
                     Decision::Restart
                 }
             }
+            // A memory-blowing or wedged actor is non-retryable, and an
+            // operator kill is policy, not a fault — escalate immediately.
+            // This class-awareness is exactly what a single native
+            // `restart_limit` cannot express.
+            FailureClass::ResourceExhausted
+            | FailureClass::DeadlineExceeded
+            | FailureClass::SupervisorKilled => Decision::Escalate,
         }
     }
 }

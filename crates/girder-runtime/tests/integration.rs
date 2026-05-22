@@ -1421,13 +1421,102 @@ async fn c12_control_actor_decides() {
         ControlDecision::Escalate,
         "exceeding the wasm policy limit escalates"
     );
-    // A supervisor/operator kill is never fought, regardless of count.
+    // Class-aware policy — what a flat native limit cannot express. A resource
+    // blowout or a blown deadline is non-retryable, and an operator kill is
+    // policy, not a fault: all escalate immediately, regardless of count.
+    assert_eq!(
+        ctrl.on_child_exit("svc", &FailureClass::ResourceExhausted("mem".into()), 1)
+            .await
+            .unwrap(),
+        ControlDecision::Escalate,
+        "a resource blowout is non-retryable — escalate even at count 1"
+    );
+    assert_eq!(
+        ctrl.on_child_exit("svc", &FailureClass::DeadlineExceeded, 1)
+            .await
+            .unwrap(),
+        ControlDecision::Escalate,
+        "a wedged (deadline) actor is non-retryable — escalate even at count 1"
+    );
     assert_eq!(
         ctrl.on_child_exit("svc", &FailureClass::SupervisorKilled, 1)
             .await
             .unwrap(),
         ControlDecision::Escalate,
         "an operator kill is policy, not a fault — escalate"
+    );
+}
+
+/// D5c — the *payoff*: a class-aware policy the native flat `restart_limit`
+/// structurally cannot express. One control-actor governs two actors; traps
+/// are retryable up to the wasm limit (2) while a resource blowout escalates
+/// on the first failure — different outcomes for different `FailureClass`es,
+/// from the same policy, with the native limit set high (50) so it cannot be
+/// the thing drawing either line.
+#[tokio::test(flavor = "multi_thread")]
+async fn c12_class_aware_policy() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    rt.set_control_actor(&wasm("control-actor", "control_actor"), &[2])
+        .await
+        .unwrap();
+    // Native limit high for both actors — so any line drawn below is the wasm
+    // policy's, not the native limit's.
+    let native_limit = 50;
+
+    // Actor A: repeated traps → restarted up to the wasm trap-limit (2).
+    let mut a = spec(wasm("faulty-actor", "faulty_actor"), "svc-trap", &[]);
+    a.budgets.restart_limit = native_limit;
+    rt.spawn(a).unwrap();
+    let mut amon = rt.monitor(&ActorName::new("svc-trap")).unwrap();
+    let mut trap_restarts = 0u32;
+    loop {
+        let _ = rt
+            .call(&ActorName::new("svc-trap"), "x", b"trap".to_vec())
+            .await;
+        match timeout(SLOW, amon.recv()).await.unwrap().unwrap() {
+            MonitorEvent::Restarted { .. } => {
+                trap_restarts += 1;
+                continue;
+            }
+            MonitorEvent::Down { .. } => break,
+        }
+    }
+    assert_eq!(
+        trap_restarts, 2,
+        "traps are retryable up to the wasm policy limit (2)"
+    );
+
+    // Actor B: a single resource blowout → escalated immediately (0 restarts),
+    // though both the native limit (50) and the trap policy (2) would allow more.
+    let mut b = spec(wasm("faulty-actor", "faulty_actor"), "svc-oom", &[]);
+    b.budgets.restart_limit = native_limit;
+    b.budgets.max_linear_memory_bytes = 8 * 1024 * 1024; // 8 MiB; the 64 MiB alloc trips it
+    rt.spawn(b).unwrap();
+    let mut bmon = rt.monitor(&ActorName::new("svc-oom")).unwrap();
+    let mut oom_restarts = 0u32;
+    let down = loop {
+        let _ = rt
+            .call(&ActorName::new("svc-oom"), "x", b"oom".to_vec())
+            .await;
+        match timeout(SLOW, bmon.recv()).await.unwrap().unwrap() {
+            MonitorEvent::Restarted { .. } => {
+                oom_restarts += 1;
+                continue;
+            }
+            MonitorEvent::Down { reason, .. } => break reason,
+        }
+    };
+    assert_eq!(
+        oom_restarts, 0,
+        "a resource blowout is non-retryable under the wasm policy — escalate at once"
+    );
+    assert!(
+        matches!(
+            down,
+            girder_core::Termination::Failed(FailureClass::ResourceExhausted(_))
+        ),
+        "the terminal class is ResourceExhausted — the policy branched on the class"
     );
 }
 
