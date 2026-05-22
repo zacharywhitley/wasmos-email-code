@@ -1,4 +1,4 @@
-# S12 — control plane as a wasm actor (scoped: decision not code — NOT built)
+# S12 — control plane as a wasm actor (D5 BUILT & gated; broader plane scoped)
 
 A **new** design spike, not one of the pre-existing `IMPLEMENTATION.md`
 rows. It was surfaced by the sibling **`~/git/webassembly-component-orchestration`**
@@ -6,11 +6,12 @@ project, whose orchestrator runs its *own logic inside a wasm component*
 and reduces the native host to a tiny capability pass-through
 (`compose:host` = `runner`/`invoker`/`runtime-info`). The question: can
 girder follow the same design — implement the runtime in wasm and make
-the native host a lightweight pass-through? Like S4–S11 this is a
-**decision and a scoped plan, *not code***; unlike them it is **not yet
-greenlit to build** — it is a forward architectural option *banked at
-the design-decision stage*, parked behind a go decision. Section refs (§)
-→ `DESIGN.md`.
+the native host a lightweight pass-through? Like S4–S11 this began as a
+**decision and a scoped plan**; the smallest gated increment (**D5**) is
+now **built**: a wasm control-actor governs the component supervisor's
+restart-vs-escalate decision while the data plane stays entirely native.
+The broader control plane (placement, membership; the `girder:host`
+pass-through) remains scoped follow-up. Section refs (§) → `DESIGN.md`.
 
 ## The reframing: control-plane-in-wasm ≠ runtime-in-wasm
 
@@ -75,28 +76,49 @@ wasm actor** — *without* touching the data plane. Nothing more.
 
 ## Status
 
-**RESOLVED → SCOPED (decision + plan, NOT built, parked behind a go
-decision).** Unlike S7–S11, this spike is *not* implemented and *not* on
-a milestone — it is a forward architectural option, banked at the
-design-decision stage, surfaced by the sibling orchestrator's
-`compose:host` pattern.
+**RESOLVED → D5 BUILT & gated; the broader control plane stays scoped
+follow-up.** The reframing (D1) and the decisive frequency line (D2) are
+banked, and the smallest increment (D5) is implemented exactly as
+planned, in two gated steps:
 
-- The reframing is recorded: **control-plane-in-wasm (in scope) vs
-  runtime-in-wasm (anti-goal, D1)** — the orchestrator's "only a native
-  runtime can own a wasm engine" finding holds for girder identically,
-  and harder, because of epoch preemption.
-- The decisive design line is the **frequency split (D2)**: girder's
-  *cold* control decisions can move to wasm cheaply; its *hot* data path
-  (which the orchestrator has no analogue of) stays native. This is the
-  single judgement that makes the pattern fit girder rather than fight
-  it.
-- The plan is fully scoped to the **smallest gated increment (D5)** —
-  one supervision decision behind two minimal WIT worlds — with the same
-  gate shape as S7–S11, but **no code has been written**.
+- **D5a** (`feat(s12/d5a)`) — `wit/control.wit` (world `control`:
+  `on-child-exit(child-exit{name, failure, restarts}) -> decision`),
+  the `control-actor` fixture (a stateless bounded-restart policy; limit
+  via `init` args; `supervisor-killed` always escalates), and the
+  `girder-wasmtime` seam (`bind_control` + `ControlActorInstance` +
+  `ControlDecision`; empty linker, `()` store data, always-yield epoch
+  deadline because trusted cold-path code is not deadline-killed). Gate
+  `c12_control_actor_decides` proves the wasm component returns the
+  decision in isolation.
+- **D5b** (`feat(s12/d5b)`) — `Runtime::set_control_actor` installs one
+  shared control-actor; `supervise()` gains an `Option<ControlHandle>`
+  and, on a child failure, asks `on_child_exit(name, class, restarts)`
+  for the decision (fail-safe: any control error escalates). Gate
+  `c12_wasm_supervisor_restart_decision` sets the **native** limit to
+  1000 but the **wasm** policy limit to 2, so `Down` after exactly two
+  restarts proves the *wasm* decision — not the native limit — is
+  authoritative. Full `ci-local` ALL GREEN (default + `--features quic`).
 
-The **C1 distributed track remains closed** (S11, by decision); S12 is a
-*different axis* — single-node factoring of the control plane — and does
-**not** reopen distribution. `girder-core`, `girder-transport`, the
-runtime data plane, and the C1 work are all **untouched**. Implementing
-D5 awaits an explicit go decision; the standing operator-side gap is
-still **A1** (green CI on a real runner).
+**Smaller than the label (a genuine D3 finding).** D3 proposed *two* new
+WIT worlds — `girder:host` (instantiate/terminate/deliver) **and**
+`girder:control`. D5 needed **only `girder:control`**: restart-vs-escalate
+is a *decision*, and the host already owns instantiation, so the
+control-actor never had to *act*, only *choose*. The `girder:host`
+pass-through is therefore deferred to the first increment where the
+control plane must **drive mechanism** (e.g. placement: "spawn this on
+that node"), not merely advise it. The host stays the owner of the
+restart count (it needs it for backoff), which also makes the
+control-actor a **stateless** policy function — per-child correct for
+free (D2).
+
+**Scope, held honestly:** D5 governs the **component** supervisor only —
+the SIR / tvm supervisors keep the native path (a trivial follow-up, not
+done). It is **single-node, control-plane-only**: the hot data plane
+(message routing, per-turn scheduling) never crosses the boundary, and
+`girder-core` / `girder-transport` are **untouched** (the seam lives in
+the runtime, like C1 node-scoping). The **C1 distributed track remains
+closed** (S11) — S12 is a different axis and does **not** reopen
+distribution. Remaining scoped follow-ups: the `girder:host`
+pass-through; placement / membership decisions through the same seam; the
+SIR/tvm supervisors; live policy hot-swap. The standing operator-side
+gap is still **A1** (green CI on a real runner).
