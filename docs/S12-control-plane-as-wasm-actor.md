@@ -79,7 +79,7 @@ wasm actor** — *without* touching the data plane. Nothing more.
 **RESOLVED → D5 BUILT & gated; the broader control plane stays scoped
 follow-up.** The reframing (D1) and the decisive frequency line (D2) are
 banked, and the smallest increment (D5) is implemented exactly as
-planned, in two gated steps:
+planned, in three gated steps:
 
 - **D5a** (`feat(s12/d5a)`) — `wit/control.wit` (world `control`:
   `on-child-exit(child-exit{name, failure, restarts}) -> decision`),
@@ -97,7 +97,18 @@ planned, in two gated steps:
   `c12_wasm_supervisor_restart_decision` sets the **native** limit to
   1000 but the **wasm** policy limit to 2, so `Down` after exactly two
   restarts proves the *wasm* decision — not the native limit — is
-  authoritative. Full `ci-local` ALL GREEN (default + `--features quic`).
+  authoritative.
+- **D5c** (`feat(s12/d5c)`) — the *payoff*: policy the native flat,
+  class-blind `restart_limit` structurally **cannot** express. The
+  control-actor policy becomes class-aware (traps retryable up to the
+  limit; `resource-exhausted` / `deadline-exceeded` / `supervisor-killed`
+  escalate at once); `faulty-actor` gains an `oom` path
+  (`FailureClass::ResourceExhausted`). Gate `c12_class_aware_policy`: one
+  control-actor governs two actors with the native limit set high (50) —
+  traps go `Down` after exactly 2 restarts, a resource blowout after 0.
+  Different outcomes per `FailureClass` from one policy is precisely the
+  thing a single native knob cannot do. Full `ci-local` ALL GREEN
+  (default + `--features quic`).
 
 **Smaller than the label (a genuine D3 finding).** D3 proposed *two* new
 WIT worlds — `girder:host` (instantiate/terminate/deliver) **and**
