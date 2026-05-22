@@ -1430,3 +1430,53 @@ async fn c12_control_actor_decides() {
         "an operator kill is policy, not a fault — escalate"
     );
 }
+
+/// D5b — the seam end to end: a wasm control-actor governs a *real* component
+/// supervisor's restart-vs-escalate decision. The proof is that the **native**
+/// restart limit is set absurdly high (1000) while the **wasm** policy limit is
+/// 2 — so the actor going `Down` after exactly two restarts can only mean the
+/// wasm decision, not the native limit, was authoritative. This is S12 D5: a
+/// wasm component made a supervision decision the native host executed, while
+/// the data plane (message routing, scheduling) stayed entirely native.
+#[tokio::test(flavor = "multi_thread")]
+async fn c12_wasm_supervisor_restart_decision() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    // The wasm control plane sets the policy: restart-intensity limit = 2.
+    rt.set_control_actor(&wasm("control-actor", "control_actor"), &[2])
+        .await
+        .unwrap();
+
+    // Native limit set absurdly high: if the native path were governing, the
+    // actor would restart ~1000 times. Down after 2 restarts ⇒ wasm governed.
+    let mut s = spec(wasm("faulty-actor", "faulty_actor"), "svc", &[]);
+    s.budgets.restart_limit = 1000;
+    rt.spawn(s).unwrap();
+    let mut mon = rt.monitor(&ActorName::new("svc")).unwrap();
+
+    // Drive crashes paced by the supervisor's own stream (one trap per observed
+    // event), counting restarts until the actor is Down for good.
+    let mut restarts = 0u32;
+    let down = loop {
+        let _ = rt.call(&ActorName::new("svc"), "x", b"trap".to_vec()).await;
+        match timeout(SLOW, mon.recv()).await.unwrap().unwrap() {
+            MonitorEvent::Restarted { .. } => {
+                restarts += 1;
+                continue;
+            }
+            MonitorEvent::Down { reason, .. } => break reason,
+        }
+    };
+
+    assert_eq!(
+        restarts, 2,
+        "the wasm control-actor's limit (2) governed, not the native limit (1000)"
+    );
+    assert!(
+        matches!(
+            down,
+            girder_core::Termination::Failed(FailureClass::Trap(_))
+        ),
+        "terminal Down still carries the real failure class"
+    );
+}

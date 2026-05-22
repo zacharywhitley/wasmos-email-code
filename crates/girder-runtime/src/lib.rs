@@ -103,6 +103,13 @@ use girder_transport::{decode, encode, WireMsg, WireReply};
 /// keep the `Runtime` field within clippy's type-complexity budget.
 type RemoteMonitors = Arc<Mutex<HashMap<(u128, String), broadcast::Sender<MonitorEvent>>>>;
 
+/// S12 (spike S12 / D5): a shared, opt-in wasm **control-actor** the component
+/// supervisor consults for the restart-vs-escalate decision. One per runtime
+/// ("the supervisor is a process", S12 D4); behind a `tokio::sync::Mutex`
+/// because `on_child_exit` is `async` and the underlying `Store` is `!Sync`.
+/// Aliased to keep the `Runtime` field within clippy's type-complexity budget.
+type ControlHandle = Arc<tokio::sync::Mutex<girder_wasmtime::ControlActorInstance>>;
+
 /// `WireMsg.message_type` for "subscribe me to this actor's `MonitorEvent`s"
 /// (`WireMsg.to` = the actor name). `@`-prefixed so it cannot collide with
 /// a guest message type (`ActorName`/types are opaque-by-convention).
@@ -259,6 +266,12 @@ pub struct Runtime {
     /// every tvm-flavored actor — a region written by one is visible to
     /// another (cross-actor sharing is the point of `SharedTvmHost`).
     tvm: SharedTvmHost,
+    /// S12 (spike S12 / D5): opt-in wasm control plane. When set (via
+    /// [`Runtime::set_control_actor`]), the component supervisor consults it
+    /// for the restart-vs-escalate decision instead of the native restart
+    /// limit. `None` (the default) keeps the native path byte-for-byte — every
+    /// pre-S12 actor and test is unaffected. Single-node, control-plane-only.
+    control: Arc<Mutex<Option<ControlHandle>>>,
 }
 
 impl Runtime {
@@ -347,6 +360,7 @@ impl Runtime {
             remote_monitors: Arc::new(Mutex::new(HashMap::new())),
             membership: broadcast::channel(64).0,
             tvm,
+            control: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -875,6 +889,9 @@ impl Runtime {
         // (owned by the incarnation, re-derived from the persisted SpawnSpec
         // on each restart) — so spawn no longer pre-mints.
         let name = spec.name.clone();
+        // S12: if a control-actor is set, the supervisor consults it for the
+        // restart-vs-escalate decision; otherwise it uses the native limit.
+        let control = self.control.lock().unwrap().clone();
         tokio::spawn(supervisor::supervise(
             self.engine.clone(),
             component,
@@ -886,11 +903,31 @@ impl Runtime {
             self.router_tx.clone(),
             self.cap_table.clone(),
             self.tvm.clone(),
+            control,
             incarnation,
             rx,
         ));
 
         Ok(ActorRef { name, incarnation })
+    }
+
+    /// S12 (spike S12 / D5): install a wasm **control-actor** (the
+    /// `girder:control` world) that the *component* supervisor will consult for
+    /// the restart-vs-escalate decision. Opt-in: until this is called the
+    /// native restart limit governs (every pre-S12 path is unchanged). One
+    /// control-actor per runtime, shared across all component actors ("the
+    /// supervisor is a process", S12 D4); set it before `spawn`. `init_args`
+    /// configures the policy (e.g. a restart-intensity limit).
+    ///
+    /// Scope: this drives the component supervisor only (the SIR / tvm
+    /// supervisors keep the native path); single-node, control-plane-only.
+    pub async fn set_control_actor(&self, path: &str, init_args: &[u8]) -> wasmtime::Result<()> {
+        let component = self.engine.load_component(path)?;
+        let inst =
+            girder_wasmtime::ControlActorInstance::spawn(&self.engine, &component, init_args)
+                .await?;
+        *self.control.lock().unwrap() = Some(Arc::new(tokio::sync::Mutex::new(inst)));
+        Ok(())
     }
 
     /// Subscribe to an actor's supervision events (`Restarted`/`Down`, §5.3,

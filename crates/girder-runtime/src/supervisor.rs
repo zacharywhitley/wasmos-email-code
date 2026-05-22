@@ -7,9 +7,11 @@
 use crate::actor_loop::run_incarnation;
 use crate::mailbox::{Mailbox, MailboxReceiver};
 use crate::registry::Registry;
+use crate::ControlHandle;
 use girder_core::{ActorName, CapabilityMode, IncarnationId, MonitorEvent, SpawnSpec, Termination};
 use girder_wasmtime::{
-    ActorLimits, CapTable, GirderEngine, IncResolver, RouteTx, RoutingCtx, SharedTvmHost,
+    ActorLimits, CapTable, ControlDecision, GirderEngine, IncResolver, RouteTx, RoutingCtx,
+    SharedTvmHost,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -29,6 +31,10 @@ pub async fn supervise(
     router_tx: RouteTx,
     cap_table: Arc<Mutex<CapTable>>,
     tvm: SharedTvmHost,
+    // S12 (spike S12 / D5): when set, the restart-vs-escalate decision is made
+    // by this wasm control-actor instead of the native restart limit. `None`
+    // keeps the native path byte-for-byte.
+    control: Option<ControlHandle>,
     mut incarnation: IncarnationId,
     mut inbox: MailboxReceiver,
 ) {
@@ -105,7 +111,28 @@ pub async fn supervise(
             }
             Termination::Failed(class) => {
                 restarts += 1;
-                if restarts > spec.budgets.restart_limit {
+                // S12: the *decision* (restart vs escalate) may live in a wasm
+                // control-actor; the host keeps the *mechanism* (the count,
+                // below, drives backoff regardless). Fail-safe: any control
+                // error escalates rather than restart-looping blindly.
+                let escalate = match &control {
+                    Some(ctrl) => {
+                        match ctrl
+                            .lock()
+                            .await
+                            .on_child_exit(&name.0, &class, restarts)
+                            .await
+                        {
+                            Ok(d) => d == ControlDecision::Escalate,
+                            Err(e) => {
+                                tracing::error!(actor = %name, "control-actor errored ({e}); escalating");
+                                true
+                            }
+                        }
+                    }
+                    None => restarts > spec.budgets.restart_limit,
+                };
+                if escalate {
                     tracing::error!(actor = %name, restarts, "restart limit reached: {class}");
                     let _ = monitors.send(MonitorEvent::Down {
                         name: name.clone(),
