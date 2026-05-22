@@ -717,6 +717,7 @@ impl Runtime {
             self.registry.clone(),
             self.next_incarnation.clone(),
             mon_tx,
+            self.control.lock().unwrap().clone(),
             incarnation,
             rx,
         ));
@@ -753,6 +754,7 @@ impl Runtime {
             self.registry.clone(),
             self.next_incarnation.clone(),
             mon_tx,
+            self.control.lock().unwrap().clone(),
             incarnation,
             rx,
         ));
@@ -790,6 +792,7 @@ impl Runtime {
             self.registry.clone(),
             self.next_incarnation.clone(),
             mon_tx,
+            self.control.lock().unwrap().clone(),
             incarnation,
             rx,
         ));
@@ -832,6 +835,7 @@ impl Runtime {
             self.registry.clone(),
             self.next_incarnation.clone(),
             mon_tx,
+            self.control.lock().unwrap().clone(),
             incarnation,
             rx,
         ));

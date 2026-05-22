@@ -14,6 +14,11 @@
   (func (export "handle") (param $off i64) (param $n i64) (result i64)
     (local $i i64)
     (local $acc i64)
+    ;; S12 gate hook: a sentinel count (u64::MAX) traps deterministically, so a
+    ;; control-actor can govern restart-vs-escalate for a non-component (SIR)
+    ;; supervisor too (gate c12_control_governs_sir_supervisor). The real
+    ;; reduction never uses this count (m3 uses small, real counts).
+    (if (i64.eq (local.get $n) (i64.const -1)) (then unreachable))
     (local.set $acc (i64.const 0))
     (local.set $i (i64.const 0))
     (block $done

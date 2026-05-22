@@ -12,6 +12,8 @@
 
 use crate::mailbox::{Mailbox, MailboxReceiver};
 use crate::registry::Registry;
+use crate::supervisor::should_escalate;
+use crate::ControlHandle;
 use girder_core::{ActorName, Budgets, CallError, IncarnationId, MonitorEvent, Termination};
 use girder_wasmtime::{classify_failure, ActorLimits, GirderEngine, RawTvmActorInstance};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -104,6 +106,7 @@ pub async fn supervise_raw_tvm(
     registry: Arc<Registry>,
     next_incarnation: Arc<AtomicU64>,
     monitors: broadcast::Sender<MonitorEvent>,
+    control: Option<ControlHandle>,
     mut incarnation: IncarnationId,
     mut inbox: MailboxReceiver,
 ) {
@@ -135,7 +138,7 @@ pub async fn supervise_raw_tvm(
             }
             Termination::Failed(class) => {
                 restarts += 1;
-                if restarts > budgets.restart_limit {
+                if should_escalate(&control, &name, &class, restarts, budgets.restart_limit).await {
                     tracing::error!(actor = %name, restarts, "raw-tvm restart limit reached: {class}");
                     let _ = monitors.send(MonitorEvent::Down {
                         name: name.clone(),

@@ -8,7 +8,9 @@ use crate::actor_loop::run_incarnation;
 use crate::mailbox::{Mailbox, MailboxReceiver};
 use crate::registry::Registry;
 use crate::ControlHandle;
-use girder_core::{ActorName, CapabilityMode, IncarnationId, MonitorEvent, SpawnSpec, Termination};
+use girder_core::{
+    ActorName, CapabilityMode, FailureClass, IncarnationId, MonitorEvent, SpawnSpec, Termination,
+};
 use girder_wasmtime::{
     ActorLimits, CapTable, ControlDecision, GirderEngine, IncResolver, RouteTx, RoutingCtx,
     SharedTvmHost,
@@ -18,6 +20,36 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast;
 use wasmtime::component::Component;
+
+/// S12 (spike S12 / D5): the restart-vs-escalate decision, shared by **every**
+/// supervisor flavor (component, SIR, the tvm paths). With a control-actor set,
+/// the wasm policy governs — the host still owns the restart count (passed in)
+/// and the backoff; fail-safe, any control error escalates rather than
+/// restart-looping blindly. Without one, the native restart limit governs (the
+/// pre-S12 path, byte-for-byte).
+pub(crate) async fn should_escalate(
+    control: &Option<ControlHandle>,
+    name: &ActorName,
+    class: &FailureClass,
+    restarts: u32,
+    native_limit: u32,
+) -> bool {
+    match control {
+        Some(ctrl) => match ctrl
+            .lock()
+            .await
+            .on_child_exit(&name.0, class, restarts)
+            .await
+        {
+            Ok(d) => d == ControlDecision::Escalate,
+            Err(e) => {
+                tracing::error!(actor = %name, "control-actor errored ({e}); escalating");
+                true
+            }
+        },
+        None => restarts > native_limit,
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub async fn supervise(
@@ -113,26 +145,16 @@ pub async fn supervise(
                 restarts += 1;
                 // S12: the *decision* (restart vs escalate) may live in a wasm
                 // control-actor; the host keeps the *mechanism* (the count,
-                // below, drives backoff regardless). Fail-safe: any control
-                // error escalates rather than restart-looping blindly.
-                let escalate = match &control {
-                    Some(ctrl) => {
-                        match ctrl
-                            .lock()
-                            .await
-                            .on_child_exit(&name.0, &class, restarts)
-                            .await
-                        {
-                            Ok(d) => d == ControlDecision::Escalate,
-                            Err(e) => {
-                                tracing::error!(actor = %name, "control-actor errored ({e}); escalating");
-                                true
-                            }
-                        }
-                    }
-                    None => restarts > spec.budgets.restart_limit,
-                };
-                if escalate {
+                // below, drives backoff regardless).
+                if should_escalate(
+                    &control,
+                    &name,
+                    &class,
+                    restarts,
+                    spec.budgets.restart_limit,
+                )
+                .await
+                {
                     tracing::error!(actor = %name, restarts, "restart limit reached: {class}");
                     let _ = monitors.send(MonitorEvent::Down {
                         name: name.clone(),

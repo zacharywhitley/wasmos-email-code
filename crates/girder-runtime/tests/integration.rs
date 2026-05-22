@@ -1520,6 +1520,60 @@ async fn c12_class_aware_policy() {
     );
 }
 
+/// The control plane governs a *non-component* supervisor too. `set_control_actor`
+/// is wired through every supervisor flavor via the shared `should_escalate`
+/// helper; this proves it on the SIR (core-module) path, which has nothing to do
+/// with the component world. Same proof shape as D5b: native limit high (50),
+/// wasm policy limit 2 ⇒ Down after exactly 2 restarts.
+#[tokio::test(flavor = "multi_thread")]
+async fn c12_control_governs_sir_supervisor() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    rt.set_control_actor(&wasm("control-actor", "control_actor"), &[2])
+        .await
+        .unwrap();
+
+    // One page of region content; the trap fires before any read, so the
+    // contents are irrelevant — only the region's existence matters.
+    let region = rt.create_region(&[0u8; 65536]).unwrap();
+    let budgets = Budgets {
+        restart_limit: 50, // native limit high; the wasm policy must govern
+        ..Budgets::default()
+    };
+    let name = ActorName::new("sir-svc");
+    rt.spawn_sir(name.clone(), &sir_wat(), region, budgets)
+        .unwrap();
+    let mut mon = rt.monitor(&name).unwrap();
+
+    // 16-byte SIR request (offset_le, count_le); count = u64::MAX is the WAT
+    // trap sentinel.
+    let mut trap = 0u64.to_le_bytes().to_vec();
+    trap.extend_from_slice(&u64::MAX.to_le_bytes());
+
+    let mut restarts = 0u32;
+    let down = loop {
+        let _ = rt.call(&name, "x", trap.clone()).await;
+        match timeout(SLOW, mon.recv()).await.unwrap().unwrap() {
+            MonitorEvent::Restarted { .. } => {
+                restarts += 1;
+                continue;
+            }
+            MonitorEvent::Down { reason, .. } => break reason,
+        }
+    };
+    assert_eq!(
+        restarts, 2,
+        "the wasm control-actor governs the SIR supervisor too (policy limit 2, not native 50)"
+    );
+    assert!(
+        matches!(
+            down,
+            girder_core::Termination::Failed(FailureClass::Trap(_))
+        ),
+        "terminal Down carries the real failure class"
+    );
+}
+
 /// D5b — the seam end to end: a wasm control-actor governs a *real* component
 /// supervisor's restart-vs-escalate decision. The proof is that the **native**
 /// restart limit is set absurdly high (1000) while the **wasm** policy limit is
