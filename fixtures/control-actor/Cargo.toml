@@ -18,7 +18,13 @@ crate-type = ["cdylib"]
 package = "girder:control-actor"
 
 [package.metadata.component.target]
-path = "../../wit/control.wit"
+path = "../../wit-control/control.wit"
 world = "control"
+
+# cargo-component does NOT honor the wasm-tools `deps/` convention for an
+# external target dir — declare the host pass-through dep explicitly (the
+# `deps/host/` copy under wit-control/ is for the wasmtime `bindgen!` parser).
+[package.metadata.component.target.dependencies]
+"girder:host" = { path = "../../wit-control/deps/host/host.wit" }
 
 [package.metadata.component.dependencies]

@@ -1,49 +1,79 @@
-//! S12 fixture — the supervision **policy** as a wasm component.
+//! S12 fixture — the supervision **policy** as a wasm component, now able to
+//! *drive* the host (#2b), not just advise.
 //!
-//! Implements `girder:control` (docs/S12-control-plane-as-wasm-actor.md). The
-//! native supervisor calls `on_child_exit` once per child failure; this guest
-//! returns the decision (`restart` / `escalate`) and the host carries it out.
-//! The decision *rule* lives here, in wasm; the host owns the restart count
-//! (passed in) and the restart mechanism. This proves the S12 thesis on the
-//! coldest, simplest decision: a wasm component governs supervision while the
-//! data plane stays native.
+//! Implements `girder:control` and imports `girder:host/ctl`
+//! (docs/S12-control-plane-as-wasm-actor.md). On a child failure the native
+//! supervisor calls `on_child_exit`; this guest:
+//!   1. if the failed child belongs to a configured **one-for-all group**,
+//!      restarts its *siblings* by calling `host.restart(name)` — the control
+//!      plane driving mechanism, the faithful `girder:host` inversion; then
+//!   2. returns the class-aware restart-vs-escalate decision for the failed
+//!      child itself (the host carries it out).
 //!
-//! Policy (v1) — *class-aware*, which is the whole point: the native
-//! supervisor has a single class-blind `restart_limit`, so this expresses
-//! something it structurally cannot.
-//!   - `trap` → `restart` while `restarts <= limit`, then `escalate`
-//!     (transient faults are retryable up to a bound).
-//!   - `resource-exhausted` / `deadline-exceeded` → `escalate` immediately
-//!     (a memory-blowing or wedged actor is treated as non-retryable).
-//!   - `supervisor-killed` → `escalate` (never fight an operator kill).
-//! The trap limit is set from `init` args (first byte), defaulting to 2.
+//! Config via `init` args (UTF-8 `key=value;...`):
+//!   - `limit=N`  — trap restart-intensity limit (default 2).
+//!   - `group=a,b,c` — the one-for-all group (default empty = plain one-for-one).
+//!
+//! Policy for the failed child: traps are retryable up to the limit;
+//! resource-exhausted / deadline-exceeded / supervisor-killed escalate at once.
 #[allow(warnings)]
 mod bindings;
 
 use core::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 
 use bindings::girder::control::types::FailureClass;
+use bindings::girder::host::ctl;
 use bindings::{ChildExit, Decision, Guest};
 
-/// Restart-intensity limit. Configurable via `init` args; `2` by default. An
-/// atomic keeps the guest free of `unsafe`/`Mutex` (wasm is single-threaded,
-/// but this is also simply the cleanest expression of a single config cell).
+/// Trap restart-intensity limit (configurable via `init`).
 static LIMIT: AtomicU32 = AtomicU32::new(2);
+/// One-for-all group members (configurable via `init`); empty = one-for-one.
+static GROUP: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 struct Component;
 
 impl Guest for Component {
     fn init(args: Vec<u8>) -> Result<(), String> {
-        if let Some(&limit) = args.first() {
-            LIMIT.store(limit as u32, Ordering::Relaxed);
+        let Ok(text) = String::from_utf8(args) else {
+            // Non-text args (e.g. a legacy single limit byte) → keep defaults.
+            return Ok(());
+        };
+        for part in text.split(';') {
+            let part = part.trim();
+            if let Some(v) = part.strip_prefix("limit=") {
+                if let Ok(n) = v.trim().parse::<u32>() {
+                    LIMIT.store(n, Ordering::Relaxed);
+                }
+            } else if let Some(v) = part.strip_prefix("group=") {
+                let members: Vec<String> = v
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                *GROUP.lock().unwrap() = members;
+            }
         }
         Ok(())
     }
 
     fn on_child_exit(exit: ChildExit) -> Decision {
+        // #2b one-for-all: if the failed child is in a configured group, drive
+        // the host to restart its siblings. A deliberate restart of a sibling
+        // does not re-enter on_child_exit, so there is no cascade storm.
+        {
+            let group = GROUP.lock().unwrap();
+            if group.iter().any(|m| m == &exit.name) {
+                for sibling in group.iter() {
+                    if sibling != &exit.name {
+                        ctl::restart(sibling);
+                    }
+                }
+            }
+        }
+
+        // Class-aware decision for the failed child itself (the host executes).
         match exit.failure {
-            // Transient faults are retryable up to a bound: the host's running
-            // count crossing the policy limit is what flips restart → escalate.
             FailureClass::Trap => {
                 if exit.restarts > LIMIT.load(Ordering::Relaxed) {
                     Decision::Escalate
@@ -51,10 +81,6 @@ impl Guest for Component {
                     Decision::Restart
                 }
             }
-            // A memory-blowing or wedged actor is non-retryable, and an
-            // operator kill is policy, not a fault — escalate immediately.
-            // This class-awareness is exactly what a single native
-            // `restart_limit` cannot express.
             FailureClass::ResourceExhausted
             | FailureClass::DeadlineExceeded
             | FailureClass::SupervisorKilled => Decision::Escalate,

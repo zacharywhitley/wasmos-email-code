@@ -1,0 +1,17 @@
+// Girder host pass-through — S12 #2b. The capability surface the native runtime
+// exposes so a wasm control-actor can *drive* supervision mechanism (not merely
+// advise). The orchestrator's compose:host idea, applied to girder: the
+// control-actor imports `girder:host/ctl`; the native host implements it on top
+// of its registry primitives (`restart_actor` / `stop_actor`).
+package girder:host@0.1.0;
+
+interface ctl {
+  // Restart a named actor — cycle its incarnation (a deliberate restart, not a
+  // fault: no backoff, no restart-limit charge). No-op if the actor is not
+  // currently registered.
+  restart: func(name: string);
+
+  // Stop a named actor — terminal `SupervisorKilled`, never restarted. No-op
+  // if absent.
+  stop: func(name: string);
+}

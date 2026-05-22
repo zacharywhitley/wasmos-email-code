@@ -1382,6 +1382,14 @@ async fn s6b_raw_shared_cross_actor() {
 
 // --- S12: control plane as a wasm actor (spike S12 / D5) ------------------
 
+/// A `girder:host/ctl` driver that does nothing — used where the gate exercises
+/// `on_child_exit` directly and no group is configured, so no host call fires.
+struct NoopDriver;
+impl girder_wasmtime::ControlDriver for NoopDriver {
+    fn restart(&self, _name: &str) {}
+    fn stop(&self, _name: &str) {}
+}
+
 /// D5a — the seam in isolation: a wasm **control-actor** (the `girder:control`
 /// world) makes the supervisor's restart-vs-escalate decision. This proves the
 /// S12 thesis at the smallest scope — *a wasm component returns a supervision
@@ -1399,9 +1407,14 @@ async fn c12_control_actor_decides() {
         .load_component(&wasm("control-actor", "control_actor"))
         .unwrap();
     // Policy limit = 2 (set through `init`, not baked host-side).
-    let mut ctrl = ControlActorInstance::spawn(&engine, &component, &[2])
-        .await
-        .unwrap();
+    let mut ctrl = ControlActorInstance::spawn(
+        &engine,
+        &component,
+        b"limit=2",
+        std::sync::Arc::new(NoopDriver),
+    )
+    .await
+    .unwrap();
 
     // restarts 1,2 → Restart (within the wasm policy limit).
     for r in 1..=2 {
@@ -1735,4 +1748,68 @@ async fn c12_wasm_supervisor_restart_decision() {
         ),
         "terminal Down still carries the real failure class"
     );
+}
+
+/// S12 #2b — the culmination: the control plane *acts*, not just advises. A wasm
+/// control-actor imports `girder:host/ctl` and, on a group member's failure,
+/// calls `host.restart(sibling)` to drive **one-for-all** supervision. The
+/// runtime stays flat one-for-one; the group topology lives entirely in the
+/// wasm policy. Proof: only `a` is ever crashed, yet healthy `b` and `c` are
+/// restarted — which can only happen if the control-actor drove the host.
+#[tokio::test(flavor = "multi_thread")]
+async fn c12_one_for_all_restarts_siblings() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    // The group membership is the control-actor's policy state, not the
+    // runtime's — the runtime has no notion of supervisor groups.
+    rt.set_control_actor(&wasm("control-actor", "control_actor"), b"group=a,b,c")
+        .await
+        .unwrap();
+
+    for n in ["a", "b", "c"] {
+        rt.spawn(spec(wasm("faulty-actor", "faulty_actor"), n, &[]))
+            .unwrap();
+    }
+    let mut amon = rt.monitor(&ActorName::new("a")).unwrap();
+    let mut bmon = rt.monitor(&ActorName::new("b")).unwrap();
+    let mut cmon = rt.monitor(&ActorName::new("c")).unwrap();
+
+    // All three serve.
+    for n in ["a", "b", "c"] {
+        assert_eq!(
+            rt.call(&ActorName::new(n), "m", b"ok".to_vec())
+                .await
+                .unwrap(),
+            b"ok"
+        );
+    }
+
+    // Crash only `a`. Its on_child_exit drives host.restart("b") + host.restart("c")
+    // and returns Restart for `a` → the whole group cycles.
+    let _ = rt.call(&ActorName::new("a"), "x", b"trap".to_vec()).await;
+
+    // The healthy siblings are restarted *because a died* — the one-for-all
+    // property, driven by the wasm control-actor calling girder:host.
+    for (who, mon) in [("b", &mut bmon), ("c", &mut cmon)] {
+        match timeout(SLOW, mon.recv()).await.unwrap().unwrap() {
+            MonitorEvent::Restarted { .. } => {}
+            e => panic!("sibling {who} must be restarted by one-for-all, got {e:?}"),
+        }
+    }
+    // `a` itself also restarts (from its own failure, within the limit).
+    match timeout(SLOW, amon.recv()).await.unwrap().unwrap() {
+        MonitorEvent::Restarted { .. } => {}
+        e => panic!("the failed member a must restart, got {e:?}"),
+    }
+
+    // The whole group serves again after the one-for-all restart.
+    for n in ["a", "b", "c"] {
+        assert_eq!(
+            timeout(SLOW, rt.call(&ActorName::new(n), "m", b"ok".to_vec()))
+                .await
+                .unwrap()
+                .unwrap(),
+            b"ok"
+        );
+    }
 }

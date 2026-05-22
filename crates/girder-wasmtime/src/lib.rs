@@ -76,16 +76,15 @@ pub mod bind_tvm {
     });
 }
 
-/// S12: generated bindings for `wit/control.wit`, world `control` — the
-/// supervision-**policy** component the supervisor consults (D5,
-/// docs/S12-control-plane-as-wasm-actor.md). The `types` interface is
-/// type-only (no host functions), so there is nothing to add to the linker;
-/// exports run async like every other world.
+/// S12: generated bindings for `wit-control/`, world `control` — the
+/// supervision-**policy** component the supervisor consults (D5), which since
+/// #2b also *imports* `girder:host/ctl` to drive mechanism (one-for-all). The
+/// exports run async (fiber); the host import is **sync** (it just calls a
+/// fast, non-blocking registry primitive via the [`ControlDriver`]).
 pub mod bind_control {
     wasmtime::component::bindgen!({
         world: "control",
-        path: "../../wit/control.wit",
-        imports: { default: async },
+        path: "../../wit-control",
         exports: { default: async },
         require_store_data_send: true,
     });
@@ -890,27 +889,61 @@ impl From<bind_control::girder::control::types::Decision> for ControlDecision {
     }
 }
 
-/// S12 (spike S12 / D5): one instantiated **control-actor** — the *cold*-path
-/// supervision policy running as a wasm component. The native supervisor
-/// consults it once per child failure (rare, so the boundary cost is cheap);
-/// the host keeps the *mechanism* — restart count, backoff, re-instantiation.
-/// The `control` world has no host imports, so the linker is empty and the
-/// store data is `()`. See docs/S12-control-plane-as-wasm-actor.md.
+/// S12 #2b: how a [`ControlActorInstance`] drives supervision mechanism when
+/// the wasm control-actor calls `girder:host/ctl` (e.g. one-for-all: restart a
+/// failed child's siblings). Implemented by the runtime (which owns the
+/// registry); the trait lives here so `girder-wasmtime` stays independent of
+/// `girder-runtime` (the crate dependency points this way). The methods are
+/// non-blocking (they wrap `restart_actor` / `stop_actor`), so the host import
+/// is a plain sync call — no fiber, no re-entrancy hazard.
+pub trait ControlDriver: Send + Sync {
+    fn restart(&self, name: &str);
+    fn stop(&self, name: &str);
+}
+
+/// Store data for a control-actor: the driver its `girder:host/ctl` imports
+/// call into.
+pub struct ControlHostState {
+    driver: Arc<dyn ControlDriver>,
+}
+
+impl bind_control::girder::host::ctl::Host for ControlHostState {
+    fn restart(&mut self, name: String) {
+        self.driver.restart(&name);
+    }
+    fn stop(&mut self, name: String) {
+        self.driver.stop(&name);
+    }
+}
+
+/// S12 (spike S12 / D5, #2b): one instantiated **control-actor** — the
+/// *cold*-path supervision policy running as a wasm component. The native
+/// supervisor consults it once per child failure (rare, so the boundary cost is
+/// cheap); the host keeps the *mechanism* — restart count, backoff,
+/// re-instantiation. Since #2b the control-actor may also *drive* the host
+/// (`girder:host/ctl`), routed to the runtime via the [`ControlDriver`]. See
+/// docs/S12-control-plane-as-wasm-actor.md.
 pub struct ControlActorInstance {
-    store: Store<()>,
+    store: Store<ControlHostState>,
     bindings: bind_control::Control,
 }
 
 impl ControlActorInstance {
     /// Instantiate + run `init` once (policy configuration; empty args = the
-    /// policy's built-in defaults).
+    /// policy's built-in defaults). `driver` backs the `girder:host/ctl`
+    /// imports the control-actor may call.
     pub async fn spawn(
         engine: &GirderEngine,
         component: &Component,
         init_args: &[u8],
+        driver: Arc<dyn ControlDriver>,
     ) -> wasmtime::Result<Self> {
-        let linker: Linker<()> = Linker::new(&engine.engine);
-        let mut store = Store::new(&engine.engine, ());
+        let mut linker: Linker<ControlHostState> = Linker::new(&engine.engine);
+        bind_control::girder::host::ctl::add_to_linker::<
+            _,
+            wasmtime::component::HasSelf<ControlHostState>,
+        >(&mut linker, |s| s)?;
+        let mut store = Store::new(&engine.engine, ControlHostState { driver });
         // The engine has epoch preemption on, so every store starts at
         // deadline 0 and would trap immediately. The control-actor is trusted,
         // tiny, cold-path policy code — we do *not* deadline-kill it; it simply

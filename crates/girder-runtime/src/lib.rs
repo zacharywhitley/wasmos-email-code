@@ -110,6 +110,22 @@ type RemoteMonitors = Arc<Mutex<HashMap<(u128, String), broadcast::Sender<Monito
 /// Aliased to keep the `Runtime` field within clippy's type-complexity budget.
 type ControlHandle = Arc<tokio::sync::Mutex<girder_wasmtime::ControlActorInstance>>;
 
+/// S12 #2b: routes a control-actor's `girder:host/ctl` calls to the runtime's
+/// registry primitives, so a wasm control-actor can *drive* mechanism (restart
+/// / stop a named actor) — the faithful `girder:host` inversion.
+struct RegistryDriver {
+    registry: Arc<Registry>,
+}
+
+impl girder_wasmtime::ControlDriver for RegistryDriver {
+    fn restart(&self, name: &str) {
+        self.registry.request_restart(&ActorName::new(name));
+    }
+    fn stop(&self, name: &str) {
+        self.registry.request_stop(&ActorName::new(name));
+    }
+}
+
 /// `WireMsg.message_type` for "subscribe me to this actor's `MonitorEvent`s"
 /// (`WireMsg.to` = the actor name). `@`-prefixed so it cannot collide with
 /// a guest message type (`ActorName`/types are opaque-by-convention).
@@ -950,13 +966,22 @@ impl Runtime {
     /// supervisor is a process", S12 D4); set it before `spawn`. `init_args`
     /// configures the policy (e.g. a restart-intensity limit).
     ///
-    /// Scope: this drives the component supervisor only (the SIR / tvm
-    /// supervisors keep the native path); single-node, control-plane-only.
+    /// Governs every supervisor flavor (component, SIR, tvm). Since #2b the
+    /// control-actor may also *drive* the host via `girder:host/ctl` (backed by
+    /// [`RegistryDriver`] → `restart_actor`/`stop_actor`), e.g. one-for-all.
+    /// Single-node, control-plane-only.
     pub async fn set_control_actor(&self, path: &str, init_args: &[u8]) -> wasmtime::Result<()> {
         let component = self.engine.load_component(path)?;
-        let inst =
-            girder_wasmtime::ControlActorInstance::spawn(&self.engine, &component, init_args)
-                .await?;
+        let driver: Arc<dyn girder_wasmtime::ControlDriver> = Arc::new(RegistryDriver {
+            registry: self.registry.clone(),
+        });
+        let inst = girder_wasmtime::ControlActorInstance::spawn(
+            &self.engine,
+            &component,
+            init_args,
+            driver,
+        )
+        .await?;
         *self.control.lock().unwrap() = Some(Arc::new(tokio::sync::Mutex::new(inst)));
         Ok(())
     }
