@@ -130,13 +130,27 @@ alike (gate `c12_control_governs_sir_supervisor` proves it on the
 non-component SIR path: native limit 50 but wasm policy limit 2 ⇒ `Down`
 after exactly 2 restarts).
 
+**Toward an *acting* control plane — the stop primitive (#2a).** The
+control plane so far only *advises* (decide restart/escalate). Letting it
+*act* — e.g. one-for-all, where one child's death restarts its *siblings*
+— needs a primitive the runtime never had: stopping/restarting an actor
+from *outside* its own supervisor (`FailureClass::SupervisorKilled` was
+defined but never produced). That foundation is now built:
+`Runtime::stop_actor(name)` cooperatively stops any actor (sets a
+per-binding stop flag in the registry + closes the mailbox; the
+supervisor maps the resulting completion to a terminal
+`SupervisorKilled`, never restarted). Works for every flavor; gate
+`c12_stop_actor_supervisor_killed`. This is the mechanism the deferred
+`girder:host` pass-through will expose so a wasm control-actor can *drive*
+it (#2b: one-for-all).
+
 **Scope, held honestly:** S12 is **single-node, control-plane-only**: the
 hot data plane (message routing, per-turn scheduling) never crosses the
 boundary, and `girder-core` / `girder-transport` are **untouched** (the
 seam lives in the runtime, like C1 node-scoping). The **C1 distributed
 track remains closed** (S11) — S12 is a different axis and does **not**
 reopen distribution. Remaining scoped follow-ups: the `girder:host`
-pass-through (the first increment where the control plane must *drive*
-mechanism — e.g. a one-for-all strategy that restarts siblings); live
+pass-through built on `stop_actor` (#2b — a wasm control-actor *drives*
+one-for-all: restart a failed child's siblings); live
 policy hot-swap. The standing operator-side gap is still **A1** (green CI
 on a real runner).
