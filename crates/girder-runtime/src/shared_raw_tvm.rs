@@ -12,15 +12,15 @@
 //! A negative guest sentinel (-1 alloc, -2 write, -3 read) is a graceful
 //! `CalleeFailed`; a trap is fatal and classified (§8.4).
 
-use crate::mailbox::{Mailbox, MailboxReceiver};
-use crate::registry::Registry;
-use crate::supervisor::should_escalate;
+use crate::mailbox::MailboxReceiver;
+use crate::registry::{signal as ctl, ControlSignal, Registry};
+use crate::supervisor::{rebind, should_escalate};
 use crate::ControlHandle;
 use girder_core::{ActorName, Budgets, CallError, IncarnationId, MonitorEvent, Termination};
 use girder_wasmtime::{
     classify_failure, ActorLimits, GirderEngine, SharedRawTvmActorInstance, SharedTvmHost,
 };
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -122,7 +122,7 @@ pub async fn supervise_shared_raw_tvm(
     next_incarnation: Arc<AtomicU64>,
     monitors: broadcast::Sender<MonitorEvent>,
     control: Option<ControlHandle>,
-    mut stop: Arc<AtomicBool>,
+    mut signal: ControlSignal,
     mut incarnation: IncarnationId,
     mut inbox: MailboxReceiver,
 ) {
@@ -144,20 +144,46 @@ pub async fn supervise_shared_raw_tvm(
         .await;
         match term {
             Termination::Completed => {
-                // S12 #2a: a closed mailbox completes the incarnation; the stop
-                // flag marks an external `stop_actor` as `SupervisorKilled`.
-                let reason = if stop.load(Ordering::SeqCst) {
-                    Termination::Failed(girder_core::FailureClass::SupervisorKilled)
-                } else {
-                    Termination::Completed
-                };
-                let _ = monitors.send(MonitorEvent::Down {
-                    name: name.clone(),
-                    incarnation,
-                    reason,
-                });
-                registry.unregister(&name);
-                return;
+                // S12 #2a/#2b: a closed mailbox completes the incarnation; the
+                // control signal says stop (terminal), restart (cycle), or a
+                // natural completion.
+                match signal.load(Ordering::SeqCst) {
+                    ctl::STOP => {
+                        let _ = monitors.send(MonitorEvent::Down {
+                            name: name.clone(),
+                            incarnation,
+                            reason: Termination::Failed(
+                                girder_core::FailureClass::SupervisorKilled,
+                            ),
+                        });
+                        registry.unregister(&name);
+                        return;
+                    }
+                    ctl::RESTART => {
+                        let old = incarnation;
+                        let (i, s, rx) = rebind(
+                            &registry,
+                            &next_incarnation,
+                            &monitors,
+                            &name,
+                            old,
+                            budgets.mailbox_capacity as usize,
+                        );
+                        incarnation = i;
+                        signal = s;
+                        inbox = rx;
+                        tracing::info!(actor = %name, ?old, new = ?incarnation, "shared-raw-tvm restart requested");
+                    }
+                    _ => {
+                        let _ = monitors.send(MonitorEvent::Down {
+                            name: name.clone(),
+                            incarnation,
+                            reason: Termination::Completed,
+                        });
+                        registry.unregister(&name);
+                        return;
+                    }
+                }
             }
             Termination::Failed(class) => {
                 restarts += 1;
@@ -174,17 +200,18 @@ pub async fn supervise_shared_raw_tvm(
                 let shift = restarts.min(8);
                 tokio::time::sleep(Duration::from_millis(10 * (1u64 << shift))).await;
                 let old = incarnation;
-                incarnation =
-                    IncarnationId(next_incarnation.fetch_add(1, Ordering::Relaxed) as u128);
-                let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
-                stop = registry.register(name.clone(), incarnation, mailbox);
+                let (i, s, rx) = rebind(
+                    &registry,
+                    &next_incarnation,
+                    &monitors,
+                    &name,
+                    old,
+                    budgets.mailbox_capacity as usize,
+                );
+                incarnation = i;
+                signal = s;
                 inbox = rx;
                 tracing::info!(actor = %name, ?old, new = ?incarnation, restarts, "shared-raw-tvm restarting ({class})");
-                let _ = monitors.send(MonitorEvent::Restarted {
-                    name: name.clone(),
-                    old,
-                    new: incarnation,
-                });
             }
         }
     }

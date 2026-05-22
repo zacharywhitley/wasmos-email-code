@@ -702,7 +702,7 @@ impl Runtime {
             .ok_or_else(|| wasmtime::Error::msg("unknown SharedRegionId"))?;
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
-        let stop = self.registry.register(name.clone(), incarnation, mailbox);
+        let signal = self.registry.register(name.clone(), incarnation, mailbox);
         let (mon_tx, _) = broadcast::channel(64);
         self.monitors
             .lock()
@@ -718,7 +718,7 @@ impl Runtime {
             self.next_incarnation.clone(),
             mon_tx,
             self.control.lock().unwrap().clone(),
-            stop,
+            signal,
             incarnation,
             rx,
         ));
@@ -740,7 +740,7 @@ impl Runtime {
         let module = self.engine.load_module(wat_path)?;
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
-        let stop = self.registry.register(name.clone(), incarnation, mailbox);
+        let signal = self.registry.register(name.clone(), incarnation, mailbox);
         let (mon_tx, _) = broadcast::channel(64);
         self.monitors
             .lock()
@@ -756,7 +756,7 @@ impl Runtime {
             self.next_incarnation.clone(),
             mon_tx,
             self.control.lock().unwrap().clone(),
-            stop,
+            signal,
             incarnation,
             rx,
         ));
@@ -779,7 +779,7 @@ impl Runtime {
         let module = self.engine.load_module(wat_path)?;
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
-        let stop = self.registry.register(name.clone(), incarnation, mailbox);
+        let signal = self.registry.register(name.clone(), incarnation, mailbox);
         let (mon_tx, _) = broadcast::channel(64);
         self.monitors
             .lock()
@@ -795,7 +795,7 @@ impl Runtime {
             self.next_incarnation.clone(),
             mon_tx,
             self.control.lock().unwrap().clone(),
-            stop,
+            signal,
             incarnation,
             rx,
         ));
@@ -823,7 +823,7 @@ impl Runtime {
         let module = self.engine.load_module(wat_path)?;
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
-        let stop = self.registry.register(name.clone(), incarnation, mailbox);
+        let signal = self.registry.register(name.clone(), incarnation, mailbox);
         let (mon_tx, _) = broadcast::channel(64);
         self.monitors
             .lock()
@@ -839,7 +839,7 @@ impl Runtime {
             self.next_incarnation.clone(),
             mon_tx,
             self.control.lock().unwrap().clone(),
-            stop,
+            signal,
             incarnation,
             rx,
         ));
@@ -884,7 +884,7 @@ impl Runtime {
         };
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(spec.budgets.mailbox_capacity as usize);
-        let stop = self
+        let signal = self
             .registry
             .register(spec.name.clone(), incarnation, mailbox);
 
@@ -913,7 +913,7 @@ impl Runtime {
             self.cap_table.clone(),
             self.tvm.clone(),
             control,
-            stop,
+            signal,
             incarnation,
             rx,
         ));
@@ -930,6 +930,16 @@ impl Runtime {
     /// dropped (§8.5). Works for every actor flavor (component, SIR, tvm).
     pub fn stop_actor(&self, name: &ActorName) -> bool {
         self.registry.request_stop(name)
+    }
+
+    /// S12 #2b: cooperatively **restart** an actor — cycle its incarnation (a
+    /// fresh `IncarnationId`, a `Restarted` event observed by monitors) without
+    /// terminating its supervisor. A deliberate restart, not a fault: it does
+    /// not count against the restart limit and applies no backoff. Returns
+    /// whether the actor was registered. This is the primitive the `girder:host`
+    /// pass-through (#2b) exposes so a wasm control-actor can drive one-for-all.
+    pub fn restart_actor(&self, name: &ActorName) -> bool {
+        self.registry.request_restart(name)
     }
 
     /// S12 (spike S12 / D5): install a wasm **control-actor** (the

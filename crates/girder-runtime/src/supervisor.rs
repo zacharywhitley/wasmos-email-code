@@ -6,7 +6,7 @@
 
 use crate::actor_loop::run_incarnation;
 use crate::mailbox::{Mailbox, MailboxReceiver};
-use crate::registry::Registry;
+use crate::registry::{signal as ctl, ControlSignal, Registry};
 use crate::ControlHandle;
 use girder_core::{
     ActorName, CapabilityMode, FailureClass, IncarnationId, MonitorEvent, SpawnSpec, Termination,
@@ -15,11 +15,35 @@ use girder_wasmtime::{
     ActorLimits, CapTable, ControlDecision, GirderEngine, IncResolver, RouteTx, RoutingCtx,
     SharedTvmHost,
 };
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast;
 use wasmtime::component::Component;
+
+/// S12 #2b: mint a fresh incarnation + mailbox for `name`, (re)register it
+/// (returning the new control signal), and emit `Restarted`. Shared by the
+/// failure-restart path and the external-restart cycle (`request_restart`) of
+/// every supervisor flavor. The caller owns backoff / restart-counting policy;
+/// this is just the rebind mechanism.
+pub(crate) fn rebind(
+    registry: &Registry,
+    next_incarnation: &AtomicU64,
+    monitors: &broadcast::Sender<MonitorEvent>,
+    name: &ActorName,
+    old: IncarnationId,
+    mailbox_capacity: usize,
+) -> (IncarnationId, ControlSignal, MailboxReceiver) {
+    let new = IncarnationId(next_incarnation.fetch_add(1, Ordering::Relaxed) as u128);
+    let (mailbox, rx) = Mailbox::new(mailbox_capacity);
+    let sig = registry.register(name.clone(), new, mailbox);
+    let _ = monitors.send(MonitorEvent::Restarted {
+        name: name.clone(),
+        old,
+        new,
+    });
+    (new, sig, rx)
+}
 
 /// S12 (spike S12 / D5): the restart-vs-escalate decision, shared by **every**
 /// supervisor flavor (component, SIR, the tvm paths). With a control-actor set,
@@ -67,11 +91,12 @@ pub async fn supervise(
     // by this wasm control-actor instead of the native restart limit. `None`
     // keeps the native path byte-for-byte.
     control: Option<ControlHandle>,
-    // S12 #2a: the stop flag for the current binding. `Runtime::stop_actor`
-    // sets it + closes the mailbox; a closed mailbox completes the incarnation,
-    // and this flag is what makes that completion a `SupervisorKilled` stop
-    // rather than a natural one. Re-minted on each restart.
-    mut stop: Arc<AtomicBool>,
+    // S12 #2a/#2b: the external-control signal for the current binding.
+    // `Runtime::stop_actor` / `restart_actor` set it + close the mailbox; a
+    // closed mailbox completes the incarnation, and this signal is what makes
+    // that completion a terminal stop, a restart cycle, or a natural one.
+    // Re-minted on each (re)bind.
+    mut signal: ControlSignal,
     mut incarnation: IncarnationId,
     mut inbox: MailboxReceiver,
 ) {
@@ -138,21 +163,47 @@ pub async fn supervise(
 
         match term {
             Termination::Completed => {
-                // S12 #2a: a closed mailbox completes the incarnation; the stop
-                // flag distinguishes an external `stop_actor` (SupervisorKilled,
-                // terminal — never restarted) from a natural completion.
-                let reason = if stop.load(Ordering::SeqCst) {
-                    Termination::Failed(girder_core::FailureClass::SupervisorKilled)
-                } else {
-                    Termination::Completed
-                };
-                let _ = monitors.send(MonitorEvent::Down {
-                    name: name.clone(),
-                    incarnation,
-                    reason,
-                });
-                registry.unregister(&name);
-                return;
+                // S12 #2a/#2b: a closed mailbox completes the incarnation; the
+                // control signal says whether that was an external stop
+                // (terminal SupervisorKilled), an external restart (cycle), or a
+                // natural completion.
+                match signal.load(Ordering::SeqCst) {
+                    ctl::STOP => {
+                        let _ = monitors.send(MonitorEvent::Down {
+                            name: name.clone(),
+                            incarnation,
+                            reason: Termination::Failed(FailureClass::SupervisorKilled),
+                        });
+                        registry.unregister(&name);
+                        return;
+                    }
+                    ctl::RESTART => {
+                        // Deliberate restart — not a fault: no backoff, no
+                        // restart-limit charge.
+                        let old = incarnation;
+                        let (i, s, rx) = rebind(
+                            &registry,
+                            &next_incarnation,
+                            &monitors,
+                            &name,
+                            old,
+                            spec.budgets.mailbox_capacity as usize,
+                        );
+                        incarnation = i;
+                        signal = s;
+                        inbox = rx;
+                        tracing::info!(actor = %name, ?old, new = ?incarnation, "restart requested");
+                    }
+                    _ => {
+                        let _ = monitors.send(MonitorEvent::Down {
+                            name: name.clone(),
+                            incarnation,
+                            reason: Termination::Completed,
+                        });
+                        registry.unregister(&name);
+                        return;
+                    }
+                }
             }
             Termination::Failed(class) => {
                 restarts += 1;
@@ -186,17 +237,18 @@ pub async fn supervise(
                 // messages are lost (§8.5). Rebinding the name makes old refs
                 // stale (§5.3).
                 let old = incarnation;
-                incarnation =
-                    IncarnationId(next_incarnation.fetch_add(1, Ordering::Relaxed) as u128);
-                let (mailbox, rx) = Mailbox::new(spec.budgets.mailbox_capacity as usize);
-                stop = registry.register(name.clone(), incarnation, mailbox);
+                let (i, s, rx) = rebind(
+                    &registry,
+                    &next_incarnation,
+                    &monitors,
+                    &name,
+                    old,
+                    spec.budgets.mailbox_capacity as usize,
+                );
+                incarnation = i;
+                signal = s;
                 inbox = rx;
                 tracing::info!(actor = %name, ?old, new = ?incarnation, restarts, "restarting ({class})");
-                let _ = monitors.send(MonitorEvent::Restarted {
-                    name: name.clone(),
-                    old,
-                    new: incarnation,
-                });
             }
         }
     }

@@ -1634,6 +1634,59 @@ async fn c12_stop_actor_supervisor_killed() {
     );
 }
 
+/// S12 #2b — the restart counterpart to stop, and the second primitive the
+/// `girder:host` pass-through will expose for one-for-all. An external restart
+/// *cycles* the incarnation (a `Restarted` event, fresh `IncarnationId`) without
+/// terminating the supervisor; it is a deliberate restart, not a fault.
+#[tokio::test(flavor = "multi_thread")]
+async fn c12_restart_actor_cycles_incarnation() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    rt.spawn(spec(wasm("echo-actor", "echo_actor"), "svc", &[]))
+        .unwrap();
+    let mut mon = rt.monitor(&ActorName::new("svc")).unwrap();
+
+    assert_eq!(
+        rt.call(&ActorName::new("svc"), "m", b"ping".to_vec())
+            .await
+            .unwrap(),
+        b"ping"
+    );
+    let old = rt.actor_ref(&ActorName::new("svc")).unwrap();
+
+    // External restart → a cycle (Restarted), not a Down.
+    assert!(
+        rt.restart_actor(&ActorName::new("svc")),
+        "restart_actor finds the live actor"
+    );
+    let (o, n) = match timeout(SLOW, mon.recv()).await.unwrap().unwrap() {
+        MonitorEvent::Restarted { old, new, .. } => (old, new),
+        e => panic!("expected Restarted, got {e:?}"),
+    };
+    assert_ne!(o, n, "a restart mints a new incarnation");
+    assert_eq!(
+        o, old.incarnation,
+        "the cycle starts from the live incarnation"
+    );
+
+    // The fresh incarnation serves.
+    assert_eq!(
+        timeout(
+            SLOW,
+            rt.call(&ActorName::new("svc"), "m", b"again".to_vec())
+        )
+        .await
+        .unwrap()
+        .unwrap(),
+        b"again"
+    );
+    // The pre-restart ref is stale, not retargeted (§5.3).
+    assert!(matches!(
+        rt.call_ref(&old, "m", b"x".to_vec()).await,
+        Err(CallError::StaleReference)
+    ));
+}
+
 /// D5b — the seam end to end: a wasm control-actor governs a *real* component
 /// supervisor's restart-vs-escalate decision. The proof is that the **native**
 /// restart limit is set absurdly high (1000) while the **wasm** policy limit is

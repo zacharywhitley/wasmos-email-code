@@ -4,18 +4,32 @@
 use crate::mailbox::{Mailbox, Outbox};
 use girder_core::{ActorName, ActorRef, IncarnationId, SendError};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// S12 #2a/#2b: a per-binding external-control signal the supervisor reads when
+/// its mailbox closes — *what kind* of external action ended the incarnation.
+pub mod signal {
+    /// Natural completion (no external control).
+    pub const NONE: u8 = 0;
+    /// External stop ([`super::Registry::request_stop`]): terminal
+    /// `SupervisorKilled`, never restarted.
+    pub const STOP: u8 = 1;
+    /// External restart ([`super::Registry::request_restart`]): cycle the
+    /// incarnation (deliberate, not a fault — no backoff, no restart-limit hit).
+    pub const RESTART: u8 = 2;
+}
+
+/// The supervisor holds a clone of its binding's signal cell so it can read the
+/// external-control signal *after* its mailbox closes (a closed mailbox surfaces
+/// as `Completed`, and the signal is what distinguishes stop / restart / a
+/// natural completion). Re-minted on each (re)bind.
+pub type ControlSignal = Arc<AtomicU8>;
 
 struct Entry {
     incarnation: IncarnationId,
     mailbox: Mailbox,
-    /// S12 #2a: set by [`Registry::request_stop`] to mark an external stop
-    /// (`Runtime::stop_actor`). The supervisor holds a clone of this flag (from
-    /// [`Registry::register`]) so it can still read it *after* its mailbox is
-    /// closed — a closed mailbox surfaces as `Completed`, and the flag is what
-    /// distinguishes a stop (`SupervisorKilled`) from a natural completion.
-    stop: Arc<AtomicBool>,
+    signal: ControlSignal,
 }
 
 #[derive(Default)]
@@ -25,25 +39,25 @@ pub struct Registry {
 
 impl Registry {
     /// Bind (or rebind) a name to a live incarnation + mailbox. Returns a fresh
-    /// stop flag for *this* binding (S12 #2a): the supervisor holds it to read
-    /// the stop intent after its mailbox closes. A rebind (restart) mints a new
-    /// flag, so a restarted actor starts un-stopped.
+    /// control signal for *this* binding (S12 #2a/#2b): the supervisor holds it
+    /// to read external stop/restart intent after its mailbox closes. A rebind
+    /// mints a new signal, so a restarted actor starts clean.
     pub fn register(
         &self,
         name: ActorName,
         incarnation: IncarnationId,
         mailbox: Mailbox,
-    ) -> Arc<AtomicBool> {
-        let stop = Arc::new(AtomicBool::new(false));
+    ) -> ControlSignal {
+        let sig: ControlSignal = Arc::new(AtomicU8::new(signal::NONE));
         self.inner.lock().unwrap().insert(
             name,
             Entry {
                 incarnation,
                 mailbox,
-                stop: stop.clone(),
+                signal: sig.clone(),
             },
         );
-        stop
+        sig
     }
 
     /// Remove a name binding (actor terminated for good, §8).
@@ -51,16 +65,30 @@ impl Registry {
         self.inner.lock().unwrap().remove(name);
     }
 
-    /// S12 #2a: request an external stop of `name`. Sets the binding's stop flag
-    /// (so its supervisor reports `SupervisorKilled`) and removes the binding —
-    /// dropping the mailbox sender, so an idle actor's `recv()` returns `None`
-    /// and the incarnation ends. Returns whether a binding was present.
-    /// Cooperative: an actor mid-turn stops after the current turn returns.
+    /// S12 #2a: request an external **stop** of `name`. Sets the binding's
+    /// signal to `STOP` (so its supervisor reports `SupervisorKilled`, terminal)
+    /// and removes the binding — dropping the mailbox sender, so an idle actor's
+    /// `recv()` returns `None` and the incarnation ends. Returns whether a
+    /// binding was present. Cooperative: an actor mid-turn stops after the
+    /// current turn returns.
     pub fn request_stop(&self, name: &ActorName) -> bool {
+        self.signal_and_close(name, signal::STOP)
+    }
+
+    /// S12 #2b: request an external **restart** of `name` — same close-the-
+    /// mailbox mechanism as stop, but the supervisor *cycles* the incarnation
+    /// (new `IncarnationId`, `Restarted` event) instead of terminating. A
+    /// deliberate restart, not a fault: no backoff, no restart-limit charge.
+    pub fn request_restart(&self, name: &ActorName) -> bool {
+        self.signal_and_close(name, signal::RESTART)
+    }
+
+    /// Set a binding's control signal and close its mailbox (drop the sender).
+    fn signal_and_close(&self, name: &ActorName, sig: u8) -> bool {
         let mut g = self.inner.lock().unwrap();
         match g.get(name) {
             Some(e) => {
-                e.stop.store(true, Ordering::SeqCst);
+                e.signal.store(sig, Ordering::SeqCst);
                 g.remove(name);
                 true
             }
