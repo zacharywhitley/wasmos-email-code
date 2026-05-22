@@ -1,4 +1,4 @@
-# S12 — control plane as a wasm actor (D5 BUILT & gated; broader plane scoped)
+# S12 — control plane as a wasm actor (BUILT & gated, incl. the acting control plane)
 
 A **new** design spike, not one of the pre-existing `IMPLEMENTATION.md`
 rows. It was surfaced by the sibling **`~/git/webassembly-component-orchestration`**
@@ -7,11 +7,12 @@ and reduces the native host to a tiny capability pass-through
 (`compose:host` = `runner`/`invoker`/`runtime-info`). The question: can
 girder follow the same design — implement the runtime in wasm and make
 the native host a lightweight pass-through? Like S4–S11 this began as a
-**decision and a scoped plan**; the smallest gated increment (**D5**) is
-now **built**: a wasm control-actor governs the component supervisor's
-restart-vs-escalate decision while the data plane stays entirely native.
-The broader control plane (placement, membership; the `girder:host`
-pass-through) remains scoped follow-up. Section refs (§) → `DESIGN.md`.
+**decision and a scoped plan**; it is now **built**, in two arcs: **D5** —
+a wasm control-actor *advises* (governs restart-vs-escalate, class-aware,
+across all supervisor flavors); and **#2a/#2b** — the control plane *acts*
+(external `stop_actor`/`restart_actor`, then the **`girder:host`**
+pass-through so a wasm control-actor *drives* **one-for-all**). Throughout,
+the hot data plane stays entirely native. Section refs (§) → `DESIGN.md`.
 
 ## The reframing: control-plane-in-wasm ≠ runtime-in-wasm
 
@@ -76,10 +77,11 @@ wasm actor** — *without* touching the data plane. Nothing more.
 
 ## Status
 
-**RESOLVED → D5 BUILT & gated; the broader control plane stays scoped
-follow-up.** The reframing (D1) and the decisive frequency line (D2) are
-banked, and the smallest increment (D5) is implemented exactly as
-planned, in three gated steps:
+**RESOLVED → BUILT & gated, including the *acting* control plane.** The
+reframing (D1) and the decisive frequency line (D2) are banked; the
+advising control plane (D5) and the acting control plane (#2a/#2b) are
+implemented and gated (seven `c12_*` gates). D5 landed in three gated
+steps:
 
 - **D5a** (`feat(s12/d5a)`) — `wit/control.wit` (world `control`:
   `on-child-exit(child-exit{name, failure, restarts}) -> decision`),
@@ -130,27 +132,45 @@ alike (gate `c12_control_governs_sir_supervisor` proves it on the
 non-component SIR path: native limit 50 but wasm policy limit 2 ⇒ `Down`
 after exactly 2 restarts).
 
-**Toward an *acting* control plane — the stop primitive (#2a).** The
-control plane so far only *advises* (decide restart/escalate). Letting it
-*act* — e.g. one-for-all, where one child's death restarts its *siblings*
-— needs a primitive the runtime never had: stopping/restarting an actor
-from *outside* its own supervisor (`FailureClass::SupervisorKilled` was
-defined but never produced). That foundation is now built:
-`Runtime::stop_actor(name)` cooperatively stops any actor (sets a
-per-binding stop flag in the registry + closes the mailbox; the
-supervisor maps the resulting completion to a terminal
-`SupervisorKilled`, never restarted). Works for every flavor; gate
-`c12_stop_actor_supervisor_killed`. This is the mechanism the deferred
-`girder:host` pass-through will expose so a wasm control-actor can *drive*
-it (#2b: one-for-all).
+**The control plane *acts* — external control + `girder:host` (#2a/#2b).**
+Until now the control plane only *advised* (decide restart/escalate).
+Letting it *act* needed a primitive the runtime never had: stopping or
+restarting an actor from *outside* its own supervisor
+(`FailureClass::SupervisorKilled` was defined but never produced). Built
+in two steps, then the inversion:
+
+- **#2a** `Runtime::stop_actor(name)` — cooperative terminal stop
+  (per-binding stop flag in the registry + mailbox close → the supervisor
+  maps the completion to a non-restartable `SupervisorKilled`); all
+  flavors; gate `c12_stop_actor_supervisor_killed`. **#2b-i**
+  `Runtime::restart_actor(name)` — cycle an incarnation (deliberate, no
+  backoff / limit charge), via a generalized registry *signal*
+  (none/stop/restart) and a shared `rebind` helper; gate
+  `c12_restart_actor_cycles_incarnation`.
+- **#2b-ii** the **`girder:host` pass-through** (`wit-control/`, interface
+  `ctl.restart`/`ctl.stop`): the control-actor now *imports* it and
+  *calls* it. The host impl routes through a `ControlDriver` to
+  `restart_actor`/`stop_actor` (a **sync** import — a fast, non-blocking
+  registry call, so no fiber and no re-entrancy hazard while a supervisor
+  holds the control lock). Gate `c12_one_for_all_restarts_siblings`: a
+  control-actor configured with group `{a,b,c}`; crashing **only `a`**
+  restarts healthy `b` and `c` too — provable only if the wasm
+  control-actor drove the host. The **group topology lives in the wasm
+  policy**; the runtime stays flat one-for-one — the strongest statement
+  of S12 (supervision *topology* in wasm).
+
+**On the D3 finding, revisited.** D5 showed `girder:host` wasn't needed to
+*decide*; the finding still stands that one-for-all could be expressed by
+a richer *return value* without the import. The faithful **inversion**
+(the control-actor *calls* `girder:host`) was chosen deliberately for #2b,
+realizing the second WIT world D3/D4 envisioned — value (the true
+"control plane drives mechanism") over minimalism, an explicit call.
 
 **Scope, held honestly:** S12 is **single-node, control-plane-only**: the
 hot data plane (message routing, per-turn scheduling) never crosses the
 boundary, and `girder-core` / `girder-transport` are **untouched** (the
 seam lives in the runtime, like C1 node-scoping). The **C1 distributed
 track remains closed** (S11) — S12 is a different axis and does **not**
-reopen distribution. Remaining scoped follow-ups: the `girder:host`
-pass-through built on `stop_actor` (#2b — a wasm control-actor *drives*
-one-for-all: restart a failed child's siblings); live
-policy hot-swap. The standing operator-side gap is still **A1** (green CI
-on a real runner).
+reopen distribution. Remaining scoped follow-ups: rest-for-one and other
+strategies on the same `girder:host` seam; live policy hot-swap. The
+standing operator-side gap is still **A1** (green CI on a real runner).
