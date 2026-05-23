@@ -89,22 +89,70 @@ host into a typed pass-through it drew the line a browser backend would
 need anyway. This is the strongest reason the port is *conceivable* at
 all rather than a from-scratch rewrite.
 
+## The browser substrate: `@tegmentum/wasi-polyfill`
+
+The #2 path needs a browser-side WASI host + component loader + capability
+gate. That substrate already exists in-org: **`@tegmentum/wasi-polyfill`**
+(`~/git/wasi-polyfill`, MIT, `0.1.0`) — the sibling of `tvm-wasm` (which
+girder already path-deps), so the upgrade-cadence coupling is an
+*established, accepted* pattern (§11 / `tvm-wasm` precedent), not a new
+risk. It is the chosen browser **target** (user direction). What it
+provides, all built (WASIp1/p2/p3 "complete", 77 test files):
+
+- **Runtime component loading** — `RuntimeBindgen` / `ComponentLoader`
+  transpile a component to JS + core wasm *at runtime* via jco's browser
+  build and instantiate from `.wasm` bytes or a URL. This **is** D3's jco
+  step, wrapped and productized — girder's actor and control components
+  load with no pre-transpile build step.
+- **The WASI imports actors need** — the §11 amendment lets `girder:actor`
+  worlds import `wasi:*` as typed capabilities; the polyfill *provides*
+  exactly those (`random`, `clocks`, `io`, `cli`, `filesystem`, `sockets`,
+  `http`, …) as the `imports` for `WebAssembly.instantiate`.
+- **A capability policy engine** — `createPolicy({defaultAllow, allow,
+  deny, …})`, `Safe`/`Cli`/`DenyAll` presets. This is structurally
+  girder's §9 `CapabilityMode` (Unmanaged/Managed) on the browser side —
+  the same allow-by-grant discipline, same shape.
+- **`wasi:threads` over Web Workers** — the exact plumbing D4's
+  *worker-per-shard* model needs (`terminate()` as the kill primitive).
+- **A WebSocket socket gateway** (`ws-gateway`) + native WebSocket — the
+  browser-reachable transport D5's #3 edge node needs (tunnels TCP/UDP, or
+  speak the wire directly).
+- **A deterministic test harness** — seeded random + virtual clocks. This
+  directly answers §11.1: importing `wasi:random`/`wasi:clocks`
+  reintroduces nondeterminism, and the harness makes a browser gate
+  deterministic *anyway* — so `c13_*` gates can be reproducible despite
+  WASI imports.
+
+**The precise division of labour.** The polyfill is WASI + browser-host
+interfaces + a generic component loader + a capability framework. It does
+**not** know about `girder:host` / `girder:control` (those are girder's
+own WIT, not `wasi:*`). But its **plugin / import-provider** architecture
+(`registerPlugin`, the returned `imports` map) is exactly where they are
+registered — as custom plugins alongside the `wasi:*` ones, governed by
+the **same** policy engine. So a browser girder is: **the polyfill** (WASI
+host + loader + policy + workers + WebSocket) **+ girder's runtime-plane in
+JS/TS** (scheduler, mailboxes, supervision mechanism, the `girder:host`/
+`girder:control`/`girder:actor` plugins) **+ `girder-core`'s vocabulary,
+compiled to wasm32 or mirrored in TS.** The polyfill is the substrate; the
+girder runtime-plane is the layer on top.
+
 ## Decisions
 
 | # | Decision | Rationale |
 |---|---|---|
 | **D1** | **"girder in the browser" ≠ "girder compiled to wasm." Nesting the native host inside the browser is an anti-goal — it is impossible, not just costly.** The browser sandbox forbids the native codegen Cranelift needs, and the browser is already a wasm host; a second engine cannot live inside it. | Same irreducible finding as S12-D1 from the other side: only a native runtime can own an engine. In the browser, the *browser* is that native runtime — so girder cannot *be* the engine there; it can only *use* the browser's engine (#2) or *talk to* a native one (#3). |
-| **D2** | **Three readings, ranked by surgery and §2.3-honesty. Recommend #3 first (edge node), #2 second (browser-as-engine), reject #1 (nest the host).** #3 is a transport addition; #2 is a whole new runtime backend; #1 is out of model. | Match effort to value and to the existing discipline (smallest gated increment). #3 makes girder *reachable* from the browser with `girder-core`/runtime untouched; #2 makes girder *run* in the browser and is a milestone, not an increment — it earns its own follow-on spike before any code. |
-| **D3** | **The S12 `girder:host` seam is the template for #2.** A browser backend re-implements `girder:host` in JS/TS over `WebAssembly` + the event loop; `girder:control` and the `girder:actor` components port via `jco` unchanged. The runtime plane (scheduler/mailbox/supervision mechanism/instantiation) is rewritten against browser primitives behind `girder-core`. | The control plane is already wasm and substrate-agnostic by construction (S12). Reusing the seam means a browser port inherits the supervision *policy* for free and only re-homes *mechanism* — exactly the mechanism/policy split S12-D1 drew. |
-| **D4** | **Preemption degrades, stated honestly. The browser has no engine-owned epoch preemption; the only kill primitive is `Worker.terminate()` (coarse, whole-worker).** Two execution models, each with explicit trade-offs: **(a) per-actor/per-shard Web Worker** — `terminate()` becomes the trap/kill mechanism (process-like isolation, coarse, no fair time-slicing within a worker); **(b) single-context cooperative** — `girder-wasmtime`'s *existing* epoch-OFF "fairness counterfactual" (`lib.rs:822`) made permanent, which **loses §7.4 fairness** but is already a designed-for mode. | This is the deep finding. Girder's §2.3/§7.4 preemption guarantee cannot survive the browser as-is; pretending otherwise would be dishonest. Notably the design *already contains* the degraded model — the cooperative mode exists as the fairness counterfactual — so a single-context browser backend is that mode promoted, not a new invention. A worker-per-shard backend trades fairness for `terminate()`-based isolation. The choice is real and must be made explicitly, not defaulted. |
-| **D5** | **Smallest gated increment, IF greenlit: the #3 edge node — a browser-reachable transport speaking the *existing* `girder-transport` `Envelope` framing.** A WebTransport (or WebSocket) endpoint that reuses the phase-2/3 framing/demux byte-for-byte; the native runtime is untouched. **Gate shape** (e.g. `c13_browser_node_request_reply`): a WebTransport client (a headless/node stand-in is acceptable for CI determinism) sends a request to a native node and receives the reply over the existing wire; `girder-core`/runtime/`girder-wasmtime` byte-for-byte untouched. #2 (browser-as-engine) follows **only** if separately greenlit, behind its own spike. | Same gate shape as every S-series increment, and it lands the value (girder reachable from a browser tab) at the cost of a transport variant — mirroring exactly how S7 added QUIC as a third `PeerLink` behind the same `Envelope`. It proves the cheap, honest reading end-to-end while #2's far larger executor rewrite stays gated behind a decision. |
+| **D2** | **Three readings, ranked by surgery and §2.3-honesty. Recommend #3 first (edge node), #2 second (browser-as-engine), reject #1 (nest the host).** #3 is a transport addition; #2 is a whole new runtime backend; #1 is out of model. | Match effort to value and to the existing discipline (smallest gated increment). #3 makes girder *reachable* from the browser with `girder-core`/runtime untouched; #2 makes girder *run* in the browser and is a milestone, not an increment — it earns its own follow-on spike before any code. **The polyfill (D6) materially de-risks #2** — it supplies the WASI host, the component loader, the capability policy, the worker plumbing, and a transport, so #2 is no longer a *from-scratch* runtime backend, only the girder runtime-plane on top of it. |
+| **D3** | **The S12 `girder:host` seam is the template for #2.** A browser backend re-implements `girder:host` (and registers `girder:control` + `girder:actor/host`) as **plugins on `@tegmentum/wasi-polyfill`** (D6) — its plugin/import-provider framework + event loop, *not* raw `WebAssembly` glue; `girder:control` and the `girder:actor` components load via the polyfill's `RuntimeBindgen` (jco) unchanged. The runtime plane (scheduler/mailbox/supervision mechanism/instantiation) is rewritten in JS/TS behind `girder-core`. | The control plane is already wasm and substrate-agnostic by construction (S12). Reusing the seam means a browser port inherits the supervision *policy* for free and only re-homes *mechanism* — exactly the mechanism/policy split S12-D1 drew. The polyfill turns "re-implement the host over `WebAssembly`" into "register three plugins," because girder's host capabilities and the polyfill's plugin model are the *same* allow-by-grant shape (§9 ≈ the polyfill policy engine). |
+| **D4** | **Preemption degrades, stated honestly. The browser has no engine-owned epoch preemption; the only kill primitive is `Worker.terminate()` (coarse, whole-worker).** Two execution models, each with explicit trade-offs: **(a) per-actor/per-shard Web Worker** — `terminate()` becomes the trap/kill mechanism (process-like isolation, coarse, no fair time-slicing within a worker), built on the polyfill's `wasi:threads`/Web-Worker plumbing (D6); **(b) single-context cooperative** — `girder-wasmtime`'s *existing* epoch-OFF "fairness counterfactual" (`lib.rs:822`) made permanent, which **loses §7.4 fairness** but is already a designed-for mode. | This is the deep finding, and the polyfill does **not** change it — it supplies the worker plumbing for (a) but cannot give the browser engine-owned preemption. Girder's §2.3/§7.4 guarantee cannot survive the browser as-is; pretending otherwise would be dishonest. Notably the design *already contains* the degraded model — the cooperative mode exists as the fairness counterfactual — so a single-context browser backend is that mode promoted, not a new invention. The choice is real and must be made explicitly, not defaulted. |
+| **D5** | **Smallest gated increment, IF greenlit: the #3 edge node — a browser-reachable transport speaking the *existing* `girder-transport` `Envelope` framing.** A WebTransport (or the polyfill's WebSocket / `ws-gateway`, D6) endpoint that reuses the phase-2/3 framing/demux byte-for-byte; the native runtime is untouched. **Gate shape** (e.g. `c13_browser_node_request_reply`): a WebTransport/WebSocket client (a headless/node stand-in is acceptable for CI determinism — the polyfill's deterministic harness keeps it reproducible) sends a request to a native node and receives the reply over the existing wire; `girder-core`/runtime/`girder-wasmtime` byte-for-byte untouched. #2 (browser-as-engine) follows **only** if separately greenlit, behind its own spike. | Same gate shape as every S-series increment, and it lands the value (girder reachable from a browser tab) at the cost of a transport variant — mirroring exactly how S7 added QUIC as a third `PeerLink` behind the same `Envelope`. It proves the cheap, honest reading end-to-end while #2's far larger executor rewrite stays gated behind a decision. |
+| **D6** | **The browser execution substrate is `@tegmentum/wasi-polyfill` (user direction), not a hand-rolled WASI host.** It provides the WASI imports (`wasi:*` typed capabilities, §11), runtime component loading (`RuntimeBindgen` = jco, D3), a capability policy engine (≈ §9 `CapabilityMode`), `wasi:threads`/Web Workers (D4a), a WebSocket/`ws-gateway` transport (D5/#3), and a deterministic test harness (≈ §11.1, makes `c13_*` gates reproducible). `girder:host`/`girder:control`/`girder:actor/host` are registered as **custom plugins** on it. | Sibling tegmentum repo, like `tvm-wasm` (which girder already path-deps) — the upgrade-cadence coupling is the *same accepted pattern* (§11), not new risk. Reusing a built, tested (77 test files), in-org substrate beats re-implementing WASI for the browser, and its plugin/policy architecture is already the girder host-capability discipline in TS. **Honest caveat:** it is `0.1.0` (early) and does not know `girder:*` WIT — those are net-new plugins girder writes. |
 
 ## Deliberate omissions (deferred / anti-goal — explicit)
 
 | Item | Status | Why |
 |---|---|---|
 | **Nesting the native host (Wasmtime + Tokio) inside the browser** | Anti-goal / impossible (D1) | Sandbox forbids Cranelift's native codegen; the browser is already a wasm host. No engine-in-engine. |
-| **The full browser-as-engine executor (#2) in one step** | Deferred (D2/D5) | A new runtime backend + worker-scheduler design + the `jco` toolchain — a milestone, not an increment. Needs its own spike before any code. |
+| **The full browser-as-engine executor (#2) in one step** | Deferred (D2/D5) | The girder runtime-plane (scheduler/mailbox/supervision) on top of the polyfill + the `girder:*` plugins — a milestone, not an increment, even with the substrate (D6) supplied. Needs its own spike before any code. |
 | **Engine-fair epoch preemption in the browser** | Not achievable (D4) | No browser primitive preempts running wasm; degrade explicitly to `Worker.terminate()` (coarse) or cooperative (no fairness). |
 | **Transparent location independence** (a browser actor and a native actor indistinguishable, silently re-addressed) | Anti-goal-adjacent | §2.3 / §5.3, exactly as S10/S11 held the line. A browser node is an *explicit* node; refs to a gone actor stay `StaleReference`, never silently rebound. |
 | **The data plane in the browser** (SIR / tvm-wasm zero-copy, >4 GB, shared native regions) | Out of scope for v1 | wasm32 in the browser caps linear memory at 4 GB and has no shared *native* regions; the §19.2 data-plane substrate does not cross. The browser path is control-plane/messaging first. |
@@ -114,13 +162,16 @@ all rather than a from-scratch rewrite.
 
 **OPEN — analysis & scoped plan banked; not greenlit to build.** The
 substrate verdict (D1) and the degraded-preemption finding (D4) are firm
-conclusions; the three readings (D2), the S12-seam template (D3), and the
-smallest gated increment (D5) are recorded but **no code is written**.
-The honest headline: *as it stands girder cannot run in the browser,
-because it is a Wasmtime+Tokio host and neither runs there; a browser
-girder is either a new executor backend against the browser's own engine
-(#2, large) or a thin edge node over a browser-reachable transport (#3,
-cheap) — and S12's `girder:host` seam is what makes #2 a port rather than
-a rewrite.* When/if greenlit, D5 (the #3 edge node) is the first gated
-step; #2 earns its own follow-on spike first. The standing operator-side
-gap is still **A1** (green CI on a real runner).
+conclusions; the three readings (D2), the S12-seam template (D3), the
+smallest gated increment (D5), and **the chosen browser target —
+`@tegmentum/wasi-polyfill` (D6)** — are recorded but **no code is
+written**. The honest headline: *as it stands girder cannot run in the
+browser, because it is a Wasmtime+Tokio host and neither runs there; a
+browser girder is either a new runtime-plane atop `@tegmentum/wasi-polyfill`
+(the browser's own engine + a built WASI host/loader/policy substrate —
+#2, large but de-risked) or a thin edge node over the polyfill's WebSocket
+transport (#3, cheap) — and S12's `girder:host` seam is what makes #2 a
+port (three plugins) rather than a rewrite.* When/if greenlit, D5 (the #3
+edge node) is the first gated step; #2 earns its own follow-on spike
+first. The standing operator-side gap is still **A1** (green CI on a real
+runner).
