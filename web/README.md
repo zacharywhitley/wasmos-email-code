@@ -7,7 +7,7 @@ runtime-plane in TS on top. This is the **#2 browser-as-engine** path — the
 native Wasmtime+Tokio runtime cannot run in the browser (D1), so the browser's
 own engine + the polyfill substrate replace it.
 
-## Status — Tier C + Tier W + Tier A, twenty-one gates green
+## Status — Tier C + Tier W + Tier A (complete), twenty-two gates green
 
 All gates load `girder:actor` components in headless Chromium via the polyfill's
 `RuntimeBindgen` (jco transpiling **in the browser**). Tier C (D4): cooperative,
@@ -121,14 +121,18 @@ the kill primitive, for the unbounded.
   past the deadline — threaded into the component's core via **jco's
   `instantiateCore` seam** (`instantiate(getCoreModule, imports, instantiateCore)`).
   No worker, no JSPI, no cooperation.
+- **`c13_tier_a_component_fair`** (`tests/tier-a-component-fair.spec.ts`, Tier A —
+  complete) — component mid-turn **fairness + kill via JSPI**. The `spin-fair`
+  component is **selectively instrumented** (`scripts/instrument-fair.mjs` keeps the
+  yield only in `handle` and neutralizes it in the non-promising ABI plumbing by
+  swapping `call $log_execution` → `drop`, an identical stack effect), so its loop
+  suspends to the event loop each iteration (mid-turn fairness, multiple suspending
+  yields) and is killed at a yield past the deadline. Tier A is now complete for
+  components: both sync kill and JSPI fairness+kill.
 
-Deferred (the now-narrowed remainder):
-
-- mid-turn *fairness* for components (the kill above is sync). True yielding needs
-  JSPI, but `--log-execution` instruments the ABI plumbing (init/realloc/post-return)
-  too, and those aren't promising — so it needs *selective* instrumentation (only
-  `handle` + its callees). The kill (runaway protection, the §18 invariant) works;
-  mid-turn fairness for components is the remaining nuance.
+All three D4 tiers (C cooperative, W worker-isolated, A shared-context-preemptive
+incl. automatic instrumentation of core modules **and** components) are built and
+gated. The §18 no-starvation invariant holds at every tier in the browser.
 
 ## Run
 

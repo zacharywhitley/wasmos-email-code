@@ -8,7 +8,7 @@ import { createGirderHost } from './host'
 import { BrowserRuntime } from './runtime'
 import { WorkerActor } from './tier-w'
 import { runAutoInstrumented } from './auto-instrument'
-import { runAutoComponent } from './auto-component'
+import { runAutoComponent, runAutoComponentFair } from './auto-component'
 
 // Mirrors wit/actor.wit girder:actor/types `message` as jco lowers it.
 interface Message {
@@ -434,6 +434,15 @@ async function tierAAutoComponent(): Promise<Record<string, unknown>> {
   return { ok: r.killed && r.checks > 1, killed: r.killed, checks: r.checks }
 }
 
+// Tier A — component mid-turn FAIRNESS + kill via JSPI (the final residual). The
+// `spin-fair` component was selectively instrumented (only `handle` suspends), so
+// its loop yields to the event loop each iteration (mid-turn fairness) and is
+// killable at a yield past the deadline — for a real component, shared context.
+async function tierAComponentFair(): Promise<Record<string, unknown>> {
+  const r = await runAutoComponentFair(80)
+  return { ok: r.killed && r.yields > 1, killed: r.killed, yields: r.yields }
+}
+
 async function main(): Promise<void> {
   const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
     ['actor_turn', actorTurn],
@@ -457,6 +466,7 @@ async function main(): Promise<void> {
     ['tier_a_kill', tierAKill],
     ['tier_a_auto', tierAAuto],
     ['tier_a_auto_component', tierAAutoComponent],
+    ['tier_a_component_fair', tierAComponentFair],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   for (const [name, fn] of scenarios) {

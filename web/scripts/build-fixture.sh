@@ -28,3 +28,18 @@ jco transpile ../fixtures/spin-actor/target/wasm32-unknown-unknown/release/spin_
 mv public/auto/spin.js src/auto/spin.js
 wasm-opt --log-execution public/auto/spin.core.wasm -o public/auto/spin.core.wasm --enable-bulk-memory
 echo "refreshed src/auto/spin.js + web/public/auto/spin.core.wasm (instrumented)"
+
+# Tier A (component mid-turn FAIRNESS): JSPI glue (promising handle) + a core
+# SELECTIVELY instrumented so only `handle` suspends (instrument-fair.mjs neutralizes
+# yields in the non-promising ABI plumbing). Needs jco + wasm-opt + wasm-tools.
+tmp=$(mktemp -d)
+jco transpile ../fixtures/spin-actor/target/wasm32-unknown-unknown/release/spin_actor.wasm \
+  -o "$tmp" --name spin-fair --instantiation async --async-mode jspi --async-exports handle \
+  --no-nodejs-compat --no-typescript
+mv "$tmp/spin-fair.js" src/auto/spin-fair.js
+wasm-opt --log-execution "$tmp/spin-fair.core.wasm" -o "$tmp/inst.wasm" --enable-bulk-memory
+wasm-tools print "$tmp/inst.wasm" -o "$tmp/inst.wat"
+node scripts/instrument-fair.mjs "$tmp/inst.wat" "$tmp/fair.wat"
+wasm-tools parse "$tmp/fair.wat" -o public/auto/spin-fair.core.wasm
+rm -rf "$tmp"
+echo "refreshed src/auto/spin-fair.js + web/public/auto/spin-fair.core.wasm (selectively instrumented)"
