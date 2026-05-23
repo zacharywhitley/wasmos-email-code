@@ -34,7 +34,7 @@ pub(crate) fn rebind(
     old: IncarnationId,
     mailbox_capacity: usize,
 ) -> (IncarnationId, ControlSignal, MailboxReceiver) {
-    let new = IncarnationId(next_incarnation.fetch_add(1, Ordering::Relaxed) as u128);
+    let new = crate::mint_incarnation(next_incarnation);
     let (mailbox, rx) = Mailbox::new(mailbox_capacity);
     let sig = registry.register(name.clone(), new, mailbox);
     let _ = monitors.send(MonitorEvent::Restarted {

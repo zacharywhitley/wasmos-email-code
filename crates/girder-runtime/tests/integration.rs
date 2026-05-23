@@ -2008,3 +2008,44 @@ async fn c12_proactive_tick_restart() {
     }
     assert!(served, "svc serves once the proactive timer is swapped off");
 }
+
+// --- B3: opaque incarnations on spawn *and* restart (§5.2) ----------------
+
+/// B3 — every `IncarnationId` is opaque/non-sequential, not just the first.
+/// `fresh_incarnation` always ran the counter through `splitmix64`, but the
+/// restart path used a plain counter cast — so restarted actors got sequential
+/// ids (high word zero). Both now share `mint_incarnation`. The high 64 bits
+/// being non-zero is the tell: a plain `counter as u128` leaves them zero.
+#[tokio::test(flavor = "multi_thread")]
+async fn b3_restart_incarnation_is_opaque() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    let mut s = spec(wasm("faulty-actor", "faulty_actor"), "f", &[]);
+    s.budgets.restart_limit = 2;
+    rt.spawn(s).unwrap();
+    let mut mon = rt.monitor(&ActorName::new("f")).unwrap();
+
+    let spawned = rt.actor_ref(&ActorName::new("f")).unwrap().incarnation;
+    assert_ne!(
+        spawned.0 >> 64,
+        0,
+        "a spawned incarnation is opaque (splitmix64), not a bare counter"
+    );
+
+    // Crash once → restart mints a fresh incarnation.
+    let _ = rt.call(&ActorName::new("f"), "x", b"trap".to_vec()).await;
+    let (old, new) = match timeout(SLOW, mon.recv()).await.unwrap().unwrap() {
+        MonitorEvent::Restarted { old, new, .. } => (old, new),
+        e => panic!("expected Restarted, got {e:?}"),
+    };
+    assert_eq!(
+        old, spawned,
+        "the restart starts from the spawned incarnation"
+    );
+    assert_ne!(old, new, "a restart mints a new incarnation");
+    assert_ne!(
+        new.0 >> 64,
+        0,
+        "the *restart* incarnation is opaque too (B3 fix; was a bare counter)"
+    );
+}

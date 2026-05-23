@@ -880,15 +880,9 @@ impl Runtime {
     }
 
     fn fresh_incarnation(&self) -> IncarnationId {
-        // B3 (§5.2): opaque, non-sequential, non-memory-derived, **unique**.
-        // A monotonic counter run through `splitmix64` (a bijection) stays
-        // unique but is no longer guessable/sequential. UUIDv7 is
-        // deliberately *not* used — it would add a crate dependency for no
-        // property §5.2 requires (opaque + unique is what matters).
-        let n = self.next_incarnation.fetch_add(1, Ordering::Relaxed);
-        let lo = splitmix64(n);
-        let hi = splitmix64(n ^ 0x9E37_79B9_7F4A_7C15);
-        IncarnationId(((hi as u128) << 64) | (lo as u128))
+        // B3 (§5.2): opaque, non-sequential, **unique** — shared with the
+        // restart path so every incarnation has the same property.
+        mint_incarnation(&self.next_incarnation)
     }
 
     /// B3: compile a component once and address it by opaque
@@ -1146,6 +1140,20 @@ fn splitmix64(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^ (x >> 31)
+}
+
+/// B3 (§5.2): mint an opaque, non-sequential, unique [`IncarnationId`] from a
+/// monotonic counter, run through `splitmix64` (a bijection — uniqueness is
+/// preserved, sequentiality hidden). Shared by spawn ([`Runtime::fresh_incarnation`])
+/// and restart (`supervisor::rebind`) so **every** incarnation is opaque, not
+/// just the first. UUIDv7 is deliberately *not* used — it would add a crate
+/// dependency for time-ordering, a property §5.2 does not require (opaque +
+/// unique is what matters).
+pub(crate) fn mint_incarnation(counter: &AtomicU64) -> IncarnationId {
+    let n = counter.fetch_add(1, Ordering::Relaxed);
+    let lo = splitmix64(n);
+    let hi = splitmix64(n ^ 0x9E37_79B9_7F4A_7C15);
+    IncarnationId(((hi as u128) << 64) | (lo as u128))
 }
 
 /// C1: a fresh opaque `NodeId`. A process-wide counter through `splitmix64`
