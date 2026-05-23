@@ -383,6 +383,35 @@ async function workerOutboundCall(): Promise<Record<string, unknown>> {
   return { ok: callerTurn?.outcome === 'reply' && callerTurn?.reply === 'OK:ping', trace: rt.trace }
 }
 
+// Increment 16 (Tier A, D4): mid-turn fairness in a SHARED context. Two chunk-
+// actors each do a long bounded turn, yielding at `@yield` between chunks; the
+// runtime interleaves them — so a single long turn no longer monopolizes the
+// context (the thing cooperative Tier C couldn't do for one long turn). Proven by
+// the yield log interleaving a,b,a,b.
+async function tierAFairness(): Promise<Record<string, unknown>> {
+  const rt = new BrowserRuntime()
+  await rt.spawn('a', '/chunk-actor.wasm', { async: true })
+  await rt.spawn('b', '/chunk-actor.wasm', { async: true })
+  rt.inject('a', 'go', enc('4')) // 4 yields each
+  rt.inject('b', 'go', enc('4'))
+  await rt.drain()
+  const aCount = rt.yields.filter((y) => y === 'a').length
+  const interleavedEarly = new Set(rt.yields.slice(0, 2)).size === 2 // both run before either finishes
+  return { ok: rt.yields.length === 8 && aCount === 4 && interleavedEarly, yields: rt.yields }
+}
+
+// Increment 16 (Tier A, D4): mid-turn KILL in a SHARED context (no Web Worker). A
+// chunk-actor yields forever; once its turn passes the deadline, the runtime kills
+// it AT a yield (by rejecting it) — DeadlineExceeded without terminate(). The
+// shared-context counterpart to Tier W's worker kill.
+async function tierAKill(): Promise<Record<string, unknown>> {
+  const rt = new BrowserRuntime()
+  await rt.spawn('spinner', '/chunk-actor.wasm', { async: true, deadlineMs: 100 })
+  rt.inject('spinner', 'go', enc('spin')) // yields forever -> killed at a yield past 100ms
+  await rt.drain()
+  return { ok: rt.isDown('spinner'), down: rt.isDown('spinner'), events: rt.events }
+}
+
 async function main(): Promise<void> {
   const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
     ['actor_turn', actorTurn],
@@ -402,6 +431,8 @@ async function main(): Promise<void> {
     ['worker_routed', workerRouted],
     ['worker_deadline_restart', workerDeadlineRestart],
     ['worker_outbound_call', workerOutboundCall],
+    ['tier_a_fairness', tierAFairness],
+    ['tier_a_kill', tierAKill],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   for (const [name, fn] of scenarios) {

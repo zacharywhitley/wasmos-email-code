@@ -7,7 +7,7 @@ runtime-plane in TS on top. This is the **#2 browser-as-engine** path — the
 native Wasmtime+Tokio runtime cannot run in the browser (D1), so the browser's
 own engine + the polyfill substrate replace it.
 
-## Status — Tier C + Tier W, seventeen gates green
+## Status — Tier C + Tier W + Tier A, nineteen gates green
 
 All gates load `girder:actor` components in headless Chromium via the polyfill's
 `RuntimeBindgen` (jco transpiling **in the browser**). Tier C (D4): cooperative,
@@ -100,11 +100,20 @@ the kill primitive, for the unbounded.
   does a suspending `host.call`, the worker host plugin bridges it back to the main
   runtime (worker→main over postMessage), the main scheduler runs the callee, and
   the reply is posted into the worker to resume it → `OK:ping`.
+- **`c13_tier_a_fairness`** / **`c13_tier_a_kill`** (`tests/tier-a.spec.ts`, Tier A,
+  D4) — the **shared-context preemption** mechanism: an actor yields at a reserved
+  `@yield` hook (a `host.call` the runtime intercepts) between chunks; the runtime
+  *interleaves* long turns (mid-turn fairness) and *kills* a yielding runaway past
+  its deadline by rejecting the yield (DeadlineExceeded **without** a Web Worker).
+  These are exactly the two things D4 said a single shared context couldn't do.
 
-Deferred (the one remaining S13 item):
+Deferred (genuinely optional):
 
-- Tier A (reduction-counting instrumentation) — the BEAM-faithful upgrade (D4):
-  software epochs so a single shared context regains mid-turn fairness + kill.
+- **automatic** Tier-A instrumentation — a binaryen pass inserting `@yield` at
+  loop back-edges so any actor (not just a cooperating one) is fair+killable. The
+  mechanism above is built; the actor hand-instruments today. Blocked on wasm-opt
+  not operating on component-model binaries (it instruments core modules), so it
+  needs a component-aware pipeline — a real toolchain effort.
 
 ## Run
 

@@ -52,7 +52,16 @@ interface Entry {
   running: boolean
   /** loop-actor: parked on `recv`, awaiting the next message. */
   recvWaiter?: (msg: Message) => void
+  /** Tier A: wall-clock deadline for the current turn, enforced at `@yield`. */
+  turnDeadline?: number
+  /** Tier A: the current turn was killed at a `@yield` past its deadline. */
+  tierAKilled?: boolean
 }
+
+/** Reserved `host.call` target: the Tier-A reduction-boundary hook (§5.4/§7.4).
+ *  A yielding actor calls it between chunks; the runtime interleaves it (mid-turn
+ *  fairness) and can kill it past its deadline (mid-turn, in a shared context). */
+const YIELD_TARGET = '@yield'
 
 /** §8.4 subset reachable in the browser: a wasm trap, a graceful guest error, or
  *  a control-plane-driven kill (a one-for-all sibling restart). */
@@ -116,6 +125,8 @@ export class BrowserRuntime {
   private wakeResolve?: () => void
   readonly trace: TurnTrace[] = []
   readonly events: RuntimeEvent[] = []
+  /** Tier A: the actor name at each `@yield`, in order (fairness observability). */
+  readonly yields: string[] = []
 
   /** `restartLimit` = the *native* fallback policy: trap restarts before an actor
    *  goes Down (§8.3), used only when no wasm control-actor is installed. */
@@ -366,6 +377,9 @@ export class BrowserRuntime {
    * a loop-actor's `reply`). The caller's guest fiber suspends on it via JSPI.
    */
   private call(from: string, to: string, messageType: string, payload: Uint8Array): Promise<Uint8Array> {
+    // Tier A (§7.4): a yield to the reserved hook — the runtime, not a peer,
+    // answers it (fairness + a mid-turn deadline kill in the shared context).
+    if (to === YIELD_TARGET) return this.tierAYield(from)
     const target = this.actors.get(to)
     if (!target || target.down) {
       return Promise.reject(new Error(`call: no such actor '${to}'`))
@@ -384,6 +398,24 @@ export class BrowserRuntime {
         lane: 'request',
       })
     })
+  }
+
+  /**
+   * Tier A (§7.4): the `@yield` reduction-boundary hook. Records the yield (for
+   * fairness observability), kills the turn if it has run past its deadline (by
+   * rejecting — a mid-turn kill in the SHARED context, no Web Worker needed), and
+   * otherwise yields to the event loop so other actors interleave (mid-turn
+   * fairness — the thing the cooperative scheduler lacked for a single long turn).
+   */
+  private async tierAYield(name: string): Promise<Uint8Array> {
+    this.yields.push(name)
+    const entry = this.actors.get(name)
+    if (entry?.turnDeadline !== undefined && performance.now() > entry.turnDeadline) {
+      entry.tierAKilled = true
+      throw new Error('girder: tier-a turn deadline exceeded')
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0)) // yield to the event loop
+    return new Uint8Array()
   }
 
   /** Loop-actor `recv` (§5.4): the next message, or park until one arrives. */
@@ -426,11 +458,28 @@ export class BrowserRuntime {
     if (entry.kind === 'worker') return this.runWorkerTurn(entry, msg)
     const handle = entry.exports?.handle
     if (!handle) return
+    // Tier A: arm this turn's deadline, enforced at the next `@yield`.
+    entry.turnDeadline = performance.now() + entry.spec.deadlineMs
     let reply: Uint8Array
     try {
       const out = handle(msg)
       reply = out instanceof Promise ? await out : out
     } catch (err) {
+      // Tier A: a turn killed at a `@yield` past its deadline (mid-turn, shared
+      // context) — DeadlineExceeded (§8.4), terminal.
+      if (entry.tierAKilled) {
+        entry.tierAKilled = false
+        this.trace.push({
+          actor: entry.name,
+          messageType: msg.messageType,
+          payload: dec(msg.payload),
+          outcome: 'trap',
+          error: `tier-a deadline exceeded (${entry.spec.deadlineMs}ms)`,
+        })
+        entry.down = true
+        this.events.push({ actor: entry.name, event: 'down', failure: 'supervisor-killed', restarts: entry.restarts })
+        return
+      }
       const failure: FailureClass = err instanceof WebAssembly.RuntimeError ? 'trap' : 'actor-error'
       this.trace.push({
         actor: entry.name,
