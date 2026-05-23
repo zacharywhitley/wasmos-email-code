@@ -1,0 +1,24 @@
+# S13 #2 (increment 3) guest fixture. A turn-actor that forwards each message to
+# a target actor (named via init args) through fire-and-forget host.send —
+# exercises the Tier-C scheduler routing a send into another actor's mailbox.
+# Built with cargo-component for wasm; excluded from the host workspace.
+[package]
+name = "forward-actor"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "girder:forward-actor"
+
+# Target the shared S0 contract, world `turn-actor` (DESIGN.md §5.4).
+[package.metadata.component.target]
+path = "../../wit/actor.wit"
+world = "turn-actor"
+
+[package.metadata.component.dependencies]

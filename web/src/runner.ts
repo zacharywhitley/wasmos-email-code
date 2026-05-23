@@ -5,6 +5,7 @@
 // (D4): cooperative, single context, no scheduler/mailbox/supervision yet.
 import { createRuntimeBindgen } from '@tegmentum/wasi-polyfill/runtime'
 import { createGirderHost } from './host'
+import { BrowserRuntime } from './runtime'
 
 // Mirrors wit/actor.wit girder:actor/types `message` as jco lowers it.
 interface Message {
@@ -80,10 +81,36 @@ async function hostImport(): Promise<Record<string, unknown>> {
   }
 }
 
+// Increment 3 (Tier C): two actors on the BrowserRuntime. `fwd` (forward-actor,
+// configured to target `sink`) relays its inbound message to `sink` (echo-actor)
+// via host.send. Proves the registry, mailbox routing, and the cooperative
+// scheduler interleaving two actors' turns (fwd's turn enqueues into sink's
+// mailbox; the scheduler then runs sink's turn).
+async function schedulerRelay(): Promise<Record<string, unknown>> {
+  const rt = new BrowserRuntime()
+  await rt.spawn('fwd', '/forward-actor.wasm', enc('sink'))
+  await rt.spawn('sink', '/echo-actor.wasm')
+  rt.inject('fwd', 'start', enc('relay-me'))
+  await rt.drain()
+
+  const fwd = rt.trace.find((t) => t.actor === 'fwd')
+  const sink = rt.trace.find((t) => t.actor === 'sink')
+  return {
+    ok:
+      rt.trace.length === 2 && // exactly two turns ran, then quiescent
+      fwd?.payload === 'relay-me' && // fwd handled the injected message
+      sink?.messageType === 'forwarded' && // routed via host.send
+      sink?.payload === 'relay-me' && // the forwarded payload arrived
+      sink?.reply === 'relay-me', // echo's reply
+    trace: rt.trace,
+  }
+}
+
 async function main(): Promise<void> {
   const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
     ['actor_turn', actorTurn],
     ['host_import', hostImport],
+    ['scheduler_relay', schedulerRelay],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   for (const [name, fn] of scenarios) {

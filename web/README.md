@@ -7,12 +7,11 @@ runtime-plane in TS on top. This is the **#2 browser-as-engine** path — the
 native Wasmtime+Tokio runtime cannot run in the browser (D1), so the browser's
 own engine + the polyfill substrate replace it.
 
-## Status — Tier C, two gates green
+## Status — Tier C, three gates green
 
-Both gates load a `girder:actor` component in headless Chromium via the
-polyfill's `RuntimeBindgen` (jco transpiling **in the browser**) and drive
-**one** message turn. Tier C (D4): cooperative, single context, no
-scheduler/mailbox/supervision yet.
+All gates load `girder:actor` components in headless Chromium via the polyfill's
+`RuntimeBindgen` (jco transpiling **in the browser**). Tier C (D4): cooperative,
+single context, no Web Workers (that is Tier W).
 
 - **`c13_actor_turn_in_browser`** (`tests/echo.spec.ts`, increment 1) — the
   §11-clean `echo` turn-actor (imports only the type-only `girder:actor/types`)
@@ -24,11 +23,17 @@ scheduler/mailbox/supervision yet.
   RuntimeBindgen as `additionalImports`. Proves the custom-import wiring
   round-trips: the reply is derived from the host-assigned name, and `log` +
   `send` reach the host.
+- **`c13_scheduler_relay`** (`tests/scheduler.spec.ts`, increment 3) — the
+  `BrowserRuntime` (`src/runtime.ts`) runs two actors in a shared context: `fwd`
+  (forward-actor) relays its message to `sink` (echo) via `host.send`; the
+  cooperative scheduler routes the send into `sink`'s mailbox and runs its turn.
+  Proves the registry + mailbox + turn-boundary scheduler (§5.4) — the Tier-C
+  core that makes `send` actually deliver.
 
 Not yet built (next increments, per S13):
 
-- a mailbox + turn scheduler in TS (Tier C) — many actors, interleaved turns;
-- the suspending host imports `call`/`recv` (host-async) on that scheduler;
+- the suspending host imports `call`/`recv` (host-async) — they need async
+  component support (asyncify/JSPI), a separate increment;
 - supervision via the control-actor as a plugin;
 - Tier W (Web Worker + `terminate()`) for loop-actors and the unbounded.
 

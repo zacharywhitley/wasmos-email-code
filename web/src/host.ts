@@ -32,16 +32,28 @@ export interface GirderHost {
   imports: { 'girder:actor/host': Record<string, unknown> }
   /** Everything `log` received, in order (the observability sink, §11). */
   logs: CapturedLog[]
-  /** Every fire-and-forget `send` (no router yet — recorded, §6.5). */
+  /** Every fire-and-forget `send`, recorded in order (§6.5). */
   sends: CapturedSend[]
 }
 
+export interface GirderHostOptions {
+  /** Host-assigned identity (§5.2); defaults to a fixed skeleton value. */
+  incarnation?: { hi: bigint; lo: bigint }
+  /** Route a `send` (e.g. into the runtime's mailboxes). Without it, `send` is
+   *  only recorded — the standalone host-plugin gate relies on that. */
+  onSend?: (to: string, messageType: string, payload: Uint8Array) => void
+  /** Forward a `log` (e.g. to the console / a sink) in addition to recording. */
+  onLog?: (level: string, msg: string) => void
+}
+
 /**
- * Build a single-incarnation host for one actor named `name`. The host assigns
- * the identity (§5.2/§5.3); `incarnation` is fixed for the skeleton (the
- * runtime mints real opaque ids — a later increment).
+ * Build a host for one actor named `name`. The host assigns the identity
+ * (§5.2/§5.3); the guest receives its name via `self-ref` and never mints one.
+ * `onSend`/`onLog` let a runtime route the effects; absent them the calls are
+ * simply recorded (the increment-2 host-plugin gate uses that).
  */
-export function createGirderHost(name: string, incarnation = { hi: 0n, lo: 1n }): GirderHost {
+export function createGirderHost(name: string, opts: GirderHostOptions = {}): GirderHost {
+  const incarnation = opts.incarnation ?? { hi: 0n, lo: 1n }
   const logs: CapturedLog[] = []
   const sends: CapturedSend[] = []
 
@@ -53,11 +65,13 @@ export function createGirderHost(name: string, incarnation = { hi: 0n, lo: 1n })
     // Minimal observability sink — there is no wasi:* surface (§11).
     log(level: string, msg: string): void {
       logs.push({ level, msg })
+      opts.onLog?.(level, msg)
     },
-    // Fire-and-forget on the request lane (§6.5). No router in the skeleton, so
-    // record it; `result<_, send-error>` success lowers to returning void.
+    // Fire-and-forget on the request lane (§6.5). Record it, then route it if a
+    // runtime is wired in. `result<_, send-error>` success lowers to void.
     send(to: string, messageType: string, payload: Uint8Array): void {
       sends.push({ to, messageType, payload })
+      opts.onSend?.(to, messageType, payload)
     },
   }
 
