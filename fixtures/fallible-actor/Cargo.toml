@@ -1,0 +1,22 @@
+# S13 #2 (increment 7) guest fixture. A turn-actor that returns a GRACEFUL
+# actor-error (not a trap) on b"fail" — proves the §8.4 split: a returned Err is
+# a handled error reply, not a fatal failure, so the supervisor does not restart.
+[package]
+name = "fallible-actor"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "girder:fallible-actor"
+
+[package.metadata.component.target]
+path = "../../wit/actor.wit"
+world = "turn-actor"
+
+[package.metadata.component.dependencies]

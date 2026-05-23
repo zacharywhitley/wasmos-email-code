@@ -7,7 +7,7 @@ runtime-plane in TS on top. This is the **#2 browser-as-engine** path — the
 native Wasmtime+Tokio runtime cannot run in the browser (D1), so the browser's
 own engine + the polyfill substrate replace it.
 
-## Status — Tier C, six gates green
+## Status — Tier C, seven gates green
 
 All gates load `girder:actor` components in headless Chromium via the polyfill's
 `RuntimeBindgen` (jco transpiling **in the browser**). Tier C (D4): cooperative,
@@ -50,13 +50,15 @@ single context, no Web Workers (that is Tier W).
   call and resumes the caller → `OK:ping`. The §10.3 host-async path, in the
   browser. (The scheduler is now concurrent — a suspended turn yields to others;
   `spawn(name, url, { async: true })` selects the JSPI transpile.)
+- **`c13_actor_error_not_a_failure`** (`tests/actor-error.spec.ts`, increment 7)
+  — a graceful guest `actor-error` (a returned `Err` — jco `ComponentError`, not a
+  trap `RuntimeError`) is a handled reply, **not** a failure: no restart, the same
+  incarnation keeps serving (§8.4). `fallible-actor` returns `Err` on `"fail"`.
 
 Not yet built (next increments, per S13):
 
 - `recv` for **loop-actors** (the `loop-actor` world: `run` + suspending `recv`)
   — `call` for turn-actors is done; `recv` is the loop-actor analogue;
-- the §8.4 graceful `actor-error` vs trap split (needs a fixture returning the
-  error variant; today every throw is a trap);
 - the control-actor *driving* mechanism (group fan-out via `ctl.restart`, the
   proactive `tick` timer) — the ctl verbs are recorded today, not yet acted on;
 - Tier W (Web Worker + `terminate()`) for loop-actors and the unbounded.

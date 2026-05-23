@@ -77,6 +77,17 @@ export interface SpawnOptions {
 
 const dec = (b: Uint8Array): string => new TextDecoder().decode(b)
 
+/** Describe a thrown failure: a graceful `actor-error` arrives as jco's
+ *  `ComponentError` carrying the variant in `.payload` ({tag,val}); a trap is a
+ *  `WebAssembly.RuntimeError` with a message. */
+function describeError(err: unknown): string {
+  const payload = (err as { payload?: unknown }).payload
+  if (payload !== undefined) {
+    return typeof payload === 'string' ? payload : JSON.stringify(payload)
+  }
+  return err instanceof Error ? err.message : String(err)
+}
+
 export class BrowserRuntime {
   private readonly actors = new Map<string, Entry>()
   private nextIncarnation = 1n
@@ -232,7 +243,7 @@ export class BrowserRuntime {
         messageType: msg.messageType,
         payload: dec(msg.payload),
         outcome: failure,
-        error: err instanceof Error ? err.message : String(err),
+        error: describeError(err),
       })
       if (failure === 'trap') {
         // The wasm control-actor decides if installed (host owns the count,

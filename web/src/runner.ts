@@ -181,6 +181,26 @@ async function requestReply(): Promise<Record<string, unknown>> {
   }
 }
 
+// Increment 7 (§8.4 split): a graceful actor-error is a handled reply, NOT a
+// failure — the supervisor must not restart. fallible-actor returns Err on
+// "fail" (jco ComponentError, not a RuntimeError trap) then echoes "ok",
+// proving the actor stays alive and no supervision fired.
+async function actorError(): Promise<Record<string, unknown>> {
+  const rt = new BrowserRuntime(2)
+  await rt.spawn('fallible', '/fallible-actor.wasm')
+  rt.inject('fallible', 'm', enc('fail')) // graceful Err -> actor-error, no restart
+  rt.inject('fallible', 'm', enc('ok')) // same incarnation still serves
+  await rt.drain()
+  return {
+    ok:
+      !rt.isDown('fallible') && // not Down
+      rt.restartsOf('fallible') === 0 && // not restarted
+      rt.events.length === 0, // no supervision events at all
+    events: rt.events,
+    trace: rt.trace,
+  }
+}
+
 async function main(): Promise<void> {
   const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
     ['actor_turn', actorTurn],
@@ -189,6 +209,7 @@ async function main(): Promise<void> {
     ['supervision', supervision],
     ['control_policy', controlPolicy],
     ['request_reply', requestReply],
+    ['actor_error', actorError],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   for (const [name, fn] of scenarios) {
