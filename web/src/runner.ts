@@ -7,6 +7,7 @@ import { createRuntimeBindgen } from '@tegmentum/wasi-polyfill/runtime'
 import { createGirderHost } from './host'
 import { BrowserRuntime } from './runtime'
 import { WorkerActor } from './tier-w'
+import { runAutoInstrumented } from './auto-instrument'
 
 // Mirrors wit/actor.wit girder:actor/types `message` as jco lowers it.
 interface Message {
@@ -412,6 +413,16 @@ async function tierAKill(): Promise<Record<string, unknown>> {
   return { ok: rt.isDown('spinner'), down: rt.isDown('spinner'), events: rt.events }
 }
 
+// Tier A — AUTOMATIC instrumentation (D4): a vanilla tight infinite loop with NO
+// source cooperation (no @yield calls), instrumented at build time by
+// `wasm-opt --log-execution`, is made fair + killable by the runtime's JSPI yield
+// hook. Proves the BEAM-faithful upgrade: the runtime, not the actor, inserts the
+// reduction boundaries.
+async function tierAAuto(): Promise<Record<string, unknown>> {
+  const r = await runAutoInstrumented('/autoloop.instrumented.wasm', 80)
+  return { ok: r.killed && r.yields > 1, killed: r.killed, yields: r.yields }
+}
+
 async function main(): Promise<void> {
   const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
     ['actor_turn', actorTurn],
@@ -433,6 +444,7 @@ async function main(): Promise<void> {
     ['worker_outbound_call', workerOutboundCall],
     ['tier_a_fairness', tierAFairness],
     ['tier_a_kill', tierAKill],
+    ['tier_a_auto', tierAAuto],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   for (const [name, fn] of scenarios) {

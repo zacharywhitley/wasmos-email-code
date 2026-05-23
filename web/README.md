@@ -7,7 +7,7 @@ runtime-plane in TS on top. This is the **#2 browser-as-engine** path — the
 native Wasmtime+Tokio runtime cannot run in the browser (D1), so the browser's
 own engine + the polyfill substrate replace it.
 
-## Status — Tier C + Tier W + Tier A, nineteen gates green
+## Status — Tier C + Tier W + Tier A, twenty gates green
 
 All gates load `girder:actor` components in headless Chromium via the polyfill's
 `RuntimeBindgen` (jco transpiling **in the browser**). Tier C (D4): cooperative,
@@ -106,14 +106,21 @@ the kill primitive, for the unbounded.
   *interleaves* long turns (mid-turn fairness) and *kills* a yielding runaway past
   its deadline by rejecting the yield (DeadlineExceeded **without** a Web Worker).
   These are exactly the two things D4 said a single shared context couldn't do.
+- **`c13_tier_a_auto_instrument`** (`tests/tier-a-auto.spec.ts`, Tier A — automatic) —
+  the BEAM-faithful upgrade, **no source cooperation**: a vanilla tight infinite
+  loop (`fixtures/autoloop/autoloop.wat`) is instrumented at build time by
+  `wasm-opt --log-execution` (a call inserted at every loop header), and the
+  runtime supplies that call as a JSPI Suspending import (`src/auto-instrument.ts`)
+  — so the runtime, not the actor, inserts the reduction boundaries. The loop is
+  yielded and killed mid-flight. Software epochs, exactly what BEAM does.
 
-Deferred (genuinely optional):
+Deferred (the narrowed residual):
 
-- **automatic** Tier-A instrumentation — a binaryen pass inserting `@yield` at
-  loop back-edges so any actor (not just a cooperating one) is fair+killable. The
-  mechanism above is built; the actor hand-instruments today. Blocked on wasm-opt
-  not operating on component-model binaries (it instruments core modules), so it
-  needs a component-aware pipeline — a real toolchain effort.
+- applying the automatic pass *inside the girder:actor COMPONENT pipeline*. It
+  works on a core module (above); for a jco component, the canonical ABI + import
+  tree-shaking make injecting the extra `log_execution` import post-hoc infeasible
+  without compiler support. So component actors use the hand-instrumented `@yield`
+  hook; the automatic path applies to core-module actors today.
 
 ## Run
 

@@ -11,3 +11,9 @@ for f in echo-actor greet-actor forward-actor faulty-actor control-actor caller-
   cp "../fixtures/$f/target/wasm32-unknown-unknown/release/${f//-/_}.wasm" "public/${f}.wasm"
   echo "refreshed web/public/${f}.wasm"
 done
+
+# Tier A (automatic instrumentation): wasm-opt --log-execution rewrites the
+# autoloop core module to call env.log_execution at each loop header (the yield
+# point) with no source cooperation. Needs wasm-opt (binaryen) on PATH.
+wasm-opt --log-execution ../fixtures/autoloop/autoloop.wat -o public/autoloop.instrumented.wasm
+echo "refreshed web/public/autoloop.instrumented.wasm"
