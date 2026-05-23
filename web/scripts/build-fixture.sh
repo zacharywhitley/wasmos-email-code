@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Rebuild the §11-clean echo turn-actor component and refresh the served
-# artifact. Needs cargo-component + the wasm32-unknown-unknown target.
+# Rebuild the girder:actor fixture components the browser harness serves and
+# refresh web/public/*.wasm. Needs cargo-component + the wasm32-unknown-unknown
+# target. echo-actor imports only the type-only girder:actor/types; greet-actor
+# also imports girder:actor/host (it calls self-ref/log/send).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-( cd ../fixtures/echo-actor && cargo component build --release --target wasm32-unknown-unknown )
-cp ../fixtures/echo-actor/target/wasm32-unknown-unknown/release/echo_actor.wasm public/echo-actor.wasm
-echo "refreshed web/public/echo-actor.wasm"
+for f in echo-actor greet-actor; do
+  ( cd "../fixtures/$f" && cargo component build --release --target wasm32-unknown-unknown )
+  cp "../fixtures/$f/target/wasm32-unknown-unknown/release/${f//-/_}.wasm" "public/${f}.wasm"
+  echo "refreshed web/public/${f}.wasm"
+done

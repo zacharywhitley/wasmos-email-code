@@ -1,24 +1,14 @@
-// S13 #2 walking skeleton (D5): load one girder:actor turn-actor component in
-// the browser via the polyfill's RuntimeBindgen and drive ONE message turn
-// end-to-end — send -> handle -> reply observed. No scheduler, no mailbox, no
-// supervision, no host-import plugin yet (echo never calls girder:actor/host;
-// the wasm32-unknown-unknown build imports only the type-only girder:actor/types,
-// the §11-faithful actor shape). This proves the chosen substrate (D6) runs
-// girder's own components and completes a turn — the M0 walking-skeleton
-// analogue, re-homed to the browser (Tier C, D4).
+// S13 #2 walking-skeleton harness. Runs the browser scenarios and exposes a
+// named result map on `window.girderResults` for the Playwright gates to read.
+// Each scenario loads a girder:actor component in the browser via the polyfill's
+// RuntimeBindgen (jco transpiling in-browser, D6) and drives ONE turn. Tier C
+// (D4): cooperative, single context, no scheduler/mailbox/supervision yet.
 import { createRuntimeBindgen } from '@tegmentum/wasi-polyfill/runtime'
+import { createGirderHost } from './host'
 
 // Mirrors wit/actor.wit girder:actor/types `message` as jco lowers it.
-interface IncarnationId {
-  hi: bigint
-  lo: bigint
-}
-interface ActorRef {
-  name: string
-  incarnation: IncarnationId
-}
 interface Message {
-  source: ActorRef
+  source: { name: string; incarnation: { hi: bigint; lo: bigint } }
   destination: string
   correlation?: bigint
   messageType: string
@@ -32,52 +22,89 @@ interface TurnActor {
   handle: (msg: Message) => Uint8Array
 }
 
-const PROBE = 'hello girder in the browser'
+const enc = (s: string) => new TextEncoder().encode(s)
+const dec = (b: Uint8Array) => new TextDecoder().decode(b)
 
-async function run(): Promise<Record<string, unknown>> {
-  const wasm = new Uint8Array(await (await fetch('/echo-actor.wasm')).arrayBuffer())
+async function fetchWasm(url: string): Promise<Uint8Array> {
+  return new Uint8Array(await (await fetch(url)).arrayBuffer())
+}
 
-  // RuntimeBindgen = jco's browser transpiler + the polyfill's import
-  // resolution (D6). devMode allows all interfaces; echo needs none.
-  const bindgen = createRuntimeBindgen({ devMode: true })
-  const instance = await bindgen.instantiate<TurnActor>(wasm)
-
-  // INITIALIZING (§5.5): a fresh incarnation gets init before any handle.
-  instance.exports.init(new Uint8Array())
-
-  // One turn. The host owns identity/correlation/timestamp (§5.2/§5.3/§11.1);
-  // here we play the host and stamp a request the way the native loop would.
-  const payload = new TextEncoder().encode(PROBE)
-  const msg: Message = {
+// The host plays the native loop: it owns identity/correlation/timestamp
+// (§5.2/§5.3/§11.1) and stamps a request the way the runtime would.
+function request(to: string, type: string, body: string): Message {
+  return {
     source: { name: 'tester', incarnation: { hi: 0n, lo: 1n } },
-    destination: 'echo',
+    destination: to,
     correlation: 42n,
-    messageType: 'ping',
-    payload,
+    messageType: type,
+    payload: enc(body),
     metadata: [],
     timestamp: 0n,
     lane: 'request',
   }
-  const reply = instance.exports.handle(msg)
-  const text = new TextDecoder().decode(reply)
+}
 
+// Increment 1 (D5): echo turn-actor, no host import (imports only the type-only
+// girder:actor/types). Proves the substrate runs a girder component + one turn.
+async function actorTurn(): Promise<Record<string, unknown>> {
+  const PROBE = 'hello girder in the browser'
+  const bindgen = createRuntimeBindgen({ devMode: true })
+  const inst = await bindgen.instantiate<TurnActor>(await fetchWasm('/echo-actor.wasm'))
+  inst.exports.init(new Uint8Array())
+  const text = dec(inst.exports.handle(request('echo', 'ping', PROBE)))
+  return { ok: text === PROBE, text, usedJco: inst.usedJco }
+}
+
+// Increment 2: greet turn-actor that CALLS girder:actor/host (self-ref, log,
+// send). Proves the host plugin is wired through the polyfill and host calls
+// round-trip — the returned text is derived from the host-provided name.
+async function hostImport(): Promise<Record<string, unknown>> {
+  const host = createGirderHost('greeter')
+  const bindgen = createRuntimeBindgen({ devMode: true, additionalImports: host.imports })
+  const inst = await bindgen.instantiate<TurnActor>(await fetchWasm('/greet-actor.wasm'))
+  inst.exports.init(new Uint8Array())
+  const text = dec(inst.exports.handle(request('greeter', 'hi', 'payload-xyz')))
+
+  const send = host.sends[0]
   return {
-    ok: text === PROBE,
+    ok:
+      text === 'hello from greeter' && // self-ref round-tripped the host name
+      host.logs.length === 1 && // log reached the host
+      host.logs[0].level === 'info' &&
+      host.sends.length === 1 && // send reached the host
+      send.to === 'greeter' &&
+      dec(send.payload) === 'payload-xyz',
     text,
-    usedJco: instance.usedJco,
+    logs: host.logs,
+    sends: host.sends.map((s) => ({ to: s.to, messageType: s.messageType, payload: dec(s.payload) })),
   }
 }
 
-run()
-  .then((result) => {
-    ;(window as unknown as { girderResult: unknown }).girderResult = result
-    const ok = result.ok === true
-    document.getElementById('status')!.textContent = ok ? `PASS — echoed: ${result.text}` : 'FAIL'
-    document.getElementById('detail')!.textContent = JSON.stringify(result, null, 2)
-  })
-  .catch((err) => {
-    const error = err instanceof Error ? (err.stack ?? err.message) : String(err)
-    ;(window as unknown as { girderResult: unknown }).girderResult = { ok: false, error }
-    document.getElementById('status')!.textContent = 'ERROR'
-    document.getElementById('detail')!.textContent = error
-  })
+async function main(): Promise<void> {
+  const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
+    ['actor_turn', actorTurn],
+    ['host_import', hostImport],
+  ]
+  const results: Record<string, Record<string, unknown>> = {}
+  for (const [name, fn] of scenarios) {
+    try {
+      results[name] = await fn()
+    } catch (err) {
+      const error = err instanceof Error ? (err.stack ?? err.message) : String(err)
+      results[name] = { ok: false, error }
+    }
+  }
+  ;(window as unknown as { girderResults: unknown }).girderResults = results
+
+  const allOk = Object.values(results).every((r) => r.ok === true)
+  document.getElementById('status')!.textContent = allOk
+    ? `PASS — ${Object.keys(results).length} scenarios`
+    : 'FAIL'
+  document.getElementById('detail')!.textContent = JSON.stringify(
+    results,
+    (_k, v) => (typeof v === 'bigint' ? `${v}n` : v),
+    2
+  )
+}
+
+void main()

@@ -7,21 +7,28 @@ runtime-plane in TS on top. This is the **#2 browser-as-engine** path — the
 native Wasmtime+Tokio runtime cannot run in the browser (D1), so the browser's
 own engine + the polyfill substrate replace it.
 
-## Status — walking skeleton (D5, increment 1)
+## Status — Tier C, two gates green
 
-`tests/echo.spec.ts` (gate **`c13_actor_turn_in_browser`**) loads the
-§11-clean `echo` turn-actor component (`wit/actor.wit` world `turn-actor`;
-imports only the type-only `girder:actor/types`) in headless Chromium via the
-polyfill's `RuntimeBindgen` (jco transpiling **in the browser**) and drives
-**one** message turn end-to-end — `send → handle → reply`. This is M0's first
-round-trip, re-homed to the browser. Tier C (D4): cooperative, single context,
-no scheduler/mailbox/supervision yet.
+Both gates load a `girder:actor` component in headless Chromium via the
+polyfill's `RuntimeBindgen` (jco transpiling **in the browser**) and drive
+**one** message turn. Tier C (D4): cooperative, single context, no
+scheduler/mailbox/supervision yet.
+
+- **`c13_actor_turn_in_browser`** (`tests/echo.spec.ts`, increment 1) — the
+  §11-clean `echo` turn-actor (imports only the type-only `girder:actor/types`)
+  round-trips `send → handle → reply`. M0's first round-trip, re-homed to the
+  browser.
+- **`c13_host_import_plugin`** (`tests/host.spec.ts`, increment 2) — the `greet`
+  turn-actor *calls* `girder:actor/host` (`self-ref` / `log` / fire-and-forget
+  `send`), with the host implemented as a TS plugin (`src/host.ts`) passed to
+  RuntimeBindgen as `additionalImports`. Proves the custom-import wiring
+  round-trips: the reply is derived from the host-assigned name, and `log` +
+  `send` reach the host.
 
 Not yet built (next increments, per S13):
 
-- the `girder:actor/host` plugin — the first actor that *calls* a host import
-  (`send`/`call`/`log`); echo never does, so this skeleton needs no host plugin;
-- a mailbox + turn scheduler in TS (Tier C);
+- a mailbox + turn scheduler in TS (Tier C) — many actors, interleaved turns;
+- the suspending host imports `call`/`recv` (host-async) on that scheduler;
 - supervision via the control-actor as a plugin;
 - Tier W (Web Worker + `terminate()`) for loop-actors and the unbounded.
 
