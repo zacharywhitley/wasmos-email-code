@@ -7,7 +7,7 @@
 use crate::actor_loop::run_incarnation;
 use crate::mailbox::{Mailbox, MailboxReceiver};
 use crate::registry::{signal as ctl, ControlSignal, Registry};
-use crate::ControlHandle;
+use crate::{ControlHandle, ControlSlot};
 use girder_core::{
     ActorName, CapabilityMode, FailureClass, IncarnationId, MonitorEvent, SpawnSpec, Termination,
 };
@@ -87,10 +87,10 @@ pub async fn supervise(
     router_tx: RouteTx,
     cap_table: Arc<Mutex<CapTable>>,
     tvm: SharedTvmHost,
-    // S12 (spike S12 / D5): when set, the restart-vs-escalate decision is made
-    // by this wasm control-actor instead of the native restart limit. `None`
-    // keeps the native path byte-for-byte.
-    control: Option<ControlHandle>,
+    // S12 (spike S12 / D5, #2e): the runtime's control-actor *slot*, read fresh
+    // on each failure so `set_control_actor` hot-swaps the policy for a running
+    // actor. `None` in the slot keeps the native restart limit.
+    control: ControlSlot,
     // S12 #2a/#2b: the external-control signal for the current binding.
     // `Runtime::stop_actor` / `restart_actor` set it + close the mailbox; a
     // closed mailbox completes the incarnation, and this signal is what makes
@@ -209,9 +209,10 @@ pub async fn supervise(
                 restarts += 1;
                 // S12: the *decision* (restart vs escalate) may live in a wasm
                 // control-actor; the host keeps the *mechanism* (the count,
-                // below, drives backoff regardless).
+                // below, drives backoff regardless). Read the slot fresh (#2e).
+                let current = control.lock().unwrap().clone();
                 if should_escalate(
-                    &control,
+                    &current,
                     &name,
                     &class,
                     restarts,

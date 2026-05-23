@@ -12,7 +12,12 @@
 //!
 //! Config via `init` args (UTF-8 `key=value;...`):
 //!   - `limit=N`  — trap restart-intensity limit (default 2).
-//!   - `group=a,b,c` — the one-for-all group (default empty = plain one-for-one).
+//!   - `group=a,b,c` — the supervision group, in start order (default empty =
+//!     plain one-for-one).
+//!   - `strategy=one-for-all|rest-for-one` — how a group member's failure
+//!     fans out (default `one-for-all`): one-for-all restarts every other
+//!     member; rest-for-one restarts only the members started *after* the
+//!     failed one (its successors in `group` order).
 //!   - `requires=d1,d2` — dependencies that must be live (queried via
 //!     `host.is-up`); if any is down, restarting is futile so the policy
 //!     escalates (a runtime-info-driven decision).
@@ -23,7 +28,7 @@
 #[allow(warnings)]
 mod bindings;
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 use bindings::girder::control::types::FailureClass;
@@ -32,8 +37,15 @@ use bindings::{ChildExit, Decision, Guest};
 
 /// Trap restart-intensity limit (configurable via `init`).
 static LIMIT: AtomicU32 = AtomicU32::new(2);
-/// One-for-all group members (configurable via `init`); empty = one-for-one.
+/// Supervision group members in start order (configurable via `init`); empty =
+/// one-for-one.
 static GROUP: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Group fan-out strategy: [`STRAT_ONE_FOR_ALL`] (default) or
+/// [`STRAT_REST_FOR_ONE`].
+static STRATEGY: AtomicU8 = AtomicU8::new(STRAT_ONE_FOR_ALL);
+const STRAT_ONE_FOR_ALL: u8 = 0;
+const STRAT_REST_FOR_ONE: u8 = 1;
 /// Dependencies that must be live for a restart to be worthwhile (queried via
 /// `host.is-up`); empty = no dependency gating.
 static REQUIRES: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -64,6 +76,12 @@ impl Guest for Component {
                 *GROUP.lock().unwrap() = parse_list(v);
             } else if let Some(v) = part.strip_prefix("requires=") {
                 *REQUIRES.lock().unwrap() = parse_list(v);
+            } else if let Some(v) = part.strip_prefix("strategy=") {
+                let s = match v.trim() {
+                    "rest-for-one" => STRAT_REST_FOR_ONE,
+                    _ => STRAT_ONE_FOR_ALL,
+                };
+                STRATEGY.store(s, Ordering::Relaxed);
             }
         }
         Ok(())
@@ -80,16 +98,22 @@ impl Guest for Component {
             }
         }
 
-        // #2b one-for-all: if the failed child is in a configured group, drive
-        // the host to restart its siblings. A deliberate restart of a sibling
-        // does not re-enter on_child_exit, so there is no cascade storm.
+        // #2b/#2d group fan-out: if the failed child is in a configured group,
+        // drive the host to restart the appropriate siblings — every other
+        // member (one-for-all) or only the members started after it
+        // (rest-for-one). A deliberate sibling restart does not re-enter
+        // on_child_exit, so there is no cascade storm.
         {
             let group = GROUP.lock().unwrap();
-            if group.iter().any(|m| m == &exit.name) {
-                for sibling in group.iter() {
-                    if sibling != &exit.name {
-                        ctl::restart(sibling);
+            if let Some(pos) = group.iter().position(|m| m == &exit.name) {
+                let rest_for_one = STRATEGY.load(Ordering::Relaxed) == STRAT_REST_FOR_ONE;
+                for (i, member) in group.iter().enumerate() {
+                    // The failed member restarts via its own supervisor (the
+                    // returned decision); rest-for-one skips predecessors.
+                    if i == pos || (rest_for_one && i < pos) {
+                        continue;
                     }
+                    ctl::restart(member);
                 }
             }
         }

@@ -1865,3 +1865,102 @@ async fn c12_policy_queries_liveness() {
         "a down dependency makes the policy escalate, got {down:?}"
     );
 }
+
+/// #2d — rest-for-one: a second supervision strategy on the same `girder:host`
+/// seam, the group order living in the wasm policy. Group `[a,b,c]`; crashing
+/// the middle member `b` restarts `b` and its successor `c`, but **not** its
+/// predecessor `a`. Proof that the wasm policy chose *which* siblings to drive.
+#[tokio::test(flavor = "multi_thread")]
+async fn c12_rest_for_one_restarts_successors() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    rt.set_control_actor(
+        &wasm("control-actor", "control_actor"),
+        b"group=a,b,c;strategy=rest-for-one",
+    )
+    .await
+    .unwrap();
+
+    for n in ["a", "b", "c"] {
+        rt.spawn(spec(wasm("faulty-actor", "faulty_actor"), n, &[]))
+            .unwrap();
+    }
+    let a_before = rt.actor_ref(&ActorName::new("a")).unwrap();
+    let mut bmon = rt.monitor(&ActorName::new("b")).unwrap();
+    let mut cmon = rt.monitor(&ActorName::new("c")).unwrap();
+
+    // Crash the middle member. rest-for-one restarts b (own failure) and the
+    // successor c; the predecessor a is left alone.
+    let _ = rt.call(&ActorName::new("b"), "x", b"trap".to_vec()).await;
+    for (who, mon) in [("b", &mut bmon), ("c", &mut cmon)] {
+        match timeout(SLOW, mon.recv()).await.unwrap().unwrap() {
+            MonitorEvent::Restarted { .. } => {}
+            e => panic!("{who} must be restarted by rest-for-one, got {e:?}"),
+        }
+    }
+
+    // The predecessor never restarts: its incarnation is unchanged (it is never
+    // driven, and never fails), and it still serves.
+    assert_eq!(
+        rt.actor_ref(&ActorName::new("a")).unwrap().incarnation,
+        a_before.incarnation,
+        "rest-for-one must not restart a predecessor"
+    );
+    assert_eq!(
+        timeout(SLOW, rt.call(&ActorName::new("a"), "m", b"ok".to_vec()))
+            .await
+            .unwrap()
+            .unwrap(),
+        b"ok"
+    );
+}
+
+/// #2e — live policy hot-swap. Supervisors read the control *slot* per failure,
+/// so calling `set_control_actor` again replaces the policy for an
+/// already-running actor. Under `limit=10` svc keeps restarting; after swapping
+/// to `limit=1` the next crash escalates — though under the old policy (and the
+/// high native limit) it would have restarted. The swap took effect mid-flight.
+#[tokio::test(flavor = "multi_thread")]
+async fn c12_control_actor_hot_swap() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    rt.set_control_actor(&wasm("control-actor", "control_actor"), b"limit=10")
+        .await
+        .unwrap();
+    let mut s = spec(wasm("faulty-actor", "faulty_actor"), "svc", &[]);
+    s.budgets.restart_limit = 100;
+    rt.spawn(s).unwrap();
+    let mut mon = rt.monitor(&ActorName::new("svc")).unwrap();
+
+    // Under limit=10, two traps → two restarts.
+    for _ in 0..2 {
+        let _ = rt.call(&ActorName::new("svc"), "x", b"trap".to_vec()).await;
+        match timeout(SLOW, mon.recv()).await.unwrap().unwrap() {
+            MonitorEvent::Restarted { .. } => {}
+            e => panic!("under limit=10 svc must restart, got {e:?}"),
+        }
+    }
+
+    // Hot-swap the policy to limit=1 — the SAME running svc supervisor will read
+    // the new control-actor on its next failure.
+    rt.set_control_actor(&wasm("control-actor", "control_actor"), b"limit=1")
+        .await
+        .unwrap();
+
+    // restarts is now 3 > the new limit 1 → escalate (Down), though the old
+    // policy (limit 10) and native limit (100) would both have restarted.
+    let down = loop {
+        let _ = rt.call(&ActorName::new("svc"), "x", b"trap".to_vec()).await;
+        match timeout(SLOW, mon.recv()).await.unwrap().unwrap() {
+            MonitorEvent::Restarted { .. } => continue,
+            MonitorEvent::Down { reason, .. } => break reason,
+        }
+    };
+    assert!(
+        matches!(
+            down,
+            girder_core::Termination::Failed(FailureClass::Trap(_))
+        ),
+        "the hot-swapped policy (limit 1) governs the running actor, got {down:?}"
+    );
+}

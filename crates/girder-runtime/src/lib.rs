@@ -110,6 +110,12 @@ type RemoteMonitors = Arc<Mutex<HashMap<(u128, String), broadcast::Sender<Monito
 /// Aliased to keep the `Runtime` field within clippy's type-complexity budget.
 type ControlHandle = Arc<tokio::sync::Mutex<girder_wasmtime::ControlActorInstance>>;
 
+/// S12 #2e: the runtime's mutable control-actor *slot*. Supervisors hold this
+/// (not a captured clone) and read it fresh on each failure, so
+/// [`Runtime::set_control_actor`] **hot-swaps** the policy for already-running
+/// actors. `None` = no control plane (the native path).
+pub(crate) type ControlSlot = Arc<Mutex<Option<ControlHandle>>>;
+
 /// S12 #2b: routes a control-actor's `girder:host/ctl` calls to the runtime's
 /// registry primitives, so a wasm control-actor can *drive* mechanism (restart
 /// / stop a named actor) — the faithful `girder:host` inversion.
@@ -290,7 +296,9 @@ pub struct Runtime {
     /// for the restart-vs-escalate decision instead of the native restart
     /// limit. `None` (the default) keeps the native path byte-for-byte — every
     /// pre-S12 actor and test is unaffected. Single-node, control-plane-only.
-    control: Arc<Mutex<Option<ControlHandle>>>,
+    /// Read per-failure by supervisors (#2e), so `set_control_actor` hot-swaps
+    /// the policy for already-running actors.
+    control: ControlSlot,
 }
 
 impl Runtime {
@@ -736,7 +744,7 @@ impl Runtime {
             self.registry.clone(),
             self.next_incarnation.clone(),
             mon_tx,
-            self.control.lock().unwrap().clone(),
+            self.control.clone(),
             signal,
             incarnation,
             rx,
@@ -774,7 +782,7 @@ impl Runtime {
             self.registry.clone(),
             self.next_incarnation.clone(),
             mon_tx,
-            self.control.lock().unwrap().clone(),
+            self.control.clone(),
             signal,
             incarnation,
             rx,
@@ -813,7 +821,7 @@ impl Runtime {
             self.registry.clone(),
             self.next_incarnation.clone(),
             mon_tx,
-            self.control.lock().unwrap().clone(),
+            self.control.clone(),
             signal,
             incarnation,
             rx,
@@ -857,7 +865,7 @@ impl Runtime {
             self.registry.clone(),
             self.next_incarnation.clone(),
             mon_tx,
-            self.control.lock().unwrap().clone(),
+            self.control.clone(),
             signal,
             incarnation,
             rx,
@@ -917,9 +925,8 @@ impl Runtime {
         // (owned by the incarnation, re-derived from the persisted SpawnSpec
         // on each restart) — so spawn no longer pre-mints.
         let name = spec.name.clone();
-        // S12: if a control-actor is set, the supervisor consults it for the
-        // restart-vs-escalate decision; otherwise it uses the native limit.
-        let control = self.control.lock().unwrap().clone();
+        // S12: supervisors read the control *slot* per failure (#2e hot-swap);
+        // `None` in the slot keeps the native limit.
         tokio::spawn(supervisor::supervise(
             self.engine.clone(),
             component,
@@ -931,7 +938,7 @@ impl Runtime {
             self.router_tx.clone(),
             self.cap_table.clone(),
             self.tvm.clone(),
-            control,
+            self.control.clone(),
             signal,
             incarnation,
             rx,
