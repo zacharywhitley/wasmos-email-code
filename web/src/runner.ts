@@ -368,6 +368,21 @@ async function workerDeadlineRestart(): Promise<Record<string, unknown>> {
   }
 }
 
+// Increment 15 (worker -> main outbound routing): a Tier-W actor is now a full
+// participant. A caller-actor IN A WORKER does a suspending host.call; its host
+// plugin bridges the call back to the main runtime (worker -> main), the main
+// scheduler runs the `echo` callee, and the reply is posted back into the worker
+// to resume it -> "OK:ping". The worker is no longer an isolated leaf.
+async function workerOutboundCall(): Promise<Record<string, unknown>> {
+  const rt = new BrowserRuntime()
+  await rt.spawn('w-caller', '/caller-actor.wasm', { worker: true, async: true })
+  await rt.spawn('echo', '/echo-actor.wasm') // main turn-actor callee
+  rt.inject('w-caller', 'start', enc('echo'))
+  await rt.drain()
+  const callerTurn = rt.trace.find((t) => t.actor === 'w-caller')
+  return { ok: callerTurn?.outcome === 'reply' && callerTurn?.reply === 'OK:ping', trace: rt.trace }
+}
+
 async function main(): Promise<void> {
   const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
     ['actor_turn', actorTurn],
@@ -386,6 +401,7 @@ async function main(): Promise<void> {
     ['loop_restart', loopRestart],
     ['worker_routed', workerRouted],
     ['worker_deadline_restart', workerDeadlineRestart],
+    ['worker_outbound_call', workerOutboundCall],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   for (const [name, fn] of scenarios) {

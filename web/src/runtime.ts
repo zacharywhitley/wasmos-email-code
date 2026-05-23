@@ -111,6 +111,9 @@ export class BrowserRuntime {
   private readonly pendingReplies = new Map<bigint, (reply: Uint8Array) => void>()
   private control?: ControlActor
   private timer?: ReturnType<typeof setInterval>
+  /** Wakes a parked `drain` when a message is enqueued asynchronously (e.g. a
+   *  Tier-W actor's outbound host-call arriving over postMessage). */
+  private wakeResolve?: () => void
   readonly trace: TurnTrace[] = []
   readonly events: RuntimeEvent[] = []
 
@@ -215,12 +218,21 @@ export class BrowserRuntime {
     }
     if (spec.kind === 'worker') {
       // Tier W (D4a): an isolated Web Worker, reached via the registry/scheduler.
-      entry.worker = new WorkerActor(name, spec.wasmUrl)
+      entry.worker = this.makeWorker(name, spec)
     } else {
       entry.exports = await this.instantiate(name, spec, incarnation)
     }
     this.actors.set(name, entry)
     if (spec.kind === 'loop') this.startLoop(entry)
+  }
+
+  /** A Tier-W worker whose outbound send/call bridge back into this runtime. */
+  private makeWorker(name: string, spec: SpawnSpec): WorkerActor {
+    return new WorkerActor(name, spec.wasmUrl, {
+      async: spec.async,
+      onHostSend: (to, type, payload) => this.deliver(to, this.envelope(name, to, type, payload)),
+      onHostCall: (to, type, payload) => this.call(name, to, type, payload),
+    })
   }
 
   /** Build one incarnation: routed host -> RuntimeBindgen -> init -> exports. */
@@ -293,7 +305,7 @@ export class BrowserRuntime {
     entry.incarnation = this.nextIncarnation++
     if (entry.kind === 'worker') {
       entry.worker?.terminate()
-      entry.worker = new WorkerActor(entry.name, entry.spec.wasmUrl)
+      entry.worker = this.makeWorker(entry.name, entry.spec)
     } else {
       entry.exports = await this.instantiate(entry.name, entry.spec, entry.incarnation)
       entry.recvWaiter = undefined
@@ -321,7 +333,20 @@ export class BrowserRuntime {
       waiter(msg)
     } else {
       entry.mailbox.push(msg)
+      // Wake a parked drain so it re-pumps (covers async deliveries — a Tier-W
+      // actor's outbound host-call arriving after pump already ran).
+      this.wakeResolve?.()
     }
+  }
+
+  /** Whether any scheduler-driven (turn/worker) actor has a pending message. */
+  private anyReadyMailbox(): boolean {
+    for (const entry of this.actors.values()) {
+      if ((entry.kind === 'turn' || entry.kind === 'worker') && !entry.down && entry.mailbox.length > 0) {
+        return true
+      }
+    }
+    return false
   }
 
   /** Deliver to a named actor (non-blocking, §6.5). Unknown/down target dropped. */
@@ -490,8 +515,12 @@ export class BrowserRuntime {
       }
     }
     pump()
-    while (inFlight.size > 0) {
-      await Promise.race(inFlight)
+    while (inFlight.size > 0 || this.anyReadyMailbox()) {
+      const wake = new Promise<void>((resolve) => {
+        this.wakeResolve = resolve
+      })
+      await (inFlight.size > 0 ? Promise.race([...inFlight, wake]) : wake)
+      this.wakeResolve = undefined
       pump()
     }
   }

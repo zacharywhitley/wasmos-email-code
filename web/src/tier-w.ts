@@ -1,9 +1,9 @@
-// S13 #2 (increment 10 / Tier W, D4a): a worker-isolated actor. Each Tier-W actor
-// gets its own Web Worker; `worker.terminate()` is the kill primitive — the
-// browser's only preemption-grade mechanism, used as the `DeadlineExceeded`
-// (§8.4) / runaway-kill that the cooperative Tier-C scheduler cannot perform.
-// This is the D4 *escape*, not the default (BEAM is density, not a process per
-// actor) — for loop-actors and the untrusted/unbounded.
+// S13 #2 (Tier W, D4a): a worker-isolated actor. Each Tier-W actor gets its own
+// Web Worker; `terminate()` is the kill primitive — the browser's only
+// preemption-grade mechanism, used as the `DeadlineExceeded` (§8.4) runaway-kill
+// the cooperative Tier-C scheduler cannot perform. The actor is a full
+// participant: its outbound `send`/`call` are bridged back to the main runtime
+// (worker -> main over postMessage). This is the D4 *escape*, not the default.
 import type { Message } from './message'
 
 export interface TurnResult {
@@ -13,50 +13,94 @@ export interface TurnResult {
   killed: boolean
 }
 
+export interface WorkerActorOptions {
+  /** JSPI transpile so the actor's outbound `call` suspends (request/reply). */
+  async?: boolean
+  /** Route the worker's outbound fire-and-forget `send` into the main runtime. */
+  onHostSend?: (to: string, messageType: string, payload: Uint8Array) => void
+  /** Route the worker's outbound `call`; the reply is posted back to suspend/resume. */
+  onHostCall?: (to: string, messageType: string, payload: Uint8Array) => Promise<Uint8Array>
+}
+
+interface WorkerMessage {
+  type: string
+  id?: number
+  reply?: Uint8Array
+  to?: string
+  messageType?: string
+  payload?: Uint8Array
+}
+
 export class WorkerActor {
   private readonly worker: Worker
   private readonly ready: Promise<void>
   private nextId = 1
   private terminated = false
+  private readonly pendingTurns = new Map<number, (r: TurnResult) => void>()
 
   constructor(
     readonly name: string,
-    wasmUrl: string
+    wasmUrl: string,
+    private readonly opts: WorkerActorOptions = {}
   ) {
     this.worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
-    this.ready = new Promise<void>((resolve) => {
-      const onReady = (e: MessageEvent): void => {
-        if ((e.data as { type?: string }).type === 'ready') {
-          this.worker.removeEventListener('message', onReady)
-          resolve()
+    let resolveReady!: () => void
+    this.ready = new Promise<void>((resolve) => (resolveReady = resolve))
+    this.worker.addEventListener('message', (e: MessageEvent<WorkerMessage>) =>
+      this.onMessage(e.data, resolveReady)
+    )
+    this.worker.postMessage({ type: 'load', wasmUrl, name, async: opts.async ?? false })
+  }
+
+  private onMessage(data: WorkerMessage, resolveReady: () => void): void {
+    switch (data.type) {
+      case 'ready':
+        resolveReady()
+        break
+      case 'reply':
+      case 'error': {
+        const resolve = this.pendingTurns.get(data.id!)
+        if (resolve) {
+          this.pendingTurns.delete(data.id!)
+          resolve({ reply: data.reply, killed: false })
         }
+        break
       }
-      this.worker.addEventListener('message', onReady)
-      this.worker.postMessage({ type: 'load', wasmUrl })
-    })
+      case 'host-send':
+        this.opts.onHostSend?.(data.to!, data.messageType!, data.payload!)
+        break
+      case 'host-call': {
+        const answer = this.opts.onHostCall
+          ? this.opts.onHostCall(data.to!, data.messageType!, data.payload!)
+          : Promise.resolve(new Uint8Array())
+        void answer
+          .catch(() => new Uint8Array())
+          .then((reply) => {
+            if (!this.terminated) this.worker.postMessage({ type: 'host-reply', id: data.id, reply })
+          })
+        break
+      }
+      // 'host-log' is ignored here.
+    }
   }
 
   /**
    * Run one turn with a deadline. If the worker doesn't reply in `deadlineMs`,
-   * `terminate()` it (DeadlineExceeded, §8.4) and report `killed` — the runaway
-   * kill Tier C can't do. A completed turn returns its reply.
+   * `terminate()` it (DeadlineExceeded, §8.4) and report `killed`.
    */
   async handle(msg: Message, deadlineMs: number): Promise<TurnResult> {
     await this.ready
     const id = this.nextId++
     return new Promise<TurnResult>((resolve) => {
       const timer = setTimeout(() => {
+        this.pendingTurns.delete(id)
         this.terminate()
         resolve({ killed: true })
       }, deadlineMs)
-      const onMsg = (e: MessageEvent): void => {
-        const data = e.data as { type?: string; id?: number; reply?: Uint8Array }
-        if (data.id !== id) return
+      this.pendingTurns.set(id, (r) => {
         clearTimeout(timer)
-        this.worker.removeEventListener('message', onMsg)
-        resolve({ reply: data.reply, killed: false })
-      }
-      this.worker.addEventListener('message', onMsg)
+        resolve(r)
+      })
       this.worker.postMessage({ type: 'handle', id, msg })
     })
   }

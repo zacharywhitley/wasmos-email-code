@@ -7,7 +7,7 @@ runtime-plane in TS on top. This is the **#2 browser-as-engine** path — the
 native Wasmtime+Tokio runtime cannot run in the browser (D1), so the browser's
 own engine + the polyfill substrate replace it.
 
-## Status — Tier C + Tier W, sixteen gates green
+## Status — Tier C + Tier W, seventeen gates green
 
 All gates load `girder:actor` components in headless Chromium via the polyfill's
 `RuntimeBindgen` (jco transpiling **in the browser**). Tier C (D4): cooperative,
@@ -95,14 +95,16 @@ the kill primitive, for the unbounded.
   scheduler dispatches a worker turn), and a worker spinner that exceeds its
   deadline is `terminate()`d + restarted by the runtime (DeadlineExceeded, §8.4).
   `send`/`call`/supervision now reach worker-isolated actors via the registry.
+- **`c13_worker_outbound_call`** (`tests/worker-outbound.spec.ts`) — a Tier-W
+  actor is a **full participant**, not an isolated leaf: a caller-actor in a worker
+  does a suspending `host.call`, the worker host plugin bridges it back to the main
+  runtime (worker→main over postMessage), the main scheduler runs the callee, and
+  the reply is posted into the worker to resume it → `OK:ping`.
 
 Deferred (the one remaining S13 item):
 
 - Tier A (reduction-counting instrumentation) — the BEAM-faithful upgrade (D4):
   software epochs so a single shared context regains mid-turn fairness + kill.
-- (limit) a Tier-W actor is an isolated *leaf* today — it can receive/reply but
-  not make outbound `host.send`/`call` back into the runtime (no worker→main
-  routing yet).
 
 ## Run
 
