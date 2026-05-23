@@ -7,7 +7,7 @@ runtime-plane in TS on top. This is the **#2 browser-as-engine** path — the
 native Wasmtime+Tokio runtime cannot run in the browser (D1), so the browser's
 own engine + the polyfill substrate replace it.
 
-## Status — Tier C, three gates green
+## Status — Tier C, four gates green
 
 All gates load `girder:actor` components in headless Chromium via the polyfill's
 `RuntimeBindgen` (jco transpiling **in the browser**). Tier C (D4): cooperative,
@@ -29,12 +29,21 @@ single context, no Web Workers (that is Tier W).
   cooperative scheduler routes the send into `sink`'s mailbox and runs its turn.
   Proves the registry + mailbox + turn-boundary scheduler (§5.4) — the Tier-C
   core that makes `send` actually deliver.
+- **`c13_supervision_restart`** (`tests/supervision.spec.ts`, increment 4) — a
+  `faulty` actor traps (`b"trap"` → `WebAssembly.RuntimeError`); the runtime
+  restarts it as a fresh incarnation up to a limit (2), the restarted incarnation
+  serves a healthy message (recovery), then it goes **Down** once the limit is
+  exceeded and stops serving (§8.3/§8.5). The supervision half of the
+  runtime-plane.
 
 Not yet built (next increments, per S13):
 
 - the suspending host imports `call`/`recv` (host-async) — they need async
   component support (asyncify/JSPI), a separate increment;
-- supervision via the control-actor as a plugin;
+- the §8.4 graceful `actor-error` vs trap split (needs a fixture returning the
+  error variant; today every throw is a trap);
+- supervision *policy* via the S12 wasm control-actor as a plugin (the mechanism
+  is here; the policy is still native TS);
 - Tier W (Web Worker + `terminate()`) for loop-actors and the unbounded.
 
 ## Run

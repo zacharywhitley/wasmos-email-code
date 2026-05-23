@@ -30,7 +30,13 @@ test('c13_scheduler_relay: the Tier-C scheduler routes a send between two actors
   expect(result.ok).toBe(true)
   // Two turns ran (fwd, then the routed sink turn), then the system went quiet.
   expect(result.trace).toEqual([
-    { actor: 'fwd', messageType: 'start', payload: 'relay-me', reply: 'forwarded' },
-    { actor: 'sink', messageType: 'forwarded', payload: 'relay-me', reply: 'relay-me' },
+    { actor: 'fwd', messageType: 'start', payload: 'relay-me', outcome: 'reply', reply: 'forwarded' },
+    {
+      actor: 'sink',
+      messageType: 'forwarded',
+      payload: 'relay-me',
+      outcome: 'reply',
+      reply: 'relay-me',
+    },
   ])
 })

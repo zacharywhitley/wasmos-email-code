@@ -106,11 +106,43 @@ async function schedulerRelay(): Promise<Record<string, unknown>> {
   }
 }
 
+// Increment 4 (supervision): a faulty actor traps on "trap"; the runtime
+// restarts it as a fresh incarnation up to the limit (2), then it goes Down
+// (§8.3/§8.5). Proves trap detection (WebAssembly.RuntimeError), bounded
+// restart with incarnation cycling, recovery (the restarted incarnation serves
+// "hello"), and that a Down actor stops serving ("after" is never handled).
+async function supervision(): Promise<Record<string, unknown>> {
+  const rt = new BrowserRuntime(2) // restart limit = 2
+  await rt.spawn('faulty', '/faulty-actor.wasm')
+  rt.inject('faulty', 'm', enc('trap')) // trap -> restart #1
+  rt.inject('faulty', 'm', enc('hello')) // restarted incarnation serves (recovery)
+  rt.inject('faulty', 'm', enc('trap')) // trap -> restart #2
+  rt.inject('faulty', 'm', enc('trap')) // trap -> exceeds limit -> Down
+  rt.inject('faulty', 'm', enc('after')) // Down -> never served
+  await rt.drain()
+
+  const recovered = rt.trace.some(
+    (t) => t.outcome === 'reply' && t.payload === 'hello' && t.reply === 'hello'
+  )
+  return {
+    ok:
+      rt.isDown('faulty') && // Down after exceeding the limit
+      rt.restartsOf('faulty') === 2 && // exactly the limit's worth of restarts
+      recovered && // a restarted incarnation served a healthy message
+      !rt.trace.some((t) => t.payload === 'after'), // Down actor stopped serving
+    restarts: rt.restartsOf('faulty'),
+    down: rt.isDown('faulty'),
+    events: rt.events,
+    trace: rt.trace,
+  }
+}
+
 async function main(): Promise<void> {
   const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
     ['actor_turn', actorTurn],
     ['host_import', hostImport],
     ['scheduler_relay', schedulerRelay],
+    ['supervision', supervision],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   for (const [name, fn] of scenarios) {
