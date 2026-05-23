@@ -905,9 +905,12 @@ pub trait ControlDriver: Send + Sync {
 }
 
 /// Store data for a control-actor: the driver its `girder:host/ctl` imports
-/// call into.
+/// call into, plus the proactive-timer interval the actor requested in `init`.
 pub struct ControlHostState {
     driver: Arc<dyn ControlDriver>,
+    /// #2f: set by `host.set-timer` during `init`; read by the runtime after
+    /// init (via [`ControlActorInstance::requested_timer`]) to drive `tick`.
+    requested_timer_ms: Option<u32>,
 }
 
 impl bind_control::girder::host::ctl::Host for ControlHostState {
@@ -919,6 +922,11 @@ impl bind_control::girder::host::ctl::Host for ControlHostState {
     }
     fn is_up(&mut self, name: String) -> bool {
         self.driver.is_up(&name)
+    }
+    fn set_timer(&mut self, interval_ms: u32) {
+        // Record the request; the runtime owns the actual timer (it has the
+        // Tokio runtime and the control handle). `0` clears any request.
+        self.requested_timer_ms = (interval_ms > 0).then_some(interval_ms);
     }
 }
 
@@ -949,7 +957,13 @@ impl ControlActorInstance {
             _,
             wasmtime::component::HasSelf<ControlHostState>,
         >(&mut linker, |s| s)?;
-        let mut store = Store::new(&engine.engine, ControlHostState { driver });
+        let mut store = Store::new(
+            &engine.engine,
+            ControlHostState {
+                driver,
+                requested_timer_ms: None,
+            },
+        );
         // The engine has epoch preemption on, so every store starts at
         // deadline 0 and would trap immediately. The control-actor is trusted,
         // tiny, cold-path policy code — we do *not* deadline-kill it; it simply
@@ -993,6 +1007,20 @@ impl ControlActorInstance {
             .call_on_child_exit(&mut self.store, &exit)
             .await?;
         Ok(d.into())
+    }
+
+    /// #2f: the proactive-timer interval the control-actor requested via
+    /// `host.set-timer` during `init` (`None` = no timer). The runtime reads
+    /// this after instantiation to decide whether to drive [`tick`](Self::tick).
+    pub fn requested_timer(&self) -> Option<u32> {
+        self.store.data().requested_timer_ms
+    }
+
+    /// #2f: drive one proactive sweep — the host calls this on the requested
+    /// cadence. The control-actor may call `girder:host/ctl` (is-up / restart /
+    /// stop) to do scheduled supervision, independent of any failure.
+    pub async fn tick(&mut self) -> wasmtime::Result<()> {
+        self.bindings.call_tick(&mut self.store).await
     }
 }
 

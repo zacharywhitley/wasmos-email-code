@@ -58,6 +58,12 @@ pub unsafe fn _export_on_child_exit_cabi<T: Guest>(
     });
     result1.clone() as i32
 }
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn _export_tick_cabi<T: Guest>() {
+    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+    T::tick();
+}
 pub trait Guest {
     /// Optional policy configuration at instantiation (UTF-8 `key=value;...`,
     /// e.g. `limit=2;group=a,b,c`). Empty / unrecognised args = the defaults.
@@ -66,6 +72,11 @@ pub trait Guest {
     /// carries it out). May also call `girder:host/ctl` to drive sibling actions
     /// (#2b one-for-all) before returning.
     fn on_child_exit(exit: ChildExit) -> Decision;
+    /// Proactive sweep (#2f): the host calls this every `set-timer` interval. The
+    /// control-actor may call `girder:host/ctl` (is-up / restart / stop) to do
+    /// scheduled supervision — a rolling restart, a health sweep — independent of
+    /// any failure. No-op if the policy set no timer.
+    fn tick() -> ();
 }
 #[doc(hidden)]
 macro_rules! __export_world_control_cabi {
@@ -78,7 +89,8 @@ macro_rules! __export_world_control_cabi {
         #[unsafe (export_name = "on-child-exit")] unsafe extern "C" fn
         export_on_child_exit(arg0 : * mut u8, arg1 : usize, arg2 : i32, arg3 : i32,) ->
         i32 { unsafe { $($path_to_types)*:: _export_on_child_exit_cabi::<$ty > (arg0,
-        arg1, arg2, arg3) } } };
+        arg1, arg2, arg3) } } #[unsafe (export_name = "tick")] unsafe extern "C" fn
+        export_tick() { unsafe { $($path_to_types)*:: _export_tick_cabi::<$ty > () } } };
     };
 }
 #[doc(hidden)]
@@ -279,6 +291,27 @@ pub mod girder {
                     _rt::bool_lift(ret as u8)
                 }
             }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Proactive control (D3, #2f): request the host to call the control-actor's
+            /// `tick` export every `interval-ms` milliseconds. Called during `init` to set
+            /// the policy's cadence; the host owns the actual timer. This is what turns
+            /// the control plane from purely *reactive* (on-child-exit) into *proactive*
+            /// (scheduled sweeps / rolling restarts). `0` = no timer.
+            pub fn set_timer(interval_ms: u32) -> () {
+                unsafe {
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "girder:host/ctl@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "set-timer"]
+                        fn wit_import0(_: i32);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import0(_: i32) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import0(_rt::as_i32(&interval_ms)) };
+                }
+            }
         }
     }
 }
@@ -295,6 +328,65 @@ mod _rt {
             }
         } else {
             val != 0
+        }
+    }
+    pub fn as_i32<T: AsI32>(t: T) -> i32 {
+        t.as_i32()
+    }
+    pub trait AsI32 {
+        fn as_i32(self) -> i32;
+    }
+    impl<'a, T: Copy + AsI32> AsI32 for &'a T {
+        fn as_i32(self) -> i32 {
+            (*self).as_i32()
+        }
+    }
+    impl AsI32 for i32 {
+        #[inline]
+        fn as_i32(self) -> i32 {
+            self as i32
+        }
+    }
+    impl AsI32 for u32 {
+        #[inline]
+        fn as_i32(self) -> i32 {
+            self as i32
+        }
+    }
+    impl AsI32 for i16 {
+        #[inline]
+        fn as_i32(self) -> i32 {
+            self as i32
+        }
+    }
+    impl AsI32 for u16 {
+        #[inline]
+        fn as_i32(self) -> i32 {
+            self as i32
+        }
+    }
+    impl AsI32 for i8 {
+        #[inline]
+        fn as_i32(self) -> i32 {
+            self as i32
+        }
+    }
+    impl AsI32 for u8 {
+        #[inline]
+        fn as_i32(self) -> i32 {
+            self as i32
+        }
+    }
+    impl AsI32 for char {
+        #[inline]
+        fn as_i32(self) -> i32 {
+            self as i32
+        }
+    }
+    impl AsI32 for usize {
+        #[inline]
+        fn as_i32(self) -> i32 {
+            self as i32
         }
     }
     #[cfg(target_arch = "wasm32")]
@@ -354,19 +446,20 @@ pub(crate) use __export_control_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 556] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xae\x03\x01A\x02\x01\
-A\x0e\x01B\x06\x01m\x04\x04trap\x12resource-exhausted\x11deadline-exceeded\x11su\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 602] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xdc\x03\x01A\x02\x01\
+A\x10\x01B\x06\x01m\x04\x04trap\x12resource-exhausted\x11deadline-exceeded\x11su\
 pervisor-killed\x04\0\x0dfailure-class\x03\0\0\x01m\x02\x07restart\x08escalate\x04\
 \0\x08decision\x03\0\x02\x01r\x03\x04names\x07failure\x01\x08restartsy\x04\0\x0a\
 child-exit\x03\0\x04\x03\0\x1agirder:control/types@0.1.0\x05\0\x02\x03\0\0\x0ach\
 ild-exit\x03\0\x0achild-exit\x03\0\x01\x02\x03\0\0\x08decision\x03\0\x08decision\
-\x03\0\x03\x01B\x05\x01@\x01\x04names\x01\0\x04\0\x07restart\x01\0\x04\0\x04stop\
-\x01\0\x01@\x01\x04names\0\x7f\x04\0\x05is-up\x01\x01\x03\0\x15girder:host/ctl@0\
-.1.0\x05\x05\x01p}\x01j\0\x01s\x01@\x01\x04args\x06\0\x07\x04\0\x04init\x01\x08\x01\
-@\x01\x04exit\x02\0\x04\x04\0\x0don-child-exit\x01\x09\x04\0\x1cgirder:control/c\
-ontrol@0.1.0\x04\0\x0b\x0d\x01\0\x07control\x03\0\0\0G\x09producers\x01\x0cproce\
-ssed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+\x03\0\x03\x01B\x07\x01@\x01\x04names\x01\0\x04\0\x07restart\x01\0\x04\0\x04stop\
+\x01\0\x01@\x01\x04names\0\x7f\x04\0\x05is-up\x01\x01\x01@\x01\x0binterval-msy\x01\
+\0\x04\0\x09set-timer\x01\x02\x03\0\x15girder:host/ctl@0.1.0\x05\x05\x01p}\x01j\0\
+\x01s\x01@\x01\x04args\x06\0\x07\x04\0\x04init\x01\x08\x01@\x01\x04exit\x02\0\x04\
+\x04\0\x0don-child-exit\x01\x09\x01@\0\x01\0\x04\0\x04tick\x01\x0a\x04\0\x1cgird\
+er:control/control@0.1.0\x04\0\x0b\x0d\x01\0\x07control\x03\0\0\0G\x09producers\x01\
+\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

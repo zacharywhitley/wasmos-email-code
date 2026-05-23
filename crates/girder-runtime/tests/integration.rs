@@ -1964,3 +1964,47 @@ async fn c12_control_actor_hot_swap() {
         "the hot-swapped policy (limit 1) governs the running actor, got {down:?}"
     );
 }
+
+/// #2f — the *proactive* control plane. The control-actor requests a cadence via
+/// `host.set-timer` and, on each host-driven `tick`, restarts a configured actor
+/// — a scheduled restart with **no failure involved**. `svc` (a healthy echo
+/// actor) is restarted purely by the timer; two tick-driven `Restarted` events
+/// prove the non-reactive path (the only thing that can restart a never-failing
+/// actor is the tick calling `host.restart`).
+#[tokio::test(flavor = "multi_thread")]
+async fn c12_proactive_tick_restart() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    rt.set_control_actor(
+        &wasm("control-actor", "control_actor"),
+        b"tick=50;restart-on-tick=svc",
+    )
+    .await
+    .unwrap();
+    rt.spawn(spec(wasm("echo-actor", "echo_actor"), "svc", &[]))
+        .unwrap();
+    let mut mon = rt.monitor(&ActorName::new("svc")).unwrap();
+
+    for i in 1..=2 {
+        match timeout(SLOW, mon.recv()).await.unwrap().unwrap() {
+            MonitorEvent::Restarted { .. } => {}
+            e => panic!("tick {i} must restart svc with no failure, got {e:?}"),
+        }
+    }
+
+    // Hot-swap to a no-timer policy: the proactive restarts stop (the timer is
+    // aborted), and the now-settled actor serves.
+    rt.set_control_actor(&wasm("control-actor", "control_actor"), b"")
+        .await
+        .unwrap();
+    let mut served = false;
+    for _ in 0..50 {
+        if let Ok(r) = rt.call(&ActorName::new("svc"), "m", b"ok".to_vec()).await {
+            assert_eq!(r, b"ok");
+            served = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(served, "svc serves once the proactive timer is swapped off");
+}

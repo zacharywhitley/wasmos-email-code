@@ -57,4 +57,10 @@ world control {
   // carries it out). May also call `girder:host/ctl` to drive sibling actions
   // (#2b one-for-all) before returning.
   export on-child-exit: func(exit: child-exit) -> decision;
+
+  // Proactive sweep (#2f): the host calls this every `set-timer` interval. The
+  // control-actor may call `girder:host/ctl` (is-up / restart / stop) to do
+  // scheduled supervision — a rolling restart, a health sweep — independent of
+  // any failure. No-op if the policy set no timer.
+  export tick: func();
 }

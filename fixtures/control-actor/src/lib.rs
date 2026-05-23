@@ -21,6 +21,9 @@
 //!   - `requires=d1,d2` — dependencies that must be live (queried via
 //!     `host.is-up`); if any is down, restarting is futile so the policy
 //!     escalates (a runtime-info-driven decision).
+//!   - `tick=N` — request a proactive `tick` every N ms (`host.set-timer`).
+//!   - `restart-on-tick=a,b` — on each `tick`, restart these actors (a
+//!     scheduled / rolling restart, independent of any failure).
 //!
 //! Policy for the failed child: a down dependency escalates; otherwise traps
 //! are retryable up to the limit, and resource-exhausted / deadline-exceeded /
@@ -49,6 +52,9 @@ const STRAT_REST_FOR_ONE: u8 = 1;
 /// Dependencies that must be live for a restart to be worthwhile (queried via
 /// `host.is-up`); empty = no dependency gating.
 static REQUIRES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Actors to restart on each proactive `tick` (a scheduled / rolling restart);
+/// empty = `tick` is a no-op.
+static RESTART_ON_TICK: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Parse a comma-separated list value, trimming and dropping empties.
 fn parse_list(v: &str) -> Vec<String> {
@@ -82,6 +88,13 @@ impl Guest for Component {
                     _ => STRAT_ONE_FOR_ALL,
                 };
                 STRATEGY.store(s, Ordering::Relaxed);
+            } else if let Some(v) = part.strip_prefix("restart-on-tick=") {
+                *RESTART_ON_TICK.lock().unwrap() = parse_list(v);
+            } else if let Some(v) = part.strip_prefix("tick=") {
+                if let Ok(ms) = v.trim().parse::<u32>() {
+                    // Request the proactive cadence; the host owns the timer.
+                    ctl::set_timer(ms);
+                }
             }
         }
         Ok(())
@@ -130,6 +143,14 @@ impl Guest for Component {
             FailureClass::ResourceExhausted
             | FailureClass::DeadlineExceeded
             | FailureClass::SupervisorKilled => Decision::Escalate,
+        }
+    }
+
+    fn tick() {
+        // #2f proactive sweep: a scheduled restart of the configured actors,
+        // driven by the host timer rather than any failure.
+        for name in RESTART_ON_TICK.lock().unwrap().iter() {
+            ctl::restart(name);
         }
     }
 }

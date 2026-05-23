@@ -299,6 +299,11 @@ pub struct Runtime {
     /// Read per-failure by supervisors (#2e), so `set_control_actor` hot-swaps
     /// the policy for already-running actors.
     control: ControlSlot,
+    /// S12 #2f: the background task driving the control-actor's proactive
+    /// `tick` (when it requested one via `host.set-timer`). Aborted and
+    /// re-spawned on each `set_control_actor` (hot-swap), so at most one timer
+    /// is live and it always drives the current control-actor.
+    control_timer: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
 impl Runtime {
@@ -388,6 +393,7 @@ impl Runtime {
             membership: broadcast::channel(64).0,
             tvm,
             control: Arc::new(Mutex::new(None)),
+            control_timer: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -979,7 +985,8 @@ impl Runtime {
     /// Governs every supervisor flavor (component, SIR, tvm). Since #2b the
     /// control-actor may also *drive* the host via `girder:host/ctl` (backed by
     /// [`RegistryDriver`] → `restart_actor`/`stop_actor`), e.g. one-for-all.
-    /// Single-node, control-plane-only.
+    /// If the actor requested a cadence via `host.set-timer` (#2f), the runtime
+    /// drives its `tick` on that interval. Single-node, control-plane-only.
     pub async fn set_control_actor(&self, path: &str, init_args: &[u8]) -> wasmtime::Result<()> {
         let component = self.engine.load_component(path)?;
         let driver: Arc<dyn girder_wasmtime::ControlDriver> = Arc::new(RegistryDriver {
@@ -992,7 +999,33 @@ impl Runtime {
             driver,
         )
         .await?;
-        *self.control.lock().unwrap() = Some(Arc::new(tokio::sync::Mutex::new(inst)));
+        // #2f: honor a proactive timer the control-actor requested during init.
+        let timer_ms = inst.requested_timer();
+        let handle = Arc::new(tokio::sync::Mutex::new(inst));
+        *self.control.lock().unwrap() = Some(handle.clone());
+
+        // Replace any prior timer (hot-swap): abort the old, start the new so at
+        // most one runs and it always drives the current control-actor.
+        let prev = self.control_timer.lock().unwrap().take();
+        if let Some(jh) = prev {
+            jh.abort();
+        }
+        let new_timer = timer_ms.map(|ms| {
+            let h = handle.clone();
+            let period = std::time::Duration::from_millis(ms.max(1) as u64);
+            tokio::spawn(async move {
+                let mut iv = tokio::time::interval(period);
+                iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    iv.tick().await;
+                    // Stop the timer if the control-actor's tick traps.
+                    if h.lock().await.tick().await.is_err() {
+                        break;
+                    }
+                }
+            })
+        });
+        *self.control_timer.lock().unwrap() = new_timer;
         Ok(())
     }
 
