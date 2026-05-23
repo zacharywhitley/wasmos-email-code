@@ -46,7 +46,7 @@ cargo test -p girder-transport -p girder-runtime --features quic
 
 echo "==> demos (defence-in-depth; self-assert on failure)"
 cargo run -q -p girder-cli
-for ex in parallel_mapreduce fairness supervision sir_zerocopy tvm_zerocopy managed_caps full_caps; do
+for ex in parallel_mapreduce fairness supervision sir_zerocopy tvm_zerocopy managed_caps full_caps scale; do
   cargo run -q -p girder-runtime --example "$ex"
 done
 
