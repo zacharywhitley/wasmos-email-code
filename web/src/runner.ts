@@ -88,7 +88,7 @@ async function hostImport(): Promise<Record<string, unknown>> {
 // mailbox; the scheduler then runs sink's turn).
 async function schedulerRelay(): Promise<Record<string, unknown>> {
   const rt = new BrowserRuntime()
-  await rt.spawn('fwd', '/forward-actor.wasm', enc('sink'))
+  await rt.spawn('fwd', '/forward-actor.wasm', { initArgs: enc('sink') })
   await rt.spawn('sink', '/echo-actor.wasm')
   rt.inject('fwd', 'start', enc('relay-me'))
   await rt.drain()
@@ -156,6 +156,31 @@ async function controlPolicy(): Promise<Record<string, unknown>> {
   }
 }
 
+// Increment 6 (request/reply via JSPI, D7): `caller` does a suspending
+// host.call('echo','ping',b"ping"); the guest fiber parks (JSPI) while the
+// scheduler runs `echo`'s turn, whose reply resolves the call and resumes the
+// caller, which returns "OK:ping". Proves call suspend/resume through the
+// mailbox + the cooperatively-concurrent scheduler.
+async function requestReply(): Promise<Record<string, unknown>> {
+  const rt = new BrowserRuntime()
+  await rt.spawn('caller', '/caller-actor.wasm', { async: true }) // JSPI: call suspends
+  await rt.spawn('echo', '/echo-actor.wasm') // sync callee
+  rt.inject('caller', 'start', enc('echo')) // payload = the target name
+  await rt.drain()
+
+  const callerTurn = rt.trace.find((t) => t.actor === 'caller')
+  const echoTurn = rt.trace.find((t) => t.actor === 'echo')
+  return {
+    ok:
+      callerTurn?.outcome === 'reply' &&
+      callerTurn?.reply === 'OK:ping' && // caller resumed with echo's reply
+      echoTurn?.messageType === 'ping' && // the correlated request reached echo
+      echoTurn?.payload === 'ping' &&
+      echoTurn?.reply === 'ping',
+    trace: rt.trace,
+  }
+}
+
 async function main(): Promise<void> {
   const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
     ['actor_turn', actorTurn],
@@ -163,6 +188,7 @@ async function main(): Promise<void> {
     ['scheduler_relay', schedulerRelay],
     ['supervision', supervision],
     ['control_policy', controlPolicy],
+    ['request_reply', requestReply],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   for (const [name, fn] of scenarios) {

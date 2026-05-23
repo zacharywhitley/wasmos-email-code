@@ -44,6 +44,10 @@ export interface GirderHostOptions {
   onSend?: (to: string, messageType: string, payload: Uint8Array) => void
   /** Forward a `log` (e.g. to the console / a sink) in addition to recording. */
   onLog?: (level: string, msg: string) => void
+  /** Route a `call` (request/reply). Returns a Promise of the reply bytes — the
+   *  guest fiber suspends on it (via JSPI) until it resolves (§10.3). Without
+   *  it, `call` rejects (no router). */
+  onCall?: (to: string, messageType: string, payload: Uint8Array) => Promise<Uint8Array>
 }
 
 /**
@@ -72,6 +76,16 @@ export function createGirderHost(name: string, opts: GirderHostOptions = {}): Gi
     send(to: string, messageType: string, payload: Uint8Array): void {
       sends.push({ to, messageType, payload })
       opts.onSend?.(to, messageType, payload)
+    },
+    // Request/reply (§10.3): host-implemented async — the guest fiber SUSPENDS
+    // here (via JSPI) until the reply returns. Async so a JSPI-transpiled actor
+    // parks on the pending Promise; the runtime resolves it when the callee's
+    // turn produces the correlated reply.
+    async call(to: string, messageType: string, payload: Uint8Array): Promise<Uint8Array> {
+      if (!opts.onCall) {
+        throw new Error('call: no router configured (host not attached to a runtime)')
+      }
+      return opts.onCall(to, messageType, payload)
     },
   }
 

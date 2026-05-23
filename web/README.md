@@ -7,7 +7,7 @@ runtime-plane in TS on top. This is the **#2 browser-as-engine** path — the
 native Wasmtime+Tokio runtime cannot run in the browser (D1), so the browser's
 own engine + the polyfill substrate replace it.
 
-## Status — Tier C, five gates green
+## Status — Tier C, six gates green
 
 All gates load `girder:actor` components in headless Chromium via the polyfill's
 `RuntimeBindgen` (jco transpiling **in the browser**). Tier C (D4): cooperative,
@@ -43,11 +43,18 @@ single context, no Web Workers (that is Tier W).
   the **wasm** decision governs (3 restarts, then escalate → Down). The browser
   analogue of S12 `c12_wasm_supervisor_restart_decision` — girder's control
   plane runs in the browser too.
+- **`c13_call_request_reply`** (`tests/call.spec.ts`, increment 6) — request/reply
+  via **JSPI** (D7). A JSPI-transpiled `caller` does a suspending
+  `host.call('echo','ping')`; the guest fiber parks while the
+  cooperatively-concurrent scheduler runs `echo`'s turn, whose reply resolves the
+  call and resumes the caller → `OK:ping`. The §10.3 host-async path, in the
+  browser. (The scheduler is now concurrent — a suspended turn yields to others;
+  `spawn(name, url, { async: true })` selects the JSPI transpile.)
 
 Not yet built (next increments, per S13):
 
-- the suspending host imports `call`/`recv` (host-async) — they need async
-  component support (asyncify/JSPI), a separate increment;
+- `recv` for **loop-actors** (the `loop-actor` world: `run` + suspending `recv`)
+  — `call` for turn-actors is done; `recv` is the loop-actor analogue;
 - the §8.4 graceful `actor-error` vs trap split (needs a fixture returning the
   error variant; today every throw is a trap);
 - the control-actor *driving* mechanism (group fan-out via `ctl.restart`, the
