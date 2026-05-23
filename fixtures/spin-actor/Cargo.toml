@@ -1,0 +1,23 @@
+# S13 #2 (increment 10 / Tier W) guest fixture. A turn-actor that spins forever
+# on b"spin" (a CPU-bound runaway with no yield/recv) — uninterruptible in a
+# shared context (Tier C), so it must run in a Web Worker the host can
+# terminate() (D4a). Echoes otherwise.
+[package]
+name = "spin-actor"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "girder:spin-actor"
+
+[package.metadata.component.target]
+path = "../../wit/actor.wit"
+world = "turn-actor"
+
+[package.metadata.component.dependencies]

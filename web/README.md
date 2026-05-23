@@ -7,11 +7,12 @@ runtime-plane in TS on top. This is the **#2 browser-as-engine** path — the
 native Wasmtime+Tokio runtime cannot run in the browser (D1), so the browser's
 own engine + the polyfill substrate replace it.
 
-## Status — Tier C, nine gates green
+## Status — Tier C + Tier W, eleven gates green
 
 All gates load `girder:actor` components in headless Chromium via the polyfill's
 `RuntimeBindgen` (jco transpiling **in the browser**). Tier C (D4): cooperative,
-single context, no Web Workers (that is Tier W).
+single shared context. Tier W (D4a): per-actor Web Workers with `terminate()` as
+the kill primitive, for the unbounded.
 
 - **`c13_actor_turn_in_browser`** (`tests/echo.spec.ts`, increment 1) — the
   §11-clean `echo` turn-actor (imports only the type-only `girder:actor/types`)
@@ -65,14 +66,22 @@ single context, no Web Workers (that is Tier W).
   runtime carries out (recorded as actions during `on-child-exit`, applied after).
   One crash → all three restart. The browser analogue of S12
   `c12_one_for_all_restarts_siblings`: supervision topology in the wasm policy.
+- **`c13_tier_w_turn`** / **`c13_tier_w_terminate`** (`tests/tier-w.spec.ts`,
+  increment 10, **Tier W** / D4a) — a worker-isolated actor (`src/tier-w.ts`,
+  `src/worker.ts`): the polyfill runs *inside* a Web Worker, a healthy turn
+  round-trips, and a `spin-actor` that loops forever is killed by
+  `worker.terminate()` when its deadline fires (`DeadlineExceeded`, §8.4) — the
+  runaway kill Tier C cannot do. The D4 escape for the unbounded; not the default
+  (BEAM is density, not a process per actor).
 
-Not yet built (next increments, per S13):
+Not yet built (deferred refinements, per S13):
 
 - the proactive `tick` timer (`ctl.set-timer` → drive `tick`) and `instantiate`
   from a template — `restart`/`deliver` driving is wired, these two are not;
 - loop-actor supervision/quiescence (a loop trap is terminal/Down today; restart
   needs loop-activity tracking in `drain`);
-- Tier W (Web Worker + `terminate()`) for loop-actors and the unbounded.
+- routing Tier-W actors into the BrowserRuntime registry (today `WorkerActor` is
+  driven directly; integrating it with `send`/`call`/supervision is follow-on).
 
 ## Run
 

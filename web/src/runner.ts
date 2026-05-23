@@ -6,6 +6,7 @@
 import { createRuntimeBindgen } from '@tegmentum/wasi-polyfill/runtime'
 import { createGirderHost } from './host'
 import { BrowserRuntime } from './runtime'
+import { WorkerActor } from './tier-w'
 
 // Mirrors wit/actor.wit girder:actor/types `message` as jco lowers it.
 interface Message {
@@ -247,6 +248,28 @@ async function controlOneForAll(): Promise<Record<string, unknown>> {
   }
 }
 
+// Increment 10 (Tier W, D4a): a worker-isolated actor. A healthy turn round-trips
+// through its own Web Worker.
+async function tierWTurn(): Promise<Record<string, unknown>> {
+  const actor = new WorkerActor('echo-w', '/echo-actor.wasm')
+  const r = await actor.handle(request('echo-w', 'ping', 'in-a-worker'), 5000)
+  actor.terminate()
+  return {
+    ok: !r.killed && r.reply !== undefined && dec(r.reply) === 'in-a-worker',
+    killed: r.killed,
+    text: r.reply ? dec(r.reply) : undefined,
+  }
+}
+
+// Increment 10 (Tier W, D4a): the runaway kill Tier C cannot do. A spin-actor
+// loops forever (no recv/yield) in its own worker; the deadline fires and the
+// host terminate()s the worker — DeadlineExceeded (§8.4).
+async function tierWTerminate(): Promise<Record<string, unknown>> {
+  const actor = new WorkerActor('spinner', '/spin-actor.wasm')
+  const r = await actor.handle(request('spinner', 'go', 'spin'), 200)
+  return { ok: r.killed === true && actor.isTerminated(), killed: r.killed }
+}
+
 async function main(): Promise<void> {
   const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
     ['actor_turn', actorTurn],
@@ -258,6 +281,8 @@ async function main(): Promise<void> {
     ['actor_error', actorError],
     ['loop_recv_reply', loopRecvReply],
     ['control_one_for_all', controlOneForAll],
+    ['tier_w_turn', tierWTurn],
+    ['tier_w_terminate', tierWTerminate],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   for (const [name, fn] of scenarios) {
