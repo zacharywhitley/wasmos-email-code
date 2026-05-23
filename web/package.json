@@ -1,0 +1,20 @@
+{
+  "name": "@girder/web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Girder browser backend (S13 #2) — actor components run in the browser over @tegmentum/wasi-polyfill. See docs/S13-girder-in-the-browser.md.",
+  "scripts": {
+    "dev": "vite",
+    "test:e2e": "playwright test",
+    "build:fixture": "bash scripts/build-fixture.sh"
+  },
+  "dependencies": {
+    "@tegmentum/wasi-polyfill": "file:../../wasi-polyfill"
+  },
+  "devDependencies": {
+    "@bytecodealliance/jco": "^1.8.0",
+    "@playwright/test": "^1.57.0",
+    "vite": "^5.4.0"
+  }
+}
