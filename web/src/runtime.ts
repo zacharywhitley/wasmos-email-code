@@ -96,6 +96,7 @@ export class BrowserRuntime {
   /** Correlation id -> resolver for an in-flight `call` awaiting its reply. */
   private readonly pendingReplies = new Map<bigint, (reply: Uint8Array) => void>()
   private control?: ControlActor
+  private timer?: ReturnType<typeof setInterval>
   readonly trace: TurnTrace[] = []
   readonly events: RuntimeEvent[] = []
 
@@ -105,12 +106,39 @@ export class BrowserRuntime {
 
   /** Install the S12 wasm control-actor as the supervision policy. */
   async setControlActor(wasmUrl: string, initArgs = new Uint8Array()): Promise<void> {
+    this.stopTimer() // clear any prior cadence (hot-swap)
     this.control = await ControlActor.load(wasmUrl, initArgs, {
       isUp: (name) => !this.isDown(name),
     })
-    // Discard any ctl verbs the policy drove at init (e.g. set-timer — the
-    // proactive tick path is a later increment).
-    this.control.takeActions()
+    // A set-timer the policy drove at init starts the proactive tick (§2f): the
+    // runtime drives the control-actor's `tick` on that cadence (rolling
+    // restarts / health sweeps, independent of any failure).
+    for (const action of this.control.takeActions()) {
+      if (action.kind === 'set-timer') this.startTimer(action.intervalMs)
+    }
+  }
+
+  /** Drive the control-actor's proactive `tick` and carry out what it drove. */
+  private async driveTick(): Promise<void> {
+    if (!this.control) return
+    try {
+      this.control.tick()
+      await this.applyCtlActions(this.control.takeActions())
+    } catch {
+      // A proactive sweep error must not crash the timer loop.
+    }
+  }
+
+  private startTimer(intervalMs: number): void {
+    this.timer = setInterval(() => void this.driveTick(), intervalMs)
+  }
+
+  /** Stop the proactive tick (hot-swap, or test cleanup). */
+  stopTimer(): void {
+    if (this.timer !== undefined) {
+      clearInterval(this.timer)
+      this.timer = undefined
+    }
   }
 
   /** Carry out the mechanism the control-actor drove via `girder:host/ctl` (one-

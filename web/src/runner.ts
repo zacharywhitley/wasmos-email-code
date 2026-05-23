@@ -270,6 +270,20 @@ async function tierWTerminate(): Promise<Record<string, unknown>> {
   return { ok: r.killed === true && actor.isTerminated(), killed: r.killed }
 }
 
+// Increment 11 (proactive tick, §2f): the control-actor requests a cadence via
+// ctl.set-timer at init; the runtime drives its `tick` on that interval, and the
+// policy `ctl.restart`s the configured actor each tick — a never-failing actor
+// restarted purely by the timer, no failure involved. Asserts >= 1 restart after
+// several intervals (timing-robust).
+async function proactiveTick(): Promise<Record<string, unknown>> {
+  const rt = new BrowserRuntime()
+  await rt.setControlActor('/control-actor.wasm', enc('tick=20;restart-on-tick=victim'))
+  await rt.spawn('victim', '/echo-actor.wasm') // never fails; only the timer restarts it
+  await new Promise((r) => setTimeout(r, 120)) // ~6 ticks at 20ms
+  rt.stopTimer()
+  return { ok: rt.restartsOf('victim') >= 1, restarts: rt.restartsOf('victim') }
+}
+
 async function main(): Promise<void> {
   const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
     ['actor_turn', actorTurn],
@@ -283,6 +297,7 @@ async function main(): Promise<void> {
     ['control_one_for_all', controlOneForAll],
     ['tier_w_turn', tierWTurn],
     ['tier_w_terminate', tierWTerminate],
+    ['proactive_tick', proactiveTick],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   for (const [name, fn] of scenarios) {

@@ -7,7 +7,7 @@ runtime-plane in TS on top. This is the **#2 browser-as-engine** path — the
 native Wasmtime+Tokio runtime cannot run in the browser (D1), so the browser's
 own engine + the polyfill substrate replace it.
 
-## Status — Tier C + Tier W, eleven gates green
+## Status — Tier C + Tier W, twelve gates green
 
 All gates load `girder:actor` components in headless Chromium via the polyfill's
 `RuntimeBindgen` (jco transpiling **in the browser**). Tier C (D4): cooperative,
@@ -73,11 +73,16 @@ the kill primitive, for the unbounded.
   `worker.terminate()` when its deadline fires (`DeadlineExceeded`, §8.4) — the
   runaway kill Tier C cannot do. The D4 escape for the unbounded; not the default
   (BEAM is density, not a process per actor).
+- **`c13_proactive_tick`** (`tests/tick.spec.ts`, increment 11, §2f) — the
+  proactive (non-reactive) path: the control-actor requests a cadence via
+  `ctl.set-timer` at init; the runtime drives its `tick` on that interval and the
+  policy `ctl.restart`s an actor each tick. A never-failing actor restarted purely
+  by the timer — the control plane acting on a schedule, not on failure.
 
 Not yet built (deferred refinements, per S13):
 
-- the proactive `tick` timer (`ctl.set-timer` → drive `tick`) and `instantiate`
-  from a template — `restart`/`deliver` driving is wired, these two are not;
+- `instantiate`-from-template driving (`ctl.instantiate` → spawn from a registered
+  template) — `restart`/`deliver`/`set-timer` driving is wired, this one is not;
 - loop-actor supervision/quiescence (a loop trap is terminal/Down today; restart
   needs loop-activity tracking in `drain`);
 - routing Tier-W actors into the BrowserRuntime registry (today `WorkerActor` is
