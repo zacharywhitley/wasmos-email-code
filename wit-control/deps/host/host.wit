@@ -14,4 +14,9 @@ interface ctl {
   // Stop a named actor — terminal `SupervisorKilled`, never restarted. No-op
   // if absent.
   stop: func(name: string);
+
+  // Runtime-info (D3): is `name` currently registered with a live incarnation?
+  // Lets a policy branch on the live topology (e.g. don't restart into a
+  // broken dependency graph). Read-only.
+  is-up: func(name: string) -> bool;
 }

@@ -212,6 +212,7 @@ pub mod girder {
             #[used]
             #[doc(hidden)]
             static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
+            use super::super::super::_rt;
             #[allow(unused_unsafe, clippy::all)]
             /// Restart a named actor — cycle its incarnation (a deliberate restart, not a
             /// fault: no backoff, no restart-limit charge). No-op if the actor is not
@@ -255,6 +256,29 @@ pub mod girder {
                     unsafe { wit_import1(ptr0.cast_mut(), len0) };
                 }
             }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Runtime-info (D3): is `name` currently registered with a live incarnation?
+            /// Lets a policy branch on the live topology (e.g. don't restart into a
+            /// broken dependency graph). Read-only.
+            pub fn is_up(name: &str) -> bool {
+                unsafe {
+                    let vec0 = name;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "girder:host/ctl@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "is-up"]
+                        fn wit_import1(_: *mut u8, _: usize) -> i32;
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: *mut u8, _: usize) -> i32 {
+                        unreachable!()
+                    }
+                    let ret = unsafe { wit_import1(ptr0.cast_mut(), len0) };
+                    _rt::bool_lift(ret as u8)
+                }
+            }
         }
     }
 }
@@ -262,6 +286,17 @@ pub mod girder {
 mod _rt {
     #![allow(dead_code, clippy::all)]
     pub use alloc_crate::string::String;
+    pub unsafe fn bool_lift(val: u8) -> bool {
+        if cfg!(debug_assertions) {
+            match val {
+                0 => false,
+                1 => true,
+                _ => panic!("invalid bool discriminant"),
+            }
+        } else {
+            val != 0
+        }
+    }
     #[cfg(target_arch = "wasm32")]
     pub fn run_ctors_once() {
         wit_bindgen_rt::run_ctors_once();
@@ -319,19 +354,19 @@ pub(crate) use __export_control_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 535] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x99\x03\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 556] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xae\x03\x01A\x02\x01\
 A\x0e\x01B\x06\x01m\x04\x04trap\x12resource-exhausted\x11deadline-exceeded\x11su\
 pervisor-killed\x04\0\x0dfailure-class\x03\0\0\x01m\x02\x07restart\x08escalate\x04\
 \0\x08decision\x03\0\x02\x01r\x03\x04names\x07failure\x01\x08restartsy\x04\0\x0a\
 child-exit\x03\0\x04\x03\0\x1agirder:control/types@0.1.0\x05\0\x02\x03\0\0\x0ach\
 ild-exit\x03\0\x0achild-exit\x03\0\x01\x02\x03\0\0\x08decision\x03\0\x08decision\
-\x03\0\x03\x01B\x03\x01@\x01\x04names\x01\0\x04\0\x07restart\x01\0\x04\0\x04stop\
-\x01\0\x03\0\x15girder:host/ctl@0.1.0\x05\x05\x01p}\x01j\0\x01s\x01@\x01\x04args\
-\x06\0\x07\x04\0\x04init\x01\x08\x01@\x01\x04exit\x02\0\x04\x04\0\x0don-child-ex\
-it\x01\x09\x04\0\x1cgirder:control/control@0.1.0\x04\0\x0b\x0d\x01\0\x07control\x03\
-\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-\
-bindgen-rust\x060.41.0";
+\x03\0\x03\x01B\x05\x01@\x01\x04names\x01\0\x04\0\x07restart\x01\0\x04\0\x04stop\
+\x01\0\x01@\x01\x04names\0\x7f\x04\0\x05is-up\x01\x01\x03\0\x15girder:host/ctl@0\
+.1.0\x05\x05\x01p}\x01j\0\x01s\x01@\x01\x04args\x06\0\x07\x04\0\x04init\x01\x08\x01\
+@\x01\x04exit\x02\0\x04\x04\0\x0don-child-exit\x01\x09\x04\0\x1cgirder:control/c\
+ontrol@0.1.0\x04\0\x0b\x0d\x01\0\x07control\x03\0\0\0G\x09producers\x01\x0cproce\
+ssed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

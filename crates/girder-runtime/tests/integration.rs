@@ -1388,6 +1388,9 @@ struct NoopDriver;
 impl girder_wasmtime::ControlDriver for NoopDriver {
     fn restart(&self, _name: &str) {}
     fn stop(&self, _name: &str) {}
+    fn is_up(&self, _name: &str) -> bool {
+        true
+    }
 }
 
 /// D5a — the seam in isolation: a wasm **control-actor** (the `girder:control`
@@ -1812,4 +1815,53 @@ async fn c12_one_for_all_restarts_siblings() {
             b"ok"
         );
     }
+}
+
+/// #2c — the control plane *queries* the live topology (`host.is-up`,
+/// runtime-info). A policy configured `requires=dep` escalates a child instead
+/// of restarting it when its dependency is down — a decision impossible without
+/// reading host state. The limits are set high, so the escalation can only come
+/// from the `is-up` query, not from a restart-count threshold.
+#[tokio::test(flavor = "multi_thread")]
+async fn c12_policy_queries_liveness() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    rt.set_control_actor(
+        &wasm("control-actor", "control_actor"),
+        b"limit=10;requires=dep",
+    )
+    .await
+    .unwrap();
+
+    rt.spawn(spec(wasm("echo-actor", "echo_actor"), "dep", &[]))
+        .unwrap();
+    let mut s = spec(wasm("faulty-actor", "faulty_actor"), "svc", &[]);
+    s.budgets.restart_limit = 100;
+    rt.spawn(s).unwrap();
+    let mut mon = rt.monitor(&ActorName::new("svc")).unwrap();
+
+    // dep is up → a trap restarts svc (within the high limit, dependency live).
+    let _ = rt.call(&ActorName::new("svc"), "x", b"trap".to_vec()).await;
+    match timeout(SLOW, mon.recv()).await.unwrap().unwrap() {
+        MonitorEvent::Restarted { .. } => {}
+        e => panic!("with dep up, svc must restart, got {e:?}"),
+    }
+
+    // Take the dependency down, then crash svc again: the policy reads
+    // is-up(dep) == false and escalates, though neither limit (10 / 100) would.
+    assert!(rt.stop_actor(&ActorName::new("dep")));
+    let down = loop {
+        let _ = rt.call(&ActorName::new("svc"), "x", b"trap".to_vec()).await;
+        match timeout(SLOW, mon.recv()).await.unwrap().unwrap() {
+            MonitorEvent::Restarted { .. } => continue,
+            MonitorEvent::Down { reason, .. } => break reason,
+        }
+    };
+    assert!(
+        matches!(
+            down,
+            girder_core::Termination::Failed(FailureClass::Trap(_))
+        ),
+        "a down dependency makes the policy escalate, got {down:?}"
+    );
 }

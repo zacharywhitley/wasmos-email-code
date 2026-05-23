@@ -124,6 +124,9 @@ impl girder_wasmtime::ControlDriver for RegistryDriver {
     fn stop(&self, name: &str) {
         self.registry.request_stop(&ActorName::new(name));
     }
+    fn is_up(&self, name: &str) -> bool {
+        self.registry.current_ref(&ActorName::new(name)).is_some()
+    }
 }
 
 /// `WireMsg.message_type` for "subscribe me to this actor's `MonitorEvent`s"

@@ -13,9 +13,13 @@
 //! Config via `init` args (UTF-8 `key=value;...`):
 //!   - `limit=N`  — trap restart-intensity limit (default 2).
 //!   - `group=a,b,c` — the one-for-all group (default empty = plain one-for-one).
+//!   - `requires=d1,d2` — dependencies that must be live (queried via
+//!     `host.is-up`); if any is down, restarting is futile so the policy
+//!     escalates (a runtime-info-driven decision).
 //!
-//! Policy for the failed child: traps are retryable up to the limit;
-//! resource-exhausted / deadline-exceeded / supervisor-killed escalate at once.
+//! Policy for the failed child: a down dependency escalates; otherwise traps
+//! are retryable up to the limit, and resource-exhausted / deadline-exceeded /
+//! supervisor-killed escalate at once.
 #[allow(warnings)]
 mod bindings;
 
@@ -30,6 +34,17 @@ use bindings::{ChildExit, Decision, Guest};
 static LIMIT: AtomicU32 = AtomicU32::new(2);
 /// One-for-all group members (configurable via `init`); empty = one-for-one.
 static GROUP: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Dependencies that must be live for a restart to be worthwhile (queried via
+/// `host.is-up`); empty = no dependency gating.
+static REQUIRES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Parse a comma-separated list value, trimming and dropping empties.
+fn parse_list(v: &str) -> Vec<String> {
+    v.split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
 
 struct Component;
 
@@ -46,18 +61,25 @@ impl Guest for Component {
                     LIMIT.store(n, Ordering::Relaxed);
                 }
             } else if let Some(v) = part.strip_prefix("group=") {
-                let members: Vec<String> = v
-                    .split(',')
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                *GROUP.lock().unwrap() = members;
+                *GROUP.lock().unwrap() = parse_list(v);
+            } else if let Some(v) = part.strip_prefix("requires=") {
+                *REQUIRES.lock().unwrap() = parse_list(v);
             }
         }
         Ok(())
     }
 
     fn on_child_exit(exit: ChildExit) -> Decision {
+        // Runtime-info (#2c, host.is-up): if a required dependency is down,
+        // restarting into a broken graph is futile — escalate. Queries the live
+        // topology through the host before deciding anything else.
+        {
+            let requires = REQUIRES.lock().unwrap();
+            if requires.iter().any(|dep| !ctl::is_up(dep)) {
+                return Decision::Escalate;
+            }
+        }
+
         // #2b one-for-all: if the failed child is in a configured group, drive
         // the host to restart its siblings. A deliberate restart of a sibling
         // does not re-enter on_child_exit, so there is no cascade storm.

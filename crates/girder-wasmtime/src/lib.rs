@@ -899,6 +899,9 @@ impl From<bind_control::girder::control::types::Decision> for ControlDecision {
 pub trait ControlDriver: Send + Sync {
     fn restart(&self, name: &str);
     fn stop(&self, name: &str);
+    /// Runtime-info (#2c): is `name` currently registered with a live
+    /// incarnation? Read-only.
+    fn is_up(&self, name: &str) -> bool;
 }
 
 /// Store data for a control-actor: the driver its `girder:host/ctl` imports
@@ -913,6 +916,9 @@ impl bind_control::girder::host::ctl::Host for ControlHostState {
     }
     fn stop(&mut self, name: String) {
         self.driver.stop(&name);
+    }
+    fn is_up(&mut self, name: String) -> bool {
+        self.driver.is_up(&name)
     }
 }
 
