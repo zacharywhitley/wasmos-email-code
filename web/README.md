@@ -7,7 +7,7 @@ runtime-plane in TS on top. This is the **#2 browser-as-engine** path — the
 native Wasmtime+Tokio runtime cannot run in the browser (D1), so the browser's
 own engine + the polyfill substrate replace it.
 
-## Status — Tier C + Tier W, twelve gates green
+## Status — Tier C + Tier W, thirteen gates green
 
 All gates load `girder:actor` components in headless Chromium via the polyfill's
 `RuntimeBindgen` (jco transpiling **in the browser**). Tier C (D4): cooperative,
@@ -78,11 +78,15 @@ the kill primitive, for the unbounded.
   `ctl.set-timer` at init; the runtime drives its `tick` on that interval and the
   policy `ctl.restart`s an actor each tick. A never-failing actor restarted purely
   by the timer — the control plane acting on a schedule, not on failure.
+- **`c13_control_instantiates_from_template`** (`tests/instantiate.spec.ts`,
+  increment 12, §2g) — the control plane *creates* an actor: a template is
+  registered (`registerTemplate`); the control-actor `ctl.instantiate`s a `standby`
+  from it when `trigger` fails; the standby comes into being and serves a message.
+  `girder:host/ctl` is now fully driven from the browser (restart / is-up /
+  set-timer / deliver / instantiate).
 
 Not yet built (deferred refinements, per S13):
 
-- `instantiate`-from-template driving (`ctl.instantiate` → spawn from a registered
-  template) — `restart`/`deliver`/`set-timer` driving is wired, this one is not;
 - loop-actor supervision/quiescence (a loop trap is terminal/Down today; restart
   needs loop-activity tracking in `drain`);
 - routing Tier-W actors into the BrowserRuntime registry (today `WorkerActor` is

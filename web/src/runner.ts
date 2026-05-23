@@ -284,6 +284,30 @@ async function proactiveTick(): Promise<Record<string, unknown>> {
   return { ok: rt.restartsOf('victim') >= 1, restarts: rt.restartsOf('victim') }
 }
 
+// Increment 12 (instantiate from template, §2g): the control plane CREATES an
+// actor. A `standby-tpl` template is registered; the control-actor is configured
+// to ctl.instantiate('standby-tpl','standby') when `trigger` fails. Crashing
+// trigger brings `standby` into being from the template; it then serves a message
+// — proving a control-plane-created actor is a real, working actor.
+async function instantiateTemplate(): Promise<Record<string, unknown>> {
+  const rt = new BrowserRuntime()
+  rt.registerTemplate('standby-tpl', '/echo-actor.wasm')
+  await rt.setControlActor('/control-actor.wasm', enc('instantiate=trigger,standby-tpl,standby;limit=5'))
+  await rt.spawn('trigger', '/faulty-actor.wasm')
+  const existedBefore = rt.has('standby')
+  rt.inject('trigger', 'm', enc('trap')) // trigger fails -> control instantiates standby
+  await rt.drain()
+  const createdByControl = rt.has('standby') && !rt.isDown('standby')
+  rt.inject('standby', 'm', enc('alive')) // the new actor serves a message
+  await rt.drain()
+  const standbyTurn = rt.trace.find((t) => t.actor === 'standby')
+  return {
+    ok: !existedBefore && createdByControl && standbyTurn?.reply === 'alive',
+    existedBefore,
+    createdByControl,
+  }
+}
+
 async function main(): Promise<void> {
   const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
     ['actor_turn', actorTurn],
@@ -298,6 +322,7 @@ async function main(): Promise<void> {
     ['tier_w_turn', tierWTurn],
     ['tier_w_terminate', tierWTerminate],
     ['proactive_tick', proactiveTick],
+    ['instantiate_template', instantiateTemplate],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   for (const [name, fn] of scenarios) {

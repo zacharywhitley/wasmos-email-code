@@ -91,6 +91,8 @@ function describeError(err: unknown): string {
 
 export class BrowserRuntime {
   private readonly actors = new Map<string, Entry>()
+  /** Named spawn templates the control-actor can instantiate from (§2g). */
+  private readonly templates = new Map<string, SpawnSpec>()
   private nextIncarnation = 1n
   private nextCorrelation = 1n
   /** Correlation id -> resolver for an in-flight `call` awaiting its reply. */
@@ -150,6 +152,9 @@ export class BrowserRuntime {
         await this.restartNamed(action.name)
       } else if (action.kind === 'deliver') {
         this.deliver(action.to, this.envelope('control', action.to, action.messageType, action.payload))
+      } else if (action.kind === 'instantiate') {
+        const spec = this.templates.get(action.template)
+        if (spec && !this.actors.has(action.name)) await this.spawnFromSpec(action.name, spec)
       }
     }
   }
@@ -163,20 +168,32 @@ export class BrowserRuntime {
     this.events.push({ actor: name, event: 'restarted', failure: 'supervisor-killed', restarts: entry.restarts })
   }
 
-  /** Load a girder:actor component, give it a routed host, init it, register it. */
-  async spawn(name: string, wasmUrl: string, opts: SpawnOptions = {}): Promise<void> {
+  private toSpec(wasmUrl: string, opts: SpawnOptions): SpawnSpec {
     const kind: 'turn' | 'loop' = opts.loop ? 'loop' : 'turn'
-    const spec: SpawnSpec = {
+    return {
       wasmUrl,
       initArgs: opts.initArgs ?? new Uint8Array(),
       kind,
       async: kind === 'loop' ? true : (opts.async ?? false),
     }
+  }
+
+  /** Register a named spawn template the control-actor can `ctl.instantiate` (§2g). */
+  registerTemplate(template: string, wasmUrl: string, opts: SpawnOptions = {}): void {
+    this.templates.set(template, this.toSpec(wasmUrl, opts))
+  }
+
+  /** Load a girder:actor component, give it a routed host, init it, register it. */
+  async spawn(name: string, wasmUrl: string, opts: SpawnOptions = {}): Promise<void> {
+    await this.spawnFromSpec(name, this.toSpec(wasmUrl, opts))
+  }
+
+  private async spawnFromSpec(name: string, spec: SpawnSpec): Promise<void> {
     const incarnation = this.nextIncarnation++
     const exports = await this.instantiate(name, spec, incarnation)
     const entry: Entry = {
       name,
-      kind,
+      kind: spec.kind,
       spec,
       exports,
       mailbox: [],
@@ -186,7 +203,7 @@ export class BrowserRuntime {
       running: false,
     }
     this.actors.set(name, entry)
-    if (kind === 'loop') this.startLoop(entry)
+    if (spec.kind === 'loop') this.startLoop(entry)
   }
 
   /** Build one incarnation: routed host -> RuntimeBindgen -> init -> exports. */
@@ -318,6 +335,12 @@ export class BrowserRuntime {
       this.pendingReplies.delete(correlation)
       resolve(payload)
     }
+  }
+
+  /** Whether an actor by this name is registered (e.g. came into being via
+   *  `ctl.instantiate`). */
+  has(name: string): boolean {
+    return this.actors.has(name)
   }
 
   isDown(name: string): boolean {
