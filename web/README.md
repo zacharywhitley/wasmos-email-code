@@ -7,7 +7,7 @@ runtime-plane in TS on top. This is the **#2 browser-as-engine** path — the
 native Wasmtime+Tokio runtime cannot run in the browser (D1), so the browser's
 own engine + the polyfill substrate replace it.
 
-## Status — Tier C + Tier W, fourteen gates green
+## Status — Tier C + Tier W, sixteen gates green
 
 All gates load `girder:actor` components in headless Chromium via the polyfill's
 `RuntimeBindgen` (jco transpiling **in the browser**). Tier C (D4): cooperative,
@@ -88,12 +88,21 @@ the kill primitive, for the unbounded.
   §8.3/§8.5) — a loop-actor trap is now supervised like a turn trap (shared
   `superviseTrap`): restart (re-run) up to the limit, then Down. loop-echo panics
   on `"trap"`; with limit 1 it restarts once then escalates.
+- **`c13_worker_routed`** / **`c13_worker_deadline_restart`**
+  (`tests/worker-registry.spec.ts`, increment 14) — Tier-W actors reached
+  **through the runtime**: a turn `caller` does `host.call` against a worker echo
+  (the runtime routes the correlated request into the worker's mailbox and the
+  scheduler dispatches a worker turn), and a worker spinner that exceeds its
+  deadline is `terminate()`d + restarted by the runtime (DeadlineExceeded, §8.4).
+  `send`/`call`/supervision now reach worker-isolated actors via the registry.
 
-Not yet built (deferred refinements, per S13):
+Deferred (the one remaining S13 item):
 
-- routing Tier-W actors into the BrowserRuntime registry (today `WorkerActor` is
-  driven directly; integrating it with `send`/`call`/supervision is follow-on);
-- Tier A (reduction-counting instrumentation) — the BEAM-faithful upgrade (D4).
+- Tier A (reduction-counting instrumentation) — the BEAM-faithful upgrade (D4):
+  software epochs so a single shared context regains mid-turn fairness + kill.
+- (limit) a Tier-W actor is an isolated *leaf* today — it can receive/reply but
+  not make outbound `host.send`/`call` back into the runtime (no worker→main
+  routing yet).
 
 ## Run
 

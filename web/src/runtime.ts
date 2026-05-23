@@ -10,6 +10,7 @@
 import { createRuntimeBindgen } from '@tegmentum/wasi-polyfill/runtime'
 import { createGirderHost } from './host'
 import { ControlActor, type CtlAction } from './control'
+import { WorkerActor } from './tier-w'
 import type { Message } from './message'
 
 export type { Message }
@@ -22,25 +23,32 @@ interface ActorExports {
   run?: () => Promise<void> | void
 }
 
+type Kind = 'turn' | 'loop' | 'worker'
+
 /** Persisted spawn params so a restart can re-instantiate (§8.5). */
 interface SpawnSpec {
   wasmUrl: string
   initArgs: Uint8Array
-  kind: 'turn' | 'loop'
+  kind: Kind
   /** JSPI-transpiled (call/recv suspend; handle/run promising). */
   async: boolean
+  /** Tier W: per-turn deadline before `terminate()` (§8.4 DeadlineExceeded). */
+  deadlineMs: number
 }
 
 interface Entry {
   name: string
-  kind: 'turn' | 'loop'
+  kind: Kind
   spec: SpawnSpec
-  exports: ActorExports
+  /** turn/loop-actor: the in-context instance. */
+  exports?: ActorExports
+  /** Tier-W actor: its Web Worker handle (kind 'worker'). */
+  worker?: WorkerActor
   mailbox: Message[]
   incarnation: bigint
   restarts: number
   down: boolean
-  /** turn-actor: a turn is in flight (possibly suspended on `call`). */
+  /** turn/worker-actor: a turn is in flight (possibly suspended on `call`). */
   running: boolean
   /** loop-actor: parked on `recv`, awaiting the next message. */
   recvWaiter?: (msg: Message) => void
@@ -74,6 +82,10 @@ export interface SpawnOptions {
   async?: boolean
   /** Spawn a loop-actor (`run` + suspending `recv`); implies JSPI. */
   loop?: boolean
+  /** Tier W (D4a): run in its own Web Worker, killable by `terminate()`. */
+  worker?: boolean
+  /** Tier W: per-turn deadline (ms) before the worker is terminated. */
+  deadlineMs?: number
 }
 
 const dec = (b: Uint8Array): string => new TextDecoder().decode(b)
@@ -169,12 +181,13 @@ export class BrowserRuntime {
   }
 
   private toSpec(wasmUrl: string, opts: SpawnOptions): SpawnSpec {
-    const kind: 'turn' | 'loop' = opts.loop ? 'loop' : 'turn'
+    const kind: Kind = opts.worker ? 'worker' : opts.loop ? 'loop' : 'turn'
     return {
       wasmUrl,
       initArgs: opts.initArgs ?? new Uint8Array(),
       kind,
       async: kind === 'loop' ? true : (opts.async ?? false),
+      deadlineMs: opts.deadlineMs ?? 5000,
     }
   }
 
@@ -190,17 +203,21 @@ export class BrowserRuntime {
 
   private async spawnFromSpec(name: string, spec: SpawnSpec): Promise<void> {
     const incarnation = this.nextIncarnation++
-    const exports = await this.instantiate(name, spec, incarnation)
     const entry: Entry = {
       name,
       kind: spec.kind,
       spec,
-      exports,
       mailbox: [],
       incarnation,
       restarts: 0,
       down: false,
       running: false,
+    }
+    if (spec.kind === 'worker') {
+      // Tier W (D4a): an isolated Web Worker, reached via the registry/scheduler.
+      entry.worker = new WorkerActor(name, spec.wasmUrl)
+    } else {
+      entry.exports = await this.instantiate(name, spec, incarnation)
     }
     this.actors.set(name, entry)
     if (spec.kind === 'loop') this.startLoop(entry)
@@ -269,12 +286,18 @@ export class BrowserRuntime {
     if (this.control) await this.applyCtlActions(this.control.takeActions())
   }
 
-  /** Cycle the incarnation (§8.5): a fresh instance = fresh linear memory. */
+  /** Cycle the incarnation (§8.5): a fresh instance = fresh linear memory (a
+   *  fresh Web Worker for Tier W). */
   private async restart(entry: Entry): Promise<void> {
     entry.restarts++
     entry.incarnation = this.nextIncarnation++
-    entry.exports = await this.instantiate(entry.name, entry.spec, entry.incarnation)
-    entry.recvWaiter = undefined
+    if (entry.kind === 'worker') {
+      entry.worker?.terminate()
+      entry.worker = new WorkerActor(entry.name, entry.spec.wasmUrl)
+    } else {
+      entry.exports = await this.instantiate(entry.name, entry.spec, entry.incarnation)
+      entry.recvWaiter = undefined
+    }
   }
 
   /** Host-stamped envelope (§5.2/§5.3/§11.1): the runtime owns it, not the guest. */
@@ -375,7 +398,8 @@ export class BrowserRuntime {
   /** Run one turn-actor turn: handle (sync or suspending), record the outcome,
    *  resolve a correlated reply, or supervise a trap (§8.3/§8.5). */
   private async runTurn(entry: Entry, msg: Message): Promise<void> {
-    const handle = entry.exports.handle
+    if (entry.kind === 'worker') return this.runWorkerTurn(entry, msg)
+    const handle = entry.exports?.handle
     if (!handle) return
     let reply: Uint8Array
     try {
@@ -405,6 +429,33 @@ export class BrowserRuntime {
     if (msg.correlation !== undefined) this.replyTo(msg.correlation, reply)
   }
 
+  /** Run one turn on a Tier-W (worker-isolated) actor: postMessage the turn with
+   *  a deadline; a reply resolves a correlation, a deadline-kill (terminate) is
+   *  a §8.4 DeadlineExceeded that the runtime supervises like a trap. */
+  private async runWorkerTurn(entry: Entry, msg: Message): Promise<void> {
+    const result = await entry.worker!.handle(msg, entry.spec.deadlineMs)
+    if (result.killed) {
+      this.trace.push({
+        actor: entry.name,
+        messageType: msg.messageType,
+        payload: dec(msg.payload),
+        outcome: 'trap',
+        error: `deadline exceeded (${entry.spec.deadlineMs}ms) — worker terminated`,
+      })
+      await this.superviseTrap(entry)
+      return
+    }
+    const reply = result.reply ?? new Uint8Array()
+    this.trace.push({
+      actor: entry.name,
+      messageType: msg.messageType,
+      payload: dec(msg.payload),
+      outcome: 'reply',
+      reply: dec(reply),
+    })
+    if (msg.correlation !== undefined) this.replyTo(msg.correlation, reply)
+  }
+
   /**
    * Tier-C scheduler (D4), cooperatively concurrent. `pump` dispatches every
    * ready TURN-actor (one turn each — running/down/empty skipped) until none are
@@ -421,7 +472,9 @@ export class BrowserRuntime {
       while (dispatched) {
         dispatched = false
         for (const entry of this.actors.values()) {
-          if (entry.kind !== 'turn' || entry.down || entry.running || entry.mailbox.length === 0) {
+          // Loop-actors drive themselves via recv; turn- and worker-actors are
+          // dispatched here (one turn at a time each).
+          if (entry.kind === 'loop' || entry.down || entry.running || entry.mailbox.length === 0) {
             continue
           }
           const msg = entry.mailbox.shift() as Message

@@ -338,6 +338,36 @@ async function loopRestart(): Promise<Record<string, unknown>> {
   }
 }
 
+// Increment 14 (Tier-W registry integration): a worker-isolated actor reached
+// THROUGH the runtime. A turn `caller` does host.call against a worker echo; the
+// runtime routes the correlated request into the worker's mailbox, the scheduler
+// dispatches a worker turn (postMessage), and the worker's reply resumes the
+// caller → "OK:ping". send/call now reach Tier-W actors via the registry.
+async function workerRouted(): Promise<Record<string, unknown>> {
+  const rt = new BrowserRuntime()
+  await rt.spawn('w-echo', '/echo-actor.wasm', { worker: true })
+  await rt.spawn('caller', '/caller-actor.wasm', { async: true })
+  rt.inject('caller', 'start', enc('w-echo'))
+  await rt.drain()
+  const callerTurn = rt.trace.find((t) => t.actor === 'caller')
+  return { ok: callerTurn?.outcome === 'reply' && callerTurn?.reply === 'OK:ping', trace: rt.trace }
+}
+
+// Increment 14: registry supervision of a Tier-W actor. A worker spinner gets a
+// turn via the runtime; it exceeds its deadline, the runtime terminate()s it
+// (DeadlineExceeded) and restarts it (a fresh worker) under the restart limit.
+async function workerDeadlineRestart(): Promise<Record<string, unknown>> {
+  const rt = new BrowserRuntime(2)
+  await rt.spawn('spinner', '/spin-actor.wasm', { worker: true, deadlineMs: 200 })
+  rt.inject('spinner', 'm', enc('spin')) // spins -> deadline -> terminate -> restart
+  await rt.drain()
+  return {
+    ok: rt.restartsOf('spinner') === 1 && !rt.isDown('spinner'),
+    restarts: rt.restartsOf('spinner'),
+    events: rt.events,
+  }
+}
+
 async function main(): Promise<void> {
   const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
     ['actor_turn', actorTurn],
@@ -354,6 +384,8 @@ async function main(): Promise<void> {
     ['proactive_tick', proactiveTick],
     ['instantiate_template', instantiateTemplate],
     ['loop_restart', loopRestart],
+    ['worker_routed', workerRouted],
+    ['worker_deadline_restart', workerDeadlineRestart],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   for (const [name, fn] of scenarios) {
