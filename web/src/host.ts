@@ -10,6 +10,7 @@
 // fiber (host-async, §10.3) and need the Tier-C mailbox + scheduler; the §9
 // Managed capability imports come later. The host owns identity (§5.2): the
 // guest receives its name from `self-ref`, it never mints one.
+import type { Message } from './message'
 
 export interface ActorRef {
   name: string
@@ -48,6 +49,11 @@ export interface GirderHostOptions {
    *  guest fiber suspends on it (via JSPI) until it resolves (§10.3). Without
    *  it, `call` rejects (no router). */
   onCall?: (to: string, messageType: string, payload: Uint8Array) => Promise<Uint8Array>
+  /** Loop-actor blocking receive (§5.4): resolves with the next message; the
+   *  guest fiber suspends on it (JSPI) until one arrives. */
+  onRecv?: () => Promise<Message>
+  /** Loop-actor reply: answer a received request's correlation. */
+  onReply?: (correlation: bigint, payload: Uint8Array) => void
 }
 
 /**
@@ -86,6 +92,18 @@ export function createGirderHost(name: string, opts: GirderHostOptions = {}): Gi
         throw new Error('call: no router configured (host not attached to a runtime)')
       }
       return opts.onCall(to, messageType, payload)
+    },
+    // Loop-actor receive (§5.4/§10.3): suspends until the next message. Async so
+    // a JSPI loop-actor's `run` parks here between messages.
+    async recv(): Promise<Message> {
+      if (!opts.onRecv) {
+        throw new Error('recv: no router configured (host not attached to a runtime)')
+      }
+      return opts.onRecv()
+    },
+    // Loop-actor reply to a received request's correlation (§6.5).
+    reply(correlation: bigint, payload: Uint8Array): void {
+      opts.onReply?.(correlation, payload)
     },
   }
 

@@ -201,6 +201,25 @@ async function actorError(): Promise<Record<string, unknown>> {
   }
 }
 
+// Increment 8 (recv / loop-actors): a loop-actor drives its own run/recv/reply
+// loop. `looper` (loop-echo) runs for life, parked on a suspending host.recv;
+// the turn-actor `caller` does host.call('looper','ping'); the runtime wakes
+// looper's recv with the correlated request, looper host.reply()s, and the
+// caller resumes → "OK:ping". Proves recv/reply/run for the loop-actor world.
+async function loopRecvReply(): Promise<Record<string, unknown>> {
+  const rt = new BrowserRuntime()
+  await rt.spawn('looper', '/loop-echo.wasm', { loop: true }) // run() parks on recv
+  await rt.spawn('caller', '/caller-actor.wasm', { async: true })
+  rt.inject('caller', 'start', enc('looper'))
+  await rt.drain()
+
+  const callerTurn = rt.trace.find((t) => t.actor === 'caller')
+  return {
+    ok: callerTurn?.outcome === 'reply' && callerTurn?.reply === 'OK:ping',
+    trace: rt.trace,
+  }
+}
+
 async function main(): Promise<void> {
   const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
     ['actor_turn', actorTurn],
@@ -210,6 +229,7 @@ async function main(): Promise<void> {
     ['control_policy', controlPolicy],
     ['request_reply', requestReply],
     ['actor_error', actorError],
+    ['loop_recv_reply', loopRecvReply],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   for (const [name, fn] of scenarios) {

@@ -1,51 +1,49 @@
-// S13 #2: the Tier-C runtime-plane in TS. A registry of named actors, a
-// per-actor mailbox, a cooperative turn scheduler (§5.4 reduction-boundary
-// model, D4), minimal supervision (§8.3/§8.5), and request/reply via JSPI.
-//
-// The scheduler is COOPERATIVELY CONCURRENT: each turn is a Promise, and a turn
-// that suspends on `call` (host-async, §10.3) parks while OTHER actors' turns
-// run — including the callee, whose reply resumes the caller. One turn at a time
-// per actor (actors are single-threaded). Single shared context, no Web Workers
-// (Tier W). `recv` (loop-actors) is still deferred.
+// S13 #2: the Tier-C runtime-plane in TS. A registry of named actors, per-actor
+// mailboxes, a cooperatively-concurrent turn scheduler (§5.4, D4), minimal
+// supervision (§8.3/§8.5), and both messaging modes via JSPI:
+//   - turn-actors: `handle` per message; `call` (request/reply) suspends.
+//   - loop-actors: `run` once for life, driving itself via suspending `recv`
+//     and `reply` (§5.4).
+// A turn suspended on `call` parks while other actors run (including a loop
+// callee). One turn at a time per actor. Single shared context, no Web Workers
+// (Tier W).
 import { createRuntimeBindgen } from '@tegmentum/wasi-polyfill/runtime'
 import { createGirderHost } from './host'
 import { ControlActor } from './control'
+import type { Message } from './message'
 
-export interface Message {
-  source: { name: string; incarnation: { hi: bigint; lo: bigint } }
-  destination: string
-  correlation?: bigint
-  messageType: string
-  payload: Uint8Array
-  metadata: Array<[string, string]>
-  timestamp: bigint
-  lane: 'request' | 'reply'
-}
+export type { Message }
 
-interface TurnActor {
+interface ActorExports {
   init: (args: Uint8Array) => void
-  // Sync actors return bytes; JSPI (async) actors return a promising Promise.
-  handle: (msg: Message) => Uint8Array | Promise<Uint8Array>
+  /** turn-actor: bytes (sync) or a promising Promise (JSPI). */
+  handle?: (msg: Message) => Uint8Array | Promise<Uint8Array>
+  /** loop-actor: runs for life, driving its own recv/reply loop. */
+  run?: () => Promise<void> | void
 }
 
 /** Persisted spawn params so a restart can re-instantiate (§8.5). */
 interface SpawnSpec {
   wasmUrl: string
   initArgs: Uint8Array
-  /** JSPI-transpiled (imports `call`/`recv` suspend; `handle` is promising). */
+  kind: 'turn' | 'loop'
+  /** JSPI-transpiled (call/recv suspend; handle/run promising). */
   async: boolean
 }
 
 interface Entry {
   name: string
+  kind: 'turn' | 'loop'
   spec: SpawnSpec
-  handle: (msg: Message) => Uint8Array | Promise<Uint8Array>
+  exports: ActorExports
   mailbox: Message[]
   incarnation: bigint
   restarts: number
   down: boolean
-  /** A turn is in flight (possibly suspended on `call`); no concurrent turn. */
+  /** turn-actor: a turn is in flight (possibly suspended on `call`). */
   running: boolean
+  /** loop-actor: parked on `recv`, awaiting the next message. */
+  recvWaiter?: (msg: Message) => void
 }
 
 /** §8.4 subset reachable in the browser: a wasm trap, or a graceful guest error. */
@@ -71,8 +69,10 @@ export interface RuntimeEvent {
 
 export interface SpawnOptions {
   initArgs?: Uint8Array
-  /** Transpile with JSPI so `call`/`recv` suspend (needed for request/reply). */
+  /** Transpile turn-actor with JSPI so `call` suspends (request/reply). */
   async?: boolean
+  /** Spawn a loop-actor (`run` + suspending `recv`); implies JSPI. */
+  loop?: boolean
 }
 
 const dec = (b: Uint8Array): string => new TextDecoder().decode(b)
@@ -102,8 +102,7 @@ export class BrowserRuntime {
    *  goes Down (§8.3), used only when no wasm control-actor is installed. */
   constructor(private readonly restartLimit = 3) {}
 
-  /** Install the S12 wasm control-actor as the supervision policy (the browser
-   *  analogue of `Runtime::set_control_actor`). */
+  /** Install the S12 wasm control-actor as the supervision policy. */
   async setControlActor(wasmUrl: string, initArgs = new Uint8Array()): Promise<void> {
     this.control = await ControlActor.load(wasmUrl, initArgs, {
       isUp: (name) => !this.isDown(name),
@@ -112,61 +111,78 @@ export class BrowserRuntime {
 
   /** Load a girder:actor component, give it a routed host, init it, register it. */
   async spawn(name: string, wasmUrl: string, opts: SpawnOptions = {}): Promise<void> {
+    const kind: 'turn' | 'loop' = opts.loop ? 'loop' : 'turn'
     const spec: SpawnSpec = {
       wasmUrl,
       initArgs: opts.initArgs ?? new Uint8Array(),
-      async: opts.async ?? false,
+      kind,
+      async: kind === 'loop' ? true : (opts.async ?? false),
     }
     const incarnation = this.nextIncarnation++
-    const handle = await this.instantiate(name, spec, incarnation)
-    this.actors.set(name, {
+    const exports = await this.instantiate(name, spec, incarnation)
+    const entry: Entry = {
       name,
+      kind,
       spec,
-      handle,
+      exports,
       mailbox: [],
       incarnation,
       restarts: 0,
       down: false,
       running: false,
-    })
+    }
+    this.actors.set(name, entry)
+    if (kind === 'loop') this.startLoop(entry)
   }
 
-  /** Build one incarnation: routed host -> RuntimeBindgen -> init -> handle. */
-  private async instantiate(
-    name: string,
-    spec: SpawnSpec,
-    incarnation: bigint
-  ): Promise<(msg: Message) => Uint8Array | Promise<Uint8Array>> {
+  /** Build one incarnation: routed host -> RuntimeBindgen -> init -> exports. */
+  private async instantiate(name: string, spec: SpawnSpec, incarnation: bigint): Promise<ActorExports> {
     const host = createGirderHost(name, {
       incarnation: { hi: 0n, lo: incarnation },
       onSend: (to, type, payload) => this.deliver(to, this.envelope(name, to, type, payload)),
       onCall: (to, type, payload) => this.call(name, to, type, payload),
+      onRecv: () => this.recv(name),
+      onReply: (correlation, payload) => this.replyTo(correlation, payload),
     })
-    // JSPI for actors that suspend on call/recv (D7): mark the suspending import
-    // and the promising export. Sync actors transpile sync (handle returns bytes).
-    const jcoOptions = spec.async
-      ? {
-          asyncMode: 'jspi' as const,
-          asyncImports: ['girder:actor/host@0.1.0#call'],
-          asyncExports: ['handle'],
-        }
-      : undefined
-    const bindgen = createRuntimeBindgen({
-      devMode: true,
-      additionalImports: host.imports,
-      jcoOptions,
-    })
+    // JSPI for suspending actors (D7): loop-actors suspend on recv (export run);
+    // async turn-actors suspend on call (export handle). Sync turn-actors don't.
+    const jcoOptions =
+      spec.kind === 'loop'
+        ? { asyncMode: 'jspi' as const, asyncImports: ['girder:actor/host@0.1.0#recv'], asyncExports: ['run'] }
+        : spec.async
+          ? { asyncMode: 'jspi' as const, asyncImports: ['girder:actor/host@0.1.0#call'], asyncExports: ['handle'] }
+          : undefined
+    const bindgen = createRuntimeBindgen({ devMode: true, additionalImports: host.imports, jcoOptions })
     const wasm = new Uint8Array(await (await fetch(spec.wasmUrl)).arrayBuffer())
-    const instance = await bindgen.instantiate<TurnActor>(wasm)
+    const instance = await bindgen.instantiate<ActorExports>(wasm)
     instance.exports.init(spec.initArgs)
-    return instance.exports.handle
+    return instance.exports
+  }
+
+  /** Start (or restart) a loop-actor's `run`. It parks on `recv` for life; a
+   *  trap rejects the run Promise -> Down (loop-actor restart is deferred). */
+  private startLoop(entry: Entry): void {
+    const run = entry.exports.run
+    if (!run) return
+    Promise.resolve(run()).catch((err) => this.onLoopFailure(entry, err))
+  }
+
+  /** A loop-actor's `run` rejected (trap or graceful error). Terminal in v1
+   *  (loop-actor restart/quiescence is a later increment). */
+  private onLoopFailure(entry: Entry, err: unknown): void {
+    if (entry.down) return
+    const failure: FailureClass = err instanceof WebAssembly.RuntimeError ? 'trap' : 'actor-error'
+    this.trace.push({ actor: entry.name, messageType: '<run>', payload: '', outcome: failure, error: describeError(err) })
+    entry.down = true
+    this.events.push({ actor: entry.name, event: 'down', failure, restarts: entry.restarts })
   }
 
   /** Cycle the incarnation (§8.5): a fresh instance = fresh linear memory. */
   private async restart(entry: Entry): Promise<void> {
     entry.restarts++
     entry.incarnation = this.nextIncarnation++
-    entry.handle = await this.instantiate(entry.name, entry.spec, entry.incarnation)
+    entry.exports = await this.instantiate(entry.name, entry.spec, entry.incarnation)
+    entry.recvWaiter = undefined
   }
 
   /** Host-stamped envelope (§5.2/§5.3/§11.1): the runtime owns it, not the guest. */
@@ -182,9 +198,21 @@ export class BrowserRuntime {
     }
   }
 
-  /** Enqueue into the target's mailbox (non-blocking, §6.5). Unknown target dropped. */
+  /** Enqueue into the target: wake a loop-actor parked on `recv`, else mailbox. */
+  private enqueue(entry: Entry, msg: Message): void {
+    if (entry.kind === 'loop' && entry.recvWaiter) {
+      const waiter = entry.recvWaiter
+      entry.recvWaiter = undefined
+      waiter(msg)
+    } else {
+      entry.mailbox.push(msg)
+    }
+  }
+
+  /** Deliver to a named actor (non-blocking, §6.5). Unknown/down target dropped. */
   deliver(to: string, msg: Message): void {
-    this.actors.get(to)?.mailbox.push(msg)
+    const entry = this.actors.get(to)
+    if (entry && !entry.down) this.enqueue(entry, msg)
   }
 
   /** External entry: the host injects a message from outside the actor system. */
@@ -193,10 +221,9 @@ export class BrowserRuntime {
   }
 
   /**
-   * Request/reply (§10.3): enqueue a correlated request to `to` and return a
-   * Promise that resolves when the callee's turn produces the reply. The caller's
-   * guest fiber suspends on this Promise via JSPI; the scheduler keeps running
-   * other actors meanwhile.
+   * Request/reply (§10.3): enqueue a correlated request and return a Promise
+   * that resolves when the callee answers (a turn-actor's correlated return, or
+   * a loop-actor's `reply`). The caller's guest fiber suspends on it via JSPI.
    */
   private call(from: string, to: string, messageType: string, payload: Uint8Array): Promise<Uint8Array> {
     const target = this.actors.get(to)
@@ -206,7 +233,7 @@ export class BrowserRuntime {
     const correlation = this.nextCorrelation++
     return new Promise<Uint8Array>((resolve) => {
       this.pendingReplies.set(correlation, resolve)
-      target.mailbox.push({
+      this.enqueue(target, {
         source: { name: from, incarnation: { hi: 0n, lo: 0n } },
         destination: to,
         correlation,
@@ -219,6 +246,26 @@ export class BrowserRuntime {
     })
   }
 
+  /** Loop-actor `recv` (§5.4): the next message, or park until one arrives. */
+  private recv(name: string): Promise<Message> {
+    return new Promise<Message>((resolve) => {
+      const entry = this.actors.get(name)
+      if (!entry) return
+      const msg = entry.mailbox.shift()
+      if (msg) resolve(msg)
+      else entry.recvWaiter = resolve
+    })
+  }
+
+  /** Resolve a suspended `call` with its reply (a turn return or loop `reply`). */
+  private replyTo(correlation: bigint, payload: Uint8Array): void {
+    const resolve = this.pendingReplies.get(correlation)
+    if (resolve) {
+      this.pendingReplies.delete(correlation)
+      resolve(payload)
+    }
+  }
+
   isDown(name: string): boolean {
     return this.actors.get(name)?.down ?? true
   }
@@ -227,16 +274,16 @@ export class BrowserRuntime {
     return this.actors.get(name)?.restarts ?? 0
   }
 
-  /** Run one turn for `entry` on `msg`: handle (sync or suspending), record the
-   *  outcome, resolve a correlated reply, or supervise a trap. */
+  /** Run one turn-actor turn: handle (sync or suspending), record the outcome,
+   *  resolve a correlated reply, or supervise a trap (§8.3/§8.5). */
   private async runTurn(entry: Entry, msg: Message): Promise<void> {
+    const handle = entry.exports.handle
+    if (!handle) return
     let reply: Uint8Array
     try {
-      const out = entry.handle(msg)
+      const out = handle(msg)
       reply = out instanceof Promise ? await out : out
     } catch (err) {
-      // A wasm trap (§8.4 Trap) surfaces as WebAssembly.RuntimeError; any other
-      // throw is a graceful guest actor-error (not fatal).
       const failure: FailureClass = err instanceof WebAssembly.RuntimeError ? 'trap' : 'actor-error'
       this.trace.push({
         actor: entry.name,
@@ -270,24 +317,18 @@ export class BrowserRuntime {
       outcome: 'reply',
       reply: dec(reply),
     })
-    // The host owns correlation (§5.3): a correlated request's return is routed
-    // back as the reply, resolving the caller's suspended `call`.
-    if (msg.correlation !== undefined) {
-      const resolve = this.pendingReplies.get(msg.correlation)
-      if (resolve) {
-        this.pendingReplies.delete(msg.correlation)
-        resolve(reply)
-      }
-    }
+    // The host owns correlation (§5.3): a correlated request's return resolves
+    // the caller's suspended `call`.
+    if (msg.correlation !== undefined) this.replyTo(msg.correlation, reply)
   }
 
   /**
    * Tier-C scheduler (D4), cooperatively concurrent. `pump` dispatches every
-   * ready actor (one turn each — a running/suspended actor is skipped) until
-   * none are ready; then it awaits the next turn to settle and pumps again. A
-   * turn suspended on `call` parks without blocking the others, so the callee
-   * runs and its reply resumes the caller. Returns once quiescent (no mailbox
-   * messages and no in-flight turns). `maxTurns` guards a cycle.
+   * ready TURN-actor (one turn each — running/down/empty skipped) until none are
+   * ready; then it awaits the next turn to settle and pumps again. Loop-actors
+   * drive themselves (via `recv`) and are not dispatched here; their processing
+   * advances through the same microtask interleaving while a turn awaits. A turn
+   * suspended on `call` parks without blocking others. Returns once quiescent.
    */
   async drain(maxTurns = 10_000): Promise<void> {
     let turns = 0
@@ -297,7 +338,9 @@ export class BrowserRuntime {
       while (dispatched) {
         dispatched = false
         for (const entry of this.actors.values()) {
-          if (entry.down || entry.running || entry.mailbox.length === 0) continue
+          if (entry.kind !== 'turn' || entry.down || entry.running || entry.mailbox.length === 0) {
+            continue
+          }
           const msg = entry.mailbox.shift() as Message
           entry.running = true
           dispatched = true
