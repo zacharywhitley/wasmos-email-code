@@ -231,21 +231,42 @@ export class BrowserRuntime {
   }
 
   /** Start (or restart) a loop-actor's `run`. It parks on `recv` for life; a
-   *  trap rejects the run Promise -> Down (loop-actor restart is deferred). */
+   *  trap rejects the run Promise -> supervised like a turn trap. */
   private startLoop(entry: Entry): void {
     const run = entry.exports.run
     if (!run) return
-    Promise.resolve(run()).catch((err) => this.onLoopFailure(entry, err))
+    Promise.resolve(run()).catch((err) => void this.onLoopFailure(entry, err))
   }
 
-  /** A loop-actor's `run` rejected (trap or graceful error). Terminal in v1
-   *  (loop-actor restart/quiescence is a later increment). */
-  private onLoopFailure(entry: Entry, err: unknown): void {
+  /** A loop-actor's `run` rejected. A trap is supervised (restart -> re-run, up
+   *  to the limit, then Down); a graceful error from `run` is terminal. */
+  private async onLoopFailure(entry: Entry, err: unknown): Promise<void> {
     if (entry.down) return
     const failure: FailureClass = err instanceof WebAssembly.RuntimeError ? 'trap' : 'actor-error'
     this.trace.push({ actor: entry.name, messageType: '<run>', payload: '', outcome: failure, error: describeError(err) })
-    entry.down = true
-    this.events.push({ actor: entry.name, event: 'down', failure, restarts: entry.restarts })
+    if (failure === 'trap') await this.superviseTrap(entry)
+    else entry.down = true
+  }
+
+  /** The §8.3/§8.5 trap decision, shared by turn-actors and loop-actors: the wasm
+   *  control-actor decides if installed (host owns the count), else the native
+   *  restart-limit. Restart cycles the incarnation (and re-runs a loop); escalate
+   *  goes Down. Then carry out any mechanism the policy drove (one-for-all). */
+  private async superviseTrap(entry: Entry): Promise<void> {
+    const decision = this.control
+      ? this.control.onChildExit({ name: entry.name, failure: 'trap', restarts: entry.restarts })
+      : entry.restarts < this.restartLimit
+        ? 'restart'
+        : 'escalate'
+    if (decision === 'restart') {
+      await this.restart(entry)
+      this.events.push({ actor: entry.name, event: 'restarted', failure: 'trap', restarts: entry.restarts })
+      if (entry.kind === 'loop') this.startLoop(entry)
+    } else {
+      entry.down = true
+      this.events.push({ actor: entry.name, event: 'down', failure: 'trap', restarts: entry.restarts })
+    }
+    if (this.control) await this.applyCtlActions(this.control.takeActions())
   }
 
   /** Cycle the incarnation (§8.5): a fresh instance = fresh linear memory. */
@@ -369,25 +390,7 @@ export class BrowserRuntime {
         outcome: failure,
         error: describeError(err),
       })
-      if (failure === 'trap') {
-        // The wasm control-actor decides if installed (host owns the count,
-        // §8.3); otherwise the native restart-limit fallback.
-        const decision = this.control
-          ? this.control.onChildExit({ name: entry.name, failure: 'trap', restarts: entry.restarts })
-          : entry.restarts < this.restartLimit
-            ? 'restart'
-            : 'escalate'
-        if (decision === 'restart') {
-          await this.restart(entry)
-          this.events.push({ actor: entry.name, event: 'restarted', failure, restarts: entry.restarts })
-        } else {
-          entry.down = true
-          this.events.push({ actor: entry.name, event: 'down', failure, restarts: entry.restarts })
-        }
-        // Carry out any mechanism the control-actor drove during on-child-exit
-        // (e.g. one-for-all: restart the siblings it called ctl.restart on).
-        if (this.control) await this.applyCtlActions(this.control.takeActions())
-      }
+      if (failure === 'trap') await this.superviseTrap(entry)
       return
     }
     this.trace.push({

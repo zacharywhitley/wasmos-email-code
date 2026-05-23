@@ -7,7 +7,7 @@ runtime-plane in TS on top. This is the **#2 browser-as-engine** path — the
 native Wasmtime+Tokio runtime cannot run in the browser (D1), so the browser's
 own engine + the polyfill substrate replace it.
 
-## Status — Tier C + Tier W, thirteen gates green
+## Status — Tier C + Tier W, fourteen gates green
 
 All gates load `girder:actor` components in headless Chromium via the polyfill's
 `RuntimeBindgen` (jco transpiling **in the browser**). Tier C (D4): cooperative,
@@ -84,13 +84,16 @@ the kill primitive, for the unbounded.
   from it when `trigger` fails; the standby comes into being and serves a message.
   `girder:host/ctl` is now fully driven from the browser (restart / is-up /
   set-timer / deliver / instantiate).
+- **`c13_loop_actor_restart`** (`tests/loop-restart.spec.ts`, increment 13,
+  §8.3/§8.5) — a loop-actor trap is now supervised like a turn trap (shared
+  `superviseTrap`): restart (re-run) up to the limit, then Down. loop-echo panics
+  on `"trap"`; with limit 1 it restarts once then escalates.
 
 Not yet built (deferred refinements, per S13):
 
-- loop-actor supervision/quiescence (a loop trap is terminal/Down today; restart
-  needs loop-activity tracking in `drain`);
 - routing Tier-W actors into the BrowserRuntime registry (today `WorkerActor` is
-  driven directly; integrating it with `send`/`call`/supervision is follow-on).
+  driven directly; integrating it with `send`/`call`/supervision is follow-on);
+- Tier A (reduction-counting instrumentation) — the BEAM-faithful upgrade (D4).
 
 ## Run
 

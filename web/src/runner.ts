@@ -27,6 +27,17 @@ interface TurnActor {
 const enc = (s: string) => new TextEncoder().encode(s)
 const dec = (b: Uint8Array) => new TextDecoder().decode(b)
 
+// Poll until `cond` holds or `timeoutMs` elapses. Used for async chains that
+// `drain` doesn't track (loop-actor supervision: re-instantiation transpiles).
+async function waitUntil(cond: () => boolean, timeoutMs = 8000): Promise<boolean> {
+  const start = Date.now()
+  while (!cond()) {
+    if (Date.now() - start > timeoutMs) return false
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  return true
+}
+
 async function fetchWasm(url: string): Promise<Uint8Array> {
   return new Uint8Array(await (await fetch(url)).arrayBuffer())
 }
@@ -308,6 +319,25 @@ async function instantiateTemplate(): Promise<Record<string, unknown>> {
   }
 }
 
+// Increment 13 (loop-actor supervision): a loop-actor trap is now supervised
+// like a turn trap — restart (re-run) up to the limit, then Down. loop-echo
+// panics on "trap"; with limit 1 it restarts once then escalates. (Loop
+// supervision is async — re-instantiation transpiles — so the gate polls rather
+// than draining.)
+async function loopRestart(): Promise<Record<string, unknown>> {
+  const rt = new BrowserRuntime(1) // restart limit 1
+  await rt.spawn('echo', '/loop-echo.wasm', { loop: true })
+  rt.inject('echo', 'm', enc('trap')) // trap -> restart #1
+  rt.inject('echo', 'm', enc('trap')) // trap -> exceeds limit -> Down
+  await waitUntil(() => rt.isDown('echo'))
+  return {
+    ok: rt.isDown('echo') && rt.restartsOf('echo') === 1,
+    restarts: rt.restartsOf('echo'),
+    down: rt.isDown('echo'),
+    events: rt.events,
+  }
+}
+
 async function main(): Promise<void> {
   const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
     ['actor_turn', actorTurn],
@@ -323,6 +353,7 @@ async function main(): Promise<void> {
     ['tier_w_terminate', tierWTerminate],
     ['proactive_tick', proactiveTick],
     ['instantiate_template', instantiateTemplate],
+    ['loop_restart', loopRestart],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   for (const [name, fn] of scenarios) {
