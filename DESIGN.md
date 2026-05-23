@@ -688,12 +688,14 @@ control plane as a wasm actor *(single-node factoring of the **cold**
 control plane into a wasm control-actor; the hot data plane stays native
 and **runtime-in-wasm is an anti-goal**. **Done (spike S12):** a wasm
 control-actor both *advises* — governs restart-vs-escalate, class-aware,
-across all supervisor flavors (`Runtime::set_control_actor`) — and *acts*
-— external `stop_actor`/`restart_actor` plus the `girder:host`
-pass-through it imports and calls to drive **one-for-all** (the group
-topology lives in the wasm policy; the runtime stays flat one-for-one).
-**Deferred:** rest-for-one and other strategies on the same `girder:host`
-seam; live policy hot-swap; anything cross-node (that is C1, §2.3))*.
+across all supervisor flavors (`Runtime::set_control_actor`) — and *acts*:
+external `stop_actor`/`restart_actor` plus the `girder:host` pass-through
+it imports and calls to drive **one-for-all** and **rest-for-one** (group
+topology in the wasm policy; the runtime stays flat one-for-one), reads
+live topology via `ctl.is-up` (runtime-info), and is **hot-swappable** at
+runtime. **Deferred:** the rest of D3's `girder:host` surface
+(`deliver`/`instantiate`/`set-timer` — proactive control), and anything
+cross-node (that is C1, §2.3))*.
 
 ---
 

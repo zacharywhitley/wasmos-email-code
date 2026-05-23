@@ -158,6 +158,18 @@ in two steps, then the inversion:
   control-actor drove the host. The **group topology lives in the wasm
   policy**; the runtime stays flat one-for-one — the strongest statement
   of S12 (supervision *topology* in wasm).
+- **#2c** rounds `girder:host` toward the D3 surface with **runtime-info**
+  (`ctl.is-up(name)`): the control-actor *reads* the live topology, not
+  just drives it. Gate `c12_policy_queries_liveness` — a `requires=dep`
+  policy escalates instead of restarting when a dependency is down.
+- **#2d** **rest-for-one**: a second group strategy in the wasm policy
+  (`strategy=rest-for-one` over the ordered group restarts only the failed
+  member's *successors*). Gate `c12_rest_for_one_restarts_successors`.
+- **#2e** **live policy hot-swap**: supervisors read the control *slot*
+  per failure (not a clone captured at spawn), so `set_control_actor`
+  replaces the policy for already-running actors. Gate
+  `c12_control_actor_hot_swap` (swap `limit=10`→`limit=1` mid-run; the
+  running actor then escalates).
 
 **On the D3 finding, revisited.** D5 showed `girder:host` wasn't needed to
 *decide*; the finding still stands that one-for-all could be expressed by
@@ -171,6 +183,10 @@ hot data plane (message routing, per-turn scheduling) never crosses the
 boundary, and `girder-core` / `girder-transport` are **untouched** (the
 seam lives in the runtime, like C1 node-scoping). The **C1 distributed
 track remains closed** (S11) — S12 is a different axis and does **not**
-reopen distribution. Remaining scoped follow-ups: rest-for-one and other
-strategies on the same `girder:host` seam; live policy hot-swap. The
-standing operator-side gap is still **A1** (green CI on a real runner).
+reopen distribution. Remaining, **deferred by discipline** (heavier, and
+no single-node use case yet drives them): the rest of D3's `girder:host`
+surface — `deliver` (host-routed control messages), `instantiate` (spawn
+from the control plane, needs a `SpawnSpec` across WIT), and `set-timer`
+(would make the control plane *proactive*, not just reactive — its own
+increment with callback machinery). The standing operator-side gap is
+still **A1** (green CI on a real runner).
