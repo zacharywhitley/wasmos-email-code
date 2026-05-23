@@ -7,7 +7,7 @@ runtime-plane in TS on top. This is the **#2 browser-as-engine** path — the
 native Wasmtime+Tokio runtime cannot run in the browser (D1), so the browser's
 own engine + the polyfill substrate replace it.
 
-## Status — Tier C, eight gates green
+## Status — Tier C, nine gates green
 
 All gates load `girder:actor` components in headless Chromium via the polyfill's
 `RuntimeBindgen` (jco transpiling **in the browser**). Tier C (D4): cooperative,
@@ -59,11 +59,17 @@ single context, no Web Workers (that is Tier W).
   `host.recv`; a turn-actor `caller` does `host.call('looper')`, the runtime wakes
   `recv` with the correlated request, `looper` `host.reply()`s, the caller resumes
   → `OK:ping`. `recv` is the loop-actor counterpart to `call`.
+- **`c13_control_one_for_all`** (`tests/one-for-all.spec.ts`, increment 9) — the
+  control plane *drives* mechanism: the control-actor holds the group `{a,b,c}`;
+  crashing only `a` makes it `ctl.restart` the healthy siblings `b`,`c`, which the
+  runtime carries out (recorded as actions during `on-child-exit`, applied after).
+  One crash → all three restart. The browser analogue of S12
+  `c12_one_for_all_restarts_siblings`: supervision topology in the wasm policy.
 
 Not yet built (next increments, per S13):
 
-- the control-actor *driving* mechanism (group fan-out via `ctl.restart`, the
-  proactive `tick` timer) — the ctl verbs are recorded today, not yet acted on;
+- the proactive `tick` timer (`ctl.set-timer` → drive `tick`) and `instantiate`
+  from a template — `restart`/`deliver` driving is wired, these two are not;
 - loop-actor supervision/quiescence (a loop trap is terminal/Down today; restart
   needs loop-activity tracking in `drain`);
 - Tier W (Web Worker + `terminate()`) for loop-actors and the unbounded.

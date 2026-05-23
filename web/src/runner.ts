@@ -220,6 +220,33 @@ async function loopRecvReply(): Promise<Record<string, unknown>> {
   }
 }
 
+// Increment 9 (control plane DRIVES mechanism): one-for-all. The control-actor
+// holds the group {a,b,c}; when only `a` traps, its on-child-exit calls
+// ctl.restart on the healthy siblings b,c (recorded as actions) and returns the
+// decision for a. The runtime carries out the decision (restart a) AND the
+// driven sibling restarts (supervisor-killed) — so all three restart from one
+// crash. The browser analogue of S12 c12_one_for_all_restarts_siblings (group
+// topology lives in the wasm policy; the runtime stays flat one-for-one).
+async function controlOneForAll(): Promise<Record<string, unknown>> {
+  const rt = new BrowserRuntime()
+  await rt.setControlActor('/control-actor.wasm', enc('group=a,b,c;strategy=one-for-all;limit=5'))
+  await rt.spawn('a', '/faulty-actor.wasm')
+  await rt.spawn('b', '/faulty-actor.wasm')
+  await rt.spawn('c', '/faulty-actor.wasm')
+  rt.inject('a', 'm', enc('trap')) // crash ONLY a
+  await rt.drain()
+  return {
+    ok:
+      rt.restartsOf('a') === 1 &&
+      rt.restartsOf('b') === 1 &&
+      rt.restartsOf('c') === 1 &&
+      !rt.isDown('a') &&
+      !rt.isDown('b') &&
+      !rt.isDown('c'),
+    events: rt.events,
+  }
+}
+
 async function main(): Promise<void> {
   const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
     ['actor_turn', actorTurn],
@@ -230,6 +257,7 @@ async function main(): Promise<void> {
     ['request_reply', requestReply],
     ['actor_error', actorError],
     ['loop_recv_reply', loopRecvReply],
+    ['control_one_for_all', controlOneForAll],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   for (const [name, fn] of scenarios) {

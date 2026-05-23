@@ -9,7 +9,7 @@
 // (Tier W).
 import { createRuntimeBindgen } from '@tegmentum/wasi-polyfill/runtime'
 import { createGirderHost } from './host'
-import { ControlActor } from './control'
+import { ControlActor, type CtlAction } from './control'
 import type { Message } from './message'
 
 export type { Message }
@@ -46,8 +46,9 @@ interface Entry {
   recvWaiter?: (msg: Message) => void
 }
 
-/** §8.4 subset reachable in the browser: a wasm trap, or a graceful guest error. */
-export type FailureClass = 'trap' | 'actor-error'
+/** §8.4 subset reachable in the browser: a wasm trap, a graceful guest error, or
+ *  a control-plane-driven kill (a one-for-all sibling restart). */
+export type FailureClass = 'trap' | 'actor-error' | 'supervisor-killed'
 
 /** A turn outcome, for assertions / observability. */
 export interface TurnTrace {
@@ -107,6 +108,31 @@ export class BrowserRuntime {
     this.control = await ControlActor.load(wasmUrl, initArgs, {
       isUp: (name) => !this.isDown(name),
     })
+    // Discard any ctl verbs the policy drove at init (e.g. set-timer — the
+    // proactive tick path is a later increment).
+    this.control.takeActions()
+  }
+
+  /** Carry out the mechanism the control-actor drove via `girder:host/ctl` (one-
+   *  for-all restarts, deliveries). `instantiate` (templates) and `set-timer`
+   *  (the proactive tick) are deferred. */
+  private async applyCtlActions(actions: CtlAction[]): Promise<void> {
+    for (const action of actions) {
+      if (action.kind === 'restart') {
+        await this.restartNamed(action.name)
+      } else if (action.kind === 'deliver') {
+        this.deliver(action.to, this.envelope('control', action.to, action.messageType, action.payload))
+      }
+    }
+  }
+
+  /** A control-plane-driven restart of a (healthy) actor — the one-for-all
+   *  mechanism. Distinct from a failure: classified `supervisor-killed` (§8.4). */
+  private async restartNamed(name: string): Promise<void> {
+    const entry = this.actors.get(name)
+    if (!entry || entry.down) return
+    await this.restart(entry)
+    this.events.push({ actor: name, event: 'restarted', failure: 'supervisor-killed', restarts: entry.restarts })
   }
 
   /** Load a girder:actor component, give it a routed host, init it, register it. */
@@ -307,6 +333,9 @@ export class BrowserRuntime {
           entry.down = true
           this.events.push({ actor: entry.name, event: 'down', failure, restarts: entry.restarts })
         }
+        // Carry out any mechanism the control-actor drove during on-child-exit
+        // (e.g. one-for-all: restart the siblings it called ctl.restart on).
+        if (this.control) await this.applyCtlActions(this.control.takeActions())
       }
       return
     }
