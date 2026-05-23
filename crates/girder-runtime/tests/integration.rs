@@ -1391,6 +1391,7 @@ impl girder_wasmtime::ControlDriver for NoopDriver {
     fn is_up(&self, _name: &str) -> bool {
         true
     }
+    fn deliver(&self, _to: &str, _message_type: &str, _payload: Vec<u8>) {}
 }
 
 /// D5a — the seam in isolation: a wasm **control-actor** (the `girder:control`
@@ -2048,4 +2049,38 @@ async fn b3_restart_incarnation_is_opaque() {
         0,
         "the *restart* incarnation is opaque too (B3 fix; was a bare counter)"
     );
+}
+
+/// #2g — `girder:host/ctl.deliver`: the control plane *notifies* an actor. The
+/// policy delivers a `trap` payload to `victim` whenever `trigger` fails. The
+/// test crashes only `trigger`; `victim` then traps and restarts — provable
+/// only if the control-actor delivered a message to it (the test never messages
+/// `victim` directly).
+#[tokio::test(flavor = "multi_thread")]
+async fn c12_control_delivers_message() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    rt.set_control_actor(
+        &wasm("control-actor", "control_actor"),
+        b"deliver=trigger,victim,trap",
+    )
+    .await
+    .unwrap();
+    rt.spawn(spec(wasm("faulty-actor", "faulty_actor"), "trigger", &[]))
+        .unwrap();
+    rt.spawn(spec(wasm("faulty-actor", "faulty_actor"), "victim", &[]))
+        .unwrap();
+    let mut vmon = rt.monitor(&ActorName::new("victim")).unwrap();
+
+    // Crash only the trigger; its on_child_exit delivers "trap" to victim.
+    let _ = rt
+        .call(&ActorName::new("trigger"), "x", b"trap".to_vec())
+        .await;
+
+    // victim traps from the delivered message and restarts — it was never
+    // directly messaged by the test.
+    match timeout(SLOW, vmon.recv()).await.unwrap().unwrap() {
+        MonitorEvent::Restarted { .. } => {}
+        e => panic!("victim must restart from the delivered trap, got {e:?}"),
+    }
 }

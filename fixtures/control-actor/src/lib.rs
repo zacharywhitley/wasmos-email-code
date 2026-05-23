@@ -24,6 +24,9 @@
 //!   - `tick=N` — request a proactive `tick` every N ms (`host.set-timer`).
 //!   - `restart-on-tick=a,b` — on each `tick`, restart these actors (a
 //!     scheduled / rolling restart, independent of any failure).
+//!   - `deliver=trigger,target,payload` — when `trigger` fails, send a
+//!     fire-and-forget message (`host.deliver`) carrying `payload` to `target`
+//!     (the control plane notifying an actor).
 //!
 //! Policy for the failed child: a down dependency escalates; otherwise traps
 //! are retryable up to the limit, and resource-exhausted / deadline-exceeded /
@@ -55,6 +58,9 @@ static REQUIRES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Actors to restart on each proactive `tick` (a scheduled / rolling restart);
 /// empty = `tick` is a no-op.
 static RESTART_ON_TICK: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// `[trigger, target, payload]`: when `trigger` fails, deliver `payload` to
+/// `target` (`host.deliver`). Empty = disabled.
+static DELIVER: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Parse a comma-separated list value, trimming and dropping empties.
 fn parse_list(v: &str) -> Vec<String> {
@@ -90,6 +96,8 @@ impl Guest for Component {
                 STRATEGY.store(s, Ordering::Relaxed);
             } else if let Some(v) = part.strip_prefix("restart-on-tick=") {
                 *RESTART_ON_TICK.lock().unwrap() = parse_list(v);
+            } else if let Some(v) = part.strip_prefix("deliver=") {
+                *DELIVER.lock().unwrap() = parse_list(v);
             } else if let Some(v) = part.strip_prefix("tick=") {
                 if let Ok(ms) = v.trim().parse::<u32>() {
                     // Request the proactive cadence; the host owns the timer.
@@ -108,6 +116,15 @@ impl Guest for Component {
             let requires = REQUIRES.lock().unwrap();
             if requires.iter().any(|dep| !ctl::is_up(dep)) {
                 return Decision::Escalate;
+            }
+        }
+
+        // #2g deliver: when the configured trigger fails, notify a target actor
+        // with a fire-and-forget message (the control plane *informing* an actor).
+        {
+            let d = DELIVER.lock().unwrap();
+            if d.len() == 3 && d[0] == exit.name {
+                ctl::deliver(&d[1], "ctl", d[2].as_bytes());
             }
         }
 

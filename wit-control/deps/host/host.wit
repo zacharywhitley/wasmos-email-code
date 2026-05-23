@@ -26,4 +26,9 @@ interface ctl {
   // the control plane from purely *reactive* (on-child-exit) into *proactive*
   // (scheduled sweeps / rolling restarts). `0` = no timer.
   set-timer: func(interval-ms: u32);
+
+  // Deliver a fire-and-forget message to a named actor (D3, #2g) — the control
+  // plane *notifying* an actor (e.g. "your dependency is down"). No reply
+  // (correlation-free); a full mailbox or absent actor is silently dropped.
+  deliver: func(to: string, message-type: string, payload: list<u8>);
 }

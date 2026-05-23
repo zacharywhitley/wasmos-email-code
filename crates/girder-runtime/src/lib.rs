@@ -133,6 +133,30 @@ impl girder_wasmtime::ControlDriver for RegistryDriver {
     fn is_up(&self, name: &str) -> bool {
         self.registry.current_ref(&ActorName::new(name)).is_some()
     }
+    fn deliver(&self, to: &str, message_type: &str, payload: Vec<u8>) {
+        let name = ActorName::new(to);
+        // Fire-and-forget on the request lane (no reply). Absent actor or full
+        // mailbox → silently dropped (the control plane only *notifies*).
+        if let Ok(outbox) = self.registry.outbox(&name) {
+            let message = Message {
+                source: Runtime::synthetic_source(),
+                destination: name,
+                correlation: None,
+                message_type: message_type.to_string(),
+                payload,
+                metadata: Vec::new(),
+                timestamp_nanos: 0,
+                lane: Lane::Request,
+            };
+            let _ = mailbox::send_envelope(
+                &outbox,
+                mailbox::Envelope {
+                    message,
+                    reply: None,
+                },
+            );
+        }
+    }
 }
 
 /// `WireMsg.message_type` for "subscribe me to this actor's `MonitorEvent`s"

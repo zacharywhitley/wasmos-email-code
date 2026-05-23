@@ -902,6 +902,8 @@ pub trait ControlDriver: Send + Sync {
     /// Runtime-info (#2c): is `name` currently registered with a live
     /// incarnation? Read-only.
     fn is_up(&self, name: &str) -> bool;
+    /// #2g: deliver a fire-and-forget message to `to` (dropped if absent/full).
+    fn deliver(&self, to: &str, message_type: &str, payload: Vec<u8>);
 }
 
 /// Store data for a control-actor: the driver its `girder:host/ctl` imports
@@ -922,6 +924,9 @@ impl bind_control::girder::host::ctl::Host for ControlHostState {
     }
     fn is_up(&mut self, name: String) -> bool {
         self.driver.is_up(&name)
+    }
+    fn deliver(&mut self, to: String, message_type: String, payload: Vec<u8>) {
+        self.driver.deliver(&to, &message_type, payload);
     }
     fn set_timer(&mut self, interval_ms: u32) {
         // Record the request; the runtime owns the actual timer (it has the
