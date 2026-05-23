@@ -904,6 +904,9 @@ pub trait ControlDriver: Send + Sync {
     fn is_up(&self, name: &str) -> bool;
     /// #2g: deliver a fire-and-forget message to `to` (dropped if absent/full).
     fn deliver(&self, to: &str, message_type: &str, payload: Vec<u8>);
+    /// #2g: spawn a new actor named `name` from a registered `template`
+    /// (no-op if the template is unknown).
+    fn instantiate(&self, template: &str, name: &str);
 }
 
 /// Store data for a control-actor: the driver its `girder:host/ctl` imports
@@ -927,6 +930,9 @@ impl bind_control::girder::host::ctl::Host for ControlHostState {
     }
     fn deliver(&mut self, to: String, message_type: String, payload: Vec<u8>) {
         self.driver.deliver(&to, &message_type, payload);
+    }
+    fn instantiate(&mut self, template: String, name: String) {
+        self.driver.instantiate(&template, &name);
     }
     fn set_timer(&mut self, interval_ms: u32) {
         // Record the request; the runtime owns the actual timer (it has the

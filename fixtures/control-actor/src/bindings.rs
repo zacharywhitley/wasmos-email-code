@@ -363,6 +363,37 @@ pub mod girder {
                     };
                 }
             }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Spawn a NEW actor `name` from an operator-registered `template` (D3, #2g) —
+            /// the control plane *creating* an actor (e.g. a standby). The template is a
+            /// host-side `SpawnSpec` blueprint, so the full spec need not cross WIT.
+            /// No-op if the template is unknown.
+            pub fn instantiate(template: &str, name: &str) -> () {
+                unsafe {
+                    let vec0 = template;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let vec1 = name;
+                    let ptr1 = vec1.as_ptr().cast::<u8>();
+                    let len1 = vec1.len();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "girder:host/ctl@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "instantiate"]
+                        fn wit_import2(_: *mut u8, _: usize, _: *mut u8, _: usize);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                        _: usize,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import2(ptr0.cast_mut(), len0, ptr1.cast_mut(), len1) };
+                }
+            }
         }
     }
 }
@@ -497,22 +528,22 @@ pub(crate) use __export_control_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 649] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x8b\x04\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 686] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xb0\x04\x01A\x02\x01\
 A\x10\x01B\x06\x01m\x04\x04trap\x12resource-exhausted\x11deadline-exceeded\x11su\
 pervisor-killed\x04\0\x0dfailure-class\x03\0\0\x01m\x02\x07restart\x08escalate\x04\
 \0\x08decision\x03\0\x02\x01r\x03\x04names\x07failure\x01\x08restartsy\x04\0\x0a\
 child-exit\x03\0\x04\x03\0\x1agirder:control/types@0.1.0\x05\0\x02\x03\0\0\x0ach\
 ild-exit\x03\0\x0achild-exit\x03\0\x01\x02\x03\0\0\x08decision\x03\0\x08decision\
-\x03\0\x03\x01B\x0a\x01@\x01\x04names\x01\0\x04\0\x07restart\x01\0\x04\0\x04stop\
+\x03\0\x03\x01B\x0c\x01@\x01\x04names\x01\0\x04\0\x07restart\x01\0\x04\0\x04stop\
 \x01\0\x01@\x01\x04names\0\x7f\x04\0\x05is-up\x01\x01\x01@\x01\x0binterval-msy\x01\
 \0\x04\0\x09set-timer\x01\x02\x01p}\x01@\x03\x02tos\x0cmessage-types\x07payload\x03\
-\x01\0\x04\0\x07deliver\x01\x04\x03\0\x15girder:host/ctl@0.1.0\x05\x05\x01p}\x01\
-j\0\x01s\x01@\x01\x04args\x06\0\x07\x04\0\x04init\x01\x08\x01@\x01\x04exit\x02\0\
-\x04\x04\0\x0don-child-exit\x01\x09\x01@\0\x01\0\x04\0\x04tick\x01\x0a\x04\0\x1c\
-girder:control/control@0.1.0\x04\0\x0b\x0d\x01\0\x07control\x03\0\0\0G\x09produc\
-ers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060\
-.41.0";
+\x01\0\x04\0\x07deliver\x01\x04\x01@\x02\x08templates\x04names\x01\0\x04\0\x0bin\
+stantiate\x01\x05\x03\0\x15girder:host/ctl@0.1.0\x05\x05\x01p}\x01j\0\x01s\x01@\x01\
+\x04args\x06\0\x07\x04\0\x04init\x01\x08\x01@\x01\x04exit\x02\0\x04\x04\0\x0don-\
+child-exit\x01\x09\x01@\0\x01\0\x04\0\x04tick\x01\x0a\x04\0\x1cgirder:control/co\
+ntrol@0.1.0\x04\0\x0b\x0d\x01\0\x07control\x03\0\0\0G\x09producers\x01\x0cproces\
+sed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

@@ -27,6 +27,8 @@
 //!   - `deliver=trigger,target,payload` — when `trigger` fails, send a
 //!     fire-and-forget message (`host.deliver`) carrying `payload` to `target`
 //!     (the control plane notifying an actor).
+//!   - `instantiate=trigger,template,name` — when `trigger` fails, spawn a new
+//!     actor `name` from `template` (`host.instantiate`) — e.g. a standby.
 //!
 //! Policy for the failed child: a down dependency escalates; otherwise traps
 //! are retryable up to the limit, and resource-exhausted / deadline-exceeded /
@@ -61,6 +63,9 @@ static RESTART_ON_TICK: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// `[trigger, target, payload]`: when `trigger` fails, deliver `payload` to
 /// `target` (`host.deliver`). Empty = disabled.
 static DELIVER: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// `[trigger, template, name]`: when `trigger` fails, instantiate `name` from
+/// `template` (`host.instantiate`). Empty = disabled.
+static INSTANTIATE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Parse a comma-separated list value, trimming and dropping empties.
 fn parse_list(v: &str) -> Vec<String> {
@@ -98,6 +103,8 @@ impl Guest for Component {
                 *RESTART_ON_TICK.lock().unwrap() = parse_list(v);
             } else if let Some(v) = part.strip_prefix("deliver=") {
                 *DELIVER.lock().unwrap() = parse_list(v);
+            } else if let Some(v) = part.strip_prefix("instantiate=") {
+                *INSTANTIATE.lock().unwrap() = parse_list(v);
             } else if let Some(v) = part.strip_prefix("tick=") {
                 if let Ok(ms) = v.trim().parse::<u32>() {
                     // Request the proactive cadence; the host owns the timer.
@@ -125,6 +132,15 @@ impl Guest for Component {
             let d = DELIVER.lock().unwrap();
             if d.len() == 3 && d[0] == exit.name {
                 ctl::deliver(&d[1], "ctl", d[2].as_bytes());
+            }
+        }
+
+        // #2g instantiate: when the configured trigger fails, spawn a new actor
+        // from a template (the control plane *creating* an actor, e.g. a standby).
+        {
+            let n = INSTANTIATE.lock().unwrap();
+            if n.len() == 3 && n[0] == exit.name {
+                ctl::instantiate(&n[1], &n[2]);
             }
         }
 

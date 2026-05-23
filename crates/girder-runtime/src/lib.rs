@@ -116,14 +116,86 @@ type ControlHandle = Arc<tokio::sync::Mutex<girder_wasmtime::ControlActorInstanc
 /// actors. `None` = no control plane (the native path).
 pub(crate) type ControlSlot = Arc<Mutex<Option<ControlHandle>>>;
 
-/// S12 #2b: routes a control-actor's `girder:host/ctl` calls to the runtime's
-/// registry primitives, so a wasm control-actor can *drive* mechanism (restart
-/// / stop a named actor) — the faithful `girder:host` inversion.
-struct RegistryDriver {
+/// The cloneable bundle of runtime handles needed to spawn a component actor
+/// under supervision — shared by [`Runtime::spawn`] and the control-actor's
+/// `girder:host/ctl.instantiate` (#2g) so the spawn path lives in one place
+/// ([`spawn_component`]). Deliberately excludes the control *slot*: that is
+/// passed in, so a control-actor can spawn (via a `Weak`) without forming a
+/// `Runtime`↔control-actor reference cycle.
+#[derive(Clone)]
+struct SpawnCtx {
+    engine: GirderEngine,
     registry: Arc<Registry>,
+    next_incarnation: Arc<AtomicU64>,
+    monitors: Arc<Mutex<HashMap<ActorName, broadcast::Sender<MonitorEvent>>>>,
+    compiled: Arc<Mutex<HashMap<u64, wasmtime::component::Component>>>,
+    cap_mode: girder_core::CapabilityMode,
+    router_tx: girder_wasmtime::RouteTx,
+    cap_table: Arc<Mutex<CapTable>>,
+    tvm: SharedTvmHost,
 }
 
-impl girder_wasmtime::ControlDriver for RegistryDriver {
+/// Spawn a turn-based component actor under `ONE_FOR_ONE` supervision, governed
+/// by `control` (the slot the supervisor reads per failure, #2e). The single
+/// spawn implementation behind both `Runtime::spawn` and `instantiate`.
+fn spawn_component(
+    ctx: &SpawnCtx,
+    spec: SpawnSpec,
+    control: ControlSlot,
+) -> wasmtime::Result<ActorRef> {
+    let component = match &spec.module {
+        ModuleRef::Path(p) => ctx.engine.load_component(p)?,
+        ModuleRef::CompiledId(id) => ctx
+            .compiled
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| wasmtime::Error::msg("unknown CompiledId"))?,
+    };
+    let incarnation = mint_incarnation(&ctx.next_incarnation);
+    let (mailbox, rx) = Mailbox::new(spec.budgets.mailbox_capacity as usize);
+    let signal = ctx
+        .registry
+        .register(spec.name.clone(), incarnation, mailbox);
+    let (mon_tx, _) = broadcast::channel(64);
+    ctx.monitors
+        .lock()
+        .unwrap()
+        .insert(spec.name.clone(), mon_tx.clone());
+    let name = spec.name.clone();
+    tokio::spawn(supervisor::supervise(
+        ctx.engine.clone(),
+        component,
+        spec,
+        ctx.registry.clone(),
+        ctx.next_incarnation.clone(),
+        mon_tx,
+        ctx.cap_mode,
+        ctx.router_tx.clone(),
+        ctx.cap_table.clone(),
+        ctx.tvm.clone(),
+        control,
+        signal,
+        incarnation,
+        rx,
+    ));
+    Ok(ActorRef { name, incarnation })
+}
+
+/// S12 #2b/#2g: routes a control-actor's `girder:host/ctl` calls to the runtime
+/// — restart/stop/is-up/deliver via the registry, and `instantiate` via the
+/// shared [`spawn_component`]. Holds a [`SpawnCtx`] + the template registry, and
+/// a **`Weak`** to the control slot so an instantiated actor is control-governed
+/// without forming a `Runtime`↔control-actor cycle.
+struct RuntimeDriver {
+    registry: Arc<Registry>,
+    spawn_ctx: SpawnCtx,
+    templates: Arc<Mutex<HashMap<String, SpawnSpec>>>,
+    control_weak: std::sync::Weak<Mutex<Option<ControlHandle>>>,
+}
+
+impl girder_wasmtime::ControlDriver for RuntimeDriver {
     fn restart(&self, name: &str) {
         self.registry.request_restart(&ActorName::new(name));
     }
@@ -155,6 +227,30 @@ impl girder_wasmtime::ControlDriver for RegistryDriver {
                     reply: None,
                 },
             );
+        }
+    }
+    fn instantiate(&self, template: &str, name: &str) {
+        // Spawn a NEW actor from a registered template (the control plane
+        // *creating* an actor, e.g. a standby). Unknown template → no-op.
+        let spec = match self.templates.lock().unwrap().get(template) {
+            Some(s) => {
+                let mut s = s.clone();
+                s.name = ActorName::new(name);
+                s
+            }
+            None => {
+                tracing::warn!(template, name, "instantiate: unknown template");
+                return;
+            }
+        };
+        // Govern the new actor by the live control slot (via the Weak — no
+        // cycle); if the runtime is gone, fall back to native supervision.
+        let control = self
+            .control_weak
+            .upgrade()
+            .unwrap_or_else(|| Arc::new(Mutex::new(None)));
+        if let Err(e) = spawn_component(&self.spawn_ctx, spec, control) {
+            tracing::error!(template, name, "instantiate spawn failed: {e:#}");
         }
     }
 }
@@ -328,6 +424,10 @@ pub struct Runtime {
     /// re-spawned on each `set_control_actor` (hot-swap), so at most one timer
     /// is live and it always drives the current control-actor.
     control_timer: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// S12 #2g: named `SpawnSpec` templates a control-actor can spawn from via
+    /// `girder:host/ctl.instantiate` (avoids marshalling a full spec across
+    /// WIT). Registered by the operator with [`Runtime::register_template`].
+    templates: Arc<Mutex<HashMap<String, SpawnSpec>>>,
 }
 
 impl Runtime {
@@ -418,6 +518,7 @@ impl Runtime {
             tvm,
             control: Arc::new(Mutex::new(None)),
             control_timer: Arc::new(Mutex::new(None)),
+            templates: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -923,52 +1024,38 @@ impl Runtime {
     /// (§8). The component is compiled/cached and load errors surface here
     /// (fail-fast); subsequent restarts reuse the persisted `SpawnSpec`.
     pub fn spawn(&self, spec: SpawnSpec) -> wasmtime::Result<ActorRef> {
-        let component = match &spec.module {
-            ModuleRef::Path(p) => self.engine.load_component(p)?,
-            ModuleRef::CompiledId(id) => self
-                .compiled
-                .lock()
-                .unwrap()
-                .get(id)
-                .cloned()
-                .ok_or_else(|| wasmtime::Error::msg("unknown CompiledId"))?,
-        };
-        let incarnation = self.fresh_incarnation();
-        let (mailbox, rx) = Mailbox::new(spec.budgets.mailbox_capacity as usize);
-        let signal = self
-            .registry
-            .register(spec.name.clone(), incarnation, mailbox);
+        // §9 / A2: root caps are minted by the supervisor *per incarnation*
+        // (re-derived from the persisted SpawnSpec on each restart). S12:
+        // supervisors read the control *slot* per failure (#2e hot-swap).
+        spawn_component(&self.spawn_ctx(), spec, self.control.clone())
+    }
 
-        let (mon_tx, _) = broadcast::channel(64);
-        self.monitors
+    /// The cloneable spawn-handle bundle (no control slot — passed separately),
+    /// shared with the control-actor's `instantiate` path (#2g).
+    fn spawn_ctx(&self) -> SpawnCtx {
+        SpawnCtx {
+            engine: self.engine.clone(),
+            registry: self.registry.clone(),
+            next_incarnation: self.next_incarnation.clone(),
+            monitors: self.monitors.clone(),
+            compiled: self.compiled.clone(),
+            cap_mode: self.cap_mode,
+            router_tx: self.router_tx.clone(),
+            cap_table: self.cap_table.clone(),
+            tvm: self.tvm.clone(),
+        }
+    }
+
+    /// S12 #2g: register a named `SpawnSpec` template a control-actor can spawn
+    /// from via `girder:host/ctl.instantiate`. The template's `name` is ignored
+    /// (each instantiation supplies its own); everything else (module, budgets,
+    /// grants, exec mode) is the blueprint. Lets the control plane *create*
+    /// actors (e.g. a standby) without marshalling a full spec across WIT.
+    pub fn register_template(&self, template: &str, spec: SpawnSpec) {
+        self.templates
             .lock()
             .unwrap()
-            .insert(spec.name.clone(), mon_tx.clone());
-
-        // §9 / A2: root caps are minted by the supervisor *per incarnation*
-        // (owned by the incarnation, re-derived from the persisted SpawnSpec
-        // on each restart) — so spawn no longer pre-mints.
-        let name = spec.name.clone();
-        // S12: supervisors read the control *slot* per failure (#2e hot-swap);
-        // `None` in the slot keeps the native limit.
-        tokio::spawn(supervisor::supervise(
-            self.engine.clone(),
-            component,
-            spec,
-            self.registry.clone(),
-            self.next_incarnation.clone(),
-            mon_tx,
-            self.cap_mode,
-            self.router_tx.clone(),
-            self.cap_table.clone(),
-            self.tvm.clone(),
-            self.control.clone(),
-            signal,
-            incarnation,
-            rx,
-        ));
-
-        Ok(ActorRef { name, incarnation })
+            .insert(template.to_string(), spec);
     }
 
     /// S12 #2a: cooperatively **stop** an actor — the runtime's first external
@@ -1007,8 +1094,13 @@ impl Runtime {
     /// drives its `tick` on that interval. Single-node, control-plane-only.
     pub async fn set_control_actor(&self, path: &str, init_args: &[u8]) -> wasmtime::Result<()> {
         let component = self.engine.load_component(path)?;
-        let driver: Arc<dyn girder_wasmtime::ControlDriver> = Arc::new(RegistryDriver {
+        let driver: Arc<dyn girder_wasmtime::ControlDriver> = Arc::new(RuntimeDriver {
             registry: self.registry.clone(),
+            spawn_ctx: self.spawn_ctx(),
+            templates: self.templates.clone(),
+            // Weak so the control-actor can spawn governed actors without an
+            // Arc cycle (control slot → instance → driver → … → control slot).
+            control_weak: Arc::downgrade(&self.control),
         });
         let inst = girder_wasmtime::ControlActorInstance::spawn(
             &self.engine,

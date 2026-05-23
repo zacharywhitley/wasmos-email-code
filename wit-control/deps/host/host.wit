@@ -31,4 +31,10 @@ interface ctl {
   // plane *notifying* an actor (e.g. "your dependency is down"). No reply
   // (correlation-free); a full mailbox or absent actor is silently dropped.
   deliver: func(to: string, message-type: string, payload: list<u8>);
+
+  // Spawn a NEW actor `name` from an operator-registered `template` (D3, #2g) —
+  // the control plane *creating* an actor (e.g. a standby). The template is a
+  // host-side `SpawnSpec` blueprint, so the full spec need not cross WIT.
+  // No-op if the template is unknown.
+  instantiate: func(template: string, name: string);
 }

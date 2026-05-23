@@ -1392,6 +1392,7 @@ impl girder_wasmtime::ControlDriver for NoopDriver {
         true
     }
     fn deliver(&self, _to: &str, _message_type: &str, _payload: Vec<u8>) {}
+    fn instantiate(&self, _template: &str, _name: &str) {}
 }
 
 /// D5a — the seam in isolation: a wasm **control-actor** (the `girder:control`
@@ -2083,4 +2084,56 @@ async fn c12_control_delivers_message() {
         MonitorEvent::Restarted { .. } => {}
         e => panic!("victim must restart from the delivered trap, got {e:?}"),
     }
+}
+
+/// #2g — `girder:host/ctl.instantiate`: the control plane *creates* an actor.
+/// A "worker" template is registered; the policy instantiates a "standby" from
+/// it when "trigger" fails. The test never spawns "standby" — its existence and
+/// liveness prove the control-actor spawned it from the template.
+#[tokio::test(flavor = "multi_thread")]
+async fn c12_control_instantiates_from_template() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    // Blueprint: an echo actor (its template name is ignored — instantiate
+    // supplies the instance name).
+    rt.register_template(
+        "worker",
+        spec(wasm("echo-actor", "echo_actor"), "tmpl", &[]),
+    );
+    rt.set_control_actor(
+        &wasm("control-actor", "control_actor"),
+        b"instantiate=trigger,worker,standby",
+    )
+    .await
+    .unwrap();
+    rt.spawn(spec(wasm("faulty-actor", "faulty_actor"), "trigger", &[]))
+        .unwrap();
+
+    assert!(
+        rt.actor_ref(&ActorName::new("standby")).is_none(),
+        "standby does not exist before the trigger fails"
+    );
+
+    // Crash the trigger; its on_child_exit instantiates "standby" from "worker".
+    let _ = rt
+        .call(&ActorName::new("trigger"), "x", b"trap".to_vec())
+        .await;
+
+    // standby comes into being (spawned by the control plane) and serves.
+    let mut served = false;
+    for _ in 0..50 {
+        if let Ok(r) = rt
+            .call(&ActorName::new("standby"), "m", b"ok".to_vec())
+            .await
+        {
+            assert_eq!(r, b"ok");
+            served = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        served,
+        "the control-actor instantiated 'standby' from the template"
+    );
 }
