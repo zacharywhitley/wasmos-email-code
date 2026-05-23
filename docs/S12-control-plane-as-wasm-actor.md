@@ -181,6 +181,17 @@ in two steps, then the inversion:
   by the timer (`tick` → `host.restart`), then a no-timer hot-swap stops
   it. This is the control plane acting on a schedule (rolling restarts,
   health sweeps), not just on failure.
+- **#2g** completes D3's `girder:host` surface: **`deliver`** (the control
+  plane sends a fire-and-forget message to an actor — gate
+  `c12_control_delivers_message`: crashing only `trigger` makes `victim`
+  trap from a delivered message) and **`instantiate`** (it *creates* an
+  actor from an operator-registered `SpawnSpec` template — gate
+  `c12_control_instantiates_from_template`: a `standby` the test never
+  spawned comes into being). `instantiate` reuses one shared
+  `spawn_component`; the driver holds a **`Weak`** to the control slot so
+  an instantiated actor is control-governed *without* a `Runtime`↔control
+  Arc cycle. `girder:host` is now `restart`/`stop`/`is-up`/`set-timer`/
+  `deliver`/`instantiate` — fully realized.
 
 **On the D3 finding, revisited.** D5 showed `girder:host` wasn't needed to
 *decide*; the finding still stands that one-for-all could be expressed by
@@ -194,9 +205,8 @@ hot data plane (message routing, per-turn scheduling) never crosses the
 boundary, and `girder-core` / `girder-transport` are **untouched** (the
 seam lives in the runtime, like C1 node-scoping). The **C1 distributed
 track remains closed** (S11) — S12 is a different axis and does **not**
-reopen distribution. Remaining, **deferred by discipline** (heavier, and
-no single-node use case yet drives them): the last of D3's `girder:host`
-surface — `deliver` (host-routed control messages) and `instantiate`
-(spawn a *new* actor from the control plane, which needs a `SpawnSpec`
-across WIT). The standing operator-side gap is still **A1** (green CI on a
-real runner).
+reopen distribution. D3's `girder:host` surface is now **fully realized**;
+the only remaining S12-adjacent directions are genuinely new scope (a
+*distributed* control plane is C1/§2.3; richer policies are the user's to
+write). The standing operator-side gap is still **A1** (green CI on a real
+runner).
