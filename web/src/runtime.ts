@@ -7,6 +7,7 @@
 // W). Suspending `call`/`recv` are NOT here — they need async component support.
 import { createRuntimeBindgen } from '@tegmentum/wasi-polyfill/runtime'
 import { createGirderHost } from './host'
+import { ControlActor } from './control'
 
 export interface Message {
   source: { name: string; incarnation: { hi: bigint; lo: bigint } }
@@ -66,11 +67,26 @@ const dec = (b: Uint8Array): string => new TextDecoder().decode(b)
 export class BrowserRuntime {
   private readonly actors = new Map<string, Entry>()
   private nextIncarnation = 1n
+  private control?: ControlActor
   readonly trace: TurnTrace[] = []
   readonly events: RuntimeEvent[] = []
 
-  /** `restartLimit` = trap restarts before an actor goes Down (§8.3). */
+  /** `restartLimit` = the *native* fallback policy: trap restarts before an actor
+   *  goes Down (§8.3), used only when no wasm control-actor is installed. */
   constructor(private readonly restartLimit = 3) {}
+
+  /**
+   * Install the S12 wasm control-actor as the supervision *policy* (the browser
+   * analogue of `Runtime::set_control_actor`). When set, a trap consults its
+   * `on-child-exit` for restart-vs-escalate; the host keeps the count (§8.3) and
+   * carries out the decision. `is-up` reads live liveness; the mutating ctl verbs
+   * are recorded (group fan-out / proactive tick are later increments).
+   */
+  async setControlActor(wasmUrl: string, initArgs = new Uint8Array()): Promise<void> {
+    this.control = await ControlActor.load(wasmUrl, initArgs, {
+      isUp: (name) => !this.isDown(name),
+    })
+  }
 
   /** Load a girder:actor component, give it a routed host, init it, register it. */
   async spawn(name: string, wasmUrl: string, initArgs = new Uint8Array()): Promise<void> {
@@ -174,22 +190,20 @@ export class BrowserRuntime {
             error: err instanceof Error ? err.message : String(err),
           })
           if (failure === 'trap') {
-            if (entry.restarts < this.restartLimit) {
+            // The wasm control-actor decides if installed (host owns the count,
+            // §8.3); otherwise the native restart-limit fallback. Either way the
+            // host carries out restart-vs-escalate.
+            const decision = this.control
+              ? this.control.onChildExit({ name: entry.name, failure: 'trap', restarts: entry.restarts })
+              : entry.restarts < this.restartLimit
+                ? 'restart'
+                : 'escalate'
+            if (decision === 'restart') {
               await this.restart(entry)
-              this.events.push({
-                actor: entry.name,
-                event: 'restarted',
-                failure,
-                restarts: entry.restarts,
-              })
+              this.events.push({ actor: entry.name, event: 'restarted', failure, restarts: entry.restarts })
             } else {
               entry.down = true
-              this.events.push({
-                actor: entry.name,
-                event: 'down',
-                failure,
-                restarts: entry.restarts,
-              })
+              this.events.push({ actor: entry.name, event: 'down', failure, restarts: entry.restarts })
             }
           }
           // A graceful actor-error is a handled reply, not a failure — no restart.

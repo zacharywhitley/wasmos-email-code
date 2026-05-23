@@ -7,7 +7,7 @@ runtime-plane in TS on top. This is the **#2 browser-as-engine** path — the
 native Wasmtime+Tokio runtime cannot run in the browser (D1), so the browser's
 own engine + the polyfill substrate replace it.
 
-## Status — Tier C, four gates green
+## Status — Tier C, five gates green
 
 All gates load `girder:actor` components in headless Chromium via the polyfill's
 `RuntimeBindgen` (jco transpiling **in the browser**). Tier C (D4): cooperative,
@@ -35,6 +35,14 @@ single context, no Web Workers (that is Tier W).
   serves a healthy message (recovery), then it goes **Down** once the limit is
   exceeded and stops serving (§8.3/§8.5). The supervision half of the
   runtime-plane.
+- **`c13_control_actor_governs_supervision`** (`tests/control.spec.ts`,
+  increment 5) — the **S12 wasm control-actor** (`src/control.ts`,
+  `girder:control` world + a `girder:host/ctl` plugin) is the supervision
+  *policy*: on a trap the runtime calls its `on-child-exit` for
+  restart-vs-escalate. With its `limit=2` and the runtime's native limit at 100,
+  the **wasm** decision governs (3 restarts, then escalate → Down). The browser
+  analogue of S12 `c12_wasm_supervisor_restart_decision` — girder's control
+  plane runs in the browser too.
 
 Not yet built (next increments, per S13):
 
@@ -42,8 +50,8 @@ Not yet built (next increments, per S13):
   component support (asyncify/JSPI), a separate increment;
 - the §8.4 graceful `actor-error` vs trap split (needs a fixture returning the
   error variant; today every throw is a trap);
-- supervision *policy* via the S12 wasm control-actor as a plugin (the mechanism
-  is here; the policy is still native TS);
+- the control-actor *driving* mechanism (group fan-out via `ctl.restart`, the
+  proactive `tick` timer) — the ctl verbs are recorded today, not yet acted on;
 - Tier W (Web Worker + `terminate()`) for loop-actors and the unbounded.
 
 ## Run

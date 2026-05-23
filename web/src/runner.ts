@@ -137,12 +137,32 @@ async function supervision(): Promise<Record<string, unknown>> {
   }
 }
 
+// Increment 5 (S12 control plane in the browser): the wasm control-actor is the
+// supervision policy. With its limit=2 (escalate when restarts>2) and the
+// runtime's NATIVE limit set high (100), the wasm decision governs — the faulty
+// actor restarts 3 times (restarts 0,1,2) then escalates to Down on the 4th
+// trap. The browser analogue of S12 c12_wasm_supervisor_restart_decision.
+async function controlPolicy(): Promise<Record<string, unknown>> {
+  const rt = new BrowserRuntime(100) // native fallback limit high — must not govern
+  await rt.setControlActor('/control-actor.wasm', enc('limit=2'))
+  await rt.spawn('faulty', '/faulty-actor.wasm')
+  for (let i = 0; i < 4; i++) rt.inject('faulty', 'm', enc('trap'))
+  await rt.drain()
+  return {
+    ok: rt.isDown('faulty') && rt.restartsOf('faulty') === 3, // wasm limit 2 governs, not native 100
+    restarts: rt.restartsOf('faulty'),
+    down: rt.isDown('faulty'),
+    events: rt.events,
+  }
+}
+
 async function main(): Promise<void> {
   const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
     ['actor_turn', actorTurn],
     ['host_import', hostImport],
     ['scheduler_relay', schedulerRelay],
     ['supervision', supervision],
+    ['control_policy', controlPolicy],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   for (const [name, fn] of scenarios) {
