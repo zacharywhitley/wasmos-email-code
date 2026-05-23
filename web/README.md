@@ -7,7 +7,7 @@ runtime-plane in TS on top. This is the **#2 browser-as-engine** path — the
 native Wasmtime+Tokio runtime cannot run in the browser (D1), so the browser's
 own engine + the polyfill substrate replace it.
 
-## Status — Tier C + Tier W + Tier A, twenty gates green
+## Status — Tier C + Tier W + Tier A, twenty-one gates green
 
 All gates load `girder:actor` components in headless Chromium via the polyfill's
 `RuntimeBindgen` (jco transpiling **in the browser**). Tier C (D4): cooperative,
@@ -113,14 +113,22 @@ the kill primitive, for the unbounded.
   runtime supplies that call as a JSPI Suspending import (`src/auto-instrument.ts`)
   — so the runtime, not the actor, inserts the reduction boundaries. The loop is
   yielded and killed mid-flight. Software epochs, exactly what BEAM does.
+- **`c13_tier_a_auto_component`** (`tests/tier-a-component.spec.ts`, Tier A — the
+  residual) — automatic instrumentation of a real girder:actor **component**. The
+  `spin` component (CPU-bound infinite loop, no cooperation) is transpiled by jco,
+  its emitted core module instrumented by `wasm-opt --log-execution` at build time,
+  and killed mid-loop by the runtime's injected `log_execution` (`src/auto-component.ts`)
+  past the deadline — threaded into the component's core via **jco's
+  `instantiateCore` seam** (`instantiate(getCoreModule, imports, instantiateCore)`).
+  No worker, no JSPI, no cooperation.
 
-Deferred (the narrowed residual):
+Deferred (the now-narrowed remainder):
 
-- applying the automatic pass *inside the girder:actor COMPONENT pipeline*. It
-  works on a core module (above); for a jco component, the canonical ABI + import
-  tree-shaking make injecting the extra `log_execution` import post-hoc infeasible
-  without compiler support. So component actors use the hand-instrumented `@yield`
-  hook; the automatic path applies to core-module actors today.
+- mid-turn *fairness* for components (the kill above is sync). True yielding needs
+  JSPI, but `--log-execution` instruments the ABI plumbing (init/realloc/post-return)
+  too, and those aren't promising — so it needs *selective* instrumentation (only
+  `handle` + its callees). The kill (runaway protection, the §18 invariant) works;
+  mid-turn fairness for components is the remaining nuance.
 
 ## Run
 

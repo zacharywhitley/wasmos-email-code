@@ -17,3 +17,14 @@ done
 # point) with no source cooperation. Needs wasm-opt (binaryen) on PATH.
 wasm-opt --log-execution ../fixtures/autoloop/autoloop.wat -o public/autoloop.instrumented.wasm
 echo "refreshed web/public/autoloop.instrumented.wasm"
+
+# Tier A (automatic instrumentation of a COMPONENT): jco-transpile the spin
+# component to a browser-only glue (src/auto/spin.js, committed) + core module,
+# then wasm-opt --log-execution the core (public/auto/spin.core.wasm). The runtime
+# injects log_execution via jco's instantiateCore seam. Needs jco + wasm-opt.
+mkdir -p src/auto public/auto
+jco transpile ../fixtures/spin-actor/target/wasm32-unknown-unknown/release/spin_actor.wasm \
+  -o public/auto --name spin --instantiation async --no-nodejs-compat --no-typescript
+mv public/auto/spin.js src/auto/spin.js
+wasm-opt --log-execution public/auto/spin.core.wasm -o public/auto/spin.core.wasm --enable-bulk-memory
+echo "refreshed src/auto/spin.js + web/public/auto/spin.core.wasm (instrumented)"

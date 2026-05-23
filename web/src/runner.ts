@@ -8,6 +8,7 @@ import { createGirderHost } from './host'
 import { BrowserRuntime } from './runtime'
 import { WorkerActor } from './tier-w'
 import { runAutoInstrumented } from './auto-instrument'
+import { runAutoComponent } from './auto-component'
 
 // Mirrors wit/actor.wit girder:actor/types `message` as jco lowers it.
 interface Message {
@@ -423,6 +424,16 @@ async function tierAAuto(): Promise<Record<string, unknown>> {
   return { ok: r.killed && r.yields > 1, killed: r.killed, yields: r.yields }
 }
 
+// Tier A — automatic instrumentation of a girder:actor COMPONENT (D4, the
+// residual). The build-time-instrumented `spin` component (a CPU-bound infinite
+// loop, no cooperation) is killed mid-loop by the runtime's injected
+// `log_execution` past the deadline — via jco's `instantiateCore` seam. Proves
+// automatic instrumentation works on a real component, not just a core module.
+async function tierAAutoComponent(): Promise<Record<string, unknown>> {
+  const r = await runAutoComponent(80)
+  return { ok: r.killed && r.checks > 1, killed: r.killed, checks: r.checks }
+}
+
 async function main(): Promise<void> {
   const scenarios: Array<[string, () => Promise<Record<string, unknown>>]> = [
     ['actor_turn', actorTurn],
@@ -445,6 +456,7 @@ async function main(): Promise<void> {
     ['tier_a_fairness', tierAFairness],
     ['tier_a_kill', tierAKill],
     ['tier_a_auto', tierAAuto],
+    ['tier_a_auto_component', tierAAutoComponent],
   ]
   const results: Record<string, Record<string, unknown>> = {}
   for (const [name, fn] of scenarios) {
