@@ -170,6 +170,17 @@ in two steps, then the inversion:
   replaces the policy for already-running actors. Gate
   `c12_control_actor_hot_swap` (swap `limit=10`→`limit=1` mid-run; the
   running actor then escalates).
+- **#2f** **`set-timer`** — the first *proactive* (non-reactive) path. The
+  control-actor requests a cadence in `init` (`host.set-timer`); the
+  runtime drives its `tick` export on that interval (a background task per
+  control-actor, aborted+respawned on hot-swap so at most one runs). The
+  requested interval rides in the control store data — `set_timer` records
+  it, the runtime reads it post-init (`requested_timer`), so no shared
+  cell and no task spawned re-entrantly from inside the wasm call. Gate
+  `c12_proactive_tick_restart`: a never-failing actor is restarted purely
+  by the timer (`tick` → `host.restart`), then a no-timer hot-swap stops
+  it. This is the control plane acting on a schedule (rolling restarts,
+  health sweeps), not just on failure.
 
 **On the D3 finding, revisited.** D5 showed `girder:host` wasn't needed to
 *decide*; the finding still stands that one-for-all could be expressed by
@@ -184,9 +195,8 @@ boundary, and `girder-core` / `girder-transport` are **untouched** (the
 seam lives in the runtime, like C1 node-scoping). The **C1 distributed
 track remains closed** (S11) — S12 is a different axis and does **not**
 reopen distribution. Remaining, **deferred by discipline** (heavier, and
-no single-node use case yet drives them): the rest of D3's `girder:host`
-surface — `deliver` (host-routed control messages), `instantiate` (spawn
-from the control plane, needs a `SpawnSpec` across WIT), and `set-timer`
-(would make the control plane *proactive*, not just reactive — its own
-increment with callback machinery). The standing operator-side gap is
-still **A1** (green CI on a real runner).
+no single-node use case yet drives them): the last of D3's `girder:host`
+surface — `deliver` (host-routed control messages) and `instantiate`
+(spawn a *new* actor from the control plane, which needs a `SpawnSpec`
+across WIT). The standing operator-side gap is still **A1** (green CI on a
+real runner).

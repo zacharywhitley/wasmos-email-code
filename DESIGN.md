@@ -692,10 +692,11 @@ across all supervisor flavors (`Runtime::set_control_actor`) — and *acts*:
 external `stop_actor`/`restart_actor` plus the `girder:host` pass-through
 it imports and calls to drive **one-for-all** and **rest-for-one** (group
 topology in the wasm policy; the runtime stays flat one-for-one), reads
-live topology via `ctl.is-up` (runtime-info), and is **hot-swappable** at
-runtime. **Deferred:** the rest of D3's `girder:host` surface
-(`deliver`/`instantiate`/`set-timer` — proactive control), and anything
-cross-node (that is C1, §2.3))*.
+live topology via `ctl.is-up` (runtime-info), is **hot-swappable** at
+runtime, and can act **proactively** on a `set-timer` cadence (a host-
+driven `tick`), not just reactively. **Deferred:** the last of D3's
+`girder:host` surface (`deliver`/`instantiate`), and anything cross-node
+(that is C1, §2.3))*.
 
 ---
 
