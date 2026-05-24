@@ -334,10 +334,6 @@ impl VirtioFs {
             }
 
             let response = self.handle_fuse_request(&request);
-            eprintln!("virtio-fs: response {} bytes, chain has {} descs (readable={}, writable={})",
-                response.len(), chain.descriptors.len(),
-                chain.descriptors.iter().filter(|d| !d.is_write()).count(),
-                chain.descriptors.iter().filter(|d| d.is_write()).count());
 
             // Write response to device-writable descriptors
             let mut remaining = response.as_slice();
@@ -376,17 +372,10 @@ impl VirtioFs {
         };
         let body = &data[std::mem::size_of::<FuseInHeader>()..];
 
-        static OP_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let oc = OP_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        eprintln!("virtio-fs: op={} nodeid={} len={} (request #{})", header.opcode, header.nodeid, data.len(), oc);
 
         match header.opcode {
             FUSE_INIT => self.handle_init(&header, body),
-            50 => {
-                // SYNCFS — accept silently
-                eprintln!("virtio-fs: SYNCFS handled OK (v2)");
-                self.ok_response(header.unique)
-            }
+            50 => self.ok_response(header.unique), // SYNCFS
             FUSE_LOOKUP => self.handle_lookup(&header, body),
             FUSE_GETATTR => self.handle_getattr(&header),
             FUSE_SETATTR => self.handle_setattr(&header),
@@ -405,17 +394,13 @@ impl VirtioFs {
             }
             FUSE_FSYNC | FUSE_FLUSH | 50 => self.ok_response(header.unique), // 50 = SYNCFS
             FUSE_DESTROY => self.ok_response(header.unique),
-            _ => {
-                eprintln!("virtio-fs: unsupported opcode {}", header.opcode);
-                self.error_response(header.unique, FUSE_ENOSYS)
-            }
+            _ => self.error_response(header.unique, FUSE_ENOSYS),
         }
     }
 
     // ---- FUSE handlers ----
 
     fn handle_init(&self, header: &FuseInHeader, _body: &[u8]) -> Vec<u8> {
-        eprintln!("virtio-fs: INIT (FUSE {}.{})", FUSE_KERNEL_VERSION, FUSE_KERNEL_MINOR_VERSION);
         let out = FuseInitOut {
             major: FUSE_KERNEL_VERSION,
             minor: FUSE_KERNEL_MINOR_VERSION,
@@ -543,8 +528,6 @@ impl VirtioFs {
     }
 
     fn handle_write(&self, header: &FuseInHeader, body: &[u8]) -> Vec<u8> {
-        static WC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let wc = WC.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if body.len() < std::mem::size_of::<FuseWriteIn>() {
             return self.error_response(header.unique, FUSE_EIO);
         }
@@ -572,12 +555,8 @@ impl VirtioFs {
             content.resize(end, 0);
         }
         content[offset..end].copy_from_slice(write_data);
-        if let Err(e) = std::fs::write(&path, &content) {
-            eprintln!("virtio-fs: WRITE failed: {} — {}", path.display(), e);
+        if std::fs::write(&path, &content).is_err() {
             return self.error_response(header.unique, FUSE_EIO);
-        }
-        if wc < 5 {
-            eprintln!("virtio-fs: WRITE {} offset={} len={}", path.display(), write_in.offset, write_data.len());
         }
 
         let out = FuseWriteOut {
@@ -662,7 +641,6 @@ impl VirtioFs {
         };
 
         let child_path = parent.join(name);
-        eprintln!("virtio-fs: CREATE {}", child_path.display());
         if std::fs::write(&child_path, &[]).is_err() {
             return self.error_response(header.unique, FUSE_EIO);
         }
@@ -838,9 +816,6 @@ impl VirtioFs {
     }
 
     fn error_response(&self, unique: u64, error: i32) -> Vec<u8> {
-        if error != FUSE_OK && error != FUSE_ENOENT {
-            eprintln!("virtio-fs: error response unique={} error={}", unique, error);
-        }
         let header = FuseOutHeader {
             len: std::mem::size_of::<FuseOutHeader>() as u32,
             error,

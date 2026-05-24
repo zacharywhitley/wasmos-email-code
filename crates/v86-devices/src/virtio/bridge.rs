@@ -361,6 +361,12 @@ pub fn net_push_rx_frame(frame: &[u8]) {
 
 /// Process virtio queues and deliver IRQs.
 ///
+/// The PIC requires a low→high edge to latch an IRQ in edge-triggered
+/// mode (the default for SeaBIOS-configured PCI interrupts on this
+/// platform).  We clear the line before asserting it so that each
+/// notification produces a fresh edge, even if the previous assertion
+/// was never explicitly de-asserted.
+///
 /// # Safety
 ///
 /// `mem` must point to valid guest RAM.
@@ -370,6 +376,7 @@ pub unsafe fn tick(mem: *mut u8) {
         if let Some(c) = guard.as_mut() {
             c.process_queues(mem);
             if c.irq_pending {
+                pic::clear_irq(c.irq);
                 pic::set_irq(c.irq);
             }
         }
@@ -379,6 +386,7 @@ pub unsafe fn tick(mem: *mut u8) {
         if let Some(n) = guard.as_mut() {
             n.process_queues(mem);
             if n.irq_pending {
+                pic::clear_irq(n.irq);
                 pic::set_irq(n.irq);
             }
         }
@@ -388,6 +396,7 @@ pub unsafe fn tick(mem: *mut u8) {
         if let Some(f) = guard.as_mut() {
             f.process_requests(mem);
             if f.irq_pending {
+                pic::clear_irq(f.irq);
                 pic::set_irq(f.irq);
             }
         }

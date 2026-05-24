@@ -1,8 +1,8 @@
 # Bug: virtiofs-root cold boot hangs after FUSE INIT + GETATTR
 
-**Status:** open. Localized to the guest kernel's virtiofs **root-mount completion**
-path; the v86 device side serves the requests correctly. Needs a backtrace of the
-wedged mount thread to pin the final cause.
+**Status:** FIXED. Root cause: missing `pic::clear_irq` in the virtio tick loop.
+The PIC never saw a second rising edge on IRQ12, so the FUSE_GETATTR completion
+interrupt was never delivered to the guest.
 
 ## Summary
 
@@ -133,6 +133,57 @@ Get a backtrace of the blocked mount thread — that names the exact wait:
   `rcu_cpu_stall_suppress`).
 - **Idle-EIP decode:** extracted `vmlinux` from the bzImage (first gzip member,
   `1f 8b 08`) and matched the bytes at the stuck EIP to `native_safe_halt`.
+
+## Root cause and fix
+
+The PIC's `set_irq(i)` only latches IRR on a **low→high edge** (edge-triggered mode):
+
+```rust
+// pic.rs:190
+if dev.irq_value & mask == 0 || dev.elcr & mask != 0 {
+    dev.irr |= mask;
+    dev.irq_value |= mask;
+}
+```
+
+The virtio `tick()` called `pic::set_irq(12)` when `irq_pending` was true, but never
+called `pic::clear_irq(12)` to lower the pin afterward. After the first interrupt,
+`irq_value` stayed high — so subsequent `set_irq(12)` calls saw `irq_value & mask != 0`
+and returned without latching a new IRQ into IRR.
+
+Timeline of the hang:
+1. FUSE_INIT response → `set_irq(12)` → pin goes HIGH → IRR set → interrupt fires
+2. Guest ISR reads ISR register → `irq_pending = false` (but `irq_value` stays HIGH)
+3. Guest processes response, submits FUSE_GETATTR
+4. Next tick: device answers GETATTR → `irq_pending = true` → `set_irq(12)` → **NO EDGE** (pin already HIGH) → IRR not set → **no interrupt → hang**
+
+**Fix** (`bridge.rs:tick()`): pulse the line by calling `clear_irq` immediately before
+`set_irq`, guaranteeing a fresh rising edge on every notification:
+
+```rust
+if f.irq_pending {
+    pic::clear_irq(f.irq);  // lower pin (enables edge detection)
+    pic::set_irq(f.irq);    // raise pin (latches IRR)
+}
+```
+
+This is safe because `clear_irq` in edge-triggered mode only clears `irq_value` — it
+does NOT clear an already-latched IRR bit. So if the CPU hasn't yet taken a pending
+interrupt, the clear+set sequence doesn't lose it.
+
+Applied to all three virtio devices (console, net, fs) for consistency.
+
+## Verification
+
+After the fix, the virtiofs kernel boots to root mount:
+
+```
+fuse: init (API version 7.39)
+VFS: Mounted root (virtiofs filesystem) on device 0:9.
+devtmpfs: mounted
+Freeing unused kernel image (initmem) memory: 248K
+Run /sbin/init as init process
+```
 
 ## Environment
 
