@@ -118,21 +118,26 @@ the kill primitive, for the unbounded.
   `spin` component (CPU-bound infinite loop, no cooperation) is transpiled by jco,
   its emitted core module instrumented by `wasm-opt --log-execution` at build time,
   and killed mid-loop by the runtime's injected `log_execution` (`src/auto-component.ts`)
-  past the deadline — threaded into the component's core via **jco's
-  `instantiateCore` seam** (`instantiate(getCoreModule, imports, instantiateCore)`).
-  No worker, no JSPI, no cooperation.
+  past the deadline. It goes through the **same `RuntimeBindgen` path as every other
+  actor** (no committed glue): the polyfill's `instrumentCore` hook swaps in the
+  build-time-instrumented core, and `instantiateCore` provides the injected
+  `log_execution`. No worker, no JSPI, no cooperation.
 - **`c13_tier_a_component_fair`** (`tests/tier-a-component-fair.spec.ts`, Tier A —
   complete) — component mid-turn **fairness + kill via JSPI**. The `spin-fair`
   component is **selectively instrumented** (`scripts/instrument-fair.mjs` keeps the
   yield only in `handle` and neutralizes it in the non-promising ABI plumbing by
   swapping `call $log_execution` → `drop`, an identical stack effect), so its loop
   suspends to the event loop each iteration (mid-turn fairness, multiple suspending
-  yields) and is killed at a yield past the deadline. Tier A is now complete for
-  components: both sync kill and JSPI fairness+kill.
+  yields) and is killed at a yield past the deadline. Also via `RuntimeBindgen` +
+  the `instrumentCore`/`instantiateCore` hooks. Tier A is complete for components:
+  both sync kill and JSPI fairness+kill.
 
 All three D4 tiers (C cooperative, W worker-isolated, A shared-context-preemptive
 incl. automatic instrumentation of core modules **and** components) are built and
-gated. The §18 no-starvation invariant holds at every tier in the browser.
+gated. The §18 no-starvation invariant holds at every tier in the browser. The
+Tier-A component paths now use the polyfill's `RuntimeBindgen` like every other
+actor (the `instrumentCore`/`instantiateCore` hooks landed upstream) — no
+hand-rolled jco glue.
 
 ## Run
 

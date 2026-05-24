@@ -223,6 +223,10 @@ component mid-turn fairness via **selective instrumentation** (`c13_tier_a_compo
 only `handle` suspends, ABI yields neutralized to `drop`). Tier A is complete for
 both core modules and components (kill + fairness); the §18 no-starvation invariant
 holds at every tier in the browser. **All S13 #2 items are built and gated.** The
-standing operator-side gap
+Tier-A component paths now run through the polyfill's `RuntimeBindgen` like every
+other actor — the polyfill gained `instrumentCore`/`instantiateCore` hooks
+upstream (girder's earlier committed-jco-glue workaround is removed; `instrumentCore`
+swaps in the build-time-instrumented core, `instantiateCore` injects `log_execution`).
+The standing operator-side gap
 is still **A1** (green CI on a real runner) — and the browser e2e adds a
 second, node+Playwright leg not yet wired into `scripts/ci-local.sh`.
