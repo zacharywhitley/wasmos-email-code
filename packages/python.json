@@ -2,13 +2,13 @@
   "name": "python",
   "version": "3.14.3",
   "kind": "application",
-  "description": "CPython 3.14 — wasm32-wasip2 interpreter component (from ~/git/python-wasm)",
+  "description": "CPython 3.14 \u2014 wasm32-wasip2 interpreter component (from ~/git/python-wasm)",
   "components": [
     {
       "name": "python",
       "artifact": {
-        "digest": "sha256:edfe943ba330a8e94f7fc0fd09186fecfa867c44a4790846b1f9f310c3487ac8",
-        "size": 31231758,
+        "digest": "sha256:51c0ae056172f6f78e0d39007cf6851b51362ef52e491f675ae4ae06f479b0de",
+        "size": 34871552,
         "media_type": "application/wasm",
         "sources": [
           {
@@ -42,8 +42,8 @@
     {
       "path": "/opt/python/stdlib.tar.gz",
       "artifact": {
-        "digest": "sha256:0e73f4cac7087976a2f2e0de86d408dbd8595853a3f14f4fb8265878e72eb016",
-        "size": 2606538,
+        "digest": "sha256:18c5a54cedfa634cdc9f7639968db1ee3479362055c8ce867dcf880a24cec28d",
+        "size": 2606859,
         "media_type": "application/gzip",
         "sources": [
           {
@@ -62,7 +62,15 @@
       }
     ],
     "commands": [],
-    "network": [],
+    "network": [
+      {
+        "domain": "*",
+        "ports": [
+          443,
+          80
+        ]
+      }
+    ],
     "repository": [],
     "model": [],
     "deny": []

@@ -15,6 +15,7 @@ mod peers;
 mod transport;
 mod client;
 mod packages;
+mod run;
 
 use clap::Parser;
 use std::path::PathBuf;
@@ -68,6 +69,15 @@ enum Commands {
     Package {
         #[command(subcommand)]
         action: PackageAction,
+    },
+    /// Run an installed application package (wires its capabilities + the
+    /// command service, then launches it under wasmtime)
+    Run {
+        /// Installed package name
+        app: String,
+        /// Arguments forwarded to the application
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
 }
 
@@ -204,6 +214,13 @@ async fn main() {
                         std::process::exit(1);
                     }
                 }
+            }
+        },
+        Commands::Run { app, args } => match run::run_app(&config.daemon.data_dir, &app, &args) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(1);
             }
         },
     }
