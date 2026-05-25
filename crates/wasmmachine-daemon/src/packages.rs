@@ -9,6 +9,53 @@ use wasmmachine_types::package::*;
 use crate::cache::DaemonCache;
 
 // ================================================================
+// Admission: derive component shape, validate grants cover imports
+// ================================================================
+
+/// The runnable component to validate: the entrypoint's component, else the sole
+/// component of a single-component bundle.
+fn entrypoint_component(manifest: &BundleManifest) -> Option<&BundleComponent> {
+    if let Some(ep) = manifest.entrypoints.first() {
+        if let Some(c) = manifest.components.iter().find(|c| c.name == ep.component) {
+            return Some(c);
+        }
+    }
+    manifest.components.first()
+}
+
+/// Admit a package by deriving its entrypoint component's shape from the cache
+/// and checking the manifest's capability grants against the component's real
+/// imports/exports. Returns blocking errors (warnings are logged). Bundles with
+/// no component (e.g. machine specs) pass trivially.
+pub fn admit_package(manifest: &BundleManifest, cache: &DaemonCache) -> Result<(), Vec<String>> {
+    use wasmmachine_types::component_admission as adm;
+
+    let Some(comp) = entrypoint_component(manifest) else {
+        return Ok(());
+    };
+    let Some(path) = cache.get(&comp.artifact.digest) else {
+        return Err(vec![format!(
+            "component '{}' artifact not in cache: {}",
+            comp.name, comp.artifact.digest
+        )]);
+    };
+    let bytes = std::fs::read(&path)
+        .map_err(|e| vec![format!("read component '{}': {e}", comp.name)])?;
+    let report = adm::admit(manifest, &bytes)
+        .map_err(|e| vec![format!("decode component '{}': {e}", comp.name)])?;
+
+    for w in report.warnings() {
+        eprintln!("[admit] {}: warning: {}", manifest.name, w.message);
+    }
+    let errors: Vec<String> = report.errors().map(|f| f.message.clone()).collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+// ================================================================
 // Package store
 // ================================================================
 
@@ -33,6 +80,20 @@ impl PackageStore {
         std::fs::write(&path, json).map_err(|e| e.to_string())?;
         self.index.insert(key, manifest.clone());
         Ok(())
+    }
+
+    /// Loader entry point: admit the package against its components' real shapes
+    /// (grants must cover imports; a declared entrypoint must be runnable), then
+    /// install. `install` remains for already-admitted manifests.
+    pub fn install_checked(
+        &mut self,
+        manifest: &BundleManifest,
+        cache: &DaemonCache,
+    ) -> Result<(), String> {
+        if let Err(errors) = admit_package(manifest, cache) {
+            return Err(format!("admission denied: {}", errors.join("; ")));
+        }
+        self.install(manifest)
     }
 
     pub fn get(&self, name: &str, version: &str) -> Option<&BundleManifest> {

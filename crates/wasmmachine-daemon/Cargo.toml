@@ -9,7 +9,7 @@ name = "wasmmachine"
 path = "src/main.rs"
 
 [dependencies]
-wasmmachine-types = { path = "../wasmmachine-types" }
+wasmmachine-types = { path = "../wasmmachine-types", features = ["introspect"] }
 wireguard-core = { path = "../wireguard-core" }
 
 # Async runtime
