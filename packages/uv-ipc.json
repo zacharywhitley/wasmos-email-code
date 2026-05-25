@@ -1,0 +1,76 @@
+{
+  "name": "uv-ipc",
+  "version": "0.1.0",
+  "kind": "application",
+  "description": "uv (wasm32-wasip2), IPC backend \u2014 shells out to python/git via the /run/wasm/ipc command mailbox",
+  "components": [
+    {
+      "name": "uv-ipc",
+      "artifact": {
+        "digest": "sha256:953ba96b8b4340d369a127a6a8c6dada985421ec77432384cf596f79cf19841d",
+        "size": 1989977,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/uv-wasm/dist/uv-ipc.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    }
+  ],
+  "entrypoints": [
+    {
+      "name": "uv",
+      "component": "uv-ipc",
+      "path": "/bin/uv",
+      "args": []
+    }
+  ],
+  "requires": [
+    "wasi:cli/command@0.2.0",
+    "wasi:filesystem/types@0.2.0",
+    "wasi:filesystem/preopens@0.2.0",
+    "wasi:io/streams@0.2.0",
+    "wasi:clocks/wall-clock@0.2.0",
+    "wasi:clocks/monotonic-clock@0.2.0",
+    "wasi:random/random@0.2.0"
+  ],
+  "provides": [],
+  "filesystem": [],
+  "default_capabilities": {
+    "filesystem": [
+      {
+        "path": "/workspace/**",
+        "mode": "read-write"
+      },
+      {
+        "path": "/run/wasm/ipc/**",
+        "mode": "read-write"
+      }
+    ],
+    "commands": [
+      {
+        "command": "python",
+        "allowed_args": []
+      },
+      {
+        "command": "git",
+        "allowed_args": []
+      }
+    ],
+    "network": [],
+    "repository": [],
+    "model": [],
+    "deny": []
+  },
+  "dependencies": [
+    {
+      "name": "python",
+      "version": ">=3.12.0",
+      "kind": "application"
+    }
+  ],
+  "identity": null
+}
