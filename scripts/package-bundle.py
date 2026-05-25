@@ -72,6 +72,14 @@ def uv_commands():
         {"command": git, "allowed_args": []},
     ]
 
+def uv_network():
+    """The `network` capability for the uv variants — the package index (uv
+    imports wasi:http for the PyPI simple API)."""
+    return [
+        {"domain": "pypi.org", "ports": [443]},
+        {"domain": "files.pythonhosted.org", "ports": [443]},
+    ]
+
 def build_coreutils_bundle(build_dir):
     """Build a component package bundle for coreutils."""
     components = []
@@ -220,7 +228,7 @@ def main():
             capabilities={
                 "filesystem": [{"path": "/workspace/**", "mode": "read-write"}],
                 "commands": uv_commands(),
-                "network": [],
+                "network": uv_network(),
                 "repository": [],
                 "model": [],
                 "deny": [],
@@ -240,7 +248,7 @@ def main():
                     {"path": "/run/wasm/ipc/**", "mode": "read-write"},
                 ],
                 "commands": uv_commands(),
-                "network": [],
+                "network": uv_network(),
                 "repository": [],
                 "model": [],
                 "deny": [],
@@ -260,7 +268,7 @@ def main():
                     {"path": "/run/wasm/ipc/**", "mode": "read-write"},
                 ],
                 "commands": uv_commands(),
-                "network": [],
+                "network": uv_network(),
                 "repository": [],
                 "model": [],
                 "deny": [],

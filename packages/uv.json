@@ -7,8 +7,8 @@
     {
       "name": "uv",
       "artifact": {
-        "digest": "sha256:773e6a1c8f9ba491c72e7fbc54ef584005f4fa1f092f57dc820d5d9b922ac0c0",
-        "size": 1923225,
+        "digest": "sha256:5349feebc51c5d08b40d0aea0578082bbc063e291eb9a46c5ad99cf3e011e1f9",
+        "size": 2144120,
         "media_type": "application/wasm",
         "sources": [
           {
@@ -42,7 +42,13 @@
     "wasi:cli/terminal-stdin@0.2.6",
     "wasi:cli/terminal-stdout@0.2.6",
     "wasi:cli/terminal-stderr@0.2.6",
+    "wasi:clocks/wall-clock@0.2.6",
+    "wasi:filesystem/types@0.2.6",
+    "wasi:filesystem/preopens@0.2.6",
     "wasmmachine:command/exec@0.1.0",
+    "wasi:clocks/monotonic-clock@0.2.6",
+    "wasi:http/types@0.2.4",
+    "wasi:http/outgoing-handler@0.2.4",
     "wasi:random/insecure-seed@0.2.6"
   ],
   "provides": [],
@@ -64,7 +70,20 @@
         "allowed_args": []
       }
     ],
-    "network": [],
+    "network": [
+      {
+        "domain": "pypi.org",
+        "ports": [
+          443
+        ]
+      },
+      {
+        "domain": "files.pythonhosted.org",
+        "ports": [
+          443
+        ]
+      }
+    ],
     "repository": [],
     "model": [],
     "deny": []

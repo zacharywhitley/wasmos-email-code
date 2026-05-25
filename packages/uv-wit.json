@@ -7,8 +7,8 @@
     {
       "name": "uv-wit",
       "artifact": {
-        "digest": "sha256:1d2c695e3f0ddba3f8a3f52df3a3653b8e7aa0c32396f316b1cc5753184df538",
-        "size": 2090393,
+        "digest": "sha256:aae9b9428b8d895c35892d5ae2fe81296d0be0582362d3932a19a6c82a7a8b30",
+        "size": 2314815,
         "media_type": "application/wasm",
         "sources": [
           {
@@ -42,11 +42,13 @@
     "wasi:cli/terminal-stdin@0.2.6",
     "wasi:cli/terminal-stdout@0.2.6",
     "wasi:cli/terminal-stderr@0.2.6",
-    "wasi:random/insecure-seed@0.2.6",
-    "wasi:clocks/monotonic-clock@0.2.6",
     "wasi:clocks/wall-clock@0.2.6",
     "wasi:filesystem/types@0.2.6",
-    "wasi:filesystem/preopens@0.2.6"
+    "wasi:filesystem/preopens@0.2.6",
+    "wasi:clocks/monotonic-clock@0.2.6",
+    "wasi:http/types@0.2.4",
+    "wasi:http/outgoing-handler@0.2.4",
+    "wasi:random/insecure-seed@0.2.6"
   ],
   "provides": [],
   "filesystem": [],
@@ -71,7 +73,20 @@
         "allowed_args": []
       }
     ],
-    "network": [],
+    "network": [
+      {
+        "domain": "pypi.org",
+        "ports": [
+          443
+        ]
+      },
+      {
+        "domain": "files.pythonhosted.org",
+        "ports": [
+          443
+        ]
+      }
+    ],
     "repository": [],
     "model": [],
     "deny": []
