@@ -19,6 +19,16 @@ def sha256_file(path):
             h.update(chunk)
     return f"sha256:{h.hexdigest()}"
 
+def uv_commands():
+    """The `commands` capability for the uv variants, honoring UV_WASM_PYTHON /
+    UV_WASM_GIT so the grants match the command names uv invokes at runtime."""
+    py = os.environ.get("UV_WASM_PYTHON", "python")
+    git = os.environ.get("UV_WASM_GIT", "git")
+    return [
+        {"command": py, "allowed_args": []},
+        {"command": git, "allowed_args": []},
+    ]
+
 def build_coreutils_bundle(build_dir):
     """Build a component package bundle for coreutils."""
     components = []
@@ -169,10 +179,7 @@ def main():
             ],
             capabilities={
                 "filesystem": [{"path": "/workspace/**", "mode": "read-write"}],
-                "commands": [
-                    {"command": "python", "allowed_args": []},
-                    {"command": "git", "allowed_args": []},
-                ],
+                "commands": uv_commands(),
                 "network": [],
                 "repository": [],
                 "model": [],
@@ -201,10 +208,7 @@ def main():
                     {"path": "/workspace/**", "mode": "read-write"},
                     {"path": "/run/wasm/ipc/**", "mode": "read-write"},
                 ],
-                "commands": [
-                    {"command": "python", "allowed_args": []},
-                    {"command": "git", "allowed_args": []},
-                ],
+                "commands": uv_commands(),
                 "network": [],
                 "repository": [],
                 "model": [],
@@ -233,10 +237,7 @@ def main():
                     {"path": "/workspace/**", "mode": "read-write"},
                     {"path": "/run/wasm/ipc/**", "mode": "read-write"},
                 ],
-                "commands": [
-                    {"command": "python", "allowed_args": []},
-                    {"command": "git", "allowed_args": []},
-                ],
+                "commands": uv_commands(),
                 "network": [],
                 "repository": [],
                 "model": [],
