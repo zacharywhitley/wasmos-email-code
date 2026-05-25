@@ -7,8 +7,8 @@
     {
       "name": "uv-ipc",
       "artifact": {
-        "digest": "sha256:d1cada0eae3c3642a934a3a6c8f743dbda818b5bfa251278f15807d0a7aefe51",
-        "size": 2519607,
+        "digest": "sha256:d881133da15e5d98f2e3f3742a4b7e3606edd13b3fa78da37a70e5e1c44a4627",
+        "size": 2526556,
         "media_type": "application/wasm",
         "sources": [
           {
