@@ -10,6 +10,7 @@ Usage:
 import hashlib
 import json
 import os
+import subprocess
 import sys
 
 def sha256_file(path):
@@ -18,6 +19,48 @@ def sha256_file(path):
         for chunk in iter(lambda: f.read(65536), b''):
             h.update(chunk)
     return f"sha256:{h.hexdigest()}"
+
+def component_shape(wasm_path):
+    """Derive a component's shape from the artifact itself, so the manifest does
+    not duplicate (and drift from) facts the component already states.
+
+    Returns {"requires": [imports], "exports": [exports], "wit_world": str,
+    "is_command": bool} by parsing the first `world` block of
+    `wasm-tools component wit`.
+    """
+    out = subprocess.run(
+        ["wasm-tools", "component", "wit", wasm_path],
+        capture_output=True, text=True, check=True,
+    ).stdout
+
+    imports, exports, in_world = [], [], False
+    for line in out.splitlines():
+        s = line.strip()
+        if not in_world:
+            if s.startswith("world ") and s.endswith("{"):
+                in_world = True
+            continue
+        if s == "}":              # the (flat) root-world body ends here
+            break
+        if s.startswith("import ") and s.endswith(";"):
+            imports.append(s[len("import "):-1].strip())
+        elif s.startswith("export ") and s.endswith(";"):
+            exports.append(s[len("export "):-1].strip())
+
+    run_export = next((e for e in exports if e.startswith("wasi:cli/run")), None)
+    is_command = run_export is not None
+    if is_command:
+        ver = run_export.split("@", 1)[1] if "@" in run_export else "0.2.0"
+        wit_world = f"wasi:cli/command@{ver}"
+    else:
+        wit_world = exports[0] if exports else "wasi:cli/command@0.2.0"
+
+    return {
+        "requires": imports,
+        "exports": exports,
+        "wit_world": wit_world,
+        "is_command": is_command,
+    }
 
 def uv_commands():
     """The `commands` capability for the uv variants, honoring UV_WASM_PYTHON /
@@ -86,9 +129,16 @@ def build_coreutils_bundle(build_dir):
     return bundle
 
 def build_single_component_bundle(name, wasm_path, **kwargs):
-    """Build an application bundle from a single WASM component."""
+    """Build an application bundle from a single WASM component.
+
+    `wit_world` and `requires` default to what the component actually declares
+    (derived from its WIT), so they cannot drift from the artifact. Callers may
+    still override them (e.g. the agent, whose imports are JS-over-IPC adapters
+    rather than real component imports).
+    """
     size = os.path.getsize(wasm_path)
     digest = sha256_file(wasm_path)
+    shape = component_shape(wasm_path)
 
     bundle = {
         "name": name,
@@ -103,7 +153,7 @@ def build_single_component_bundle(name, wasm_path, **kwargs):
                 "media_type": "application/wasm",
                 "sources": [{"kind": "file", "uri": os.path.abspath(wasm_path)}],
             },
-            "wit_world": kwargs.get("wit_world", "wasi:cli/command@0.2.0"),
+            "wit_world": kwargs.get("wit_world", shape["wit_world"]),
         }],
         "entrypoints": [{
             "name": kwargs.get("entrypoint", name),
@@ -111,7 +161,7 @@ def build_single_component_bundle(name, wasm_path, **kwargs):
             "path": f"/bin/{kwargs.get('entrypoint', name)}",
             "args": [],
         }],
-        "requires": kwargs.get("requires", ["wasi:cli/command@0.2.0"]),
+        "requires": kwargs.get("requires", shape["requires"]),
         "provides": [],
         "filesystem": [],
         "default_capabilities": kwargs.get("capabilities", None),
@@ -167,16 +217,6 @@ def main():
             "uv", path,
             description="uv — Python package manager (wasm32-wasip2); shells out to python/git via the command service",
             entrypoint="uv",
-            requires=[
-                "wasi:cli/command@0.2.0",
-                "wasi:filesystem/types@0.2.0",
-                "wasi:filesystem/preopens@0.2.0",
-                "wasi:io/streams@0.2.0",
-                "wasi:clocks/wall-clock@0.2.0",
-                "wasi:clocks/monotonic-clock@0.2.0",
-                "wasi:random/random@0.2.0",
-                "wasmmachine:command/exec@0.1.0",
-            ],
             capabilities={
                 "filesystem": [{"path": "/workspace/**", "mode": "read-write"}],
                 "commands": uv_commands(),
@@ -194,15 +234,6 @@ def main():
             "uv-ipc", path,
             description="uv (wasm32-wasip2), IPC backend — shells out to python/git via the /run/wasm/ipc command mailbox",
             entrypoint="uv",
-            requires=[
-                "wasi:cli/command@0.2.0",
-                "wasi:filesystem/types@0.2.0",
-                "wasi:filesystem/preopens@0.2.0",
-                "wasi:io/streams@0.2.0",
-                "wasi:clocks/wall-clock@0.2.0",
-                "wasi:clocks/monotonic-clock@0.2.0",
-                "wasi:random/random@0.2.0",
-            ],
             capabilities={
                 "filesystem": [
                     {"path": "/workspace/**", "mode": "read-write"},
@@ -223,15 +254,6 @@ def main():
             "uv-wit", path,
             description="uv (wasm32-wasip2), WIT-exec core composed with the command-provider; shells out to python/git via the /run/wasm/ipc command mailbox",
             entrypoint="uv",
-            requires=[
-                "wasi:cli/command@0.2.0",
-                "wasi:filesystem/types@0.2.0",
-                "wasi:filesystem/preopens@0.2.0",
-                "wasi:io/streams@0.2.0",
-                "wasi:clocks/wall-clock@0.2.0",
-                "wasi:clocks/monotonic-clock@0.2.0",
-                "wasi:random/random@0.2.0",
-            ],
             capabilities={
                 "filesystem": [
                     {"path": "/workspace/**", "mode": "read-write"},
