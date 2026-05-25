@@ -89,7 +89,7 @@ const GUEST_MEMORY_SIZE: u32 = 64 * 1024 * 1024;
 const LINUX_CMDLINE: &str = "console=ttyS0 earlyprintk=serial,ttyS0,115200 panic=-1 devtmpfs.mount=1 maxcpus=1 nohz=off tsc=unstable noapic nolapic rcupdate.rcu_normal=1 rcupdate.rcu_cpu_stall_suppress=1";
 
 /// Kernel command line for virtiofs-as-root (no initramfs needed).
-const LINUX_CMDLINE_VIRTIOFS: &str = "console=ttyS0 earlyprintk=serial,ttyS0,115200 root=workspace rootfstype=virtiofs rw panic=-1 maxcpus=1 nohz=off tsc=unstable noapic nolapic rcupdate.rcu_normal=1 rcupdate.rcu_cpu_stall_suppress=1";
+const LINUX_CMDLINE_VIRTIOFS: &str = "console=ttyS0 earlyprintk=serial,ttyS0,115200 root=workspace rootfstype=virtiofs rw init=/init panic=-1 maxcpus=1 nohz=off tsc=unstable noapic nolapic rcupdate.rcu_normal=1 rcupdate.rcu_cpu_stall_suppress=1";
 
 // File paths (inside the guest's WASI preopen namespace).  Set via
 // V86_* env vars; defaults assume the component is run with something
@@ -4560,10 +4560,70 @@ fn set_stdin_nonblocking() {
     }
 }
 
+/// Non-blocking readiness check for stdin via `poll_oneoff`.
+///
+/// `set_stdin_nonblocking` is best-effort: `FDFLAGS_NONBLOCK` is honored for
+/// some stdin kinds (TTY) but silently ignored for others (notably pipes from
+/// a parent process, the common embedding case). When it is ignored, a bare
+/// `fd_read(0)` on empty stdin *blocks*, freezing the whole emulator main loop
+/// until a byte arrives — quirk #2. Gating the read behind a zero-timeout
+/// `poll_oneoff` makes the drain truly non-blocking regardless of fd kind, so
+/// any embedding that holds stdin open (REPL drivers, snapshot restore) keeps
+/// running. Returns true when fd 0 has data available or is at EOF (both make
+/// `fd_read` return promptly); false when there is nothing to read right now.
+fn stdin_is_ready() -> bool {
+    unsafe {
+        let subs = [
+            // Readiness on stdin itself.
+            wasi::Subscription {
+                userdata: 0,
+                u: wasi::SubscriptionU {
+                    tag: wasi::EVENTTYPE_FD_READ.raw(),
+                    u: wasi::SubscriptionUU {
+                        fd_read: wasi::SubscriptionFdReadwrite { file_descriptor: 0 },
+                    },
+                },
+            },
+            // Zero relative timeout so poll_oneoff returns immediately even
+            // when stdin never becomes ready (i.e. this never blocks).
+            wasi::Subscription {
+                userdata: 1,
+                u: wasi::SubscriptionU {
+                    tag: wasi::EVENTTYPE_CLOCK.raw(),
+                    u: wasi::SubscriptionUU {
+                        clock: wasi::SubscriptionClock {
+                            id: wasi::CLOCKID_MONOTONIC,
+                            timeout: 0,
+                            precision: 0,
+                            flags: 0,
+                        },
+                    },
+                },
+            },
+        ];
+        let mut events: [wasi::Event; 2] = std::mem::zeroed();
+        let n = match wasi::poll_oneoff(subs.as_ptr(), events.as_mut_ptr(), subs.len()) {
+            Ok(n) => n,
+            // poll_oneoff unsupported: fall back to attempting the read. The
+            // FDFLAGS_NONBLOCK set earlier still guards against blocking on the
+            // fd kinds that honor it.
+            Err(_) => return true,
+        };
+        events[..n]
+            .iter()
+            .any(|ev| ev.type_ == wasi::EVENTTYPE_FD_READ)
+    }
+}
+
 /// Non-blocking drain of host stdin into the UART's RX FIFO.  Called
 /// once per main_loop iteration.  Reads up to 64 bytes per call —
 /// enough to keep up with a human typist without starving the CPU.
 fn poll_stdin() {
+    // Never block the emulator main loop on empty stdin (quirk #2): only
+    // read once poll_oneoff reports fd 0 ready (data available or EOF).
+    if !stdin_is_ready() {
+        return;
+    }
     let mut buf = [0u8; 64];
     let iov = wasi::Iovec {
         buf: buf.as_mut_ptr(),
