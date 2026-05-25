@@ -7,8 +7,8 @@
     {
       "name": "uv-wit",
       "artifact": {
-        "digest": "sha256:ee93c3e6017c1095ebe4f6cace0b172e95d402c3c9e25d9072e73f809dfbd1e2",
-        "size": 2630884,
+        "digest": "sha256:2f530c2eabc90488dee225c10fc1c4b9deac4334f93a8a3858d0d9edb71665d1",
+        "size": 2667419,
         "media_type": "application/wasm",
         "sources": [
           {
