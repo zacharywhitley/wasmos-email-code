@@ -8,10 +8,16 @@
 # Output:
 #   /snapshots/v86-machine/snap-v86-machine-0002/  (shell-ready)
 #
-# The V86_SNAPSHOT_AFTER trigger watches UART output for "# "
-# (the busybox shell prompt).  When it appears, the machine
-# state is captured to disk including fully-booted kernel +
-# initialized devices + shell process.
+# The V86_SNAPSHOT_AFTER trigger watches UART output for the
+# interactive shell prompt ("wm ", from init's PS1) and DEFERS
+# capture until the guest is in HLT — i.e. the shell has printed
+# its prompt and is blocked reading /dev/ttyS0.  That captures the
+# fully-booted kernel + initialized devices + a shell actually
+# waiting for input, so a restored console *executes* typed
+# commands instead of only echoing them.  An earlier trigger
+# (e.g. "busybox init") fires before init's `exec sh`, capturing a
+# tty with no shell reading it.  Boots virtiofs-as-root to match
+# run.sh so the snapshot restores into the same machine.
 
 set -euo pipefail
 
@@ -26,14 +32,25 @@ echo "(This takes ~2 minutes in wasmtime)"
 
 rm -rf "$REPO_ROOT/snapshots"
 
-# Boot with snapshot trigger — captures when "# " appears in output
+# Boot virtiofs-as-root and capture when the shell prompt appears
+# and the guest goes idle (HLT).  V86_BZIMAGE/V86_VIRTIOFS_ROOT must
+# match run.sh so the snapshot restores into the same machine.
+# V86_MAX_CYCLES is a u32 ceiling; the prompt arrives a little after
+# "busybox init", so allow more cycles than a bare boot needs.
+# V86_SNAPSHOT_EXIT makes the component stop right after the capture
+# (a quiescent point) instead of idling to the cycle cap — so this
+# finishes in ~boot time; the `timeout` is just a safety net.
+VIRTIOFS_BZIMAGE="${V86_BZIMAGE:-/artifacts/kernels/virtiofs/6.8.12/5b8aac174bd7e410/bzImage}"
 timeout 300 wasmtime run \
     -S http \
     -S inherit-network \
     --dir="$REPO_ROOT::/" \
     --env "V86_MODE=linux" \
-    --env "V86_MAX_CYCLES=50000000" \
-    --env "V86_SNAPSHOT_AFTER=busybox init" \
+    --env "V86_VIRTIOFS_ROOT=1" \
+    --env "V86_BZIMAGE=$VIRTIOFS_BZIMAGE" \
+    --env "V86_MAX_CYCLES=200000000" \
+    --env "V86_SNAPSHOT_AFTER=wm " \
+    --env "V86_SNAPSHOT_EXIT=1" \
     "$WASM" 2>&1 | tee /dev/stderr | tail -5
 
 echo ""

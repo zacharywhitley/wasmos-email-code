@@ -3598,6 +3598,17 @@ exec sh </dev/ttyS0 >/dev/ttyS0 2>&1\n";
                                 Err(e) => eprintln!("v86 wasip2: runtime snapshot failed: {}", e),
                             }
                             runtime_snapshot_taken = true;
+                            // The trigger capture is a clean quiescent stop
+                            // point.  With V86_SNAPSHOT_EXIT set, exit now
+                            // instead of letting the guest idle until the
+                            // cycle cap — the shell-ready capture workflow
+                            // only wants the snapshot, not a long tail run.
+                            if std::env::var("V86_SNAPSHOT_EXIT").is_ok() {
+                                eprintln!(
+                                    "v86 wasip2: V86_SNAPSHOT_EXIT set — stopping after capture",
+                                );
+                                break;
+                            }
                     }
                 }
             }
