@@ -152,6 +152,36 @@ def main():
                 "deny": [],
             },
         )
+    elif name == "uv":
+        bundle = build_single_component_bundle(
+            "uv", path,
+            description="uv — Python package manager (wasm32-wasip2); shells out to python/git via the command service",
+            entrypoint="uv",
+            requires=[
+                "wasi:cli/command@0.2.0",
+                "wasi:filesystem/types@0.2.0",
+                "wasi:filesystem/preopens@0.2.0",
+                "wasi:io/streams@0.2.0",
+                "wasi:clocks/wall-clock@0.2.0",
+                "wasi:clocks/monotonic-clock@0.2.0",
+                "wasi:random/random@0.2.0",
+                "wasmmachine:command/exec@0.1.0",
+            ],
+            capabilities={
+                "filesystem": [{"path": "/workspace/**", "mode": "read-write"}],
+                "commands": [
+                    {"command": "python", "allowed_args": []},
+                    {"command": "git", "allowed_args": []},
+                ],
+                "network": [],
+                "repository": [],
+                "model": [],
+                "deny": [],
+            },
+            dependencies=[
+                {"name": "python", "version": ">=3.12.0", "kind": "application"},
+            ],
+        )
     else:
         bundle = build_single_component_bundle(name, path)
 

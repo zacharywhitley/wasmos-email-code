@@ -1,0 +1,73 @@
+{
+  "name": "uv",
+  "version": "0.1.0",
+  "kind": "application",
+  "description": "uv \u2014 Python package manager (wasm32-wasip2); shells out to python/git via the command service",
+  "components": [
+    {
+      "name": "uv",
+      "artifact": {
+        "digest": "sha256:af208d2c1a433cf5c0f2bd94d86376e15c29b910cdf3a7a961ec9f887fb2727c",
+        "size": 1922470,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/uv-wasm/dist/uv.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    }
+  ],
+  "entrypoints": [
+    {
+      "name": "uv",
+      "component": "uv",
+      "path": "/bin/uv",
+      "args": []
+    }
+  ],
+  "requires": [
+    "wasi:cli/command@0.2.0",
+    "wasi:filesystem/types@0.2.0",
+    "wasi:filesystem/preopens@0.2.0",
+    "wasi:io/streams@0.2.0",
+    "wasi:clocks/wall-clock@0.2.0",
+    "wasi:clocks/monotonic-clock@0.2.0",
+    "wasi:random/random@0.2.0",
+    "wasmmachine:command/exec@0.1.0"
+  ],
+  "provides": [],
+  "filesystem": [],
+  "default_capabilities": {
+    "filesystem": [
+      {
+        "path": "/workspace/**",
+        "mode": "read-write"
+      }
+    ],
+    "commands": [
+      {
+        "command": "python",
+        "allowed_args": []
+      },
+      {
+        "command": "git",
+        "allowed_args": []
+      }
+    ],
+    "network": [],
+    "repository": [],
+    "model": [],
+    "deny": []
+  },
+  "dependencies": [
+    {
+      "name": "python",
+      "version": ">=3.12.0",
+      "kind": "application"
+    }
+  ],
+  "identity": null
+}
