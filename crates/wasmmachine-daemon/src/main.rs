@@ -64,6 +64,11 @@ enum Commands {
         #[command(subcommand)]
         action: CacheAction,
     },
+    /// Package management
+    Package {
+        #[command(subcommand)]
+        action: PackageAction,
+    },
 }
 
 #[derive(clap::Subcommand)]
@@ -124,6 +129,15 @@ enum CacheAction {
     Status,
 }
 
+#[derive(clap::Subcommand)]
+enum PackageAction {
+    /// Install a package from a manifest, admitting it against the component shape
+    Install {
+        /// Path to the package manifest JSON
+        manifest: PathBuf,
+    },
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -179,6 +193,17 @@ async fn main() {
             }
             CacheAction::Status => {
                 client::cache_status(&config).await;
+            }
+        },
+        Commands::Package { action } => match action {
+            PackageAction::Install { manifest } => {
+                match packages::install_package_file(&config.daemon.data_dir, &manifest) {
+                    Ok(msg) => println!("{msg}"),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        std::process::exit(1);
+                    }
+                }
             }
         },
     }

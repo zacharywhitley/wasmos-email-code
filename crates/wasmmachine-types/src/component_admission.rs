@@ -163,6 +163,16 @@ pub fn check(manifest: &BundleManifest, shape: &ComponentShape) -> AdmissionRepo
         }
     }
 
+    // The command mailbox: a component that imports filesystem and is granted
+    // `/run/wasm/ipc` reaches the command service over that mailbox, so a
+    // `commands` grant is legitimately required even without a `command/exec`
+    // import (the composed/IPC uv builds work this way).
+    let uses_mailbox = shape.imports.iter().any(|i| i.starts_with("wasi:filesystem/"))
+        && caps.filesystem.iter().any(|g| g.path.starts_with("/run/wasm/ipc"));
+    if uses_mailbox && !needed.contains(&Capability::Commands) {
+        needed.push(Capability::Commands);
+    }
+
     // --- over-grant: every granted category is needed -----------------------
     for cap in [Capability::Filesystem, Capability::Network, Capability::Commands, Capability::Model] {
         if cap.granted(&caps) && !needed.contains(&cap) {
@@ -314,6 +324,28 @@ mod tests {
         for f in &report.findings {
             eprintln!("  [{:?}] {}", f.severity, f.message);
         }
+    }
+
+    #[test]
+    fn command_mailbox_grant_is_not_over_grant() {
+        // uv-wit / uv-ipc: imports filesystem (for the mailbox) and is granted
+        // /run/wasm/ipc + commands, but does NOT import command/exec.
+        let caps = CapabilityManifest {
+            filesystem: vec![
+                FilesystemGrant { path: "/workspace/**".into(), mode: "read-write".into() },
+                FilesystemGrant { path: "/run/wasm/ipc/**".into(), mode: "read-write".into() },
+            ],
+            commands: vec![CommandGrant { command: "python".into(), allowed_args: vec![] }],
+            ..Default::default()
+        };
+        let shape = ComponentShape {
+            is_command: true,
+            imports: vec!["wasi:filesystem/types@0.2.6".into()],
+            exports: vec!["wasi:cli/run@0.2.6".into()],
+        };
+        let report = check(&manifest(caps, true), &shape);
+        assert!(report.is_admitted());
+        assert_eq!(report.warnings().count(), 0, "{:?}", report.findings);
     }
 
     #[test]

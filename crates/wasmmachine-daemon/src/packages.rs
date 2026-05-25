@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use wasmmachine_types::package::*;
+use wasmmachine_types::artifact::{ArtifactRef, SourceKind};
 use crate::cache::DaemonCache;
 
 // ================================================================
@@ -27,22 +28,39 @@ fn entrypoint_component(manifest: &BundleManifest) -> Option<&BundleComponent> {
 /// and checking the manifest's capability grants against the component's real
 /// imports/exports. Returns blocking errors (warnings are logged). Bundles with
 /// no component (e.g. machine specs) pass trivially.
-pub fn admit_package(manifest: &BundleManifest, cache: &DaemonCache) -> Result<(), Vec<String>> {
+///
+/// `strict`: an absent or undecodable component is an error at install time,
+/// but skipped at load time (where materialization already tolerates missing
+/// artifacts by writing placeholders).
+fn admit_inner(manifest: &BundleManifest, cache: &DaemonCache, strict: bool) -> Result<(), Vec<String>> {
     use wasmmachine_types::component_admission as adm;
 
     let Some(comp) = entrypoint_component(manifest) else {
         return Ok(());
     };
     let Some(path) = cache.get(&comp.artifact.digest) else {
-        return Err(vec![format!(
-            "component '{}' artifact not in cache: {}",
-            comp.name, comp.artifact.digest
-        )]);
+        return if strict {
+            Err(vec![format!(
+                "component '{}' artifact not in cache: {}",
+                comp.name, comp.artifact.digest
+            )])
+        } else {
+            Ok(())
+        };
     };
-    let bytes = std::fs::read(&path)
-        .map_err(|e| vec![format!("read component '{}': {e}", comp.name)])?;
-    let report = adm::admit(manifest, &bytes)
-        .map_err(|e| vec![format!("decode component '{}': {e}", comp.name)])?;
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if strict => return Err(vec![format!("read component '{}': {e}", comp.name)]),
+        Err(_) => return Ok(()),
+    };
+    let report = match adm::admit(manifest, &bytes) {
+        Ok(r) => r,
+        Err(e) if strict => return Err(vec![format!("decode component '{}': {e}", comp.name)]),
+        Err(e) => {
+            eprintln!("[admit] {}: could not introspect component: {e}", manifest.name);
+            return Ok(());
+        }
+    };
 
     for w in report.warnings() {
         eprintln!("[admit] {}: warning: {}", manifest.name, w.message);
@@ -53,6 +71,50 @@ pub fn admit_package(manifest: &BundleManifest, cache: &DaemonCache) -> Result<(
     } else {
         Err(errors)
     }
+}
+
+/// Strict admission for install time: the component must be cached and decodable.
+pub fn admit_package(manifest: &BundleManifest, cache: &DaemonCache) -> Result<(), Vec<String>> {
+    admit_inner(manifest, cache, true)
+}
+
+/// Install a package from a manifest file: ingest its file-sourced artifacts into
+/// the cache, admit it against the component's shape, then install. This is the
+/// runtime install handler (`wasmmachine package install <manifest>`).
+pub fn install_package_file(data_dir: &str, manifest_path: &Path) -> Result<String, String> {
+    let json = std::fs::read_to_string(manifest_path).map_err(|e| format!("read manifest: {e}"))?;
+    let manifest: BundleManifest =
+        serde_json::from_str(&json).map_err(|e| format!("parse manifest: {e}"))?;
+
+    let data = Path::new(data_dir);
+    let cache = DaemonCache::new(data.join("cache"));
+    let mut store = PackageStore::new(data.join("packages"));
+
+    for comp in &manifest.components {
+        ingest_artifact(&comp.artifact, &cache)?;
+    }
+    for entry in &manifest.filesystem {
+        ingest_artifact(&entry.artifact, &cache)?;
+    }
+
+    store.install_checked(&manifest, &cache)?;
+    Ok(format!("installed {}@{}", manifest.name, manifest.version))
+}
+
+/// Ensure an artifact is in the cache, fetching from its first usable file source.
+fn ingest_artifact(artifact: &ArtifactRef, cache: &DaemonCache) -> Result<(), String> {
+    if cache.has(&artifact.digest) {
+        return Ok(());
+    }
+    for src in &artifact.sources {
+        if matches!(src.kind, SourceKind::File) {
+            if let Ok(bytes) = std::fs::read(&src.uri) {
+                cache.put(&artifact.digest, &bytes)?;
+                return Ok(());
+            }
+        }
+    }
+    Err(format!("no usable file source for artifact {}", artifact.digest))
 }
 
 // ================================================================
@@ -189,6 +251,14 @@ pub fn materialize_overlay(
     overlay_root: &Path,
 ) -> Result<OverlayManifest, String> {
     std::fs::create_dir_all(overlay_root).map_err(|e| e.to_string())?;
+
+    // Admission in the loader: validate each package against its component's real
+    // shape before loading it into the runnable overlay. Lenient — packages whose
+    // components aren't cached are skipped (materialization tolerates that below).
+    for pkg in &closure.packages {
+        admit_inner(&pkg.manifest, cache, false)
+            .map_err(|errs| format!("admission denied for {}: {}", pkg.manifest.name, errs.join("; ")))?;
+    }
 
     let mut files = Vec::new();
     let mut total_bytes: u64 = 0;
