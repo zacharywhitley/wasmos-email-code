@@ -7,8 +7,8 @@
     {
       "name": "uv",
       "artifact": {
-        "digest": "sha256:5349feebc51c5d08b40d0aea0578082bbc063e291eb9a46c5ad99cf3e011e1f9",
-        "size": 2144120,
+        "digest": "sha256:ddf8ee9b858836f730677fdef9df86f0ea028286505818082a57298bf697f882",
+        "size": 2305633,
         "media_type": "application/wasm",
         "sources": [
           {
