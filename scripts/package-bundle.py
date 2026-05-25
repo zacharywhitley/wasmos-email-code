@@ -214,6 +214,38 @@ def main():
                 {"name": "python", "version": ">=3.12.0", "kind": "application"},
             ],
         )
+    elif name == "uv-wit":
+        bundle = build_single_component_bundle(
+            "uv-wit", path,
+            description="uv (wasm32-wasip2), WIT-exec core composed with the command-provider; shells out to python/git via the /run/wasm/ipc command mailbox",
+            entrypoint="uv",
+            requires=[
+                "wasi:cli/command@0.2.0",
+                "wasi:filesystem/types@0.2.0",
+                "wasi:filesystem/preopens@0.2.0",
+                "wasi:io/streams@0.2.0",
+                "wasi:clocks/wall-clock@0.2.0",
+                "wasi:clocks/monotonic-clock@0.2.0",
+                "wasi:random/random@0.2.0",
+            ],
+            capabilities={
+                "filesystem": [
+                    {"path": "/workspace/**", "mode": "read-write"},
+                    {"path": "/run/wasm/ipc/**", "mode": "read-write"},
+                ],
+                "commands": [
+                    {"command": "python", "allowed_args": []},
+                    {"command": "git", "allowed_args": []},
+                ],
+                "network": [],
+                "repository": [],
+                "model": [],
+                "deny": [],
+            },
+            dependencies=[
+                {"name": "python", "version": ">=3.12.0", "kind": "application"},
+            ],
+        )
     else:
         bundle = build_single_component_bundle(name, path)
 
