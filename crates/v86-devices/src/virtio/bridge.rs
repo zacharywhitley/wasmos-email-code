@@ -455,7 +455,9 @@ pub fn save_state() -> AllVirtioState {
         devices.push(state::capture_state(&n.config, &n.queues));
     }
     if let Some(f) = FS.lock().unwrap().as_ref() {
-        devices.push(state::capture_state(&f.config, &f.queues));
+        let mut s = state::capture_state(&f.config, &f.queues);
+        s.fs_fuse = Some(f.export_fuse_state());
+        devices.push(s);
     }
 
     AllVirtioState { devices }
@@ -480,12 +482,19 @@ pub fn restore_state(all: &AllVirtioState) {
             super::types::VIRTIO_DEVICE_FS => {
                 if let Some(f) = FS.lock().unwrap().as_mut() {
                     state::restore_state(dev_state, &mut f.config, &mut f.queues);
+                    // Restore the FUSE node-id/fh tables so the guest's
+                    // live references (e.g. the mmap'd init binary) resolve.
+                    if let Some(fuse) = &dev_state.fs_fuse {
+                        f.import_fuse_state(fuse);
+                    }
                     // Skip first 100 ticks to let memory stabilize after restore
                     f.skip_ticks = 100;
-                    eprintln!("virtio: restored fs state (status=0x{:02x}, q0_desc=0x{:x}, q1_desc=0x{:x})",
+                    eprintln!("virtio: restored fs state (status=0x{:02x}, q0_desc=0x{:x}, q1_desc=0x{:x}, inodes={}, handles={})",
                         dev_state.device_status,
                         dev_state.queues.get(0).map(|q| q.desc_addr).unwrap_or(0),
-                        dev_state.queues.get(1).map(|q| q.desc_addr).unwrap_or(0));
+                        dev_state.queues.get(1).map(|q| q.desc_addr).unwrap_or(0),
+                        dev_state.fs_fuse.as_ref().map(|s| s.inodes.len()).unwrap_or(0),
+                        dev_state.fs_fuse.as_ref().map(|s| s.handles.len()).unwrap_or(0));
                 }
             }
             _ => {}

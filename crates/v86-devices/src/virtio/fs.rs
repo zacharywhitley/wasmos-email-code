@@ -300,6 +300,52 @@ impl VirtioFs {
         }
     }
 
+    /// Export the FUSE session tables for a snapshot. The guest keeps
+    /// node-ids and file handles live across the snapshot (e.g. the
+    /// mmap'd init/busybox binary), so these must be restored or the
+    /// first post-restore demand-page faults with SIGBUS.
+    pub fn export_fuse_state(&self) -> super::state::FsFuseState {
+        super::state::FsFuseState {
+            inodes: self
+                .inodes
+                .iter()
+                .map(|(id, ino)| (*id, ino.path.to_string_lossy().into_owned(), ino.is_dir))
+                .collect(),
+            next_nodeid: self.next_nodeid,
+            handles: self
+                .handles
+                .iter()
+                .map(|(fh, path)| (*fh, path.to_string_lossy().into_owned()))
+                .collect(),
+            next_fh: self.next_fh,
+        }
+    }
+
+    /// Restore the FUSE session tables captured by [`export_fuse_state`].
+    /// Host paths are stable across restore because the device is
+    /// re-created against the same backing directory.
+    pub fn import_fuse_state(&mut self, s: &super::state::FsFuseState) {
+        if s.inodes.is_empty() {
+            return; // nothing captured (old snapshot) — keep fresh tables
+        }
+        self.inodes = s
+            .inodes
+            .iter()
+            .map(|(id, path, is_dir)| {
+                (*id, Inode { path: PathBuf::from(path), is_dir: *is_dir })
+            })
+            .collect();
+        self.handles = s
+            .handles
+            .iter()
+            .map(|(fh, path)| (*fh, PathBuf::from(path)))
+            .collect();
+        // Keep counters ahead of any restored id so new allocations
+        // never collide with live guest references.
+        self.next_nodeid = s.next_nodeid.max(2);
+        self.next_fh = s.next_fh.max(1);
+    }
+
     /// Process pending FUSE requests from the request queue.
     ///
     /// # Safety
@@ -793,7 +839,10 @@ impl VirtioFs {
             atimensec: 0,
             mtimensec: 0,
             ctimensec: 0,
-            mode: if meta.is_dir() { S_IFDIR | 0o755 } else { S_IFREG | 0o644 },
+            // WASI filesystem does not expose host Unix mode bits, so serve
+            // regular files as executable (0o755) — otherwise the guest cannot
+            // exec /init, busybox, or any binary (execve -> EACCES).
+            mode: if meta.is_dir() { S_IFDIR | 0o755 } else { S_IFREG | 0o755 },
             nlink: if meta.is_dir() { 2 } else { 1 },
             uid: 0,
             gid: 0,
@@ -906,6 +955,39 @@ mod tests {
             std::ptr::read(resp.as_ptr() as *const FuseOutHeader)
         };
         header.error
+    }
+
+    /// The FUSE node-id/fh tables must survive an export/import cycle,
+    /// otherwise a restored guest's live references (mmap'd init binary)
+    /// resolve to nothing and the first demand-page SIGBUSes init.
+    #[test]
+    fn fuse_state_export_import_round_trip() {
+        let dir = std::env::temp_dir().join("v86-fs-test-fuse-state");
+        let _ = std::fs::create_dir_all(&dir);
+        let mut fs = VirtioFs::new(12, "test", dir.to_str().unwrap());
+
+        // Simulate the guest having looked up and opened a file.
+        let bbx = dir.join("busybox");
+        fs.inodes.insert(7, Inode { path: bbx.clone(), is_dir: false });
+        fs.next_nodeid = 8;
+        fs.handles.insert(3, bbx.clone());
+        fs.next_fh = 4;
+
+        let state = fs.export_fuse_state();
+        assert_eq!(state.inodes.len(), 2); // root(1) + busybox(7)
+        assert_eq!(state.handles.len(), 1);
+
+        // A freshly created device (as built during restore) only knows
+        // the root inode and has no handles.
+        let mut restored = VirtioFs::new(12, "test", dir.to_str().unwrap());
+        assert_eq!(restored.inodes.len(), 1);
+        assert!(!restored.handles.contains_key(&3));
+
+        restored.import_fuse_state(&state);
+        assert_eq!(restored.inodes.get(&7).unwrap().path, bbx);
+        assert_eq!(restored.handles.get(&3).unwrap(), &bbx);
+        assert!(restored.next_nodeid >= 8, "counter must stay ahead of live ids");
+        assert!(restored.next_fh >= 4);
     }
 
     #[test]
