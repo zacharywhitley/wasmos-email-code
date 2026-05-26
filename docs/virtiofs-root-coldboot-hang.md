@@ -190,5 +190,7 @@ Run /sbin/init as init process
 macOS arm64; `wasmtime 45.0.0`; `v86.wasm` built from this tree
 (`target/wasm32-wasip2/release/v86.wasm`). Guest kernel
 `artifacts/kernels/virtiofs/6.8.12/5b8aac174bd7e410/bzImage` (6.8.12, HZ_100,
-PREEMPT_NONE, !SMP). Context: encountered while bringing up a native CPython in the
-guest for `~/git/python-wasm` (see that repo's `docs/tier1-v86-integration.md`).
+PREEMPT_NONE, !SMP). Context: originally encountered while bringing up a
+native CPython in the guest for `~/git/python-wasm` (a model that has since
+been retired — see that repo's `docs/tier1-v86-integration.md` for why); the
+hang itself is a v86 virtiofs-root issue independent of that pursuit.
