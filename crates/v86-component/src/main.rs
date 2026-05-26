@@ -2578,8 +2578,14 @@ fn run_v86() {
                 }
                 // Install busybox
                 let _ = std::fs::write(format!("{}/bin/busybox", workspace_dir), &busybox);
-                // Create /init script
-                let init_script = b"#!/bin/busybox sh\n\
+                // Provide a minimal default /init *only if the user hasn't
+                // supplied one*. A user-authored workspace/init is the way to
+                // launch resident services in the guest (e.g. py_offload's
+                // mailbox worker for Tier-1 offload); unconditionally
+                // overwriting it would silently strip that customization.
+                let init_path = format!("{}/init", workspace_dir);
+                if !std::path::Path::new(&init_path).exists() {
+                    let init_script = b"#!/bin/busybox sh\n\
 /bin/busybox --install -s /bin 2>/dev/null\n\
 /bin/busybox --install -s /sbin 2>/dev/null\n\
 mount -t proc proc /proc 2>/dev/null\n\
@@ -2594,7 +2600,8 @@ echo ''\n\
 echo '  WasmMachine (virtiofs root)'\n\
 echo ''\n\
 exec sh </dev/ttyS0 >/dev/ttyS0 2>&1\n";
-                let _ = std::fs::write(format!("{}/init", workspace_dir), init_script);
+                    let _ = std::fs::write(&init_path, init_script);
+                }
             }
 
             // S1.3/S1.6: Install IDE disks if V86_DISK / V86_DISK2 are set.
