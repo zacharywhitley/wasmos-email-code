@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# Tier-1 v86 end-to-end Phase 1 round-trip: prove the spawn impl
+# this repo ships (v86-posix-host + workspace/posix-helper.sh) works
+# against a composed python.wasm.
+#
+# Lives in v86 because it primarily exercises **this** repo's surface:
+# v86-posix-host (the wasm component exporting v86:posix/process),
+# v86-posix-wire (the plaintext wire format), and posix-helper.sh
+# (the in-guest dispatcher). python-wasm is the consumer; we ask it
+# to do a `subprocess.run(...)` and assert the returncode matches
+# what we'd expect from a real fork/exec.
+#
+# The v86 emulator itself isn't booted here — its only role for the
+# spawn pipeline is to expose the mailbox dir to its guest via
+# virtiofs, which is just a host directory mounted into the guest.
+# Running the helper as a host process exercises the identical file-
+# IPC path; functionally equivalent to a live v86 boot for everything
+# the spawn impl touches.
+#
+# What this proves:
+#   * python.composed.wasm (composed with V86_POSIX_COMPONENT_WASM
+#     pointing at v86-posix-host, not the default stub) instantiates
+#     cleanly.
+#   * subprocess.run() / Popen.wait() / check_call() / check_output()
+#     reach the helper, get real exit statuses back, and map them onto
+#     the right stdlib exception types.
+#   * Signal-killed children surface as returncode = -signum per stdlib.
+#   * Missing executables map to FileNotFoundError(ENOENT).
+#   * env + cwd propagate through the wire.
+#
+# Prerequisites:
+#   * python-wasm built ($PYTHON_WASM_REPO/build/python.composed.wasm
+#     present after `make python-composed` in that repo); the script
+#     re-runs the python-wasm compose with V86_POSIX_COMPONENT_WASM
+#     pointing here, so a stale composition is fine.
+#   * v86-posix-host built: cargo build --release --target wasm32-wasip2
+#         -p v86-posix-host
+#   * bash on PATH (helper script is busybox-compatible POSIX sh; bash
+#     fine for the host simulation here).
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+PYTHON_WASM_REPO="${PYTHON_WASM_REPO:-$HOME/git/python-wasm}"
+HOST_WASM="${V86_POSIX_COMPONENT_WASM:-$PROJECT_DIR/target/wasm32-wasip2/release/v86_posix_host.wasm}"
+HELPER="${POSIX_HELPER_SH:-$PROJECT_DIR/crates/v86-posix-host/workspace/posix-helper.sh}"
+COMP="$PYTHON_WASM_REPO/build/python.composed.wasm"
+
+[ -f "$HOST_WASM" ] || { echo "$(basename "$0"): $HOST_WASM not found — \`cargo build --release --target wasm32-wasip2 -p v86-posix-host\` first." >&2; exit 1; }
+[ -f "$HELPER" ]   || { echo "$(basename "$0"): $HELPER not found." >&2; exit 1; }
+[ -d "$PYTHON_WASM_REPO" ] || { echo "$(basename "$0"): PYTHON_WASM_REPO=$PYTHON_WASM_REPO doesn't exist." >&2; exit 1; }
+[ -f "$PYTHON_WASM_REPO/scripts/compose-python-component.sh" ] || {
+    echo "$(basename "$0"): $PYTHON_WASM_REPO/scripts/compose-python-component.sh missing — is python-wasm built?" >&2
+    exit 1
+}
+
+# Recompose python.wasm with the real host component plugged in. The
+# default compose-python-component.sh on the python-wasm side plugs the
+# stub; override here so the rest of the run hits the real surface.
+echo "==> recomposing $PYTHON_WASM_REPO with V86_POSIX_COMPONENT_WASM=$HOST_WASM"
+V86_POSIX_COMPONENT_WASM="$HOST_WASM" \
+    bash "$PYTHON_WASM_REPO/scripts/compose-python-component.sh" >/dev/null
+
+# Per-run temp mailbox; cleaned up on exit.
+SHARED="$(mktemp -d -t v86-spawn-XXXXXX)"
+mkdir -p "$SHARED/posix-mailbox"
+cleanup() {
+    [ -n "${HELPER_PID:-}" ] && kill "$HELPER_PID" 2>/dev/null || true
+    wait 2>/dev/null || true
+    rm -rf "$SHARED"
+}
+trap cleanup EXIT
+
+# Start the helper in the background — the simulated guest.
+POSIX_MAILBOX="$SHARED/posix-mailbox" \
+POSIX_HELPER_LOG="$SHARED/helper.log" \
+    bash "$HELPER" &
+HELPER_PID=$!
+# Give the helper a tick to enter its poll loop before the wasm starts
+# writing requests.
+sleep 0.2
+
+# Pick binaries that exist on the host. macOS doesn't ship /bin/true;
+# /usr/bin/true does. Linux usually has /bin/true too — prefer it if
+# present so the test surfaces shape-issues equally on both.
+TRUE_BIN=$([ -x /bin/true ] && echo /bin/true || echo /usr/bin/true)
+FALSE_BIN=$([ -x /bin/false ] && echo /bin/false || echo /usr/bin/false)
+
+LIBDIR="$(basename "$(ls -d "$PYTHON_WASM_REPO"/deps/cpython/cross-build/wasm32-wasip2/build/lib.wasi-wasm32-* | head -1)")"
+
+wasmtime run --wasm max-wasm-stack=16777216 \
+    --dir "$PYTHON_WASM_REPO/deps/cpython::/" \
+    --dir "$SHARED::/workspace" \
+    --env "PYTHONPATH=/cross-build/wasm32-wasip2/build/$LIBDIR" \
+    --env "TRUE_BIN=$TRUE_BIN" \
+    --env "FALSE_BIN=$FALSE_BIN" \
+    --env "SHARED_DIR=$SHARED" \
+    "$COMP" -c "
+import os, subprocess, sys, errno
+
+TRUE = os.environ['TRUE_BIN']
+FALSE = os.environ['FALSE_BIN']
+
+failures = 0
+
+def expect(label, got, want):
+    global failures
+    if got == want:
+        print(f'{label}: OK ({got!r})')
+    else:
+        print(f'{label}: FAIL — got {got!r}, want {want!r}')
+        failures += 1
+
+# 1) returncode 0 from a real binary
+expect('subprocess.run(true).returncode',
+       subprocess.run([TRUE]).returncode, 0)
+
+# 2) returncode 1 from /usr/bin/false
+expect('subprocess.run(false).returncode',
+       subprocess.run([FALSE]).returncode, 1)
+
+# 3) custom exit code via /bin/sh
+expect('sh -c exit-42',
+       subprocess.run(['/bin/sh', '-c', 'exit 42']).returncode, 42)
+
+# 4) signal-killed → returncode = -signum per stdlib
+expect('sh -c kill-self-with-9',
+       subprocess.run(['/bin/sh', '-c', 'kill -9 \$\$']).returncode, -9)
+
+# 5) missing executable → FileNotFoundError
+try:
+    subprocess.run(['/nonexistent/binary'])
+    print('missing-exec: FAIL — no exception'); failures += 1
+except FileNotFoundError as e:
+    if e.errno == errno.ENOENT:
+        print(f'missing-exec → FileNotFoundError(ENOENT): OK')
+    else:
+        print(f'missing-exec: FAIL — errno {e.errno}'); failures += 1
+
+# 6) check_call success returns 0
+expect('check_call(true)',
+       subprocess.check_call([TRUE]), 0)
+
+# 7) check_call failure raises CalledProcessError
+try:
+    subprocess.check_call([FALSE])
+    print('check_call(false): FAIL — no exception'); failures += 1
+except subprocess.CalledProcessError as e:
+    if e.returncode == 1:
+        print(f'check_call(false) → CalledProcessError(returncode=1): OK')
+    else:
+        print(f'check_call(false): FAIL — returncode {e.returncode}'); failures += 1
+
+# 8) Popen context manager
+with subprocess.Popen([TRUE]) as p:
+    rc = p.wait()
+expect('Popen(...).wait()', rc, 0)
+
+# 9) env + cwd propagate (written to the shared dir so we can read back
+# from the wasm side — the wasm sandbox's own /tmp isn't host-shared).
+import pathlib
+out_guest_path = '/workspace/posix-mailbox/.envcwd-test'
+out_host_path  = os.environ['SHARED_DIR'] + '/posix-mailbox/.envcwd-test'
+rc = subprocess.run(['/bin/sh', '-c',
+                     f'echo \$MARKER > {out_host_path}; pwd >> {out_host_path}'],
+                    env={'MARKER': 'env-was-here'},
+                    cwd='/tmp').returncode
+expect('env+cwd run.returncode', rc, 0)
+contents = pathlib.Path(out_guest_path).read_text().splitlines()
+expect('env propagated', contents[0], 'env-was-here')
+expect('cwd propagated', contents[1], '/tmp')
+
+print()
+print(f'{failures} failure(s)')
+sys.exit(failures)
+" \
+    && echo "OK: _v86_posix + v86-posix-host + helper round-trip end-to-end." \
+    || { echo "FAIL: round-trip broken — see helper log at $SHARED/helper.log" >&2; cat "$SHARED/helper.log" >&2; exit 1; }
