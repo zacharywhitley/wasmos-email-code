@@ -197,21 +197,13 @@ The shim refactor (python-wasm `055de4f`):
   tmpfile, so a deferred Popen never leaks across a context-manager
   exit.
 
-Validation status:
-
-* Focused inline test (single Popen-stdin-write-close-read shape)
-  verified end-to-end before the latest build cycle: bare Popen
-  defers correctly, `stdin` is `_StdinBuffer`, `.write` + `.close`
-  triggers spawn, `.stdout.read()` round-trips bytes.
-* The full 49-assertion roundtrip can't be re-run on this dev
-  machine right now — the current `python.composed.wasm` artifact
-  was rebuilt with `WITH_V86_POSIX=0` (so `_v86_posix` isn't
-  linked in) and the recurring macOS host-cpython build env
-  ('cannot compute sizeof pid_t' / 'Must define SIZEOF_WCHAR_T')
-  is blocking rebuilds with `WITH_V86_POSIX=1` on this machine.
-  The Phase 3c shim code is independent of v86 — once a clean
-  `WITH_V86_POSIX=1 make build` lands, the existing test will
-  re-validate it.
+Validation: **49 / 49 assertions pass** end-to-end through
+`scripts/test-v86-posix-roundtrip.sh`. Phase 3c contributes 8 of
+those (bare Popen accepted, single write, multiple writes, kill-
+before-close no-op, lifecycle trigger via wait, pid access
+triggers spawn, communicate merges buffered input, empty Popen
+via context manager). The remaining 41 are Phase 1 + 2 + 3a + 3b
+v2 — every shape ships green.
 
 Shipped in v86 `d9d3a61` (Phase 3c test assertions) + python-wasm
 `055de4f` (deferred-spawn shim restructure).
