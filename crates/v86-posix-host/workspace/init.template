@@ -1,0 +1,43 @@
+#!/bin/busybox sh
+# Example workspace/init for v86 Tier-1 spawn impl. Stand up busybox,
+# launch the posix-helper in the background, then drop to a shell on
+# ttyS0. Copy alongside posix-helper.sh into your v86 workspace dir:
+#
+#   /workspace/init
+#   /workspace/posix-helper.sh
+#
+# The v86 patch in commit b62afbc preserves a user-supplied
+# workspace/init instead of overwriting it, so this lands as-is at boot.
+
+/bin/busybox --install -s /bin 2>/dev/null
+/bin/busybox --install -s /sbin 2>/dev/null
+mount -t proc proc /proc 2>/dev/null
+mount -t sysfs sysfs /sys 2>/dev/null
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mount -t tmpfs tmpfs /tmp 2>/dev/null
+
+export PATH=/bin:/sbin
+export HOME=/root
+export TERM=xterm
+export PS1='wm \w> '
+
+# Posix-helper: the in-guest dispatcher that v86-posix-host (the wasm
+# component on the other side of the virtiofs mailbox) talks to.
+# Backgrounded so init proceeds to the shell — the helper's poll loop
+# never returns.
+mkdir -p /workspace/posix-mailbox
+/bin/busybox sh /workspace/posix-helper.sh \
+    >/workspace/posix-helper.log 2>&1 &
+HELPER_PID=$!
+
+# Snapshot trigger — wait long enough for the helper's poll loop to be
+# established before fanning to the shell. Tier-1 snapshot scripts can
+# look for `posix-helper-ready` to gate capture.
+sleep 1
+if kill -0 "$HELPER_PID" 2>/dev/null; then
+    echo "[init] posix-helper-ready pid=$HELPER_PID" >/dev/ttyS0
+else
+    echo "[init] posix-helper-FAILED — see /workspace/posix-helper.log" >/dev/ttyS0
+fi
+
+exec sh </dev/ttyS0 >/dev/ttyS0 2>&1

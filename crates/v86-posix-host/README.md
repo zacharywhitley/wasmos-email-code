@@ -22,28 +22,74 @@ Output: `target/wasm32-wasip2/release/v86_posix_host.wasm` (~220 KB).
 Validates as a wasi-p2 component; exports `v86:posix/process@0.1.0`
 verbatim from [`../../wit/posix.wit`](../../wit/posix.wit).
 
-## Status: Phase 1 scaffolding only
+## Status: Phase 1 (spawn + wait, INHERIT / NULL stdio)
 
-This crate **compiles + validates** but doesn't yet drive a working
-end-to-end spawn. Pending pieces (per
-[`../../docs/posix-spawn-impl.md`](../../docs/posix-spawn-impl.md)):
+Both ends of the Phase 1 protocol exist:
 
-1. **In-guest helper** — `workspace/posix-helper.sh` (Phase 1: busybox
-   shell-script poll loop using a plaintext wire format; will migrate
-   to native i686-musl + bincode in Phase 2).
-2. **`workspace/init` change** — launch the helper in the background
-   at boot before dropping to the shell.
-3. **Stream piping (`StdioSpec::Piped`)** — Phase 2. Currently `spawn`
-   returns `SpawnError::ExecFailed("stdin=PIPE not supported until Phase 2; …")`
-   on any PIPE stdio. Phase 2 adds auxiliary `<seq>-{stdin,stdout,stderr}.dat`
-   files in the mailbox and wraps each side in `wasi:io/streams`.
+* **Host** — this crate. Builds clean for `wasm32-wasip2`, validates,
+  exports `v86:posix/process@0.1.0`.
+* **In-guest helper** — [`workspace/posix-helper.sh`](workspace/posix-helper.sh).
+  Busybox sh poll loop. Reads `req-<seq>.txt.ready`, parses the
+  plaintext wire (see [`../v86-posix-wire/src/lib.rs`](../v86-posix-wire/src/lib.rs)),
+  forks + execs, writes `resp-<seq>.txt.ready`. ~150 lines.
+* **Example `workspace/init`** — [`workspace/init.template`](workspace/init.template).
+  Mounts pseudo-fs, launches `posix-helper.sh` in the background,
+  prints `[init] posix-helper-ready pid=N` (suitable for v86 snapshot
+  triggers), then drops to a busybox shell. Copy-and-customise.
 
-Until (1) + (2) land, `spawn` returns:
-* `SpawnError::GuestNotReady` if `/workspace/posix-mailbox/` doesn't
-  exist (preserves the stub's contract for callers branching on this).
-* `SpawnError::ExecFailed("in-guest posix-helper unresponsive — …")`
-  if the dir exists but no response appears within
-  `V86_POSIX_HELPER_TIMEOUT_MS` (default 30s).
+### To use it end-to-end
+
+```sh
+# 1. Build the host crate.
+cargo build --release --target wasm32-wasip2 -p v86-posix-host
+
+# 2. Stage a workspace that includes the helper.
+mkdir -p /tmp/v86-spawn-test/workspace
+cp ~/git/v86/crates/v86-posix-host/workspace/init.template \
+   /tmp/v86-spawn-test/workspace/init
+cp ~/git/v86/crates/v86-posix-host/workspace/posix-helper.sh \
+   /tmp/v86-spawn-test/workspace/
+chmod +x /tmp/v86-spawn-test/workspace/init \
+         /tmp/v86-spawn-test/workspace/posix-helper.sh
+
+# 3. Boot v86 with that workspace mounted; the helper starts
+#    automatically, listening on /workspace/posix-mailbox/.
+#    (See ~/git/v86/scripts/capture-shell-ready.sh for the V86_*
+#    env vars to use.)
+
+# 4. From the python-wasm side, point V86_POSIX_COMPONENT_WASM at the
+#    built host artifact and compose:
+V86_POSIX_COMPONENT_WASM=~/git/v86/target/wasm32-wasip2/release/v86_posix_host.wasm \
+    make -C ~/git/python-wasm python-composed
+
+# 5. Run the composed python.wasm with the same mailbox dir mounted
+#    in. subprocess.run(['/bin/true']).returncode is now 0.
+```
+
+### What's still pending
+
+* **Stream piping (`StdioSpec::Piped`)** — Phase 2. Currently `spawn`
+  returns `SpawnError::InvalidArgument("PIPE stdio not supported …")`
+  on any PIPE stdio. Phase 2 adds auxiliary
+  `<seq>-{stdin,stdout,stderr}.dat` files in the mailbox and wraps
+  each side in `wasi:io/streams`.
+* **Signals** — `Process.signal` always returns `NoSuchProcess`;
+  Phase 2 adds a `signal-<seq>-<signum>` mailbox entry.
+* **Native helper** — Phase 1 uses busybox sh because no
+  i686-unknown-linux-musl Rust target is installed. When a toolchain
+  is in place a native rewrite will give us non-blocking I/O and tighter
+  timing for Phase 2 stream piping. The wire format is plaintext on
+  purpose so the rewrite is independent of any callers.
+
+### Stub-compat error mapping
+
+Until the helper is actually running, `spawn` returns:
+
+| Condition | `SpawnError` variant |
+|---|---|
+| `/workspace/posix-mailbox/` doesn't exist | `GuestNotReady` (same as v86-posix-stub) |
+| Mailbox dir present but no response within `V86_POSIX_HELPER_TIMEOUT_MS` | `ExecFailed("in-guest posix-helper unresponsive — …")` |
+| Helper writes malformed `resp-<seq>.txt` | `ExecFailed("helper returned malformed response: …")` |
 
 ## Wire format
 

@@ -85,68 +85,76 @@ solid.
 
 ## Wire format
 
-Bincode-encoded Rust struct, framed as one file per request. The
-file is written atomically (temp file + `rename`) so the helper
-only sees complete frames. The shared crate
-[`v86-posix-wire`](../crates/v86-posix-wire/) holds the types
-verbatim — host and helper depend on it.
+Line-oriented plaintext (key + space + value, one field per line),
+framed as one file per request. The file is written then `rename`d
+to a `.ready` sibling so the helper only enumerates complete frames.
+The shared crate [`v86-posix-wire`](../crates/v86-posix-wire/) holds
+the encoder/decoder verbatim — host depends on it, helper parses by
+hand from `posix-helper.sh`.
+
+Why plaintext: the Phase-1 helper is a busybox shell script (no
+i686-unknown-linux-musl Rust toolchain is installed; ditto a static
+musl `cc`), and shell can't parse bincode. Plaintext lets host and
+helper share the format without sharing a runtime. The payloads are
+small (a couple hundred bytes typical), so the size cost vs bincode
+is negligible. When a native helper lands later, this format works
+just as well from Rust; no need to switch.
 
 ### Phase 1 surface
 
-```rust
-// req-<seq>.bin
-pub struct SpawnRequest {
-    pub seq: u64,
-    pub program: String,
-    pub args: Vec<String>,
-    pub env: Vec<(String, String)>,    // empty = inherit
-    pub cwd: Option<String>,
-    pub stdin: StdioSpec,
-    pub stdout: StdioSpec,
-    pub stderr: StdioSpec,
-}
+Request — `req-<seq>.txt`:
 
-pub enum StdioSpec {
-    Inherit,
-    Null,
-    // Phase 2 adds Piped; Phase 1 rejects it.
-}
-
-// resp-<seq>.bin — written by the helper once the child exits
-pub struct SpawnResponse {
-    pub seq: u64,
-    pub outcome: SpawnOutcome,
-}
-
-pub enum SpawnOutcome {
-    Exited { code: i32 },              // child returned cleanly
-    Signaled { signum: u32 },          // child killed by signal
-    SpawnFailed { kind: SpawnFailKind, message: String },
-}
-
-pub enum SpawnFailKind {
-    ProgramNotFound,
-    ExecFailed,
-    InvalidArgument,
-    Other,
-}
+```text
+V 1
+SEQ 42
+PROG /bin/echo
+ARGC 3
+ARG /bin/echo
+ARG hi
+ARG there
+CWD /tmp                      (optional; omit line if inheriting)
+ENVC 1
+ENV PATH=/bin
+STDIN inherit                 (inherit | null — piped rejected in Phase 1)
+STDOUT null
+STDERR inherit
 ```
 
-`seq` is monotonic, allocated by the host. The helper matches resp
-to req by seq.
+Response — `resp-<seq>.txt`:
+
+```text
+V 1
+SEQ 42
+OUTCOME exited 0
+```
+
+`OUTCOME` is one of:
+
+```text
+OUTCOME exited <code>
+OUTCOME signaled <signum>
+OUTCOME spawn-failed program-not-found <message>
+OUTCOME spawn-failed exec-failed <message>
+OUTCOME spawn-failed invalid-argument <message>
+OUTCOME spawn-failed other <message>
+```
+
+`seq` is monotonic, allocated by the host. The helper echoes it
+back so correlations are explicit even if filenames get reshuffled.
 
 ### Mailbox layout
 
 ```
 <work>/posix-mailbox/
-    next-seq           ← single-byte hint for host to read+increment (advisory)
-    req-N.bin          ← host writes
-    req-N.bin.ready    ← host renames after fsync so helper only sees complete frames
-    resp-N.bin         ← helper writes
-    resp-N.bin.ready   ← helper renames similarly
+    next-seq               ← single-byte hint for host to read+increment (advisory)
+    req-<seq>.txt          ← host writes
+    req-<seq>.txt.ready    ← host renames so helper only sees complete frames
+    resp-<seq>.txt         ← helper writes
+    resp-<seq>.txt.ready   ← helper renames similarly
 ```
 
-(Phase 2 adds `<seq>-{stdin,stdout,stderr}.dat[.closed]` siblings.)
+(Phase 2 adds `<seq>-{stdin,stdout,stderr}.dat[.closed]` siblings
+for stream piping, and `signal-<seq>-<signum>` for signal delivery.)
 
 ## v86-posix-host (the wasm component)
 

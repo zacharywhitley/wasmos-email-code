@@ -3,11 +3,8 @@ name = "v86-posix-wire"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Shared serde types for the v86:posix/process mailbox protocol — used by v86-posix-host (wasm32-wasip2) and the in-guest posix-helper (i686-unknown-linux-musl, eventually)."
+description = "Shared encoder/decoder for the v86:posix/process mailbox protocol — used by v86-posix-host (wasm32-wasip2). The Phase-1 wire is a line-oriented plaintext format so a busybox shell helper inside the v86 guest can read/write it without a parser dep."
 
 [dependencies]
-# bincode 2.0 — zero-copy binary serde, no_std friendly. The mailbox payloads
-# are tiny (program path, args, env), bincode buys us framing + a compact
-# encoding without dragging in serde_json on the helper side.
-bincode = { version = "2", features = ["serde"] }
-serde = { version = "1", features = ["derive"] }
+# Pure-Rust, no serde / bincode — the wire is line-oriented plaintext, and
+# the helper is a busybox shell script. Pure-stdlib keeps both ends simple.

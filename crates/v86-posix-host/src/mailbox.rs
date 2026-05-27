@@ -106,13 +106,11 @@ impl Mailbox {
         req: SpawnRequest,
     ) -> Result<SpawnResponse, MailboxError> {
         let seq = req.seq;
-        let bytes = req
-            .encode()
-            .map_err(|e| MailboxError::Io(format!("encode: {e}")))?;
+        let text = req.encode();
 
         let inflight = self.dir.join(request_path(seq));
         let ready = self.dir.join(request_ready_path(seq));
-        std::fs::write(&inflight, &bytes)
+        std::fs::write(&inflight, text.as_bytes())
             .map_err(|e| MailboxError::Io(format!("write req: {e}")))?;
         // wasi:filesystem doesn't expose fsync; the rename below is the
         // sync point a virtiofs server fences against.
@@ -138,9 +136,9 @@ impl Mailbox {
 
         loop {
             if ready.exists() {
-                let bytes = std::fs::read(&ready)
+                let text = std::fs::read_to_string(&ready)
                     .map_err(|e| MailboxError::Io(format!("read resp: {e}")))?;
-                let resp = SpawnResponse::decode(&bytes)
+                let resp = SpawnResponse::decode(&text)
                     .map_err(|e| MailboxError::Decode(e.to_string()))?;
                 if resp.seq != seq {
                     return Err(MailboxError::Decode(format!(
