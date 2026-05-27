@@ -22,7 +22,7 @@ Output: `target/wasm32-wasip2/release/v86_posix_host.wasm` (~220 KB).
 Validates as a wasi-p2 component; exports `v86:posix/process@0.1.0`
 verbatim from [`../../wit/posix.wit`](../../wit/posix.wit).
 
-## Status: Phase 1 + 2 + 3a shipped
+## Status: Phase 1 + 2 + 3a + 3b shipped
 
 * **Phase 1** — `spawn` + `wait`, INHERIT / NULL stdio.
 * **Phase 2** — `stdout` / `stderr` = PIPE returns real `wasi:io/streams`
@@ -32,8 +32,14 @@ verbatim from [`../../wit/posix.wit`](../../wit/posix.wit).
   pids, signal delivery via marker files, multiple in-flight spawns
   run in parallel. `Popen.pid` / `terminate()` / `kill()` /
   `send_signal()` actually do something now.
-* **Phase 3b** — `stdin=PIPE` via FIFOs ⏸ (returns `OSError(EINVAL)`
-  with a Phase-3b-deferral message today).
+* **Phase 3b** — `subprocess.run([...], input=b'…', capture_output=True)`
+  works via a shell-redirect wrapper on the shim side (sidesteps the
+  wasmtime wasi:filesystem-on-FIFO blocker the v1 design hit; see
+  `docs/posix-spawn-impl.md`). 41/41 roundtrip assertions including
+  binary input round-trip + non-trivial shell pipelines.
+* **Phase 3c** — interactive `Popen(stdin=PIPE).stdin.write()` loops
+  ⏸ (still rejected with `OSError(EINVAL)`; needs deferred-spawn
+  shim restructure or a wasi:fs FIFO fix upstream).
 
 Both ends of the protocol exist:
 
@@ -79,19 +85,22 @@ V86_POSIX_COMPONENT_WASM=~/git/v86/target/wasm32-wasip2/release/v86_posix_host.w
 
 ### What's still pending
 
-* **Stdin piping** — Phase 3b. `stdin=Piped` opens
-  `mkfifo <seq>-stdin.fifo` in the helper before fork; host's
-  `take_stdin()` opens the fifo for writing via
-  `wasi:filesystem.write_via_stream(0)`, returns the resulting
-  output-stream. Backpressure + lifetime management of the fifo
-  inode are the complicated bits. Until this lands,
-  `subprocess.run(..., input=b'...')` returns `OSError(EINVAL)`
-  with a Phase-3b-deferral message.
-* **Native helper** — Phase 1 + 2 + 3a use busybox sh because no
-  i686-unknown-linux-musl Rust toolchain is installed. The wire
-  format is plaintext on purpose so a native rewrite is independent
-  of any callers. Would be useful for tighter timing + non-blocking
-  I/O groundwork, but not strictly required.
+* **Interactive stdin write loops** — Phase 3c.
+  `subprocess.Popen(['/bin/cat'], stdin=PIPE)` followed by
+  `.stdin.write()` / `.stdin.close()` / `.stdout.read()`
+  incrementally. Phase 3b v2's shell-wrapper trick covers
+  `run(input=)` / `communicate(input=)` (input known upfront)
+  but not the interactive case. Two paths forward — either a
+  wasmtime wasi:filesystem fix that unblocks FIFO write-opens
+  (the real root cause), or a python-wasm shim restructure that
+  defers spawn until `stdin.close()` and passes the buffered
+  bytes through the same Phase 3b v2 wrapper. The latter is a
+  single shim-side change with no v86 surface; tracked.
+* **Native helper** — Phase 1 + 2 + 3a + 3b use busybox sh
+  because no i686-unknown-linux-musl Rust toolchain is installed.
+  The wire format is plaintext on purpose so a native rewrite is
+  independent of any callers. Would be useful for tighter timing
+  + non-blocking I/O groundwork, but not strictly required.
 
 ### Stub-compat error mapping
 

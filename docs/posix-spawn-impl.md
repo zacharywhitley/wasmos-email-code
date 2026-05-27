@@ -118,13 +118,13 @@ C-side `(int)UINT32_MAX → -1` overflow bug in signal()'s range check
 surfaced once the host crate actually routed calls through to the
 helper).
 
-### Phase 3b — stdin piping ⏸ blocked on a redesign
+### Phase 3b v1 — stdin via FIFO ❌ blocked
 
 The initial design (FIFO-based, mirroring the Phase-2 capture-file
-shape but for the write side) **does not work end-to-end**. The
+shape but for the write side) hit a wasmtime limitation. The
 helper's `mkfifo <seq>-stdin.fifo` + `exec child < fifo` setup is
 correct on the guest side. The host's
-`wasi:filesystem.open_at(fifo, WRITE)` is where it falls apart:
+`wasi:filesystem.open_at(fifo, WRITE)` is where it fell apart:
 
 > wasmtime's `wasi:filesystem.open_at` blocks indefinitely on a
 > write-mode open of a FIFO node, even when a reader has the
@@ -134,47 +134,53 @@ correct on the guest side. The host's
 > semantics either way.
 
 Verified empirically with the python-wasm subprocess shim's
-`Popen(['/bin/cat'], stdin=PIPE)` — Popen never returns; the wasm
-thread is parked in the open syscall. The helper standalone
-**works** (e.g. opening the fifo for write from a separate shell
-unblocks it), so the limitation is specifically wasmtime ↔ FIFO,
-not the protocol design.
+`Popen(['/bin/cat'], stdin=PIPE)` — Popen never returned.
 
-The redesign path: **pre-spawn input passing** rather than
-interactive streaming. Helper sticks to regular files; the host
-buffers stdin writes in the python-wasm shim until spawn-trigger.
+### Phase 3b v2 — stdin via shell-wrapper ✅ DONE
 
-Concrete plan for Phase 3b v2:
+Sidesteps the v1 blocker entirely by keeping the transport as a
+regular file and wrapping the user's command in a shell redirect:
 
-1. Wire format: add `stdin-bytes: option<list<u8>>` to
-   `SpawnOptions` (or carry as a sibling `<seq>-stdin.dat` file
-   referenced from the request). Bumps the wire to v3.
-2. Helper: when stdin-bytes set, write to a temp file before fork,
-   `exec child < tmpfile`. Regular-file redirect — no FIFO.
-3. Python-side subprocess.py shim: `Popen(stdin=PIPE).__init__`
-   does NOT spawn — caches args, sets `self.stdin` to an in-memory
-   buffer wrapper. `communicate(input=...)` drains the buffer +
-   triggers the real `_v86_posix.spawn(..., stdin_bytes=buf)`.
-   Other lifecycle methods (`wait`, `poll`, `terminate`, …) all
-   implicitly trigger empty-input spawn first if not already
-   spawned. `Popen.pid` available after the first such call.
-4. Live capture during execution stays out of scope — for
-   `subprocess.communicate(input=...)` and `subprocess.run(input=)`
-   the input is known upfront, so deferring spawn is fine.
-   Interactive `Popen(stdin=PIPE).stdin.write()` loops keep being
-   buffer-and-spawn-on-close, which matches the same observable
-   behavior for any caller that closes stdin before reading
-   stdout.
+* The python-wasm subprocess shim's `run(input=…)` writes the bytes
+  to a unique sibling file in the mailbox dir (`.stdin-<8-hex>.dat`).
+* The user's command gets wrapped:
 
-Until that lands, `subprocess.run(..., input=b'hi')` returns
-`OSError(EINVAL)` with a clear "Phase 3b WIP" message naming the
-blocker.
+      /bin/sh -c 'IN="$POSIX_MAILBOX_DIR/$1"; shift; exec "$@" 0<"$IN"' \
+        -- <relname> <prog> <args…>
 
-What's shipped under the current Phase 3b banner: the wire-crate
-filename helper (`stdin_fifo_path`) + the helper's mkfifo
-scaffolding code, both behind the rejection. Useful when /if a
-future wasmtime release loosens its FIFO handling and the original
-design becomes viable.
+  The wrapper script picks the rel-name off `$1`, shifts it out of
+  `"$@"`, opens `$POSIX_MAILBOX_DIR/$IN` for stdin, execs the user's
+  command with the rest of `"$@"`.
+* The v86 helper exports `POSIX_MAILBOX_DIR=$MAILBOX` to each
+  child so the relative-name → absolute-path expansion resolves on
+  either side (in-guest at `/workspace/posix-mailbox`, on the host
+  at whatever `--dir` mount the harness arranged).
+* Spawn proceeds normally — `stdin=INHERIT` in the WIT call, the
+  shell-side `<$IN` redirect overrides whatever was inherited. No
+  FIFO involved.
+
+End-to-end: 41/41 assertions pass in
+`scripts/test-v86-posix-roundtrip.sh`. Particularly nice tests —
+binary input (all 256 bytes intact), 1000-line sort-uniq-wc
+through a shell pipe, `CalledProcessError(input).output` populated.
+
+Limitations of v2 (Phase 3c territory):
+
+* `subprocess.Popen(stdin=PIPE).stdin.write()` interactive loops
+  are still rejected. The shell-wrapper covers `communicate(input=)`
+  and `run(input=)` shapes where the input is known upfront, not
+  interactive streaming during execution.
+* Closing the v1 stream-during-execution case would need either:
+  * A wasmtime wasi:filesystem improvement (real root cause), or
+  * A deferred-spawn shim restructure: `Popen(stdin=PIPE).__init__`
+    doesn't spawn — caches args, returns a buffer-backed pseudo-
+    stream for `self.stdin`; `communicate()` / `wait()` / `kill()`
+    each implicitly trigger spawn-with-buffered-input. Single shim-
+    side refactor, no v86 changes, would land Phase 3c without
+    needing the wasi:fs fix.
+
+Shipped in v86 commit `90ebedd` (helper env export + tests) +
+python-wasm `1c0f57f` (subprocess shim shell-wrapper).
 
 ## Wire format
 
@@ -344,8 +350,9 @@ exec sh </dev/ttyS0 >/dev/ttyS0 2>&1
 | 7 | **Phase 2** capture-only stdout / stderr piping via `wasi:io/streams` | ✅ `f6f46b2` |
 | 8 | **Phase 3a** split-spawn (started / exited) + signals + real pids | ✅ `f899bc1` + `e995d27` |
 | 9 | **Phase 3b v1** stdin piping via FIFOs | ❌ wasmtime wasi:filesystem-on-FIFO blocker |
-| 9' | **Phase 3b v2** stdin piping via pre-spawn `stdin_bytes` field | ⏸ planned (wire v3 + shim restructure) |
-| 10 | Native i686-musl helper rewrite | ⏸ optional (busybox sh handles every shipping phase) |
+| 9' | **Phase 3b v2** stdin via shim-side shell-redirect wrapper | ✅ `90ebedd` + python-wasm `1c0f57f` |
+| 10 | **Phase 3c** interactive `Popen(stdin=PIPE).stdin.write()` | ⏸ planned (deferred-spawn shim restructure) |
+| 11 | Native i686-musl helper rewrite | ⏸ optional (busybox sh handles every shipping phase) |
 
 ## Drop-in replacement at compose time
 
