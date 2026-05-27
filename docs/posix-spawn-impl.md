@@ -55,33 +55,64 @@ v86-is-posix-not-python-host.md`.
 
 ## Two-phase plan
 
-### Phase 1 — `spawn` + `wait` only, no stdio piping
+### Phase 1 — `spawn` + `wait` only, no stdio piping ✅ DONE
 
-Goal: `subprocess.Popen('/bin/true').wait()` returns `0`,
-`subprocess.run(['/bin/echo', 'hi']).returncode` is `0` (stdout goes
-to the guest console, not back to the caller). Proves the round-trip,
-the wire format, the lifecycle, the error mapping. ~300 lines of
-new Rust + ~100 lines of shell on the guest side.
+`subprocess.Popen('/bin/true').wait() == 0`,
+`subprocess.run(['/bin/echo', 'hi']).returncode == 0` (stdout goes
+to the guest console, not back to the caller). Round-trip, wire
+format, lifecycle, error mapping all in place. Verified end-to-end
+via `scripts/test-v86-posix-roundtrip.sh` (11/11 of the Phase-1
+assertions). Stdio kinds: `inherit` and `null` only; `piped` errored
+with `invalid-argument` in this phase.
 
-Only stdio kind supported in phase 1: `inherit` and `null`. `piped`
-returns a `spawn-error.exec-failed` until phase 2.
+Shipped in v86 commits `ae84aad` (host crate scaffold + wire format)
+and `117246d` (helper + plaintext wire + e2e on the host).
 
-### Phase 2 — stdio piping via auxiliary files
+### Phase 2 — stdout/stderr capture via auxiliary files ✅ DONE
 
-Each `spawn` with `piped` stdio gets a fresh `<seq>-{stdin,stdout,stderr}.dat`
-file in the mailbox dir. The helper redirects the corresponding fd
-to a pipe whose other end is `tee`'d into the file (write-side) or
-read from the file (read-side). The host wraps each file in a
-`wasi:io/streams` adapter — `InputStream` polls the file for new
-bytes, `OutputStream` appends to it. Stream EOF is signalled by a
-sentinel-rename (`<seq>-stdout.dat` → `<seq>-stdout.dat.closed`)
-written by the helper when the child exits.
+`subprocess.run([...], capture_output=True).stdout` returns the
+child's bytes for real. The helper redirects piped stdout/stderr to
+`<seq>-stdout.dat` / `<seq>-stderr.dat` in the mailbox dir; after
+the child exits and the response file appears, the host opens those
+files via `wasi:filesystem.read_via_stream(0)` and returns the
+resulting `input-stream` handle to the caller. The caller (the
+`_v86_posix.InputStream` Python wrapper on the consuming side)
+reads to EOF via `wasi_io_streams_method_input_stream_blocking_read`.
 
-This is the part that gets complicated; we're emulating a kernel
-pipe with virtiofs files + polling. Several tricky cases:
-backpressure (host writes faster than guest reads), partial reads,
-ordering (close vs final bytes). All deferable until Phase 1 is
-solid.
+Verified end-to-end (23/23 assertions in
+`scripts/test-v86-posix-roundtrip.sh` — the original 11 + 12 new):
+`capture_output=True`, `check_output`, large stdout (50 KB),
+mixed stdout/stderr, non-zero-exit-with-captured-output,
+`CalledProcessError.output`, `stdin=PIPE` correctly rejected.
+
+Shipped in v86 commit `f6f46b2`.
+
+Scope deliberately *capture-only*: child runs to completion before
+the host hands the stream to the caller. Full streaming-during-
+execution (e.g. interactive `cat`, `tail -f` style) needs the
+spawn-start / wait split planned for Phase 3.
+
+### Phase 3 — full stdio piping (incl. stdin) + signals ⏸ planned
+
+Splits `spawn` into two protocol exchanges so the parent can write
+to the child's stdin and read its stdout *while it's still running*:
+
+* helper writes `resp-<seq>-started.txt.ready` immediately after
+  fork (carries the guest pid), then later `resp-<seq>-exit.txt.ready`
+  when the child terminates;
+* host returns the `Process` resource from the first response;
+  `wait` / `try_wait` poll for the second;
+* `stdin=Piped` opens `<seq>-stdin.dat`, host writes to it via an
+  output-stream from `wasi:filesystem.write_via_stream`, helper
+  consumes via a fifo it primed before the fork (the file → fifo
+  trick keeps both sides on regular wasi:filesystem ops);
+* `signal` writes `signal-<seq>-<signum>.txt.ready` markers the
+  helper polls in the same loop, sends the signal via `kill`.
+
+Backpressure, partial reads, ordering, fifo lifecycle — the
+complicated parts mostly land here. The wire-format additions are
+small (new opcodes, new file names); the protocol restructure is
+the meaningful change.
 
 ## Wire format
 
@@ -242,14 +273,15 @@ exec sh </dev/ttyS0 >/dev/ttyS0 2>&1
 
 | Step | Crate / file | Status |
 |---|---|---|
-| 1 | `docs/posix-spawn-impl.md` | this commit |
-| 2 | `crates/v86-posix-wire/` — shared serde types | this commit |
-| 3 | `crates/v86-posix-host/` — wasm component, host-side mailbox protocol skeleton (compiles + validates, doesn't work end-to-end yet) | this commit |
-| 4 | `workspace/posix-helper.sh` — phase 1 shell-script helper | next session |
-| 5 | `workspace/init` — launch the helper | next session |
-| 6 | End-to-end Phase 1 smoke test from the python-wasm side: `subprocess.run(['/bin/true']).returncode == 0` | next session |
-| 7 | Native i686-musl helper rewrite + bincode wire | follow-up |
-| 8 | Phase 2 stdio piping | follow-up |
+| 1 | `docs/posix-spawn-impl.md` | ✅ `ae84aad` |
+| 2 | `crates/v86-posix-wire/` — shared codec | ✅ `ae84aad`, plaintext-pivot `117246d` |
+| 3 | `crates/v86-posix-host/` — wasm component, file-mailbox skeleton | ✅ `ae84aad` |
+| 4 | `crates/v86-posix-host/workspace/posix-helper.sh` — Phase 1 shell helper | ✅ `117246d` |
+| 5 | `crates/v86-posix-host/workspace/init.template` — example init | ✅ `117246d` |
+| 6 | End-to-end Phase 1 round-trip (23 assertions including Phase 2) | ✅ `e82404a` (python-wasm) → `4b1e09e` (v86) → `f6f46b2` (Phase 2 ext) |
+| 7 | **Phase 2** capture-only stdout / stderr piping via `wasi:io/streams` | ✅ `f6f46b2` |
+| 8 | **Phase 3** spawn-start / wait split, stdin piping, signals | ⏸ planned |
+| 9 | Native i686-musl helper rewrite | ⏸ optional (busybox sh is fine for both phases so far) |
 
 ## Drop-in replacement at compose time
 
