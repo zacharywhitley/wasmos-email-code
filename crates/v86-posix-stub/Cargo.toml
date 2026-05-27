@@ -20,3 +20,24 @@ wit-bindgen = "0.44.0"
 
 [package.metadata.component]
 package = "v86:posix-stub"
+
+# Explicit target + dependency declarations so cargo-component 0.21+
+# resolves the wit/deps/ vendored packages. Without the `dependencies`
+# table cargo-component silently ignores deps subdirectories — the
+# target-merge step then can't find `v86:posix@0.1.0` and errors:
+#
+#   package 'v86:posix@0.1.0' not found. known packages: v86:posix-stub@0.1.0
+#     --> wit/world.wit:22:12
+#          export v86:posix/process@0.1.0;
+#                 ^--------
+#
+# (Worth noting: wit-bindgen handles this same wit/ tree fine when
+# invoked directly with `--generate-all`. The issue is purely
+# cargo-component's deps-discovery, not the WIT itself.)
+[package.metadata.component.target]
+path  = "wit"
+world = "v86-posix-stub"
+
+[package.metadata.component.target.dependencies]
+"v86:posix" = { path = "wit/deps/v86-posix" }
+"wasi:io"   = { path = "wit/deps/io" }
