@@ -5,6 +5,7 @@ members = [
     "crates/v86-core",
     "crates/v86-devices",
     "crates/v86-host-shim",
+    "crates/v86-posix-stub",
     "crates/wireguard-core",
     "crates/wasmmachine-types",
     "crates/wasmmachine-daemon",

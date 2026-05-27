@@ -1,0 +1,22 @@
+[package]
+name = "v86-posix-stub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Stub component that exports v86:posix/process v0.1.0 with every spawn returning guest-not-ready. Drop-in placeholder while the real v86-component impl is being written."
+
+[lib]
+# cdylib for the wasm32-wasip2 component artifact wit-bindgen wraps; rlib
+# for tests and so the workspace can resolve cross-crate deps.
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+# Runtime support for wit-bindgen-generated code. Same version v86-component
+# uses so we stay on one wit-bindgen-rt across the workspace.
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+# Provides the `wit_bindgen::rt::*` symbols + the `export!` macro the
+# generated bindings reference. Same release line.
+wit-bindgen = "0.44.0"
+
+[package.metadata.component]
+package = "v86:posix-stub"
