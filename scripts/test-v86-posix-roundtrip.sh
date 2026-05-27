@@ -213,15 +213,13 @@ except subprocess.CalledProcessError as e:
     expect('CalledProcessError.returncode', e.returncode, 3)
     expect('CalledProcessError.output',     e.output,     b'partial\\n')
 
-# 16) stdin=PIPE still rejected with InvalidArgument (Phase 3b territory)
-try:
-    subprocess.run(['/bin/cat'], input=b'hi', capture_output=True)
-    print('stdin=PIPE: FAIL — accepted, should be rejected'); failures += 1
-except OSError as e:
-    if e.errno == errno.EINVAL:
-        print('stdin=PIPE → OSError(EINVAL): OK (Phase 3b deferral surfaced)')
-    else:
-        print(f'stdin=PIPE: FAIL — errno {e.errno}'); failures += 1
+# 16) subprocess.run(input=...) — Phase 3b v2 shim-side shell-wrapper.
+#     The whole input pipeline went from 'rejected with InvalidArgument'
+#     in the Phase 3a era to 'returns real bytes' in Phase 3b v2.
+r = subprocess.run(['/bin/cat'], input=b'hi-from-input', capture_output=True)
+expect('run(input).stdout', r.stdout, b'hi-from-input')
+expect('run(input).returncode', r.returncode, 0)
+expect('run(input).stderr (empty)', r.stderr, b'')
 
 # ============================================================
 # Phase 3a: split-spawn — real pids + signal delivery while running
@@ -279,6 +277,58 @@ if elapsed < 1.7:                       # generous bound vs the 2s serial baseli
 else:
     print(f'parallel sleeps             : FAIL — took {elapsed:.2f}s, expected < 1.7s')
     failures += 1
+
+# ============================================================
+# Phase 3b v2: more subprocess.run(input=...) shapes via the
+# shim-side shell-redirect wrapper
+# ============================================================
+
+# 23) Larger input + transformation through sort+uniq
+big_input = b'\n'.join(f'line-{i % 100}'.encode() for i in range(1000)) + b'\n'
+r = subprocess.run(['/bin/sh', '-c', 'sort | uniq | wc -l'],
+                   input=big_input, capture_output=True)
+expect('1000-line dedupe via shell pipe', r.stdout.strip(), b'100')
+expect('1000-line dedupe rc', r.returncode, 0)
+
+# 24) check_output with input (cat reflects input)
+out = subprocess.check_output(['/bin/cat'], input=b'echoed-by-cat')
+expect('check_output(input)', out, b'echoed-by-cat')
+
+# 25) Binary input survives (no encoding mangling)
+binary = bytes(range(256))
+r = subprocess.run(['/bin/cat'], input=binary, capture_output=True)
+expect('binary input length', len(r.stdout), 256)
+expect('binary input content', r.stdout, binary)
+
+# 26) Input + non-zero exit + check raises with .output populated
+try:
+    subprocess.check_output(['/bin/sh', '-c', 'cat; exit 5'],
+                            input=b'before-fail')
+    print('check_output(input,failing): FAIL — no exception'); failures += 1
+except subprocess.CalledProcessError as e:
+    expect('CalledProcessError(input).rc', e.returncode, 5)
+    expect('CalledProcessError(input).output', e.output, b'before-fail')
+
+# 27) Empty input — child sees EOF immediately on stdin
+r = subprocess.run(['/bin/cat'], input=b'', capture_output=True)
+expect('empty input rc', r.returncode, 0)
+expect('empty input stdout', r.stdout, b'')
+
+# 28) Interactive Popen(stdin=PIPE).stdin.write() is still NOT supported
+# (the shell-wrapper trick covers communicate(input=) but not
+# interactive write loops; tracked for Phase 3c).
+try:
+    subprocess.Popen(['/bin/cat'], stdin=subprocess.PIPE)
+    # If Popen returns, the child has been spawned and is blocking on
+    # the never-attaching FIFO writer. Don't let that linger.
+    print('Popen(stdin=PIPE) direct: FAIL — no exception')
+    failures += 1
+except OSError as e:
+    if e.errno == errno.EINVAL:
+        print('Popen(stdin=PIPE) direct: OK (rejected, Phase 3c)')
+    else:
+        print(f'Popen(stdin=PIPE) direct: errno={e.errno}: FAIL')
+        failures += 1
 
 print()
 print(f'{failures} failure(s)')

@@ -188,7 +188,14 @@ handle_spawn() {
     # child is launched via `exec` inside that subshell so $! is the child's
     # actual pid (bash semantics: a backgrounded exec wraps it correctly).
     (
-        # Apply env vars
+        # Phase 3b v2 hook: expose the mailbox dir to the child via env so
+        # python-wasm's shell-redirect-wrapper for subprocess.run(input=…)
+        # can reference a per-call <seq>-stdin.dat file by relative path
+        # without needing to know the host-vs-guest absolute prefix.
+        # See docs/posix-spawn-impl.md Phase 3b v2.
+        export POSIX_MAILBOX_DIR="$MAILBOX"
+        # Apply env vars from the request (these can override
+        # POSIX_MAILBOX_DIR if the caller really wants to).
         while IFS= read -r KV; do
             [ -z "$KV" ] && continue
             export "$KV"
