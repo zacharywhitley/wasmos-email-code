@@ -118,24 +118,63 @@ C-side `(int)UINT32_MAX → -1` overflow bug in signal()'s range check
 surfaced once the host crate actually routed calls through to the
 helper).
 
-### Phase 3b — stdin piping via FIFOs ⏸ planned
+### Phase 3b — stdin piping ⏸ blocked on a redesign
 
-The remaining sub-phase for full subprocess parity:
+The initial design (FIFO-based, mirroring the Phase-2 capture-file
+shape but for the write side) **does not work end-to-end**. The
+helper's `mkfifo <seq>-stdin.fifo` + `exec child < fifo` setup is
+correct on the guest side. The host's
+`wasi:filesystem.open_at(fifo, WRITE)` is where it falls apart:
 
-* `stdin=Piped` triggers `mkfifo <seq>-stdin.fifo` in the helper
-  before fork; child opens it for reading with `exec child < fifo`.
-* Host's `take_stdin()` opens the fifo for writing via
-  `wasi:filesystem.open_at` + `descriptor.write_via_stream(0)`,
-  returns the resulting `output-stream`.
-* Consumer writes input bytes; closing the stream signals EOF to
-  the child's stdin.
-* Backpressure, partial writes, lifetime management of the fifo
-  inode — the complicated bits. Wire-format additions are small
-  (a new file-naming convention); the protocol stays Phase 3a.
+> wasmtime's `wasi:filesystem.open_at` blocks indefinitely on a
+> write-mode open of a FIFO node, even when a reader has the
+> read-side open pending in another process. `O_RDWR` (requesting
+> both `READ | WRITE` in `DescriptorFlags`) does not change the
+> behavior — cap-std mediates the open with the same blocking
+> semantics either way.
 
-Once Phase 3b lands, `subprocess.run(['/usr/bin/cat'], input=b'hi',
-capture_output=True).stdout == b'hi'` works end-to-end. Today it
-returns `OSError(EINVAL)` with a clear "Phase 3b deferral" message.
+Verified empirically with the python-wasm subprocess shim's
+`Popen(['/bin/cat'], stdin=PIPE)` — Popen never returns; the wasm
+thread is parked in the open syscall. The helper standalone
+**works** (e.g. opening the fifo for write from a separate shell
+unblocks it), so the limitation is specifically wasmtime ↔ FIFO,
+not the protocol design.
+
+The redesign path: **pre-spawn input passing** rather than
+interactive streaming. Helper sticks to regular files; the host
+buffers stdin writes in the python-wasm shim until spawn-trigger.
+
+Concrete plan for Phase 3b v2:
+
+1. Wire format: add `stdin-bytes: option<list<u8>>` to
+   `SpawnOptions` (or carry as a sibling `<seq>-stdin.dat` file
+   referenced from the request). Bumps the wire to v3.
+2. Helper: when stdin-bytes set, write to a temp file before fork,
+   `exec child < tmpfile`. Regular-file redirect — no FIFO.
+3. Python-side subprocess.py shim: `Popen(stdin=PIPE).__init__`
+   does NOT spawn — caches args, sets `self.stdin` to an in-memory
+   buffer wrapper. `communicate(input=...)` drains the buffer +
+   triggers the real `_v86_posix.spawn(..., stdin_bytes=buf)`.
+   Other lifecycle methods (`wait`, `poll`, `terminate`, …) all
+   implicitly trigger empty-input spawn first if not already
+   spawned. `Popen.pid` available after the first such call.
+4. Live capture during execution stays out of scope — for
+   `subprocess.communicate(input=...)` and `subprocess.run(input=)`
+   the input is known upfront, so deferring spawn is fine.
+   Interactive `Popen(stdin=PIPE).stdin.write()` loops keep being
+   buffer-and-spawn-on-close, which matches the same observable
+   behavior for any caller that closes stdin before reading
+   stdout.
+
+Until that lands, `subprocess.run(..., input=b'hi')` returns
+`OSError(EINVAL)` with a clear "Phase 3b WIP" message naming the
+blocker.
+
+What's shipped under the current Phase 3b banner: the wire-crate
+filename helper (`stdin_fifo_path`) + the helper's mkfifo
+scaffolding code, both behind the rejection. Useful when /if a
+future wasmtime release loosens its FIFO handling and the original
+design becomes viable.
 
 ## Wire format
 
@@ -304,7 +343,8 @@ exec sh </dev/ttyS0 >/dev/ttyS0 2>&1
 | 6 | End-to-end Phase 1 round-trip (23 assertions including Phase 2) | ✅ `e82404a` (python-wasm) → `4b1e09e` (v86) → `f6f46b2` (Phase 2 ext) |
 | 7 | **Phase 2** capture-only stdout / stderr piping via `wasi:io/streams` | ✅ `f6f46b2` |
 | 8 | **Phase 3a** split-spawn (started / exited) + signals + real pids | ✅ `f899bc1` + `e995d27` |
-| 9 | **Phase 3b** stdin piping via FIFOs | ⏸ planned |
+| 9 | **Phase 3b v1** stdin piping via FIFOs | ❌ wasmtime wasi:filesystem-on-FIFO blocker |
+| 9' | **Phase 3b v2** stdin piping via pre-spawn `stdin_bytes` field | ⏸ planned (wire v3 + shim restructure) |
 | 10 | Native i686-musl helper rewrite | ⏸ optional (busybox sh handles every shipping phase) |
 
 ## Drop-in replacement at compose time

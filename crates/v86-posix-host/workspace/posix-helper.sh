@@ -111,8 +111,15 @@ handle_spawn() {
         rm -f "$ARGS_FILE" "$ENV_FILE"
         return
     fi
+    # Phase 3b FIFO path is shipped scaffolding-only: wasmtime's
+    # wasi:filesystem.open_at blocks on FIFO write-opens, so the host
+    # can't actually attach as writer (verified end-to-end). Reject
+    # stdin=piped until the redesign lands (likely pre-spawn input
+    # via a regular file + a wire-format `stdin_bytes` field; see
+    # docs/posix-spawn-impl.md Phase 3b notes).
+    STDIN_FIFO=""
     if [ "$STDIN" = "piped" ]; then
-        write_started "$SEQ" "SPAWN-FAILED invalid-argument stdin=PIPE not supported until Phase 3b; use INHERIT or NULL"
+        write_started "$SEQ" "SPAWN-FAILED invalid-argument stdin=PIPE WIP: wasi:filesystem-on-FIFO blocker, use INHERIT or NULL"
         rm -f "$ARGS_FILE" "$ENV_FILE"
         return
     fi
@@ -146,12 +153,18 @@ handle_spawn() {
     redir_for() {
         case "$1" in
             null)    [ "$2" = "in" ] && echo "</dev/null" || echo ">/dev/null" ;;
-            piped)   [ "$2" = "in" ] && echo "" || echo ">$3" ;;
+            piped)
+                if [ "$2" = "in" ]; then
+                    echo "<$3"     # $3 = $STDIN_FIFO
+                else
+                    echo ">$3"     # $3 = capture file
+                fi
+                ;;
             inherit) echo "" ;;
             *)       echo "" ;;
         esac
     }
-    REDIR_IN=$(redir_for "$STDIN"  in)
+    REDIR_IN=$(redir_for "$STDIN"  in  "$STDIN_FIFO")
     REDIR_OUT=$(redir_for "$STDOUT" out "$STDOUT_CAP")
     REDIR_ERR=$(redir_for "$STDERR" err "$STDERR_CAP")
     case "$REDIR_ERR" in
@@ -198,6 +211,13 @@ handle_spawn() {
     wait "$CHILD_PID"
     RC=$?
     rm -f "$ARGS_FILE" "$ENV_FILE" "$MAILBOX/$SEQ-pid.txt"
+    # Phase 3b cleanup: remove the stdin fifo. Host's open of the write
+    # side will have already returned by now if the caller used it; if
+    # the caller never opened it, the child's read-side open is still
+    # blocked. That's the caller's bug — the helper's main loop is
+    # protected because the wait + cleanup run inside this handler's
+    # backgrounded subshell, not the main poll loop.
+    [ -n "$STDIN_FIFO" ] && rm -f "$STDIN_FIFO"
 
     if [ "$RC" -gt 128 ] && [ "$RC" -lt 255 ]; then
         SIGNUM=$((RC - 128))

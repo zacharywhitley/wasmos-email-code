@@ -50,6 +50,9 @@ pub struct PosixProcess {
     pid: u32,
     /// Cached exit status, populated lazily by `wait` / `try_wait`.
     cached_status: std::cell::Cell<Option<ExitStatus>>,
+    /// Phase 3b: was stdin=Piped? `take_stdin` opens the helper-created
+    /// FIFO for writing on first call; subsequent calls return None.
+    stdin_pending: std::cell::Cell<bool>,
     stdout_pending: std::cell::Cell<bool>,
     stderr_pending: std::cell::Cell<bool>,
 }
@@ -85,12 +88,14 @@ impl GuestProcess for PosixProcess {
     }
 
     fn take_stdin(&self) -> Option<OutputStream> {
-        // Phase 3b — needs a FIFO-backed OutputStream + lifetime
-        // management. Returning None is the right shape until then;
-        // subprocess.py honours that (no .stdin pipe attached) and any
-        // caller that actually tried stdin=PIPE will have hit the
-        // InvalidArgument from spawn first.
-        None
+        if !self.stdin_pending.replace(false) {
+            return None;
+        }
+        // Helper mkfifo'd this path before fork; the child's read-side
+        // open is blocked waiting for us to attach as writer. Opening
+        // here unblocks the child's stdin read loop. Closing the
+        // returned stream signals EOF to the child.
+        mailbox::open_stdin_fifo(self.seq).ok()
     }
 
     fn take_stdout(&self) -> Option<InputStream> {
@@ -162,17 +167,27 @@ impl Guest for Component {
     type Process = PosixProcess;
 
     fn spawn(opts: SpawnOptions) -> Result<Process, SpawnError> {
-        // Phase 3a still rejects stdin=Piped (needs Phase 3b FIFO work).
-        // stdout / stderr = Piped work via the Phase 2 capture path.
+        // Phase 3b stdin=Piped is still rejected. The FIFO-based design
+        // explored here doesn't work end-to-end: wasmtime's
+        // wasi:filesystem.open_at blocks indefinitely on a write-mode
+        // open of a FIFO, even when a reader has the read-side open
+        // pending (verified empirically — Popen() never returns).
+        // O_RDWR doesn't help either (cap-std mediated; same blocking
+        // semantics surface). Full Phase 3b needs a different transport
+        // — most likely a pre-spawn `stdin_bytes` field in the wire
+        // protocol with corresponding subprocess.py shim restructure to
+        // buffer stdin writes until spawn-trigger. See
+        // docs/posix-spawn-impl.md.
         if matches!(opts.stdin, StdioSpec::Piped) {
             return Err(SpawnError::InvalidArgument(
-                "stdin=PIPE not supported until Phase 3b (needs FIFO-backed stream); \
-                 use INHERIT or NULL"
+                "stdin=PIPE not yet supported — FIFO-via-wasi:filesystem \
+                 blocks (Phase 3b WIP); use INHERIT or NULL"
                     .into(),
             ));
         }
         let stdout_piped = matches!(opts.stdout, StdioSpec::Piped);
         let stderr_piped = matches!(opts.stderr, StdioSpec::Piped);
+        let stdin_piped = false;
 
         let mailbox = Mailbox::default_for_component()
             .map_err(|_| SpawnError::GuestNotReady)?;
@@ -199,6 +214,7 @@ impl Guest for Component {
                 seq,
                 pid,
                 cached_status: std::cell::Cell::new(None),
+                stdin_pending: std::cell::Cell::new(stdin_piped),
                 stdout_pending: std::cell::Cell::new(stdout_piped),
                 stderr_pending: std::cell::Cell::new(stderr_piped),
             })),

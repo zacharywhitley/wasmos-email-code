@@ -458,6 +458,11 @@ pub fn response_exit_ready_path(seq: u64) -> String { format!("resp-{seq}-exit.t
 
 pub fn pid_path(seq: u64) -> String { format!("{seq}-pid.txt") }
 
+/// Phase 3b: the FIFO the helper `mkfifo`s before fork (when
+/// stdin=Piped) and that the child opens for reading; the host opens
+/// the same path for writing via `wasi:filesystem.write_via_stream(0)`.
+pub fn stdin_fifo_path(seq: u64) -> String { format!("{seq}-stdin.fifo") }
+
 pub fn signal_path(seq: u64, signum: u32) -> String {
     format!("signal-{seq}-{signum}.txt")
 }

@@ -29,7 +29,7 @@ use v86_posix_wire::{
 };
 
 use crate::v86_posix_host::wasi::filesystem::{preopens, types as fs};
-use crate::v86_posix_host::exports::v86::posix::process::InputStream;
+use crate::v86_posix_host::exports::v86::posix::process::{InputStream, OutputStream};
 
 const DEFAULT_MAILBOX: &str = "/workspace/posix-mailbox";
 
@@ -222,6 +222,7 @@ impl Mailbox {
             response_exit_path(seq),
             response_exit_ready_path(seq),
             pid_path(seq),
+            v86_posix_wire::stdin_fifo_path(seq),
             format!("{seq}-stdout.dat"),
             format!("{seq}-stderr.dat"),
         ] {
@@ -260,6 +261,43 @@ pub fn open_capture_stream(seq: u64, which: &str) -> Result<InputStream, Mailbox
     let stream = file_desc
         .read_via_stream(0)
         .map_err(|e| MailboxError::Io(format!("read-via-stream {rel_path}: {e:?}")))?;
+    Ok(stream)
+}
+
+/// Phase 3b: open `<seq>-stdin.fifo` (created by the helper as a real
+/// POSIX FIFO before fork) for writing, return its
+/// `wasi:io/streams::output_stream` handle. The child's read-side open
+/// of the same FIFO is blocked waiting for a writer — this call
+/// unblocks it; from then on writes flow through the kernel pipe.
+///
+/// Closing the returned stream signals EOF to the child reader (single
+/// writer, last writer close → reader's `read()` returns 0). The
+/// consumer is `subprocess.communicate(input=...)`, which writes then
+/// closes self.stdin to match POSIX semantics.
+pub fn open_stdin_fifo(seq: u64) -> Result<OutputStream, MailboxError> {
+    let mailbox_path = std::env::var("V86_POSIX_MAILBOX_DIR")
+        .unwrap_or_else(|_| "/workspace/posix-mailbox".to_string());
+    let filename = format!("{seq}-stdin.fifo");
+    let (dir_desc, rel_path) = resolve_preopen(&mailbox_path, &filename)?;
+    // Open RDWR (not WRITE-only). Opening a FIFO with O_WRONLY blocks
+    // until a reader attaches; opening O_RDONLY blocks until a writer
+    // attaches; O_RDWR neither blocks. The child has its read-side open
+    // pending in the helper's subshell — without the RDWR trick the
+    // host and child deadlock waiting for each other's open to publish.
+    // Linux + macOS both allow O_RDWR on a FIFO; the write_via_stream
+    // below uses only the write half so it's semantically identical to
+    // a write-only open from the consumer's perspective.
+    let file_desc = dir_desc
+        .open_at(
+            fs::PathFlags::SYMLINK_FOLLOW,
+            &rel_path,
+            fs::OpenFlags::empty(),
+            fs::DescriptorFlags::READ | fs::DescriptorFlags::WRITE,
+        )
+        .map_err(|e| MailboxError::Io(format!("open fifo {rel_path}: {e:?}")))?;
+    let stream = file_desc
+        .write_via_stream(0)
+        .map_err(|e| MailboxError::Io(format!("write-via-stream {rel_path}: {e:?}")))?;
     Ok(stream)
 }
 
