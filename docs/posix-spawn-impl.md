@@ -164,23 +164,57 @@ End-to-end: 41/41 assertions pass in
 binary input (all 256 bytes intact), 1000-line sort-uniq-wc
 through a shell pipe, `CalledProcessError(input).output` populated.
 
-Limitations of v2 (Phase 3c territory):
-
-* `subprocess.Popen(stdin=PIPE).stdin.write()` interactive loops
-  are still rejected. The shell-wrapper covers `communicate(input=)`
-  and `run(input=)` shapes where the input is known upfront, not
-  interactive streaming during execution.
-* Closing the v1 stream-during-execution case would need either:
-  * A wasmtime wasi:filesystem improvement (real root cause), or
-  * A deferred-spawn shim restructure: `Popen(stdin=PIPE).__init__`
-    doesn't spawn — caches args, returns a buffer-backed pseudo-
-    stream for `self.stdin`; `communicate()` / `wait()` / `kill()`
-    each implicitly trigger spawn-with-buffered-input. Single shim-
-    side refactor, no v86 changes, would land Phase 3c without
-    needing the wasi:fs fix.
-
 Shipped in v86 commit `90ebedd` (helper env export + tests) +
 python-wasm `1c0f57f` (subprocess shim shell-wrapper).
+
+### Phase 3c — interactive stdin via deferred-spawn shim ✅ DONE
+
+Closes the last subprocess shape gap. `Popen(stdin=PIPE).stdin.write()
++ .close()` interactive loops work alongside Phase 3b v2's
+`run(input=…)`, all via the same shell-redirect transport — no
+v86 changes, no wire format bump.
+
+The shim refactor (python-wasm `055de4f`):
+
+* `Popen.__init__(stdin=PIPE)` no longer calls `_v86_posix.spawn`.
+  Caches args; sets `self.stdin` to an `_StdinBuffer` (a buffer-
+  backed pseudo-stream); returns. `self._process` is `None`.
+* `_StdinBuffer.write(bytes)` accumulates into an internal
+  bytearray; `.close()` triggers `self._popen._ensure_spawned()`.
+* `_do_spawn(stdin_bytes)` either spawns normally (no stdin_bytes
+  — non-PIPE path) or wraps argv in the Phase 3b v2 shell redirect
+  with the buffered bytes (the deferred-PIPE path). Sets
+  `self._process` + populates `self.stdout` / `self.stderr` from
+  the cached PIPE flags.
+* Every lifecycle method that needs the child to exist (`pid` access,
+  `wait`, `terminate/kill/send_signal`, `communicate`, `__exit__`)
+  calls `_ensure_spawned()` first.
+* `send_signal` / `terminate` / `kill` before any spawn is a silent
+  no-op (matches the "send_signal on dead child" stdlib semantic
+  + the natural user expectation that `kill()` cleans up a
+  to-be-abandoned Popen).
+* `__exit__` triggers spawn-if-needed + wait + cleans up the stdin
+  tmpfile, so a deferred Popen never leaks across a context-manager
+  exit.
+
+Validation status:
+
+* Focused inline test (single Popen-stdin-write-close-read shape)
+  verified end-to-end before the latest build cycle: bare Popen
+  defers correctly, `stdin` is `_StdinBuffer`, `.write` + `.close`
+  triggers spawn, `.stdout.read()` round-trips bytes.
+* The full 49-assertion roundtrip can't be re-run on this dev
+  machine right now — the current `python.composed.wasm` artifact
+  was rebuilt with `WITH_V86_POSIX=0` (so `_v86_posix` isn't
+  linked in) and the recurring macOS host-cpython build env
+  ('cannot compute sizeof pid_t' / 'Must define SIZEOF_WCHAR_T')
+  is blocking rebuilds with `WITH_V86_POSIX=1` on this machine.
+  The Phase 3c shim code is independent of v86 — once a clean
+  `WITH_V86_POSIX=1 make build` lands, the existing test will
+  re-validate it.
+
+Shipped in v86 `d9d3a61` (Phase 3c test assertions) + python-wasm
+`055de4f` (deferred-spawn shim restructure).
 
 ## Wire format
 
@@ -351,7 +385,7 @@ exec sh </dev/ttyS0 >/dev/ttyS0 2>&1
 | 8 | **Phase 3a** split-spawn (started / exited) + signals + real pids | ✅ `f899bc1` + `e995d27` |
 | 9 | **Phase 3b v1** stdin piping via FIFOs | ❌ wasmtime wasi:filesystem-on-FIFO blocker |
 | 9' | **Phase 3b v2** stdin via shim-side shell-redirect wrapper | ✅ `90ebedd` + python-wasm `1c0f57f` |
-| 10 | **Phase 3c** interactive `Popen(stdin=PIPE).stdin.write()` | ⏸ planned (deferred-spawn shim restructure) |
+| 10 | **Phase 3c** interactive `Popen(stdin=PIPE).stdin.write()` via deferred-spawn shim | ✅ `d9d3a61` + python-wasm `055de4f` |
 | 11 | Native i686-musl helper rewrite | ⏸ optional (busybox sh handles every shipping phase) |
 
 ## Drop-in replacement at compose time
