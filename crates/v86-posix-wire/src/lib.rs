@@ -17,22 +17,29 @@
 //!
 //! ```text
 //! <mailbox>/
-//!     req-<seq>.txt           ← host writes
-//!     req-<seq>.txt.ready     ← rename target signalling completeness
-//!     resp-<seq>.txt          ← helper writes
-//!     resp-<seq>.txt.ready    ← rename target ditto
+//!     req-<seq>.txt                  ← host writes (spawn request)
+//!     req-<seq>.txt.ready            ← rename target signalling completeness
+//!     resp-<seq>-started.txt         ← helper writes (post-fork or spawn-fail)
+//!     resp-<seq>-started.txt.ready
+//!     resp-<seq>-exit.txt            ← helper writes (post-child-exit)
+//!     resp-<seq>-exit.txt.ready
+//!     <seq>-pid.txt                  ← helper writes, retains for signal dispatch
+//!     <seq>-stdout.dat               ← child stdout capture (if stdout=Piped)
+//!     <seq>-stderr.dat               ← child stderr capture (if stderr=Piped)
+//!     signal-<seq>-<signum>.txt      ← host writes (signal delivery marker)
+//!     signal-<seq>-<signum>.txt.ready
 //! ```
 //!
 //! Both sides write the payload file then `rename` to the `.ready`
 //! sibling. Polling readers `glob` for `*.ready` only, so they never
-//! see a partial frame. Once consumed, the reader removes the files.
+//! see a partial frame. The reader removes both files after consuming.
 //!
-//! ## Wire format (Phase 1 — line-oriented plaintext, v1)
+//! ## Wire format (v2 — plaintext)
 //!
 //! ### Request
 //!
 //! ```text
-//! V 1
+//! V 2
 //! SEQ 42
 //! PROG /bin/echo
 //! ARGC 3
@@ -42,33 +49,59 @@
 //! CWD /tmp                      (optional; omit line if inheriting)
 //! ENVC 1
 //! ENV PATH=/bin
-//! STDIN inherit                 (inherit | null — piped rejected in Phase 1)
+//! STDIN inherit                 (inherit | null — piped reserved for Phase 3b)
 //! STDOUT null
 //! STDERR inherit
 //! ```
 //!
-//! ### Response
+//! ### Started response (written post-fork or post-spawn-fail)
 //!
 //! ```text
-//! V 1
+//! V 2
 //! SEQ 42
-//! OUTCOME exited 0              (or:  signaled 9
-//!                                 or:  spawn-failed program-not-found The message…)
+//! STARTED 1234                  (PID inside the guest, > 0)
 //! ```
 //!
-//! Newlines are `\n`. Field values that could contain newlines (PROG, ARG,
-//! ENV value, …) must NOT be encoded with embedded newlines in v1 —
-//! callers that need them should fall back to Phase-2 bincode wire (TBD).
-//! Strings are otherwise raw bytes; busybox `read` handles spaces in
-//! values as long as the key is single-token and value runs to end-of-line.
+//! or:
+//!
+//! ```text
+//! V 2
+//! SEQ 42
+//! SPAWN-FAILED program-not-found The message
+//! ```
+//!
+//! ### Exit response (written post-child-exit; never written if the spawn
+//! itself failed — in that case only `started` carries `SPAWN-FAILED`)
+//!
+//! ```text
+//! V 2
+//! SEQ 42
+//! OUTCOME exited 0
+//! ```
+//!
+//! or:
+//!
+//! ```text
+//! V 2
+//! SEQ 42
+//! OUTCOME signaled 9
+//! ```
+//!
+//! ### Signal marker (host → helper, encoded entirely in the filename)
+//!
+//! `signal-<seq>-<signum>.txt.ready` — helper reads the seq + signum
+//! from the filename, looks up `<seq>-pid.txt`, sends the signal via
+//! `kill`, removes the marker. File contents are unused but a body of
+//! "V 2\nSEQ <seq>\nSIGNUM <signum>\n" is written for diagnostics +
+//! future format extensibility.
 
 // ---------------------------------------------------------------------------
 // Types — mirror v86:posix/process WIT 1:1 plus a wire version.
 // ---------------------------------------------------------------------------
 
 /// Wire-format version this build emits and accepts. Bump on a breaking
-/// change to either the request or response shape.
-pub const WIRE_VERSION: u16 = 1;
+/// change to any of the frame shapes.
+pub const WIRE_VERSION: u16 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnRequest {
@@ -86,22 +119,47 @@ pub struct SpawnRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StdioSpec {
     Inherit,
-    Piped, // Phase 2 only — Phase 1 rejects with InvalidArgument
+    /// **Reserved for Phase 3b.** Helper currently rejects stdin=Piped
+    /// (needs FIFO-backed stdin streaming + lifetime management). stdout
+    /// and stderr Piped work (Phase 2: capture-only).
+    Piped,
     Null,
 }
 
+/// Carries the post-fork (or post-spawn-fail) report from the helper.
+/// Written to `resp-<seq>-started.txt.ready`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SpawnResponse {
+pub struct SpawnStartedResponse {
     pub version: u16,
     pub seq: u64,
-    pub outcome: SpawnOutcome,
+    pub outcome: SpawnStartOutcome,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SpawnOutcome {
+pub enum SpawnStartOutcome {
+    /// Child forked and is running (or has run + finished, but exists
+    /// in the kernel's process table long enough for `wait` to retrieve
+    /// status). Helper writes a corresponding exit response when the
+    /// child terminates.
+    Started { pid: u32 },
+    /// The helper rejected the request *before* fork — no child was
+    /// created. No exit response will follow.
+    SpawnFailed { kind: SpawnFailKind, message: String },
+}
+
+/// Carries the post-child-exit report from the helper. Written to
+/// `resp-<seq>-exit.txt.ready` only after a successful `Started`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnExitedResponse {
+    pub version: u16,
+    pub seq: u64,
+    pub outcome: ExitOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExitOutcome {
     Exited { code: i32 },
     Signaled { signum: u32 },
-    SpawnFailed { kind: SpawnFailKind, message: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +168,15 @@ pub enum SpawnFailKind {
     ExecFailed,
     InvalidArgument,
     Other,
+}
+
+/// Host → helper signal-delivery marker. Encoded entirely in the
+/// filename plus a small diagnostic body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignalRequest {
+    pub version: u16,
+    pub seq: u64,
+    pub signum: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -169,7 +236,7 @@ impl SpawnRequest {
                 "V" => version = Some(rest.parse().map_err(|_| DecodeError::BadField("V"))?),
                 "SEQ" => seq = Some(rest.parse().map_err(|_| DecodeError::BadField("SEQ"))?),
                 "PROG" => program = Some(rest.to_string()),
-                "ARGC" => {} // advisory only; we count ARGs as we see them
+                "ARGC" => {}
                 "ARG" => args.push(rest.to_string()),
                 "CWD" => cwd = Some(rest.to_string()),
                 "ENVC" => {}
@@ -183,7 +250,7 @@ impl SpawnRequest {
                 "STDIN" => stdin = Some(parse_stdio(rest)?),
                 "STDOUT" => stdout = Some(parse_stdio(rest)?),
                 "STDERR" => stderr = Some(parse_stdio(rest)?),
-                _ => {} // forward-compat: ignore unknown keys
+                _ => {}
             }
         }
 
@@ -205,26 +272,16 @@ impl SpawnRequest {
     }
 }
 
-impl SpawnResponse {
+impl SpawnStartedResponse {
     pub fn encode(&self) -> String {
-        let mut out = String::new();
-        out.push_str(&format!("V {}\n", self.version));
-        out.push_str(&format!("SEQ {}\n", self.seq));
+        let mut out = format!("V {}\nSEQ {}\n", self.version, self.seq);
         match &self.outcome {
-            SpawnOutcome::Exited { code } => {
-                out.push_str(&format!("OUTCOME exited {code}\n"));
+            SpawnStartOutcome::Started { pid } => {
+                out.push_str(&format!("STARTED {pid}\n"));
             }
-            SpawnOutcome::Signaled { signum } => {
-                out.push_str(&format!("OUTCOME signaled {signum}\n"));
-            }
-            SpawnOutcome::SpawnFailed { kind, message } => {
-                let k = match kind {
-                    SpawnFailKind::ProgramNotFound => "program-not-found",
-                    SpawnFailKind::ExecFailed => "exec-failed",
-                    SpawnFailKind::InvalidArgument => "invalid-argument",
-                    SpawnFailKind::Other => "other",
-                };
-                out.push_str(&format!("OUTCOME spawn-failed {k} {message}\n"));
+            SpawnStartOutcome::SpawnFailed { kind, message } => {
+                let k = fail_kind_name(*kind);
+                out.push_str(&format!("SPAWN-FAILED {k} {message}\n"));
             }
         }
         out
@@ -233,15 +290,20 @@ impl SpawnResponse {
     pub fn decode(text: &str) -> Result<Self, DecodeError> {
         let mut version: Option<u16> = None;
         let mut seq: Option<u64> = None;
-        let mut outcome: Option<SpawnOutcome> = None;
-
+        let mut outcome: Option<SpawnStartOutcome> = None;
         for line in text.lines() {
-            if line.is_empty() { continue; }
+            if line.is_empty() {
+                continue;
+            }
             let (key, rest) = split_kv(line);
             match key {
                 "V" => version = Some(rest.parse().map_err(|_| DecodeError::BadField("V"))?),
                 "SEQ" => seq = Some(rest.parse().map_err(|_| DecodeError::BadField("SEQ"))?),
-                "OUTCOME" => outcome = Some(parse_outcome(rest)?),
+                "STARTED" => {
+                    let pid: u32 = rest.parse().map_err(|_| DecodeError::BadField("STARTED"))?;
+                    outcome = Some(SpawnStartOutcome::Started { pid });
+                }
+                "SPAWN-FAILED" => outcome = Some(parse_spawn_failed(rest)?),
                 _ => {}
             }
         }
@@ -249,11 +311,71 @@ impl SpawnResponse {
         if version != WIRE_VERSION {
             return Err(DecodeError::WrongVersion { got: version, expected: WIRE_VERSION });
         }
-        Ok(SpawnResponse {
+        Ok(SpawnStartedResponse {
+            version,
+            seq: seq.ok_or(DecodeError::MissingField("SEQ"))?,
+            outcome: outcome.ok_or(DecodeError::MissingField("STARTED|SPAWN-FAILED"))?,
+        })
+    }
+}
+
+impl SpawnExitedResponse {
+    pub fn encode(&self) -> String {
+        let mut out = format!("V {}\nSEQ {}\n", self.version, self.seq);
+        match &self.outcome {
+            ExitOutcome::Exited { code } => {
+                out.push_str(&format!("OUTCOME exited {code}\n"));
+            }
+            ExitOutcome::Signaled { signum } => {
+                out.push_str(&format!("OUTCOME signaled {signum}\n"));
+            }
+        }
+        out
+    }
+
+    pub fn decode(text: &str) -> Result<Self, DecodeError> {
+        let mut version: Option<u16> = None;
+        let mut seq: Option<u64> = None;
+        let mut outcome: Option<ExitOutcome> = None;
+        for line in text.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            let (key, rest) = split_kv(line);
+            match key {
+                "V" => version = Some(rest.parse().map_err(|_| DecodeError::BadField("V"))?),
+                "SEQ" => seq = Some(rest.parse().map_err(|_| DecodeError::BadField("SEQ"))?),
+                "OUTCOME" => outcome = Some(parse_exit_outcome(rest)?),
+                _ => {}
+            }
+        }
+        let version = version.ok_or(DecodeError::MissingField("V"))?;
+        if version != WIRE_VERSION {
+            return Err(DecodeError::WrongVersion { got: version, expected: WIRE_VERSION });
+        }
+        Ok(SpawnExitedResponse {
             version,
             seq: seq.ok_or(DecodeError::MissingField("SEQ"))?,
             outcome: outcome.ok_or(DecodeError::MissingField("OUTCOME"))?,
         })
+    }
+}
+
+impl SignalRequest {
+    /// Render the diagnostic body of a signal marker file. Optional for
+    /// the helper to parse — the canonical seq+signum are in the
+    /// filename.
+    pub fn encode_body(&self) -> String {
+        format!("V {}\nSEQ {}\nSIGNUM {}\n", self.version, self.seq, self.signum)
+    }
+}
+
+fn fail_kind_name(k: SpawnFailKind) -> &'static str {
+    match k {
+        SpawnFailKind::ProgramNotFound => "program-not-found",
+        SpawnFailKind::ExecFailed => "exec-failed",
+        SpawnFailKind::InvalidArgument => "invalid-argument",
+        SpawnFailKind::Other => "other",
     }
 }
 
@@ -273,42 +395,38 @@ fn parse_stdio(s: &str) -> Result<StdioSpec, DecodeError> {
     }
 }
 
-fn parse_outcome(s: &str) -> Result<SpawnOutcome, DecodeError> {
-    let mut parts = s.splitn(3, ' ');
+fn parse_exit_outcome(s: &str) -> Result<ExitOutcome, DecodeError> {
+    let mut parts = s.splitn(2, ' ');
     let tag = parts.next().unwrap_or("");
+    let val = parts.next().ok_or(DecodeError::BadField("OUTCOME"))?;
     match tag {
-        "exited" => {
-            let code: i32 = parts.next().ok_or(DecodeError::BadField("OUTCOME"))?
-                .parse().map_err(|_| DecodeError::BadField("OUTCOME"))?;
-            Ok(SpawnOutcome::Exited { code })
-        }
-        "signaled" => {
-            let signum: u32 = parts.next().ok_or(DecodeError::BadField("OUTCOME"))?
-                .parse().map_err(|_| DecodeError::BadField("OUTCOME"))?;
-            Ok(SpawnOutcome::Signaled { signum })
-        }
-        "spawn-failed" => {
-            let kind = match parts.next().unwrap_or("") {
-                "program-not-found" => SpawnFailKind::ProgramNotFound,
-                "exec-failed" => SpawnFailKind::ExecFailed,
-                "invalid-argument" => SpawnFailKind::InvalidArgument,
-                "other" => SpawnFailKind::Other,
-                _ => return Err(DecodeError::BadField("OUTCOME")),
-            };
-            let message = parts.next().unwrap_or("").to_string();
-            Ok(SpawnOutcome::SpawnFailed { kind, message })
-        }
+        "exited" => Ok(ExitOutcome::Exited {
+            code: val.parse().map_err(|_| DecodeError::BadField("OUTCOME"))?,
+        }),
+        "signaled" => Ok(ExitOutcome::Signaled {
+            signum: val.parse().map_err(|_| DecodeError::BadField("OUTCOME"))?,
+        }),
         _ => Err(DecodeError::BadField("OUTCOME")),
     }
 }
 
+fn parse_spawn_failed(s: &str) -> Result<SpawnStartOutcome, DecodeError> {
+    let mut parts = s.splitn(2, ' ');
+    let kind = match parts.next().unwrap_or("") {
+        "program-not-found" => SpawnFailKind::ProgramNotFound,
+        "exec-failed" => SpawnFailKind::ExecFailed,
+        "invalid-argument" => SpawnFailKind::InvalidArgument,
+        "other" => SpawnFailKind::Other,
+        _ => return Err(DecodeError::BadField("SPAWN-FAILED")),
+    };
+    let message = parts.next().unwrap_or("").to_string();
+    Ok(SpawnStartOutcome::SpawnFailed { kind, message })
+}
+
 #[derive(Debug)]
 pub enum DecodeError {
-    /// A required field was missing.
     MissingField(&'static str),
-    /// A field was present but unparseable.
     BadField(&'static str),
-    /// Frame's `V` line didn't match this build's [`WIRE_VERSION`].
     WrongVersion { got: u16, expected: u16 },
 }
 
@@ -331,8 +449,21 @@ impl std::error::Error for DecodeError {}
 
 pub fn request_path(seq: u64) -> String { format!("req-{seq}.txt") }
 pub fn request_ready_path(seq: u64) -> String { format!("req-{seq}.txt.ready") }
-pub fn response_path(seq: u64) -> String { format!("resp-{seq}.txt") }
-pub fn response_ready_path(seq: u64) -> String { format!("resp-{seq}.txt.ready") }
+
+pub fn response_started_path(seq: u64) -> String { format!("resp-{seq}-started.txt") }
+pub fn response_started_ready_path(seq: u64) -> String { format!("resp-{seq}-started.txt.ready") }
+
+pub fn response_exit_path(seq: u64) -> String { format!("resp-{seq}-exit.txt") }
+pub fn response_exit_ready_path(seq: u64) -> String { format!("resp-{seq}-exit.txt.ready") }
+
+pub fn pid_path(seq: u64) -> String { format!("{seq}-pid.txt") }
+
+pub fn signal_path(seq: u64, signum: u32) -> String {
+    format!("signal-{seq}-{signum}.txt")
+}
+pub fn signal_ready_path(seq: u64, signum: u32) -> String {
+    format!("signal-{seq}-{signum}.txt.ready")
+}
 
 #[cfg(test)]
 mod tests {
@@ -357,29 +488,45 @@ mod tests {
     }
 
     #[test]
-    fn response_roundtrips() {
-        for outcome in [
-            SpawnOutcome::Exited { code: 0 },
-            SpawnOutcome::Exited { code: 137 },
-            SpawnOutcome::Signaled { signum: 9 },
-            SpawnOutcome::SpawnFailed {
+    fn started_response_roundtrips() {
+        for o in [
+            SpawnStartOutcome::Started { pid: 1234 },
+            SpawnStartOutcome::SpawnFailed {
                 kind: SpawnFailKind::ProgramNotFound,
                 message: "execve(/bogus): ENOENT".into(),
             },
         ] {
-            let resp = SpawnResponse {
+            let r = SpawnStartedResponse {
                 version: WIRE_VERSION,
                 seq: 7,
-                outcome: outcome.clone(),
+                outcome: o.clone(),
             };
-            let text = resp.encode();
-            let decoded = SpawnResponse::decode(&text).unwrap();
-            assert_eq!(resp, decoded);
+            let text = r.encode();
+            let decoded = SpawnStartedResponse::decode(&text).unwrap();
+            assert_eq!(r, decoded);
         }
     }
 
     #[test]
-    fn wrong_version_rejected() {
+    fn exited_response_roundtrips() {
+        for o in [
+            ExitOutcome::Exited { code: 0 },
+            ExitOutcome::Exited { code: 137 },
+            ExitOutcome::Signaled { signum: 9 },
+        ] {
+            let r = SpawnExitedResponse {
+                version: WIRE_VERSION,
+                seq: 7,
+                outcome: o.clone(),
+            };
+            let text = r.encode();
+            let decoded = SpawnExitedResponse::decode(&text).unwrap();
+            assert_eq!(r, decoded);
+        }
+    }
+
+    #[test]
+    fn wrong_version_rejected_request() {
         let req = SpawnRequest {
             version: WIRE_VERSION + 99,
             seq: 1,
@@ -397,25 +544,18 @@ mod tests {
     }
 
     #[test]
-    fn shell_helper_can_grep_outcome() {
-        // Shape sanity — a busybox shell helper reads `OUTCOME` with
-        // `read tag rest` after grepping for the prefix. Verify the
-        // encoded form is single-line per outcome.
-        let resp = SpawnResponse {
-            version: WIRE_VERSION,
-            seq: 1,
-            outcome: SpawnOutcome::Exited { code: 0 },
-        };
-        let text = resp.encode();
-        let outcome_lines: Vec<_> = text.lines().filter(|l| l.starts_with("OUTCOME ")).collect();
-        assert_eq!(outcome_lines.len(), 1);
+    fn filenames_use_split_response_suffixes() {
+        assert_eq!(request_ready_path(42),         "req-42.txt.ready");
+        assert_eq!(response_started_ready_path(42), "resp-42-started.txt.ready");
+        assert_eq!(response_exit_ready_path(42),    "resp-42-exit.txt.ready");
+        assert_eq!(pid_path(42),                    "42-pid.txt");
+        assert_eq!(signal_ready_path(42, 15),       "signal-42-15.txt.ready");
     }
 
     #[test]
-    fn filenames_use_txt_suffix() {
-        assert_eq!(request_path(42), "req-42.txt");
-        assert_eq!(request_ready_path(42), "req-42.txt.ready");
-        assert_eq!(response_path(42), "resp-42.txt");
-        assert_eq!(response_ready_path(42), "resp-42.txt.ready");
+    fn signal_request_body() {
+        let s = SignalRequest { version: WIRE_VERSION, seq: 7, signum: 15 };
+        assert!(s.encode_body().contains("SEQ 7"));
+        assert!(s.encode_body().contains("SIGNUM 15"));
     }
 }

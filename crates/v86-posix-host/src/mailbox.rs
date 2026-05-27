@@ -1,72 +1,72 @@
-//! File-mailbox client for the in-guest posix-helper.
+//! File-mailbox client for the in-guest posix-helper (wire v2,
+//! split-spawn).
 //!
 //! Per [`~/git/v86/docs/posix-spawn-impl.md`] the protocol is:
 //!
 //! 1. Host allocates a monotonic `seq`.
-//! 2. Host writes `req-<seq>.bin` (bincode), fsyncs, renames to
-//!    `req-<seq>.bin.ready`.
-//! 3. Helper enumerates `req-*.bin.ready`, processes each, writes
-//!    `resp-<seq>.bin`, fsyncs, renames to `resp-<seq>.bin.ready`.
-//! 4. Host polls `resp-<seq>.bin.ready`, parses, removes both files.
+//! 2. Host writes `req-<seq>.txt` then renames to `req-<seq>.txt.ready`.
+//! 3. Helper forks the child in the background, writes `resp-<seq>-pid.txt`,
+//!    writes `resp-<seq>-started.txt.ready` (carries the guest pid, or
+//!    `SPAWN-FAILED` if the request was rejected pre-fork).
+//! 4. Host reads `resp-<seq>-started.txt.ready`, returns the Process to
+//!    the caller. *Spawn is now non-blocking from the caller's POV.*
+//! 5. When the child terminates, helper writes
+//!    `resp-<seq>-exit.txt.ready` (`OUTCOME exited <code>` or
+//!    `OUTCOME signaled <signum>`).
+//! 6. Host's `wait` / `try_wait` poll for the exit response and clean
+//!    up the seq's files.
 //!
-//! In Phase 1 the helper waits for the child to exit before writing the
-//! response, so the host's `send_and_wait` is a single round-trip. Phase 2
-//! splits this into spawn-ack + exit-status frames.
+//! Signal dispatch is a sibling marker file:
+//! `signal-<seq>-<signum>.txt.ready` — host writes, helper consumes.
 
 use std::time::{Duration, Instant};
 
 use v86_posix_wire::{
-    request_path, request_ready_path, response_path, response_ready_path,
-    SpawnRequest, SpawnResponse,
+    pid_path, request_path, request_ready_path, response_exit_path,
+    response_exit_ready_path, response_started_path, response_started_ready_path,
+    signal_path, signal_ready_path, SignalRequest, SpawnExitedResponse, ExitOutcome,
+    SpawnRequest, SpawnStartedResponse,
 };
 
 use crate::v86_posix_host::wasi::filesystem::{preopens, types as fs};
 use crate::v86_posix_host::exports::v86::posix::process::InputStream;
 
-/// Path the host sees the mailbox at (a preopen of the same dir the v86
-/// guest sees as `/workspace/posix-mailbox` via virtiofs). Configurable via
-/// `V86_POSIX_MAILBOX_DIR` for tests / non-default mounts.
 const DEFAULT_MAILBOX: &str = "/workspace/posix-mailbox";
 
-/// Helper-response timeout. If `resp-<seq>.bin.ready` doesn't appear in
-/// this much wall-clock time we give up on the helper. Generous default
-/// to cover slow processes (`make`, etc.) running in the guest; spawn
-/// callers can override via `V86_POSIX_HELPER_TIMEOUT_MS`.
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Helper-response timeout for the *started* response. Phase 3a spawns
+/// are non-blocking from the caller's POV: this just covers the helper's
+/// poll-and-fork latency, which is sub-second in practice.
+const DEFAULT_STARTED_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Initial poll interval; doubles up to `MAX_POLL_INTERVAL` for slow
-/// processes (so we're not burning CPU when the helper is busy).
+/// `wait` deadline. Long enough to accommodate slow children — `make`,
+/// shell scripts, … — but bounded so a wedged helper doesn't hang the
+/// caller forever. Override per-deployment via `V86_POSIX_WAIT_TIMEOUT_MS`.
+const DEFAULT_WAIT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
 const INITIAL_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
-/// Mailbox client. Cheap to construct; mostly just remembers the dir path.
 pub struct Mailbox {
     dir: std::path::PathBuf,
-    timeout: Duration,
+    started_timeout: Duration,
+    wait_timeout: Duration,
 }
 
 #[derive(Debug)]
 pub enum MailboxError {
-    /// `resp-<seq>.bin.ready` never appeared within the timeout. Most
-    /// likely cause: the in-guest helper isn't running, or has wedged.
     HelperUnresponsive,
-    /// Any filesystem error reading/writing the mailbox.
     Io(String),
-    /// Helper wrote a response file but its contents don't decode.
     Decode(String),
 }
 
 impl Mailbox {
-    /// Construct using the default mailbox path (honoring env-var overrides).
-    /// Fails if the mailbox dir isn't a preopen we can resolve.
     pub fn default_for_component() -> Result<Self, MailboxError> {
         let dir = std::env::var("V86_POSIX_MAILBOX_DIR")
             .unwrap_or_else(|_| DEFAULT_MAILBOX.into());
-        let timeout = std::env::var("V86_POSIX_HELPER_TIMEOUT_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .map(Duration::from_millis)
-            .unwrap_or(DEFAULT_TIMEOUT);
+        let started_timeout = env_duration("V86_POSIX_HELPER_TIMEOUT_MS")
+            .unwrap_or(DEFAULT_STARTED_TIMEOUT);
+        let wait_timeout = env_duration("V86_POSIX_WAIT_TIMEOUT_MS")
+            .unwrap_or(DEFAULT_WAIT_TIMEOUT);
         let path = std::path::PathBuf::from(dir);
         if !path.exists() {
             return Err(MailboxError::Io(format!(
@@ -74,13 +74,11 @@ impl Mailbox {
                 path.display()
             )));
         }
-        Ok(Mailbox { dir: path, timeout })
+        Ok(Mailbox { dir: path, started_timeout, wait_timeout })
     }
 
-    /// Allocate the next monotonic seq for this mailbox. Reads the
-    /// `next-seq` hint file, increments, writes back. Best-effort: if
-    /// reading fails we start from the wall-clock nanoseconds so two
-    /// callers racing don't collide trivially.
+    /// Monotonic seq. Best-effort: collisions are mitigated by starting
+    /// from wall-clock-nanos when the hint file is unreadable.
     pub fn next_seq(&self) -> Result<u64, std::io::Error> {
         let seq_path = self.dir.join("next-seq");
         let current = std::fs::read_to_string(&seq_path)
@@ -93,62 +91,114 @@ impl Mailbox {
                     .unwrap_or(1)
             });
         let next = current.wrapping_add(1);
-        // Atomic-ish replace: write to .tmp, rename. A racing reader
-        // sees either the old or the new value, never a torn write.
         let tmp_path = self.dir.join("next-seq.tmp");
         std::fs::write(&tmp_path, next.to_string())?;
         std::fs::rename(&tmp_path, &seq_path)?;
         Ok(current)
     }
 
-    /// Write the request, poll for the response. One round-trip; in
-    /// Phase 1 the helper writes the response only after the child has
-    /// exited, so the returned `SpawnResponse.outcome` is terminal.
-    pub fn send_and_wait(
+    /// Phase 3a `spawn`: write request, poll for the *started* response.
+    /// Returns when the helper has forked the child (or rejected the
+    /// request pre-fork).
+    pub fn send_and_await_started(
         &self,
         req: SpawnRequest,
-    ) -> Result<SpawnResponse, MailboxError> {
+    ) -> Result<SpawnStartedResponse, MailboxError> {
         let seq = req.seq;
         let text = req.encode();
-
         let inflight = self.dir.join(request_path(seq));
         let ready = self.dir.join(request_ready_path(seq));
         std::fs::write(&inflight, text.as_bytes())
             .map_err(|e| MailboxError::Io(format!("write req: {e}")))?;
-        // wasi:filesystem doesn't expose fsync; the rename below is the
-        // sync point a virtiofs server fences against.
         std::fs::rename(&inflight, &ready)
             .map_err(|e| MailboxError::Io(format!("rename req: {e}")))?;
-
-        let resp = self.poll_response(seq)?;
-
-        // Clean up our request + the response files. Best-effort; a
-        // failure here doesn't invalidate the response we already
-        // decoded, and the helper might clean up too, so ignore.
-        let _ = std::fs::remove_file(self.dir.join(request_ready_path(seq)));
-        let _ = std::fs::remove_file(self.dir.join(response_ready_path(seq)));
-        let _ = std::fs::remove_file(self.dir.join(response_path(seq)));
-
-        Ok(resp)
+        self.poll_started(seq)
     }
 
-    fn poll_response(&self, seq: u64) -> Result<SpawnResponse, MailboxError> {
-        let ready = self.dir.join(response_ready_path(seq));
-        let deadline = Instant::now() + self.timeout;
+    /// Blocking poll for the exit response of a previously-started spawn.
+    ///
+    /// Important: does NOT clean up the seq's mailbox files. Capture
+    /// streams (`take_stdout` / `take_stderr`) are opened *after* wait
+    /// completes — cleaning here would race the open. `PosixProcess::drop`
+    /// does the cleanup once the consumer is done with the streams.
+    pub fn wait_for_exit(&self, seq: u64) -> Result<ExitOutcome, MailboxError> {
+        let ready = self.dir.join(response_exit_ready_path(seq));
+        let deadline = Instant::now() + self.wait_timeout;
         let mut interval = INITIAL_POLL_INTERVAL;
+        loop {
+            if let Some(outcome) = self.try_read_exit_at(&ready, seq)? {
+                return Ok(outcome);
+            }
+            if Instant::now() >= deadline {
+                return Err(MailboxError::HelperUnresponsive);
+            }
+            std::thread::sleep(interval);
+            interval = (interval * 2).min(MAX_POLL_INTERVAL);
+        }
+    }
 
+    /// Non-blocking variant of `wait_for_exit`. Returns `Ok(None)` if the
+    /// child is still running (no exit response yet). Same no-cleanup
+    /// contract as `wait_for_exit`.
+    pub fn try_read_exit(&self, seq: u64) -> Result<Option<ExitOutcome>, MailboxError> {
+        let ready = self.dir.join(response_exit_ready_path(seq));
+        self.try_read_exit_at(&ready, seq)
+    }
+
+    fn try_read_exit_at(
+        &self,
+        ready: &std::path::Path,
+        seq: u64,
+    ) -> Result<Option<ExitOutcome>, MailboxError> {
+        if !ready.exists() {
+            return Ok(None);
+        }
+        let text = std::fs::read_to_string(ready)
+            .map_err(|e| MailboxError::Io(format!("read exit: {e}")))?;
+        let resp = SpawnExitedResponse::decode(&text)
+            .map_err(|e| MailboxError::Decode(e.to_string()))?;
+        if resp.seq != seq {
+            return Err(MailboxError::Decode(format!(
+                "exit seq mismatch: requested {seq}, helper returned {}",
+                resp.seq
+            )));
+        }
+        Ok(Some(resp.outcome))
+    }
+
+    /// Write a signal marker the helper will pick up in its main loop.
+    pub fn send_signal(&self, req: &SignalRequest) -> Result<(), MailboxError> {
+        let body = req.encode_body();
+        let inflight = self.dir.join(signal_path(req.seq, req.signum));
+        let ready = self.dir.join(signal_ready_path(req.seq, req.signum));
+        std::fs::write(&inflight, body.as_bytes())
+            .map_err(|e| MailboxError::Io(format!("write signal: {e}")))?;
+        std::fs::rename(&inflight, &ready)
+            .map_err(|e| MailboxError::Io(format!("rename signal: {e}")))?;
+        Ok(())
+    }
+
+    fn poll_started(&self, seq: u64) -> Result<SpawnStartedResponse, MailboxError> {
+        let ready = self.dir.join(response_started_ready_path(seq));
+        let deadline = Instant::now() + self.started_timeout;
+        let mut interval = INITIAL_POLL_INTERVAL;
         loop {
             if ready.exists() {
                 let text = std::fs::read_to_string(&ready)
-                    .map_err(|e| MailboxError::Io(format!("read resp: {e}")))?;
-                let resp = SpawnResponse::decode(&text)
+                    .map_err(|e| MailboxError::Io(format!("read started: {e}")))?;
+                let resp = SpawnStartedResponse::decode(&text)
                     .map_err(|e| MailboxError::Decode(e.to_string()))?;
                 if resp.seq != seq {
                     return Err(MailboxError::Decode(format!(
-                        "seq mismatch: requested {seq}, helper returned {}",
+                        "started seq mismatch: requested {seq}, helper returned {}",
                         resp.seq
                     )));
                 }
+                // Started response consumed — remove just it; exit
+                // response will arrive separately + clean up the rest.
+                let _ = std::fs::remove_file(self.dir.join(response_started_path(seq)));
+                let _ = std::fs::remove_file(&ready);
+                let _ = std::fs::remove_file(self.dir.join(request_ready_path(seq)));
                 return Ok(resp);
             }
             if Instant::now() >= deadline {
@@ -158,38 +208,47 @@ impl Mailbox {
             interval = (interval * 2).min(MAX_POLL_INTERVAL);
         }
     }
+
+    /// Best-effort cleanup of every mailbox file for a given seq.
+    /// Called from `wait_for_exit` (after reading the exit response)
+    /// and from `PosixProcess::drop` (defensive). Failures are silent —
+    /// the helper may already have cleaned up too.
+    pub fn cleanup_for_seq(&self, seq: u64) -> std::io::Result<()> {
+        for name in [
+            request_path(seq),
+            request_ready_path(seq),
+            response_started_path(seq),
+            response_started_ready_path(seq),
+            response_exit_path(seq),
+            response_exit_ready_path(seq),
+            pid_path(seq),
+            format!("{seq}-stdout.dat"),
+            format!("{seq}-stderr.dat"),
+        ] {
+            let _ = std::fs::remove_file(self.dir.join(name));
+        }
+        Ok(())
+    }
+}
+
+fn env_duration(var: &str) -> Option<Duration> {
+    std::env::var(var)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_millis)
 }
 
 // ---------------------------------------------------------------------------
-// Phase 2: open a captured-stdio file as a wasi:io/streams input-stream so
-// the consumer can read it as if it were a pipe.
-//
-// The helper writes child-process stdout to `<seq>-stdout.dat` and stderr to
-// `<seq>-stderr.dat` in the mailbox dir (when StdioSpec::Piped was set on
-// that fd). After the spawn response arrives the file is fully written, so
-// we just open it via wasi:filesystem and convert to a stream — same shape
-// stdlib `subprocess.run(..., capture_output=True)` expects from .stdout /
-// .stderr accessors via .communicate().
-//
-// Streaming-during-execution is a Phase 3 concern; that needs the
-// spawn-start / wait split because the consumer wants to call read() while
-// the child is still running.
+// Phase 2: open a captured-stdio file as a wasi:io/streams input-stream.
+// Unchanged from Phase 2 — the child has exited (cached_status is set in
+// the caller before we get here) so the file is fully written.
 // ---------------------------------------------------------------------------
 
-/// Open `<seq>-<which>.dat` (e.g. `<seq>-stdout.dat`) in the mailbox dir
-/// and return its wasi:io/streams input-stream. Returns
-/// `MailboxError::Io` if the file is missing (likely: helper didn't write
-/// it — earlier protocol failure) or unreadable.
 pub fn open_capture_stream(seq: u64, which: &str) -> Result<InputStream, MailboxError> {
     let mailbox_path = std::env::var("V86_POSIX_MAILBOX_DIR")
         .unwrap_or_else(|_| "/workspace/posix-mailbox".to_string());
     let filename = format!("{seq}-{which}.dat");
-
-    // wasi:filesystem requires us to start from a preopened directory and
-    // open relative paths from there. Find the preopen whose absolute
-    // path is a prefix of the mailbox dir.
     let (dir_desc, rel_path) = resolve_preopen(&mailbox_path, &filename)?;
-
     let file_desc = dir_desc
         .open_at(
             fs::PathFlags::SYMLINK_FOLLOW,
@@ -198,19 +257,12 @@ pub fn open_capture_stream(seq: u64, which: &str) -> Result<InputStream, Mailbox
             fs::DescriptorFlags::READ,
         )
         .map_err(|e| MailboxError::Io(format!("open {rel_path}: {e:?}")))?;
-
-    // read-via-stream takes self by-borrow and returns own<input-stream>;
-    // the underlying file stays open for the stream's lifetime regardless
-    // of the descriptor being dropped after this call returns.
     let stream = file_desc
         .read_via_stream(0)
         .map_err(|e| MailboxError::Io(format!("read-via-stream {rel_path}: {e:?}")))?;
     Ok(stream)
 }
 
-/// Walk the component's wasi:filesystem preopens, find the one whose
-/// path is a prefix of `mailbox_abs`, return `(descriptor, relative)`
-/// where `relative` is the path under that preopen.
 fn resolve_preopen(
     mailbox_abs: &str,
     leaf: &str,
@@ -218,9 +270,6 @@ fn resolve_preopen(
     let want = format!("{mailbox_abs}/{leaf}");
     let mut best: Option<(fs::Descriptor, String, usize)> = None;
     for (desc, prefix) in preopens::get_directories() {
-        // Both the preopen's prefix and the path we want are component-
-        // model strings — exact prefix match with a trailing '/' boundary
-        // to avoid e.g. /workspace matching /workspace2.
         let pfx_slash = if prefix.ends_with('/') {
             prefix.clone()
         } else {

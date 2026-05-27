@@ -213,15 +213,72 @@ except subprocess.CalledProcessError as e:
     expect('CalledProcessError.returncode', e.returncode, 3)
     expect('CalledProcessError.output',     e.output,     b'partial\\n')
 
-# 16) stdin=PIPE still rejected with InvalidArgument (Phase 3 territory)
+# 16) stdin=PIPE still rejected with InvalidArgument (Phase 3b territory)
 try:
     subprocess.run(['/bin/cat'], input=b'hi', capture_output=True)
     print('stdin=PIPE: FAIL — accepted, should be rejected'); failures += 1
 except OSError as e:
     if e.errno == errno.EINVAL:
-        print('stdin=PIPE → OSError(EINVAL): OK (Phase 3 deferral surfaced)')
+        print('stdin=PIPE → OSError(EINVAL): OK (Phase 3b deferral surfaced)')
     else:
         print(f'stdin=PIPE: FAIL — errno {e.errno}'); failures += 1
+
+# ============================================================
+# Phase 3a: split-spawn — real pids + signal delivery while running
+# ============================================================
+
+# 17) Popen.pid is now a real positive integer (was: a placeholder
+# seq number in Phase 1+2). Long-running child so we can also signal it.
+import time
+p = subprocess.Popen(['/bin/sh', '-c', 'sleep 5'])
+expect('Popen.pid > 0', p.pid > 0, True)
+# Confirm the pid is actually live — try_wait should report 'still running'
+# right after spawn since the child sleeps for 5s.
+expect('Popen.poll() is None while sleeping', p.poll(), None)
+
+# 18) terminate sends SIGTERM, child exits with returncode = -15
+p.terminate()
+rc = p.wait()
+expect('Popen.terminate() -> rc = -SIGTERM', rc, -15)
+
+# 19) kill sends SIGKILL, child exits with returncode = -9
+p = subprocess.Popen(['/bin/sh', '-c', 'sleep 5'])
+p.kill()
+rc = p.wait()
+expect('Popen.kill() -> rc = -SIGKILL', rc, -9)
+
+# 20) send_signal lets the caller pick which signal — SIGUSR1 (10 on
+# macOS, 16 on Linux — pick a signal the OS definitely supports).
+# Use SIGTERM (15) again to avoid that portability question.
+p = subprocess.Popen(['/bin/sh', '-c', 'sleep 5'])
+p.send_signal(15)
+rc = p.wait()
+expect('Popen.send_signal(15) -> rc = -15', rc, -15)
+
+# 21) send_signal on an already-dead process is a silent no-op
+# (subprocess.send_signal stdlib semantics).
+p = subprocess.Popen([TRUE])
+p.wait()                                # child exits cleanly
+try:
+    p.send_signal(15)                   # should NOT raise
+    print('send_signal on dead child  : OK (silent no-op)')
+except Exception as e:
+    print(f'send_signal on dead child  : FAIL — raised {type(e).__name__}: {e}')
+    failures += 1
+
+# 22) Multiple in-flight spawns run in parallel — helper backgrounds each
+# spawn handler so two long-running children should coexist. Time how
+# long two-overlapping 1s sleeps take; should be ~1s, not ~2s.
+t0 = time.monotonic()
+p1 = subprocess.Popen(['/bin/sh', '-c', 'sleep 1'])
+p2 = subprocess.Popen(['/bin/sh', '-c', 'sleep 1'])
+p1.wait(); p2.wait()
+elapsed = time.monotonic() - t0
+if elapsed < 1.7:                       # generous bound vs the 2s serial baseline
+    print(f'parallel sleeps             : OK ({elapsed:.2f}s, < 1.7s)')
+else:
+    print(f'parallel sleeps             : FAIL — took {elapsed:.2f}s, expected < 1.7s')
+    failures += 1
 
 print()
 print(f'{failures} failure(s)')
