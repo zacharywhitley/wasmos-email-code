@@ -22,16 +22,20 @@ Output: `target/wasm32-wasip2/release/v86_posix_host.wasm` (~220 KB).
 Validates as a wasi-p2 component; exports `v86:posix/process@0.1.0`
 verbatim from [`../../wit/posix.wit`](../../wit/posix.wit).
 
-## Status: Phase 1 + Phase 2 shipped
+## Status: Phase 1 + 2 + 3a shipped
 
 * **Phase 1** — `spawn` + `wait`, INHERIT / NULL stdio.
 * **Phase 2** — `stdout` / `stderr` = PIPE returns real `wasi:io/streams`
   handles. `subprocess.run([...], capture_output=True).stdout` returns
-  the child's bytes verbatim. Capture-only — child runs to completion
-  before the stream is handed to the caller. Full streaming-during-
-  execution + `stdin=PIPE` + signals are Phase 3.
+  the child's bytes verbatim.
+* **Phase 3a** — split-spawn responses (started + exited), real guest
+  pids, signal delivery via marker files, multiple in-flight spawns
+  run in parallel. `Popen.pid` / `terminate()` / `kill()` /
+  `send_signal()` actually do something now.
+* **Phase 3b** — `stdin=PIPE` via FIFOs ⏸ (returns `OSError(EINVAL)`
+  with a Phase-3b-deferral message today).
 
-Both ends of the Phase 1 + 2 protocols exist:
+Both ends of the protocol exist:
 
 * **Host** — this crate. Builds clean for `wasm32-wasip2`, validates,
   exports `v86:posix/process@0.1.0`.
@@ -75,20 +79,19 @@ V86_POSIX_COMPONENT_WASM=~/git/v86/target/wasm32-wasip2/release/v86_posix_host.w
 
 ### What's still pending
 
-* **Stdin piping + signals + streaming-during-execution** — Phase 3.
-  Current `spawn` runs the child synchronously (helper waits for exit
-  before responding), so the parent can't write to a piped stdin or
-  send signals while the child runs. Phase 3 splits the response into
-  spawn-started (returns pid) + spawn-exited (returns status) so the
-  Process resource is live during execution; `stdin=PIPE` opens a
-  `<seq>-stdin.dat` the helper feeds to the child via a fifo, and
-  `signal` writes `signal-<seq>-<signum>.txt.ready` markers the
-  helper polls in the same loop.
-* **Native helper** — Phase 1 + 2 use busybox sh because no
-  i686-unknown-linux-musl Rust toolchain is installed. The wire format
-  is plaintext on purpose so a native rewrite is independent of any
-  callers. Useful for Phase 3 (non-blocking I/O makes the stdin pipe
-  + signal loop cheaper), but not strictly required.
+* **Stdin piping** — Phase 3b. `stdin=Piped` opens
+  `mkfifo <seq>-stdin.fifo` in the helper before fork; host's
+  `take_stdin()` opens the fifo for writing via
+  `wasi:filesystem.write_via_stream(0)`, returns the resulting
+  output-stream. Backpressure + lifetime management of the fifo
+  inode are the complicated bits. Until this lands,
+  `subprocess.run(..., input=b'...')` returns `OSError(EINVAL)`
+  with a Phase-3b-deferral message.
+* **Native helper** — Phase 1 + 2 + 3a use busybox sh because no
+  i686-unknown-linux-musl Rust toolchain is installed. The wire
+  format is plaintext on purpose so a native rewrite is independent
+  of any callers. Would be useful for tighter timing + non-blocking
+  I/O groundwork, but not strictly required.
 
 ### Stub-compat error mapping
 

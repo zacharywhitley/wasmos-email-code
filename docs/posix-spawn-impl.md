@@ -92,27 +92,50 @@ the host hands the stream to the caller. Full streaming-during-
 execution (e.g. interactive `cat`, `tail -f` style) needs the
 spawn-start / wait split planned for Phase 3.
 
-### Phase 3 — full stdio piping (incl. stdin) + signals ⏸ planned
+### Phase 3a — split-spawn responses + signals + real pids ✅ DONE
 
-Splits `spawn` into two protocol exchanges so the parent can write
-to the child's stdin and read its stdout *while it's still running*:
+`spawn` now publishes two response frames: `resp-<seq>-started.txt.ready`
+(carries the guest pid, or `SPAWN-FAILED ...` if the request was
+rejected pre-fork) and `resp-<seq>-exit.txt.ready` (final exit
+status). Host's `spawn()` returns from the first; `wait` / `try_wait`
+poll the second. Multiple in-flight spawns run in parallel — helper
+backgrounds each spawn handler so the main loop keeps draining
+requests + signal markers.
 
-* helper writes `resp-<seq>-started.txt.ready` immediately after
-  fork (carries the guest pid), then later `resp-<seq>-exit.txt.ready`
-  when the child terminates;
-* host returns the `Process` resource from the first response;
-  `wait` / `try_wait` poll for the second;
-* `stdin=Piped` opens `<seq>-stdin.dat`, host writes to it via an
-  output-stream from `wasi:filesystem.write_via_stream`, helper
-  consumes via a fifo it primed before the fork (the file → fifo
-  trick keeps both sides on regular wasi:filesystem ops);
-* `signal` writes `signal-<seq>-<signum>.txt.ready` markers the
-  helper polls in the same loop, sends the signal via `kill`.
+Signal delivery: host writes `signal-<seq>-<signum>.txt.ready`, helper
+reads the seq+signum from the filename, looks up `<seq>-pid.txt`
+(written right before fork), sends the signal via `kill`. Sub-poll-
+interval latency.
 
-Backpressure, partial reads, ordering, fifo lifecycle — the
-complicated parts mostly land here. The wire-format additions are
-small (new opcodes, new file names); the protocol restructure is
-the meaningful change.
+End-to-end (28 assertions in `scripts/test-v86-posix-roundtrip.sh`):
+Phase 1+2 surface plus `Popen.pid > 0`, `poll()` reports None while
+sleeping, `terminate()`/`kill()`/`send_signal()` translate to
+`-signum` returncodes, `send_signal` on dead child is a silent no-op,
+two overlapping 1s sleeps complete in <1.7s.
+
+Shipped in v86 commit `f899bc1` + python-wasm `e995d27` (a latent
+C-side `(int)UINT32_MAX → -1` overflow bug in signal()'s range check
+surfaced once the host crate actually routed calls through to the
+helper).
+
+### Phase 3b — stdin piping via FIFOs ⏸ planned
+
+The remaining sub-phase for full subprocess parity:
+
+* `stdin=Piped` triggers `mkfifo <seq>-stdin.fifo` in the helper
+  before fork; child opens it for reading with `exec child < fifo`.
+* Host's `take_stdin()` opens the fifo for writing via
+  `wasi:filesystem.open_at` + `descriptor.write_via_stream(0)`,
+  returns the resulting `output-stream`.
+* Consumer writes input bytes; closing the stream signals EOF to
+  the child's stdin.
+* Backpressure, partial writes, lifetime management of the fifo
+  inode — the complicated bits. Wire-format additions are small
+  (a new file-naming convention); the protocol stays Phase 3a.
+
+Once Phase 3b lands, `subprocess.run(['/usr/bin/cat'], input=b'hi',
+capture_output=True).stdout == b'hi'` works end-to-end. Today it
+returns `OSError(EINVAL)` with a clear "Phase 3b deferral" message.
 
 ## Wire format
 
@@ -280,8 +303,9 @@ exec sh </dev/ttyS0 >/dev/ttyS0 2>&1
 | 5 | `crates/v86-posix-host/workspace/init.template` — example init | ✅ `117246d` |
 | 6 | End-to-end Phase 1 round-trip (23 assertions including Phase 2) | ✅ `e82404a` (python-wasm) → `4b1e09e` (v86) → `f6f46b2` (Phase 2 ext) |
 | 7 | **Phase 2** capture-only stdout / stderr piping via `wasi:io/streams` | ✅ `f6f46b2` |
-| 8 | **Phase 3** spawn-start / wait split, stdin piping, signals | ⏸ planned |
-| 9 | Native i686-musl helper rewrite | ⏸ optional (busybox sh is fine for both phases so far) |
+| 8 | **Phase 3a** split-spawn (started / exited) + signals + real pids | ✅ `f899bc1` + `e995d27` |
+| 9 | **Phase 3b** stdin piping via FIFOs | ⏸ planned |
+| 10 | Native i686-musl helper rewrite | ⏸ optional (busybox sh handles every shipping phase) |
 
 ## Drop-in replacement at compose time
 
