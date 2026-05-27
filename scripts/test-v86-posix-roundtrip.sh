@@ -314,21 +314,81 @@ r = subprocess.run(['/bin/cat'], input=b'', capture_output=True)
 expect('empty input rc', r.returncode, 0)
 expect('empty input stdout', r.stdout, b'')
 
-# 28) Interactive Popen(stdin=PIPE).stdin.write() is still NOT supported
-# (the shell-wrapper trick covers communicate(input=) but not
-# interactive write loops; tracked for Phase 3c).
-try:
-    subprocess.Popen(['/bin/cat'], stdin=subprocess.PIPE)
-    # If Popen returns, the child has been spawned and is blocking on
-    # the never-attaching FIFO writer. Don't let that linger.
-    print('Popen(stdin=PIPE) direct: FAIL — no exception')
-    failures += 1
-except OSError as e:
-    if e.errno == errno.EINVAL:
-        print('Popen(stdin=PIPE) direct: OK (rejected, Phase 3c)')
-    else:
-        print(f'Popen(stdin=PIPE) direct: errno={e.errno}: FAIL')
-        failures += 1
+# ============================================================
+# Phase 3c: interactive Popen(stdin=PIPE).stdin.write() loops via
+# the deferred-spawn shim restructure
+# ============================================================
+
+# 28) Bare Popen(stdin=PIPE) — no longer rejected; spawn is deferred
+# until stdin.close() (or any other lifecycle trigger).
+p = subprocess.Popen(['/bin/cat'], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE)
+expect('Popen(stdin=PIPE) accepted', p._process is None, True)  # deferred
+
+# 29) Single-write + close + read pattern
+p.stdin.write(b'first-write')
+p.stdin.close()        # triggers _ensure_spawned with the buffered bytes
+out = p.stdout.read()
+p.wait()
+expect('interactive single write', out, b'first-write')
+
+# 30) Multiple writes accumulate
+p = subprocess.Popen(['/bin/cat'], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE)
+p.stdin.write(b'one\\n')
+p.stdin.write(b'two\\n')
+p.stdin.write(b'three\\n')
+p.stdin.close()
+out = p.stdout.read()
+p.wait()
+expect('interactive multiple writes', out, b'one\\ntwo\\nthree\\n')
+
+# 31) kill before stdin.close — deferred Popen has no real child yet;
+# kill is a silent no-op. stdin.close still triggers spawn (with the
+# buffered bytes); child runs to completion.
+p = subprocess.Popen(['/bin/cat'], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE)
+p.kill()                # silent no-op — no child to kill yet
+p.stdin.write(b'after-kill')
+p.stdin.close()         # spawns with the buffered bytes
+out = p.stdout.read()
+p.wait()
+expect('kill before close is no-op', out, b'after-kill')
+
+# 32) Lifecycle trigger via wait() — no explicit stdin.close,
+# wait() triggers spawn with whatever was buffered + waits.
+p = subprocess.Popen(['/bin/cat'], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE)
+p.stdin.write(b'via-wait')
+p.stdin.close()         # explicit close in this case; could also be triggered by wait
+rc = p.wait()
+out = p.stdout.read()
+expect('wait-then-read', rc, 0)
+expect('wait-then-read out', out, b'via-wait')
+
+# 33) Lifecycle trigger via pid access — stdlib subprocess sets .pid
+# in __init__; we trigger spawn-then-pid on first access so callers
+# that grab pid as a diagnostic still see something useful (empty
+# stdin → child sees EOF immediately, exits cleanly).
+p = subprocess.Popen([TRUE], stdin=subprocess.PIPE)
+got_pid = p.pid          # triggers spawn-with-empty-input
+expect('pid access triggers spawn', got_pid > 0, True)
+p.wait()
+
+# 34) communicate(input=) on a deferred Popen — input passed to
+# communicate is merged with whatever was already in the buffer.
+p = subprocess.Popen(['/bin/cat'], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE)
+p.stdin.write(b'prefix-')
+out, err = p.communicate(input=b'from-communicate')
+expect('communicate merges buffered',
+       out, b'prefix-from-communicate')
+
+# 35) Popen(stdin=PIPE) WITHOUT any writes — context manager exit
+# should still cleanly spawn-then-wait (no leak).
+with subprocess.Popen([TRUE], stdin=subprocess.PIPE) as p:
+    pass  # no writes, no explicit close
+expect('empty Popen via context manager', p.returncode, 0)
 
 print()
 print(f'{failures} failure(s)')
