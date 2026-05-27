@@ -20,6 +20,9 @@ use v86_posix_wire::{
     SpawnRequest, SpawnResponse,
 };
 
+use crate::v86_posix_host::wasi::filesystem::{preopens, types as fs};
+use crate::v86_posix_host::exports::v86::posix::process::InputStream;
+
 /// Path the host sees the mailbox at (a preopen of the same dir the v86
 /// guest sees as `/workspace/posix-mailbox` via virtiofs). Configurable via
 /// `V86_POSIX_MAILBOX_DIR` for tests / non-default mounts.
@@ -155,4 +158,92 @@ impl Mailbox {
             interval = (interval * 2).min(MAX_POLL_INTERVAL);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2: open a captured-stdio file as a wasi:io/streams input-stream so
+// the consumer can read it as if it were a pipe.
+//
+// The helper writes child-process stdout to `<seq>-stdout.dat` and stderr to
+// `<seq>-stderr.dat` in the mailbox dir (when StdioSpec::Piped was set on
+// that fd). After the spawn response arrives the file is fully written, so
+// we just open it via wasi:filesystem and convert to a stream — same shape
+// stdlib `subprocess.run(..., capture_output=True)` expects from .stdout /
+// .stderr accessors via .communicate().
+//
+// Streaming-during-execution is a Phase 3 concern; that needs the
+// spawn-start / wait split because the consumer wants to call read() while
+// the child is still running.
+// ---------------------------------------------------------------------------
+
+/// Open `<seq>-<which>.dat` (e.g. `<seq>-stdout.dat`) in the mailbox dir
+/// and return its wasi:io/streams input-stream. Returns
+/// `MailboxError::Io` if the file is missing (likely: helper didn't write
+/// it — earlier protocol failure) or unreadable.
+pub fn open_capture_stream(seq: u64, which: &str) -> Result<InputStream, MailboxError> {
+    let mailbox_path = std::env::var("V86_POSIX_MAILBOX_DIR")
+        .unwrap_or_else(|_| "/workspace/posix-mailbox".to_string());
+    let filename = format!("{seq}-{which}.dat");
+
+    // wasi:filesystem requires us to start from a preopened directory and
+    // open relative paths from there. Find the preopen whose absolute
+    // path is a prefix of the mailbox dir.
+    let (dir_desc, rel_path) = resolve_preopen(&mailbox_path, &filename)?;
+
+    let file_desc = dir_desc
+        .open_at(
+            fs::PathFlags::SYMLINK_FOLLOW,
+            &rel_path,
+            fs::OpenFlags::empty(),
+            fs::DescriptorFlags::READ,
+        )
+        .map_err(|e| MailboxError::Io(format!("open {rel_path}: {e:?}")))?;
+
+    // read-via-stream takes self by-borrow and returns own<input-stream>;
+    // the underlying file stays open for the stream's lifetime regardless
+    // of the descriptor being dropped after this call returns.
+    let stream = file_desc
+        .read_via_stream(0)
+        .map_err(|e| MailboxError::Io(format!("read-via-stream {rel_path}: {e:?}")))?;
+    Ok(stream)
+}
+
+/// Walk the component's wasi:filesystem preopens, find the one whose
+/// path is a prefix of `mailbox_abs`, return `(descriptor, relative)`
+/// where `relative` is the path under that preopen.
+fn resolve_preopen(
+    mailbox_abs: &str,
+    leaf: &str,
+) -> Result<(fs::Descriptor, String), MailboxError> {
+    let want = format!("{mailbox_abs}/{leaf}");
+    let mut best: Option<(fs::Descriptor, String, usize)> = None;
+    for (desc, prefix) in preopens::get_directories() {
+        // Both the preopen's prefix and the path we want are component-
+        // model strings — exact prefix match with a trailing '/' boundary
+        // to avoid e.g. /workspace matching /workspace2.
+        let pfx_slash = if prefix.ends_with('/') {
+            prefix.clone()
+        } else {
+            format!("{prefix}/")
+        };
+        let target_with_slash = if mailbox_abs == prefix {
+            want.clone()
+        } else if want.starts_with(&pfx_slash) {
+            want.clone()
+        } else {
+            continue;
+        };
+        let rel = if mailbox_abs == prefix {
+            leaf.to_string()
+        } else {
+            target_with_slash[pfx_slash.len()..].to_string()
+        };
+        let score = prefix.len();
+        match &best {
+            Some((_, _, s)) if *s >= score => {}
+            _ => best = Some((desc, rel, score)),
+        }
+    }
+    best.map(|(d, r, _)| (d, r))
+        .ok_or_else(|| MailboxError::Io(format!("no preopen covers {want}")))
 }

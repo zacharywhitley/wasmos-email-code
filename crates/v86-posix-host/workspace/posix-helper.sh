@@ -97,27 +97,42 @@ handle_request() {
         rm -f "$ARGS_FILE" "$ENV_FILE"
         return
     fi
-    case "$STDIN $STDOUT $STDERR" in
-        *piped*)
-            write_response "$SEQ" "$RESP_TMP" "$RESP_READY" \
-                "spawn-failed invalid-argument" \
-                "PIPE stdio not supported until Phase 2; use INHERIT or NULL"
-            rm -f "$ARGS_FILE" "$ENV_FILE"
-            return
-            ;;
-    esac
+    # Phase 2: stdout/stderr=piped redirect to capture files; stdin=piped
+    # is rejected until Phase 3 (needs spawn-start/wait split).
+    if [ "$STDIN" = "piped" ]; then
+        write_response "$SEQ" "$RESP_TMP" "$RESP_READY" \
+            "spawn-failed invalid-argument" \
+            "stdin=PIPE not supported until Phase 3; use INHERIT or NULL"
+        rm -f "$ARGS_FILE" "$ENV_FILE"
+        return
+    fi
 
     # ---- map stdio specs to redirections ----
+    # null:    >/dev/null (out) or </dev/null (in)
+    # inherit: no redirection
+    # piped (Phase 2, out only): >$MAILBOX/<seq>-{stdout,stderr}.dat
+    STDOUT_CAP="$MAILBOX/$SEQ-stdout.dat"
+    STDERR_CAP="$MAILBOX/$SEQ-stderr.dat"
+    # Pre-create capture files so the helper-side open completes even if
+    # the child exits before writing anything; the host wants to read
+    # them unconditionally when StdioSpec::Piped was set.
+    [ "$STDOUT" = "piped" ] && : > "$STDOUT_CAP"
+    [ "$STDERR" = "piped" ] && : > "$STDERR_CAP"
+
     redir_for() {
+        # $1 = spec, $2 = "in"|"out"|"err", $3 = path-for-piped (out/err only)
         case "$1" in
-            null)    [ "$2" = "in"  ] && echo "</dev/null"  || echo ">/dev/null" ;;
+            null)    [ "$2" = "in" ] && echo "</dev/null" || echo ">/dev/null" ;;
+            piped)
+                [ "$2" = "in" ] && echo ""  || echo ">$3"   # in-piped already rejected
+                ;;
             inherit) echo "" ;;
-            *)       echo "" ;;  # treated as inherit (unreachable after check above)
+            *)       echo "" ;;
         esac
     }
-    REDIR_IN=$(redir_for "$STDIN" in)
-    REDIR_OUT=$(redir_for "$STDOUT" out)
-    REDIR_ERR=$(redir_for "$STDERR" err)
+    REDIR_IN=$(redir_for "$STDIN"  in)
+    REDIR_OUT=$(redir_for "$STDOUT" out "$STDOUT_CAP")
+    REDIR_ERR=$(redir_for "$STDERR" err "$STDERR_CAP")
     # Map err redirection to fd 2 — redir_for emits the body only.
     case "$REDIR_ERR" in
         ">"*) REDIR_ERR="2${REDIR_ERR}" ;;

@@ -171,6 +171,58 @@ contents = pathlib.Path(out_guest_path).read_text().splitlines()
 expect('env propagated', contents[0], 'env-was-here')
 expect('cwd propagated', contents[1], '/tmp')
 
+# ============================================================
+# Phase 2: stdout / stderr piped capture via wasi:io/streams
+# (no stdin pipe yet — that needs the spawn-start/wait split)
+# ============================================================
+
+# 10) capture_output=True returns the bytes the child printed
+r = subprocess.run(['/bin/echo', 'phase2-stdout'], capture_output=True)
+expect('capture_output stdout', r.stdout, b'phase2-stdout\n')
+expect('capture_output stderr (empty)', r.stderr, b'')
+expect('capture_output returncode', r.returncode, 0)
+
+# 11) check_output convenience returns stdout bytes
+out = subprocess.check_output(['/bin/echo', 'hello-from-check_output'])
+expect('check_output bytes', out, b'hello-from-check_output\n')
+
+# 12) Larger payload — make sure read-to-EOF loops correctly through the
+# 8 KiB chunks the InputStream uses.
+big = 'X' * 50000
+r = subprocess.run(['/bin/sh', '-c', f'echo \"{big}\"'], capture_output=True)
+expect('large stdout length', len(r.stdout), len(big) + 1)  # +1 for newline
+expect('large stdout content', r.stdout.startswith(b'XXXXX'), True)
+
+# 13) stderr capture (separate file path on the helper side)
+r = subprocess.run(['/bin/sh', '-c', 'echo OUT; echo ERR-line >&2'],
+                   capture_output=True)
+expect('mixed stdout', r.stdout, b'OUT\\n')
+expect('mixed stderr', r.stderr, b'ERR-line\\n')
+
+# 14) Non-zero exit + captured output
+r = subprocess.run(['/bin/sh', '-c', 'echo before-fail; exit 7'],
+                   capture_output=True)
+expect('exit-7 returncode', r.returncode, 7)
+expect('exit-7 captured stdout', r.stdout, b'before-fail\\n')
+
+# 15) check_output on a failing child raises CalledProcessError with stdout
+try:
+    subprocess.check_output(['/bin/sh', '-c', 'echo partial; exit 3'])
+    print('check_output(failing): FAIL — no exception'); failures += 1
+except subprocess.CalledProcessError as e:
+    expect('CalledProcessError.returncode', e.returncode, 3)
+    expect('CalledProcessError.output',     e.output,     b'partial\\n')
+
+# 16) stdin=PIPE still rejected with InvalidArgument (Phase 3 territory)
+try:
+    subprocess.run(['/bin/cat'], input=b'hi', capture_output=True)
+    print('stdin=PIPE: FAIL — accepted, should be rejected'); failures += 1
+except OSError as e:
+    if e.errno == errno.EINVAL:
+        print('stdin=PIPE → OSError(EINVAL): OK (Phase 3 deferral surfaced)')
+    else:
+        print(f'stdin=PIPE: FAIL — errno {e.errno}'); failures += 1
+
 print()
 print(f'{failures} failure(s)')
 sys.exit(failures)

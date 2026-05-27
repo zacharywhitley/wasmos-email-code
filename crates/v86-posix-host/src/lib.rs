@@ -52,9 +52,15 @@ pub struct PosixProcess {
     /// Cached exit status. In Phase 1 this is populated synchronously
     /// during `spawn` (the helper waits for the child before writing
     /// the response), so `wait` is a no-op that returns the cached
-    /// value. In Phase 2 it starts as `None` and `wait` reads the
-    /// response file.
+    /// value.
     cached_status: std::cell::Cell<Option<ExitStatus>>,
+    /// Phase-2: were stdout / stderr requested as PIPE? The helper
+    /// wrote the captured bytes to `<seq>-stdout.dat` / `-stderr.dat`
+    /// in the mailbox dir; take_stdout/err opens that file via
+    /// wasi:filesystem.read-via-stream and returns the stream handle.
+    /// One-shot: set false on first call so re-takes correctly return None.
+    stdout_pending: std::cell::Cell<bool>,
+    stderr_pending: std::cell::Cell<bool>,
 }
 
 impl GuestProcess for PosixProcess {
@@ -68,13 +74,30 @@ impl GuestProcess for PosixProcess {
     }
 
     fn take_stdin(&self) -> Option<OutputStream> {
-        None // Phase 2
+        // Phase 2 capture-only — stdin piping needs a spawn-start / wait
+        // split so the consumer can write input while the child runs;
+        // tracked for Phase 3.
+        None
     }
+
     fn take_stdout(&self) -> Option<InputStream> {
-        None // Phase 2
+        if !self.stdout_pending.replace(false) {
+            return None;
+        }
+        match mailbox::open_capture_stream(self.seq, "stdout") {
+            Ok(stream) => Some(stream),
+            Err(_) => None,
+        }
     }
+
     fn take_stderr(&self) -> Option<InputStream> {
-        None // Phase 2
+        if !self.stderr_pending.replace(false) {
+            return None;
+        }
+        match mailbox::open_capture_stream(self.seq, "stderr") {
+            Ok(stream) => Some(stream),
+            Err(_) => None,
+        }
     }
 
     fn signal(&self, _signum: u32) -> Result<(), SignalError> {
@@ -101,20 +124,19 @@ impl Guest for Component {
     type Process = PosixProcess;
 
     fn spawn(opts: SpawnOptions) -> Result<Process, SpawnError> {
-        // Phase 1 rejects Piped stdio explicitly. Callers wanting
-        // capture_output / communicate will see this until Phase 2.
-        for (spec, name) in [
-            (&opts.stdin, "stdin"),
-            (&opts.stdout, "stdout"),
-            (&opts.stderr, "stderr"),
-        ] {
-            if matches!(spec, StdioSpec::Piped) {
-                return Err(SpawnError::ExecFailed(format!(
-                    "{name}=PIPE not supported until Phase 2; \
-                     use INHERIT or NULL"
-                )));
-            }
+        // Phase 2: stdout / stderr = PIPE supported (capture-only — child
+        // runs to completion before take_std* returns). stdin = PIPE still
+        // rejected — requires the spawn-start / wait split planned for
+        // Phase 3 so the consumer can write input while the child runs.
+        if matches!(opts.stdin, StdioSpec::Piped) {
+            return Err(SpawnError::InvalidArgument(
+                "stdin=PIPE not supported until Phase 3 (needs spawn-start/wait split); \
+                 use INHERIT or NULL"
+                    .into(),
+            ));
         }
+        let stdout_piped = matches!(opts.stdout, StdioSpec::Piped);
+        let stderr_piped = matches!(opts.stderr, StdioSpec::Piped);
 
         let mailbox = Mailbox::default_for_component()
             .map_err(|_| SpawnError::GuestNotReady)?;
@@ -149,15 +171,17 @@ impl Guest for Component {
             }
         })?;
 
+        let make_process = |status| {
+            Process::new(PosixProcess {
+                seq,
+                cached_status: std::cell::Cell::new(Some(status)),
+                stdout_pending: std::cell::Cell::new(stdout_piped),
+                stderr_pending: std::cell::Cell::new(stderr_piped),
+            })
+        };
         match resp.outcome {
-            SpawnOutcome::Exited { code } => Ok(Process::new(PosixProcess {
-                seq,
-                cached_status: std::cell::Cell::new(Some(ExitStatus::Exited(code))),
-            })),
-            SpawnOutcome::Signaled { signum } => Ok(Process::new(PosixProcess {
-                seq,
-                cached_status: std::cell::Cell::new(Some(ExitStatus::Signaled(signum))),
-            })),
+            SpawnOutcome::Exited { code } => Ok(make_process(ExitStatus::Exited(code))),
+            SpawnOutcome::Signaled { signum } => Ok(make_process(ExitStatus::Signaled(signum))),
             SpawnOutcome::SpawnFailed { kind, message } => Err(match kind {
                 SpawnFailKind::ProgramNotFound => SpawnError::ProgramNotFound(message),
                 SpawnFailKind::ExecFailed => SpawnError::ExecFailed(message),
