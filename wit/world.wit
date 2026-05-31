@@ -1,0 +1,32 @@
+package tegmentum:pkcs11-store-adapter@0.1.0;
+
+use openssl:store/store@0.1.0;
+use pkcs11:token/slot-manager;
+use pkcs11:session/session;
+use pkcs11:object/object;
+
+// Layer-2 OSSL_OP_STORE backend. Exports the openssl:store/store
+// surface that openssl-wasm's src/store_wit.c calls; satisfies each
+// `pkcs11:` URI by walking the imported pkcs11:host find APIs and
+// reading object attributes (CKA_VALUE for certs, the original URI
+// as opaque reference for keys).
+//
+// Composition:
+//   openssl-wasm                       (imports openssl:store/store)
+//   simple-provider-adapter            (existing OSSL provider adapter)
+//   pkcs11-bridge                      (existing tegmentum:key-backend)
+//   pkcs11-store-adapter               <- THIS COMPONENT
+//   pkcs11-provider OR pkcs11-gateway-adapter   (pkcs11:host provider)
+//
+// The same upstream pkcs11:host provider serves both
+// pkcs11-bridge (signing) and pkcs11-store-adapter (cert/key
+// enumeration), so the wac plug chain has each connected to the
+// same backend via the existing import sharing rules.
+
+world adapter {
+  export store;
+
+  import slot-manager;
+  import session;
+  import object;
+}
