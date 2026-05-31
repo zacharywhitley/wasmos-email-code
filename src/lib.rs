@@ -290,18 +290,24 @@ fn read_object(
         .map_err(|e| map_ck_error(e, "get_attributes(class,key-type)"))?;
     let mut class = 0u32;
     let mut key_type = 0u32;
+    // CKA_CLASS / CKA_KEY_TYPE arrive as different variants depending on
+    // the upstream pkcs11:host implementation. pkcs11-provider returns
+    // a raw 4-byte ByteString (CK_ULONG = u32 LE on wasm32); others may
+    // use ObjectKind / KeyKind / Uint32 variants. Handle all paths.
+    let as_u32 = |v: &CkAttrVal| -> Option<u32> {
+        match v {
+            CkAttrVal::ObjectKind(c) => Some(*c),
+            CkAttrVal::KeyKind(c)    => Some(*c),
+            CkAttrVal::Uint32(c)     => Some(*c),
+            CkAttrVal::ByteString(b) if b.len() >= 4 =>
+                Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+            _ => None,
+        }
+    };
     for a in &attrs {
         match a.tag {
-            CKA_CLASS    => match a.value {
-                CkAttrVal::ObjectKind(c) => class = c,
-                CkAttrVal::Uint32(c)     => class = c,
-                _                         => {}
-            },
-            CKA_KEY_TYPE => match a.value {
-                CkAttrVal::KeyKind(k) => key_type = k,
-                CkAttrVal::Uint32(k)  => key_type = k,
-                _                      => {}
-            },
+            CKA_CLASS    => if let Some(v) = as_u32(&a.value) { class    = v; },
+            CKA_KEY_TYPE => if let Some(v) = as_u32(&a.value) { key_type = v; },
             _ => {}
         }
     }
