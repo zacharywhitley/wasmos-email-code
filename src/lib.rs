@@ -164,13 +164,17 @@ struct LoaderState {
 
 impl ex_store::GuestLoader for AdapterLoader {
     fn new(uri: String) -> Self {
+        // Note: eof is set to FALSE on construction errors so OpenSSL's
+        // `while (!eof) { load() }` loop reaches the load() call, which
+        // surfaces open_err. If we set eof=true here, the loop short-
+        // circuits and the error vanishes silently.
         let state = match parse_pkcs11_uri(&uri) {
             Ok(parsed) => match enumerate_objects(parsed) {
                 Ok(pending) => LoaderState { pending, eof: false, open_err: None },
-                Err(err)    => LoaderState { pending: vec![], eof: true, open_err: Some(err) },
+                Err(err)    => LoaderState { pending: vec![], eof: false, open_err: Some(err) },
             },
             Err(msg) => LoaderState {
-                pending: vec![], eof: true,
+                pending: vec![], eof: false,
                 open_err: Some(PkeyError::InvalidArgument(msg)),
             },
         };
@@ -185,7 +189,12 @@ impl ex_store::GuestLoader for AdapterLoader {
 
     fn load(&self) -> Result<Option<StoreObject>, PkeyError> {
         let mut s = self.state.borrow_mut();
-        if let Some(err) = s.open_err.take() { return Err(err); }
+        if let Some(err) = s.open_err.take() {
+            // After surfacing the construction error once, flip eof
+            // so OpenSSL's `while (!eof) load()` loop exits.
+            s.eof = true;
+            return Err(err);
+        }
         let next = if s.pending.is_empty() { None } else { Some(s.pending.remove(0)) };
         if s.pending.is_empty() { s.eof = true; }
         Ok(next.map(|obj| match obj {
@@ -223,8 +232,17 @@ fn enumerate_objects(uri: Pkcs11Uri) -> Result<Vec<LoadedObject>, PkeyError> {
 
     if let Some(pin) = uri.pin_value.as_ref() {
         let cred = Credential::Inline(pin.as_bytes().to_vec());
-        session_res.login(crate::pkcs11::core::core::UserType::User, cred)
-            .map_err(|e| map_ck_error(e, "session_login"))?;
+        // SoftHSM treats login state as per-token, not per-session;
+        // if another adapter (pkcs11-bridge in the same composed
+        // wasm) logged in first, our fresh session sees
+        // CKR_USER_ALREADY_LOGGED_IN (= 256). Tolerate it — the
+        // session is still logged in.
+        match session_res.login(crate::pkcs11::core::core::UserType::User, cred) {
+            Ok(()) => {}
+            Err(CkError::Unknown(256)) => {}  // CKR_USER_ALREADY_LOGGED_IN
+            Err(CkError::UserAlreadyLoggedIn) => {}
+            Err(e) => return Err(map_ck_error(e, "session_login")),
+        }
     }
 
     // Build search template from URI selectors.
