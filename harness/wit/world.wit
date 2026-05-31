@@ -1,0 +1,8 @@
+package tegmentum:pkcs11-gateway-adapter-harness@0.1.0;
+
+/// Probe world for the harness — empty. The harness just parses the
+/// adapter wasm via Component::from_file; it doesn't bind to it via
+/// wasmtime-bindgen, so no interfaces need to be declared here. Kept
+/// as a marker file so the deps/ tree stays consistent with the
+/// adapter's WIT layout.
+world harness-probe {}

@@ -1,0 +1,21 @@
+[package]
+name    = "pkcs11-gateway-adapter"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Browser-side Layer-4 PKCS#11 adapter: satisfies pkcs11:host (slot-manager + session + object) by tunneling each call through a wasi-polyfill ws-gateway. See plans/openssl-provider-wit.md Phase 4b in the python-wasm repo."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen    = { version = "0.44", default-features = false, features = ["macros"] }
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+
+[profile.release]
+codegen-units = 1
+opt-level     = "s"
+debug         = false
+strip         = true
+lto           = true
