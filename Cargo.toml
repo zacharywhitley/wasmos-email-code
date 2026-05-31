@@ -1,0 +1,21 @@
+[package]
+name    = "pkcs11-webauthn-adapter"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Layer-4 PKCS#11 adapter backed by WebAuthn. Exports a pkcs11:host subset (find / sign / register) satisfied by navigator.credentials.{create, get} via the wasi-polyfill webauthn-bridge plugin. See plans/openssl-provider-wit.md Phase 9 in python-wasm."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen    = { version = "0.44", default-features = false, features = ["macros"] }
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+
+[profile.release]
+codegen-units = 1
+opt-level     = "s"
+debug         = false
+strip         = true
+lto           = true

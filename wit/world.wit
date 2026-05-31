@@ -1,0 +1,37 @@
+package tegmentum:pkcs11-webauthn-adapter@0.1.0;
+
+use pkcs11:token/slot-manager;
+use pkcs11:session/session;
+use pkcs11:object/object;
+use tegmentum:webauthn-bridge/bridge@0.1.0;
+
+// Layer-4 alternative for the openssl-wasm component stack.
+//
+// Exports the subset of pkcs11:host that maps cleanly onto WebAuthn:
+//   - slot-manager.get-slot-list / open-session  (single virtual slot)
+//   - session.find-objects-init / find-objects-next  (over the
+//     polyfill's registered-credential roster)
+//   - session.sign  (CKM_ECDSA for ES256, CKM_RSA_PKCS for RS256)
+//   - session.generate-key-pair  (opt-in: triggers WebAuthn register)
+//   - object.get-attributes / destroy
+//
+// Everything else returns CKR_FUNCTION_NOT_SUPPORTED. WebAuthn is a
+// narrow assertion API, not a key-management surface; methods like
+// generate-key, derive-key, encrypt/decrypt, multipart ops, and PIN
+// management have no analog.
+//
+//   pkcs11-bridge / pkcs11-store-adapter   (Layer 2-3, unchanged)
+//     ↓ pkcs11:host
+//   pkcs11-webauthn-adapter        ← THIS COMPONENT (Layer 4)
+//     ↓ tegmentum:webauthn-bridge  (one polyfill plugin)
+//   navigator.credentials.{create, get}  (browser)
+//     ↓
+//   YubiKey / Touch ID / Windows Hello / etc.
+
+world adapter {
+  export slot-manager;
+  export session;
+  export object;
+
+  import bridge;
+}
