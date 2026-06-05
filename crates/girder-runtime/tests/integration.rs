@@ -52,6 +52,7 @@ fn ensure_fixtures() {
             "loop-echo",
             "tvm-actor",
             "control-actor",
+            "spin-actor",
         ] {
             let status = Command::new("cargo")
                 .current_dir(&root)
@@ -2135,5 +2136,43 @@ async fn c12_control_instantiates_from_template() {
     assert!(
         served,
         "the control-actor instantiated 'standby' from the template"
+    );
+}
+
+// --- WS3: forceful kill_actor frees a CPU-bound (un-cooperative) turn --------
+// spin-actor loops forever on b"spin" with no recv/await, so the cooperative
+// `stop_actor` can never stop it — only the epoch-trap `kill_actor` can.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kill_actor_frees_a_spinning_turn() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    rt.spawn(spec(wasm("spin-actor", "spin_actor"), "spinner", &[]))
+        .unwrap();
+
+    // Drive an endless turn in the background; without a kill it never returns.
+    let rt2 = rt.clone();
+    let spinning =
+        tokio::spawn(async move { rt2.call(&ActorName::new("spinner"), "go", b"spin".to_vec()).await });
+
+    // Let it enter the spin loop, then forcefully kill it.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        rt.kill_actor(&ActorName::new("spinner")),
+        "spinner should be registered"
+    );
+
+    // The endless call must now return promptly — within well under the
+    // ~10s per-turn deadline, proving the kill (not the deadline) freed it.
+    let res = timeout(Duration::from_secs(3), spinning)
+        .await
+        .expect("kill must free the spinning turn quickly")
+        .expect("join");
+    assert!(res.is_err(), "a killed call must fail, got {res:?}");
+
+    // Terminal: the actor is gone, not restarted.
+    let after = rt.call(&ActorName::new("spinner"), "go", b"x".to_vec()).await;
+    assert!(
+        matches!(after, Err(CallError::NoSuchActor)),
+        "killed actor must be gone, got {after:?}"
     );
 }

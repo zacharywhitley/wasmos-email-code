@@ -161,7 +161,7 @@ pub async fn supervise_shared_raw_tvm(
                     }
                     ctl::RESTART => {
                         let old = incarnation;
-                        let (i, s, rx) = rebind(
+                        let (i, s, _cancel, rx) = rebind(
                             &registry,
                             &next_incarnation,
                             &monitors,
@@ -201,7 +201,7 @@ pub async fn supervise_shared_raw_tvm(
                 let shift = restarts.min(8);
                 tokio::time::sleep(Duration::from_millis(10 * (1u64 << shift))).await;
                 let old = incarnation;
-                let (i, s, rx) = rebind(
+                let (i, s, _cancel, rx) = rebind(
                     &registry,
                     &next_incarnation,
                     &monitors,

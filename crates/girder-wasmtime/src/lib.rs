@@ -261,6 +261,10 @@ pub struct RoutingCtx {
     pub my_caps: Vec<u64>,
     /// Name → current incarnation, for `delegate` (A2 / S3).
     pub resolver: Option<IncResolver>,
+    /// Forceful-kill flag (`Runtime::kill_actor`). The epoch-deadline callback
+    /// polls it and traps the in-flight turn, freeing a CPU-bound actor's core
+    /// promptly. `None` (the default) = not killable mid-turn.
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 /// Per-store host state.
@@ -865,6 +869,15 @@ impl TurnActorInstance {
             store.set_epoch_deadline(EPOCH_SLICE);
             store.epoch_deadline_callback(|mut ctx| {
                 let hs = ctx.data_mut();
+                // Forceful kill (Runtime::kill_actor): trap the in-flight turn.
+                if hs
+                    .routing
+                    .cancel
+                    .as_ref()
+                    .is_some_and(|c| c.load(Ordering::SeqCst))
+                {
+                    return Err(wasmtime::Error::msg("girder: actor killed"));
+                }
                 hs.turn_slices += 1;
                 if hs.turn_slices <= hs.max_turn_slices {
                     Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
@@ -1109,6 +1122,15 @@ impl TvmTurnActorInstance {
             store.set_epoch_deadline(EPOCH_SLICE);
             store.epoch_deadline_callback(|mut ctx| {
                 let hs = ctx.data_mut();
+                // Forceful kill (Runtime::kill_actor): trap the in-flight turn.
+                if hs
+                    .routing
+                    .cancel
+                    .as_ref()
+                    .is_some_and(|c| c.load(Ordering::SeqCst))
+                {
+                    return Err(wasmtime::Error::msg("girder: actor killed"));
+                }
                 hs.turn_slices += 1;
                 if hs.turn_slices <= hs.max_turn_slices {
                     Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
@@ -1357,6 +1379,15 @@ impl SirActorInstance {
             store.set_epoch_deadline(EPOCH_SLICE);
             store.epoch_deadline_callback(|mut ctx| {
                 let hs = ctx.data_mut();
+                // Forceful kill (Runtime::kill_actor): trap the in-flight turn.
+                if hs
+                    .routing
+                    .cancel
+                    .as_ref()
+                    .is_some_and(|c| c.load(Ordering::SeqCst))
+                {
+                    return Err(wasmtime::Error::msg("girder: actor killed"));
+                }
                 hs.turn_slices += 1;
                 if hs.turn_slices <= hs.max_turn_slices {
                     Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
@@ -1701,6 +1732,15 @@ impl ImportedTvmActorInstance {
             store.set_epoch_deadline(EPOCH_SLICE);
             store.epoch_deadline_callback(|mut ctx| {
                 let hs = ctx.data_mut();
+                // Forceful kill (Runtime::kill_actor): trap the in-flight turn.
+                if hs
+                    .routing
+                    .cancel
+                    .as_ref()
+                    .is_some_and(|c| c.load(Ordering::SeqCst))
+                {
+                    return Err(wasmtime::Error::msg("girder: actor killed"));
+                }
                 hs.turn_slices += 1;
                 if hs.turn_slices <= hs.max_turn_slices {
                     Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))

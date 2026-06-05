@@ -155,7 +155,7 @@ fn spawn_component(
     };
     let incarnation = mint_incarnation(&ctx.next_incarnation);
     let (mailbox, rx) = Mailbox::new(spec.budgets.mailbox_capacity as usize);
-    let signal = ctx
+    let (signal, cancel) = ctx
         .registry
         .register(spec.name.clone(), incarnation, mailbox);
     let (mon_tx, _) = broadcast::channel(64);
@@ -177,6 +177,7 @@ fn spawn_component(
         ctx.tvm.clone(),
         control,
         signal,
+        cancel,
         incarnation,
         rx,
     ));
@@ -860,7 +861,7 @@ impl Runtime {
             .ok_or_else(|| wasmtime::Error::msg("unknown SharedRegionId"))?;
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
-        let signal = self.registry.register(name.clone(), incarnation, mailbox);
+        let (signal, _cancel) = self.registry.register(name.clone(), incarnation, mailbox);
         let (mon_tx, _) = broadcast::channel(64);
         self.monitors
             .lock()
@@ -898,7 +899,7 @@ impl Runtime {
         let module = self.engine.load_module(wat_path)?;
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
-        let signal = self.registry.register(name.clone(), incarnation, mailbox);
+        let (signal, _cancel) = self.registry.register(name.clone(), incarnation, mailbox);
         let (mon_tx, _) = broadcast::channel(64);
         self.monitors
             .lock()
@@ -937,7 +938,7 @@ impl Runtime {
         let module = self.engine.load_module(wat_path)?;
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
-        let signal = self.registry.register(name.clone(), incarnation, mailbox);
+        let (signal, _cancel) = self.registry.register(name.clone(), incarnation, mailbox);
         let (mon_tx, _) = broadcast::channel(64);
         self.monitors
             .lock()
@@ -981,7 +982,7 @@ impl Runtime {
         let module = self.engine.load_module(wat_path)?;
         let incarnation = self.fresh_incarnation();
         let (mailbox, rx) = Mailbox::new(budgets.mailbox_capacity as usize);
-        let signal = self.registry.register(name.clone(), incarnation, mailbox);
+        let (signal, _cancel) = self.registry.register(name.clone(), incarnation, mailbox);
         let (mon_tx, _) = broadcast::channel(64);
         self.monitors
             .lock()
@@ -1067,6 +1068,16 @@ impl Runtime {
     /// dropped (§8.5). Works for every actor flavor (component, SIR, tvm).
     pub fn stop_actor(&self, name: &ActorName) -> bool {
         self.registry.request_stop(name)
+    }
+
+    /// Forcefully **kill** an actor — like [`Runtime::stop_actor`] but it does
+    /// not wait for the current turn to return. Sets a cancel flag the
+    /// component's epoch-deadline callback polls, so a CPU-bound actor traps at
+    /// the next epoch tick and frees its core promptly (requires epoch
+    /// preemption — the default). Terminal: never restarted. Returns whether the
+    /// actor was registered. Use for portfolio losers / runaway compute.
+    pub fn kill_actor(&self, name: &ActorName) -> bool {
+        self.registry.request_kill(name)
     }
 
     /// S12 #2b: cooperatively **restart** an actor — cycle its incarnation (a
