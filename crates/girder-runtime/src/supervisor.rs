@@ -6,7 +6,7 @@
 
 use crate::actor_loop::run_incarnation;
 use crate::mailbox::{Mailbox, MailboxReceiver};
-use crate::registry::{signal as ctl, ControlSignal, Registry};
+use crate::registry::{signal as ctl, CancelFlag, ControlSignal, Registry};
 use crate::{ControlHandle, ControlSlot};
 use girder_core::{
     ActorName, CapabilityMode, FailureClass, IncarnationId, MonitorEvent, SpawnSpec, Termination,
@@ -33,16 +33,16 @@ pub(crate) fn rebind(
     name: &ActorName,
     old: IncarnationId,
     mailbox_capacity: usize,
-) -> (IncarnationId, ControlSignal, MailboxReceiver) {
+) -> (IncarnationId, ControlSignal, CancelFlag, MailboxReceiver) {
     let new = crate::mint_incarnation(next_incarnation);
     let (mailbox, rx) = Mailbox::new(mailbox_capacity);
-    let sig = registry.register(name.clone(), new, mailbox);
+    let (sig, cancel) = registry.register(name.clone(), new, mailbox);
     let _ = monitors.send(MonitorEvent::Restarted {
         name: name.clone(),
         old,
         new,
     });
-    (new, sig, rx)
+    (new, sig, cancel, rx)
 }
 
 /// S12 (spike S12 / D5): the restart-vs-escalate decision, shared by **every**
@@ -97,6 +97,10 @@ pub async fn supervise(
     // that completion a terminal stop, a restart cycle, or a natural one.
     // Re-minted on each (re)bind.
     mut signal: ControlSignal,
+    // Forceful-kill flag for the current binding (Runtime::kill_actor). Injected
+    // into the actor's RoutingCtx so the epoch callback can trap a busy turn.
+    // Re-minted on each (re)bind alongside `signal`.
+    mut cancel: CancelFlag,
     mut incarnation: IncarnationId,
     mut inbox: MailboxReceiver,
 ) {
@@ -146,6 +150,7 @@ pub async fn supervise(
             cap_table: Some(cap_table.clone()),
             my_caps: mint_roots(incarnation),
             resolver: Some(resolver.clone()),
+            cancel: Some(cancel.clone()),
         };
         let term = run_incarnation(
             &engine,
@@ -181,7 +186,7 @@ pub async fn supervise(
                         // Deliberate restart — not a fault: no backoff, no
                         // restart-limit charge.
                         let old = incarnation;
-                        let (i, s, rx) = rebind(
+                        let (i, s, c, rx) = rebind(
                             &registry,
                             &next_incarnation,
                             &monitors,
@@ -191,6 +196,7 @@ pub async fn supervise(
                         );
                         incarnation = i;
                         signal = s;
+                        cancel = c;
                         inbox = rx;
                         tracing::info!(actor = %name, ?old, new = ?incarnation, "restart requested");
                     }
@@ -206,6 +212,18 @@ pub async fn supervise(
                 }
             }
             Termination::Failed(class) => {
+                // Forceful kill (Runtime::kill_actor): the trap was deliberate
+                // (cancel flag + STOP signal), not a fault — terminate terminally
+                // instead of restarting.
+                if signal.load(Ordering::SeqCst) == ctl::STOP {
+                    let _ = monitors.send(MonitorEvent::Down {
+                        name: name.clone(),
+                        incarnation,
+                        reason: Termination::Failed(FailureClass::SupervisorKilled),
+                    });
+                    registry.unregister(&name);
+                    return;
+                }
                 restarts += 1;
                 // S12: the *decision* (restart vs escalate) may live in a wasm
                 // control-actor; the host keeps the *mechanism* (the count,
@@ -238,7 +256,7 @@ pub async fn supervise(
                 // messages are lost (§8.5). Rebinding the name makes old refs
                 // stale (§5.3).
                 let old = incarnation;
-                let (i, s, rx) = rebind(
+                let (i, s, c, rx) = rebind(
                     &registry,
                     &next_incarnation,
                     &monitors,
@@ -248,6 +266,7 @@ pub async fn supervise(
                 );
                 incarnation = i;
                 signal = s;
+                cancel = c;
                 inbox = rx;
                 tracing::info!(actor = %name, ?old, new = ?incarnation, restarts, "restarting ({class})");
             }

@@ -4,7 +4,7 @@
 use crate::mailbox::{Mailbox, Outbox};
 use girder_core::{ActorName, ActorRef, IncarnationId, SendError};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// S12 #2a/#2b: a per-binding external-control signal the supervisor reads when
@@ -26,10 +26,17 @@ pub mod signal {
 /// natural completion). Re-minted on each (re)bind.
 pub type ControlSignal = Arc<AtomicU8>;
 
+/// A *forceful* per-incarnation cancel flag. `Runtime::kill_actor` sets it; the
+/// component's epoch-deadline callback polls it and traps the in-flight turn,
+/// so a CPU-bound actor is freed without waiting for the turn to return (unlike
+/// the cooperative `request_stop`). Re-minted on each (re)bind.
+pub type CancelFlag = Arc<AtomicBool>;
+
 struct Entry {
     incarnation: IncarnationId,
     mailbox: Mailbox,
     signal: ControlSignal,
+    cancel: CancelFlag,
 }
 
 #[derive(Default)]
@@ -47,17 +54,19 @@ impl Registry {
         name: ActorName,
         incarnation: IncarnationId,
         mailbox: Mailbox,
-    ) -> ControlSignal {
+    ) -> (ControlSignal, CancelFlag) {
         let sig: ControlSignal = Arc::new(AtomicU8::new(signal::NONE));
+        let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
         self.inner.lock().unwrap().insert(
             name,
             Entry {
                 incarnation,
                 mailbox,
                 signal: sig.clone(),
+                cancel: cancel.clone(),
             },
         );
-        sig
+        (sig, cancel)
     }
 
     /// Remove a name binding (actor terminated for good, §8).
@@ -81,6 +90,24 @@ impl Registry {
     /// deliberate restart, not a fault: no backoff, no restart-limit charge.
     pub fn request_restart(&self, name: &ActorName) -> bool {
         self.signal_and_close(name, signal::RESTART)
+    }
+
+    /// Forceful **kill** of `name`: set the cancel flag (so an actor mid-turn
+    /// traps at the next epoch tick, freeing its core) *and* the STOP signal +
+    /// close the mailbox (so an idle actor ends too). The resulting trap/close
+    /// is classified terminal `SupervisorKilled` — never restarted. Returns
+    /// whether a binding was present.
+    pub fn request_kill(&self, name: &ActorName) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        match g.get(name) {
+            Some(e) => {
+                e.cancel.store(true, Ordering::SeqCst);
+                e.signal.store(signal::STOP, Ordering::SeqCst);
+                g.remove(name);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Set a binding's control signal and close its mailbox (drop the sender).
