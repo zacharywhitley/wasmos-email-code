@@ -36,6 +36,21 @@ pub async fn run_incarnation(
                 init_args,
                 limits,
                 routing,
+                false,
+                inbox,
+            )
+            .await
+        }
+        ExecMode::TurnWasi => {
+            run_turn(
+                engine,
+                component,
+                name,
+                incarnation,
+                init_args,
+                limits,
+                routing,
+                true,
                 inbox,
             )
             .await
@@ -79,6 +94,7 @@ async fn run_turn(
     init_args: &[u8],
     limits: ActorLimits,
     routing: RoutingCtx,
+    wasi: bool,
     mut inbox: MailboxReceiver,
 ) -> Termination {
     let mut instance = match TurnActorInstance::spawn(
@@ -89,6 +105,7 @@ async fn run_turn(
         init_args,
         limits,
         routing,
+        wasi,
     )
     .await
     {
