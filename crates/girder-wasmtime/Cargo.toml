@@ -15,6 +15,8 @@ repository.workspace = true
 [dependencies]
 girder-core = { workspace = true }
 wasmtime = { workspace = true }
+# WASI 0.2 for the opt-in TurnWasi flavor (sandboxed; linker-gated per flavor).
+wasmtime-wasi = { workspace = true }
 tracing = { workspace = true }
 # M4: the `call` host import routes guest-initiated requests back to the
 # runtime over a channel (decouples this crate from girder-runtime).

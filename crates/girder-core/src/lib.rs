@@ -266,6 +266,14 @@ pub enum ExecMode {
     /// memory substrate. Parallel to `Loop` (B1): a new world selected here,
     /// not a SpawnSpec-shape change.
     Tvm,
+    /// A turn-actor (same `init`/`handle` contract) that additionally imports
+    /// WASI 0.2 — for heavyweight guests (e.g. an OR-Tools solver compiled with
+    /// wasi-sdk) that need `wasi:random`/`wasi:clocks`. The host grants a
+    /// *sandboxed* WasiCtx (no preopens, no env): the only ambient authority is
+    /// randomness, clocks, and stderr logging. Opt-in per spawn — a non-WASI
+    /// actor never gets these imports. Parallel to `Tvm`: a new world here, not
+    /// a SpawnSpec-shape change.
+    TurnWasi,
 }
 
 /// Reference to a pre-compiled module/component. Compiled once and shared

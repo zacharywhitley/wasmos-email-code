@@ -23,7 +23,7 @@ repository = "https://example.invalid/girder"
 # skeleton hermetically buildable; isolates the unverified Wasmtime-44 API
 # surface to M0). `wasmtime` major/minor pinned, patch-flexible (§10.1).
 [workspace.dependencies]
-wasmtime = { version = "~44.0.1", default-features = false, features = [
+wasmtime = { version = "~45.0", default-features = false, features = [
     "component-model",
     "async",
     "pooling-allocator",
@@ -34,6 +34,10 @@ wasmtime = { version = "~44.0.1", default-features = false, features = [
     "threads",
     "wat",
 ] }
+# WASI 0.2 for the opt-in `ExecMode::TurnWasi` actor flavor (heavyweight guests
+# like an OR-Tools solver that need wasi:random/wasi:clocks). Only this flavor's
+# linker exposes it; the sandboxed WasiCtx grants no preopens/env.
+wasmtime-wasi = { version = "~45.0" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tracing = "0.1"
 # C1 distributed transport (§12.2 / spike S4): leaf crate, serde + postcard

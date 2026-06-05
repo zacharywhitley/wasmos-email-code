@@ -288,6 +288,21 @@ pub struct HostState {
     /// shared regions — the point of `SharedTvmHost`); a fresh harmless
     /// default for every other actor (they never import `tvm:memory`).
     tvm: tvm_wasmtime::SharedTvmHost,
+    /// Sandboxed WASI 0.2 context for `ExecMode::TurnWasi` actors only (no
+    /// preopens, no env — randomness/clocks/stderr only). Present on every
+    /// HostState (cheap default) but only reachable from the guest when the
+    /// TurnWasi linker binds `wasi:*`; other actors never import it.
+    wasi: wasmtime_wasi::WasiCtx,
+    wasi_table: wasmtime::component::ResourceTable,
+}
+
+impl wasmtime_wasi::WasiView for HostState {
+    fn ctx(&mut self) -> wasmtime_wasi::WasiCtxView<'_> {
+        wasmtime_wasi::WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.wasi_table,
+        }
+    }
 }
 
 /// Where a loop-actor's reply goes (the original caller's oneshot).
@@ -316,6 +331,10 @@ impl HostState {
             pending: HashMap::new(),
             next_corr: 1,
             tvm: tvm_wasmtime::SharedTvmHost::new(),
+            // Sandboxed: stderr for guest logging, but no preopens, no env, no
+            // args, no network. randomness + clocks are always available.
+            wasi: wasmtime_wasi::WasiCtxBuilder::new().inherit_stderr().build(),
+            wasi_table: wasmtime::component::ResourceTable::new(),
         }
     }
 
@@ -405,7 +424,7 @@ impl bind::girder::actor::host::Host for HostState {
                 return Err(wit::CallError::Unauthorized);
             }
         }
-        self.route(to, message_type, payload).await
+        Self::route(self.routing.router.clone(), to, message_type, payload).await
     }
 
     /// Full Managed model (§9.2/§9.3): the host verifies `cap` is Active and
@@ -434,7 +453,7 @@ impl bind::girder::actor::host::Host for HostState {
             Err(CapCheck::Unauthorized) => return Err(wit::CallError::Unauthorized),
             Err(CapCheck::NoSuch) => return Err(wit::CallError::Unauthorized),
         }
-        self.route(to, message_type, payload).await
+        Self::route(self.routing.router.clone(), to, message_type, payload).await
     }
 
     async fn my_caps(&mut self) -> Vec<u64> {
@@ -535,13 +554,17 @@ impl HostState {
 
     /// Shared routing tail for `call` / `call-cap` (authorization already
     /// done). Never holds a lock across this await.
+    // Takes the router by value (not `&self`) so the returned future does not
+    // borrow `HostState` across the await. That keeps the future `Send` even
+    // when the store data is only `Send` and not `Sync` — which it is once a
+    // `TurnWasi` actor's non-Sync `WasiCtx` lives in `HostState`.
     async fn route(
-        &self,
+        router: Option<RouteTx>,
         to: String,
         message_type: String,
         payload: Vec<u8>,
     ) -> Result<Vec<u8>, wit::CallError> {
-        let Some(router) = &self.routing.router else {
+        let Some(router) = router else {
             return Err(wit::CallError::NoSuchActor);
         };
         let (rtx, rrx) = tokio::sync::oneshot::channel();
@@ -678,6 +701,13 @@ impl GirderEngine {
         config.memory_may_move(false);
         config.wasm_multi_memory(true);
         config.wasm_custom_page_sizes(true);
+        // The opt-in `TurnWasi` flavor hosts guests built with wasi-sdk's
+        // `-fwasm-exceptions` (e.g. OR-Tools): enable the exception-handling
+        // proposal so such modules parse/run. It allocates exception objects on
+        // the GC heap, so GC must be on too. Harmless for every other actor
+        // (modules that use no EH/GC instructions are unaffected).
+        config.wasm_gc(true);
+        config.wasm_exceptions(true);
         // §10.4: allocation strategy. Default is **on-demand** (correctness-
         // identical to pooling; M0 proved it). The pooling allocator makes
         // spawn/churn cheap at the "thousands of actors" scale (§18) but
@@ -778,6 +808,13 @@ impl GirderEngine {
     }
 
     fn linker(&self) -> wasmtime::Result<Linker<HostState>> {
+        self.linker_opts(false)
+    }
+
+    /// `wasi = true` additionally binds WASI 0.2 (the `ExecMode::TurnWasi`
+    /// flavor). Gated per spawn: a plain turn-actor's linker never exposes
+    /// `wasi:*`, so it cannot import ambient authority even if it tried.
+    fn linker_opts(&self, wasi: bool) -> wasmtime::Result<Linker<HostState>> {
         let mut linker = Linker::new(&self.engine);
         bind::girder::actor::host::add_to_linker::<_, wasmtime::component::HasSelf<HostState>>(
             &mut linker,
@@ -787,6 +824,9 @@ impl GirderEngine {
         // Harmless for turn/loop actors — a component only binds the imports
         // it declares; only tvm-flavored actors import `tvm:memory`.
         tvm_wasmtime::add_shared_to_linker(&mut linker)?;
+        if wasi {
+            wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
+        }
         Ok(linker)
     }
 }
@@ -809,8 +849,9 @@ impl TurnActorInstance {
         init_args: &[u8],
         limits: ActorLimits,
         routing: RoutingCtx,
+        wasi: bool,
     ) -> wasmtime::Result<Self> {
-        let linker = engine.linker()?;
+        let linker = engine.linker_opts(wasi)?;
         let mut store = Store::new(
             &engine.engine,
             HostState::new(name, incarnation, limits).with_routing(routing),
