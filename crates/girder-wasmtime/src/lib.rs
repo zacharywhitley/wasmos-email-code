@@ -701,9 +701,9 @@ impl GirderEngine {
         config.memory_may_move(false);
         config.wasm_multi_memory(true);
         config.wasm_custom_page_sizes(true);
-        // The opt-in `TurnWasi` flavor hosts guests built with wasi-sdk's
-        // `-fwasm-exceptions` (e.g. OR-Tools): enable the exception-handling
-        // proposal so such modules parse/run. It allocates exception objects on
+        // The opt-in `TurnWasi` flavor hosts C++ guests built with wasi-sdk's
+        // `-fwasm-exceptions`: enable the exception-handling proposal so such
+        // modules parse/run. It allocates exception objects on
         // the GC heap, so GC must be on too. Harmless for every other actor
         // (modules that use no EH/GC instructions are unaffected).
         config.wasm_gc(true);

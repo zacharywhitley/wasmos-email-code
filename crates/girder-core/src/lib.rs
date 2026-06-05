@@ -267,8 +267,8 @@ pub enum ExecMode {
     /// not a SpawnSpec-shape change.
     Tvm,
     /// A turn-actor (same `init`/`handle` contract) that additionally imports
-    /// WASI 0.2 — for heavyweight guests (e.g. an OR-Tools solver compiled with
-    /// wasi-sdk) that need `wasi:random`/`wasi:clocks`. The host grants a
+    /// WASI 0.2 — for heavyweight guests compiled with wasi-sdk that need
+    /// `wasi:random`/`wasi:clocks`. The host grants a
     /// *sandboxed* WasiCtx (no preopens, no env): the only ambient authority is
     /// randomness, clocks, and stderr logging. Opt-in per spawn — a non-WASI
     /// actor never gets these imports. Parallel to `Tvm`: a new world here, not

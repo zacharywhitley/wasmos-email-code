@@ -34,8 +34,8 @@ wasmtime = { version = "~45.0", default-features = false, features = [
     "threads",
     "wat",
 ] }
-# WASI 0.2 for the opt-in `ExecMode::TurnWasi` actor flavor (heavyweight guests
-# like an OR-Tools solver that need wasi:random/wasi:clocks). Only this flavor's
+# WASI 0.2 for the opt-in `ExecMode::TurnWasi` actor flavor (heavyweight
+# wasi-sdk guests that need wasi:random/wasi:clocks). Only this flavor's
 # linker exposes it; the sandboxed WasiCtx grants no preopens/env.
 wasmtime-wasi = { version = "~45.0" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
