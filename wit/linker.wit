@@ -1,0 +1,80 @@
+package wasmtime:runtime;
+
+/// Linker for providing host functions and linking modules
+interface linker {
+    use engine.{engine};
+    use store.{store};
+    use module.{module};
+    use instance.{instance, func, memory, table, global, extern-ref};
+    use types.{error, val};
+
+    /// Linker manages imports for instantiation
+    resource linker {
+        /// Create a new linker for the given engine
+        constructor(engine: borrow<engine>);
+
+        /// Define a function import
+        define-func: func(
+            module: string,
+            name: string,
+            func: func
+        ) -> result<_, error>;
+
+        /// Define a memory import
+        define-memory: func(
+            module: string,
+            name: string,
+            memory: memory
+        ) -> result<_, error>;
+
+        /// Define a table import
+        define-table: func(
+            module: string,
+            name: string,
+            table: table
+        ) -> result<_, error>;
+
+        /// Define a global import
+        define-global: func(
+            module: string,
+            name: string,
+            global: global
+        ) -> result<_, error>;
+
+        /// Define an instance (all its exports)
+        define-instance: func(
+            module: string,
+            instance: borrow<instance>,
+            store: borrow<store>
+        ) -> result<_, error>;
+
+        /// Instantiate a module using the linker's imports
+        instantiate: func(
+            store: borrow<store>,
+            module: borrow<module>
+        ) -> result<instance, error>;
+
+        /// Define a host function with wrapper
+        define-func-wrap: func(
+            module: string,
+            name: string,
+            params: list<u8>, // val-type as u8
+            results: list<u8>, // val-type as u8
+            callback-id: u32 // opaque callback reference
+        ) -> result<_, error>;
+
+        /// Alias one module's export to another name
+        alias: func(
+            module: string,
+            name: string,
+            as-module: string,
+            as-name: string
+        ) -> result<_, error>;
+
+        /// Link a module and get the instantiation plan
+        define-module: func(
+            name: string,
+            module: borrow<module>
+        ) -> result<_, error>;
+    }
+}

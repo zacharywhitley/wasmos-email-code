@@ -1,0 +1,21 @@
+[package]
+name = "wasmtime-cli"
+version = "0.1.0"
+edition = "2021"
+authors = ["Wasmtime WIT CLI"]
+description = "WASI CLI emulation of wasmtime native CLI"
+
+[[bin]]
+name = "wasmtime-cli"
+path = "src/main.rs"
+
+[dependencies]
+wasmtime-wit-impl = { path = ".." }
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive", "cargo"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

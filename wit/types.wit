@@ -1,0 +1,65 @@
+package wasmtime:runtime;
+
+/// Core types used throughout Wasmtime
+interface types {
+    /// WebAssembly value types
+    enum val-type {
+        i32,
+        i64,
+        f32,
+        f64,
+        v128,
+        funcref,
+        externref,
+    }
+
+    /// WebAssembly values for function calls and globals
+    variant val {
+        i32(s32),
+        i64(s64),
+        f32(float32),
+        f64(float64),
+        funcref(option<u32>), // function index
+        externref(option<u32>), // opaque reference ID
+    }
+
+    /// Mutability of globals
+    enum mutability {
+        const,
+        var,
+    }
+
+    /// Trap code indicating what went wrong
+    enum trap-code {
+        /// Stack overflow
+        stack-overflow,
+        /// Memory access out of bounds
+        memory-out-of-bounds,
+        /// Heap misaligned
+        heap-misaligned,
+        /// Table access out of bounds
+        table-out-of-bounds,
+        /// Indirect call to null
+        indirect-call-to-null,
+        /// Signature mismatch on indirect call
+        bad-signature,
+        /// Integer divide by zero
+        integer-divide-by-zero,
+        /// Integer overflow
+        integer-overflow,
+        /// Bad conversion to integer
+        bad-conversion-to-integer,
+        /// Unreachable code executed
+        unreachable-code-reached,
+        /// Interrupt
+        interrupt,
+        /// Always trap adapter
+        always-trap-adapter,
+    }
+
+    /// Error type returned by Wasmtime operations
+    record error {
+        message: string,
+        trap-code: option<trap-code>,
+    }
+}

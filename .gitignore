@@ -1,0 +1,21 @@
+# Generated bindings
+/bindings/
+/target/
+
+# Build artifacts
+*.wasm
+*.wat
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Package manager
+node_modules/

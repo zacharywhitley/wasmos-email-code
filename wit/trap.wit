@@ -1,0 +1,111 @@
+package wasmtime:runtime;
+
+/// Trap handling and recovery
+interface trap {
+    use store.{store};
+    use types.{trap-code, error};
+    use debug.{wasm-backtrace, frame-info};
+
+    /// A WebAssembly trap
+    resource trap {
+        /// Create a custom trap with message
+        constructor(message: string);
+
+        /// Create a trap with specific trap code
+        from-code: static func(code: trap-code, message: string) -> trap;
+
+        /// Get trap message
+        message: func() -> string;
+
+        /// Get trap code if available
+        code: func() -> option<trap-code>;
+
+        /// Get trap backtrace
+        trace: func() -> option<wasm-backtrace>;
+
+        /// Get trap origin (instruction pointer)
+        trap-origin: func() -> option<trap-origin>;
+
+        /// Format trap as detailed string
+        display: func() -> string;
+
+        /// Check if trap is from host code
+        is-host-trap: func() -> bool;
+    }
+
+    /// Trap origin information
+    record trap-origin {
+        /// Module name if available
+        module-name: option<string>,
+        /// Function index
+        func-index: u32,
+        /// Instruction offset within function
+        instruction-offset: u32,
+        /// Frame information
+        frame: option<frame-info>,
+    }
+
+    /// Trap handler callback registration
+    resource trap-handler {
+        /// Register a trap handler
+        /// Returns handler ID
+        register: static func(callback-id: u32) -> u32;
+
+        /// Unregister a trap handler
+        unregister: static func(handler-id: u32);
+    }
+
+    /// Trap context for handler callbacks
+    record trap-context {
+        /// Trap that occurred
+        trap-code: trap-code,
+        /// Trap message
+        message: string,
+        /// Current store state
+        store-id: u32,
+        /// Program counter
+        pc: option<u32>,
+    }
+
+    /// Trap handling action
+    enum trap-action {
+        /// Continue propagating the trap
+        propagate,
+        /// Attempt to recover (if possible)
+        recover,
+        /// Terminate execution
+        terminate,
+    }
+
+    /// Signal handling configuration
+    resource signal-handler-config {
+        /// Enable signal handler for traps
+        enable: func(enable: bool);
+
+        /// Configure which signals to handle
+        handle-signal: func(signal: signal-type, enable: bool);
+
+        /// Set maximum trap frames to capture
+        max-trap-frames: func(count: u32);
+    }
+
+    /// Signal types that can cause traps
+    enum signal-type {
+        /// Segmentation fault (SIGSEGV)
+        segv,
+        /// Illegal instruction (SIGILL)
+        ill,
+        /// Floating point exception (SIGFPE)
+        fpe,
+        /// Bus error (SIGBUS)
+        bus,
+    }
+
+    /// Guard page configuration
+    record guard-page-config {
+        /// Enable guard pages
+        enable: bool,
+        /// Guard page size in bytes
+        size: u64,
+    }
+}

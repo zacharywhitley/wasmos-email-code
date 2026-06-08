@@ -1,0 +1,104 @@
+package wasmtime:runtime;
+
+/// Threading and shared memory support
+interface threads {
+    use engine.{engine};
+    use store.{store};
+    use instance.{memory};
+    use types.{error};
+
+    /// Shared memory configuration
+    resource shared-memory {
+        /// Create a new shared memory
+        constructor(
+            engine: borrow<engine>,
+            min-pages: u64,
+            max-pages: option<u64>,
+            memory64: bool
+        ) -> result<shared-memory, error>;
+
+        /// Convert to regular memory for a store
+        to-memory: func(store: borrow<store>) -> memory;
+
+        /// Get size in pages
+        size: func() -> u64;
+
+        /// Grow the shared memory
+        grow: func(delta: u64) -> result<u64, error>;
+
+        /// Check if memory is shared
+        is-shared: func() -> bool;
+    }
+
+    /// Thread handle
+    resource wasm-thread {
+        /// Spawn a new WebAssembly thread
+        spawn: static func(
+            store: borrow<store>,
+            shared-mem: borrow<shared-memory>,
+            func-index: u32,
+            args: list<u32> // simplified value passing
+        ) -> result<wasm-thread, error>;
+
+        /// Join the thread
+        join: func() -> result<list<u32>, error>;
+
+        /// Detach the thread
+        detach: func();
+    }
+
+    /// Thread configuration
+    resource thread-config {
+        /// Set maximum number of threads
+        max-threads: func(count: u32);
+
+        /// Set thread stack size
+        stack-size: func(bytes: u64);
+
+        /// Enable thread-local storage
+        enable-tls: func(enable: bool);
+    }
+
+    /// Atomic operations wait/notify support
+    resource atomic-notify-handle {
+        /// Wait on memory location
+        wait: static func(
+            memory: borrow<memory>,
+            store: borrow<store>,
+            address: u64,
+            expected: u64,
+            timeout-ns: option<u64>
+        ) -> result<wait-result, error>;
+
+        /// Notify waiters
+        notify: static func(
+            memory: borrow<memory>,
+            store: borrow<store>,
+            address: u64,
+            count: u32
+        ) -> result<u32, error>; // returns number of threads woken
+    }
+
+    /// Wait result
+    enum wait-result {
+        /// Value matched and thread was woken
+        ok,
+        /// Value didn't match
+        not-equal,
+        /// Timed out
+        timed-out,
+    }
+
+    /// Thread-safe statistics
+    record thread-stats {
+        /// Number of active threads
+        active-threads: u32,
+        /// Number of waiting threads
+        waiting-threads: u32,
+        /// Total threads created
+        total-threads: u64,
+    }
+
+    /// Get thread statistics
+    get-thread-stats: func(store: borrow<store>) -> thread-stats;
+}

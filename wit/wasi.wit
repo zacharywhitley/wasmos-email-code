@@ -1,0 +1,68 @@
+package wasmtime:runtime;
+
+/// WASI (WebAssembly System Interface) integration
+interface wasi {
+    use store.{store};
+    use linker.{linker};
+    use types.{error};
+
+    /// WASI context builder
+    resource wasi-ctx {
+        /// Create a new WASI context builder
+        constructor();
+
+        /// Inherit stdin from the host
+        inherit-stdin: func();
+
+        /// Inherit stdout from the host
+        inherit-stdout: func();
+
+        /// Inherit stderr from the host
+        inherit-stderr: func();
+
+        /// Inherit all stdio (stdin, stdout, stderr)
+        inherit-stdio: func();
+
+        /// Set stdin to a custom source
+        set-stdin: func(stdin: input-stream);
+
+        /// Set stdout to a custom sink
+        set-stdout: func(stdout: output-stream);
+
+        /// Set stderr to a custom sink
+        set-stderr: func(stderr: output-stream);
+
+        /// Add an argument
+        arg: func(arg: string);
+
+        /// Add multiple arguments
+        args: func(args: list<string>);
+
+        /// Set an environment variable
+        env: func(key: string, value: string);
+
+        /// Set multiple environment variables
+        envs: func(vars: list<tuple<string, string>>);
+
+        /// Inherit all environment variables from the host
+        inherit-env: func();
+
+        /// Preopened directory
+        preopened-dir: func(path: string, guest-path: string) -> result<_, error>;
+
+        /// Build the WASI context
+        build: func() -> wasi-context;
+    }
+
+    /// Built WASI context
+    resource wasi-context;
+
+    /// Add WASI to a linker
+    add-to-linker: func(linker: borrow<linker>, get-ctx: u32) -> result<_, error>;
+
+    /// Input stream abstraction
+    type input-stream = u32;
+
+    /// Output stream abstraction
+    type output-stream = u32;
+}

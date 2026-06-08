@@ -1,0 +1,121 @@
+package wasmtime:runtime;
+
+/// Component Model support in Wasmtime
+interface component {
+    use engine.{engine};
+    use store.{store};
+    use types.{error, val};
+
+    /// A compiled WebAssembly component
+    resource component {
+        /// Compile a component from binary bytes
+        constructor(engine: borrow<engine>, bytes: list<u8>) -> result<component, error>;
+
+        /// Compile a component from WAT text
+        from-wat: static func(engine: borrow<engine>, wat: string) -> result<component, error>;
+
+        /// Validate component bytes
+        validate: static func(engine: borrow<engine>, bytes: list<u8>) -> result<_, error>;
+
+        /// Serialize the compiled component
+        serialize: func() -> result<list<u8>, error>;
+
+        /// Deserialize a component
+        deserialize: static func(engine: borrow<engine>, bytes: list<u8>) -> result<component, error>;
+    }
+
+    /// Component linker for linking component instances
+    resource component-linker {
+        /// Create a new component linker
+        constructor(engine: borrow<engine>);
+
+        /// Define a root component instance
+        root: func() -> component-instance-pre;
+
+        /// Instantiate with the linker
+        instantiate: func(
+            store: borrow<store>,
+            component: borrow<component>
+        ) -> result<component-instance, error>;
+
+        /// Define an import
+        define-import: func(
+            name: string,
+            value: component-value
+        ) -> result<_, error>;
+    }
+
+    /// Pre-instantiated component ready for linking
+    resource component-instance-pre;
+
+    /// An instantiated component
+    resource component-instance {
+        /// Get an export by name
+        get-export: func(store: borrow<store>, name: string) -> option<component-value>;
+
+        /// Get a typed function export
+        get-func: func(store: borrow<store>, name: string) -> option<component-func>;
+    }
+
+    /// A component function
+    resource component-func {
+        /// Call the component function
+        call: func(store: borrow<store>, args: list<component-value>) -> result<list<component-value>, error>;
+
+        /// Get parameter types
+        params: func() -> list<component-type>;
+
+        /// Get result types
+        results: func() -> list<component-type>;
+    }
+
+    /// Component values (can be more complex than core Wasm values)
+    variant component-value {
+        bool(bool),
+        s8(s8),
+        u8(u8),
+        s16(s16),
+        u16(u16),
+        s32(s32),
+        u32(u32),
+        s64(s64),
+        u64(u64),
+        float32(float32),
+        float64(float64),
+        char(char),
+        string(string),
+        list(list<component-value>),
+        record(list<tuple<string, component-value>>),
+        tuple(list<component-value>),
+        variant(tuple<string, option<component-value>>),
+        enum(string),
+        option(option<component-value>),
+        result(result<component-value, component-value>),
+        flags(list<string>),
+    }
+
+    /// Component type descriptors
+    variant component-type {
+        bool,
+        s8,
+        u8,
+        s16,
+        u16,
+        s32,
+        u32,
+        s64,
+        u64,
+        float32,
+        float64,
+        char,
+        string,
+        list,
+        record,
+        tuple,
+        variant,
+        enum,
+        option,
+        result,
+        flags,
+    }
+}

@@ -1,0 +1,72 @@
+package wasmtime:runtime;
+
+/// Compilation caching for faster startup
+interface cache {
+    use engine.{engine};
+    use types.{error};
+
+    /// Cache configuration
+    resource cache-config {
+        /// Create a new cache configuration
+        constructor();
+
+        /// Enable cache
+        enable: func() -> result<_, error>;
+
+        /// Set cache directory
+        directory: func(path: string) -> result<_, error>;
+
+        /// Set cache cleanup interval
+        cleanup-interval: func(seconds: u64) -> result<_, error>;
+
+        /// Set cache size limit in bytes
+        size-limit: func(bytes: u64) -> result<_, error>;
+
+        /// Enable cache statistics
+        enable-statistics: func(enable: bool);
+
+        /// Set cache baseline compression level
+        baseline-compression-level: func(level: u32) -> result<_, error>;
+
+        /// Set cache optimized compression level
+        optimized-compression-level: func(level: u32) -> result<_, error>;
+    }
+
+    /// Cache statistics
+    record cache-stats {
+        /// Total cache hits
+        hits: u64,
+        /// Total cache misses
+        misses: u64,
+        /// Total cache size in bytes
+        size-bytes: u64,
+        /// Number of cached entries
+        entry-count: u32,
+    }
+
+    /// Cache management operations
+    resource cache-manager {
+        /// Create cache manager for directory
+        constructor(path: string) -> result<cache-manager, error>;
+
+        /// Get cache statistics
+        stats: func() -> result<cache-stats, error>;
+
+        /// Clear all cache entries
+        clear: func() -> result<_, error>;
+
+        /// Cleanup old entries
+        cleanup: func() -> result<u32, error>; // returns number of entries removed
+
+        /// Verify cache integrity
+        verify: func() -> result<bool, error>;
+    }
+
+    /// Cache key for manual cache management
+    record cache-key {
+        /// Module hash
+        hash: list<u8>,
+        /// Compilation config hash
+        config-hash: list<u8>,
+    }
+}

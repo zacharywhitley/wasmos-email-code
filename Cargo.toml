@@ -1,0 +1,28 @@
+[package]
+name = "wasmtime-wit-impl"
+version = "0.1.0"
+edition = "2021"
+authors = ["Wasmtime WIT Implementation"]
+description = "Rust implementation of Wasmtime WIT interfaces"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasmtime = "27.0"
+wasmtime-wasi = "27.0"
+anyhow = "1.0"
+wit-bindgen = "0.36"
+lazy_static = "1.4"
+
+[build-dependencies]
+wit-bindgen = "0.36"
+
+[dev-dependencies]
+wat = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

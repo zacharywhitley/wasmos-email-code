@@ -1,0 +1,19 @@
+package wasmtime:runtime;
+
+/// Wasmtime engine - the core compilation and runtime environment
+interface engine {
+    use config.{engine-config};
+
+    /// The Wasmtime engine
+    resource engine {
+        /// Create a new engine with default configuration
+        constructor();
+
+        /// Create a new engine with custom configuration
+        from-config: static func(config: engine-config) -> engine;
+
+        /// Increment the engine's epoch counter
+        /// Used for epoch-based interruption
+        increment-epoch: func();
+    }
+}
