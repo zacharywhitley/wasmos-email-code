@@ -2,8 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-WASI_SDK="${WASI_SDK_PATH:-${ROOT}/vendor/wasi-sdk-32}"
-[[ -d "${WASI_SDK}" ]] || WASI_SDK="/opt/wasi-sdk-32"
+WASI_SDK="${WASI_SDK_PATH:-${ROOT}/vendor/wasi-sdk-33}"
+[[ -d "${WASI_SDK}" ]] || WASI_SDK="/opt/wasi-sdk-33"
 DIST="${ROOT}/dist"
 LIB="${ROOT}/build/install/lib"
 INC="${ROOT}/build/install/include"
@@ -21,7 +21,7 @@ mkdir -p "${DIST}"
 if [[ ! -f "${ADAPTER}" ]]; then
   echo "==> Downloading WASI preview1 adapter..."
   curl -fsSL -o "${ADAPTER}" \
-    "https://github.com/bytecodealliance/wasmtime/releases/download/v43.0.0/wasi_snapshot_preview1.reactor.wasm"
+    "https://github.com/bytecodealliance/wasmtime/releases/download/v45.0.1/wasi_snapshot_preview1.reactor.wasm"
 fi
 
 # Compile flags target wasip2 for correct ABI

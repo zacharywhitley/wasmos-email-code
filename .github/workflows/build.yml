@@ -21,9 +21,9 @@ jobs:
 
       - name: Install wasi-sdk
         run: |
-          curl -fsSL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-32/wasi-sdk-32.0-x86_64-linux.tar.gz | sudo tar xz -C /opt
-          sudo ln -s /opt/wasi-sdk-32.0-x86_64-linux /opt/wasi-sdk-32
-          echo "WASI_SDK_PATH=/opt/wasi-sdk-32" >> "$GITHUB_ENV"
+          curl -fsSL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33/wasi-sdk-33.0-x86_64-linux.tar.gz | sudo tar xz -C /opt
+          sudo ln -s /opt/wasi-sdk-33.0-x86_64-linux /opt/wasi-sdk-33
+          echo "WASI_SDK_PATH=/opt/wasi-sdk-33" >> "$GITHUB_ENV"
 
       - name: Install wasm-tools and wit-bindgen
         run: cargo install wasm-tools wit-bindgen-cli
