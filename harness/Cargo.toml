@@ -8,5 +8,5 @@ description = "Native wasmtime harness: satisfies the tegmentum:pkcs11-tunnel im
 
 [dependencies]
 anyhow      = "1"
-wasmtime    = { version = "38.0.3", features = ["component-model"] }
-wasmtime-wasi = "38.0.3"
+wasmtime    = { version = "45.0.1", features = ["component-model"] }
+wasmtime-wasi = "45.0.1"
