@@ -40,3 +40,14 @@ interface geopoly-slot {
     describe: func() -> manifest;
     call: func(func-id: u64, args: list<sql-value>) -> result<sql-value, string>;
 }
+
+/// Generic demo slot for end-to-end validation. A composed extension
+/// implementing this slot can declare arbitrary scalar functions that
+/// the host registers and dispatches like any other slot's exports.
+interface demo-slot {
+    use sqlite:extension/types@0.1.0.{sql-value};
+    use sqlite:extension/metadata@0.1.0.{manifest};
+
+    describe: func() -> manifest;
+    call: func(func-id: u64, args: list<sql-value>) -> result<sql-value, string>;
+}
