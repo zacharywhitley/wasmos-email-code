@@ -1,14 +1,15 @@
 # girder-runtime: scheduler, hybrid actor loop, two-lane mailbox, supervisor,
-# capability manager (Unmanaged/Managed), transport (DESIGN.md §16).
-#
-# Phase 0: dependency-free stub. `tokio` and `girder-wasmtime` are wired in at
-# M0/M1 when the actor loop and multicore scheduler land.
+# capability manager (Unmanaged/Managed), distributed router (DESIGN.md §16).
 [package]
 name = "girder-runtime"
-version = "0.1.0"
+description = "Girder runtime: scheduler, mailbox, supervisor, capabilities, distributed router."
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 girder-core = { workspace = true }

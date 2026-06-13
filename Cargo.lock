@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "girder-cli"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "girder-core",
  "girder-runtime",
@@ -754,11 +754,11 @@ dependencies = [
 
 [[package]]
 name = "girder-core"
-version = "0.1.0"
+version = "0.5.0"
 
 [[package]]
 name = "girder-runtime"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "girder-core",
  "girder-transport",
@@ -771,7 +771,7 @@ dependencies = [
 
 [[package]]
 name = "girder-transport"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "postcard",
  "quinn",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "girder-wasmtime"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "girder-core",
  "tokio",

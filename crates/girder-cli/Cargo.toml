@@ -1,11 +1,14 @@
 # girder-cli: operator entry point (DESIGN.md §16).
-# Phase 0: dependency-free stub; wires girder-runtime/tokio at M0.
 [package]
 name = "girder-cli"
-version = "0.1.0"
+description = "Operator CLI for Girder — spawn actors, send messages, drive the runtime."
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
 
 [[bin]]
 name = "girder"

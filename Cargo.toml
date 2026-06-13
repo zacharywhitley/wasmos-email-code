@@ -1,4 +1,4 @@
-# Girder workspace. See DESIGN.md §16 (crate layout) and IMPLEMENTATION.md.
+# Girder workspace. See README.md, DESIGN.md §16 (crate layout) and IMPLEMENTATION.md.
 [workspace]
 resolver = "2"
 members = [
@@ -14,14 +14,15 @@ members = [
 exclude = ["fixtures"]
 
 [workspace.package]
+version = "0.5.0"
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://example.invalid/girder"
+repository = "https://github.com/tegmentum/girder"
+homepage = "https://github.com/tegmentum/girder"
+authors = ["Tegmentum"]
+rust-version = "1.80"
 
-# §10.1 dependency pins, recorded here now; wired into the crates that need
-# them at their milestone (M0+), not fetched during Phase 0 (keeps the
-# skeleton hermetically buildable; isolates the unverified Wasmtime-44 API
-# surface to M0). `wasmtime` major/minor pinned, patch-flexible (§10.1).
+# §10.1 dependency pins. `wasmtime` major/minor pinned, patch-flexible (§10.1).
 [workspace.dependencies]
 wasmtime = { version = "45.0.1", default-features = false, features = [
     "component-model",

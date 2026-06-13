@@ -1,18 +1,21 @@
 # girder-transport: C1 distributed transport (§12.2 / spikes S4/S7). Leaf
 # crate — serde + postcard + tokio by default; `girder-core` stays
 # dependency-free because `WireMsg` is transport-local (the runtime
-# converts). Phase 2 added the `net`/`io-util` tokio surface for the real
-# `tokio::net` TCP transport (still no new crates). Phase 3 (spike S7) adds
-# QUIC behind the OFF-BY-DEFAULT `quic` feature: the default build is
-# unchanged (serde+postcard+tokio); quinn/rustls/rcgen compile only with
-# `--features quic`. This is the §11-shaped, additive, opt-in amendment of
-# the leaf-crate discipline — minimal-by-default, justified per surface.
+# converts). Phase 3 (spike S7) adds QUIC behind the OFF-BY-DEFAULT `quic`
+# feature: the default build is unchanged (serde+postcard+tokio);
+# quinn/rustls/rcgen compile only with `--features quic`. The §11-shaped,
+# additive, opt-in amendment of the leaf-crate discipline — minimal-by-default,
+# justified per surface.
 [package]
 name = "girder-transport"
-version = "0.1.0"
+description = "Girder distributed transport: loopback + TCP, opt-in QUIC."
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 serde = { workspace = true }
