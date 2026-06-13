@@ -513,7 +513,13 @@ impl bind::girder::actor::host::Host for HostState {
     /// runtime cancels the `run` future when its bridge ends, which is the
     /// graceful loop-actor termination path (`recv`'s `-> message` signature
     /// has no way to signal "closed").
+    ///
+    /// D2: reset the liveness counter — `recv` is the canonical loop-actor
+    /// progress signal, and the loop driver's epoch callback uses
+    /// `turn_slices` to detect a tight-loop hang. Any visit through `recv`
+    /// proves the actor isn't wedged in a no-await spin.
     async fn recv(&mut self) -> wit::Message {
+        self.turn_slices = 0;
         let item = match self.loop_rx.as_mut() {
             Some(rx) => rx.recv().await,
             None => None,
@@ -537,7 +543,11 @@ impl bind::girder::actor::host::Host for HostState {
     /// B1: fulfil a previously `recv`d request by its host-assigned
     /// correlation. Unknown/duplicate correlation → `no-such-actor` (the
     /// caller is already gone or it was fire-and-forget).
+    ///
+    /// D2: same liveness reset as [`recv`](Self::recv) — `reply` is the
+    /// other half of the canonical recv/reply progress pair.
     async fn reply(&mut self, correlation: u64, payload: Vec<u8>) -> Result<(), wit::SendError> {
+        self.turn_slices = 0;
         match self.pending.remove(&correlation) {
             Some(tx) => {
                 let _ = tx.send(Ok(payload));
@@ -887,7 +897,7 @@ impl TurnActorInstance {
                 if hs.turn_slices <= hs.max_turn_slices {
                     Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
                 } else {
-                    Err(wasmtime::Error::msg("girder: per-turn deadline exceeded"))
+                    Err(wasmtime::Error::new(DeadlineExceededError("per-turn")))
                 }
             });
         }
@@ -1140,7 +1150,7 @@ impl TvmTurnActorInstance {
                 if hs.turn_slices <= hs.max_turn_slices {
                     Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
                 } else {
-                    Err(wasmtime::Error::msg("girder: per-turn deadline exceeded"))
+                    Err(wasmtime::Error::new(DeadlineExceededError("per-turn")))
                 }
             });
         }
@@ -1169,10 +1179,17 @@ impl TvmTurnActorInstance {
 
 /// B1: one instantiated **loop** actor (§5.4). Exports `run`, which drives
 /// its own `recv`/`reply` (the host suspends the fiber on `recv`). Unlike a
-/// turn actor, epoch interruption only *yields* for fairness — a loop actor
-/// legitimately runs for its whole life, so there is no per-turn
-/// `DeadlineExceeded` budget (a tight-loop hang with no `recv`/await is a
-/// harder problem, documented as deferred).
+/// turn actor, the epoch callback yields for fairness on every slice — a
+/// loop actor *legitimately* runs for its whole life, so the per-turn
+/// deadline doesn't apply.
+///
+/// D2 — a tight-loop hang with no `recv`/await is *not* the same case. The
+/// callback now also enforces a **liveness budget**: `turn_slices` counts
+/// the slices since the last visit through `recv`/`reply` (the canonical
+/// loop-actor progress signal). If too many slices elapse without progress
+/// the loop is trapped → `DeadlineExceeded`, supervised like any other
+/// fatal failure. A real loop with periodic `recv` keeps the counter at 0;
+/// a wedged tight loop without `recv` is killed in bounded time.
 pub struct LoopActorInstance {
     store: Store<HostState>,
     bindings: bind_loop::LoopActor,
@@ -1199,10 +1216,29 @@ impl LoopActorInstance {
         );
         store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
         if engine.preempt {
-            // Fairness only: yield every slice, never trap (a loop actor runs
-            // for life; the turn-deadline trap would be wrong here).
+            // Fairness + liveness (D2): yield every slice, count slices since
+            // the last `recv`/`reply` for the wedged-tight-loop kill, and
+            // honour `Runtime::kill_actor` like the turn callback does.
             store.set_epoch_deadline(EPOCH_SLICE);
-            store.epoch_deadline_async_yield_and_update(EPOCH_SLICE);
+            store.epoch_deadline_callback(|mut ctx| {
+                let hs = ctx.data_mut();
+                // Forceful kill (Runtime::kill_actor): trap the in-flight run.
+                if hs
+                    .routing
+                    .cancel
+                    .as_ref()
+                    .is_some_and(|c| c.load(Ordering::SeqCst))
+                {
+                    return Err(wasmtime::Error::msg("girder: actor killed"));
+                }
+                hs.turn_slices += 1;
+                if hs.turn_slices > hs.max_turn_slices {
+                    return Err(wasmtime::Error::new(DeadlineExceededError(
+                        "loop-actor liveness",
+                    )));
+                }
+                Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
+            });
         }
         let bindings =
             bind_loop::LoopActor::instantiate_async(&mut store, component, &linker).await?;
@@ -1240,11 +1276,35 @@ pub enum TurnOutcome {
     ActorError(String),
 }
 
+/// Sentinel error returned by an epoch callback when the per-turn or
+/// per-loop-liveness deadline is exceeded. `classify_failure` downcasts on
+/// this so the §8.4 taxonomy reports `DeadlineExceeded` rather than a plain
+/// `Trap` — the callback's `wasmtime::Error::msg("…")` form does NOT
+/// surface as `Trap::Interrupt`, so without a typed marker every deadline
+/// trap would misclassify (D2 surfaced this; the turn/tvm/sir callbacks
+/// have the same shape and now use the same marker).
+#[derive(Debug)]
+pub(crate) struct DeadlineExceededError(pub &'static str);
+
+impl std::fmt::Display for DeadlineExceededError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "girder: {} deadline exceeded", self.0)
+    }
+}
+
+impl std::error::Error for DeadlineExceededError {}
+
 /// Map a fatal `handle` error onto the §8.4 failure taxonomy.
 pub fn classify_failure(err: &wasmtime::Error, mem_tripped: bool) -> girder_core::FailureClass {
     use girder_core::FailureClass;
     if mem_tripped {
         return FailureClass::ResourceExhausted("linear memory budget".into());
+    }
+    // A girder epoch-callback deadline error — see `DeadlineExceededError`.
+    // Checked before the `wasmtime::Trap` arm because the marker rides inside
+    // a `wasmtime::Error`, not a `wasmtime::Trap` variant.
+    if err.downcast_ref::<DeadlineExceededError>().is_some() {
+        return FailureClass::DeadlineExceeded;
     }
     if let Some(trap) = err.downcast_ref::<wasmtime::Trap>() {
         if matches!(trap, wasmtime::Trap::Interrupt) {
@@ -1397,7 +1457,7 @@ impl SirActorInstance {
                 if hs.turn_slices <= hs.max_turn_slices {
                     Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
                 } else {
-                    Err(wasmtime::Error::msg("girder: per-turn deadline exceeded"))
+                    Err(wasmtime::Error::new(DeadlineExceededError("per-turn")))
                 }
             });
         }
@@ -1524,7 +1584,7 @@ impl RawTvmActorInstance {
                 if st.turn_slices <= st.max_turn_slices {
                     Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
                 } else {
-                    Err(wasmtime::Error::msg("girder: per-turn deadline exceeded"))
+                    Err(wasmtime::Error::new(DeadlineExceededError("per-turn")))
                 }
             });
         }
@@ -1668,7 +1728,7 @@ impl SharedRawTvmActorInstance {
                 if st.turn_slices <= st.max_turn_slices {
                     Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
                 } else {
-                    Err(wasmtime::Error::msg("girder: per-turn deadline exceeded"))
+                    Err(wasmtime::Error::new(DeadlineExceededError("per-turn")))
                 }
             });
         }
@@ -1761,7 +1821,7 @@ impl ImportedTvmActorInstance {
                 if hs.turn_slices <= hs.max_turn_slices {
                     Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
                 } else {
-                    Err(wasmtime::Error::msg("girder: per-turn deadline exceeded"))
+                    Err(wasmtime::Error::new(DeadlineExceededError("per-turn")))
                 }
             });
         }

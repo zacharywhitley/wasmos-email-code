@@ -595,6 +595,62 @@ async fn b1_loop_actor_request_reply_and_restart() {
     );
 }
 
+// --- D2: loop-actor tight-loop-no-recv is killed by the liveness budget ---
+//
+// Previously the loop driver's epoch callback only yielded for fairness, so a
+// guest that wedged in `loop { /* compute */ }` (no `recv`/await) was a real
+// hang — documented in `LoopActorInstance` as deferred. The fix promotes the
+// turn-actor's per-slice budget to the loop driver, but as a *liveness*
+// budget: every visit through `recv`/`reply` resets `turn_slices` (the
+// canonical loop-actor progress signal), and the callback traps when too
+// many slices elapse without progress → `DeadlineExceeded`, supervised like
+// any other fatal failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn d2_loop_actor_tight_loop_killed_by_liveness_deadline() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    let mut s = spec(wasm("loop-echo", "loop_echo"), "wedged", &[]);
+    s.exec_mode = ExecMode::Loop;
+    // A loop actor doing the canonical recv/reply pattern resets the
+    // counter every iteration — these budgets only bite a true tight-loop
+    // hang. Small budget so the test is fast under release.
+    s.budgets.max_turn_slices = 64;
+    s.budgets.restart_limit = 0; // go Down on the first failure for cleaner assertion
+    rt.spawn(s).unwrap();
+    let mut mon = rt.monitor(&ActorName::new("wedged")).unwrap();
+
+    // First, prove the actor is healthy: a normal echo round-trips, the
+    // liveness counter resets on each `recv`/`reply` (so a real loop doesn't
+    // false-positive).
+    assert_eq!(
+        rt.call(&ActorName::new("wedged"), "m", b"ok".to_vec())
+            .await
+            .unwrap(),
+        b"ok"
+    );
+
+    // Send "spin" — the guest enters a tight loop with NO recv/reply. The
+    // epoch callback should trap it within bounded time.
+    let rt2 = rt.clone();
+    let _wedge = tokio::spawn(async move {
+        let _ = rt2
+            .call(&ActorName::new("wedged"), "x", b"spin".to_vec())
+            .await;
+    });
+
+    let evt = timeout(SLOW, mon.recv())
+        .await
+        .expect("monitor recv timed out — the liveness budget did not trap")
+        .expect("monitor channel closed");
+    match evt {
+        MonitorEvent::Down {
+            reason: girder_core::Termination::Failed(girder_core::FailureClass::DeadlineExceeded),
+            ..
+        } => {}
+        other => panic!("expected Down{{Failed(DeadlineExceeded)}}, got {other:?}"),
+    }
+}
+
 // --- B2: SIR actors are supervised (restart on trap) ---------------------
 
 #[tokio::test(flavor = "multi_thread")]

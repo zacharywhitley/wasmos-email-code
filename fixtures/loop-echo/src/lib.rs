@@ -22,6 +22,16 @@ impl Guest for Component {
             if m.payload == b"trap" {
                 panic!("loop-echo: deliberate trap");
             }
+            if m.payload == b"spin" {
+                // D2: a wedged tight loop with NO recv/reply. The host
+                // liveness budget should trap this in bounded time
+                // (`turn_slices` past `max_turn_slices`) →
+                // `DeadlineExceeded`, supervised like any other fatal trap.
+                // `black_box` prevents the optimizer from elision.
+                loop {
+                    std::hint::black_box(0u64);
+                }
+            }
             // Request/reply: answer the host-assigned correlation.
             // Fire-and-forget messages carry no correlation → nothing to do.
             if let Some(c) = m.correlation {
