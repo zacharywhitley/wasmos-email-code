@@ -627,6 +627,14 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
 | ~~B3~~ | **DONE** — `ModuleRef::CompiledId`; opaque incarnations on spawn *and* restart (`mint_incarnation`/splitmix64, gate `b3_restart_incarnation_is_opaque`). UUIDv7 declined-by-design (a dep for time-ordering §5.2 doesn't need) | B | S | L |
 | C1 | Distributed transport (§12.2) | C | L | H |
 | C2 | Backlog (§15.2 remainder) | C | — | — |
+| D1 | Untrack fixtures/*/target + .gitignore | D | XS | L |
+| D2 | Loop-actor tight-loop-no-recv liveness budget | D | S | M |
+| D3 | §17 demo verdicts as real regression-gates | D | M | L |
+| ~~D4~~ | **DONE** — §9.3 simple-case shim was a no-op; gated `d4_same_binary_runs_both_modes_byte_identical` | D | S | L |
+| E1 | tvm host-side enforcement (untrusted) — **deferred-by-rationale, needs upstream tvm-wasm hook** | E | L | H |
+| E2 | Cross-node cap delegation + revocation | E | L | H |
+| E4 | Per-subtree `CapabilityMode` on `SpawnSpec` | E | M | M |
+| E3 | mTLS + QUIC perf (S7 D6-D8, per-feature) | E | L | M |
 
 ### Phase A — make the foundation provably trustworthy
 
@@ -786,6 +794,53 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
   (compile once → spawn many by id; ids scrambled across the full u128;
   unknown id errors). Regression-clean: clippy `-D warnings`, 17 tests (the
   global id change didn't regress any `assert_ne!(old,new)`).
+
+### Phase D — refinements on already-shipped scope
+
+- **D1 Fixture-target hygiene** — `fixtures/*/target/` was tracked; every
+  cargo-component build polluted `git status` with ~30 files and any commit
+  that wasn't careful captured megabytes of binary churn.
+  **Status: ✅ DONE.** `git rm --cached` on the 612 tracked files,
+  `.gitignore` gains `fixtures/*/target/`. Working tree clean across builds.
+- **D2 Loop-actor liveness budget** — the native loop driver's epoch
+  callback only yielded for fairness (the original code comment said "a
+  loop actor runs for life; the turn-deadline trap would be wrong here"),
+  so a guest wedged in `loop { /* compute */ }` with no `recv`/await was a
+  genuine hang. Reframed as *liveness*, not per-turn: `recv`/`reply` reset
+  `turn_slices` (canonical loop-actor progress signal); the callback traps
+  when too many slices elapse without progress → `DeadlineExceeded`.
+  **Status: ✅ DONE.** Plus surfaced a pre-existing classify bug: every
+  epoch callback returned `wasmtime::Error::msg(...)` which classified as
+  plain `Trap`; new typed `DeadlineExceededError` sentinel routes all
+  deadline traps to `FailureClass::DeadlineExceeded`. Gate
+  `d2_loop_actor_tight_loop_killed_by_liveness_deadline`. Follow-up
+  surfaced under load: a loop-actor's `init` accumulates slices that
+  shouldn't bias `run`'s liveness budget — reset on init-return + run-entry.
+- **D3 Regression-gated perf demos** — the `examples/` printed
+  PASS/INVESTIGATE verdicts but never exited non-zero; ci-local caught
+  only correctness regressions. **Status: ✅ DONE.**
+  `parallel_mapreduce`/`fairness`/`sir_zerocopy` now `exit(1)` on
+  regression with conservative, machine-speed-independent thresholds
+  (`GIRDER_BENCH_MIN_SPEEDUP` env-tunable). Replaces the "observed not
+  rigorous A/B" caveat from T1 ph.6b.
+- **D4 §9.3 source-portability** — see the post-MVP Managed-model footnote.
+  Outcome: the simple-case shim was a *no-op* and is now gated; the
+  full-Managed-model shim stays declined-by-rationale.
+
+### Phase E — real subsystem work on already-shipped scope
+
+- **E1 tvm host-side enforcement (untrusted) — DEFERRED-BY-RATIONALE
+  (this revision).** Investigated: per-actor tvm-region budget would need
+  either an upstream hook in `tvm_wasmtime::add_shared_to_linker` (no
+  such hook today — `alloc` paths go directly to `SharedTvmHost::alloc`
+  → core allocator with no per-caller callback) or an invasive
+  girder-side wrapper around every tvm import (large, multi-hour, low
+  leverage). Sized as M-effort in the original plan; actual scope is L+H
+  and warrants a proper spike first. **Operational mitigation today:**
+  tvm is the §19.2 data-plane substrate and operationally trusted in the
+  current model — for adversarial inputs, prefer SIR (per-region host-
+  allocation budget) or the runtime-global pooling allocator limits.
+  Re-evaluate when a concrete untrusted-tvm-actor use case appears.
 
 ### Phase C — net-new scope (§15.2), largest, spike-gated
 
