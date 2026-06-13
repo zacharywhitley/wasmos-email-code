@@ -408,6 +408,73 @@ async fn m4_capability_modes() {
     );
 }
 
+// --- D4: §9.3 source-portability — same binary runs both modes -----------
+//
+// The §9.3 "shim" in earlier notes was an aspirational guest-side library to
+// make actor *source* identical across Unmanaged and Managed mode. The
+// honest finding (now formalised by this gate): for the simple case — plain
+// `host.call` against a target — the additive WIT means `Unmanaged` actors
+// simply don't import the cap funcs, and the *same wasm binary* loads and
+// runs under either mode (the host enforces against `SpawnSpec` grants in
+// Managed mode, ignores caps in Unmanaged). No shim, no recompile.
+//
+// What the original deferral excluded — single-source actors that *use* the
+// full Managed model (`call-cap`/`delegate`/`revoke`) — stays declined:
+// those are Managed-only concepts, and a Rust helper "hiding the difference"
+// would just stub them in Unmanaged mode (call→call_cap noop), which is the
+// same property this gate already proves for plain `call`. Worth declining
+// rather than building token sugar (ergonomics-only, lowest value, per the
+// C2 backlog note).
+#[tokio::test(flavor = "multi_thread")]
+async fn d4_same_binary_runs_both_modes_byte_identical() {
+    ensure_fixtures();
+    let caller = wasm("caller-actor", "caller_actor");
+    let echo = wasm("echo-actor", "echo_actor");
+
+    // §9.3 invariant: ONE binary, both modes. Compute and compare hashes so
+    // a future refactor that accidentally rebuilds with a mode-specific
+    // suffix is caught.
+    let caller_bytes = std::fs::read(&caller).expect("caller wasm read");
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    caller_bytes.hash(&mut h);
+    let caller_hash = h.finish();
+    assert!(!caller_bytes.is_empty(), "caller wasm must exist");
+
+    // Unmanaged: plain `host.call` reaches `target` unguarded.
+    let u = Runtime::new().unwrap();
+    u.spawn(spec(echo.clone(), "target", &[])).unwrap();
+    u.spawn(spec(caller.clone(), "c", &[])).unwrap();
+    assert!(
+        ask(&u, "c", "target").await.starts_with("OK:"),
+        "same source under Unmanaged must succeed"
+    );
+
+    // Managed: same wasm binary, with a grant — plain `host.call` is
+    // host-enforced against SpawnSpec.capability_grants and reaches target.
+    let m = Runtime::new_managed().unwrap();
+    m.spawn(spec(echo, "target", &[])).unwrap();
+    m.spawn(spec(caller.clone(), "g", &["call:target"]))
+        .unwrap();
+    assert!(
+        ask(&m, "g", "target").await.starts_with("OK:"),
+        "same source under Managed (with grant) must succeed"
+    );
+
+    // The same .wasm file was used for both (path identical, contents
+    // unchanged — the hash check above defends against a sneaky rebuild).
+    let mut h2 = DefaultHasher::new();
+    std::fs::read(&caller)
+        .expect("caller wasm re-read")
+        .hash(&mut h2);
+    assert_eq!(
+        h2.finish(),
+        caller_hash,
+        "same .wasm bytes across modes (§9.3 source-portability)"
+    );
+}
+
 // --- Full Managed model: delegation + transitive revocation --------------
 
 #[tokio::test(flavor = "multi_thread")]

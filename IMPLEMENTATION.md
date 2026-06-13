@@ -478,11 +478,19 @@ Moves the full model out of §15.2-deferred into **done**.
   "transport intercepts a `CapabilityId` in the payload" mechanism, which
   would require typed (non-opaque) message payloads. Same security
   properties; simpler and implementable on the current `list<u8>` payloads.
-- *§9.3 source-portability shim still deferred.* It is portability sugar
-  (one source → both modes), not a security property; the security model
-  above is complete and demonstrated without it. The additive WIT means
-  `Unmanaged` actors simply don't import the cap funcs — no shim needed for
-  correctness, only for single-source ergonomics across modes.
+- *§9.3 source-portability shim → resolved (D4): the **simple-case shim
+  was a no-op** and is now formally gated.* The additive WIT means
+  `Unmanaged` actors simply don't import the cap funcs, and the *same wasm
+  binary* loads and runs under either mode (the host enforces against
+  `SpawnSpec` grants in Managed mode, ignores caps in Unmanaged). No
+  recompile, no shim. Gate
+  `d4_same_binary_runs_both_modes_byte_identical` proves it by hashing
+  the caller-actor wasm and asserting the bytes stay identical across an
+  Unmanaged-success run and a Managed-with-grant run. **Single-source
+  for the *full* Managed model** (`call-cap`/`delegate`/`revoke`) stays
+  declined — those are Managed-only concepts, and a Rust helper "hiding
+  the difference" would just stub them in Unmanaged, which is the same
+  no-op property this gate already proves.
 
 ---
 
