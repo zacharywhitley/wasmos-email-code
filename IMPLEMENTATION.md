@@ -751,9 +751,20 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
   `Down` monitors). `spawn_sir` registers a monitor channel and spawns the
   supervisor. Gate met: `b2_sir_actor_is_supervised` (valid call OK →
   out-of-bounds offset traps → supervised restart → restarted SIR serves).
-  Regression-clean: clippy `-D warnings`, 16 tests. *Minor refinement:* SIR
-  stores have no `ResourceLimiter`, so `mem_tripped=false` (SIR resource
-  accounting deferred — documented).
+  Regression-clean: clippy `-D warnings`, 16 tests. *Refinement now done:*
+  the prior framing was inaccurate — SIR stores *do* set
+  `store.limiter(...)` in `SirActorInstance::spawn`, so the
+  `ResourceLimiter` was already attached; the gap was a hard-coded
+  `false` in `sir.rs`'s classify call, which masked any memory-budget
+  overrun as a plain `Trap`. Plumbed `SirActorInstance::mem_tripped()`
+  (mirroring every other flavor) and routed it through the supervisor's
+  `classify_failure` — a SIR module that declares a *private* growable
+  memory alongside the imported shared region now classifies a
+  budget-overrun trap as `ResourceExhausted`. Gate
+  `b2_sir_memory_overrun_classifies_resource_exhausted` proves it via a
+  hand-WAT fixture (`fixtures/sir-mem-actor/`): tight 1-page budget +
+  `memory.grow $private 10` → limiter denies → `memory.grow` returns -1
+  → guest unreaches → supervisor sees `ResourceExhausted`, not `Trap`.
 - **B3 Polish.** UUIDv7 `IncarnationId` (the counter is *technically* fine —
   unique, opaque, non-memory-derived — so this is low-value tidiness, noted
   honestly); precompiled-artifact `ModuleRef::CompiledId` (currently errors).

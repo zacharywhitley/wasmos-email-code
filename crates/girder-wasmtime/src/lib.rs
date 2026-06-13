@@ -337,7 +337,9 @@ impl HostState {
             tvm: tvm_wasmtime::SharedTvmHost::new(),
             // Sandboxed: stderr for guest logging, but no preopens, no env, no
             // args, no network. randomness + clocks are always available.
-            wasi: wasmtime_wasi::WasiCtxBuilder::new().inherit_stderr().build(),
+            wasi: wasmtime_wasi::WasiCtxBuilder::new()
+                .inherit_stderr()
+                .build(),
             wasi_table: wasmtime::component::ResourceTable::new(),
         }
     }
@@ -845,6 +847,9 @@ pub struct TurnActorInstance {
 
 impl TurnActorInstance {
     /// Instantiate + run `init` once (lifecycle INITIALIZING → READY, §5.5).
+    // 8 args: every parameter is a flavor-distinguishing spawn input; a
+    // builder for one boundary call site would be more ceremony than clarity.
+    #[allow(clippy::too_many_arguments)]
     pub async fn spawn(
         engine: &GirderEngine,
         component: &Component,
@@ -1412,6 +1417,17 @@ impl SirActorInstance {
             .call_async(&mut self.store, (offset as i64, count as i64))
             .await?;
         Ok(r as u64)
+    }
+
+    /// Whether the per-store `ResourceLimiter` denied a memory growth this
+    /// turn (§13.2). The SIR ABI's *primary* memory is the host-provided,
+    /// fixed-size shared region — it cannot grow — but a SIR module may also
+    /// declare a *private* growable memory (multi-memory is enabled) and any
+    /// growth past `Budgets::max_linear_memory_bytes` trips this flag. The
+    /// supervisor uses it to classify the subsequent trap as
+    /// `ResourceExhausted` rather than a plain `Trap` (§8.4 / B2 refinement).
+    pub fn mem_tripped(&self) -> bool {
+        self.store.data().mem_tripped
     }
 }
 

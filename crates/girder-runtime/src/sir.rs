@@ -59,11 +59,15 @@ async fn run_sir_incarnation(
                 }
             }
             Err(e) => {
-                // Fatal (e.g. out-of-bounds load → wasm trap). Classify and
-                // end the incarnation; the SIR supervisor decides on restart.
-                // (`mem_tripped` is false for SIR — its store has no
-                // ResourceLimiter; SIR resource accounting is a refinement.)
-                let class = classify_failure(&e, false);
+                // Fatal (e.g. out-of-bounds load → wasm trap, or a denied
+                // private-memory grow followed by an unreachable). Classify
+                // and end the incarnation; the SIR supervisor decides on
+                // restart. `mem_tripped()` makes a `Budgets::max_linear_memory_bytes`
+                // overrun classify as `ResourceExhausted` rather than a plain
+                // `Trap` (§8.4 / B2 refinement) — relevant for a SIR module
+                // that declares a *private* growable memory alongside the
+                // imported shared region.
+                let class = classify_failure(&e, inst.mem_tripped());
                 if let Some(r) = env.reply {
                     let _ = r.send(Err(CallError::CalleeFailed(format!("{class}"))));
                 }

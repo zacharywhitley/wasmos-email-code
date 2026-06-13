@@ -89,6 +89,13 @@ fn sir_wat() -> String {
         .into_owned()
 }
 
+fn sir_mem_wat() -> String {
+    workspace_root()
+        .join("fixtures/sir-mem-actor/sir_mem_actor.wat")
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn tvm_raw_wat() -> String {
     workspace_root()
         .join("fixtures/tvm-raw-actor/tvm_raw_actor.wat")
@@ -633,6 +640,58 @@ async fn b2_sir_actor_is_supervised() {
         .expect("post-restart SIR call timed out")
         .expect("post-restart SIR call");
     assert_eq!(u64::from_le_bytes(r2.try_into().unwrap()), expected);
+}
+
+// --- B2 refinement: SIR linear-memory budget → ResourceExhausted ---------
+//
+// The original B2 ticket left "SIR `ResourceExhausted` accounting" as a
+// minor refinement. The plumbing was actually already wired
+// (`Store::limiter` set in `SirActorInstance::spawn`); the gap was a
+// hard-coded `false` in `sir.rs`'s classify call, which masked any
+// memory-budget overrun as a plain `Trap`. This gate proves the fix.
+#[tokio::test(flavor = "multi_thread")]
+async fn b2_sir_memory_overrun_classifies_resource_exhausted() {
+    ensure_fixtures();
+    // The fixture imports the standard SIR shared region but only uses a
+    // *private* growable memory in `handle` — the shared bytes don't matter.
+    let rt = Runtime::new().unwrap();
+    let region = rt.create_region(&[0u8; 64]).unwrap();
+    // Tight budget: 64 KiB (one wasm page). The fixture's private memory
+    // initialises at exactly 1 page (allowed); any `memory.grow` request
+    // pushes desired past the budget → `ResourceLimiter` denies → grow
+    // returns -1 → guest hits `unreachable` → fatal trap with
+    // `mem_tripped=true`.
+    let budgets = Budgets {
+        max_linear_memory_bytes: 64 * 1024,
+        restart_limit: 0, // go Down on the first failure — easier to assert
+        ..Budgets::default()
+    };
+    rt.spawn_sir(ActorName::new("m"), &sir_mem_wat(), region, budgets)
+        .unwrap();
+    let mut mon = rt.monitor(&ActorName::new("m")).unwrap();
+
+    // 10 pages > 1-page budget → grow denied → unreachable → ResourceExhausted.
+    let mut req = 0u64.to_le_bytes().to_vec();
+    req.extend_from_slice(&10u64.to_le_bytes());
+    let _ = rt.call(&ActorName::new("m"), "grow", req).await;
+
+    let evt = timeout(SLOW, mon.recv())
+        .await
+        .expect("monitor recv timed out")
+        .expect("monitor channel closed");
+    match evt {
+        MonitorEvent::Down {
+            reason: girder_core::Termination::Failed(class),
+            ..
+        } => match class {
+            girder_core::FailureClass::ResourceExhausted(_) => {}
+            other => panic!(
+                "expected ResourceExhausted (the limiter must classify the \
+                 memory overrun, not surface a plain Trap), got {other:?}"
+            ),
+        },
+        other => panic!("expected Down{{Failed(ResourceExhausted)}}, got {other:?}"),
+    }
 }
 
 // --- B3: precompiled CompiledId + opaque non-sequential incarnations -----
@@ -2151,8 +2210,10 @@ async fn kill_actor_frees_a_spinning_turn() {
 
     // Drive an endless turn in the background; without a kill it never returns.
     let rt2 = rt.clone();
-    let spinning =
-        tokio::spawn(async move { rt2.call(&ActorName::new("spinner"), "go", b"spin".to_vec()).await });
+    let spinning = tokio::spawn(async move {
+        rt2.call(&ActorName::new("spinner"), "go", b"spin".to_vec())
+            .await
+    });
 
     // Let it enter the spin loop, then forcefully kill it.
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -2170,7 +2231,9 @@ async fn kill_actor_frees_a_spinning_turn() {
     assert!(res.is_err(), "a killed call must fail, got {res:?}");
 
     // Terminal: the actor is gone, not restarted.
-    let after = rt.call(&ActorName::new("spinner"), "go", b"x".to_vec()).await;
+    let after = rt
+        .call(&ActorName::new("spinner"), "go", b"x".to_vec())
+        .await;
     assert!(
         matches!(after, Err(CallError::NoSuchActor)),
         "killed actor must be gone, got {after:?}"
