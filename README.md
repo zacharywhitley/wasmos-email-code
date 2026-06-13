@@ -67,7 +67,11 @@ anti-goal-adjacent per §2.3.
 cargo build --workspace
 cargo test  --workspace        # 22+ integration tests
 scripts/ci-local.sh            # the local mirror of CI: fmt, clippy -D, tests, demos
-scripts/ci-local.sh --quic     # also runs the QUIC leg
+scripts/ci-act.sh              # run .github/workflows/ci.yml itself, locally,
+                               # via nektos/act in a Linux container (catches
+                               # Linux-only deltas the macOS path misses).
+                               # Needs Docker; first run is slow under amd64
+                               # emulation on Apple Silicon.
 ```
 
 Examples that demonstrate each headline §18 gate live under `examples/`

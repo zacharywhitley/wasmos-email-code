@@ -1,1 +1,4 @@
 /target
+# `act` secrets file — real values stay local; `.secrets.example` is the
+# committed template. See .actrc and scripts/ci-act.sh.
+/.secrets

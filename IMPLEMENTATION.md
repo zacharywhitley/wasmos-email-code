@@ -649,6 +649,21 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
   key) for the cross-repo checkout — documented in `ci.yml`. The
   green-on-runner gate now needs *both* org billing cleared *and* that
   secret; everything reproducible without a runner stays green.
+  **`act` mitigation (this revision):** until the repo goes public and
+  the GitHub-hosted runner is free (or the billing block clears), the
+  workflow is now runnable locally via [`nektos/act`](https://github.com/nektos/act).
+  `scripts/ci-act.sh` executes the *same* `.github/workflows/ci.yml`
+  inside `catthehacker/ubuntu:act-22.04` (amd64 under QEMU on Apple
+  Silicon — slower than native, faster than waiting on org billing). The
+  cross-repo tvm-wasm checkout is now `if: ${{ !env.ACT }}`; under `act`
+  the wrapper bind-mounts the local sibling `../tvm-wasm` at
+  `/tvm-wasm-local` and a new ACT-only step symlinks it into the
+  workspace, so the path dep resolves identically without needing a PAT
+  locally. `.actrc` pins the image, architecture, and `--reuse` (so the
+  Rust toolchain install + cargo cache survive across runs). This
+  doesn't replace the real green-on-runner gate (still needed for
+  authoritative CI), but it closes the *practical* feedback gap: every
+  workflow change can now be exercised end-to-end before push.
 - **A2 Incarnation-scoped capability ownership.** Debt vs §5.2/§8.5: caps are
   name-scoped, so they survive an owner restart (a delegated cap should die).
   **Spike S3:** a name→incarnation resolver across the wasmtime↔runtime

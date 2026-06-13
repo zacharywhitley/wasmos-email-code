@@ -33,13 +33,34 @@ jobs:
       # pre-existing org-billing block (see IMPLEMENTATION.md A1). Without
       # the secret this step fails with a clear auth error, not a confusing
       # path error.
+      #
+      # Skipped under `act` (https://github.com/nektos/act) — local runs
+      # bind-mount the developer's local sibling checkout via
+      # `scripts/ci-act.sh`, so no PAT and no clone are needed.
       - name: Checkout tvm-wasm (sibling — for the path dependency)
+        if: ${{ !env.ACT }}
         uses: actions/checkout@v4
         with:
           repository: tegmentum/tvm-wasm
           ref: main
           token: ${{ secrets.TVM_WASM_PAT }}
           path: tvm-wasm
+
+      # Under `act`, the sibling tvm-wasm checkout is bind-mounted by
+      # `scripts/ci-act.sh` at `/tvm-wasm-local` inside the container; this
+      # step materializes it at the path the workflow expects
+      # ($GITHUB_WORKSPACE/tvm-wasm) so the `tvm-wasmtime` path dep
+      # resolves identically to the real-runner layout.
+      - name: Stage tvm-wasm from local bind mount (act only)
+        if: ${{ env.ACT }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          if [ ! -d /tvm-wasm-local/crates/tvm-wasmtime ]; then
+            echo "ERROR: expected bind-mount /tvm-wasm-local from scripts/ci-act.sh" >&2
+            exit 1
+          fi
+          ln -sfn /tvm-wasm-local tvm-wasm
+          ls -l tvm-wasm/crates/tvm-wasmtime/Cargo.toml
 
       - name: Toolchain
         uses: dtolnay/rust-toolchain@stable

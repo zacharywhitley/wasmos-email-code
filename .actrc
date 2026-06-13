@@ -1,0 +1,26 @@
+# Defaults for `act` (https://github.com/nektos/act) so `act` and
+# `scripts/ci-act.sh` run the .github/workflows/ci.yml gate locally without
+# interactive prompts. Until the repo is public (A1) and the GitHub-hosted
+# runner is free for `tegmentum/girder`, this is the local mirror.
+#
+# Image: `catthehacker/ubuntu:act-22.04` is the "medium" runner image
+#   (~500MB) — has node + bootstrapping for most actions and matches
+#   ubuntu-22.04. `act-latest` would pull a much larger image; we don't
+#   need the full GitHub Hosted Runner snapshot for this gate.
+-P ubuntu-latest=catthehacker/ubuntu:act-22.04
+
+# Apple-Silicon host needs explicit amd64 because the act-22.04 image is
+# amd64-only. QEMU (via Docker/colima) emulates it — slower but correct.
+--container-architecture linux/amd64
+
+# Reuse the container across invocations so the Rust toolchain install +
+# cargo cache survive between local CI runs. Without this every run is
+# from scratch (multi-minute toolchain install + cold cargo build).
+--reuse
+
+# Secrets file (gitignored — see .gitignore). The TVM_WASM_PAT secret the
+# real GitHub runner needs is read from here when set; the workflow's
+# cross-repo tvm-wasm checkout is `if: ${{ !env.ACT }}` so local act runs
+# don't actually need it.
+--secret-file .secrets
+
