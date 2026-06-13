@@ -43,6 +43,7 @@ async fn main() {
         init_args: Vec::new(),
         budgets,
         capability_grants: Vec::new(),
+        capability_mode: None,
     })
     .expect("spawn");
     let mut mon = rt.monitor(&name).expect("monitor");

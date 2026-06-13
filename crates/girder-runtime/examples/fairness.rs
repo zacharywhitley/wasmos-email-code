@@ -35,6 +35,7 @@ fn spec(name: &str, wasm: &str) -> SpawnSpec {
         init_args: Vec::new(),
         budgets: Budgets::default(),
         capability_grants: Vec::new(),
+        capability_mode: None,
     }
 }
 

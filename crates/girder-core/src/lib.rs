@@ -328,6 +328,13 @@ pub struct SpawnSpec {
     /// Unmanaged mode (MVP critical path, §9.1) carries none; reserved so the
     /// Managed-mode path is additive (§9.3, M4).
     pub capability_grants: Vec<CapabilityGrant>,
+    /// Per-actor `CapabilityMode` (E4). `None` (the default) inherits the
+    /// runtime's mode (`Runtime::new()` → `Unmanaged`, `Runtime::new_managed()`
+    /// → `Managed`); `Some(mode)` overrides it just for this actor. Lets a
+    /// Managed runtime carve out a trusted Unmanaged subtree (or vice versa)
+    /// without partitioning the runtime — e.g. an operator-trusted control
+    /// plane running Unmanaged inside an otherwise-Managed deployment.
+    pub capability_mode: Option<CapabilityMode>,
 }
 
 /// Placeholder for a Managed-mode grant (§9). Unmanaged ignores grants

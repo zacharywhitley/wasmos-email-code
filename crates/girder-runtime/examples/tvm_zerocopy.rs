@@ -107,6 +107,7 @@ async fn main() {
             init_args: Vec::new(),
             budgets: Budgets::default(),
             capability_grants: Vec::new(),
+            capability_mode: None,
         })
         .expect("spawn reduce");
     }

@@ -26,6 +26,7 @@ fn echo(name: &str) -> SpawnSpec {
         init_args: vec![],
         budgets: Budgets::default(),
         capability_grants: vec![],
+        capability_mode: None,
     }
 }
 
@@ -43,6 +44,7 @@ fn caller(name: &str, grants: &[&str]) -> SpawnSpec {
                 kind: g.to_string(),
             })
             .collect(),
+        capability_mode: None,
     }
 }
 

@@ -164,6 +164,11 @@ fn spawn_component(
         .unwrap()
         .insert(spec.name.clone(), mon_tx.clone());
     let name = spec.name.clone();
+    // E4: per-actor CapabilityMode overrides the runtime default. `None` =
+    // inherit; `Some(_)` = honour explicit. Lets a Managed runtime carve
+    // out a trusted Unmanaged subtree (or vice versa) without partitioning
+    // the runtime instance.
+    let cap_mode = spec.capability_mode.unwrap_or(ctx.cap_mode);
     tokio::spawn(supervisor::supervise(
         ctx.engine.clone(),
         component,
@@ -171,7 +176,7 @@ fn spawn_component(
         ctx.registry.clone(),
         ctx.next_incarnation.clone(),
         mon_tx,
-        ctx.cap_mode,
+        cap_mode,
         ctx.router_tx.clone(),
         ctx.cap_table.clone(),
         ctx.tvm.clone(),

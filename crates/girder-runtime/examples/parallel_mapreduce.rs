@@ -91,6 +91,7 @@ fn run(workers: usize, actors: usize, wasm: &str) -> (f64, u64) {
                 init_args: Vec::new(),
                 budgets: Budgets::default(),
                 capability_grants: Vec::new(),
+                capability_mode: None,
             })
             .expect("spawn");
         }

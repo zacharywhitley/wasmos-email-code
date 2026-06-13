@@ -131,6 +131,7 @@ fn spec(module: String, name: &str, grants: &[&str]) -> SpawnSpec {
                 kind: g.to_string(),
             })
             .collect(),
+        capability_mode: None,
     }
 }
 
@@ -405,6 +406,44 @@ async fn m4_capability_modes() {
     assert!(
         denied.starts_with("ERR:") && denied.to_lowercase().contains("unauthorized"),
         "ungranted call must be denied host-side (typed Unauthorized, A3), got {denied}"
+    );
+}
+
+// --- E4: per-actor CapabilityMode overrides the runtime default ----------
+//
+// CapabilityMode was runtime-global (Runtime::new() → Unmanaged,
+// Runtime::new_managed() → Managed). E4 moves it onto SpawnSpec so a single
+// Runtime can host both modes: typical use is a Managed runtime carving out
+// an Unmanaged subtree for an operator-trusted control plane (or the
+// opposite — a Managed test cell inside an Unmanaged dev runtime).
+#[tokio::test(flavor = "multi_thread")]
+async fn e4_per_actor_capability_mode_overrides_runtime_default() {
+    ensure_fixtures();
+    let echo = wasm("echo-actor", "echo_actor");
+    let caller = wasm("caller-actor", "caller_actor");
+
+    let rt = Runtime::new_managed().unwrap();
+    rt.spawn(spec(echo.clone(), "target", &[])).unwrap();
+    rt.spawn(spec(echo, "secret", &[])).unwrap();
+
+    // Caller A: inherits the Managed default; no grant for "secret" → denied.
+    rt.spawn(spec(caller.clone(), "managed_caller", &[]))
+        .unwrap();
+    let denied = ask(&rt, "managed_caller", "secret").await;
+    assert!(
+        denied.starts_with("ERR:") && denied.to_lowercase().contains("unauthorized"),
+        "Managed inheritance must deny ungranted call (control), got {denied}"
+    );
+
+    // Caller B: same Runtime, same binary, but spec carves out Unmanaged.
+    // No grant needed; the call to "secret" should succeed.
+    let mut unmanaged_spec = spec(caller, "unmanaged_caller", &[]);
+    unmanaged_spec.capability_mode = Some(girder_core::CapabilityMode::Unmanaged);
+    rt.spawn(unmanaged_spec).unwrap();
+    let reply = ask(&rt, "unmanaged_caller", "secret").await;
+    assert!(
+        reply.starts_with("OK:"),
+        "per-spec Unmanaged override must bypass grants on a Managed runtime, got {reply}"
     );
 }
 
@@ -832,6 +871,7 @@ async fn b3_precompiled_module_and_opaque_incarnations() {
         init_args: vec![],
         budgets: Budgets::default(),
         capability_grants: vec![],
+        capability_mode: None,
     };
 
     // Spawn two actors from the *same* compiled id (compile once, spawn many).
@@ -2303,8 +2343,14 @@ async fn c12_control_instantiates_from_template() {
         .await;
 
     // standby comes into being (spawned by the control plane) and serves.
+    // The poll budget is scaled to SLOW so this is machine-speed-independent;
+    // under heavy parallel test load the chain crash→on_child_exit→ctl.instantiate
+    // →spawn_component→supervisor task ready→first turn can exceed a tight 1s
+    // window. The poll itself returns as soon as standby answers, so the
+    // generous ceiling never blows up a fast machine.
+    let deadline = std::time::Instant::now() + SLOW;
     let mut served = false;
-    for _ in 0..50 {
+    while std::time::Instant::now() < deadline {
         if let Ok(r) = rt
             .call(&ActorName::new("standby"), "m", b"ok".to_vec())
             .await
