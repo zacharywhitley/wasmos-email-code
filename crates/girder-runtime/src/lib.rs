@@ -64,6 +64,41 @@ pub struct MembershipEvent {
     pub state: MembershipState,
 }
 
+/// E3 (S12-net D3): inbound-call authorization for a single peer. The
+/// `connect()` serve loop consults the per-peer ACL *before* an inbound
+/// `WireMsg` reaches the local registry. `allow_all = true` (or no entry
+/// in `Runtime::peer_acls`) preserves the pre-E3 behaviour; `Some(allow)`
+/// restricts which actor names this peer may invoke.
+///
+/// **Mechanism, not identity.** The ACL is keyed by `NodeId` today —
+/// the same opaque identity the rest of C1 uses. mTLS-derived peer
+/// identity (cert-CN) is a follow-up that swaps the *key type*, not the
+/// enforcement path: this struct stays the same.
+#[derive(Debug, Clone, Default)]
+pub struct PeerAcl {
+    pub allow: Option<std::collections::HashSet<String>>,
+}
+
+impl PeerAcl {
+    /// Allow only the actor names in `names` from this peer.
+    pub fn allow_only<I, S>(names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self {
+            allow: Some(names.into_iter().map(Into::into).collect()),
+        }
+    }
+
+    /// Used by the `connect()` serve loop. `None` allow → permit (the pre-E3
+    /// default reached by either having no ACL entry or an explicit
+    /// `PeerAcl::default()`); `Some(set)` → only names in the set.
+    pub fn allows(&self, name: &str) -> bool {
+        self.allow.as_ref().map_or(true, |set| set.contains(name))
+    }
+}
+
 /// S11 failure-detector tuning. Defaults are production-ish; tests use a
 /// short interval + tiny thresholds for determinism.
 #[derive(Debug, Clone, Copy)]
@@ -400,6 +435,16 @@ pub struct Runtime {
     /// `(NodeId, ActorName)`, resolved node-side via the ordinary registry.
     node_id: NodeId,
     peers: Arc<Mutex<HashMap<u128, PeerLink>>>,
+    /// E3 (S12-net D3): per-peer authorization ACL consulted at the
+    /// `connect()` serve loop, *before* an inbound request reaches the
+    /// local registry. None for a peer = allow all (today's behaviour);
+    /// `Some(allowlist)` = only those actor names. The headline cross-
+    /// node-authorization story S12-net concluded should live at the
+    /// transport boundary (peer-scoped) rather than as cross-node cap
+    /// delegation (declined-by-rationale). Keyed by `NodeId.0` like
+    /// `peers`; mTLS-derived identity is a follow-up that swaps the key
+    /// type, not the mechanism.
+    peer_acls: Arc<Mutex<HashMap<u128, PeerAcl>>>,
     /// S8: per-peer down-observers. A node-scoped, observation-only signal
     /// (§2.3: not transparent distribution — no remote restart/`link`).
     /// Emitted when a peer link dies (`serve_next() → None`, the
@@ -518,6 +563,7 @@ impl Runtime {
             router_tx,
             node_id: fresh_node_id(),
             peers: Arc::new(Mutex::new(HashMap::new())),
+            peer_acls: Arc::new(Mutex::new(HashMap::new())),
             peer_monitors: Arc::new(Mutex::new(HashMap::new())),
             remote_monitors: Arc::new(Mutex::new(HashMap::new())),
             membership: broadcast::channel(64).0,
@@ -603,10 +649,25 @@ impl Runtime {
                         // S11 `@ping`: positive-liveness probe. The pong is
                         // this empty `Ok` reply — registry untouched, fast.
                         Ok(m) if m.message_type == CTRL_PING => Ok(Vec::new()),
-                        Ok(m) => rt
-                            .call(&ActorName::new(m.to), &m.message_type, m.payload)
-                            .await
-                            .map_err(|e| e.to_string()),
+                        Ok(m) => {
+                            // E3 (S12-net D3): inbound authorization. If the
+                            // peer has an ACL and `m.to` isn't on the
+                            // allowlist, deny *before* the registry sees it.
+                            // Returns the SAME error shape as `NoSuchActor`
+                            // so the caller can't probe ACL contents — peers
+                            // can only learn "I can't reach this name".
+                            let denied = {
+                                let acls = rt.peer_acls.lock().unwrap();
+                                acls.get(&peer.0).is_some_and(|acl| !acl.allows(&m.to))
+                            };
+                            if denied {
+                                Err("girder: NoSuchActor".to_string())
+                            } else {
+                                rt.call(&ActorName::new(m.to), &m.message_type, m.payload)
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            }
+                        }
                         Err(e) => Err(e.to_string()),
                     };
                     let _ = reply_tx.send(encode(&wire));
@@ -617,6 +678,21 @@ impl Runtime {
             // drop the peer + fire `PeerDown` + S11 membership `Down`.
             rt.signal_peer_down(peer);
         });
+    }
+
+    /// E3 (S12-net D3): install or update the inbound-call authorization
+    /// ACL for `peer`. The `connect()` serve loop consults this *before* an
+    /// inbound `WireMsg` reaches the local registry: if `peer` has an ACL
+    /// with `Some(allowlist)`, only those actor names are reachable from
+    /// this peer; `None` (or no entry) allows all (the prior behaviour).
+    ///
+    /// This is the cross-node-authorization mechanism S12-net D3 promoted
+    /// over the declined cross-node-cap-delegation: authority lives at the
+    /// transport boundary (peer-scoped), not in app-layer cap delegation.
+    /// mTLS-derived peer identity is a follow-up (keyed by cert-CN instead
+    /// of `NodeId`) — same enforcement path.
+    pub fn set_peer_acl(&self, peer: NodeId, acl: PeerAcl) {
+        self.peer_acls.lock().unwrap().insert(peer.0, acl);
     }
 
     /// S8: observe peer-link liveness for `node`. Returns a subscription

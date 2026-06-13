@@ -948,6 +948,70 @@ async fn c1_two_nodes_request_reply_over_loopback() {
     );
 }
 
+// --- E3 (S12-net D3): per-peer ACL gates inbound calls -------------------
+//
+// The cross-node-authorization story S12-net resolved: caps don't cross
+// the wire; the runtime applies a per-peer allow-list before an inbound
+// request reaches the local registry. Mechanism, not identity — keyed by
+// NodeId today; mTLS-derived cert-CN is a follow-up that swaps the key
+// type without touching this enforcement path.
+#[tokio::test(flavor = "multi_thread")]
+async fn c1_remote_call_authorized_by_acl() {
+    ensure_fixtures();
+    // B hosts both "allowed" and "blocked"; A's ACL only permits "allowed".
+    let b = Runtime::new().unwrap();
+    b.spawn(spec(wasm("echo-actor", "echo_actor"), "allowed", &[]))
+        .unwrap();
+    b.spawn(spec(wasm("echo-actor", "echo_actor"), "blocked", &[]))
+        .unwrap();
+    let a = Runtime::new().unwrap();
+    let (ea, eb) = girder_runtime::loopback();
+    a.connect(b.node_id(), ea);
+    b.connect(a.node_id(), eb);
+    // The ACL is set on B for A — B controls which of *its* actors A may
+    // reach. (Set on A for B would gate inbound from B → A; we test B's
+    // direction here because A is the one calling.)
+    b.set_peer_acl(
+        a.node_id(),
+        girder_runtime::PeerAcl::allow_only(["allowed"]),
+    );
+
+    // "allowed" is on the list → succeeds.
+    let r = a
+        .call_remote(b.node_id(), "allowed", "m", b"ping".to_vec())
+        .await
+        .expect("ACL must let 'allowed' through");
+    assert_eq!(r, b"ping");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn c1_remote_call_denied_by_acl() {
+    ensure_fixtures();
+    let b = Runtime::new().unwrap();
+    b.spawn(spec(wasm("echo-actor", "echo_actor"), "allowed", &[]))
+        .unwrap();
+    b.spawn(spec(wasm("echo-actor", "echo_actor"), "blocked", &[]))
+        .unwrap();
+    let a = Runtime::new().unwrap();
+    let (ea, eb) = girder_runtime::loopback();
+    a.connect(b.node_id(), ea);
+    b.connect(a.node_id(), eb);
+    b.set_peer_acl(
+        a.node_id(),
+        girder_runtime::PeerAcl::allow_only(["allowed"]),
+    );
+
+    // "blocked" is not on the list → denied. The error shape matches an
+    // unknown-actor reply so the peer cannot probe the ACL's contents.
+    let denied = a
+        .call_remote(b.node_id(), "blocked", "m", b"x".to_vec())
+        .await;
+    assert!(
+        denied.is_err(),
+        "ACL must deny inbound call to 'blocked', got {denied:?}"
+    );
+}
+
 // --- C1 phase 2: the SAME two-node gate, now over a real TCP socket -------
 
 #[tokio::test(flavor = "multi_thread")]
