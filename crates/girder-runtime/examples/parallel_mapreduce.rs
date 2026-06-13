@@ -162,15 +162,28 @@ fn main() {
             tasks() as f64 / t
         );
     }
-    // Honest gate: real multicore scaling, not a fixed "ideal" on a
-    // heterogeneous machine. ≥4x means the shared-nothing model genuinely
-    // parallelises (§2.1); the curve above shows the saturation point.
+    // D3: regression gate, not just a print. Threshold tunable via
+    // `GIRDER_BENCH_MIN_SPEEDUP` for a deliberate one-off measurement under
+    // adversarial load; default 4x is conservative enough to survive CI
+    // noise but strict enough to catch a real regression (typical observed
+    // numbers on M2 Max are ~8x across 8 P-cores).
+    let min_speedup = std::env::var("GIRDER_BENCH_MIN_SPEEDUP")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(4.0_f64);
+    let pass = p == 1 || best >= min_speedup;
     println!(
         "  verdict  : {}",
-        if p == 1 || best >= 4.0 {
+        if pass {
             "PASS — throughput scales with cores (§2.1 / §18)"
         } else {
-            "INVESTIGATE — expected scaling not observed"
+            "FAIL — expected scaling not observed"
         }
     );
+    if !pass {
+        eprintln!(
+            "parallel_mapreduce regression: best={best:.2}x < required {min_speedup:.2}x (§18 gate)"
+        );
+        std::process::exit(1);
+    }
 }

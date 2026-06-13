@@ -135,12 +135,22 @@ async fn main() {
             "FAIL"
         }
     );
+    let pass = correct && zero_copy;
     println!(
         "  verdict : {}",
-        if correct && zero_copy {
+        if pass {
             "PASS — SIR fan-out is zero-copy; component path stayed shared-nothing (§13.3/§18)"
         } else {
-            "INVESTIGATE"
+            "FAIL"
         }
     );
+    // D3: real gate. The §13.3 zero-copy claim only stands if SIR moves zero
+    // bulk bytes AND the boundary-copy baseline moves the whole dataset
+    // (otherwise the comparison is vacuous).
+    if !pass {
+        eprintln!(
+            "sir_zerocopy regression: correct={correct}, zero_copy={zero_copy}, sir_bulk={sir_bulk_bytes}B, copy_bulk={copy_bulk_bytes}B (§13.3 gate)"
+        );
+        std::process::exit(1);
+    }
 }

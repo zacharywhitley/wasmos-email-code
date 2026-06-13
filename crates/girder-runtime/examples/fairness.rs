@@ -115,13 +115,23 @@ fn main() {
 
     let isolation = coop_tiny / pre_tiny.max(1e-6);
     println!("  tiny-latency-under-load improvement: {isolation:.0}x");
+    // D3: real gate, not just informational. The §7.4 invariant is "a CPU-
+    // bound actor cannot starve its worker" — encoded as "tiny finishes well
+    // before the hog under preemption AND much faster under preemption than
+    // under cooperative". Both conditions stay true even on slow runners.
     let pass = pre_tiny < pre_hog * 0.5 && pre_tiny < coop_tiny * 0.5;
     println!(
         "  verdict : {}",
         if pass {
             "PASS — a CPU-bound actor cannot starve its worker (§7.4 / §18)"
         } else {
-            "INVESTIGATE — preemption did not bound tiny-call latency"
+            "FAIL — preemption did not bound tiny-call latency"
         }
     );
+    if !pass {
+        eprintln!(
+            "fairness regression: pre_tiny={pre_tiny:.3}s, pre_hog={pre_hog:.3}s, coop_tiny={coop_tiny:.3}s (§7.4 gate)"
+        );
+        std::process::exit(1);
+    }
 }

@@ -1246,6 +1246,11 @@ impl LoopActorInstance {
             .call_init(&mut store, init_args)
             .await?
             .map_err(|e| wasmtime::Error::msg(format!("init failed: {e:?}")))?;
+        // D2: init may have done substantial wasm work (e.g. control-actor
+        // registering a timer + template state); that's not loop activity
+        // and must not pre-bias the liveness budget against `run`'s first
+        // `recv`. Reset before handing back to the caller.
+        store.data_mut().turn_slices = 0;
         Ok(Self { store, bindings })
     }
 
@@ -1253,6 +1258,10 @@ impl LoopActorInstance {
     /// returned an `actor-error` — logged); `Err` = a fatal trap, classify
     /// with [`classify_failure`].
     pub async fn run(&mut self) -> wasmtime::Result<()> {
+        // D2: fresh liveness budget at the start of run (a defence-in-depth
+        // reset on top of the per-`recv`/`reply` resets — a restarted loop
+        // actor enters run with a clean counter).
+        self.store.data_mut().turn_slices = 0;
         match self.bindings.call_run(&mut self.store).await? {
             Ok(()) => Ok(()),
             Err(ae) => {
