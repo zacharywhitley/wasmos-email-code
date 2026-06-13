@@ -829,18 +829,24 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
 
 ### Phase E — real subsystem work on already-shipped scope
 
-- **E1 tvm host-side enforcement (untrusted) — DEFERRED-BY-RATIONALE
-  (this revision).** Investigated: per-actor tvm-region budget would need
-  either an upstream hook in `tvm_wasmtime::add_shared_to_linker` (no
-  such hook today — `alloc` paths go directly to `SharedTvmHost::alloc`
-  → core allocator with no per-caller callback) or an invasive
-  girder-side wrapper around every tvm import (large, multi-hour, low
-  leverage). Sized as M-effort in the original plan; actual scope is L+H
-  and warrants a proper spike first. **Operational mitigation today:**
-  tvm is the §19.2 data-plane substrate and operationally trusted in the
-  current model — for adversarial inputs, prefer SIR (per-region host-
-  allocation budget) or the runtime-global pooling allocator limits.
-  Re-evaluate when a concrete untrusted-tvm-actor use case appears.
+- **E1 tvm host-side enforcement (untrusted) → ✅ DONE (this revision).**
+  The originally-deferred framing was right that the substrate needed
+  an upstream hook — and that hook now exists: tvm-wasm landed
+  `PerActorTvmHost`, a per-store wrapper around `SharedTvmHost` that
+  enforces an outstanding-bytes budget without breaking the shared
+  substrate. Honest mechanism: per-store accounting + an `overrun`
+  flag the embedder polls; the guest sees the existing
+  `AllocationFailed` (no WIT change), and the host reclassifies the
+  graceful path as fatal *for this actor* because a restart releases
+  this actor's regions (substrate-wide exhaustion is still graceful
+  because it doesn't). `Budgets::max_tvm_outstanding_bytes` (0 =
+  unlimited, default — preserves the T1 ph.3 behaviour exactly) +
+  `TvmTurnActorInstance::handle`'s post-turn check + `classify_failure`'s
+  `"tvm budget"` arm. Gate `e1_tvm_untrusted_budget_overrun_resource_exhausted`:
+  128-byte budget on the existing tvm-actor, 1 KiB write denied,
+  Down{Failed(ResourceExhausted("tvm outstanding-bytes budget"))}. The
+  pre-E1 deferral was correct about scope (it needed the upstream
+  hook); landing the hook turned it into M-effort and clean.
 
 ### Phase C — net-new scope (§15.2), largest, spike-gated
 
