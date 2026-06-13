@@ -70,8 +70,8 @@ scripts/ci-local.sh            # the local mirror of CI: fmt, clippy -D, tests, 
 scripts/ci-act.sh              # run .github/workflows/ci.yml itself, locally,
                                # via nektos/act in a Linux container (catches
                                # Linux-only deltas the macOS path misses).
-                               # Needs Docker; first run is slow under amd64
-                               # emulation on Apple Silicon.
+                               # Needs Docker reachable at /var/run/docker.sock;
+                               # arm64-native on Apple Silicon (no QEMU).
 ```
 
 Examples that demonstrate each headline §18 gate live under `examples/`

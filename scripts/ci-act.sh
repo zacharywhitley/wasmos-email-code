@@ -18,13 +18,15 @@
 # - Sibling `../tvm-wasm` checkout (same as ci-local.sh — T1 / spike S5)
 #
 # Notes:
-# - Defaults live in .actrc (image, --container-architecture, --reuse, secrets).
+# - Defaults live in .actrc (image, --container-architecture linux/arm64,
+#   --container-daemon-socket -, --secret-file). Pattern mirrors the in-org
+#   sibling repo ~/git/sqlite-wasm/.actrc.
 # - The workflow's cross-repo tvm-wasm checkout is guarded by `if: ${{ !env.ACT }}`;
 #   we bind-mount the local sibling at /tvm-wasm-local instead and the workflow
 #   symlinks it into place. No TVM_WASM_PAT needed locally.
 # - First run installs the Rust toolchain + cargo-component + builds wasmtime
-#   from source inside the container — minutes to tens of minutes under amd64
-#   emulation. `--reuse` keeps the container so the second run is fast.
+#   from source inside the container — minutes, not tens of minutes (arm64
+#   native, no QEMU). Subsequent runs reuse the build cache.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -48,9 +50,8 @@ TVM_WASM_ABS="$(cd ../tvm-wasm && pwd)"
 [ -f .secrets ] || : > .secrets
 
 echo "==> running ci.yml via act"
-echo "    image          : catthehacker/ubuntu:act-22.04 (amd64 under QEMU on arm64 host)"
+echo "    image          : catthehacker/ubuntu:act-latest (linux/arm64 native)"
 echo "    tvm-wasm bind  : $TVM_WASM_ABS -> /tvm-wasm-local (ro)"
-echo "    container      : reused across runs (.actrc --reuse)"
 
 # `--container-options "-v ...:ro"` bind-mounts the local sibling tvm-wasm into
 # the runner container; the workflow's ACT-conditional step symlinks it to

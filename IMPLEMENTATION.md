@@ -653,8 +653,8 @@ design decision get a **spike** first. Effort S/M/L; Risk L/M/H.
   the GitHub-hosted runner is free (or the billing block clears), the
   workflow is now runnable locally via [`nektos/act`](https://github.com/nektos/act).
   `scripts/ci-act.sh` executes the *same* `.github/workflows/ci.yml`
-  inside `catthehacker/ubuntu:act-22.04` (amd64 under QEMU on Apple
-  Silicon — slower than native, faster than waiting on org billing). The
+  inside `catthehacker/ubuntu:act-latest` (linux/arm64 native on Apple
+  Silicon — no QEMU; pattern mirrors `~/git/sqlite-wasm/.actrc`). The
   cross-repo tvm-wasm checkout is now `if: ${{ !env.ACT }}`; under `act`
   the wrapper bind-mounts the local sibling `../tvm-wasm` at
   `/tvm-wasm-local` and a new ACT-only step symlinks it into the
