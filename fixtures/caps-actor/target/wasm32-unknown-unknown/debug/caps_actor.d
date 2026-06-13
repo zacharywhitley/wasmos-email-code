@@ -1,1 +1,0 @@
-/Users/zacharywhitley/git/girder/fixtures/caps-actor/target/wasm32-unknown-unknown/debug/caps_actor.wasm: /Users/zacharywhitley/git/girder/fixtures/caps-actor/src/bindings.rs /Users/zacharywhitley/git/girder/fixtures/caps-actor/src/lib.rs

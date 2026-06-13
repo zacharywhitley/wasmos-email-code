@@ -1,1 +1,0 @@
-/Users/zacharywhitley/git/girder/fixtures/caller-actor/target/wasm32-unknown-unknown/debug/caller_actor.wasm: /Users/zacharywhitley/git/girder/fixtures/caller-actor/src/bindings.rs /Users/zacharywhitley/git/girder/fixtures/caller-actor/src/lib.rs
