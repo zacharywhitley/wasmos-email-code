@@ -108,6 +108,7 @@ pub async fn supervise(
     let limits = ActorLimits {
         max_memory_bytes: spec.budgets.max_linear_memory_bytes as usize,
         max_turn_slices: spec.budgets.max_turn_slices,
+        max_tvm_outstanding_bytes: spec.budgets.max_tvm_outstanding_bytes,
     };
     // Stable across incarnations: name-pattern grants (MVP `call` path) and
     // the A2 name→incarnation resolver (spike S3) — built once, capturing the

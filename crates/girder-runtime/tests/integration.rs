@@ -1359,6 +1359,52 @@ async fn c1_membership_detects_wedged_peer() {
     );
 }
 
+// --- E1: tvm host-side enforcement for untrusted tvm actors --------------
+//
+// T1 ph.3 found that tvm faults *can't* be fatal-and-restartable as a class
+// because `SharedTvmHost` outlives the incarnation — a restart can't free
+// substrate-wide exhaustion. E1's finding (after the tvm-wasm
+// `PerActorTvmHost` upstream change): the *per-actor* portion of the
+// outstanding bytes CAN be freed by a restart (the new incarnation drops
+// its own regions), so a per-actor budget overrun is genuinely
+// fatal-and-restartable. This gate proves it: a tight 128-byte tvm budget
+// rejects a 1 KiB write; the runtime reclassifies the host-import-level
+// `AllocationFailed` as fatal `ResourceExhausted` and supervises.
+#[tokio::test(flavor = "multi_thread")]
+async fn e1_tvm_untrusted_budget_overrun_resource_exhausted() {
+    ensure_fixtures();
+    let rt = Runtime::new().unwrap();
+    let mut s = spec(wasm("tvm-actor", "tvm_actor"), "untrusted", &[]);
+    s.exec_mode = ExecMode::Tvm;
+    s.budgets.max_tvm_outstanding_bytes = 128; // tight per-actor cap
+    s.budgets.restart_limit = 0; // go Down on the first overrun
+    rt.spawn(s).unwrap();
+    let mut mon = rt.monitor(&ActorName::new("untrusted")).unwrap();
+
+    // 1 KiB > 128 B → PerActorTvmHost denies the alloc → overrun=true.
+    // Post-turn, TvmTurnActorInstance reclassifies as a fatal
+    // `DeadlineExceededError("tvm budget")`, which `classify_failure`
+    // maps to ResourceExhausted (since it's a memory budget, not a time
+    // budget — same marker type, different classification arm).
+    let payload = vec![b'x'; 1024];
+    let _ = rt
+        .call(&ActorName::new("untrusted"), "write", payload)
+        .await;
+
+    let evt = timeout(SLOW, mon.recv())
+        .await
+        .expect("monitor recv timed out")
+        .expect("monitor channel closed");
+    match evt {
+        MonitorEvent::Down {
+            reason:
+                girder_core::Termination::Failed(girder_core::FailureClass::ResourceExhausted(_)),
+            ..
+        } => {}
+        other => panic!("expected Down{{Failed(ResourceExhausted)}}, got {other:?}"),
+    }
+}
+
 // --- T1: tvm-wasm memory substrate wired into a Girder actor (spike S5) ----
 
 #[tokio::test(flavor = "multi_thread")]

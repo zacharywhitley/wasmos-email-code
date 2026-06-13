@@ -129,6 +129,7 @@ pub async fn supervise_shared_raw_tvm(
     let limits = ActorLimits {
         max_memory_bytes: budgets.max_linear_memory_bytes as usize,
         max_turn_slices: budgets.max_turn_slices,
+        max_tvm_outstanding_bytes: budgets.max_tvm_outstanding_bytes,
     };
     let mut restarts: u32 = 0;
     loop {

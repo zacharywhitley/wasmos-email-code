@@ -104,6 +104,9 @@ use bind::girder::actor::types as wit;
 pub struct ActorLimits {
     pub max_memory_bytes: usize,
     pub max_turn_slices: u64,
+    /// E1: outstanding tvm-region bytes for the per-actor wrapper.
+    /// 0 = unlimited (preserves pre-E1 graceful-fault behaviour).
+    pub max_tvm_outstanding_bytes: u64,
 }
 
 /// A guest-initiated `call`, routed back to the runtime (decouples this crate
@@ -287,11 +290,14 @@ pub struct HostState {
     loop_rx: Option<tokio::sync::mpsc::Receiver<LoopMsg>>,
     pending: HashMap<u64, LoopReply>,
     next_corr: u64,
-    /// T1 (spike S5): the tvm-wasm memory substrate. Cloned from the
-    /// runtime's single `SharedTvmHost` for tvm-flavored actors (cross-actor
-    /// shared regions — the point of `SharedTvmHost`); a fresh harmless
-    /// default for every other actor (they never import `tvm:memory`).
-    tvm: tvm_wasmtime::SharedTvmHost,
+    /// T1 (spike S5) + E1: the tvm-wasm memory substrate, wrapped per-actor.
+    /// The wrapper's *inner* `SharedTvmHost` is cloned from the runtime's
+    /// single substrate (cross-actor shared regions — the point of
+    /// `SharedTvmHost`); the *outer* per-actor accounting is private. A
+    /// `TvmBudget::unlimited` wrapper (the default) is byte-for-byte
+    /// equivalent to a bare `SharedTvmHost` on every path — so non-tvm
+    /// actors pay nothing.
+    tvm: tvm_wasmtime::PerActorTvmHost,
     /// Sandboxed WASI 0.2 context for `ExecMode::TurnWasi` actors only (no
     /// preopens, no env — randomness/clocks/stderr only). Present on every
     /// HostState (cheap default) but only reachable from the guest when the
@@ -334,7 +340,14 @@ impl HostState {
             loop_rx: None,
             pending: HashMap::new(),
             next_corr: 1,
-            tvm: tvm_wasmtime::SharedTvmHost::new(),
+            // Default = unlimited budget on a fresh substrate (the pre-E1
+            // shape, zero-overhead). Actors that need the shared substrate
+            // call `.with_tvm(shared, budget)` to plug in the runtime's
+            // own `SharedTvmHost` and any per-actor enforcement.
+            tvm: tvm_wasmtime::PerActorTvmHost::new(
+                tvm_wasmtime::SharedTvmHost::new(),
+                tvm_wasmtime::TvmBudget::unlimited(),
+            ),
             // Sandboxed: stderr for guest logging, but no preopens, no env, no
             // args, no network. randomness + clocks are always available.
             wasi: wasmtime_wasi::WasiCtxBuilder::new()
@@ -349,11 +362,23 @@ impl HostState {
         self
     }
 
-    /// T1: install the runtime's shared tvm substrate (tvm-flavored actors
-    /// only). Sharing one `SharedTvmHost` across actors is what makes a
-    /// region written by one actor visible to another.
-    pub fn with_tvm(mut self, tvm: tvm_wasmtime::SharedTvmHost) -> Self {
-        self.tvm = tvm;
+    /// T1 + E1: install the runtime's shared tvm substrate plus this actor's
+    /// budget (0 = unlimited, pre-E1 default; non-zero = per-actor outstanding
+    /// bytes cap, overrun classified as `ResourceExhausted`). Sharing one
+    /// `SharedTvmHost` across actors is what makes a region written by one
+    /// actor visible to another; the per-actor wrapper keeps an untrusted
+    /// actor from exhausting the substrate for its trusted neighbours.
+    pub fn with_tvm(
+        mut self,
+        tvm: tvm_wasmtime::SharedTvmHost,
+        max_tvm_outstanding_bytes: u64,
+    ) -> Self {
+        let budget = if max_tvm_outstanding_bytes == 0 {
+            tvm_wasmtime::TvmBudget::unlimited()
+        } else {
+            tvm_wasmtime::TvmBudget::outstanding_bytes(max_tvm_outstanding_bytes)
+        };
+        self.tvm = tvm_wasmtime::PerActorTvmHost::new(tvm, budget);
         self
     }
 
@@ -364,10 +389,14 @@ impl HostState {
     }
 }
 
-/// T1: lets `tvm_wasmtime::add_shared_to_linker::<HostState>` project the
-/// store data to the shared tvm substrate.
-impl AsMut<tvm_wasmtime::SharedTvmHost> for HostState {
-    fn as_mut(&mut self) -> &mut tvm_wasmtime::SharedTvmHost {
+/// T1 + E1: lets `tvm_wasmtime::add_per_actor_to_linker::<HostState>`
+/// project the store data to the per-actor tvm wrapper (which itself
+/// wraps the runtime's shared substrate). The per-actor wrapper is
+/// `TvmBudget::unlimited` by default, so this is a zero-overhead
+/// replacement for `add_shared_to_linker` until an embedder sets a
+/// non-zero `max_tvm_outstanding_bytes` budget on a `SpawnSpec`.
+impl AsMut<tvm_wasmtime::PerActorTvmHost> for HostState {
+    fn as_mut(&mut self) -> &mut tvm_wasmtime::PerActorTvmHost {
         &mut self.tvm
     }
 }
@@ -839,7 +868,7 @@ impl GirderEngine {
         // T1 (spike S5): the tvm-wasm substrate on the SAME shared linker.
         // Harmless for turn/loop actors — a component only binds the imports
         // it declares; only tvm-flavored actors import `tvm:memory`.
-        tvm_wasmtime::add_shared_to_linker(&mut linker)?;
+        tvm_wasmtime::add_per_actor_to_linker(&mut linker)?;
         if wasi {
             wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
         }
@@ -1130,7 +1159,7 @@ impl TvmTurnActorInstance {
             &engine.engine,
             HostState::new(name, incarnation, limits)
                 .with_routing(routing)
-                .with_tvm(tvm),
+                .with_tvm(tvm, limits.max_tvm_outstanding_bytes),
         );
         store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
         if engine.preempt {
@@ -1166,7 +1195,19 @@ impl TvmTurnActorInstance {
     /// One turn (same semantics as [`TurnActorInstance::handle`]).
     pub async fn handle(&mut self, msg: wit::Message) -> wasmtime::Result<TurnOutcome> {
         self.store.data_mut().turn_slices = 0;
-        match self.bindings.call_handle(&mut self.store, &msg).await? {
+        // E1: budget-overrun reclassification. If the guest hit its tvm
+        // budget during this turn the host import returned `AllocationFailed`
+        // (the existing graceful path) — but per-actor enforcement says that
+        // is fatal-and-restartable for THIS actor (a restart releases its
+        // regions, so the failure is genuinely remediable, unlike substrate-
+        // wide exhaustion). Post-turn we promote it to a fatal error the
+        // supervisor classifies as `ResourceExhausted`.
+        let outcome = self.bindings.call_handle(&mut self.store, &msg).await;
+        if self.store.data().tvm.budget_overrun() {
+            self.store.data().tvm.reset_overrun();
+            return Err(wasmtime::Error::new(DeadlineExceededError("tvm budget")));
+        }
+        match outcome? {
             Ok(bytes) => Ok(TurnOutcome::Reply(bytes)),
             Err(ae) => Ok(TurnOutcome::ActorError(actor_error_msg(ae))),
         }
@@ -1174,6 +1215,13 @@ impl TvmTurnActorInstance {
 
     pub fn mem_tripped(&self) -> bool {
         self.store.data().mem_tripped
+    }
+
+    /// E1: true if the per-actor tvm budget was breached this turn. The
+    /// supervisor uses this to classify the trap as `ResourceExhausted`
+    /// rather than a generic `DeadlineExceeded`.
+    pub fn tvm_budget_overrun(&self) -> bool {
+        self.store.data().tvm.budget_overrun()
     }
 }
 
@@ -1312,7 +1360,13 @@ pub fn classify_failure(err: &wasmtime::Error, mem_tripped: bool) -> girder_core
     // A girder epoch-callback deadline error — see `DeadlineExceededError`.
     // Checked before the `wasmtime::Trap` arm because the marker rides inside
     // a `wasmtime::Error`, not a `wasmtime::Trap` variant.
-    if err.downcast_ref::<DeadlineExceededError>().is_some() {
+    if let Some(d) = err.downcast_ref::<DeadlineExceededError>() {
+        // E1: the tvm-budget overrun reuses the marker but classifies as
+        // `ResourceExhausted` rather than `DeadlineExceeded` — it's a
+        // *memory* budget, not a time budget.
+        if d.0 == "tvm budget" {
+            return FailureClass::ResourceExhausted("tvm outstanding-bytes budget".into());
+        }
         return FailureClass::DeadlineExceeded;
     }
     if let Some(trap) = err.downcast_ref::<wasmtime::Trap>() {

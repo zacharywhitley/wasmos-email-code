@@ -299,6 +299,15 @@ pub struct Budgets {
     /// to this many slices, then traps `DeadlineExceeded`. Generous by
     /// default so normal compute never trips; lower it to test hang handling.
     pub max_turn_slices: u64,
+    /// E1 (tvm-wasm `PerActorTvmHost`): per-actor *outstanding* tvm-region
+    /// bytes. `0` = unlimited (default; preserves T1's "tvm fault is
+    /// graceful" behaviour). Non-zero opts the actor into the
+    /// host-side budget — an overrun classifies as
+    /// `ResourceExhausted` (fatal-and-restartable, because restart
+    /// releases this actor's regions). The substrate stays shared
+    /// (one `SharedTvmHost` per `Runtime`); only this actor's
+    /// accounting is private.
+    pub max_tvm_outstanding_bytes: u64,
 }
 
 impl Default for Budgets {
@@ -310,7 +319,8 @@ impl Default for Budgets {
             reply_lane_reserve: 64,
             max_resident_loop_stacks: 256,
             restart_limit: 8,
-            max_turn_slices: 2000, // ≈10 s at EPOCH_SLICE≈5 ms
+            max_turn_slices: 2000,        // ≈10 s at EPOCH_SLICE≈5 ms
+            max_tvm_outstanding_bytes: 0, // unlimited — pre-E1 behaviour
         }
     }
 }
