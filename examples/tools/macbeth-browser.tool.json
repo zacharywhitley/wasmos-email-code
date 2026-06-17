@@ -1,0 +1,27 @@
+{
+  "name": "macbeth-browser",
+  "version": "0.1.0",
+  "kind": "cli-tool",
+  "digest": "sha256:00e8667af63b27dce096617e244191e20b3db39922154bde65bc467ce549e4dd",
+  "entrypoint": {
+    "component": "sha256:00e8667af63b27dce096617e244191e20b3db39922154bde65bc467ce549e4dd",
+    "command": "macbeth-browser"
+  },
+  "capabilities": {
+    "network_fetch": true,
+    "stdout_write": true,
+    "stderr_write": true
+  },
+  "projection": {
+    "path": "/bin/macbeth-browser",
+    "agent_visible": true,
+    "shell_visible": true
+  },
+  "policy": {
+    "default": "sandboxed",
+    "requires_grant": ["network.fetch"]
+  },
+  "docs": {
+    "summary": "Headless sandboxed browser: navigate a URL and extract text/HTML/JS results."
+  }
+}
