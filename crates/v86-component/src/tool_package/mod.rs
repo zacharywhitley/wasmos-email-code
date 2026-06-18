@@ -5,3 +5,6 @@ pub mod invoke;
 
 #[cfg(test)]
 mod macbeth_browser_conformance;
+
+#[cfg(test)]
+mod macbeth_browser_roundtrip;
