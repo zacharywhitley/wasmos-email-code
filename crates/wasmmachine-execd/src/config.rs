@@ -15,6 +15,21 @@ pub struct ExecConfig {
     /// Path to the v86 WASM component.
     #[serde(default = "default_component")]
     pub component_path: String,
+    /// Runtime used to launch the cli-tool component. "wasmtime" (default) spawns
+    /// `wasmtime run`; "ducklink" spawns `ducklink run-tool` so that a
+    /// `LOAD <name>` inside the tool (e.g. the real DuckDB shell,
+    /// examples/tools/duckdb.tool.json) dispatches shell -> ducklink runtime ->
+    /// resident componentized extension wasm.
+    #[serde(default = "default_runtime")]
+    pub runtime: String,
+    /// Override the runtime binary path. Falls back to the WASMTIME_PATH /
+    /// DUCKLINK_PATH env var, then the bare command name on PATH.
+    #[serde(default)]
+    pub runtime_path: Option<String>,
+    /// For runtime = "ducklink": the directory of componentized extensions that
+    /// `LOAD <name>` resolves from (-> <dir>/<name>.wasm).
+    #[serde(default)]
+    pub extensions_dir: Option<String>,
     /// Control plane endpoint (for registration).
     #[serde(default)]
     pub controld_endpoint: Option<String>,
@@ -27,6 +42,7 @@ fn default_data_dir() -> String {
 }
 fn default_max_cells() -> u32 { 20 }
 fn default_component() -> String { "target/wasm32-wasip2/release/v86.wasm".into() }
+fn default_runtime() -> String { "wasmtime".into() }
 
 impl Default for ExecConfig {
     fn default() -> Self {
@@ -36,6 +52,9 @@ impl Default for ExecConfig {
             data_dir: default_data_dir(),
             max_cells: default_max_cells(),
             component_path: default_component(),
+            runtime: default_runtime(),
+            runtime_path: None,
+            extensions_dir: None,
             controld_endpoint: None,
         }
     }

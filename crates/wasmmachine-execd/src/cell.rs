@@ -85,23 +85,42 @@ impl CellManager {
         let cell = self.cells.get_mut(cell_id)
             .ok_or_else(|| format!("cell not found: {}", cell_id))?;
 
-        let mut cmd = tokio::process::Command::new(
-            std::env::var("WASMTIME_PATH").unwrap_or_else(|_| "wasmtime".into())
-        );
-        cmd.arg("run")
-            // Enable the standardized wasm exception-handling proposal. cli-tool
-            // components built from C/C++ with -fwasm-exceptions (e.g. the real
-            // DuckDB shell, examples/tools/duckdb.tool.json) use try_table/throw_ref
-            // and otherwise fail to even parse ("exception refs not supported
-            // without the exception handling feature"). Permissive: modules that
-            // don't use exceptions are unaffected.
-            .arg("-W").arg("exceptions=y")
-            .arg("-S").arg("http")
-            .arg("-S").arg("inherit-network")
-            .arg("--dir").arg(".::/")
-            .arg("--env").arg("V86_MODE=linux")
-            .arg(&self.config.component_path)
-            .stdout(std::process::Stdio::piped())
+        // Runtime selection (config.runtime). The duckdb cli-tool runs under
+        // "ducklink", so a `LOAD <name>` inside the real DuckDB shell dispatches
+        // shell -> ducklink runtime -> resident componentized extension wasm.
+        // Everything else runs under plain `wasmtime run`.
+        let mut cmd = if self.config.runtime == "ducklink" {
+            let bin = self.config.runtime_path.clone()
+                .or_else(|| std::env::var("DUCKLINK_PATH").ok())
+                .unwrap_or_else(|| "ducklink".into());
+            let mut c = tokio::process::Command::new(bin);
+            c.arg("run-tool").arg(&self.config.component_path);
+            if let Some(dir) = &self.config.extensions_dir {
+                c.arg("--extensions-dir").arg(dir);
+            }
+            c
+        } else {
+            let mut c = tokio::process::Command::new(
+                self.config.runtime_path.clone()
+                    .or_else(|| std::env::var("WASMTIME_PATH").ok())
+                    .unwrap_or_else(|| "wasmtime".into())
+            );
+            c.arg("run")
+                // Enable the standardized wasm exception-handling proposal. cli-tool
+                // components built from C/C++ with -fwasm-exceptions (e.g. the real
+                // DuckDB shell, examples/tools/duckdb.tool.json) use try_table/throw_ref
+                // and otherwise fail to even parse ("exception refs not supported
+                // without the exception handling feature"). Permissive: modules that
+                // don't use exceptions are unaffected.
+                .arg("-W").arg("exceptions=y")
+                .arg("-S").arg("http")
+                .arg("-S").arg("inherit-network")
+                .arg("--dir").arg(".::/")
+                .arg("--env").arg("V86_MODE=linux")
+                .arg(&self.config.component_path);
+            c
+        };
+        cmd.stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
 
         let child = cmd.spawn().map_err(|e| format!("spawn: {}", e))?;
