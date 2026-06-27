@@ -1,0 +1,21 @@
+/** @module Interface postgis:wasm/postgis-raster-accessors@0.1.0 **/
+export function stWidth(rast: Raster): number;
+export function stHeight(rast: Raster): number;
+export function stNumBands(rast: Raster): number;
+export function stUpperLeftX(rast: Raster): number;
+export function stUpperLeftY(rast: Raster): number;
+export function stScaleX(rast: Raster): number;
+export function stScaleY(rast: Raster): number;
+export function stSkewX(rast: Raster): number;
+export function stSkewY(rast: Raster): number;
+export function stSrid(rast: Raster): number;
+export function stBandPixelType(rast: Raster, band: number): PixelType;
+export function stBandNodataValue(rast: Raster, band: number): number | undefined;
+export function stHasNoBand(rast: Raster, band: number): boolean;
+export function stValue(rast: Raster, band: number, x: number, y: number): number;
+export function stSetValue(rast: Raster, band: number, x: number, y: number, val: number): Raster;
+export function stPixelAsPoint(rast: Raster, x: number, y: number): Geometry;
+export type Raster = import('./postgis-wasm-postgis-raster-types.js').Raster;
+export type RasterError = import('./postgis-wasm-postgis-raster-types.js').RasterError;
+export type PixelType = import('./postgis-wasm-postgis-raster-types.js').PixelType;
+export type Geometry = import('./postgis-wasm-postgis-types.js').Geometry;

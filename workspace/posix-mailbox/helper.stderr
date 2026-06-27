@@ -1,0 +1,4 @@
+posix-helper-native: starting (wire v2); mailbox=/posix-mailbox poll=50ms
+posix-helper-native: seq=1 pid=29 writing started
+posix-helper-native: seq=1 pid=29 waiting for child
+posix-helper-native: seq=1 pid=29 wait returned ok status=ExitStatus(unix_wait_status(0))

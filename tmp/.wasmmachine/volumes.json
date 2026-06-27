@@ -1,0 +1,89 @@
+{
+  "volumes": {
+    "vol-3ca3ce240f40": {
+      "schema_version": 1,
+      "id": "vol-3ca3ce240f40",
+      "name": "build-cache",
+      "kind": "tmpfs",
+      "format": "raw",
+      "default_mode": "copy-on-write",
+      "size_bytes": 134217728,
+      "data_path": "",
+      "created_at": "1776682280314ms",
+      "metadata": {}
+    },
+    "vol-423764c0f716": {
+      "schema_version": 1,
+      "id": "vol-423764c0f716",
+      "name": "rootfs-fork",
+      "kind": "block",
+      "format": "raw",
+      "default_mode": "read-only",
+      "size_bytes": 1073741824,
+      "parent": "vol-76fe84eb2186",
+      "data_path": "",
+      "created_at": "1776682288783ms",
+      "metadata": {}
+    },
+    "vol-76fe84eb2186": {
+      "schema_version": 1,
+      "id": "vol-76fe84eb2186",
+      "name": "rootfs",
+      "kind": "block",
+      "format": "raw",
+      "default_mode": "read-only",
+      "size_bytes": 1073741824,
+      "data_path": "",
+      "created_at": "1776682280359ms",
+      "metadata": {}
+    },
+    "vol-8f8b0b6535db": {
+      "schema_version": 1,
+      "id": "vol-8f8b0b6535db",
+      "name": "user-data",
+      "kind": "block",
+      "format": "raw",
+      "default_mode": "read-write",
+      "size_bytes": 4194304,
+      "data_path": "",
+      "created_at": "1776684756710ms",
+      "metadata": {}
+    },
+    "vol-c1ad91a9c9f4": {
+      "schema_version": 1,
+      "id": "vol-c1ad91a9c9f4",
+      "name": "build-cache",
+      "kind": "tmpfs",
+      "format": "raw",
+      "default_mode": "copy-on-write",
+      "size_bytes": 2097152,
+      "data_path": "",
+      "created_at": "1776684756757ms",
+      "metadata": {}
+    },
+    "vol-cc5e0c4a3799": {
+      "schema_version": 1,
+      "id": "vol-cc5e0c4a3799",
+      "name": "user-data",
+      "kind": "block",
+      "format": "raw",
+      "default_mode": "read-write",
+      "size_bytes": 268435456,
+      "data_path": "",
+      "created_at": "1776682280262ms",
+      "metadata": {}
+    },
+    "vol-f6a5f472a0b0": {
+      "schema_version": 1,
+      "id": "vol-f6a5f472a0b0",
+      "name": "test-rw",
+      "kind": "block",
+      "format": "raw",
+      "default_mode": "read-write",
+      "size_bytes": 1048576,
+      "data_path": "",
+      "created_at": "1776697502413ms",
+      "metadata": {}
+    }
+  }
+}

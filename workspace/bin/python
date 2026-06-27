@@ -1,0 +1,20 @@
+#!/bin/busybox sh
+# Console shim: route `python ...` to the python.wasm (wasip2) component via the
+# host python-executor over the shared IPC dir (virtiofs). Python runs in
+# WebAssembly; this guest is only the console. Request/response (not a REPL).
+IPC=/run/wasm/py
+B=/bin/busybox
+$B mkdir -p "$IPC" 2>/dev/null
+$B rm -f "$IPC"/resp.out "$IPC"/resp.err "$IPC"/resp.code "$IPC"/resp.done \
+        "$IPC"/req.argv "$IPC"/req.cwd "$IPC"/req.ready 2>/dev/null
+# Write python's args NUL-separated (no escaping), then signal ready last.
+for a in "$@"; do printf '%s\0' "$a"; done > "$IPC/req.argv"
+printf '%s' "$PWD" > "$IPC/req.cwd"
+: > "$IPC/req.ready"
+# Wait for the host executor's response.
+while [ ! -f "$IPC/resp.done" ]; do $B sleep 0.2; done
+[ -f "$IPC/resp.out" ] && $B cat "$IPC/resp.out"
+[ -f "$IPC/resp.err" ] && $B cat "$IPC/resp.err" >&2
+code=0
+[ -f "$IPC/resp.code" ] && code=$($B cat "$IPC/resp.code")
+exit "$code"

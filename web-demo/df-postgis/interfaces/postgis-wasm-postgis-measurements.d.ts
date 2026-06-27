@@ -1,0 +1,28 @@
+/** @module Interface postgis:wasm/postgis-measurements@0.1.0 **/
+export function stArea(geom: Geometry): number;
+export function stLength(geom: Geometry): number;
+export function stPerimeter(geom: Geometry): number;
+export function stLengthTwod(geom: Geometry): number;
+export function stLengthThreed(geom: Geometry): number;
+export function stPerimeterThreed(geom: Geometry): number;
+export function stDistance(geom1: Geometry, geom2: Geometry): number;
+export function stDistanceThreed(geom1: Geometry, geom2: Geometry): number;
+export function stMaxDistance(geom1: Geometry, geom2: Geometry): number;
+export function stMaxDistanceThreed(geom1: Geometry, geom2: Geometry): number;
+export function stHausdorffDistance(geom1: Geometry, geom2: Geometry): number;
+export function stFrechetDistance(geom1: Geometry, geom2: Geometry): number;
+export function stClosestPoint(geom1: Geometry, geom2: Geometry): Geometry;
+export function stShortestLine(geom1: Geometry, geom2: Geometry): Geometry;
+export function stShortestLineThreed(geom1: Geometry, geom2: Geometry): Geometry;
+export function stLongestLine(geom1: Geometry, geom2: Geometry): Geometry;
+export function stLongestLineThreed(geom1: Geometry, geom2: Geometry): Geometry;
+export function stAzimuth(point1: Geometry, point2: Geometry): number;
+export function stAngle(p1: Geometry, p2: Geometry, p3: Geometry): number;
+export function stMinimumClearance(geom: Geometry): number;
+export function stMinimumClearanceLine(geom: Geometry): Geometry;
+export function stDistanceCpa(track1: Geometry, track2: Geometry): number;
+export function stClosestPointThreed(geom1: Geometry, geom2: Geometry): Geometry;
+export function stDistanceSpheroid(geom1: Geometry, geom2: Geometry): number;
+export function stLengthSpheroid(geom: Geometry): number;
+export type Geometry = import('./postgis-wasm-postgis-types.js').Geometry;
+export type PostgisError = import('./postgis-wasm-postgis-types.js').PostgisError;

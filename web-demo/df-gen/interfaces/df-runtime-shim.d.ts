@@ -1,0 +1,20 @@
+/** @module Interface df:runtime/shim@0.1.0 **/
+export function instantiate(bytes: Uint8Array): number;
+export function drop(handle: number): void;
+export function memorySize(handle: number): number;
+export function memoryRead(handle: number, guestOff: number, len: number): Uint8Array;
+export function memoryWrite(handle: number, guestOff: number, bytes: Uint8Array): void;
+export function memoryGrow(handle: number, minBytes: number): number;
+export function reset(handle: number): number;
+export function cacheFunc(handle: number, name: string, sig: number): number;
+export function callCached(handle: number, cachedFnId: number, sig: number, args: BigInt64Array): bigint;
+export function dropCached(handle: number, cachedFnId: number): void;
+export function extensionDisplay(typeId: number, bytes: Uint8Array): string | undefined;
+export function extensionHash(typeId: number, bytes: Uint8Array): bigint | undefined;
+export function extensionCompare(typeId: number, a: Uint8Array, b: Uint8Array): number | undefined;
+export function extensionParse(typeId: number, input: string): Uint8Array | undefined;
+export function extensionFunctionI64(typeId: number, name: string, argBytes: Uint8Array): bigint | undefined;
+export function extensionFunctionI64Multi(typeId: number, name: string, args: Array<Uint8Array>): bigint | undefined;
+export function extensionFunctionBlob(typeId: number, name: string, argBytes: Uint8Array): Uint8Array | undefined;
+export function extensionFunctionBlobMulti(typeId: number, name: string, args: Array<Uint8Array>): Uint8Array | undefined;
+export function extensionFunctionReturnType(typeId: number, name: string): string | undefined;

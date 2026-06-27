@@ -1,0 +1,589 @@
+{
+  "schema_version": 1,
+  "snapshot_id": "snap-v86-machine-0001",
+  "machine_id": "v86-machine",
+  "parent_snapshot_id": null,
+  "created_at": "seq-1",
+  "snapshot_kind": "quiesced",
+  "runtime": {
+    "engine": "wasmmachine",
+    "engine_version": "0.1.0",
+    "build_id": "",
+    "serialization_abi": 1
+  },
+  "machine_shape": {
+    "guest_arch": "x86_32",
+    "cpu_model": "v86-compatible-v1",
+    "vcpu_count": 1,
+    "memory_bytes": 67108864,
+    "firmware": {
+      "kind": "unknown",
+      "sha256": "sha256:runtime"
+    },
+    "devices": [
+      {
+        "device_id": "rtc",
+        "kind": "cmos-rtc",
+        "serialization_version": 1
+      },
+      {
+        "device_id": "pit",
+        "kind": "pit-8253",
+        "serialization_version": 1
+      },
+      {
+        "device_id": "uart-com1",
+        "kind": "uart-16550",
+        "serialization_version": 1
+      },
+      {
+        "device_id": "pci-root",
+        "kind": "pci-bus",
+        "serialization_version": 1
+      },
+      {
+        "device_id": "ide0",
+        "kind": "ide",
+        "serialization_version": 1
+      },
+      {
+        "device_id": "ne2k-pci-0",
+        "kind": "ne2000",
+        "serialization_version": 1
+      },
+      {
+        "device_id": "pic",
+        "kind": "pic-8259",
+        "serialization_version": 1
+      }
+    ]
+  },
+  "segments": {
+    "cpu": [
+      {
+        "vcpu_id": 0,
+        "path": "cpu/vcpu0.bin",
+        "size": 544,
+        "sha256": "blake3:7eddb0f604cb404c33d4529bbd211e7a5b8ad8317de2c87b5829fc7f20e63c63"
+      },
+      {
+        "vcpu_id": 0,
+        "path": "cpu/firmware-window.bin",
+        "size": 5,
+        "sha256": "blake3:7784b17d1d8ff658cfe8f0e111316a964c95233a486ccbdfaf86539c9e3e3a30"
+      }
+    ],
+    "memory": [
+      {
+        "index": 0,
+        "guest_phys_start": 0,
+        "size": 1048576,
+        "path": "memory/chunk-000000.bin",
+        "sha256": "blake3:bb422c5a901cba2adb70e7ede0cbd99d91d95747f44c928439489e1665ec4263"
+      },
+      {
+        "index": 1,
+        "guest_phys_start": 1048576,
+        "size": 1048576,
+        "path": "memory/chunk-000001.bin",
+        "sha256": "blake3:d6f67e6b85135407cd210aed8f5443f53eef0224d405454e381e252c2f10b49a"
+      },
+      {
+        "index": 2,
+        "guest_phys_start": 2097152,
+        "size": 1048576,
+        "path": "memory/chunk-000002.bin",
+        "sha256": "blake3:2dc47011d170042b769bb37d19aa6093032aa44837363723b6baf378fbeb3d25"
+      },
+      {
+        "index": 3,
+        "guest_phys_start": 3145728,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 4,
+        "guest_phys_start": 4194304,
+        "size": 1048576,
+        "path": "memory/chunk-000004.bin",
+        "sha256": "blake3:567150f1ffe7ba322a0696975122d5e10955d2a0b3b8ca464ab69b483a726124"
+      },
+      {
+        "index": 5,
+        "guest_phys_start": 5242880,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 6,
+        "guest_phys_start": 6291456,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 7,
+        "guest_phys_start": 7340032,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 8,
+        "guest_phys_start": 8388608,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 9,
+        "guest_phys_start": 9437184,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 10,
+        "guest_phys_start": 10485760,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 11,
+        "guest_phys_start": 11534336,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 12,
+        "guest_phys_start": 12582912,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 13,
+        "guest_phys_start": 13631488,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 14,
+        "guest_phys_start": 14680064,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 15,
+        "guest_phys_start": 15728640,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 16,
+        "guest_phys_start": 16777216,
+        "size": 1048576,
+        "path": "memory/chunk-000016.bin",
+        "sha256": "blake3:b82ac993f04e018839458b3e8ee2156b6f0c4ebe11956960ee9002df282aa1ca"
+      },
+      {
+        "index": 17,
+        "guest_phys_start": 17825792,
+        "size": 1048576,
+        "path": "memory/chunk-000017.bin",
+        "sha256": "blake3:20f86b9a0cba21739672180236e92aafdcf7db9a0022c48c3f934f392ae88b06"
+      },
+      {
+        "index": 18,
+        "guest_phys_start": 18874368,
+        "size": 1048576,
+        "path": "memory/chunk-000018.bin",
+        "sha256": "blake3:05cfed515f172d67fd5612f4f76ff11a5dd67a2cd437ad04f470632aaec989a3"
+      },
+      {
+        "index": 19,
+        "guest_phys_start": 19922944,
+        "size": 1048576,
+        "path": "memory/chunk-000019.bin",
+        "sha256": "blake3:a7280f4c7665a95521b7cc70b6a3831a662dddd2b02b079bf096c8d2e95b9c8b"
+      },
+      {
+        "index": 20,
+        "guest_phys_start": 20971520,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 21,
+        "guest_phys_start": 22020096,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 22,
+        "guest_phys_start": 23068672,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 23,
+        "guest_phys_start": 24117248,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 24,
+        "guest_phys_start": 25165824,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 25,
+        "guest_phys_start": 26214400,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 26,
+        "guest_phys_start": 27262976,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 27,
+        "guest_phys_start": 28311552,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 28,
+        "guest_phys_start": 29360128,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 29,
+        "guest_phys_start": 30408704,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 30,
+        "guest_phys_start": 31457280,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 31,
+        "guest_phys_start": 32505856,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 32,
+        "guest_phys_start": 33554432,
+        "size": 1048576,
+        "path": "memory/chunk-000032.bin",
+        "sha256": "blake3:a4ceea15ca0112648d90046aa78b9f32000fc48a5de7916b7b79697e6953eabe"
+      },
+      {
+        "index": 33,
+        "guest_phys_start": 34603008,
+        "size": 1048576,
+        "path": "memory/chunk-000033.bin",
+        "sha256": "blake3:6df60a13c4bad3d24ec5a647d4af7cdb42e418c070c408e04750a695f964cb71"
+      },
+      {
+        "index": 34,
+        "guest_phys_start": 35651584,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 35,
+        "guest_phys_start": 36700160,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 36,
+        "guest_phys_start": 37748736,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 37,
+        "guest_phys_start": 38797312,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 38,
+        "guest_phys_start": 39845888,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 39,
+        "guest_phys_start": 40894464,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 40,
+        "guest_phys_start": 41943040,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 41,
+        "guest_phys_start": 42991616,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 42,
+        "guest_phys_start": 44040192,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 43,
+        "guest_phys_start": 45088768,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 44,
+        "guest_phys_start": 46137344,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 45,
+        "guest_phys_start": 47185920,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 46,
+        "guest_phys_start": 48234496,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 47,
+        "guest_phys_start": 49283072,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 48,
+        "guest_phys_start": 50331648,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 49,
+        "guest_phys_start": 51380224,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 50,
+        "guest_phys_start": 52428800,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 51,
+        "guest_phys_start": 53477376,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 52,
+        "guest_phys_start": 54525952,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 53,
+        "guest_phys_start": 55574528,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 54,
+        "guest_phys_start": 56623104,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 55,
+        "guest_phys_start": 57671680,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 56,
+        "guest_phys_start": 58720256,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 57,
+        "guest_phys_start": 59768832,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 58,
+        "guest_phys_start": 60817408,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 59,
+        "guest_phys_start": 61865984,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 60,
+        "guest_phys_start": 62914560,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 61,
+        "guest_phys_start": 63963136,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 62,
+        "guest_phys_start": 65011712,
+        "size": 1048576,
+        "path": "",
+        "sha256": ""
+      },
+      {
+        "index": 63,
+        "guest_phys_start": 66060288,
+        "size": 1048576,
+        "path": "memory/chunk-000063.bin",
+        "sha256": "blake3:cd1287933317d191e8441b46121d0bf2c6fdda8a7beab20d00d6af1d8be41655"
+      }
+    ],
+    "devices": [
+      {
+        "device_id": "rtc",
+        "path": "devices/rtc.bin",
+        "size": 133,
+        "sha256": "blake3:55d044553649f0e27eca61c25fa90a8fe531731a9503e76adb064eeb2d0c4dff"
+      },
+      {
+        "device_id": "pit",
+        "path": "devices/pit.bin",
+        "size": 62,
+        "sha256": "blake3:3833f593d5c10e941114f5d36aab25117ced2b39e2a56f550905acf76901774a"
+      },
+      {
+        "device_id": "uart-com1",
+        "path": "devices/uart-com1.bin",
+        "size": 21,
+        "sha256": "blake3:891472e28eb715bb02902721935a18acf1f804173456232b40e2ea89523fe1ff"
+      },
+      {
+        "device_id": "pci-root",
+        "path": "devices/pci-root.bin",
+        "size": 1240,
+        "sha256": "blake3:f1c377f55d0ca4953c699dbcde7df08e0e7c51d2df8ef29cdcca5396af22eefb"
+      },
+      {
+        "device_id": "ide0",
+        "path": "devices/ide0.bin",
+        "size": 540,
+        "sha256": "blake3:9cebf082e805fe6de33082b6c68799123c9b404dc051ba9cf10ae0eff129028a"
+      },
+      {
+        "device_id": "ne2k-pci-0",
+        "path": "devices/ne2k-pci-0.bin",
+        "size": 16408,
+        "sha256": "blake3:72e63cae4b28ff5eba2122a4dd4fe48b18896ce9d20bdb0a19d0b060955d191d"
+      },
+      {
+        "device_id": "pic",
+        "path": "devices/pic.bin",
+        "size": 26,
+        "sha256": "blake3:343410c5ccdc52eb4231b570b322c47d47883943a1280191065ae0aab7b381d5"
+      }
+    ],
+    "storage": []
+  },
+  "integrity": {
+    "hash_algorithm": "sha256",
+    "root_algorithm": "sha256-linear-v1",
+    "root": "sha256:a75b931bb5c442d31399df4df65c36b995aa73567b2df40ea5932cca9a052d98"
+  },
+  "measurement": {
+    "input_log_root": null,
+    "operator_statement_ref": null,
+    "tpm_quote_ref": null
+  },
+  "flags": {
+    "compressed": false,
+    "includes_storage_overlay": false,
+    "signed": false,
+    "capture_class": "shell-ready",
+    "activation_safe": true
+  }
+}

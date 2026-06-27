@@ -1,0 +1,22 @@
+  SYNC    include/config/auto.conf
+*
+* Restart config...
+*
+*
+* Kernel hardening options
+*
+Randomize layout of sensitive kernel structures
+> 1. Disable structure layout randomization (RANDSTRUCT_NONE)
+  2. Fully randomize structure layout (RANDSTRUCT_FULL) (NEW)
+choice[1-2?]: 
+Error in reading or end of file.
+  HOSTCC  scripts/sorttable
+scripts/sorttable.c:27:10: fatal error: 'elf.h' file not found
+   27 | #include <elf.h>
+      |          ^~~~~~~
+1 error generated.
+gmake[2]: *** [scripts/Makefile.host:116: scripts/sorttable] Error 1
+gmake[1]: *** [/Users/zacharywhitley/git/linux-6.8.12/Makefile:1183: scripts] Error 2
+gmake[1]: *** Waiting for unfinished jobs....
+  UPD     include/generated/compile.h
+gmake: *** [Makefile:240: __sub-make] Error 2

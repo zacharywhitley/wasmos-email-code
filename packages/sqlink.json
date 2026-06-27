@@ -1,0 +1,23 @@
+{
+  "name": "sqlink",
+  "version": "0.1.0",
+  "kind": "component",
+  "description": "SQLink  SQLite + ~219 extensions as a single WASI p2 component. CLI shape: same dot-commands as sqlite3 (.tables, .schema, .dump, .backup, .session, ...) plus `.load FILE` for additional extension components.",
+  "components": [
+    {
+      "name": "sqlink",
+      "artifact": {
+        "digest": "sha256:68963e9a4a415fc61ebd23cb5e19ae1f909aa1245e0417cdebd15358341891eb",
+        "size": 1958068,
+        "media_type": "application/wasm",
+        "sources": [
+          {
+            "kind": "file",
+            "uri": "/Users/zacharywhitley/git/sqlite-wasm/cli/target/wasm32-wasip2/release/sqlite_cli.component.wasm"
+          }
+        ]
+      },
+      "wit_world": "wasi:cli/command@0.2.0"
+    }
+  ]
+}

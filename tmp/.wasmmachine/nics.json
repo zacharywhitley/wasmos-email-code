@@ -1,0 +1,52 @@
+{
+  "nics": {
+    "nic-6a0df822c392": {
+      "id": "nic-6a0df822c392",
+      "name": "eth0",
+      "mac": [
+        82,
+        84,
+        0,
+        18,
+        52,
+        86
+      ],
+      "bus": "pci",
+      "pci_slot": [
+        0,
+        1,
+        0
+      ],
+      "irq": 11,
+      "backend": "responder",
+      "bridge_ip": "10.0.0.1",
+      "lifecycle": "persistent",
+      "created_at": "1776733546574ms",
+      "metadata": {}
+    },
+    "nic-a0f2d70864e7": {
+      "id": "nic-a0f2d70864e7",
+      "name": "eth1",
+      "mac": [
+        82,
+        84,
+        0,
+        18,
+        52,
+        86
+      ],
+      "bus": "pci",
+      "pci_slot": [
+        0,
+        1,
+        0
+      ],
+      "irq": 11,
+      "backend": "gateway",
+      "bridge_ip": "10.0.0.2",
+      "lifecycle": "persistent",
+      "created_at": "1776733546628ms",
+      "metadata": {}
+    }
+  }
+}

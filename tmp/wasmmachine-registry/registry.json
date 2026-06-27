@@ -1,0 +1,46 @@
+{
+  "aliases": {
+    "dev-shell": {
+      "digest": "sha256:20e75b1b85270f180e9eede87e5847d6c9321cdce8e876496f6661fed94be633",
+      "source": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "updated_at": "seq-5",
+      "metadata": {},
+      "identity_digest": "blake3:f9e7a8d7ce9725761a3010b015e5e224d9caf2b103645523597e1abf70e55f9a",
+      "capture_class": "shell-ready",
+      "signature": {
+        "signer_id": "dev-operator",
+        "algorithm": "ed25519",
+        "signature": "0d81269885fd1c6a848c6b0903cc6c0182df3be58599dbc81c89f8678163f87d1d65aec0fcdeff3539c4204935c0f2a21ed65f5d7d2c2a5a8184b1aeb77b990b"
+      },
+      "content_digest": "blake3:daa3c95b08021eb943354438a805bb72c415d23127b4329a1746d6323178bb7a"
+    },
+    "golden-shell": {
+      "digest": "sha256:89ecf1df4af7921bec6ebdfe27f90f8691551c1d50468f51ae34f7addc1de02f",
+      "source": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "updated_at": "seq-2",
+      "metadata": {}
+    },
+    "signed-shell": {
+      "digest": "sha256:4e7882f5f1107dfe9f8e8f2cd06c67f6f2861113b0cb3688fb290ad48e3762d6",
+      "source": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "updated_at": "seq-4",
+      "metadata": {},
+      "identity_digest": "blake3:4bd84f52a0ec8eb8f5d571b73f5bdd4d027d6e46f8156cc204fcc2b81b5fc0b7",
+      "capture_class": "shell-ready",
+      "signature": {
+        "signer_id": "dev-operator",
+        "algorithm": "ed25519",
+        "signature": "bf6cbdb1abbd8d75497e9e3253d6acabcab0e663d80851db7e0c031f75c7c7a47d0b0685fa17f5eef8e83ef50a223f19344017862fb2f591dd3ecc38cb8efe0d"
+      },
+      "content_digest": "blake3:6aa6be7dd2ec095079b46220d4d37c8869718158dccce3ce17a443ee2f6bb1ea"
+    },
+    "test-shell": {
+      "digest": "sha256:4e7882f5f1107dfe9f8e8f2cd06c67f6f2861113b0cb3688fb290ad48e3762d6",
+      "source": "./snapshots/v86-machine/snap-v86-machine-0002",
+      "updated_at": "seq-3",
+      "metadata": {},
+      "identity_digest": "blake3:4bd84f52a0ec8eb8f5d571b73f5bdd4d027d6e46f8156cc204fcc2b81b5fc0b7",
+      "capture_class": "shell-ready"
+    }
+  }
+}
