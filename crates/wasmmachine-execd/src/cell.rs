@@ -89,6 +89,13 @@ impl CellManager {
             std::env::var("WASMTIME_PATH").unwrap_or_else(|_| "wasmtime".into())
         );
         cmd.arg("run")
+            // Enable the standardized wasm exception-handling proposal. cli-tool
+            // components built from C/C++ with -fwasm-exceptions (e.g. the real
+            // DuckDB shell, examples/tools/duckdb.tool.json) use try_table/throw_ref
+            // and otherwise fail to even parse ("exception refs not supported
+            // without the exception handling feature"). Permissive: modules that
+            // don't use exceptions are unaffected.
+            .arg("-W").arg("exceptions=y")
             .arg("-S").arg("http")
             .arg("-S").arg("inherit-network")
             .arg("--dir").arg(".::/")
