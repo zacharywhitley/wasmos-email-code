@@ -2449,6 +2449,7 @@ dependencies = [
  "axum",
  "blake3",
  "clap",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",

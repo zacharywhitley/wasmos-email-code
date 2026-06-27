@@ -2,8 +2,16 @@
 //!
 //! Called by controld with signed execution requests.
 
-use axum::{extract::{Path, State}, response::Json, routing::{get, post}, Router};
+use axum::{
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Json},
+    routing::{get, post},
+    Router,
+};
 use tower_http::cors::CorsLayer;
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::ExecState;
@@ -19,6 +27,10 @@ pub fn router(state: ExecState) -> Router {
         .route("/v1/cells/{id}/pause", post(pause_cell))
         .route("/v1/cells/{id}/resume", post(resume_cell))
         .route("/v1/cells/{id}", get(get_cell))
+        // Interactive cell stream protocol: write stdin to the pty master,
+        // poll output (the bytes the tool writes) from an advancing offset.
+        .route("/v1/cells/{id}/input", post(cell_input))
+        .route("/v1/cells/{id}/output", get(cell_output))
         .route("/v1/cells", get(list_cells))
         .route("/v1/capacity", get(capacity))
         .route("/health", get(health))
@@ -98,6 +110,50 @@ async fn get_cell(
 ) -> Result<Json<Value>, axum::http::StatusCode> {
     let mgr = state.cell_manager.lock().await;
     mgr.get(&id).map(|info| Json(json!(info))).ok_or(axum::http::StatusCode::NOT_FOUND)
+}
+
+/// Deliver client input to an interactive cell's stdin (raw request body →
+/// the pty master). The REPL reads it as typed keystrokes.
+async fn cell_input(
+    State(state): State<ExecState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mgr = state.cell_manager.lock().await;
+    match mgr.write_input(&id, &body) {
+        Ok(n) => Ok(Json(json!({"written": n}))),
+        Err(e) => Err((StatusCode::BAD_REQUEST, Json(json!({"error": e})))),
+    }
+}
+
+#[derive(Deserialize)]
+struct OutputQuery {
+    #[serde(default)]
+    from: usize,
+}
+
+/// Poll cell output starting at byte offset `from`. The new bytes are the raw
+/// response body; `X-Cell-Total` is the new offset to poll from next and
+/// `X-Cell-Exit` carries the exit code once the child has exited.
+async fn cell_output(
+    State(state): State<ExecState>,
+    Path(id): Path<String>,
+    Query(q): Query<OutputQuery>,
+) -> Result<impl IntoResponse, (StatusCode, Json<Value>)> {
+    let mut mgr = state.cell_manager.lock().await;
+    let exit = mgr.poll_exit(&id);
+    match mgr.read_output(&id, q.from) {
+        Ok((data, total)) => {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, "application/octet-stream".parse().unwrap());
+            headers.insert("X-Cell-Total", total.to_string().parse().unwrap());
+            if let Some(code) = exit {
+                headers.insert("X-Cell-Exit", code.to_string().parse().unwrap());
+            }
+            Ok((headers, data))
+        }
+        Err(e) => Err((StatusCode::NOT_FOUND, Json(json!({"error": e})))),
+    }
 }
 
 async fn list_cells(State(state): State<ExecState>) -> Json<Value> {

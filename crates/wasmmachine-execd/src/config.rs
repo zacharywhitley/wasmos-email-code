@@ -33,6 +33,14 @@ pub struct ExecConfig {
     /// Control plane endpoint (for registration).
     #[serde(default)]
     pub controld_endpoint: Option<String>,
+    /// Launch the cli-tool with an interactive pty instead of the batch
+    /// `Stdio::piped()` capture path. When true, execd allocates a pty, hands
+    /// the slave to the child as stdin/stdout/stderr (cooked line editing), and
+    /// bridges the master to the cell stream protocol — so a REPL like the
+    /// DuckDB shell reads typed SQL and renders duckbox results interactively.
+    /// Plain batch tools leave this false and keep the unchanged capture path.
+    #[serde(default)]
+    pub interactive: bool,
 }
 
 fn default_listen() -> String { "127.0.0.1:9091".into() }
@@ -56,6 +64,7 @@ impl Default for ExecConfig {
             runtime_path: None,
             extensions_dir: None,
             controld_endpoint: None,
+            interactive: false,
         }
     }
 }

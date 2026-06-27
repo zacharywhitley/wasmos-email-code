@@ -12,7 +12,12 @@
     "filesystem_write": true,
     "network_fetch": true,
     "stdout_write": true,
-    "stderr_write": true
+    "stderr_write": true,
+    "stdin_read": true
+  },
+  "console": {
+    "interactive": true,
+    "comment": "The DuckDB shell is a REPL: when launched through execd it wants an interactive pty (cooked-mode line editing) so typed SQL reaches the shell and duckbox results stream back. The runtime gate is execd's `interactive = true` (examples/tools/execd-duckdb.toml)."
   },
   "projection": {
     "path": "/bin/duckdb",
