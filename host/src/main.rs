@@ -196,11 +196,49 @@ fn main() -> Result<()> {
     println!("[host] read back {} bytes: {:?}", got.len(), String::from_utf8_lossy(&got));
     println!("[host] list / -> {root:?}");
     println!("[host] list /docs -> {docs:?}");
+    // --- Exercise the EXPORTED wasi:filesystem interface directly (the WasmMachine
+    // path): get the preopened root, then open-at/write/read through descriptors. ---
+    use exports::wasi::filesystem::types::{DescriptorFlags, OpenFlags, PathFlags};
+    let dirs = bindings
+        .wasi_filesystem_preopens()
+        .call_get_directories(&mut store)
+        .map_err(anyhow::Error::from)?;
+    let (root, root_name) = dirs.into_iter().next().context("no preopened directory")?;
+    println!("[host] wasi:filesystem preopen root = {root_name:?}");
+
+    let types = bindings.wasi_filesystem_types();
+    let desc = types.descriptor();
+    let fd = desc
+        .call_open_at(
+            &mut store,
+            root,
+            PathFlags::empty(),
+            "wasi-hello.txt",
+            OpenFlags::CREATE,
+            DescriptorFlags::READ | DescriptorFlags::WRITE,
+        )
+        .map_err(anyhow::Error::from)?
+        .map_err(|e| anyhow::anyhow!("wasi open-at: {e:?}"))?;
+    let msg = b"hello via the exported wasi:filesystem".to_vec();
+    let n = desc
+        .call_write(&mut store, fd, &msg, 0)
+        .map_err(anyhow::Error::from)?
+        .map_err(|e| anyhow::anyhow!("wasi write: {e:?}"))?;
+    let (data, _eof) = desc
+        .call_read(&mut store, fd, 4096, 0)
+        .map_err(anyhow::Error::from)?
+        .map_err(|e| anyhow::anyhow!("wasi read: {e:?}"))?;
+    anyhow::ensure!(data == msg, "wasi:filesystem read-back mismatch");
+    println!(
+        "[host] wasi:filesystem wrote {n} bytes, read back {:?}",
+        String::from_utf8_lossy(&data)
+    );
+
     println!(
         "[host] object store now holds {} objects (slatedb + segments)",
         store.data().objects.len()
     );
-    println!("[host] OK: stateful filesystem persists across separate component calls");
+    println!("[host] OK: stateful FS + exported wasi:filesystem both work, backed by ZeroFS");
     Ok(())
 }
 
