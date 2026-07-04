@@ -1,9 +1,14 @@
-// M2 step 2: run real ZeroFS filesystem operations inside a wasip2 component.
+// M2b: run real ZeroFS filesystem operations inside a wasip2 component, backed
+// by the host-provided object store (via the object-store WIT import).
 #[allow(warnings)]
 mod bindings;
+mod host_object_store;
+
+use std::sync::Arc;
 
 use bindings::Guest;
 
+use host_object_store::HostObjectStore;
 use zerofs::fs::ZeroFS;
 use zerofs::fs::permissions::Credentials;
 use zerofs::fs::types::{AuthContext, SetAttributes};
@@ -31,8 +36,9 @@ impl Guest for Component {
 }
 
 async fn selftest() -> anyhow::Result<String> {
-    // In-memory ZeroFS: slatedb + segments over an in-process object store.
-    let fs = ZeroFS::new_in_memory().await?;
+    // ZeroFS over the host-provided object store (via the object-store import).
+    let store: Arc<dyn object_store::ObjectStore> = Arc::new(HostObjectStore::new());
+    let fs = ZeroFS::new_with_object_store(store, &[0u8; 32], "zerofs", u64::MAX, false).await?;
 
     let creds = Credentials {
         uid: 0,
