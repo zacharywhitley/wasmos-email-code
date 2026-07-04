@@ -22,10 +22,62 @@ pub unsafe fn __post_return_version<T: Guest>(arg0: *mut u8) {
     let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<usize>();
     _rt::cabi_dealloc(l0, l1, 1);
 }
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn _export_run_selftest_cabi<T: Guest>() -> *mut u8 {
+    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+    let result0 = T::run_selftest();
+    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+    match result0 {
+        Ok(e) => {
+            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+            let vec2 = (e.into_bytes()).into_boxed_slice();
+            let ptr2 = vec2.as_ptr().cast::<u8>();
+            let len2 = vec2.len();
+            ::core::mem::forget(vec2);
+            *ptr1.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len2;
+            *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr2
+                .cast_mut();
+        }
+        Err(e) => {
+            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+            let vec3 = (e.into_bytes()).into_boxed_slice();
+            let ptr3 = vec3.as_ptr().cast::<u8>();
+            let len3 = vec3.len();
+            ::core::mem::forget(vec3);
+            *ptr1.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len3;
+            *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr3
+                .cast_mut();
+        }
+    };
+    ptr1
+}
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn __post_return_run_selftest<T: Guest>(arg0: *mut u8) {
+    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+    match l0 {
+        0 => {
+            let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l2 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            _rt::cabi_dealloc(l1, l2, 1);
+        }
+        _ => {
+            let l3 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l4 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            _rt::cabi_dealloc(l3, l4, 1);
+        }
+    }
+}
 pub trait Guest {
     /// Returns a string naming a ZeroFS type, forcing the fs-core library to be
     /// linked into the component.
     fn version() -> _rt::String;
+    /// M2a runtime proof: construct an in-memory ZeroFS and run a
+    /// mkdir -> create -> write -> read -> readdir round-trip, all under a
+    /// current-thread tokio runtime inside the component. Returns a summary or
+    /// an error string.
+    fn run_selftest() -> Result<_rt::String, _rt::String>;
 }
 #[doc(hidden)]
 macro_rules! __export_world_zerofs_component_cabi {
@@ -34,16 +86,21 @@ macro_rules! __export_world_zerofs_component_cabi {
         export_version() -> * mut u8 { unsafe { $($path_to_types)*::
         _export_version_cabi::<$ty > () } } #[unsafe (export_name = "cabi_post_version")]
         unsafe extern "C" fn _post_return_version(arg0 : * mut u8,) { unsafe {
-        $($path_to_types)*:: __post_return_version::<$ty > (arg0) } } };
+        $($path_to_types)*:: __post_return_version::<$ty > (arg0) } } #[unsafe
+        (export_name = "run-selftest")] unsafe extern "C" fn export_run_selftest() -> *
+        mut u8 { unsafe { $($path_to_types)*:: _export_run_selftest_cabi::<$ty > () } }
+        #[unsafe (export_name = "cabi_post_run-selftest")] unsafe extern "C" fn
+        _post_return_run_selftest(arg0 : * mut u8,) { unsafe { $($path_to_types)*::
+        __post_return_run_selftest::<$ty > (arg0) } } };
     };
 }
 #[doc(hidden)]
 pub(crate) use __export_world_zerofs_component_cabi;
 #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
 #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-struct _RetArea([::core::mem::MaybeUninit<u8>; 2 * ::core::mem::size_of::<*const u8>()]);
+struct _RetArea([::core::mem::MaybeUninit<u8>; 3 * ::core::mem::size_of::<*const u8>()]);
 static mut _RET_AREA: _RetArea = _RetArea(
-    [::core::mem::MaybeUninit::uninit(); 2 * ::core::mem::size_of::<*const u8>()],
+    [::core::mem::MaybeUninit::uninit(); 3 * ::core::mem::size_of::<*const u8>()],
 );
 #[rustfmt::skip]
 mod _rt {
@@ -98,11 +155,12 @@ pub(crate) use __export_zerofs_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 201] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07C\x01A\x02\x01A\x02\x01\
-@\0\0s\x04\0\x07version\x01\0\x04\0'zerofs:component/zerofs-component@0.1.0\x04\0\
-\x0b\x16\x01\0\x10zerofs-component\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\
-\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 229] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07_\x01A\x02\x01A\x05\x01\
+@\0\0s\x04\0\x07version\x01\0\x01j\x01s\x01s\x01@\0\0\x01\x04\0\x0crun-selftest\x01\
+\x02\x04\0'zerofs:component/zerofs-component@0.1.0\x04\0\x0b\x16\x01\0\x10zerofs\
+-component\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070\
+.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

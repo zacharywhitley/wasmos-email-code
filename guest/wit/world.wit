@@ -8,4 +8,10 @@ world zerofs-component {
     // Returns a string naming a ZeroFS type, forcing the fs-core library to be
     // linked into the component.
     export version: func() -> string;
+
+    // M2a runtime proof: construct an in-memory ZeroFS and run a
+    // mkdir -> create -> write -> read -> readdir round-trip, all under a
+    // current-thread tokio runtime inside the component. Returns a summary or
+    // an error string.
+    export run-selftest: func() -> result<string, string>;
 }

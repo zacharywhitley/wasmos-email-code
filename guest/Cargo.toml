@@ -12,6 +12,10 @@ crate-type = ["cdylib"]
 # The ZeroFS fork's fs-core library, built for wasm.
 zerofs = { path = "/Users/zacharywhitley/git/ZeroFS/zerofs" }
 wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+# Current-thread runtime to drive ZeroFS's async ops; no net/io on wasm.
+tokio = { version = "1.49", default-features = false, features = ["rt", "macros", "time"] }
+bytes = "1.10"
+anyhow = "1"
 
 [package.metadata.component]
 package = "zerofs:component"
