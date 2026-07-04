@@ -29,3 +29,9 @@ path = "src/main.rs"
 [[bin]]
 name = "e2e"
 path = "src/e2e.rs"
+
+# Bench binary: instrumented object-store import to measure serialization
+# (call counts, host-busy time, max in-flight) writing/reading N files.
+[[bin]]
+name = "bench"
+path = "src/bench.rs"
