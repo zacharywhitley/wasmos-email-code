@@ -84,4 +84,13 @@ world zerofs-component {
     export read-file: func(path: string) -> result<list<u8>, string>;
     /// List the entry names in a directory.
     export list-dir: func(path: string) -> result<list<string>, string>;
+
+    // The WasmMachine goal: export the standard WASI filesystem interface backed
+    // by ZeroFS, so any wasip2 guest doing file I/O can be composed onto it. The
+    // descriptor's *-via-stream methods are stubbed (we don't mint wasi:io
+    // streams), so these types are imported only for the signatures to resolve.
+    import wasi:io/streams@0.2.12;
+    import wasi:clocks/wall-clock@0.2.12;
+    export wasi:filesystem/types@0.2.12;
+    export wasi:filesystem/preopens@0.2.12;
 }

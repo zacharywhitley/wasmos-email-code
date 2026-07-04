@@ -4,6 +4,7 @@
 mod bindings;
 mod fs_api;
 mod host_object_store;
+mod wasi_fs;
 
 use std::sync::Arc;
 

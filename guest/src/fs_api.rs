@@ -6,10 +6,12 @@
 //! inode (0) by walking components with `lookup`.
 
 use std::cell::RefCell;
+use std::future::Future;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use zerofs::fs::ZeroFS;
+use zerofs::fs::errors::FsError;
 use zerofs::fs::inode::InodeId;
 use zerofs::fs::permissions::Credentials;
 use zerofs::fs::types::{AuthContext, SetAttributes};
@@ -27,7 +29,7 @@ thread_local! {
 
 const ROOT: InodeId = 0;
 
-fn creds() -> Credentials {
+pub fn creds() -> Credentials {
     Credentials {
         uid: 0,
         gid: 0,
@@ -36,7 +38,7 @@ fn creds() -> Credentials {
     }
 }
 
-fn auth() -> AuthContext {
+pub fn auth() -> AuthContext {
     AuthContext {
         uid: 0,
         gid: 0,
@@ -44,12 +46,11 @@ fn auth() -> AuthContext {
     }
 }
 
-fn components(path: &str) -> Vec<&str> {
+pub fn components(path: &str) -> Vec<&str> {
     path.split('/').filter(|c| !c.is_empty()).collect()
 }
 
-/// Construct a ZeroFS over the host object store and hold it for later calls.
-pub fn mount() -> Result<(), String> {
+fn build_state() -> Result<State, String> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
@@ -64,21 +65,55 @@ pub fn mount() -> Result<(), String> {
             false,
         ))
         .map_err(|e| format!("mount: {e:#}"))?;
-    STATE.with(|s| *s.borrow_mut() = Some(State { rt, fs }));
-    Ok(())
+    Ok(State { rt, fs })
 }
 
-/// Run `f` (an async op against the mounted fs) on the held runtime.
+/// Construct the ZeroFS instance on first use (lazy mount). Idempotent, so the
+/// wasi:filesystem preopen path works without an explicit `mount` call.
+fn ensure_mounted() -> Result<(), String> {
+    STATE.with(|s| {
+        if s.borrow().is_none() {
+            let st = build_state()?;
+            *s.borrow_mut() = Some(st);
+        }
+        Ok(())
+    })
+}
+
+/// Explicit mount (also happens lazily on first op).
+pub fn mount() -> Result<(), String> {
+    ensure_mounted()
+}
+
+/// Run `f` (an async op against the mounted fs) on the held runtime, mounting
+/// lazily. String-error variant used by the convenience path exports.
 fn with_fs<T, F, Fut>(f: F) -> Result<T, String>
 where
     F: FnOnce(ZeroFS) -> Fut,
-    Fut: std::future::Future<Output = Result<T, String>>,
+    Fut: Future<Output = Result<T, String>>,
 {
+    ensure_mounted()?;
     STATE.with(|s| {
         let borrow = s.borrow();
-        let st = borrow.as_ref().ok_or("not mounted; call mount first")?;
+        let st = borrow.as_ref().expect("mounted above");
         // ZeroFS is Clone (Arc-backed); clone it out so the future doesn't borrow
         // the RefCell guard.
+        let fs = st.fs.clone();
+        st.rt.block_on(f(fs))
+    })
+}
+
+/// FsError-preserving variant used by the wasi:filesystem export, which maps
+/// FsError to wasi error-codes.
+pub fn run<T, F, Fut>(f: F) -> Result<T, FsError>
+where
+    F: FnOnce(ZeroFS) -> Fut,
+    Fut: Future<Output = Result<T, FsError>>,
+{
+    ensure_mounted().map_err(|_| FsError::IoError)?;
+    STATE.with(|s| {
+        let borrow = s.borrow();
+        let st = borrow.as_ref().expect("mounted above");
         let fs = st.fs.clone();
         st.rt.block_on(f(fs))
     })

@@ -29,3 +29,8 @@ package = "zerofs:component"
 [package.metadata.component.target]
 path = "wit"
 world = "zerofs-component"
+
+[package.metadata.component.target.dependencies]
+"wasi:io" = { path = "wit/deps/io.wit" }
+"wasi:clocks" = { path = "wit/deps/clocks.wit" }
+"wasi:filesystem" = { path = "wit/deps/filesystem.wit" }

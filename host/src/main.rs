@@ -14,6 +14,17 @@ use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiVie
 wasmtime::component::bindgen!({
     path: "../guest/wit",
     world: "zerofs-component",
+    // wasmtime-wasi's reused bindings (io::poll) require the store data to be Send.
+    require_store_data_send: true,
+    // Reuse wasmtime-wasi's types for the imported wasi interfaces so their
+    // resource types (streams, etc.) match what add_to_linker_sync provides;
+    // otherwise the wasi:filesystem export's stream references mismatch.
+    with: {
+        "wasi:io/error": wasmtime_wasi::p2::bindings::io::error,
+        "wasi:io/poll": wasmtime_wasi::p2::bindings::io::poll,
+        "wasi:io/streams": wasmtime_wasi::p2::bindings::io::streams,
+        "wasi:clocks/wall-clock": wasmtime_wasi::p2::bindings::clocks::wall_clock,
+    },
 });
 
 use zerofs::component::object_store::{Host as ObjectStoreHost, ObjectMeta, PutMode, PutResult, StoreError};
@@ -142,7 +153,9 @@ fn main() -> Result<()> {
     wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
         .map_err(anyhow::Error::from)
         .context("adding wasi to linker")?;
-    ZerofsComponent::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s| s)
+    // Only the object-store import is host-provided; wasi:io/clocks (pulled in by
+    // the wasi:filesystem export's signatures) come from wasmtime-wasi above.
+    zerofs::component::object_store::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s| s)
         .map_err(anyhow::Error::from)
         .context("adding object-store import to linker")?;
 
