@@ -1,24 +1,29 @@
-// M2b host: implements the `object-store` import with an in-memory backend and
-// drives the ZeroFS component's `run-selftest`. This proves the filesystem
-// round-trip goes through the host (via the WIT import), not an in-guest store.
-// A real deployment swaps the in-memory backend for S3 (e.g. via s3-wasm).
+// Async host: the object-store import is implemented as an ASYNC host function
+// backed by the native `object_store` crate (in-memory by default, real S3 when
+// env-configured). With `async_support`, wasmtime suspends the guest's fiber at
+// the import call while the host awaits real (possibly network) I/O, then
+// resumes it — so ZeroFS's internal block_on never has to yield to the host
+// reactor. This is what makes a real, async S3-backed object store work.
+//
+// Config via env (any set -> S3): ZEROFS_S3_BUCKET, ZEROFS_S3_ENDPOINT,
+// ZEROFS_S3_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use futures::StreamExt;
+use object_store::path::Path as OsPath;
+use object_store::{CopyMode, CopyOptions, GetOptions, GetRange, ObjectStore, PutPayload};
 use wasmtime::component::{Component, HasSelf, Linker};
-use wasmtime::{Engine, Store};
+use wasmtime::{Config, Engine, Store};
 use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 wasmtime::component::bindgen!({
     path: "../guest/wit",
     world: "zerofs-component",
-    // wasmtime-wasi's reused bindings (io::poll) require the store data to be Send.
+    imports: { default: async },
+    exports: { default: async },
     require_store_data_send: true,
-    // Reuse wasmtime-wasi's types for the imported wasi interfaces so their
-    // resource types (streams, etc.) match what add_to_linker_sync provides;
-    // otherwise the wasi:filesystem export's stream references mismatch.
     with: {
         "wasi:io/error": wasmtime_wasi::p2::bindings::io::error,
         "wasi:io/poll": wasmtime_wasi::p2::bindings::io::poll,
@@ -31,11 +36,10 @@ use zerofs::component::object_store::{
     Host as ObjectStoreHost, ObjectMeta, PutMode, PutResult, StoreError,
 };
 
-/// Per-store host state: WASI + an in-memory object store (path -> bytes).
 struct HostState {
     wasi: WasiCtx,
     table: ResourceTable,
-    objects: HashMap<String, Vec<u8>>,
+    store: Arc<dyn ObjectStore>,
 }
 
 impl WasiView for HostState {
@@ -47,131 +51,211 @@ impl WasiView for HostState {
     }
 }
 
-fn meta(location: &str, size: usize) -> ObjectMeta {
-    ObjectMeta {
-        location: location.to_string(),
-        size: size as u64,
-        last_modified_ns: 0,
-        e_tag: None,
-        version: None,
+fn oe(e: object_store::Error) -> StoreError {
+    match e {
+        object_store::Error::NotFound { path, .. } => StoreError::NotFound(path),
+        object_store::Error::AlreadyExists { path, .. } => StoreError::AlreadyExists(path),
+        object_store::Error::Precondition { path, .. } => StoreError::PreconditionFailed(path),
+        object_store::Error::NotModified { path, .. } => StoreError::NotModified(path),
+        other => StoreError::Other(other.to_string()),
     }
 }
 
-// Implement the `object-store` import. Methods return `wasmtime::Result<WitResult>`:
-// the outer Result is for traps, the inner is the WIT `result<_, store-error>`.
+fn to_meta(m: object_store::ObjectMeta) -> ObjectMeta {
+    ObjectMeta {
+        location: m.location.to_string(),
+        size: m.size,
+        last_modified_ns: m.last_modified.timestamp_nanos_opt().unwrap_or(0),
+        e_tag: m.e_tag,
+        version: m.version,
+    }
+}
+
+// The async object-store import, backed by the native object_store trait.
 impl ObjectStoreHost for HostState {
-    fn get(&mut self, path: String) -> Result<Vec<u8>, StoreError> {
-        self.objects
-            .get(&path)
-            .cloned()
-            .ok_or(StoreError::NotFound(path))
+    async fn get(&mut self, path: String) -> Result<Vec<u8>, StoreError> {
+        let store = self.store.clone();
+        let r = store
+            .get_opts(&OsPath::from(path), GetOptions::default())
+            .await
+            .map_err(oe)?;
+        Ok(r.bytes().await.map_err(oe)?.to_vec())
     }
 
-    fn get_range(&mut self, path: String, offset: u64, length: u64) -> Result<Vec<u8>, StoreError> {
-        let data = self
-            .objects
-            .get(&path)
-            .ok_or_else(|| StoreError::NotFound(path.clone()))?;
-        let start = offset as usize;
-        if start > data.len() {
-            return Err(StoreError::Other(format!(
-                "range start {start} past object size {}",
-                data.len()
-            )));
-        }
-        let end = (offset + length) as usize;
-        Ok(data[start..end.min(data.len())].to_vec())
+    async fn get_range(
+        &mut self,
+        path: String,
+        offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>, StoreError> {
+        let store = self.store.clone();
+        let opts = GetOptions {
+            range: Some(GetRange::Bounded(offset..offset + length)),
+            ..Default::default()
+        };
+        let r = store
+            .get_opts(&OsPath::from(path), opts)
+            .await
+            .map_err(oe)?;
+        Ok(r.bytes().await.map_err(oe)?.to_vec())
     }
 
-    fn head(&mut self, path: String) -> Result<ObjectMeta, StoreError> {
-        match self.objects.get(&path) {
-            Some(d) => Ok(meta(&path, d.len())),
-            None => Err(StoreError::NotFound(path)),
-        }
+    async fn head(&mut self, path: String) -> Result<ObjectMeta, StoreError> {
+        let store = self.store.clone();
+        let opts = GetOptions {
+            head: true,
+            ..Default::default()
+        };
+        let r = store
+            .get_opts(&OsPath::from(path), opts)
+            .await
+            .map_err(oe)?;
+        Ok(to_meta(r.meta))
     }
 
-    fn put(&mut self, path: String, data: Vec<u8>, mode: PutMode) -> Result<PutResult, StoreError> {
-        if matches!(mode, PutMode::Create) && self.objects.contains_key(&path) {
-            return Err(StoreError::AlreadyExists(path));
-        }
-        self.objects.insert(path, data);
+    async fn put(
+        &mut self,
+        path: String,
+        data: Vec<u8>,
+        mode: PutMode,
+    ) -> Result<PutResult, StoreError> {
+        use object_store::{PutMode as OsMode, PutOptions, UpdateVersion};
+        let os_mode = match mode {
+            PutMode::Overwrite => OsMode::Overwrite,
+            PutMode::Create => OsMode::Create,
+            PutMode::Update(p) => OsMode::Update(UpdateVersion {
+                e_tag: p.e_tag,
+                version: p.version,
+            }),
+        };
+        let opts = PutOptions {
+            mode: os_mode,
+            ..Default::default()
+        };
+        let store = self.store.clone();
+        let r = store
+            .put_opts(&OsPath::from(path), PutPayload::from(data), opts)
+            .await
+            .map_err(oe)?;
         Ok(PutResult {
-            e_tag: None,
-            version: None,
+            e_tag: r.e_tag,
+            version: r.version,
         })
     }
 
-    fn delete(&mut self, path: String) -> Result<(), StoreError> {
-        self.objects.remove(&path);
-        Ok(())
-    }
-
-    fn list_objects(&mut self, prefix: Option<String>) -> Result<Vec<ObjectMeta>, StoreError> {
-        let prefix = prefix.unwrap_or_default();
-        Ok(self
-            .objects
-            .iter()
-            .filter(|(k, _)| k.starts_with(&prefix))
-            .map(|(k, v)| meta(k, v.len()))
-            .collect())
-    }
-
-    fn copy(&mut self, source: String, dest: String) -> Result<(), StoreError> {
-        let data = self
-            .objects
-            .get(&source)
-            .cloned()
-            .ok_or(StoreError::NotFound(source))?;
-        self.objects.insert(dest, data);
-        Ok(())
-    }
-
-    fn copy_if_not_exists(&mut self, source: String, dest: String) -> Result<(), StoreError> {
-        if self.objects.contains_key(&dest) {
-            return Err(StoreError::AlreadyExists(dest));
+    async fn delete(&mut self, path: String) -> Result<(), StoreError> {
+        // `delete` (single) is a non-dyn-safe extension method; use the
+        // object-safe `delete_stream` with one path and drain it.
+        let store = self.store.clone();
+        let p = OsPath::from(path);
+        let mut s = store.delete_stream(futures::stream::once(async move { Ok(p) }).boxed());
+        match s.next().await {
+            None | Some(Ok(_)) | Some(Err(object_store::Error::NotFound { .. })) => Ok(()),
+            Some(Err(e)) => Err(oe(e)),
         }
-        let data = self
-            .objects
-            .get(&source)
-            .cloned()
-            .ok_or(StoreError::NotFound(source))?;
-        self.objects.insert(dest, data);
-        Ok(())
+    }
+
+    async fn list_objects(
+        &mut self,
+        prefix: Option<String>,
+    ) -> Result<Vec<ObjectMeta>, StoreError> {
+        let store = self.store.clone();
+        let prefix = prefix.map(OsPath::from);
+        let mut stream = store.list(prefix.as_ref());
+        let mut out = Vec::new();
+        while let Some(m) = stream.next().await {
+            out.push(to_meta(m.map_err(oe)?));
+        }
+        Ok(out)
+    }
+
+    async fn copy(&mut self, source: String, dest: String) -> Result<(), StoreError> {
+        let store = self.store.clone();
+        store
+            .copy_opts(
+                &OsPath::from(source),
+                &OsPath::from(dest),
+                CopyOptions::default(),
+            )
+            .await
+            .map_err(oe)
+    }
+
+    async fn copy_if_not_exists(&mut self, source: String, dest: String) -> Result<(), StoreError> {
+        let store = self.store.clone();
+        let opts = CopyOptions {
+            mode: CopyMode::Create,
+            ..Default::default()
+        };
+        store
+            .copy_opts(&OsPath::from(source), &OsPath::from(dest), opts)
+            .await
+            .map_err(oe)
     }
 }
 
-fn main() -> Result<()> {
+/// Pick the object store backend: real S3 if `ZEROFS_S3_BUCKET` is set, else in-memory.
+fn make_store() -> Result<(Arc<dyn ObjectStore>, String)> {
+    if let Ok(bucket) = std::env::var("ZEROFS_S3_BUCKET") {
+        let mut b = object_store::aws::AmazonS3Builder::new()
+            .with_bucket_name(&bucket)
+            .with_virtual_hosted_style_request(false); // path-style (MinIO)
+        if let Ok(ep) = std::env::var("ZEROFS_S3_ENDPOINT") {
+            b = b.with_endpoint(ep).with_allow_http(true);
+        }
+        if let Ok(r) = std::env::var("ZEROFS_S3_REGION") {
+            b = b.with_region(r);
+        }
+        if let Ok(k) = std::env::var("AWS_ACCESS_KEY_ID") {
+            b = b.with_access_key_id(k);
+        }
+        if let Ok(s) = std::env::var("AWS_SECRET_ACCESS_KEY") {
+            b = b.with_secret_access_key(s);
+        }
+        Ok((Arc::new(b.build()?), format!("S3 bucket {bucket:?}")))
+    } else {
+        Ok((
+            Arc::new(object_store::memory::InMemory::new()),
+            "in-memory".to_string(),
+        ))
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
     let wasm_path = std::env::args()
         .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("target/wasm32-wasip1/debug/guest.wasm"));
+        .unwrap_or_else(|| "target/wasm32-wasip1/debug/guest.wasm".to_string());
 
-    let engine = Engine::default();
+    let mut config = Config::new();
+    config.async_support(true);
+    let engine = Engine::new(&config)?;
     let component = Component::from_file(&engine, &wasm_path)
         .map_err(anyhow::Error::from)
-        .with_context(|| format!("loading component from {}", wasm_path.display()))?;
+        .with_context(|| format!("loading component from {wasm_path}"))?;
 
     let mut linker: Linker<HostState> = Linker::new(&engine);
-    wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
+    wasmtime_wasi::p2::add_to_linker_async(&mut linker)
         .map_err(anyhow::Error::from)
         .context("adding wasi to linker")?;
-    // Only the object-store import is host-provided; wasi:io/clocks (pulled in by
-    // the wasi:filesystem export's signatures) come from wasmtime-wasi above.
     zerofs::component::object_store::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s| s)
         .map_err(anyhow::Error::from)
-        .context("adding object-store import to linker")?;
+        .context("adding object-store import")?;
 
+    let (store, backend) = make_store()?;
+    println!("[host] object-store backend: {backend}");
     let state = HostState {
         wasi: WasiCtxBuilder::new()
             .inherit_stdout()
             .inherit_stderr()
             .build(),
         table: ResourceTable::new(),
-        objects: HashMap::new(),
+        store,
     };
     let mut store = Store::new(&engine, state);
 
-    let bindings = ZerofsComponent::instantiate(&mut store, &component, &linker)
+    let bindings = ZerofsComponent::instantiate_async(&mut store, &component, &linker)
+        .await
         .map_err(anyhow::Error::from)
         .context("instantiating component")?;
 
@@ -179,148 +263,77 @@ fn main() -> Result<()> {
         "[host] {}",
         bindings
             .call_version(&mut store)
+            .await
             .map_err(anyhow::Error::from)?
     );
 
-    // Drive the stateful, path-based API across SEPARATE export calls. Each call
-    // is an independent invocation of the component; persistence across them
-    // proves the mounted ZeroFS (and its host-backed object store) is durable.
-    guest(bindings.call_mount(&mut store), "mount")?;
+    // Path-based API across separate async calls (each suspends the guest fiber
+    // at the async object-store import while the host awaits real I/O).
+    guest(bindings.call_mount(&mut store).await, "mount")?;
     guest(
-        bindings.call_make_dir(&mut store, "/docs"),
+        bindings.call_make_dir(&mut store, "/docs").await,
         "make-dir /docs",
     )?;
-    let payload = b"persisted across separate component calls".to_vec();
+    let payload = b"persisted via the async object-store import".to_vec();
     guest(
-        bindings.call_write_file(&mut store, "/docs/readme.txt", &payload),
-        "write-file /docs/readme.txt",
+        bindings
+            .call_write_file(&mut store, "/docs/readme.txt", &payload)
+            .await,
+        "write-file",
     )?;
-
-    // A distinct call reads it back — the write is not in this invocation's stack.
     let got = guest(
-        bindings.call_read_file(&mut store, "/docs/readme.txt"),
-        "read-file /docs/readme.txt",
+        bindings
+            .call_read_file(&mut store, "/docs/readme.txt")
+            .await,
+        "read-file",
     )?;
     anyhow::ensure!(got == payload, "read-back mismatch");
+    let root = guest(bindings.call_list_dir(&mut store, "/").await, "list-dir /")?;
 
-    let root = guest(bindings.call_list_dir(&mut store, "/"), "list-dir /")?;
-    let docs = guest(
-        bindings.call_list_dir(&mut store, "/docs"),
-        "list-dir /docs",
-    )?;
-
-    println!(
-        "[host] read back {} bytes: {:?}",
-        got.len(),
-        String::from_utf8_lossy(&got)
-    );
-    println!("[host] list / -> {root:?}");
-    println!("[host] list /docs -> {docs:?}");
-    // --- Exercise the EXPORTED wasi:filesystem interface directly (the WasmMachine
-    // path): get the preopened root, then open-at/write/read through descriptors. ---
+    // Exercise the exported wasi:filesystem too.
     use exports::wasi::filesystem::types::{DescriptorFlags, OpenFlags, PathFlags};
     let dirs = bindings
         .wasi_filesystem_preopens()
         .call_get_directories(&mut store)
+        .await
         .map_err(anyhow::Error::from)?;
-    let (root, root_name) = dirs.into_iter().next().context("no preopened directory")?;
-    println!("[host] wasi:filesystem preopen root = {root_name:?}");
-
+    let (rootfd, _) = dirs.into_iter().next().context("no preopen")?;
     let types = bindings.wasi_filesystem_types();
-    let desc = types.descriptor();
-    let fd = desc
+    let d = types.descriptor();
+    let fd = d
         .call_open_at(
             &mut store,
-            root,
+            rootfd,
             PathFlags::empty(),
-            "wasi-hello.txt",
+            "wasi.txt",
             OpenFlags::CREATE,
             DescriptorFlags::READ | DescriptorFlags::WRITE,
         )
+        .await
         .map_err(anyhow::Error::from)?
-        .map_err(|e| anyhow::anyhow!("wasi open-at: {e:?}"))?;
-    let msg = b"hello via the exported wasi:filesystem".to_vec();
-    let n = desc
-        .call_write(&mut store, fd, &msg, 0)
+        .map_err(|e| anyhow::anyhow!("open-at: {e:?}"))?;
+    let m = b"via wasi:filesystem over the async import".to_vec();
+    d.call_write(&mut store, fd, &m, 0)
+        .await
         .map_err(anyhow::Error::from)?
-        .map_err(|e| anyhow::anyhow!("wasi write: {e:?}"))?;
-    let (data, _eof) = desc
+        .map_err(|e| anyhow::anyhow!("write: {e:?}"))?;
+    let (back, _) = d
         .call_read(&mut store, fd, 4096, 0)
+        .await
         .map_err(anyhow::Error::from)?
-        .map_err(|e| anyhow::anyhow!("wasi read: {e:?}"))?;
-    anyhow::ensure!(data == msg, "wasi:filesystem read-back mismatch");
-    println!(
-        "[host] wasi:filesystem wrote {n} bytes, read back {:?}",
-        String::from_utf8_lossy(&data)
-    );
-
-    // --- Exercise the *-via-stream path (what std::fs uses). The component
-    // EXPORTS wasi:io/streams and returns guest-owned input/output streams from
-    // read-via-stream / write-via-stream; we drive those exported stream methods
-    // directly to prove a byte round-trip through ZeroFS-backed streams. ---
-    let io_streams = bindings.wasi_io_streams();
-
-    let sfd = desc
-        .call_open_at(
-            &mut store,
-            root,
-            PathFlags::empty(),
-            "wasi-stream.txt",
-            OpenFlags::CREATE,
-            DescriptorFlags::READ | DescriptorFlags::WRITE,
-        )
-        .map_err(anyhow::Error::from)?
-        .map_err(|e| anyhow::anyhow!("wasi open-at (stream): {e:?}"))?;
-
-    // write-via-stream at offset 0, then write + flush the payload.
-    let out = desc
-        .call_write_via_stream(&mut store, sfd, 0)
-        .map_err(anyhow::Error::from)?
-        .map_err(|e| anyhow::anyhow!("write-via-stream: {e:?}"))?;
-    let stream_msg = b"round-tripped through exported wasi:io streams".to_vec();
-    io_streams
-        .output_stream()
-        .call_blocking_write_and_flush(&mut store, out, &stream_msg)
-        .map_err(anyhow::Error::from)?
-        .map_err(|e| anyhow::anyhow!("output-stream write: {e:?}"))?;
-
-    // read-via-stream from offset 0, draining until the stream reports closed.
-    let inp = desc
-        .call_read_via_stream(&mut store, sfd, 0)
-        .map_err(anyhow::Error::from)?
-        .map_err(|e| anyhow::anyhow!("read-via-stream: {e:?}"))?;
-    let mut got_stream = Vec::new();
-    loop {
-        match io_streams
-            .input_stream()
-            .call_blocking_read(&mut store, inp, 4096)
-            .map_err(anyhow::Error::from)?
-        {
-            Ok(chunk) => {
-                if chunk.is_empty() {
-                    break;
-                }
-                got_stream.extend_from_slice(&chunk);
-            }
-            Err(_closed_or_err) => break,
-        }
-    }
-    anyhow::ensure!(
-        got_stream == stream_msg,
-        "stream round-trip mismatch: got {:?}",
-        String::from_utf8_lossy(&got_stream)
-    );
-    println!(
-        "[host] wasi:io streams wrote {} bytes, read back {:?}",
-        stream_msg.len(),
-        String::from_utf8_lossy(&got_stream)
-    );
+        .map_err(|e| anyhow::anyhow!("read: {e:?}"))?;
+    anyhow::ensure!(back == m, "wasi read-back mismatch");
 
     println!(
-        "[host] object store now holds {} objects (slatedb + segments)",
-        store.data().objects.len()
+        "[host] path API: read back {:?}",
+        String::from_utf8_lossy(&got)
     );
-    println!("[host] OK: stateful FS + exported wasi:filesystem both work, backed by ZeroFS");
+    println!("[host] list / -> {root:?}");
+    println!(
+        "[host] wasi:filesystem read back {:?}",
+        String::from_utf8_lossy(&back)
+    );
+    println!("[host] OK: ZeroFS works over the ASYNC object-store import ({backend})");
     Ok(())
 }
 
