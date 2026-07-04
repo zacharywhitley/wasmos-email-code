@@ -304,12 +304,15 @@ impl wt::GuestDescriptor for ZfsDescriptor {
         })
     }
 
-    // Durability: ZeroFS commits on write; treat sync as a no-op success.
+    // Durability: flush ZeroFS's pending writes to the backing object store, so
+    // data written via std::fs and then `File::sync_all` survives a fresh ZeroFS
+    // instance (a real commit of slatedb's memtable), not just the in-memory view.
     fn sync(&self) -> Result<(), wt::ErrorCode> {
-        Ok(())
+        fs_api::run(move |fs| async move { fs.client_fsync().await.map_err(|_| FsError::IoError) })
+            .map_err(ec)
     }
     fn sync_data(&self) -> Result<(), wt::ErrorCode> {
-        Ok(())
+        self.sync()
     }
     fn advise(&self, _: u64, _: u64, _: wt::Advice) -> Result<(), wt::ErrorCode> {
         Ok(())

@@ -99,4 +99,44 @@ world zerofs-component {
     import wasi:clocks/wall-clock@0.2.12;
     export wasi:filesystem/types@0.2.12;
     export wasi:filesystem/preopens@0.2.12;
+
+    // Full wasi virtualization for a std consumer.
+    //
+    // A Rust `std::fs` program (wasm32-wasip2) needs its ENTIRE wasi surface --
+    // stdio, args/env, exit, clocks, random, filesystem -- satisfied from a
+    // single, consistent set of resource types. In particular `wasi:cli/stdin`
+    // returns an `input-stream` and `wasi:filesystem` returns `input-stream`s
+    // too; the component model requires those to be the SAME resource type.
+    //
+    // Because this component OWNS (exports) `wasi:io/streams`, it must also own
+    // every interface that hands out streams/pollables to the consumer -- i.e.
+    // `wasi:cli/{stdin,stdout,stderr}` -- and, for a consistent instance graph,
+    // the rest of `wasi:cli`, `wasi:clocks`, and `wasi:random`. These exports are
+    // thin virtualizations: stdio wraps the host-imported stdio streams in our
+    // own exported stream resources; the others forward straight to the host.
+    //
+    // With these in place, `wac plug`-ing this component into a std consumer
+    // leaves only host-satisfiable imports (cli/clocks/random/io at the host's
+    // version, plus object-store), and the composed command validates.
+    import wasi:cli/stdin@0.2.12;
+    import wasi:cli/stdout@0.2.12;
+    import wasi:cli/stderr@0.2.12;
+    import wasi:cli/environment@0.2.12;
+    import wasi:cli/exit@0.2.12;
+    import wasi:clocks/monotonic-clock@0.2.12;
+    import wasi:random/random@0.2.12;
+
+    export wasi:cli/stdin@0.2.12;
+    export wasi:cli/stdout@0.2.12;
+    export wasi:cli/stderr@0.2.12;
+    export wasi:cli/environment@0.2.12;
+    export wasi:cli/exit@0.2.12;
+    export wasi:cli/terminal-input@0.2.12;
+    export wasi:cli/terminal-output@0.2.12;
+    export wasi:cli/terminal-stdin@0.2.12;
+    export wasi:cli/terminal-stdout@0.2.12;
+    export wasi:cli/terminal-stderr@0.2.12;
+    export wasi:clocks/wall-clock@0.2.12;
+    export wasi:clocks/monotonic-clock@0.2.12;
+    export wasi:random/random@0.2.12;
 }

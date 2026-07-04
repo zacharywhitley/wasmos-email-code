@@ -29,3 +29,8 @@ path = "src/main.rs"
 [[bin]]
 name = "e2e"
 path = "src/e2e.rs"
+
+# stdfs runner: run a `std::fs` command component composed onto ZeroFS.
+[[bin]]
+name = "stdfs_runner"
+path = "src/stdfs_runner.rs"

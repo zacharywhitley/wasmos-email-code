@@ -1,0 +1,16 @@
+[package]
+name = "stdfs-consumer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# A plain std::fs program. It is NOT a cargo-component; it builds as an ordinary
+# wasm32-wasip2 command component via `cargo build --target wasm32-wasip2`.
+# Rust std supplies its wasi:cli/run export and its wasi:{io,cli,clocks,
+# filesystem,random} imports (at 0.2.6 on rustc 1.96). Those filesystem/io
+# imports are satisfied by the ZeroFS component at compose time.
+
+[[bin]]
+name = "stdfs-consumer"
+path = "src/main.rs"

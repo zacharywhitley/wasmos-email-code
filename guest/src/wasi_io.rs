@@ -23,6 +23,23 @@ use crate::bindings::exports::wasi::io::streams as ws;
 use crate::fs_api;
 use crate::Component;
 
+// Imported (host) wasi:io types, forwarded to when virtualizing stdio.
+use crate::bindings::wasi::io::poll as hpoll;
+use crate::bindings::wasi::io::streams as hs;
+
+/// Translate an imported (host) stream error into our exported one. The host's
+/// `Error` resource can't be moved into our exported `Error` type, so
+/// `last-operation-failed` is surfaced as a fresh `ZfsError` carrying a generic
+/// IO code; `closed` maps straight through.
+fn host_stream_err(e: hs::StreamError) -> ws::StreamError {
+    match e {
+        hs::StreamError::Closed => ws::StreamError::Closed,
+        hs::StreamError::LastOperationFailed(_) => {
+            ws::StreamError::LastOperationFailed(we::Error::new(ZfsError::new(FsError::IoError)))
+        }
+    }
+}
+
 /// An error resource surfaced through `wasi:io/streams`. Carries a human string
 /// and the originating ZeroFS error so `wasi:filesystem.filesystem-error-code`
 /// can downcast it back to a filesystem `error-code`.
@@ -43,13 +60,19 @@ impl ZfsError {
     }
 }
 
-/// A pollable for a file-backed stream. File I/O against ZeroFS is always
-/// promptly ready here (each op runs to completion on the held runtime), so the
-/// pollable is unconditionally ready.
-pub struct ZfsPollable;
+/// A pollable exported by this component. File-backed I/O against ZeroFS always
+/// runs to completion, so a `File` pollable is unconditionally ready. When we
+/// virtualize host stdio, `Host` wraps the host's pollable and forwards to it so
+/// stdin readiness stays accurate.
+pub enum ZfsPollable {
+    /// A ZeroFS file-backed pollable: always ready.
+    File,
+    /// Wraps a host-imported pollable (e.g. from host stdio).
+    Host(hpoll::Pollable),
+}
 
-/// An `input-stream` reading a ZeroFS file from a moving cursor.
-pub struct ZfsInputStream {
+/// A ZeroFS file-backed input source with a moving cursor.
+pub struct FileReader {
     inode: InodeId,
     /// Next byte offset to read from.
     offset: Cell<u64>,
@@ -57,42 +80,59 @@ pub struct ZfsInputStream {
     eof: Cell<bool>,
 }
 
+/// An exported `input-stream`. `File` reads a ZeroFS file; `Host` forwards to a
+/// host-imported input-stream (used to virtualize stdin), so a std consumer's
+/// stdin and its file reads share one exported resource type.
+pub enum ZfsInputStream {
+    File(FileReader),
+    Host(hs::InputStream),
+}
+
 impl ZfsInputStream {
     pub fn new(inode: InodeId, offset: u64) -> Self {
-        ZfsInputStream {
+        ZfsInputStream::File(FileReader {
             inode,
             offset: Cell::new(offset),
             eof: Cell::new(false),
-        }
+        })
+    }
+
+    /// Wrap a host input-stream (for stdin virtualization).
+    pub fn from_host(stream: hs::InputStream) -> Self {
+        ZfsInputStream::Host(stream)
     }
 
     /// Read up to `len` bytes at the cursor, advancing it. Returns `Err(closed)`
     /// once EOF has been reached and all data consumed, matching the wasi:io
     /// contract that a closed stream reports `closed`.
     fn do_read(&self, len: u64) -> Result<Vec<u8>, ws::StreamError> {
-        if self.eof.get() {
+        let f = match self {
+            ZfsInputStream::File(f) => f,
+            ZfsInputStream::Host(s) => return s.read(len).map_err(host_stream_err),
+        };
+        if f.eof.get() {
             return Err(ws::StreamError::Closed);
         }
         if len == 0 {
             return Ok(Vec::new());
         }
-        let inode = self.inode;
-        let offset = self.offset.get();
+        let inode = f.inode;
+        let offset = f.offset.get();
         let count = len.min(u32::MAX as u64) as u32;
         let (data, eof) = fs_api::run(move |fs| async move {
             fs.read_file(&fs_api::auth(), inode, offset, count).await
         })
         .map_err(stream_err)?;
-        self.offset.set(offset + data.len() as u64);
+        f.offset.set(offset + data.len() as u64);
         if eof {
-            self.eof.set(true);
+            f.eof.set(true);
         }
         Ok(data.to_vec())
     }
 }
 
-/// An `output-stream` writing a ZeroFS file at a moving cursor.
-pub struct ZfsOutputStream {
+/// A ZeroFS file-backed output sink with a moving cursor.
+pub struct FileWriter {
     inode: InodeId,
     /// Next byte offset to write to.
     offset: Cell<u64>,
@@ -101,22 +141,42 @@ pub struct ZfsOutputStream {
     append: bool,
 }
 
+/// An exported `output-stream`. `File` writes a ZeroFS file; `Host` forwards to
+/// a host-imported output-stream (used to virtualize stdout/stderr).
+pub enum ZfsOutputStream {
+    File(FileWriter),
+    Host(hs::OutputStream),
+}
+
 impl ZfsOutputStream {
     pub fn new(inode: InodeId, offset: u64, append: bool) -> Self {
-        ZfsOutputStream {
+        ZfsOutputStream::File(FileWriter {
             inode,
             offset: Cell::new(offset),
             append,
-        }
+        })
+    }
+
+    /// Wrap a host output-stream (for stdout/stderr virtualization).
+    pub fn from_host(stream: hs::OutputStream) -> Self {
+        ZfsOutputStream::Host(stream)
     }
 
     fn do_write(&self, contents: Vec<u8>) -> Result<(), ws::StreamError> {
+        let f = match self {
+            ZfsOutputStream::File(f) => f,
+            ZfsOutputStream::Host(s) => {
+                return s
+                    .blocking_write_and_flush(&contents)
+                    .map_err(host_stream_err)
+            }
+        };
         if contents.is_empty() {
             return Ok(());
         }
-        let inode = self.inode;
-        let append = self.append;
-        let start = self.offset.get();
+        let inode = f.inode;
+        let append = f.append;
+        let start = f.offset.get();
         let len = contents.len() as u64;
         let attr = fs_api::run(move |fs| async move {
             let at = if append {
@@ -132,8 +192,7 @@ impl ZfsOutputStream {
         })
         .map_err(stream_err)?;
         // Advance the cursor: in append mode the new end is the file size.
-        self.offset
-            .set(if append { attr.size } else { start + len });
+        f.offset.set(if append { attr.size } else { start + len });
         Ok(())
     }
 }
@@ -169,10 +228,16 @@ impl wpoll::Guest for Component {
 
 impl wpoll::GuestPollable for ZfsPollable {
     fn ready(&self) -> bool {
-        true
+        match self {
+            ZfsPollable::File => true,
+            ZfsPollable::Host(p) => p.ready(),
+        }
     }
     fn block(&self) {
-        // Already ready; nothing to wait for.
+        match self {
+            ZfsPollable::File => {} // Already ready; nothing to wait for.
+            ZfsPollable::Host(p) => p.block(),
+        }
     }
 }
 
@@ -200,13 +265,19 @@ impl ws::GuestInputStream for ZfsInputStream {
     }
 
     fn subscribe(&self) -> wpoll::Pollable {
-        wpoll::Pollable::new(ZfsPollable)
+        match self {
+            ZfsInputStream::File(_) => wpoll::Pollable::new(ZfsPollable::File),
+            ZfsInputStream::Host(s) => wpoll::Pollable::new(ZfsPollable::Host(s.subscribe())),
+        }
     }
 }
 
 impl ws::GuestOutputStream for ZfsOutputStream {
     fn check_write(&self) -> Result<u64, ws::StreamError> {
-        Ok(WRITE_PERMIT)
+        match self {
+            ZfsOutputStream::File(_) => Ok(WRITE_PERMIT),
+            ZfsOutputStream::Host(s) => s.check_write().map_err(host_stream_err),
+        }
     }
 
     fn write(&self, contents: Vec<u8>) -> Result<(), ws::StreamError> {
@@ -218,16 +289,25 @@ impl ws::GuestOutputStream for ZfsOutputStream {
     }
 
     fn flush(&self) -> Result<(), ws::StreamError> {
-        // ZeroFS commits on write; nothing buffered here.
-        Ok(())
+        match self {
+            // ZeroFS commits on write; nothing buffered here.
+            ZfsOutputStream::File(_) => Ok(()),
+            ZfsOutputStream::Host(s) => s.flush().map_err(host_stream_err),
+        }
     }
 
     fn blocking_flush(&self) -> Result<(), ws::StreamError> {
-        Ok(())
+        match self {
+            ZfsOutputStream::File(_) => Ok(()),
+            ZfsOutputStream::Host(s) => s.blocking_flush().map_err(host_stream_err),
+        }
     }
 
     fn subscribe(&self) -> wpoll::Pollable {
-        wpoll::Pollable::new(ZfsPollable)
+        match self {
+            ZfsOutputStream::File(_) => wpoll::Pollable::new(ZfsPollable::File),
+            ZfsOutputStream::Host(s) => wpoll::Pollable::new(ZfsPollable::Host(s.subscribe())),
+        }
     }
 
     fn write_zeroes(&self, len: u64) -> Result<(), ws::StreamError> {

@@ -6,6 +6,7 @@ mod fs_api;
 mod host_object_store;
 mod wasi_fs;
 mod wasi_io;
+mod wasi_virt;
 
 use std::sync::Arc;
 
