@@ -10,11 +10,11 @@ use std::future::Future;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use zerofs::fs::ZeroFS;
 use zerofs::fs::errors::FsError;
 use zerofs::fs::inode::InodeId;
 use zerofs::fs::permissions::Credentials;
 use zerofs::fs::types::{AuthContext, SetAttributes};
+use zerofs::fs::ZeroFS;
 
 use crate::host_object_store::HostObjectStore;
 
@@ -188,6 +188,10 @@ pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
         }
         Ok(buf)
     })
+}
+
+pub fn sync() -> Result<(), String> {
+    with_fs(|fs| async move { fs.client_fsync().await.map_err(|e| format!("sync: {e:?}")) })
 }
 
 pub fn list_dir(path: &str) -> Result<Vec<String>, String> {

@@ -56,6 +56,10 @@ impl Guest for Component {
     fn list_dir(path: String) -> Result<Vec<String>, String> {
         fs_api::list_dir(&path)
     }
+
+    fn sync() -> Result<(), String> {
+        fs_api::sync()
+    }
 }
 
 async fn selftest() -> anyhow::Result<String> {

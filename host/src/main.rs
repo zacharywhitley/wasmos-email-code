@@ -267,27 +267,31 @@ async fn main() -> Result<()> {
             .map_err(anyhow::Error::from)?
     );
 
-    // Path-based API across separate async calls (each suspends the guest fiber
-    // at the async object-store import while the host awaits real I/O).
     guest(bindings.call_mount(&mut store).await, "mount")?;
-    guest(
-        bindings.call_make_dir(&mut store, "/docs").await,
-        "make-dir /docs",
-    )?;
-    let payload = b"persisted via the async object-store import".to_vec();
+
+    // Durability across process restarts: read a run counter that a PREVIOUS
+    // host process persisted (to the object store, e.g. S3), then increment and
+    // write it back. Running this binary repeatedly against the same store must
+    // show the counter climbing — proof the filesystem survives process exit.
+    let counter_path = "/run-counter.txt";
+    let prev: u64 = match bindings.call_read_file(&mut store, counter_path).await {
+        Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).trim().parse().unwrap_or(0),
+        _ => 0,
+    };
+    let run = prev + 1;
     guest(
         bindings
-            .call_write_file(&mut store, "/docs/readme.txt", &payload)
+            .call_write_file(&mut store, counter_path, run.to_string().as_bytes())
             .await,
-        "write-file",
+        "write run-counter",
     )?;
-    let got = guest(
-        bindings
-            .call_read_file(&mut store, "/docs/readme.txt")
-            .await,
-        "read-file",
-    )?;
-    anyhow::ensure!(got == payload, "read-back mismatch");
+    // Durability barrier: make the write survive this process's exit.
+    guest(bindings.call_sync(&mut store).await, "sync")?;
+    if prev == 0 {
+        println!("[host] durability: first run against this store; run-counter now 1");
+    } else {
+        println!("[host] durability: a PREVIOUS process left run-counter={prev}; now {run}");
+    }
     let root = guest(bindings.call_list_dir(&mut store, "/").await, "list-dir /")?;
 
     // Exercise the exported wasi:filesystem too.
@@ -324,10 +328,6 @@ async fn main() -> Result<()> {
         .map_err(|e| anyhow::anyhow!("read: {e:?}"))?;
     anyhow::ensure!(back == m, "wasi read-back mismatch");
 
-    println!(
-        "[host] path API: read back {:?}",
-        String::from_utf8_lossy(&got)
-    );
     println!("[host] list / -> {root:?}");
     println!(
         "[host] wasi:filesystem read back {:?}",

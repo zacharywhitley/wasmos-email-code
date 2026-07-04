@@ -84,6 +84,9 @@ world zerofs-component {
     export read-file: func(path: string) -> result<list<u8>, string>;
     /// List the entry names in a directory.
     export list-dir: func(path: string) -> result<list<string>, string>;
+    /// Durability barrier: flush pending writes so they survive process exit
+    /// (commits slatedb's memtable to the object store).
+    export sync: func() -> result<_, string>;
 
     // The WasmMachine goal: export the standard WASI filesystem interface backed
     // by ZeroFS, so any wasip2 guest doing file I/O can be composed onto it. To

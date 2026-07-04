@@ -10,8 +10,8 @@
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
-use futures::StreamExt;
 use futures::stream::{self, BoxStream};
+use futures::StreamExt;
 use object_store::path::Path;
 use object_store::{
     Attributes, CopyOptions, GetOptions, GetRange, GetResult, GetResultPayload, ListResult,
@@ -120,7 +120,11 @@ fn get_result(bytes: Bytes, start: u64, meta: ObjectMeta) -> GetResult {
 
 #[async_trait]
 impl ObjectStore for HostObjectStore {
-    async fn get_opts(&self, location: &Path, options: GetOptions) -> object_store::Result<GetResult> {
+    async fn get_opts(
+        &self,
+        location: &Path,
+        options: GetOptions,
+    ) -> object_store::Result<GetResult> {
         let path = location.as_ref();
 
         // HEAD: metadata only, empty body.
@@ -161,7 +165,8 @@ impl ObjectStore for HostObjectStore {
     ) -> object_store::Result<PutResult> {
         let path = location.as_ref();
         let data = payload_bytes(&payload);
-        let r = imp::put(path, &data, &to_wit_put_mode(&opts.mode)).map_err(|e| map_err(path, e))?;
+        let r =
+            imp::put(path, &data, &to_wit_put_mode(&opts.mode)).map_err(|e| map_err(path, e))?;
         Ok(PutResult {
             e_tag: r.e_tag,
             version: r.version,
@@ -208,10 +213,7 @@ impl ObjectStore for HostObjectStore {
         }
     }
 
-    async fn list_with_delimiter(
-        &self,
-        prefix: Option<&Path>,
-    ) -> object_store::Result<ListResult> {
+    async fn list_with_delimiter(&self, prefix: Option<&Path>) -> object_store::Result<ListResult> {
         let prefix_str = prefix.map(|p| p.as_ref().to_string());
         let metas = imp::list_objects(prefix_str.as_deref())
             .map_err(|e| map_err(prefix_str.as_deref().unwrap_or(""), e))?;
@@ -261,8 +263,8 @@ impl MultipartUpload for HostMultipart {
 
     async fn complete(&mut self) -> object_store::Result<PutResult> {
         let data = std::mem::take(&mut self.buf);
-        let r =
-            imp::put(&self.path, &data, &imp::PutMode::Overwrite).map_err(|e| map_err(&self.path, e))?;
+        let r = imp::put(&self.path, &data, &imp::PutMode::Overwrite)
+            .map_err(|e| map_err(&self.path, e))?;
         Ok(PutResult {
             e_tag: r.e_tag,
             version: r.version,
