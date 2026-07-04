@@ -2,6 +2,7 @@
 // by the host-provided object store (via the object-store WIT import).
 #[allow(warnings)]
 mod bindings;
+mod fs_api;
 mod host_object_store;
 
 use std::sync::Arc;
@@ -32,6 +33,26 @@ impl Guest for Component {
             .build()
             .map_err(|e| format!("build runtime: {e}"))?;
         rt.block_on(selftest()).map_err(|e| format!("{e:#}"))
+    }
+
+    fn mount() -> Result<(), String> {
+        fs_api::mount()
+    }
+
+    fn make_dir(path: String) -> Result<(), String> {
+        fs_api::make_dir(&path)
+    }
+
+    fn write_file(path: String, data: Vec<u8>) -> Result<(), String> {
+        fs_api::write_file(&path, data)
+    }
+
+    fn read_file(path: String) -> Result<Vec<u8>, String> {
+        fs_api::read_file(&path)
+    }
+
+    fn list_dir(path: String) -> Result<Vec<String>, String> {
+        fs_api::list_dir(&path)
     }
 }
 

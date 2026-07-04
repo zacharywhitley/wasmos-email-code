@@ -159,20 +159,41 @@ fn main() -> Result<()> {
 
     println!("[host] {}", bindings.call_version(&mut store).map_err(anyhow::Error::from)?);
 
-    let result = bindings
-        .call_run_selftest(&mut store)
-        .map_err(anyhow::Error::from)
-        .context("calling run-selftest")?;
+    // Drive the stateful, path-based API across SEPARATE export calls. Each call
+    // is an independent invocation of the component; persistence across them
+    // proves the mounted ZeroFS (and its host-backed object store) is durable.
+    guest(bindings.call_mount(&mut store), "mount")?;
+    guest(bindings.call_make_dir(&mut store, "/docs"), "make-dir /docs")?;
+    let payload = b"persisted across separate component calls".to_vec();
+    guest(
+        bindings.call_write_file(&mut store, "/docs/readme.txt", &payload),
+        "write-file /docs/readme.txt",
+    )?;
 
-    match result {
-        Ok(summary) => {
-            println!("[host] selftest OK: {summary}");
-            println!(
-                "[host] object store now holds {} objects",
-                store.data().objects.len()
-            );
-            Ok(())
-        }
-        Err(e) => anyhow::bail!("guest selftest failed: {e}"),
-    }
+    // A distinct call reads it back — the write is not in this invocation's stack.
+    let got = guest(
+        bindings.call_read_file(&mut store, "/docs/readme.txt"),
+        "read-file /docs/readme.txt",
+    )?;
+    anyhow::ensure!(got == payload, "read-back mismatch");
+
+    let root = guest(bindings.call_list_dir(&mut store, "/"), "list-dir /")?;
+    let docs = guest(bindings.call_list_dir(&mut store, "/docs"), "list-dir /docs")?;
+
+    println!("[host] read back {} bytes: {:?}", got.len(), String::from_utf8_lossy(&got));
+    println!("[host] list / -> {root:?}");
+    println!("[host] list /docs -> {docs:?}");
+    println!(
+        "[host] object store now holds {} objects (slatedb + segments)",
+        store.data().objects.len()
+    );
+    println!("[host] OK: stateful filesystem persists across separate component calls");
+    Ok(())
+}
+
+/// Unwrap a guest export result: outer is a trap, inner is the WIT `result<_, string>`.
+fn guest<T>(r: wasmtime::Result<Result<T, String>>, ctx: &str) -> Result<T> {
+    r.map_err(anyhow::Error::from)
+        .with_context(|| ctx.to_string())?
+        .map_err(|e| anyhow::anyhow!("{ctx}: {e}"))
 }

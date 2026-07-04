@@ -71,4 +71,17 @@ world zerofs-component {
     /// mkdir -> create -> write -> read -> readdir round-trip through it.
     /// Returns a summary or an error string.
     export run-selftest: func() -> result<string, string>;
+
+    // Stateful, path-based filesystem API. `mount` constructs a ZeroFS (over the
+    // imported object store) and holds it, with its runtime, for the lifetime of
+    // the component instance, so writes persist across separate calls.
+    export mount: func() -> result<_, string>;
+    /// Create a directory (absolute path, parents must exist).
+    export make-dir: func(path: string) -> result<_, string>;
+    /// Create or overwrite a file with the given contents.
+    export write-file: func(path: string, data: list<u8>) -> result<_, string>;
+    /// Read a file's full contents.
+    export read-file: func(path: string) -> result<list<u8>, string>;
+    /// List the entry names in a directory.
+    export list-dir: func(path: string) -> result<list<string>, string>;
 }

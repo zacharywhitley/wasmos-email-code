@@ -69,6 +69,264 @@ pub unsafe fn __post_return_run_selftest<T: Guest>(arg0: *mut u8) {
         }
     }
 }
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn _export_mount_cabi<T: Guest>() -> *mut u8 {
+    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+    let result0 = T::mount();
+    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+    match result0 {
+        Ok(_) => {
+            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+        }
+        Err(e) => {
+            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+            let vec2 = (e.into_bytes()).into_boxed_slice();
+            let ptr2 = vec2.as_ptr().cast::<u8>();
+            let len2 = vec2.len();
+            ::core::mem::forget(vec2);
+            *ptr1.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len2;
+            *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr2
+                .cast_mut();
+        }
+    };
+    ptr1
+}
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn __post_return_mount<T: Guest>(arg0: *mut u8) {
+    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+    match l0 {
+        0 => {}
+        _ => {
+            let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l2 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            _rt::cabi_dealloc(l1, l2, 1);
+        }
+    }
+}
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn _export_make_dir_cabi<T: Guest>(arg0: *mut u8, arg1: usize) -> *mut u8 {
+    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+    let len0 = arg1;
+    let bytes0 = _rt::Vec::from_raw_parts(arg0.cast(), len0, len0);
+    let result1 = T::make_dir(_rt::string_lift(bytes0));
+    let ptr2 = (&raw mut _RET_AREA.0).cast::<u8>();
+    match result1 {
+        Ok(_) => {
+            *ptr2.add(0).cast::<u8>() = (0i32) as u8;
+        }
+        Err(e) => {
+            *ptr2.add(0).cast::<u8>() = (1i32) as u8;
+            let vec3 = (e.into_bytes()).into_boxed_slice();
+            let ptr3 = vec3.as_ptr().cast::<u8>();
+            let len3 = vec3.len();
+            ::core::mem::forget(vec3);
+            *ptr2.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len3;
+            *ptr2.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr3
+                .cast_mut();
+        }
+    };
+    ptr2
+}
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn __post_return_make_dir<T: Guest>(arg0: *mut u8) {
+    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+    match l0 {
+        0 => {}
+        _ => {
+            let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l2 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            _rt::cabi_dealloc(l1, l2, 1);
+        }
+    }
+}
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn _export_write_file_cabi<T: Guest>(
+    arg0: *mut u8,
+    arg1: usize,
+    arg2: *mut u8,
+    arg3: usize,
+) -> *mut u8 {
+    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+    let len0 = arg1;
+    let bytes0 = _rt::Vec::from_raw_parts(arg0.cast(), len0, len0);
+    let len1 = arg3;
+    let result2 = T::write_file(
+        _rt::string_lift(bytes0),
+        _rt::Vec::from_raw_parts(arg2.cast(), len1, len1),
+    );
+    let ptr3 = (&raw mut _RET_AREA.0).cast::<u8>();
+    match result2 {
+        Ok(_) => {
+            *ptr3.add(0).cast::<u8>() = (0i32) as u8;
+        }
+        Err(e) => {
+            *ptr3.add(0).cast::<u8>() = (1i32) as u8;
+            let vec4 = (e.into_bytes()).into_boxed_slice();
+            let ptr4 = vec4.as_ptr().cast::<u8>();
+            let len4 = vec4.len();
+            ::core::mem::forget(vec4);
+            *ptr3.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len4;
+            *ptr3.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr4
+                .cast_mut();
+        }
+    };
+    ptr3
+}
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn __post_return_write_file<T: Guest>(arg0: *mut u8) {
+    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+    match l0 {
+        0 => {}
+        _ => {
+            let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l2 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            _rt::cabi_dealloc(l1, l2, 1);
+        }
+    }
+}
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn _export_read_file_cabi<T: Guest>(arg0: *mut u8, arg1: usize) -> *mut u8 {
+    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+    let len0 = arg1;
+    let bytes0 = _rt::Vec::from_raw_parts(arg0.cast(), len0, len0);
+    let result1 = T::read_file(_rt::string_lift(bytes0));
+    let ptr2 = (&raw mut _RET_AREA.0).cast::<u8>();
+    match result1 {
+        Ok(e) => {
+            *ptr2.add(0).cast::<u8>() = (0i32) as u8;
+            let vec3 = (e).into_boxed_slice();
+            let ptr3 = vec3.as_ptr().cast::<u8>();
+            let len3 = vec3.len();
+            ::core::mem::forget(vec3);
+            *ptr2.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len3;
+            *ptr2.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr3
+                .cast_mut();
+        }
+        Err(e) => {
+            *ptr2.add(0).cast::<u8>() = (1i32) as u8;
+            let vec4 = (e.into_bytes()).into_boxed_slice();
+            let ptr4 = vec4.as_ptr().cast::<u8>();
+            let len4 = vec4.len();
+            ::core::mem::forget(vec4);
+            *ptr2.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len4;
+            *ptr2.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr4
+                .cast_mut();
+        }
+    };
+    ptr2
+}
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn __post_return_read_file<T: Guest>(arg0: *mut u8) {
+    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+    match l0 {
+        0 => {
+            let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l2 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            let base3 = l1;
+            let len3 = l2;
+            _rt::cabi_dealloc(base3, len3 * 1, 1);
+        }
+        _ => {
+            let l4 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l5 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            _rt::cabi_dealloc(l4, l5, 1);
+        }
+    }
+}
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn _export_list_dir_cabi<T: Guest>(arg0: *mut u8, arg1: usize) -> *mut u8 {
+    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+    let len0 = arg1;
+    let bytes0 = _rt::Vec::from_raw_parts(arg0.cast(), len0, len0);
+    let result1 = T::list_dir(_rt::string_lift(bytes0));
+    let ptr2 = (&raw mut _RET_AREA.0).cast::<u8>();
+    match result1 {
+        Ok(e) => {
+            *ptr2.add(0).cast::<u8>() = (0i32) as u8;
+            let vec4 = e;
+            let len4 = vec4.len();
+            let layout4 = _rt::alloc::Layout::from_size_align_unchecked(
+                vec4.len() * (2 * ::core::mem::size_of::<*const u8>()),
+                ::core::mem::size_of::<*const u8>(),
+            );
+            let result4 = if layout4.size() != 0 {
+                let ptr = _rt::alloc::alloc(layout4).cast::<u8>();
+                if ptr.is_null() {
+                    _rt::alloc::handle_alloc_error(layout4);
+                }
+                ptr
+            } else {
+                ::core::ptr::null_mut()
+            };
+            for (i, e) in vec4.into_iter().enumerate() {
+                let base = result4.add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                {
+                    let vec3 = (e.into_bytes()).into_boxed_slice();
+                    let ptr3 = vec3.as_ptr().cast::<u8>();
+                    let len3 = vec3.len();
+                    ::core::mem::forget(vec3);
+                    *base.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len3;
+                    *base.add(0).cast::<*mut u8>() = ptr3.cast_mut();
+                }
+            }
+            *ptr2.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len4;
+            *ptr2.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = result4;
+        }
+        Err(e) => {
+            *ptr2.add(0).cast::<u8>() = (1i32) as u8;
+            let vec5 = (e.into_bytes()).into_boxed_slice();
+            let ptr5 = vec5.as_ptr().cast::<u8>();
+            let len5 = vec5.len();
+            ::core::mem::forget(vec5);
+            *ptr2.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len5;
+            *ptr2.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr5
+                .cast_mut();
+        }
+    };
+    ptr2
+}
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn __post_return_list_dir<T: Guest>(arg0: *mut u8) {
+    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+    match l0 {
+        0 => {
+            let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l2 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            let base5 = l1;
+            let len5 = l2;
+            for i in 0..len5 {
+                let base = base5.add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                {
+                    let l3 = *base.add(0).cast::<*mut u8>();
+                    let l4 = *base
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    _rt::cabi_dealloc(l3, l4, 1);
+                }
+            }
+            _rt::cabi_dealloc(
+                base5,
+                len5 * (2 * ::core::mem::size_of::<*const u8>()),
+                ::core::mem::size_of::<*const u8>(),
+            );
+        }
+        _ => {
+            let l6 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
+            let l7 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
+            _rt::cabi_dealloc(l6, l7, 1);
+        }
+    }
+}
 pub trait Guest {
     /// Names a ZeroFS type; proves the fs-core library is linked.
     fn version() -> _rt::String;
@@ -76,6 +334,18 @@ pub trait Guest {
     /// mkdir -> create -> write -> read -> readdir round-trip through it.
     /// Returns a summary or an error string.
     fn run_selftest() -> Result<_rt::String, _rt::String>;
+    /// Stateful, path-based filesystem API. `mount` constructs a ZeroFS (over the
+    /// imported object store) and holds it, with its runtime, for the lifetime of
+    /// the component instance, so writes persist across separate calls.
+    fn mount() -> Result<(), _rt::String>;
+    /// Create a directory (absolute path, parents must exist).
+    fn make_dir(path: _rt::String) -> Result<(), _rt::String>;
+    /// Create or overwrite a file with the given contents.
+    fn write_file(path: _rt::String, data: _rt::Vec<u8>) -> Result<(), _rt::String>;
+    /// Read a file's full contents.
+    fn read_file(path: _rt::String) -> Result<_rt::Vec<u8>, _rt::String>;
+    /// List the entry names in a directory.
+    fn list_dir(path: _rt::String) -> Result<_rt::Vec<_rt::String>, _rt::String>;
 }
 #[doc(hidden)]
 macro_rules! __export_world_zerofs_component_cabi {
@@ -89,7 +359,32 @@ macro_rules! __export_world_zerofs_component_cabi {
         mut u8 { unsafe { $($path_to_types)*:: _export_run_selftest_cabi::<$ty > () } }
         #[unsafe (export_name = "cabi_post_run-selftest")] unsafe extern "C" fn
         _post_return_run_selftest(arg0 : * mut u8,) { unsafe { $($path_to_types)*::
-        __post_return_run_selftest::<$ty > (arg0) } } };
+        __post_return_run_selftest::<$ty > (arg0) } } #[unsafe (export_name = "mount")]
+        unsafe extern "C" fn export_mount() -> * mut u8 { unsafe { $($path_to_types)*::
+        _export_mount_cabi::<$ty > () } } #[unsafe (export_name = "cabi_post_mount")]
+        unsafe extern "C" fn _post_return_mount(arg0 : * mut u8,) { unsafe {
+        $($path_to_types)*:: __post_return_mount::<$ty > (arg0) } } #[unsafe (export_name
+        = "make-dir")] unsafe extern "C" fn export_make_dir(arg0 : * mut u8, arg1 :
+        usize,) -> * mut u8 { unsafe { $($path_to_types)*:: _export_make_dir_cabi::<$ty >
+        (arg0, arg1) } } #[unsafe (export_name = "cabi_post_make-dir")] unsafe extern "C"
+        fn _post_return_make_dir(arg0 : * mut u8,) { unsafe { $($path_to_types)*::
+        __post_return_make_dir::<$ty > (arg0) } } #[unsafe (export_name = "write-file")]
+        unsafe extern "C" fn export_write_file(arg0 : * mut u8, arg1 : usize, arg2 : *
+        mut u8, arg3 : usize,) -> * mut u8 { unsafe { $($path_to_types)*::
+        _export_write_file_cabi::<$ty > (arg0, arg1, arg2, arg3) } } #[unsafe
+        (export_name = "cabi_post_write-file")] unsafe extern "C" fn
+        _post_return_write_file(arg0 : * mut u8,) { unsafe { $($path_to_types)*::
+        __post_return_write_file::<$ty > (arg0) } } #[unsafe (export_name = "read-file")]
+        unsafe extern "C" fn export_read_file(arg0 : * mut u8, arg1 : usize,) -> * mut u8
+        { unsafe { $($path_to_types)*:: _export_read_file_cabi::<$ty > (arg0, arg1) } }
+        #[unsafe (export_name = "cabi_post_read-file")] unsafe extern "C" fn
+        _post_return_read_file(arg0 : * mut u8,) { unsafe { $($path_to_types)*::
+        __post_return_read_file::<$ty > (arg0) } } #[unsafe (export_name = "list-dir")]
+        unsafe extern "C" fn export_list_dir(arg0 : * mut u8, arg1 : usize,) -> * mut u8
+        { unsafe { $($path_to_types)*:: _export_list_dir_cabi::<$ty > (arg0, arg1) } }
+        #[unsafe (export_name = "cabi_post_list-dir")] unsafe extern "C" fn
+        _post_return_list_dir(arg0 : * mut u8,) { unsafe { $($path_to_types)*::
+        __post_return_list_dir::<$ty > (arg0) } } };
     };
 }
 #[doc(hidden)]
@@ -2006,8 +2301,8 @@ mod _rt {
     pub fn run_ctors_once() {
         wit_bindgen_rt::run_ctors_once();
     }
-    extern crate alloc as alloc_crate;
     pub use alloc_crate::alloc;
+    extern crate alloc as alloc_crate;
 }
 /// Generates `#[unsafe(no_mangle)]` functions to export the specified type as
 /// the root implementation of all generated traits.
@@ -2044,9 +2339,9 @@ pub(crate) use __export_zerofs_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 833] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xba\x05\x01A\x02\x01\
-A\x07\x01B!\x01ks\x01r\x05\x08locations\x04sizew\x10last-modified-nsx\x05e-tag\0\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 976] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xc9\x06\x01A\x02\x01\
+A\x16\x01B!\x01ks\x01r\x05\x08locations\x04sizew\x10last-modified-nsx\x05e-tag\0\
 \x07version\0\x04\0\x0bobject-meta\x03\0\x01\x01r\x02\x05e-tag\0\x07version\0\x04\
 \0\x0cprecondition\x03\0\x03\x01q\x03\x09overwrite\0\0\x06create\0\0\x06update\x01\
 \x04\0\x04\0\x08put-mode\x03\0\x05\x01r\x02\x05e-tag\0\x07version\0\x04\0\x0aput\
@@ -2060,10 +2355,14 @@ put\x01\x12\x01j\0\x01\x0a\x01@\x01\x04paths\0\x13\x04\0\x06delete\x01\x14\x01p\
 \x01j\x01\x15\x01\x0a\x01@\x01\x06prefix\0\0\x16\x04\0\x0clist-objects\x01\x17\x01\
 @\x02\x06sources\x04dests\0\x13\x04\0\x04copy\x01\x18\x04\0\x12copy-if-not-exist\
 s\x01\x18\x03\0#zerofs:component/object-store@0.1.0\x05\0\x01@\0\0s\x04\0\x07ver\
-sion\x01\x01\x01j\x01s\x01s\x01@\0\0\x02\x04\0\x0crun-selftest\x01\x03\x04\0'zer\
-ofs:component/zerofs-component@0.1.0\x04\0\x0b\x16\x01\0\x10zerofs-component\x03\
-\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-\
-bindgen-rust\x060.41.0";
+sion\x01\x01\x01j\x01s\x01s\x01@\0\0\x02\x04\0\x0crun-selftest\x01\x03\x01j\0\x01\
+s\x01@\0\0\x04\x04\0\x05mount\x01\x05\x01@\x01\x04paths\0\x04\x04\0\x08make-dir\x01\
+\x06\x01p}\x01@\x02\x04paths\x04data\x07\0\x04\x04\0\x0awrite-file\x01\x08\x01j\x01\
+\x07\x01s\x01@\x01\x04paths\0\x09\x04\0\x09read-file\x01\x0a\x01ps\x01j\x01\x0b\x01\
+s\x01@\x01\x04paths\0\x0c\x04\0\x08list-dir\x01\x0d\x04\0'zerofs:component/zerof\
+s-component@0.1.0\x04\0\x0b\x16\x01\0\x10zerofs-component\x03\0\0\0G\x09producer\
+s\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.4\
+1.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {
