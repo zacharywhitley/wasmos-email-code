@@ -1,0 +1,21 @@
+[package]
+name = "guest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# The ZeroFS fork's fs-core library, built for wasm.
+zerofs = { path = "/Users/zacharywhitley/git/ZeroFS/zerofs" }
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+
+[package.metadata.component]
+package = "zerofs:component"
+
+[package.metadata.component.target]
+path = "wit"
+world = "zerofs-component"

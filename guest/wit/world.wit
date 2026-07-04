@@ -1,0 +1,11 @@
+// M2 step 1: structural de-risk world. Proves a cargo-component crate that
+// links the (large) ZeroFS fs-core library builds to a wasip2 component. The
+// real world (object-store import + wasi:filesystem export) follows once this
+// componentizes.
+package zerofs:component@0.1.0;
+
+world zerofs-component {
+    // Returns a string naming a ZeroFS type, forcing the fs-core library to be
+    // linked into the component.
+    export version: func() -> string;
+}

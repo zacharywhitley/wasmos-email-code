@@ -1,0 +1,18 @@
+// M0 probe world: proves the host <-> guest component pipeline end-to-end.
+// The guest exports `ping`, which calls back into the host-provided `log`
+// import. This is throwaway scaffolding; the real object-store/filesystem
+// world lands in M2.
+package zerofs:probe@0.1.0;
+
+interface host-api {
+    // Host-provided import the guest calls into.
+    log: func(msg: string);
+}
+
+world probe {
+    import host-api;
+
+    // Returns n + 1, and calls host-api.log along the way so the host can
+    // confirm the import fired.
+    export ping: func(n: u32) -> u32;
+}
