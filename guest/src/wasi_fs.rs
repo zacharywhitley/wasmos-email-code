@@ -304,12 +304,16 @@ impl wt::GuestDescriptor for ZfsDescriptor {
         })
     }
 
-    // Durability: ZeroFS commits on write; treat sync as a no-op success.
+    // POSIX durability: `write` buffers in ZeroFS/slatedb; `sync`/`sync-data` are
+    // the client's durability barrier. Both map to `client_fsync`, which seals the
+    // open data segment (PUT) and commits the slatedb manifest, so data survives a
+    // process restart. `sync-data` (fdatasync) has the same effect here — ZeroFS
+    // has no separately-flushable metadata journal.
     fn sync(&self) -> Result<(), wt::ErrorCode> {
-        Ok(())
+        fs_api::fsync().map_err(ec)
     }
     fn sync_data(&self) -> Result<(), wt::ErrorCode> {
-        Ok(())
+        fs_api::fsync().map_err(ec)
     }
     fn advise(&self, _: u64, _: u64, _: wt::Advice) -> Result<(), wt::ErrorCode> {
         Ok(())

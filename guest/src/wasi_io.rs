@@ -8,8 +8,10 @@
 //!
 //! The streams are non-buffered: an `input-stream` reads directly from the file
 //! at its cursor on each `read`, and an `output-stream` writes directly at its
-//! cursor on each `write`. ZeroFS commits synchronously, so no explicit flush of
-//! host state is needed; `flush` is a success no-op.
+//! cursor on each `write`. There is no in-guest buffer, so the wasi:io `flush`
+//! (which only means "drain buffered writes to the sink") is a correct no-op.
+//! Durability to the object store is a separate concern reached via the
+//! descriptor's `sync`/`sync-data` (POSIX fsync), not the stream flush.
 
 use std::cell::Cell;
 

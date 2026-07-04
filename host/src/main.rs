@@ -328,6 +328,52 @@ async fn main() -> Result<()> {
         .map_err(|e| anyhow::anyhow!("read: {e:?}"))?;
     anyhow::ensure!(back == m, "wasi read-back mismatch");
 
+    // Durability via the POSIX path: open, write, then the descriptor's `sync`
+    // (fsync) makes it durable — no top-level `sync` export call. Running this
+    // binary repeatedly must show this counter climb too, proving the wired-up
+    // wasi:filesystem `sync`/`sync-data` are real durability barriers.
+    let wcfd = d
+        .call_open_at(
+            &mut store,
+            rootfd,
+            PathFlags::empty(),
+            "wasi-counter.txt",
+            OpenFlags::CREATE,
+            DescriptorFlags::READ | DescriptorFlags::WRITE,
+        )
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(|e| anyhow::anyhow!("open wasi-counter: {e:?}"))?;
+    let wprev: u64 = match d.call_read(&mut store, wcfd, 4096, 0).await {
+        Ok(Ok((bytes, _))) => String::from_utf8_lossy(&bytes).trim().parse().unwrap_or(0),
+        _ => 0,
+    };
+    let wrun = wprev + 1;
+    // Truncate then write so a shorter number never leaves stale trailing bytes.
+    d.call_set_size(&mut store, wcfd, 0)
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(|e| anyhow::anyhow!("truncate wasi-counter: {e:?}"))?;
+    // A buffered `write` returns once staged (no object-store round-trip); the
+    // following descriptor `sync` (fsync) is the one that costs S3 round-trips.
+    let t_w = std::time::Instant::now();
+    d.call_write(&mut store, wcfd, wrun.to_string().as_bytes(), 0)
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(|e| anyhow::anyhow!("write wasi-counter: {e:?}"))?;
+    let write_ms = t_w.elapsed().as_secs_f64() * 1e3;
+    // The durability barrier: the wired-up descriptor `sync` -> client_fsync.
+    let t_s = std::time::Instant::now();
+    d.call_sync(&mut store, wcfd)
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(|e| anyhow::anyhow!("wasi sync: {e:?}"))?;
+    let sync_ms = t_s.elapsed().as_secs_f64() * 1e3;
+    println!(
+        "[host] durability (wasi sync): wasi-counter {wprev} -> {wrun} \
+         (buffered write {write_ms:.1}ms, fsync {sync_ms:.1}ms)"
+    );
+
     println!("[host] list / -> {root:?}");
     println!(
         "[host] wasi:filesystem read back {:?}",

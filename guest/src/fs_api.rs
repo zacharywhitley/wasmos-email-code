@@ -194,6 +194,14 @@ pub fn sync() -> Result<(), String> {
     with_fs(|fs| async move { fs.client_fsync().await.map_err(|e| format!("sync: {e:?}")) })
 }
 
+/// Durability barrier for the wasi:filesystem path: flush pending writes to the
+/// object store (seal open segment + commit slatedb manifest). FsError-preserving
+/// so callers can map to a wasi error-code. This is the POSIX `fsync` semantics —
+/// `write` buffers, `sync`/`sync-data` makes it durable.
+pub fn fsync() -> Result<(), FsError> {
+    run(|fs| async move { fs.client_fsync().await })
+}
+
 pub fn list_dir(path: &str) -> Result<Vec<String>, String> {
     with_fs(|fs| async move {
         let comps = components(path);
