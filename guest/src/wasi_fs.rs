@@ -3,8 +3,9 @@
 //! Implements the standard WASI filesystem `descriptor` + `directory-entry-stream`
 //! resources and the `preopens` interface, so any wasip2 guest doing file I/O can
 //! be composed onto ZeroFS. A descriptor is just a ZeroFS inode id; paths are
-//! resolved relative to it. The `*-via-stream` methods are stubbed (we don't mint
-//! wasi:io streams) — consumers use the direct `read`/`write` (pread/pwrite) path.
+//! resolved relative to it. The `*-via-stream` methods return guest-owned
+//! `wasi:io` streams (implemented in `wasi_io`, which this component also
+//! exports), so consumers that use the stream path (e.g. `std::fs`) work too.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -14,10 +15,11 @@ use zerofs::fs::errors::FsError;
 use zerofs::fs::inode::InodeId;
 use zerofs::fs::types::{FileType, SetAttributes, SetSize, Timestamp};
 
-use crate::Component;
 use crate::bindings::exports::wasi::filesystem::preopens as wp;
 use crate::bindings::exports::wasi::filesystem::types as wt;
 use crate::fs_api;
+use crate::wasi_io::{ZfsError, ZfsInputStream, ZfsOutputStream};
+use crate::Component;
 
 /// A descriptor is a handle onto a ZeroFS inode.
 pub struct ZfsDescriptor {
@@ -104,9 +106,11 @@ impl wt::Guest for Component {
     type Descriptor = ZfsDescriptor;
     type DirectoryEntryStream = ZfsDirStream;
 
-    // We never surface wasi:io stream errors (no *-via-stream), so nothing to map.
-    fn filesystem_error_code(_err: &wt::Error) -> Option<wt::ErrorCode> {
-        None
+    // Downcast a wasi:io error surfaced by our own stream ops back to a
+    // filesystem error-code. Our stream errors carry a `ZfsError` resource, so we
+    // can recover the originating `FsError`.
+    fn filesystem_error_code(err: wt::ErrorBorrow<'_>) -> Option<wt::ErrorCode> {
+        Some(ec(err.get::<ZfsError>().code()))
     }
 }
 
@@ -212,8 +216,13 @@ impl wt::GuestDescriptor for ZfsDescriptor {
             let comps = fs_api::components(&path);
             let (name, parents) = comps.split_last().ok_or(FsError::InvalidArgument)?;
             let dir = walk(&fs, base, parents).await?;
-            fs.mkdir(&fs_api::creds(), dir, name.as_bytes(), &SetAttributes::default())
-                .await?;
+            fs.mkdir(
+                &fs_api::creds(),
+                dir,
+                name.as_bytes(),
+                &SetAttributes::default(),
+            )
+            .await?;
             Ok(())
         })
         .map_err(ec)
@@ -319,15 +328,23 @@ impl wt::GuestDescriptor for ZfsDescriptor {
         Ok(())
     }
 
-    // Unsupported in this slice.
-    fn read_via_stream(&self, _: u64) -> Result<wt::InputStream, wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+    // Stream I/O: return guest-owned wasi:io streams (which this component also
+    // exports) backed by ZeroFS pread/pwrite at a moving cursor. This is the path
+    // std::fs uses (read-via-stream / write-via-stream).
+    fn read_via_stream(&self, offset: u64) -> Result<wt::InputStream, wt::ErrorCode> {
+        Ok(wt::InputStream::new(ZfsInputStream::new(
+            self.inode, offset,
+        )))
     }
-    fn write_via_stream(&self, _: u64) -> Result<wt::OutputStream, wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+    fn write_via_stream(&self, offset: u64) -> Result<wt::OutputStream, wt::ErrorCode> {
+        Ok(wt::OutputStream::new(ZfsOutputStream::new(
+            self.inode, offset, false,
+        )))
     }
     fn append_via_stream(&self) -> Result<wt::OutputStream, wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+        Ok(wt::OutputStream::new(ZfsOutputStream::new(
+            self.inode, 0, true,
+        )))
     }
     fn link_at(
         &self,
@@ -359,8 +376,14 @@ impl wt::GuestDescriptor for ZfsDescriptor {
             let (nname, np) = nc.split_last().ok_or(FsError::InvalidArgument)?;
             let odir = walk(&fs, base, op).await?;
             let ndir = walk(&fs, base, np).await?;
-            fs.rename(&fs_api::auth(), odir, oname.as_bytes(), ndir, nname.as_bytes())
-                .await
+            fs.rename(
+                &fs_api::auth(),
+                odir,
+                oname.as_bytes(),
+                ndir,
+                nname.as_bytes(),
+            )
+            .await
         })
         .map_err(ec)
     }

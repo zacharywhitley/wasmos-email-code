@@ -508,1479 +508,6 @@ pub mod wasi {
             }
         }
     }
-    pub mod io {
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod error {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            /// A resource which represents some error information.
-            ///
-            /// The only method provided by this resource is `to-debug-string`,
-            /// which provides some human-readable information about the error.
-            ///
-            /// In the `wasi:io` package, this resource is returned through the
-            /// `wasi:io/streams.stream-error` type.
-            ///
-            /// To provide more specific error information, other interfaces may
-            /// offer functions to "downcast" this error into more specific types. For example,
-            /// errors returned from streams derived from filesystem types can be described using
-            /// the filesystem's own error-code type. This is done using the function
-            /// `wasi:filesystem/types.filesystem-error-code`, which takes a `borrow<error>`
-            /// parameter and returns an `option<wasi:filesystem/types.error-code>`.
-            ///
-            /// The set of functions which can "downcast" an `error` into a more
-            /// concrete type is open.
-            #[derive(Debug)]
-            #[repr(transparent)]
-            pub struct Error {
-                handle: _rt::Resource<Error>,
-            }
-            impl Error {
-                #[doc(hidden)]
-                pub unsafe fn from_handle(handle: u32) -> Self {
-                    Self {
-                        handle: unsafe { _rt::Resource::from_handle(handle) },
-                    }
-                }
-                #[doc(hidden)]
-                pub fn take_handle(&self) -> u32 {
-                    _rt::Resource::take_handle(&self.handle)
-                }
-                #[doc(hidden)]
-                pub fn handle(&self) -> u32 {
-                    _rt::Resource::handle(&self.handle)
-                }
-            }
-            unsafe impl _rt::WasmResource for Error {
-                #[inline]
-                unsafe fn drop(_handle: u32) {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unreachable!();
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        #[link(wasm_import_module = "wasi:io/error@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[resource-drop]error"]
-                            fn drop(_: u32);
-                        }
-                        unsafe { drop(_handle) };
-                    }
-                }
-            }
-            impl Error {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Returns a string that is suitable to assist humans in debugging
-                /// this error.
-                ///
-                /// WARNING: The returned string should not be consumed mechanically!
-                /// It may change across platforms, hosts, or other implementation
-                /// details. Parsing this string is a major platform-compatibility
-                /// hazard.
-                pub fn to_debug_string(&self) -> _rt::String {
-                    unsafe {
-                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                        struct RetArea(
-                            [::core::mem::MaybeUninit<
-                                u8,
-                            >; 2 * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 2
-                                * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/error@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]error.to-debug-string"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = *ptr0.add(0).cast::<*mut u8>();
-                        let l3 = *ptr0
-                            .add(::core::mem::size_of::<*const u8>())
-                            .cast::<usize>();
-                        let len4 = l3;
-                        let bytes4 = _rt::Vec::from_raw_parts(l2.cast(), len4, len4);
-                        let result5 = _rt::string_lift(bytes4);
-                        result5
-                    }
-                }
-            }
-        }
-        /// A poll API intended to let users wait for I/O events on multiple handles
-        /// at once.
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod poll {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            /// `pollable` represents a single I/O event which may be ready, or not.
-            #[derive(Debug)]
-            #[repr(transparent)]
-            pub struct Pollable {
-                handle: _rt::Resource<Pollable>,
-            }
-            impl Pollable {
-                #[doc(hidden)]
-                pub unsafe fn from_handle(handle: u32) -> Self {
-                    Self {
-                        handle: unsafe { _rt::Resource::from_handle(handle) },
-                    }
-                }
-                #[doc(hidden)]
-                pub fn take_handle(&self) -> u32 {
-                    _rt::Resource::take_handle(&self.handle)
-                }
-                #[doc(hidden)]
-                pub fn handle(&self) -> u32 {
-                    _rt::Resource::handle(&self.handle)
-                }
-            }
-            unsafe impl _rt::WasmResource for Pollable {
-                #[inline]
-                unsafe fn drop(_handle: u32) {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unreachable!();
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        #[link(wasm_import_module = "wasi:io/poll@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[resource-drop]pollable"]
-                            fn drop(_: u32);
-                        }
-                        unsafe { drop(_handle) };
-                    }
-                }
-            }
-            impl Pollable {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Return the readiness of a pollable. This function never blocks.
-                ///
-                /// Returns `true` when the pollable is ready, and `false` otherwise.
-                pub fn ready(&self) -> bool {
-                    unsafe {
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/poll@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]pollable.ready"]
-                            fn wit_import0(_: i32) -> i32;
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import0(_: i32) -> i32 {
-                            unreachable!()
-                        }
-                        let ret = unsafe { wit_import0((self).handle() as i32) };
-                        _rt::bool_lift(ret as u8)
-                    }
-                }
-            }
-            impl Pollable {
-                #[allow(unused_unsafe, clippy::all)]
-                /// `block` returns immediately if the pollable is ready, and otherwise
-                /// blocks until ready.
-                ///
-                /// This function is equivalent to calling `poll.poll` on a list
-                /// containing only this pollable.
-                pub fn block(&self) -> () {
-                    unsafe {
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/poll@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]pollable.block"]
-                            fn wit_import0(_: i32);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import0(_: i32) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import0((self).handle() as i32) };
-                    }
-                }
-            }
-            #[allow(unused_unsafe, clippy::all)]
-            /// Poll for completion on a set of pollables.
-            ///
-            /// This function takes a list of pollables, which identify I/O sources of
-            /// interest, and waits until one or more of the events is ready for I/O.
-            ///
-            /// The result `list<u32>` contains one or more indices of handles in the
-            /// argument list that is ready for I/O.
-            ///
-            /// This function traps if either:
-            /// - the list is empty, or:
-            /// - the list contains more elements than can be indexed with a `u32` value.
-            ///
-            /// A timeout can be implemented by adding a pollable from the
-            /// wasi-clocks API to the list.
-            ///
-            /// This function does not return a `result`; polling in itself does not
-            /// do any I/O so it doesn't fail. If any of the I/O sources identified by
-            /// the pollables has an error, it is indicated by marking the source as
-            /// being ready for I/O.
-            pub fn poll(in_: &[&Pollable]) -> _rt::Vec<u32> {
-                unsafe {
-                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                    struct RetArea(
-                        [::core::mem::MaybeUninit<
-                            u8,
-                        >; 2 * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let mut ret_area = RetArea(
-                        [::core::mem::MaybeUninit::uninit(); 2
-                            * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let vec0 = in_;
-                    let len0 = vec0.len();
-                    let layout0 = _rt::alloc::Layout::from_size_align_unchecked(
-                        vec0.len() * 4,
-                        4,
-                    );
-                    let result0 = if layout0.size() != 0 {
-                        let ptr = _rt::alloc::alloc(layout0).cast::<u8>();
-                        if ptr.is_null() {
-                            _rt::alloc::handle_alloc_error(layout0);
-                        }
-                        ptr
-                    } else {
-                        ::core::ptr::null_mut()
-                    };
-                    for (i, e) in vec0.into_iter().enumerate() {
-                        let base = result0.add(i * 4);
-                        {
-                            *base.add(0).cast::<i32>() = (e).handle() as i32;
-                        }
-                    }
-                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "wasi:io/poll@0.2.12")]
-                    unsafe extern "C" {
-                        #[link_name = "poll"]
-                        fn wit_import2(_: *mut u8, _: usize, _: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import2(_: *mut u8, _: usize, _: *mut u8) {
-                        unreachable!()
-                    }
-                    unsafe { wit_import2(result0, len0, ptr1) };
-                    let l3 = *ptr1.add(0).cast::<*mut u8>();
-                    let l4 = *ptr1
-                        .add(::core::mem::size_of::<*const u8>())
-                        .cast::<usize>();
-                    let len5 = l4;
-                    let result6 = _rt::Vec::from_raw_parts(l3.cast(), len5, len5);
-                    if layout0.size() != 0 {
-                        _rt::alloc::dealloc(result0.cast(), layout0);
-                    }
-                    result6
-                }
-            }
-        }
-        /// WASI I/O is an I/O abstraction API which is currently focused on providing
-        /// stream types.
-        ///
-        /// In the future, the component model is expected to add built-in stream types;
-        /// when it does, they are expected to subsume this API.
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod streams {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            pub type Error = super::super::super::wasi::io::error::Error;
-            pub type Pollable = super::super::super::wasi::io::poll::Pollable;
-            /// An error for input-stream and output-stream operations.
-            pub enum StreamError {
-                /// The last operation (a write or flush) failed before completion.
-                ///
-                /// More information is available in the `error` payload.
-                ///
-                /// After this, the stream will be closed. All future operations return
-                /// `stream-error::closed`.
-                LastOperationFailed(Error),
-                /// The stream is closed: no more input will be accepted by the
-                /// stream. A closed output-stream will return this error on all
-                /// future operations.
-                Closed,
-            }
-            impl ::core::fmt::Debug for StreamError {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    match self {
-                        StreamError::LastOperationFailed(e) => {
-                            f.debug_tuple("StreamError::LastOperationFailed")
-                                .field(e)
-                                .finish()
-                        }
-                        StreamError::Closed => {
-                            f.debug_tuple("StreamError::Closed").finish()
-                        }
-                    }
-                }
-            }
-            impl ::core::fmt::Display for StreamError {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    write!(f, "{:?}", self)
-                }
-            }
-            impl std::error::Error for StreamError {}
-            /// An input bytestream.
-            ///
-            /// `input-stream`s are *non-blocking* to the extent practical on underlying
-            /// platforms. I/O operations always return promptly; if fewer bytes are
-            /// promptly available than requested, they return the number of bytes promptly
-            /// available, which could even be zero. To wait for data to be available,
-            /// use the `subscribe` function to obtain a `pollable` which can be polled
-            /// for using `wasi:io/poll`.
-            #[derive(Debug)]
-            #[repr(transparent)]
-            pub struct InputStream {
-                handle: _rt::Resource<InputStream>,
-            }
-            impl InputStream {
-                #[doc(hidden)]
-                pub unsafe fn from_handle(handle: u32) -> Self {
-                    Self {
-                        handle: unsafe { _rt::Resource::from_handle(handle) },
-                    }
-                }
-                #[doc(hidden)]
-                pub fn take_handle(&self) -> u32 {
-                    _rt::Resource::take_handle(&self.handle)
-                }
-                #[doc(hidden)]
-                pub fn handle(&self) -> u32 {
-                    _rt::Resource::handle(&self.handle)
-                }
-            }
-            unsafe impl _rt::WasmResource for InputStream {
-                #[inline]
-                unsafe fn drop(_handle: u32) {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unreachable!();
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[resource-drop]input-stream"]
-                            fn drop(_: u32);
-                        }
-                        unsafe { drop(_handle) };
-                    }
-                }
-            }
-            /// An output bytestream.
-            ///
-            /// `output-stream`s are *non-blocking* to the extent practical on
-            /// underlying platforms. Except where specified otherwise, I/O operations also
-            /// always return promptly, after the number of bytes that can be written
-            /// promptly, which could even be zero. To wait for the stream to be ready to
-            /// accept data, the `subscribe` function to obtain a `pollable` which can be
-            /// polled for using `wasi:io/poll`.
-            ///
-            /// Dropping an `output-stream` while there's still an active write in
-            /// progress may result in the data being lost. Before dropping the stream,
-            /// be sure to fully flush your writes.
-            #[derive(Debug)]
-            #[repr(transparent)]
-            pub struct OutputStream {
-                handle: _rt::Resource<OutputStream>,
-            }
-            impl OutputStream {
-                #[doc(hidden)]
-                pub unsafe fn from_handle(handle: u32) -> Self {
-                    Self {
-                        handle: unsafe { _rt::Resource::from_handle(handle) },
-                    }
-                }
-                #[doc(hidden)]
-                pub fn take_handle(&self) -> u32 {
-                    _rt::Resource::take_handle(&self.handle)
-                }
-                #[doc(hidden)]
-                pub fn handle(&self) -> u32 {
-                    _rt::Resource::handle(&self.handle)
-                }
-            }
-            unsafe impl _rt::WasmResource for OutputStream {
-                #[inline]
-                unsafe fn drop(_handle: u32) {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unreachable!();
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[resource-drop]output-stream"]
-                            fn drop(_: u32);
-                        }
-                        unsafe { drop(_handle) };
-                    }
-                }
-            }
-            impl InputStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Perform a non-blocking read from the stream.
-                ///
-                /// When the source of a `read` is binary data, the bytes from the source
-                /// are returned verbatim. When the source of a `read` is known to the
-                /// implementation to be text, bytes containing the UTF-8 encoding of the
-                /// text are returned.
-                ///
-                /// This function returns a list of bytes containing the read data,
-                /// when successful. The returned list will contain up to `len` bytes;
-                /// it may return fewer than requested, but not more. The list is
-                /// empty when no bytes are available for reading at this time. The
-                /// pollable given by `subscribe` will be ready when more bytes are
-                /// available.
-                ///
-                /// This function fails with a `stream-error` when the operation
-                /// encounters an error, giving `last-operation-failed`, or when the
-                /// stream is closed, giving `closed`.
-                ///
-                /// When the caller gives a `len` of 0, it represents a request to
-                /// read 0 bytes. If the stream is still open, this call should
-                /// succeed and return an empty list, or otherwise fail with `closed`.
-                ///
-                /// The `len` parameter is a `u64`, which could represent a list of u8 which
-                /// is not possible to allocate in wasm32, or not desirable to allocate as
-                /// as a return value by the callee. The callee may return a list of bytes
-                /// less than `len` in size while more bytes are available for reading.
-                pub fn read(&self, len: u64) -> Result<_rt::Vec<u8>, StreamError> {
-                    unsafe {
-                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                        struct RetArea(
-                            [::core::mem::MaybeUninit<
-                                u8,
-                            >; 3 * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 3
-                                * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]input-stream.read"]
-                            fn wit_import1(_: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1((self).handle() as i32, _rt::as_i64(&len), ptr0)
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result9 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0
-                                        .add(::core::mem::size_of::<*const u8>())
-                                        .cast::<*mut u8>();
-                                    let l4 = *ptr0
-                                        .add(2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<usize>();
-                                    let len5 = l4;
-                                    _rt::Vec::from_raw_parts(l3.cast(), len5, len5)
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l6 = i32::from(
-                                        *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
-                                    );
-                                    let v8 = match l6 {
-                                        0 => {
-                                            let e8 = {
-                                                let l7 = *ptr0
-                                                    .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<i32>();
-                                                unsafe {
-                                                    super::super::super::wasi::io::error::Error::from_handle(
-                                                        l7 as u32,
-                                                    )
-                                                }
-                                            };
-                                            StreamError::LastOperationFailed(e8)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                            StreamError::Closed
-                                        }
-                                    };
-                                    v8
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result9
-                    }
-                }
-            }
-            impl InputStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Read bytes from a stream, after blocking until at least one byte can
-                /// be read. Except for blocking, behavior is identical to `read`.
-                pub fn blocking_read(
-                    &self,
-                    len: u64,
-                ) -> Result<_rt::Vec<u8>, StreamError> {
-                    unsafe {
-                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                        struct RetArea(
-                            [::core::mem::MaybeUninit<
-                                u8,
-                            >; 3 * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 3
-                                * ::core::mem::size_of::<*const u8>()],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]input-stream.blocking-read"]
-                            fn wit_import1(_: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1((self).handle() as i32, _rt::as_i64(&len), ptr0)
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result9 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0
-                                        .add(::core::mem::size_of::<*const u8>())
-                                        .cast::<*mut u8>();
-                                    let l4 = *ptr0
-                                        .add(2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<usize>();
-                                    let len5 = l4;
-                                    _rt::Vec::from_raw_parts(l3.cast(), len5, len5)
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l6 = i32::from(
-                                        *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
-                                    );
-                                    let v8 = match l6 {
-                                        0 => {
-                                            let e8 = {
-                                                let l7 = *ptr0
-                                                    .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                                                    .cast::<i32>();
-                                                unsafe {
-                                                    super::super::super::wasi::io::error::Error::from_handle(
-                                                        l7 as u32,
-                                                    )
-                                                }
-                                            };
-                                            StreamError::LastOperationFailed(e8)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                            StreamError::Closed
-                                        }
-                                    };
-                                    v8
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result9
-                    }
-                }
-            }
-            impl InputStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Skip bytes from a stream. Returns number of bytes skipped.
-                ///
-                /// Behaves identical to `read`, except instead of returning a list
-                /// of bytes, returns the number of bytes consumed from the stream.
-                pub fn skip(&self, len: u64) -> Result<u64, StreamError> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 16]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 16],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]input-stream.skip"]
-                            fn wit_import1(_: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1((self).handle() as i32, _rt::as_i64(&len), ptr0)
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result7 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(8).cast::<i64>();
-                                    l3 as u64
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(8).cast::<u8>());
-                                    let v6 = match l4 {
-                                        0 => {
-                                            let e6 = {
-                                                let l5 = *ptr0.add(12).cast::<i32>();
-                                                unsafe {
-                                                    super::super::super::wasi::io::error::Error::from_handle(
-                                                        l5 as u32,
-                                                    )
-                                                }
-                                            };
-                                            StreamError::LastOperationFailed(e6)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                            StreamError::Closed
-                                        }
-                                    };
-                                    v6
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result7
-                    }
-                }
-            }
-            impl InputStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Skip bytes from a stream, after blocking until at least one byte
-                /// can be skipped. Except for blocking behavior, identical to `skip`.
-                pub fn blocking_skip(&self, len: u64) -> Result<u64, StreamError> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 16]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 16],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]input-stream.blocking-skip"]
-                            fn wit_import1(_: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1((self).handle() as i32, _rt::as_i64(&len), ptr0)
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result7 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(8).cast::<i64>();
-                                    l3 as u64
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(8).cast::<u8>());
-                                    let v6 = match l4 {
-                                        0 => {
-                                            let e6 = {
-                                                let l5 = *ptr0.add(12).cast::<i32>();
-                                                unsafe {
-                                                    super::super::super::wasi::io::error::Error::from_handle(
-                                                        l5 as u32,
-                                                    )
-                                                }
-                                            };
-                                            StreamError::LastOperationFailed(e6)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                            StreamError::Closed
-                                        }
-                                    };
-                                    v6
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result7
-                    }
-                }
-            }
-            impl InputStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Create a `pollable` which will resolve once either the specified stream
-                /// has bytes available to read or the other end of the stream has been
-                /// closed.
-                /// The created `pollable` is a child resource of the `input-stream`.
-                /// Implementations may trap if the `input-stream` is dropped before
-                /// all derived `pollable`s created with this function are dropped.
-                pub fn subscribe(&self) -> Pollable {
-                    unsafe {
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]input-stream.subscribe"]
-                            fn wit_import0(_: i32) -> i32;
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import0(_: i32) -> i32 {
-                            unreachable!()
-                        }
-                        let ret = unsafe { wit_import0((self).handle() as i32) };
-                        unsafe {
-                            super::super::super::wasi::io::poll::Pollable::from_handle(
-                                ret as u32,
-                            )
-                        }
-                    }
-                }
-            }
-            impl OutputStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Check readiness for writing. This function never blocks.
-                ///
-                /// Returns the number of bytes permitted for the next call to `write`,
-                /// or an error. Calling `write` with more bytes than this function has
-                /// permitted will trap.
-                ///
-                /// When this function returns 0 bytes, the `subscribe` pollable will
-                /// become ready when this function will report at least 1 byte, or an
-                /// error.
-                pub fn check_write(&self) -> Result<u64, StreamError> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 16]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 16],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]output-stream.check-write"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result7 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(8).cast::<i64>();
-                                    l3 as u64
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(8).cast::<u8>());
-                                    let v6 = match l4 {
-                                        0 => {
-                                            let e6 = {
-                                                let l5 = *ptr0.add(12).cast::<i32>();
-                                                unsafe {
-                                                    super::super::super::wasi::io::error::Error::from_handle(
-                                                        l5 as u32,
-                                                    )
-                                                }
-                                            };
-                                            StreamError::LastOperationFailed(e6)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                            StreamError::Closed
-                                        }
-                                    };
-                                    v6
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result7
-                    }
-                }
-            }
-            impl OutputStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Perform a write. This function never blocks.
-                ///
-                /// When the destination of a `write` is binary data, the bytes from
-                /// `contents` are written verbatim. When the destination of a `write` is
-                /// known to the implementation to be text, the bytes of `contents` are
-                /// transcoded from UTF-8 into the encoding of the destination and then
-                /// written.
-                ///
-                /// Precondition: check-write gave permit of Ok(n) and contents has a
-                /// length of less than or equal to n. Otherwise, this function will trap.
-                ///
-                /// returns Err(closed) without writing if the stream has closed since
-                /// the last call to check-write provided a permit.
-                pub fn write(&self, contents: &[u8]) -> Result<(), StreamError> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 12]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 12],
-                        );
-                        let vec0 = contents;
-                        let ptr0 = vec0.as_ptr().cast::<u8>();
-                        let len0 = vec0.len();
-                        let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]output-stream.write"]
-                            fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import2(
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import2(
-                                (self).handle() as i32,
-                                ptr0.cast_mut(),
-                                len0,
-                                ptr1,
-                            )
-                        };
-                        let l3 = i32::from(*ptr1.add(0).cast::<u8>());
-                        let result7 = match l3 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr1.add(4).cast::<u8>());
-                                    let v6 = match l4 {
-                                        0 => {
-                                            let e6 = {
-                                                let l5 = *ptr1.add(8).cast::<i32>();
-                                                unsafe {
-                                                    super::super::super::wasi::io::error::Error::from_handle(
-                                                        l5 as u32,
-                                                    )
-                                                }
-                                            };
-                                            StreamError::LastOperationFailed(e6)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                            StreamError::Closed
-                                        }
-                                    };
-                                    v6
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result7
-                    }
-                }
-            }
-            impl OutputStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Perform a write of up to 4096 bytes, and then flush the stream. Block
-                /// until all of these operations are complete, or an error occurs.
-                ///
-                /// Returns success when all of the contents written are successfully
-                /// flushed to output. If an error occurs at any point before all
-                /// contents are successfully flushed, that error is returned as soon as
-                /// possible. If writing and flushing the complete contents causes the
-                /// stream to become closed, this call should return success, and
-                /// subsequent calls to check-write or other interfaces should return
-                /// stream-error::closed.
-                pub fn blocking_write_and_flush(
-                    &self,
-                    contents: &[u8],
-                ) -> Result<(), StreamError> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 12]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 12],
-                        );
-                        let vec0 = contents;
-                        let ptr0 = vec0.as_ptr().cast::<u8>();
-                        let len0 = vec0.len();
-                        let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]output-stream.blocking-write-and-flush"]
-                            fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import2(
-                            _: i32,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import2(
-                                (self).handle() as i32,
-                                ptr0.cast_mut(),
-                                len0,
-                                ptr1,
-                            )
-                        };
-                        let l3 = i32::from(*ptr1.add(0).cast::<u8>());
-                        let result7 = match l3 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr1.add(4).cast::<u8>());
-                                    let v6 = match l4 {
-                                        0 => {
-                                            let e6 = {
-                                                let l5 = *ptr1.add(8).cast::<i32>();
-                                                unsafe {
-                                                    super::super::super::wasi::io::error::Error::from_handle(
-                                                        l5 as u32,
-                                                    )
-                                                }
-                                            };
-                                            StreamError::LastOperationFailed(e6)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                            StreamError::Closed
-                                        }
-                                    };
-                                    v6
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result7
-                    }
-                }
-            }
-            impl OutputStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Request to flush buffered output. This function never blocks.
-                ///
-                /// This tells the output-stream that the caller intends any buffered
-                /// output to be flushed. the output which is expected to be flushed
-                /// is all that has been passed to `write` prior to this call.
-                ///
-                /// Upon calling this function, the `output-stream` will not accept any
-                /// writes (`check-write` will return `ok(0)`) until the flush has
-                /// completed. The `subscribe` pollable will become ready when the
-                /// flush has completed and the stream can accept more writes.
-                pub fn flush(&self) -> Result<(), StreamError> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 12]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 12],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]output-stream.flush"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result6 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    let v5 = match l3 {
-                                        0 => {
-                                            let e5 = {
-                                                let l4 = *ptr0.add(8).cast::<i32>();
-                                                unsafe {
-                                                    super::super::super::wasi::io::error::Error::from_handle(
-                                                        l4 as u32,
-                                                    )
-                                                }
-                                            };
-                                            StreamError::LastOperationFailed(e5)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                            StreamError::Closed
-                                        }
-                                    };
-                                    v5
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result6
-                    }
-                }
-            }
-            impl OutputStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Request to flush buffered output, and block until flush completes
-                /// and stream is ready for writing again.
-                pub fn blocking_flush(&self) -> Result<(), StreamError> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 12]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 12],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]output-stream.blocking-flush"]
-                            fn wit_import1(_: i32, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe { wit_import1((self).handle() as i32, ptr0) };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result6 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    let v5 = match l3 {
-                                        0 => {
-                                            let e5 = {
-                                                let l4 = *ptr0.add(8).cast::<i32>();
-                                                unsafe {
-                                                    super::super::super::wasi::io::error::Error::from_handle(
-                                                        l4 as u32,
-                                                    )
-                                                }
-                                            };
-                                            StreamError::LastOperationFailed(e5)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                            StreamError::Closed
-                                        }
-                                    };
-                                    v5
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result6
-                    }
-                }
-            }
-            impl OutputStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Create a `pollable` which will resolve once the output-stream
-                /// is ready for more writing, or an error has occurred. When this
-                /// pollable is ready, `check-write` will return `ok(n)` with n>0, or an
-                /// error.
-                ///
-                /// If the stream is closed, this pollable is always ready immediately.
-                ///
-                /// The created `pollable` is a child resource of the `output-stream`.
-                /// Implementations may trap if the `output-stream` is dropped before
-                /// all derived `pollable`s created with this function are dropped.
-                pub fn subscribe(&self) -> Pollable {
-                    unsafe {
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]output-stream.subscribe"]
-                            fn wit_import0(_: i32) -> i32;
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import0(_: i32) -> i32 {
-                            unreachable!()
-                        }
-                        let ret = unsafe { wit_import0((self).handle() as i32) };
-                        unsafe {
-                            super::super::super::wasi::io::poll::Pollable::from_handle(
-                                ret as u32,
-                            )
-                        }
-                    }
-                }
-            }
-            impl OutputStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Write zeroes to a stream.
-                ///
-                /// This should be used precisely like `write` with the exact same
-                /// preconditions (must use check-write first), but instead of
-                /// passing a list of bytes, you simply pass the number of zero-bytes
-                /// that should be written.
-                pub fn write_zeroes(&self, len: u64) -> Result<(), StreamError> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 12]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 12],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]output-stream.write-zeroes"]
-                            fn wit_import1(_: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1((self).handle() as i32, _rt::as_i64(&len), ptr0)
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result6 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    let v5 = match l3 {
-                                        0 => {
-                                            let e5 = {
-                                                let l4 = *ptr0.add(8).cast::<i32>();
-                                                unsafe {
-                                                    super::super::super::wasi::io::error::Error::from_handle(
-                                                        l4 as u32,
-                                                    )
-                                                }
-                                            };
-                                            StreamError::LastOperationFailed(e5)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                            StreamError::Closed
-                                        }
-                                    };
-                                    v5
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result6
-                    }
-                }
-            }
-            impl OutputStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Perform a write of up to 4096 zeroes, and then flush the stream.
-                /// Block until all of these operations are complete, or an error
-                /// occurs.
-                ///
-                /// Functionality is equivelant to `blocking-write-and-flush` with
-                /// contents given as a list of len containing only zeroes.
-                pub fn blocking_write_zeroes_and_flush(
-                    &self,
-                    len: u64,
-                ) -> Result<(), StreamError> {
-                    unsafe {
-                        #[repr(align(4))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 12]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 12],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]output-stream.blocking-write-zeroes-and-flush"]
-                            fn wit_import1(_: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(_: i32, _: i64, _: *mut u8) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1((self).handle() as i32, _rt::as_i64(&len), ptr0)
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result6 = match l2 {
-                            0 => {
-                                let e = ();
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l3 = i32::from(*ptr0.add(4).cast::<u8>());
-                                    let v5 = match l3 {
-                                        0 => {
-                                            let e5 = {
-                                                let l4 = *ptr0.add(8).cast::<i32>();
-                                                unsafe {
-                                                    super::super::super::wasi::io::error::Error::from_handle(
-                                                        l4 as u32,
-                                                    )
-                                                }
-                                            };
-                                            StreamError::LastOperationFailed(e5)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                            StreamError::Closed
-                                        }
-                                    };
-                                    v5
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result6
-                    }
-                }
-            }
-            impl OutputStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Read from one stream and write to another.
-                ///
-                /// The behavior of splice is equivalent to:
-                /// 1. calling `check-write` on the `output-stream`
-                /// 2. calling `read` on the `input-stream` with the smaller of the
-                /// `check-write` permitted length and the `len` provided to `splice`
-                /// 3. calling `write` on the `output-stream` with that read data.
-                ///
-                /// Any error reported by the call to `check-write`, `read`, or
-                /// `write` ends the splice and reports that error.
-                ///
-                /// This function returns the number of bytes transferred; it may be less
-                /// than `len`.
-                pub fn splice(
-                    &self,
-                    src: &InputStream,
-                    len: u64,
-                ) -> Result<u64, StreamError> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 16]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 16],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]output-stream.splice"]
-                            fn wit_import1(_: i32, _: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(
-                            _: i32,
-                            _: i32,
-                            _: i64,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1(
-                                (self).handle() as i32,
-                                (src).handle() as i32,
-                                _rt::as_i64(&len),
-                                ptr0,
-                            )
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result7 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(8).cast::<i64>();
-                                    l3 as u64
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(8).cast::<u8>());
-                                    let v6 = match l4 {
-                                        0 => {
-                                            let e6 = {
-                                                let l5 = *ptr0.add(12).cast::<i32>();
-                                                unsafe {
-                                                    super::super::super::wasi::io::error::Error::from_handle(
-                                                        l5 as u32,
-                                                    )
-                                                }
-                                            };
-                                            StreamError::LastOperationFailed(e6)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                            StreamError::Closed
-                                        }
-                                    };
-                                    v6
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result7
-                    }
-                }
-            }
-            impl OutputStream {
-                #[allow(unused_unsafe, clippy::all)]
-                /// Read from one stream and write to another, with blocking.
-                ///
-                /// This is similar to `splice`, except that it blocks until the
-                /// `output-stream` is ready for writing, and the `input-stream`
-                /// is ready for reading, before performing the `splice`.
-                pub fn blocking_splice(
-                    &self,
-                    src: &InputStream,
-                    len: u64,
-                ) -> Result<u64, StreamError> {
-                    unsafe {
-                        #[repr(align(8))]
-                        struct RetArea([::core::mem::MaybeUninit<u8>; 16]);
-                        let mut ret_area = RetArea(
-                            [::core::mem::MaybeUninit::uninit(); 16],
-                        );
-                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                        #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "wasi:io/streams@0.2.12")]
-                        unsafe extern "C" {
-                            #[link_name = "[method]output-stream.blocking-splice"]
-                            fn wit_import1(_: i32, _: i32, _: i64, _: *mut u8);
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        unsafe extern "C" fn wit_import1(
-                            _: i32,
-                            _: i32,
-                            _: i64,
-                            _: *mut u8,
-                        ) {
-                            unreachable!()
-                        }
-                        unsafe {
-                            wit_import1(
-                                (self).handle() as i32,
-                                (src).handle() as i32,
-                                _rt::as_i64(&len),
-                                ptr0,
-                            )
-                        };
-                        let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                        let result7 = match l2 {
-                            0 => {
-                                let e = {
-                                    let l3 = *ptr0.add(8).cast::<i64>();
-                                    l3 as u64
-                                };
-                                Ok(e)
-                            }
-                            1 => {
-                                let e = {
-                                    let l4 = i32::from(*ptr0.add(8).cast::<u8>());
-                                    let v6 = match l4 {
-                                        0 => {
-                                            let e6 = {
-                                                let l5 = *ptr0.add(12).cast::<i32>();
-                                                unsafe {
-                                                    super::super::super::wasi::io::error::Error::from_handle(
-                                                        l5 as u32,
-                                                    )
-                                                }
-                                            };
-                                            StreamError::LastOperationFailed(e6)
-                                        }
-                                        n => {
-                                            debug_assert_eq!(n, 1, "invalid enum discriminant");
-                                            StreamError::Closed
-                                        }
-                                    };
-                                    v6
-                                };
-                                Err(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        };
-                        result7
-                    }
-                }
-            }
-        }
-    }
 }
 #[rustfmt::skip]
 #[allow(dead_code, clippy::all)]
@@ -3870,9 +2397,18 @@ pub mod exports {
                 #[doc(hidden)]
                 static __FORCE_SECTION_REF: fn() = super::super::super::super::__link_custom_section_describing_imports;
                 use super::super::super::super::_rt;
-                pub type InputStream = super::super::super::super::wasi::io::streams::InputStream;
-                pub type OutputStream = super::super::super::super::wasi::io::streams::OutputStream;
-                pub type Error = super::super::super::super::wasi::io::streams::Error;
+                pub type InputStream = super::super::super::super::exports::wasi::io::streams::InputStream;
+                pub type InputStreamBorrow<'a> = super::super::super::super::exports::wasi::io::streams::InputStreamBorrow<
+                    'a,
+                >;
+                pub type OutputStream = super::super::super::super::exports::wasi::io::streams::OutputStream;
+                pub type OutputStreamBorrow<'a> = super::super::super::super::exports::wasi::io::streams::OutputStreamBorrow<
+                    'a,
+                >;
+                pub type Error = super::super::super::super::exports::wasi::io::streams::Error;
+                pub type ErrorBorrow<'a> = super::super::super::super::exports::wasi::io::streams::ErrorBorrow<
+                    'a,
+                >;
                 pub type Datetime = super::super::super::super::wasi::clocks::wall_clock::Datetime;
                 /// File size or length of a region within a file.
                 pub type Filesize = u64;
@@ -5773,26 +4309,20 @@ pub mod exports {
                     arg0: i32,
                 ) -> *mut u8 {
                     #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
-                    let handle0;
-                    let result1 = T::filesystem_error_code({
-                        handle0 = unsafe {
-                            super::super::super::super::wasi::io::error::Error::from_handle(
-                                arg0 as u32,
-                            )
-                        };
-                        &handle0
+                    let result0 = T::filesystem_error_code(unsafe {
+                        ErrorBorrow::lift(arg0 as u32 as usize)
                     });
-                    let ptr2 = (&raw mut _RET_AREA.0).cast::<u8>();
-                    match result1 {
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
                         Some(e) => {
-                            *ptr2.add(0).cast::<u8>() = (1i32) as u8;
-                            *ptr2.add(1).cast::<u8>() = (e.clone() as i32) as u8;
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            *ptr1.add(1).cast::<u8>() = (e.clone() as i32) as u8;
                         }
                         None => {
-                            *ptr2.add(0).cast::<u8>() = (0i32) as u8;
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
                         }
                     };
-                    ptr2
+                    ptr1
                 }
                 pub trait Guest {
                     type Descriptor: GuestDescriptor;
@@ -5807,7 +4337,7 @@ pub mod exports {
                     ///
                     /// Note that this function is fallible because not all stream-related
                     /// errors are filesystem-related errors.
-                    fn filesystem_error_code(err: &Error) -> Option<ErrorCode>;
+                    fn filesystem_error_code(err: ErrorBorrow<'_>) -> Option<ErrorCode>;
                 }
                 pub trait GuestDescriptor: 'static {
                     #[doc(hidden)]
@@ -6539,6 +5069,1793 @@ pub mod exports {
                 );
             }
         }
+        pub mod io {
+            #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+            pub mod error {
+                #[used]
+                #[doc(hidden)]
+                static __FORCE_SECTION_REF: fn() = super::super::super::super::__link_custom_section_describing_imports;
+                use super::super::super::super::_rt;
+                /// A resource which represents some error information.
+                ///
+                /// The only method provided by this resource is `to-debug-string`,
+                /// which provides some human-readable information about the error.
+                ///
+                /// In the `wasi:io` package, this resource is returned through the
+                /// `wasi:io/streams.stream-error` type.
+                ///
+                /// To provide more specific error information, other interfaces may
+                /// offer functions to "downcast" this error into more specific types. For example,
+                /// errors returned from streams derived from filesystem types can be described using
+                /// the filesystem's own error-code type. This is done using the function
+                /// `wasi:filesystem/types.filesystem-error-code`, which takes a `borrow<error>`
+                /// parameter and returns an `option<wasi:filesystem/types.error-code>`.
+                ///
+                /// The set of functions which can "downcast" an `error` into a more
+                /// concrete type is open.
+                #[derive(Debug)]
+                #[repr(transparent)]
+                pub struct Error {
+                    handle: _rt::Resource<Error>,
+                }
+                type _ErrorRep<T> = Option<T>;
+                impl Error {
+                    /// Creates a new resource from the specified representation.
+                    ///
+                    /// This function will create a new resource handle by moving `val` onto
+                    /// the heap and then passing that heap pointer to the component model to
+                    /// create a handle. The owned handle is then returned as `Error`.
+                    pub fn new<T: GuestError>(val: T) -> Self {
+                        Self::type_guard::<T>();
+                        let val: _ErrorRep<T> = Some(val);
+                        let ptr: *mut _ErrorRep<T> = _rt::Box::into_raw(
+                            _rt::Box::new(val),
+                        );
+                        unsafe { Self::from_handle(T::_resource_new(ptr.cast())) }
+                    }
+                    /// Gets access to the underlying `T` which represents this resource.
+                    pub fn get<T: GuestError>(&self) -> &T {
+                        let ptr = unsafe { &*self.as_ptr::<T>() };
+                        ptr.as_ref().unwrap()
+                    }
+                    /// Gets mutable access to the underlying `T` which represents this
+                    /// resource.
+                    pub fn get_mut<T: GuestError>(&mut self) -> &mut T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.as_mut().unwrap()
+                    }
+                    /// Consumes this resource and returns the underlying `T`.
+                    pub fn into_inner<T: GuestError>(self) -> T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.take().unwrap()
+                    }
+                    #[doc(hidden)]
+                    pub unsafe fn from_handle(handle: u32) -> Self {
+                        Self {
+                            handle: unsafe { _rt::Resource::from_handle(handle) },
+                        }
+                    }
+                    #[doc(hidden)]
+                    pub fn take_handle(&self) -> u32 {
+                        _rt::Resource::take_handle(&self.handle)
+                    }
+                    #[doc(hidden)]
+                    pub fn handle(&self) -> u32 {
+                        _rt::Resource::handle(&self.handle)
+                    }
+                    #[doc(hidden)]
+                    fn type_guard<T: 'static>() {
+                        use core::any::TypeId;
+                        static mut LAST_TYPE: Option<TypeId> = None;
+                        unsafe {
+                            assert!(! cfg!(target_feature = "atomics"));
+                            let id = TypeId::of::<T>();
+                            match LAST_TYPE {
+                                Some(ty) => {
+                                    assert!(
+                                        ty == id, "cannot use two types with this resource type"
+                                    )
+                                }
+                                None => LAST_TYPE = Some(id),
+                            }
+                        }
+                    }
+                    #[doc(hidden)]
+                    pub unsafe fn dtor<T: 'static>(handle: *mut u8) {
+                        Self::type_guard::<T>();
+                        let _ = unsafe {
+                            _rt::Box::from_raw(handle as *mut _ErrorRep<T>)
+                        };
+                    }
+                    fn as_ptr<T: GuestError>(&self) -> *mut _ErrorRep<T> {
+                        Error::type_guard::<T>();
+                        T::_resource_rep(self.handle()).cast()
+                    }
+                }
+                /// A borrowed version of [`Error`] which represents a borrowed value
+                /// with the lifetime `'a`.
+                #[derive(Debug)]
+                #[repr(transparent)]
+                pub struct ErrorBorrow<'a> {
+                    rep: *mut u8,
+                    _marker: core::marker::PhantomData<&'a Error>,
+                }
+                impl<'a> ErrorBorrow<'a> {
+                    #[doc(hidden)]
+                    pub unsafe fn lift(rep: usize) -> Self {
+                        Self {
+                            rep: rep as *mut u8,
+                            _marker: core::marker::PhantomData,
+                        }
+                    }
+                    /// Gets access to the underlying `T` in this resource.
+                    pub fn get<T: GuestError>(&self) -> &T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.as_ref().unwrap()
+                    }
+                    fn as_ptr<T: 'static>(&self) -> *mut _ErrorRep<T> {
+                        Error::type_guard::<T>();
+                        self.rep.cast()
+                    }
+                }
+                unsafe impl _rt::WasmResource for Error {
+                    #[inline]
+                    unsafe fn drop(_handle: u32) {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unreachable!();
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(wasm_import_module = "[export]wasi:io/error@0.2.12")]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-drop]error"]
+                                fn drop(_: u32);
+                            }
+                            unsafe { drop(_handle) };
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_error_to_debug_string_cabi<T: GuestError>(
+                    arg0: *mut u8,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::to_debug_string(
+                        unsafe { ErrorBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    let vec2 = (result0.into_bytes()).into_boxed_slice();
+                    let ptr2 = vec2.as_ptr().cast::<u8>();
+                    let len2 = vec2.len();
+                    ::core::mem::forget(vec2);
+                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len2;
+                    *ptr1.add(0).cast::<*mut u8>() = ptr2.cast_mut();
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_error_to_debug_string<T: GuestError>(
+                    arg0: *mut u8,
+                ) {
+                    let l0 = *arg0.add(0).cast::<*mut u8>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    _rt::cabi_dealloc(l0, l1, 1);
+                }
+                pub trait Guest {
+                    type Error: GuestError;
+                }
+                pub trait GuestError: 'static {
+                    #[doc(hidden)]
+                    unsafe fn _resource_new(val: *mut u8) -> u32
+                    where
+                        Self: Sized,
+                    {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let _ = val;
+                            unreachable!();
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(wasm_import_module = "[export]wasi:io/error@0.2.12")]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-new]error"]
+                                fn new(_: *mut u8) -> u32;
+                            }
+                            unsafe { new(val) }
+                        }
+                    }
+                    #[doc(hidden)]
+                    fn _resource_rep(handle: u32) -> *mut u8
+                    where
+                        Self: Sized,
+                    {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let _ = handle;
+                            unreachable!();
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(wasm_import_module = "[export]wasi:io/error@0.2.12")]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-rep]error"]
+                                fn rep(_: u32) -> *mut u8;
+                            }
+                            unsafe { rep(handle) }
+                        }
+                    }
+                    /// Returns a string that is suitable to assist humans in debugging
+                    /// this error.
+                    ///
+                    /// WARNING: The returned string should not be consumed mechanically!
+                    /// It may change across platforms, hosts, or other implementation
+                    /// details. Parsing this string is a major platform-compatibility
+                    /// hazard.
+                    fn to_debug_string(&self) -> _rt::String;
+                }
+                #[doc(hidden)]
+                macro_rules! __export_wasi_io_error_0_2_12_cabi {
+                    ($ty:ident with_types_in $($path_to_types:tt)*) => {
+                        const _ : () = { #[unsafe (export_name =
+                        "wasi:io/error@0.2.12#[method]error.to-debug-string")] unsafe
+                        extern "C" fn export_method_error_to_debug_string(arg0 : * mut
+                        u8,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_error_to_debug_string_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::Error > (arg0) } } #[unsafe
+                        (export_name =
+                        "cabi_post_wasi:io/error@0.2.12#[method]error.to-debug-string")]
+                        unsafe extern "C" fn
+                        _post_return_method_error_to_debug_string(arg0 : * mut u8,) {
+                        unsafe { $($path_to_types)*::
+                        __post_return_method_error_to_debug_string::<<$ty as
+                        $($path_to_types)*:: Guest >::Error > (arg0) } } const _ : () = {
+                        #[doc(hidden)] #[unsafe (export_name =
+                        "wasi:io/error@0.2.12#[dtor]error")] #[allow(non_snake_case)]
+                        unsafe extern "C" fn dtor(rep : * mut u8) { unsafe {
+                        $($path_to_types)*:: Error::dtor::< <$ty as $($path_to_types)*::
+                        Guest >::Error > (rep) } } }; };
+                    };
+                }
+                #[doc(hidden)]
+                pub(crate) use __export_wasi_io_error_0_2_12_cabi;
+                #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                struct _RetArea(
+                    [::core::mem::MaybeUninit<
+                        u8,
+                    >; 2 * ::core::mem::size_of::<*const u8>()],
+                );
+                static mut _RET_AREA: _RetArea = _RetArea(
+                    [::core::mem::MaybeUninit::uninit(); 2
+                        * ::core::mem::size_of::<*const u8>()],
+                );
+            }
+            /// A poll API intended to let users wait for I/O events on multiple handles
+            /// at once.
+            #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+            pub mod poll {
+                #[used]
+                #[doc(hidden)]
+                static __FORCE_SECTION_REF: fn() = super::super::super::super::__link_custom_section_describing_imports;
+                use super::super::super::super::_rt;
+                /// `pollable` represents a single I/O event which may be ready, or not.
+                #[derive(Debug)]
+                #[repr(transparent)]
+                pub struct Pollable {
+                    handle: _rt::Resource<Pollable>,
+                }
+                type _PollableRep<T> = Option<T>;
+                impl Pollable {
+                    /// Creates a new resource from the specified representation.
+                    ///
+                    /// This function will create a new resource handle by moving `val` onto
+                    /// the heap and then passing that heap pointer to the component model to
+                    /// create a handle. The owned handle is then returned as `Pollable`.
+                    pub fn new<T: GuestPollable>(val: T) -> Self {
+                        Self::type_guard::<T>();
+                        let val: _PollableRep<T> = Some(val);
+                        let ptr: *mut _PollableRep<T> = _rt::Box::into_raw(
+                            _rt::Box::new(val),
+                        );
+                        unsafe { Self::from_handle(T::_resource_new(ptr.cast())) }
+                    }
+                    /// Gets access to the underlying `T` which represents this resource.
+                    pub fn get<T: GuestPollable>(&self) -> &T {
+                        let ptr = unsafe { &*self.as_ptr::<T>() };
+                        ptr.as_ref().unwrap()
+                    }
+                    /// Gets mutable access to the underlying `T` which represents this
+                    /// resource.
+                    pub fn get_mut<T: GuestPollable>(&mut self) -> &mut T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.as_mut().unwrap()
+                    }
+                    /// Consumes this resource and returns the underlying `T`.
+                    pub fn into_inner<T: GuestPollable>(self) -> T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.take().unwrap()
+                    }
+                    #[doc(hidden)]
+                    pub unsafe fn from_handle(handle: u32) -> Self {
+                        Self {
+                            handle: unsafe { _rt::Resource::from_handle(handle) },
+                        }
+                    }
+                    #[doc(hidden)]
+                    pub fn take_handle(&self) -> u32 {
+                        _rt::Resource::take_handle(&self.handle)
+                    }
+                    #[doc(hidden)]
+                    pub fn handle(&self) -> u32 {
+                        _rt::Resource::handle(&self.handle)
+                    }
+                    #[doc(hidden)]
+                    fn type_guard<T: 'static>() {
+                        use core::any::TypeId;
+                        static mut LAST_TYPE: Option<TypeId> = None;
+                        unsafe {
+                            assert!(! cfg!(target_feature = "atomics"));
+                            let id = TypeId::of::<T>();
+                            match LAST_TYPE {
+                                Some(ty) => {
+                                    assert!(
+                                        ty == id, "cannot use two types with this resource type"
+                                    )
+                                }
+                                None => LAST_TYPE = Some(id),
+                            }
+                        }
+                    }
+                    #[doc(hidden)]
+                    pub unsafe fn dtor<T: 'static>(handle: *mut u8) {
+                        Self::type_guard::<T>();
+                        let _ = unsafe {
+                            _rt::Box::from_raw(handle as *mut _PollableRep<T>)
+                        };
+                    }
+                    fn as_ptr<T: GuestPollable>(&self) -> *mut _PollableRep<T> {
+                        Pollable::type_guard::<T>();
+                        T::_resource_rep(self.handle()).cast()
+                    }
+                }
+                /// A borrowed version of [`Pollable`] which represents a borrowed value
+                /// with the lifetime `'a`.
+                #[derive(Debug)]
+                #[repr(transparent)]
+                pub struct PollableBorrow<'a> {
+                    rep: *mut u8,
+                    _marker: core::marker::PhantomData<&'a Pollable>,
+                }
+                impl<'a> PollableBorrow<'a> {
+                    #[doc(hidden)]
+                    pub unsafe fn lift(rep: usize) -> Self {
+                        Self {
+                            rep: rep as *mut u8,
+                            _marker: core::marker::PhantomData,
+                        }
+                    }
+                    /// Gets access to the underlying `T` in this resource.
+                    pub fn get<T: GuestPollable>(&self) -> &T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.as_ref().unwrap()
+                    }
+                    fn as_ptr<T: 'static>(&self) -> *mut _PollableRep<T> {
+                        Pollable::type_guard::<T>();
+                        self.rep.cast()
+                    }
+                }
+                unsafe impl _rt::WasmResource for Pollable {
+                    #[inline]
+                    unsafe fn drop(_handle: u32) {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unreachable!();
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(wasm_import_module = "[export]wasi:io/poll@0.2.12")]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-drop]pollable"]
+                                fn drop(_: u32);
+                            }
+                            unsafe { drop(_handle) };
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_pollable_ready_cabi<T: GuestPollable>(
+                    arg0: *mut u8,
+                ) -> i32 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::ready(
+                        unsafe { PollableBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                    match result0 {
+                        true => 1,
+                        false => 0,
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_pollable_block_cabi<T: GuestPollable>(
+                    arg0: *mut u8,
+                ) {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    T::block(
+                        unsafe { PollableBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_poll_cabi<T: Guest>(
+                    arg0: *mut u8,
+                    arg1: usize,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let base1 = arg0;
+                    let len1 = arg1;
+                    let mut result1 = _rt::Vec::with_capacity(len1);
+                    for i in 0..len1 {
+                        let base = base1.add(i * 4);
+                        let e1 = {
+                            let l0 = *base.add(0).cast::<i32>();
+                            unsafe { PollableBorrow::lift(l0 as u32 as usize) }
+                        };
+                        result1.push(e1);
+                    }
+                    _rt::cabi_dealloc(base1, len1 * 4, 4);
+                    let result2 = T::poll(result1);
+                    let ptr3 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    let vec4 = (result2).into_boxed_slice();
+                    let ptr4 = vec4.as_ptr().cast::<u8>();
+                    let len4 = vec4.len();
+                    ::core::mem::forget(vec4);
+                    *ptr3.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len4;
+                    *ptr3.add(0).cast::<*mut u8>() = ptr4.cast_mut();
+                    ptr3
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_poll<T: Guest>(arg0: *mut u8) {
+                    let l0 = *arg0.add(0).cast::<*mut u8>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let base2 = l0;
+                    let len2 = l1;
+                    _rt::cabi_dealloc(base2, len2 * 4, 4);
+                }
+                pub trait Guest {
+                    type Pollable: GuestPollable;
+                    /// Poll for completion on a set of pollables.
+                    ///
+                    /// This function takes a list of pollables, which identify I/O sources of
+                    /// interest, and waits until one or more of the events is ready for I/O.
+                    ///
+                    /// The result `list<u32>` contains one or more indices of handles in the
+                    /// argument list that is ready for I/O.
+                    ///
+                    /// This function traps if either:
+                    /// - the list is empty, or:
+                    /// - the list contains more elements than can be indexed with a `u32` value.
+                    ///
+                    /// A timeout can be implemented by adding a pollable from the
+                    /// wasi-clocks API to the list.
+                    ///
+                    /// This function does not return a `result`; polling in itself does not
+                    /// do any I/O so it doesn't fail. If any of the I/O sources identified by
+                    /// the pollables has an error, it is indicated by marking the source as
+                    /// being ready for I/O.
+                    fn poll(in_: _rt::Vec<PollableBorrow<'_>>) -> _rt::Vec<u32>;
+                }
+                pub trait GuestPollable: 'static {
+                    #[doc(hidden)]
+                    unsafe fn _resource_new(val: *mut u8) -> u32
+                    where
+                        Self: Sized,
+                    {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let _ = val;
+                            unreachable!();
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(wasm_import_module = "[export]wasi:io/poll@0.2.12")]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-new]pollable"]
+                                fn new(_: *mut u8) -> u32;
+                            }
+                            unsafe { new(val) }
+                        }
+                    }
+                    #[doc(hidden)]
+                    fn _resource_rep(handle: u32) -> *mut u8
+                    where
+                        Self: Sized,
+                    {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let _ = handle;
+                            unreachable!();
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(wasm_import_module = "[export]wasi:io/poll@0.2.12")]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-rep]pollable"]
+                                fn rep(_: u32) -> *mut u8;
+                            }
+                            unsafe { rep(handle) }
+                        }
+                    }
+                    /// Return the readiness of a pollable. This function never blocks.
+                    ///
+                    /// Returns `true` when the pollable is ready, and `false` otherwise.
+                    fn ready(&self) -> bool;
+                    /// `block` returns immediately if the pollable is ready, and otherwise
+                    /// blocks until ready.
+                    ///
+                    /// This function is equivalent to calling `poll.poll` on a list
+                    /// containing only this pollable.
+                    fn block(&self) -> ();
+                }
+                #[doc(hidden)]
+                macro_rules! __export_wasi_io_poll_0_2_12_cabi {
+                    ($ty:ident with_types_in $($path_to_types:tt)*) => {
+                        const _ : () = { #[unsafe (export_name =
+                        "wasi:io/poll@0.2.12#[method]pollable.ready")] unsafe extern "C"
+                        fn export_method_pollable_ready(arg0 : * mut u8,) -> i32 { unsafe
+                        { $($path_to_types)*:: _export_method_pollable_ready_cabi::<<$ty
+                        as $($path_to_types)*:: Guest >::Pollable > (arg0) } } #[unsafe
+                        (export_name = "wasi:io/poll@0.2.12#[method]pollable.block")]
+                        unsafe extern "C" fn export_method_pollable_block(arg0 : * mut
+                        u8,) { unsafe { $($path_to_types)*::
+                        _export_method_pollable_block_cabi::<<$ty as $($path_to_types)*::
+                        Guest >::Pollable > (arg0) } } #[unsafe (export_name =
+                        "wasi:io/poll@0.2.12#poll")] unsafe extern "C" fn
+                        export_poll(arg0 : * mut u8, arg1 : usize,) -> * mut u8 { unsafe
+                        { $($path_to_types)*:: _export_poll_cabi::<$ty > (arg0, arg1) } }
+                        #[unsafe (export_name = "cabi_post_wasi:io/poll@0.2.12#poll")]
+                        unsafe extern "C" fn _post_return_poll(arg0 : * mut u8,) { unsafe
+                        { $($path_to_types)*:: __post_return_poll::<$ty > (arg0) } }
+                        const _ : () = { #[doc(hidden)] #[unsafe (export_name =
+                        "wasi:io/poll@0.2.12#[dtor]pollable")] #[allow(non_snake_case)]
+                        unsafe extern "C" fn dtor(rep : * mut u8) { unsafe {
+                        $($path_to_types)*:: Pollable::dtor::< <$ty as
+                        $($path_to_types)*:: Guest >::Pollable > (rep) } } }; };
+                    };
+                }
+                #[doc(hidden)]
+                pub(crate) use __export_wasi_io_poll_0_2_12_cabi;
+                #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                struct _RetArea(
+                    [::core::mem::MaybeUninit<
+                        u8,
+                    >; 2 * ::core::mem::size_of::<*const u8>()],
+                );
+                static mut _RET_AREA: _RetArea = _RetArea(
+                    [::core::mem::MaybeUninit::uninit(); 2
+                        * ::core::mem::size_of::<*const u8>()],
+                );
+            }
+            /// WASI I/O is an I/O abstraction API which is currently focused on providing
+            /// stream types.
+            ///
+            /// In the future, the component model is expected to add built-in stream types;
+            /// when it does, they are expected to subsume this API.
+            #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+            pub mod streams {
+                #[used]
+                #[doc(hidden)]
+                static __FORCE_SECTION_REF: fn() = super::super::super::super::__link_custom_section_describing_imports;
+                use super::super::super::super::_rt;
+                pub type Error = super::super::super::super::exports::wasi::io::error::Error;
+                pub type ErrorBorrow<'a> = super::super::super::super::exports::wasi::io::error::ErrorBorrow<
+                    'a,
+                >;
+                pub type Pollable = super::super::super::super::exports::wasi::io::poll::Pollable;
+                pub type PollableBorrow<'a> = super::super::super::super::exports::wasi::io::poll::PollableBorrow<
+                    'a,
+                >;
+                /// An error for input-stream and output-stream operations.
+                pub enum StreamError {
+                    /// The last operation (a write or flush) failed before completion.
+                    ///
+                    /// More information is available in the `error` payload.
+                    ///
+                    /// After this, the stream will be closed. All future operations return
+                    /// `stream-error::closed`.
+                    LastOperationFailed(Error),
+                    /// The stream is closed: no more input will be accepted by the
+                    /// stream. A closed output-stream will return this error on all
+                    /// future operations.
+                    Closed,
+                }
+                impl ::core::fmt::Debug for StreamError {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        match self {
+                            StreamError::LastOperationFailed(e) => {
+                                f.debug_tuple("StreamError::LastOperationFailed")
+                                    .field(e)
+                                    .finish()
+                            }
+                            StreamError::Closed => {
+                                f.debug_tuple("StreamError::Closed").finish()
+                            }
+                        }
+                    }
+                }
+                impl ::core::fmt::Display for StreamError {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        write!(f, "{:?}", self)
+                    }
+                }
+                impl std::error::Error for StreamError {}
+                /// An input bytestream.
+                ///
+                /// `input-stream`s are *non-blocking* to the extent practical on underlying
+                /// platforms. I/O operations always return promptly; if fewer bytes are
+                /// promptly available than requested, they return the number of bytes promptly
+                /// available, which could even be zero. To wait for data to be available,
+                /// use the `subscribe` function to obtain a `pollable` which can be polled
+                /// for using `wasi:io/poll`.
+                #[derive(Debug)]
+                #[repr(transparent)]
+                pub struct InputStream {
+                    handle: _rt::Resource<InputStream>,
+                }
+                type _InputStreamRep<T> = Option<T>;
+                impl InputStream {
+                    /// Creates a new resource from the specified representation.
+                    ///
+                    /// This function will create a new resource handle by moving `val` onto
+                    /// the heap and then passing that heap pointer to the component model to
+                    /// create a handle. The owned handle is then returned as `InputStream`.
+                    pub fn new<T: GuestInputStream>(val: T) -> Self {
+                        Self::type_guard::<T>();
+                        let val: _InputStreamRep<T> = Some(val);
+                        let ptr: *mut _InputStreamRep<T> = _rt::Box::into_raw(
+                            _rt::Box::new(val),
+                        );
+                        unsafe { Self::from_handle(T::_resource_new(ptr.cast())) }
+                    }
+                    /// Gets access to the underlying `T` which represents this resource.
+                    pub fn get<T: GuestInputStream>(&self) -> &T {
+                        let ptr = unsafe { &*self.as_ptr::<T>() };
+                        ptr.as_ref().unwrap()
+                    }
+                    /// Gets mutable access to the underlying `T` which represents this
+                    /// resource.
+                    pub fn get_mut<T: GuestInputStream>(&mut self) -> &mut T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.as_mut().unwrap()
+                    }
+                    /// Consumes this resource and returns the underlying `T`.
+                    pub fn into_inner<T: GuestInputStream>(self) -> T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.take().unwrap()
+                    }
+                    #[doc(hidden)]
+                    pub unsafe fn from_handle(handle: u32) -> Self {
+                        Self {
+                            handle: unsafe { _rt::Resource::from_handle(handle) },
+                        }
+                    }
+                    #[doc(hidden)]
+                    pub fn take_handle(&self) -> u32 {
+                        _rt::Resource::take_handle(&self.handle)
+                    }
+                    #[doc(hidden)]
+                    pub fn handle(&self) -> u32 {
+                        _rt::Resource::handle(&self.handle)
+                    }
+                    #[doc(hidden)]
+                    fn type_guard<T: 'static>() {
+                        use core::any::TypeId;
+                        static mut LAST_TYPE: Option<TypeId> = None;
+                        unsafe {
+                            assert!(! cfg!(target_feature = "atomics"));
+                            let id = TypeId::of::<T>();
+                            match LAST_TYPE {
+                                Some(ty) => {
+                                    assert!(
+                                        ty == id, "cannot use two types with this resource type"
+                                    )
+                                }
+                                None => LAST_TYPE = Some(id),
+                            }
+                        }
+                    }
+                    #[doc(hidden)]
+                    pub unsafe fn dtor<T: 'static>(handle: *mut u8) {
+                        Self::type_guard::<T>();
+                        let _ = unsafe {
+                            _rt::Box::from_raw(handle as *mut _InputStreamRep<T>)
+                        };
+                    }
+                    fn as_ptr<T: GuestInputStream>(&self) -> *mut _InputStreamRep<T> {
+                        InputStream::type_guard::<T>();
+                        T::_resource_rep(self.handle()).cast()
+                    }
+                }
+                /// A borrowed version of [`InputStream`] which represents a borrowed value
+                /// with the lifetime `'a`.
+                #[derive(Debug)]
+                #[repr(transparent)]
+                pub struct InputStreamBorrow<'a> {
+                    rep: *mut u8,
+                    _marker: core::marker::PhantomData<&'a InputStream>,
+                }
+                impl<'a> InputStreamBorrow<'a> {
+                    #[doc(hidden)]
+                    pub unsafe fn lift(rep: usize) -> Self {
+                        Self {
+                            rep: rep as *mut u8,
+                            _marker: core::marker::PhantomData,
+                        }
+                    }
+                    /// Gets access to the underlying `T` in this resource.
+                    pub fn get<T: GuestInputStream>(&self) -> &T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.as_ref().unwrap()
+                    }
+                    fn as_ptr<T: 'static>(&self) -> *mut _InputStreamRep<T> {
+                        InputStream::type_guard::<T>();
+                        self.rep.cast()
+                    }
+                }
+                unsafe impl _rt::WasmResource for InputStream {
+                    #[inline]
+                    unsafe fn drop(_handle: u32) {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unreachable!();
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]wasi:io/streams@0.2.12"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-drop]input-stream"]
+                                fn drop(_: u32);
+                            }
+                            unsafe { drop(_handle) };
+                        }
+                    }
+                }
+                /// An output bytestream.
+                ///
+                /// `output-stream`s are *non-blocking* to the extent practical on
+                /// underlying platforms. Except where specified otherwise, I/O operations also
+                /// always return promptly, after the number of bytes that can be written
+                /// promptly, which could even be zero. To wait for the stream to be ready to
+                /// accept data, the `subscribe` function to obtain a `pollable` which can be
+                /// polled for using `wasi:io/poll`.
+                ///
+                /// Dropping an `output-stream` while there's still an active write in
+                /// progress may result in the data being lost. Before dropping the stream,
+                /// be sure to fully flush your writes.
+                #[derive(Debug)]
+                #[repr(transparent)]
+                pub struct OutputStream {
+                    handle: _rt::Resource<OutputStream>,
+                }
+                type _OutputStreamRep<T> = Option<T>;
+                impl OutputStream {
+                    /// Creates a new resource from the specified representation.
+                    ///
+                    /// This function will create a new resource handle by moving `val` onto
+                    /// the heap and then passing that heap pointer to the component model to
+                    /// create a handle. The owned handle is then returned as `OutputStream`.
+                    pub fn new<T: GuestOutputStream>(val: T) -> Self {
+                        Self::type_guard::<T>();
+                        let val: _OutputStreamRep<T> = Some(val);
+                        let ptr: *mut _OutputStreamRep<T> = _rt::Box::into_raw(
+                            _rt::Box::new(val),
+                        );
+                        unsafe { Self::from_handle(T::_resource_new(ptr.cast())) }
+                    }
+                    /// Gets access to the underlying `T` which represents this resource.
+                    pub fn get<T: GuestOutputStream>(&self) -> &T {
+                        let ptr = unsafe { &*self.as_ptr::<T>() };
+                        ptr.as_ref().unwrap()
+                    }
+                    /// Gets mutable access to the underlying `T` which represents this
+                    /// resource.
+                    pub fn get_mut<T: GuestOutputStream>(&mut self) -> &mut T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.as_mut().unwrap()
+                    }
+                    /// Consumes this resource and returns the underlying `T`.
+                    pub fn into_inner<T: GuestOutputStream>(self) -> T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.take().unwrap()
+                    }
+                    #[doc(hidden)]
+                    pub unsafe fn from_handle(handle: u32) -> Self {
+                        Self {
+                            handle: unsafe { _rt::Resource::from_handle(handle) },
+                        }
+                    }
+                    #[doc(hidden)]
+                    pub fn take_handle(&self) -> u32 {
+                        _rt::Resource::take_handle(&self.handle)
+                    }
+                    #[doc(hidden)]
+                    pub fn handle(&self) -> u32 {
+                        _rt::Resource::handle(&self.handle)
+                    }
+                    #[doc(hidden)]
+                    fn type_guard<T: 'static>() {
+                        use core::any::TypeId;
+                        static mut LAST_TYPE: Option<TypeId> = None;
+                        unsafe {
+                            assert!(! cfg!(target_feature = "atomics"));
+                            let id = TypeId::of::<T>();
+                            match LAST_TYPE {
+                                Some(ty) => {
+                                    assert!(
+                                        ty == id, "cannot use two types with this resource type"
+                                    )
+                                }
+                                None => LAST_TYPE = Some(id),
+                            }
+                        }
+                    }
+                    #[doc(hidden)]
+                    pub unsafe fn dtor<T: 'static>(handle: *mut u8) {
+                        Self::type_guard::<T>();
+                        let _ = unsafe {
+                            _rt::Box::from_raw(handle as *mut _OutputStreamRep<T>)
+                        };
+                    }
+                    fn as_ptr<T: GuestOutputStream>(&self) -> *mut _OutputStreamRep<T> {
+                        OutputStream::type_guard::<T>();
+                        T::_resource_rep(self.handle()).cast()
+                    }
+                }
+                /// A borrowed version of [`OutputStream`] which represents a borrowed value
+                /// with the lifetime `'a`.
+                #[derive(Debug)]
+                #[repr(transparent)]
+                pub struct OutputStreamBorrow<'a> {
+                    rep: *mut u8,
+                    _marker: core::marker::PhantomData<&'a OutputStream>,
+                }
+                impl<'a> OutputStreamBorrow<'a> {
+                    #[doc(hidden)]
+                    pub unsafe fn lift(rep: usize) -> Self {
+                        Self {
+                            rep: rep as *mut u8,
+                            _marker: core::marker::PhantomData,
+                        }
+                    }
+                    /// Gets access to the underlying `T` in this resource.
+                    pub fn get<T: GuestOutputStream>(&self) -> &T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.as_ref().unwrap()
+                    }
+                    fn as_ptr<T: 'static>(&self) -> *mut _OutputStreamRep<T> {
+                        OutputStream::type_guard::<T>();
+                        self.rep.cast()
+                    }
+                }
+                unsafe impl _rt::WasmResource for OutputStream {
+                    #[inline]
+                    unsafe fn drop(_handle: u32) {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unreachable!();
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]wasi:io/streams@0.2.12"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-drop]output-stream"]
+                                fn drop(_: u32);
+                            }
+                            unsafe { drop(_handle) };
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_input_stream_read_cabi<T: GuestInputStream>(
+                    arg0: *mut u8,
+                    arg1: i64,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::read(
+                        unsafe { InputStreamBorrow::lift(arg0 as u32 as usize) }.get(),
+                        arg1 as u64,
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
+                        Ok(e) => {
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+                            let vec2 = (e).into_boxed_slice();
+                            let ptr2 = vec2.as_ptr().cast::<u8>();
+                            let len2 = vec2.len();
+                            ::core::mem::forget(vec2);
+                            *ptr1
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len2;
+                            *ptr1
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr2.cast_mut();
+                        }
+                        Err(e) => {
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                StreamError::LastOperationFailed(e) => {
+                                    *ptr1
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                    *ptr1
+                                        .add(4 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<i32>() = (e).take_handle() as i32;
+                                }
+                                StreamError::Closed => {
+                                    *ptr1
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                }
+                            }
+                        }
+                    };
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_input_stream_read<
+                    T: GuestInputStream,
+                >(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {
+                            let l1 = *arg0
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l2 = *arg0
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let base3 = l1;
+                            let len3 = l2;
+                            _rt::cabi_dealloc(base3, len3 * 1, 1);
+                        }
+                        _ => {}
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_input_stream_blocking_read_cabi<
+                    T: GuestInputStream,
+                >(arg0: *mut u8, arg1: i64) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::blocking_read(
+                        unsafe { InputStreamBorrow::lift(arg0 as u32 as usize) }.get(),
+                        arg1 as u64,
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
+                        Ok(e) => {
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+                            let vec2 = (e).into_boxed_slice();
+                            let ptr2 = vec2.as_ptr().cast::<u8>();
+                            let len2 = vec2.len();
+                            ::core::mem::forget(vec2);
+                            *ptr1
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len2;
+                            *ptr1
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr2.cast_mut();
+                        }
+                        Err(e) => {
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                StreamError::LastOperationFailed(e) => {
+                                    *ptr1
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                    *ptr1
+                                        .add(4 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<i32>() = (e).take_handle() as i32;
+                                }
+                                StreamError::Closed => {
+                                    *ptr1
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                }
+                            }
+                        }
+                    };
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_input_stream_blocking_read<
+                    T: GuestInputStream,
+                >(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {
+                            let l1 = *arg0
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l2 = *arg0
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let base3 = l1;
+                            let len3 = l2;
+                            _rt::cabi_dealloc(base3, len3 * 1, 1);
+                        }
+                        _ => {}
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_input_stream_skip_cabi<T: GuestInputStream>(
+                    arg0: *mut u8,
+                    arg1: i64,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::skip(
+                        unsafe { InputStreamBorrow::lift(arg0 as u32 as usize) }.get(),
+                        arg1 as u64,
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
+                        Ok(e) => {
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+                            *ptr1.add(8).cast::<i64>() = _rt::as_i64(e);
+                        }
+                        Err(e) => {
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                StreamError::LastOperationFailed(e) => {
+                                    *ptr1.add(8).cast::<u8>() = (0i32) as u8;
+                                    *ptr1.add(12).cast::<i32>() = (e).take_handle() as i32;
+                                }
+                                StreamError::Closed => {
+                                    *ptr1.add(8).cast::<u8>() = (1i32) as u8;
+                                }
+                            }
+                        }
+                    };
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_input_stream_blocking_skip_cabi<
+                    T: GuestInputStream,
+                >(arg0: *mut u8, arg1: i64) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::blocking_skip(
+                        unsafe { InputStreamBorrow::lift(arg0 as u32 as usize) }.get(),
+                        arg1 as u64,
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
+                        Ok(e) => {
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+                            *ptr1.add(8).cast::<i64>() = _rt::as_i64(e);
+                        }
+                        Err(e) => {
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                StreamError::LastOperationFailed(e) => {
+                                    *ptr1.add(8).cast::<u8>() = (0i32) as u8;
+                                    *ptr1.add(12).cast::<i32>() = (e).take_handle() as i32;
+                                }
+                                StreamError::Closed => {
+                                    *ptr1.add(8).cast::<u8>() = (1i32) as u8;
+                                }
+                            }
+                        }
+                    };
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_input_stream_subscribe_cabi<
+                    T: GuestInputStream,
+                >(arg0: *mut u8) -> i32 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::subscribe(
+                        unsafe { InputStreamBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                    (result0).take_handle() as i32
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_output_stream_check_write_cabi<
+                    T: GuestOutputStream,
+                >(arg0: *mut u8) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::check_write(
+                        unsafe { OutputStreamBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
+                        Ok(e) => {
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+                            *ptr1.add(8).cast::<i64>() = _rt::as_i64(e);
+                        }
+                        Err(e) => {
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                StreamError::LastOperationFailed(e) => {
+                                    *ptr1.add(8).cast::<u8>() = (0i32) as u8;
+                                    *ptr1.add(12).cast::<i32>() = (e).take_handle() as i32;
+                                }
+                                StreamError::Closed => {
+                                    *ptr1.add(8).cast::<u8>() = (1i32) as u8;
+                                }
+                            }
+                        }
+                    };
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_output_stream_write_cabi<
+                    T: GuestOutputStream,
+                >(arg0: *mut u8, arg1: *mut u8, arg2: usize) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let len0 = arg2;
+                    let result1 = T::write(
+                        unsafe { OutputStreamBorrow::lift(arg0 as u32 as usize) }.get(),
+                        _rt::Vec::from_raw_parts(arg1.cast(), len0, len0),
+                    );
+                    let ptr2 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result1 {
+                        Ok(_) => {
+                            *ptr2.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                        Err(e) => {
+                            *ptr2.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                StreamError::LastOperationFailed(e) => {
+                                    *ptr2.add(4).cast::<u8>() = (0i32) as u8;
+                                    *ptr2.add(8).cast::<i32>() = (e).take_handle() as i32;
+                                }
+                                StreamError::Closed => {
+                                    *ptr2.add(4).cast::<u8>() = (1i32) as u8;
+                                }
+                            }
+                        }
+                    };
+                    ptr2
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_output_stream_blocking_write_and_flush_cabi<
+                    T: GuestOutputStream,
+                >(arg0: *mut u8, arg1: *mut u8, arg2: usize) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let len0 = arg2;
+                    let result1 = T::blocking_write_and_flush(
+                        unsafe { OutputStreamBorrow::lift(arg0 as u32 as usize) }.get(),
+                        _rt::Vec::from_raw_parts(arg1.cast(), len0, len0),
+                    );
+                    let ptr2 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result1 {
+                        Ok(_) => {
+                            *ptr2.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                        Err(e) => {
+                            *ptr2.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                StreamError::LastOperationFailed(e) => {
+                                    *ptr2.add(4).cast::<u8>() = (0i32) as u8;
+                                    *ptr2.add(8).cast::<i32>() = (e).take_handle() as i32;
+                                }
+                                StreamError::Closed => {
+                                    *ptr2.add(4).cast::<u8>() = (1i32) as u8;
+                                }
+                            }
+                        }
+                    };
+                    ptr2
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_output_stream_flush_cabi<
+                    T: GuestOutputStream,
+                >(arg0: *mut u8) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::flush(
+                        unsafe { OutputStreamBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
+                        Ok(_) => {
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                        Err(e) => {
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                StreamError::LastOperationFailed(e) => {
+                                    *ptr1.add(4).cast::<u8>() = (0i32) as u8;
+                                    *ptr1.add(8).cast::<i32>() = (e).take_handle() as i32;
+                                }
+                                StreamError::Closed => {
+                                    *ptr1.add(4).cast::<u8>() = (1i32) as u8;
+                                }
+                            }
+                        }
+                    };
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_output_stream_blocking_flush_cabi<
+                    T: GuestOutputStream,
+                >(arg0: *mut u8) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::blocking_flush(
+                        unsafe { OutputStreamBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
+                        Ok(_) => {
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                        Err(e) => {
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                StreamError::LastOperationFailed(e) => {
+                                    *ptr1.add(4).cast::<u8>() = (0i32) as u8;
+                                    *ptr1.add(8).cast::<i32>() = (e).take_handle() as i32;
+                                }
+                                StreamError::Closed => {
+                                    *ptr1.add(4).cast::<u8>() = (1i32) as u8;
+                                }
+                            }
+                        }
+                    };
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_output_stream_subscribe_cabi<
+                    T: GuestOutputStream,
+                >(arg0: *mut u8) -> i32 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::subscribe(
+                        unsafe { OutputStreamBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                    (result0).take_handle() as i32
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_output_stream_write_zeroes_cabi<
+                    T: GuestOutputStream,
+                >(arg0: *mut u8, arg1: i64) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::write_zeroes(
+                        unsafe { OutputStreamBorrow::lift(arg0 as u32 as usize) }.get(),
+                        arg1 as u64,
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
+                        Ok(_) => {
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                        Err(e) => {
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                StreamError::LastOperationFailed(e) => {
+                                    *ptr1.add(4).cast::<u8>() = (0i32) as u8;
+                                    *ptr1.add(8).cast::<i32>() = (e).take_handle() as i32;
+                                }
+                                StreamError::Closed => {
+                                    *ptr1.add(4).cast::<u8>() = (1i32) as u8;
+                                }
+                            }
+                        }
+                    };
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_output_stream_blocking_write_zeroes_and_flush_cabi<
+                    T: GuestOutputStream,
+                >(arg0: *mut u8, arg1: i64) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::blocking_write_zeroes_and_flush(
+                        unsafe { OutputStreamBorrow::lift(arg0 as u32 as usize) }.get(),
+                        arg1 as u64,
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
+                        Ok(_) => {
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                        Err(e) => {
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                StreamError::LastOperationFailed(e) => {
+                                    *ptr1.add(4).cast::<u8>() = (0i32) as u8;
+                                    *ptr1.add(8).cast::<i32>() = (e).take_handle() as i32;
+                                }
+                                StreamError::Closed => {
+                                    *ptr1.add(4).cast::<u8>() = (1i32) as u8;
+                                }
+                            }
+                        }
+                    };
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_output_stream_splice_cabi<
+                    T: GuestOutputStream,
+                >(arg0: *mut u8, arg1: i32, arg2: i64) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::splice(
+                        unsafe { OutputStreamBorrow::lift(arg0 as u32 as usize) }.get(),
+                        unsafe { InputStreamBorrow::lift(arg1 as u32 as usize) },
+                        arg2 as u64,
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
+                        Ok(e) => {
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+                            *ptr1.add(8).cast::<i64>() = _rt::as_i64(e);
+                        }
+                        Err(e) => {
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                StreamError::LastOperationFailed(e) => {
+                                    *ptr1.add(8).cast::<u8>() = (0i32) as u8;
+                                    *ptr1.add(12).cast::<i32>() = (e).take_handle() as i32;
+                                }
+                                StreamError::Closed => {
+                                    *ptr1.add(8).cast::<u8>() = (1i32) as u8;
+                                }
+                            }
+                        }
+                    };
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_output_stream_blocking_splice_cabi<
+                    T: GuestOutputStream,
+                >(arg0: *mut u8, arg1: i32, arg2: i64) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::blocking_splice(
+                        unsafe { OutputStreamBorrow::lift(arg0 as u32 as usize) }.get(),
+                        unsafe { InputStreamBorrow::lift(arg1 as u32 as usize) },
+                        arg2 as u64,
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
+                        Ok(e) => {
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+                            *ptr1.add(8).cast::<i64>() = _rt::as_i64(e);
+                        }
+                        Err(e) => {
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                StreamError::LastOperationFailed(e) => {
+                                    *ptr1.add(8).cast::<u8>() = (0i32) as u8;
+                                    *ptr1.add(12).cast::<i32>() = (e).take_handle() as i32;
+                                }
+                                StreamError::Closed => {
+                                    *ptr1.add(8).cast::<u8>() = (1i32) as u8;
+                                }
+                            }
+                        }
+                    };
+                    ptr1
+                }
+                pub trait Guest {
+                    type InputStream: GuestInputStream;
+                    type OutputStream: GuestOutputStream;
+                }
+                pub trait GuestInputStream: 'static {
+                    #[doc(hidden)]
+                    unsafe fn _resource_new(val: *mut u8) -> u32
+                    where
+                        Self: Sized,
+                    {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let _ = val;
+                            unreachable!();
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]wasi:io/streams@0.2.12"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-new]input-stream"]
+                                fn new(_: *mut u8) -> u32;
+                            }
+                            unsafe { new(val) }
+                        }
+                    }
+                    #[doc(hidden)]
+                    fn _resource_rep(handle: u32) -> *mut u8
+                    where
+                        Self: Sized,
+                    {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let _ = handle;
+                            unreachable!();
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]wasi:io/streams@0.2.12"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-rep]input-stream"]
+                                fn rep(_: u32) -> *mut u8;
+                            }
+                            unsafe { rep(handle) }
+                        }
+                    }
+                    /// Perform a non-blocking read from the stream.
+                    ///
+                    /// When the source of a `read` is binary data, the bytes from the source
+                    /// are returned verbatim. When the source of a `read` is known to the
+                    /// implementation to be text, bytes containing the UTF-8 encoding of the
+                    /// text are returned.
+                    ///
+                    /// This function returns a list of bytes containing the read data,
+                    /// when successful. The returned list will contain up to `len` bytes;
+                    /// it may return fewer than requested, but not more. The list is
+                    /// empty when no bytes are available for reading at this time. The
+                    /// pollable given by `subscribe` will be ready when more bytes are
+                    /// available.
+                    ///
+                    /// This function fails with a `stream-error` when the operation
+                    /// encounters an error, giving `last-operation-failed`, or when the
+                    /// stream is closed, giving `closed`.
+                    ///
+                    /// When the caller gives a `len` of 0, it represents a request to
+                    /// read 0 bytes. If the stream is still open, this call should
+                    /// succeed and return an empty list, or otherwise fail with `closed`.
+                    ///
+                    /// The `len` parameter is a `u64`, which could represent a list of u8 which
+                    /// is not possible to allocate in wasm32, or not desirable to allocate as
+                    /// as a return value by the callee. The callee may return a list of bytes
+                    /// less than `len` in size while more bytes are available for reading.
+                    fn read(&self, len: u64) -> Result<_rt::Vec<u8>, StreamError>;
+                    /// Read bytes from a stream, after blocking until at least one byte can
+                    /// be read. Except for blocking, behavior is identical to `read`.
+                    fn blocking_read(
+                        &self,
+                        len: u64,
+                    ) -> Result<_rt::Vec<u8>, StreamError>;
+                    /// Skip bytes from a stream. Returns number of bytes skipped.
+                    ///
+                    /// Behaves identical to `read`, except instead of returning a list
+                    /// of bytes, returns the number of bytes consumed from the stream.
+                    fn skip(&self, len: u64) -> Result<u64, StreamError>;
+                    /// Skip bytes from a stream, after blocking until at least one byte
+                    /// can be skipped. Except for blocking behavior, identical to `skip`.
+                    fn blocking_skip(&self, len: u64) -> Result<u64, StreamError>;
+                    /// Create a `pollable` which will resolve once either the specified stream
+                    /// has bytes available to read or the other end of the stream has been
+                    /// closed.
+                    /// The created `pollable` is a child resource of the `input-stream`.
+                    /// Implementations may trap if the `input-stream` is dropped before
+                    /// all derived `pollable`s created with this function are dropped.
+                    fn subscribe(&self) -> Pollable;
+                }
+                pub trait GuestOutputStream: 'static {
+                    #[doc(hidden)]
+                    unsafe fn _resource_new(val: *mut u8) -> u32
+                    where
+                        Self: Sized,
+                    {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let _ = val;
+                            unreachable!();
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]wasi:io/streams@0.2.12"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-new]output-stream"]
+                                fn new(_: *mut u8) -> u32;
+                            }
+                            unsafe { new(val) }
+                        }
+                    }
+                    #[doc(hidden)]
+                    fn _resource_rep(handle: u32) -> *mut u8
+                    where
+                        Self: Sized,
+                    {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let _ = handle;
+                            unreachable!();
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]wasi:io/streams@0.2.12"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-rep]output-stream"]
+                                fn rep(_: u32) -> *mut u8;
+                            }
+                            unsafe { rep(handle) }
+                        }
+                    }
+                    /// Check readiness for writing. This function never blocks.
+                    ///
+                    /// Returns the number of bytes permitted for the next call to `write`,
+                    /// or an error. Calling `write` with more bytes than this function has
+                    /// permitted will trap.
+                    ///
+                    /// When this function returns 0 bytes, the `subscribe` pollable will
+                    /// become ready when this function will report at least 1 byte, or an
+                    /// error.
+                    fn check_write(&self) -> Result<u64, StreamError>;
+                    /// Perform a write. This function never blocks.
+                    ///
+                    /// When the destination of a `write` is binary data, the bytes from
+                    /// `contents` are written verbatim. When the destination of a `write` is
+                    /// known to the implementation to be text, the bytes of `contents` are
+                    /// transcoded from UTF-8 into the encoding of the destination and then
+                    /// written.
+                    ///
+                    /// Precondition: check-write gave permit of Ok(n) and contents has a
+                    /// length of less than or equal to n. Otherwise, this function will trap.
+                    ///
+                    /// returns Err(closed) without writing if the stream has closed since
+                    /// the last call to check-write provided a permit.
+                    fn write(&self, contents: _rt::Vec<u8>) -> Result<(), StreamError>;
+                    /// Perform a write of up to 4096 bytes, and then flush the stream. Block
+                    /// until all of these operations are complete, or an error occurs.
+                    ///
+                    /// Returns success when all of the contents written are successfully
+                    /// flushed to output. If an error occurs at any point before all
+                    /// contents are successfully flushed, that error is returned as soon as
+                    /// possible. If writing and flushing the complete contents causes the
+                    /// stream to become closed, this call should return success, and
+                    /// subsequent calls to check-write or other interfaces should return
+                    /// stream-error::closed.
+                    fn blocking_write_and_flush(
+                        &self,
+                        contents: _rt::Vec<u8>,
+                    ) -> Result<(), StreamError>;
+                    /// Request to flush buffered output. This function never blocks.
+                    ///
+                    /// This tells the output-stream that the caller intends any buffered
+                    /// output to be flushed. the output which is expected to be flushed
+                    /// is all that has been passed to `write` prior to this call.
+                    ///
+                    /// Upon calling this function, the `output-stream` will not accept any
+                    /// writes (`check-write` will return `ok(0)`) until the flush has
+                    /// completed. The `subscribe` pollable will become ready when the
+                    /// flush has completed and the stream can accept more writes.
+                    fn flush(&self) -> Result<(), StreamError>;
+                    /// Request to flush buffered output, and block until flush completes
+                    /// and stream is ready for writing again.
+                    fn blocking_flush(&self) -> Result<(), StreamError>;
+                    /// Create a `pollable` which will resolve once the output-stream
+                    /// is ready for more writing, or an error has occurred. When this
+                    /// pollable is ready, `check-write` will return `ok(n)` with n>0, or an
+                    /// error.
+                    ///
+                    /// If the stream is closed, this pollable is always ready immediately.
+                    ///
+                    /// The created `pollable` is a child resource of the `output-stream`.
+                    /// Implementations may trap if the `output-stream` is dropped before
+                    /// all derived `pollable`s created with this function are dropped.
+                    fn subscribe(&self) -> Pollable;
+                    /// Write zeroes to a stream.
+                    ///
+                    /// This should be used precisely like `write` with the exact same
+                    /// preconditions (must use check-write first), but instead of
+                    /// passing a list of bytes, you simply pass the number of zero-bytes
+                    /// that should be written.
+                    fn write_zeroes(&self, len: u64) -> Result<(), StreamError>;
+                    /// Perform a write of up to 4096 zeroes, and then flush the stream.
+                    /// Block until all of these operations are complete, or an error
+                    /// occurs.
+                    ///
+                    /// Functionality is equivelant to `blocking-write-and-flush` with
+                    /// contents given as a list of len containing only zeroes.
+                    fn blocking_write_zeroes_and_flush(
+                        &self,
+                        len: u64,
+                    ) -> Result<(), StreamError>;
+                    /// Read from one stream and write to another.
+                    ///
+                    /// The behavior of splice is equivalent to:
+                    /// 1. calling `check-write` on the `output-stream`
+                    /// 2. calling `read` on the `input-stream` with the smaller of the
+                    /// `check-write` permitted length and the `len` provided to `splice`
+                    /// 3. calling `write` on the `output-stream` with that read data.
+                    ///
+                    /// Any error reported by the call to `check-write`, `read`, or
+                    /// `write` ends the splice and reports that error.
+                    ///
+                    /// This function returns the number of bytes transferred; it may be less
+                    /// than `len`.
+                    fn splice(
+                        &self,
+                        src: InputStreamBorrow<'_>,
+                        len: u64,
+                    ) -> Result<u64, StreamError>;
+                    /// Read from one stream and write to another, with blocking.
+                    ///
+                    /// This is similar to `splice`, except that it blocks until the
+                    /// `output-stream` is ready for writing, and the `input-stream`
+                    /// is ready for reading, before performing the `splice`.
+                    fn blocking_splice(
+                        &self,
+                        src: InputStreamBorrow<'_>,
+                        len: u64,
+                    ) -> Result<u64, StreamError>;
+                }
+                #[doc(hidden)]
+                macro_rules! __export_wasi_io_streams_0_2_12_cabi {
+                    ($ty:ident with_types_in $($path_to_types:tt)*) => {
+                        const _ : () = { #[unsafe (export_name =
+                        "wasi:io/streams@0.2.12#[method]input-stream.read")] unsafe
+                        extern "C" fn export_method_input_stream_read(arg0 : * mut u8,
+                        arg1 : i64,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_input_stream_read_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::InputStream > (arg0, arg1) } }
+                        #[unsafe (export_name =
+                        "cabi_post_wasi:io/streams@0.2.12#[method]input-stream.read")]
+                        unsafe extern "C" fn _post_return_method_input_stream_read(arg0 :
+                        * mut u8,) { unsafe { $($path_to_types)*::
+                        __post_return_method_input_stream_read::<<$ty as
+                        $($path_to_types)*:: Guest >::InputStream > (arg0) } } #[unsafe
+                        (export_name =
+                        "wasi:io/streams@0.2.12#[method]input-stream.blocking-read")]
+                        unsafe extern "C" fn
+                        export_method_input_stream_blocking_read(arg0 : * mut u8, arg1 :
+                        i64,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_input_stream_blocking_read_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::InputStream > (arg0, arg1) } }
+                        #[unsafe (export_name =
+                        "cabi_post_wasi:io/streams@0.2.12#[method]input-stream.blocking-read")]
+                        unsafe extern "C" fn
+                        _post_return_method_input_stream_blocking_read(arg0 : * mut u8,)
+                        { unsafe { $($path_to_types)*::
+                        __post_return_method_input_stream_blocking_read::<<$ty as
+                        $($path_to_types)*:: Guest >::InputStream > (arg0) } } #[unsafe
+                        (export_name =
+                        "wasi:io/streams@0.2.12#[method]input-stream.skip")] unsafe
+                        extern "C" fn export_method_input_stream_skip(arg0 : * mut u8,
+                        arg1 : i64,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_input_stream_skip_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::InputStream > (arg0, arg1) } }
+                        #[unsafe (export_name =
+                        "wasi:io/streams@0.2.12#[method]input-stream.blocking-skip")]
+                        unsafe extern "C" fn
+                        export_method_input_stream_blocking_skip(arg0 : * mut u8, arg1 :
+                        i64,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_input_stream_blocking_skip_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::InputStream > (arg0, arg1) } }
+                        #[unsafe (export_name =
+                        "wasi:io/streams@0.2.12#[method]input-stream.subscribe")] unsafe
+                        extern "C" fn export_method_input_stream_subscribe(arg0 : * mut
+                        u8,) -> i32 { unsafe { $($path_to_types)*::
+                        _export_method_input_stream_subscribe_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::InputStream > (arg0) } } #[unsafe
+                        (export_name =
+                        "wasi:io/streams@0.2.12#[method]output-stream.check-write")]
+                        unsafe extern "C" fn export_method_output_stream_check_write(arg0
+                        : * mut u8,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_output_stream_check_write_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::OutputStream > (arg0) } } #[unsafe
+                        (export_name =
+                        "wasi:io/streams@0.2.12#[method]output-stream.write")] unsafe
+                        extern "C" fn export_method_output_stream_write(arg0 : * mut u8,
+                        arg1 : * mut u8, arg2 : usize,) -> * mut u8 { unsafe {
+                        $($path_to_types)*::
+                        _export_method_output_stream_write_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::OutputStream > (arg0, arg1, arg2) }
+                        } #[unsafe (export_name =
+                        "wasi:io/streams@0.2.12#[method]output-stream.blocking-write-and-flush")]
+                        unsafe extern "C" fn
+                        export_method_output_stream_blocking_write_and_flush(arg0 : * mut
+                        u8, arg1 : * mut u8, arg2 : usize,) -> * mut u8 { unsafe {
+                        $($path_to_types)*::
+                        _export_method_output_stream_blocking_write_and_flush_cabi::<<$ty
+                        as $($path_to_types)*:: Guest >::OutputStream > (arg0, arg1,
+                        arg2) } } #[unsafe (export_name =
+                        "wasi:io/streams@0.2.12#[method]output-stream.flush")] unsafe
+                        extern "C" fn export_method_output_stream_flush(arg0 : * mut u8,)
+                        -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_output_stream_flush_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::OutputStream > (arg0) } } #[unsafe
+                        (export_name =
+                        "wasi:io/streams@0.2.12#[method]output-stream.blocking-flush")]
+                        unsafe extern "C" fn
+                        export_method_output_stream_blocking_flush(arg0 : * mut u8,) -> *
+                        mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_output_stream_blocking_flush_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::OutputStream > (arg0) } } #[unsafe
+                        (export_name =
+                        "wasi:io/streams@0.2.12#[method]output-stream.subscribe")] unsafe
+                        extern "C" fn export_method_output_stream_subscribe(arg0 : * mut
+                        u8,) -> i32 { unsafe { $($path_to_types)*::
+                        _export_method_output_stream_subscribe_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::OutputStream > (arg0) } } #[unsafe
+                        (export_name =
+                        "wasi:io/streams@0.2.12#[method]output-stream.write-zeroes")]
+                        unsafe extern "C" fn
+                        export_method_output_stream_write_zeroes(arg0 : * mut u8, arg1 :
+                        i64,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_output_stream_write_zeroes_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::OutputStream > (arg0, arg1) } }
+                        #[unsafe (export_name =
+                        "wasi:io/streams@0.2.12#[method]output-stream.blocking-write-zeroes-and-flush")]
+                        unsafe extern "C" fn
+                        export_method_output_stream_blocking_write_zeroes_and_flush(arg0
+                        : * mut u8, arg1 : i64,) -> * mut u8 { unsafe {
+                        $($path_to_types)*::
+                        _export_method_output_stream_blocking_write_zeroes_and_flush_cabi::<<$ty
+                        as $($path_to_types)*:: Guest >::OutputStream > (arg0, arg1) } }
+                        #[unsafe (export_name =
+                        "wasi:io/streams@0.2.12#[method]output-stream.splice")] unsafe
+                        extern "C" fn export_method_output_stream_splice(arg0 : * mut u8,
+                        arg1 : i32, arg2 : i64,) -> * mut u8 { unsafe {
+                        $($path_to_types)*::
+                        _export_method_output_stream_splice_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::OutputStream > (arg0, arg1, arg2) }
+                        } #[unsafe (export_name =
+                        "wasi:io/streams@0.2.12#[method]output-stream.blocking-splice")]
+                        unsafe extern "C" fn
+                        export_method_output_stream_blocking_splice(arg0 : * mut u8, arg1
+                        : i32, arg2 : i64,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_output_stream_blocking_splice_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::OutputStream > (arg0, arg1, arg2) }
+                        } const _ : () = { #[doc(hidden)] #[unsafe (export_name =
+                        "wasi:io/streams@0.2.12#[dtor]input-stream")]
+                        #[allow(non_snake_case)] unsafe extern "C" fn dtor(rep : * mut
+                        u8) { unsafe { $($path_to_types)*:: InputStream::dtor::< <$ty as
+                        $($path_to_types)*:: Guest >::InputStream > (rep) } } }; const _
+                        : () = { #[doc(hidden)] #[unsafe (export_name =
+                        "wasi:io/streams@0.2.12#[dtor]output-stream")]
+                        #[allow(non_snake_case)] unsafe extern "C" fn dtor(rep : * mut
+                        u8) { unsafe { $($path_to_types)*:: OutputStream::dtor::< <$ty as
+                        $($path_to_types)*:: Guest >::OutputStream > (rep) } } }; };
+                    };
+                }
+                #[doc(hidden)]
+                pub(crate) use __export_wasi_io_streams_0_2_12_cabi;
+                #[repr(align(8))]
+                struct _RetArea(
+                    [::core::mem::MaybeUninit<
+                        u8,
+                    >; 8 + 2 * ::core::mem::size_of::<*const u8>()],
+                );
+                static mut _RET_AREA: _RetArea = _RetArea(
+                    [::core::mem::MaybeUninit::uninit(); 8
+                        + 2 * ::core::mem::size_of::<*const u8>()],
+                );
+            }
+        }
     }
 }
 #[rustfmt::skip]
@@ -6590,6 +6907,11 @@ mod _rt {
         let layout = alloc::Layout::from_size_align_unchecked(size, align);
         alloc::dealloc(ptr, layout);
     }
+    #[cfg(target_arch = "wasm32")]
+    pub fn run_ctors_once() {
+        wit_bindgen_rt::run_ctors_once();
+    }
+    pub use alloc_crate::alloc;
     use core::fmt;
     use core::marker;
     use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -6663,22 +6985,6 @@ mod _rt {
                 }
             }
         }
-    }
-    pub unsafe fn bool_lift(val: u8) -> bool {
-        if cfg!(debug_assertions) {
-            match val {
-                0 => false,
-                1 => true,
-                _ => panic!("invalid bool discriminant"),
-            }
-        } else {
-            val != 0
-        }
-    }
-    pub use alloc_crate::alloc;
-    #[cfg(target_arch = "wasm32")]
-    pub fn run_ctors_once() {
-        wit_bindgen_rt::run_ctors_once();
     }
     pub use alloc_crate::boxed::Box;
     pub fn as_i32<T: AsI32>(t: T) -> i32 {
@@ -6767,6 +7073,13 @@ macro_rules! __export_zerofs_component_impl {
     ($ty:ident with_types_in $($path_to_types_root:tt)*) => {
         $($path_to_types_root)*:: __export_world_zerofs_component_cabi!($ty with_types_in
         $($path_to_types_root)*); $($path_to_types_root)*::
+        exports::wasi::io::error::__export_wasi_io_error_0_2_12_cabi!($ty with_types_in
+        $($path_to_types_root)*:: exports::wasi::io::error); $($path_to_types_root)*::
+        exports::wasi::io::poll::__export_wasi_io_poll_0_2_12_cabi!($ty with_types_in
+        $($path_to_types_root)*:: exports::wasi::io::poll); $($path_to_types_root)*::
+        exports::wasi::io::streams::__export_wasi_io_streams_0_2_12_cabi!($ty
+        with_types_in $($path_to_types_root)*:: exports::wasi::io::streams);
+        $($path_to_types_root)*::
         exports::wasi::filesystem::types::__export_wasi_filesystem_types_0_2_12_cabi!($ty
         with_types_in $($path_to_types_root)*:: exports::wasi::filesystem::types);
         $($path_to_types_root)*::
@@ -6797,39 +7110,39 @@ n-failed\x01s\0\x0cnot-modified\x01s\0\x0fnot-implemented\x01s\0\x05other\x01s\0
 ut\x01\x12\x01j\0\x01\x0a\x01@\x01\x04paths\0\x13\x04\0\x06delete\x01\x14\x01p\x02\
 \x01j\x01\x15\x01\x0a\x01@\x01\x06prefix\0\0\x16\x04\0\x0clist-objects\x01\x17\x01\
 @\x02\x06sources\x04dests\0\x13\x04\0\x04copy\x01\x18\x04\0\x12copy-if-not-exist\
-s\x01\x18\x03\0#zerofs:component/object-store@0.1.0\x05\0\x01B\x04\x04\0\x05erro\
-r\x03\x01\x01h\0\x01@\x01\x04self\x01\0s\x04\0\x1d[method]error.to-debug-string\x01\
-\x02\x03\0\x14wasi:io/error@0.2.12\x05\x01\x01B\x0a\x04\0\x08pollable\x03\x01\x01\
-h\0\x01@\x01\x04self\x01\0\x7f\x04\0\x16[method]pollable.ready\x01\x02\x01@\x01\x04\
-self\x01\x01\0\x04\0\x16[method]pollable.block\x01\x03\x01p\x01\x01py\x01@\x01\x02\
-in\x04\0\x05\x04\0\x04poll\x01\x06\x03\0\x13wasi:io/poll@0.2.12\x05\x02\x02\x03\0\
-\x01\x05error\x02\x03\0\x02\x08pollable\x01B(\x02\x03\x02\x01\x03\x04\0\x05error\
-\x03\0\0\x02\x03\x02\x01\x04\x04\0\x08pollable\x03\0\x02\x01i\x01\x01q\x02\x15la\
-st-operation-failed\x01\x04\0\x06closed\0\0\x04\0\x0cstream-error\x03\0\x05\x04\0\
-\x0cinput-stream\x03\x01\x04\0\x0doutput-stream\x03\x01\x01h\x07\x01p}\x01j\x01\x0a\
-\x01\x06\x01@\x02\x04self\x09\x03lenw\0\x0b\x04\0\x19[method]input-stream.read\x01\
-\x0c\x04\0\"[method]input-stream.blocking-read\x01\x0c\x01j\x01w\x01\x06\x01@\x02\
-\x04self\x09\x03lenw\0\x0d\x04\0\x19[method]input-stream.skip\x01\x0e\x04\0\"[me\
-thod]input-stream.blocking-skip\x01\x0e\x01i\x03\x01@\x01\x04self\x09\0\x0f\x04\0\
-\x1e[method]input-stream.subscribe\x01\x10\x01h\x08\x01@\x01\x04self\x11\0\x0d\x04\
-\0![method]output-stream.check-write\x01\x12\x01j\0\x01\x06\x01@\x02\x04self\x11\
-\x08contents\x0a\0\x13\x04\0\x1b[method]output-stream.write\x01\x14\x04\0.[metho\
-d]output-stream.blocking-write-and-flush\x01\x14\x01@\x01\x04self\x11\0\x13\x04\0\
-\x1b[method]output-stream.flush\x01\x15\x04\0$[method]output-stream.blocking-flu\
-sh\x01\x15\x01@\x01\x04self\x11\0\x0f\x04\0\x1f[method]output-stream.subscribe\x01\
-\x16\x01@\x02\x04self\x11\x03lenw\0\x13\x04\0\"[method]output-stream.write-zeroe\
-s\x01\x17\x04\05[method]output-stream.blocking-write-zeroes-and-flush\x01\x17\x01\
-@\x03\x04self\x11\x03src\x09\x03lenw\0\x0d\x04\0\x1c[method]output-stream.splice\
-\x01\x18\x04\0%[method]output-stream.blocking-splice\x01\x18\x03\0\x16wasi:io/st\
-reams@0.2.12\x05\x05\x01B\x05\x01r\x02\x07secondsw\x0bnanosecondsy\x04\0\x08date\
-time\x03\0\0\x01@\0\0\x01\x04\0\x03now\x01\x02\x04\0\x0aresolution\x01\x02\x03\0\
-\x1dwasi:clocks/wall-clock@0.2.12\x05\x06\x01@\0\0s\x04\0\x07version\x01\x07\x01\
-j\x01s\x01s\x01@\0\0\x08\x04\0\x0crun-selftest\x01\x09\x01j\0\x01s\x01@\0\0\x0a\x04\
-\0\x05mount\x01\x0b\x01@\x01\x04paths\0\x0a\x04\0\x08make-dir\x01\x0c\x01p}\x01@\
-\x02\x04paths\x04data\x0d\0\x0a\x04\0\x0awrite-file\x01\x0e\x01j\x01\x0d\x01s\x01\
-@\x01\x04paths\0\x0f\x04\0\x09read-file\x01\x10\x01ps\x01j\x01\x11\x01s\x01@\x01\
-\x04paths\0\x12\x04\0\x08list-dir\x01\x13\x02\x03\0\x03\x0cinput-stream\x02\x03\0\
-\x03\x0doutput-stream\x02\x03\0\x03\x05error\x02\x03\0\x04\x08datetime\x01Br\x02\
+s\x01\x18\x03\0#zerofs:component/object-store@0.1.0\x05\0\x01B\x05\x01r\x02\x07s\
+econdsw\x0bnanosecondsy\x04\0\x08datetime\x03\0\0\x01@\0\0\x01\x04\0\x03now\x01\x02\
+\x04\0\x0aresolution\x01\x02\x03\0\x1dwasi:clocks/wall-clock@0.2.12\x05\x01\x01@\
+\0\0s\x04\0\x07version\x01\x02\x01j\x01s\x01s\x01@\0\0\x03\x04\0\x0crun-selftest\
+\x01\x04\x01j\0\x01s\x01@\0\0\x05\x04\0\x05mount\x01\x06\x01@\x01\x04paths\0\x05\
+\x04\0\x08make-dir\x01\x07\x01p}\x01@\x02\x04paths\x04data\x08\0\x05\x04\0\x0awr\
+ite-file\x01\x09\x01j\x01\x08\x01s\x01@\x01\x04paths\0\x0a\x04\0\x09read-file\x01\
+\x0b\x01ps\x01j\x01\x0c\x01s\x01@\x01\x04paths\0\x0d\x04\0\x08list-dir\x01\x0e\x01\
+B\x04\x04\0\x05error\x03\x01\x01h\0\x01@\x01\x04self\x01\0s\x04\0\x1d[method]err\
+or.to-debug-string\x01\x02\x04\0\x14wasi:io/error@0.2.12\x05\x0f\x01B\x0a\x04\0\x08\
+pollable\x03\x01\x01h\0\x01@\x01\x04self\x01\0\x7f\x04\0\x16[method]pollable.rea\
+dy\x01\x02\x01@\x01\x04self\x01\x01\0\x04\0\x16[method]pollable.block\x01\x03\x01\
+p\x01\x01py\x01@\x01\x02in\x04\0\x05\x04\0\x04poll\x01\x06\x04\0\x13wasi:io/poll\
+@0.2.12\x05\x10\x02\x03\0\x02\x05error\x02\x03\0\x03\x08pollable\x01B(\x02\x03\x02\
+\x01\x11\x04\0\x05error\x03\0\0\x02\x03\x02\x01\x12\x04\0\x08pollable\x03\0\x02\x01\
+i\x01\x01q\x02\x15last-operation-failed\x01\x04\0\x06closed\0\0\x04\0\x0cstream-\
+error\x03\0\x05\x04\0\x0cinput-stream\x03\x01\x04\0\x0doutput-stream\x03\x01\x01\
+h\x07\x01p}\x01j\x01\x0a\x01\x06\x01@\x02\x04self\x09\x03lenw\0\x0b\x04\0\x19[me\
+thod]input-stream.read\x01\x0c\x04\0\"[method]input-stream.blocking-read\x01\x0c\
+\x01j\x01w\x01\x06\x01@\x02\x04self\x09\x03lenw\0\x0d\x04\0\x19[method]input-str\
+eam.skip\x01\x0e\x04\0\"[method]input-stream.blocking-skip\x01\x0e\x01i\x03\x01@\
+\x01\x04self\x09\0\x0f\x04\0\x1e[method]input-stream.subscribe\x01\x10\x01h\x08\x01\
+@\x01\x04self\x11\0\x0d\x04\0![method]output-stream.check-write\x01\x12\x01j\0\x01\
+\x06\x01@\x02\x04self\x11\x08contents\x0a\0\x13\x04\0\x1b[method]output-stream.w\
+rite\x01\x14\x04\0.[method]output-stream.blocking-write-and-flush\x01\x14\x01@\x01\
+\x04self\x11\0\x13\x04\0\x1b[method]output-stream.flush\x01\x15\x04\0$[method]ou\
+tput-stream.blocking-flush\x01\x15\x01@\x01\x04self\x11\0\x0f\x04\0\x1f[method]o\
+utput-stream.subscribe\x01\x16\x01@\x02\x04self\x11\x03lenw\0\x13\x04\0\"[method\
+]output-stream.write-zeroes\x01\x17\x04\05[method]output-stream.blocking-write-z\
+eroes-and-flush\x01\x17\x01@\x03\x04self\x11\x03src\x09\x03lenw\0\x0d\x04\0\x1c[\
+method]output-stream.splice\x01\x18\x04\0%[method]output-stream.blocking-splice\x01\
+\x18\x04\0\x16wasi:io/streams@0.2.12\x05\x13\x02\x03\0\x04\x0cinput-stream\x02\x03\
+\0\x04\x0doutput-stream\x02\x03\0\x04\x05error\x02\x03\0\x01\x08datetime\x01Br\x02\
 \x03\x02\x01\x14\x04\0\x0cinput-stream\x03\0\0\x02\x03\x02\x01\x15\x04\0\x0doutp\
 ut-stream\x03\0\x02\x02\x03\x02\x01\x16\x04\0\x05error\x03\0\x04\x02\x03\x02\x01\
 \x17\x04\0\x08datetime\x03\0\x06\x01w\x04\0\x08filesize\x03\0\x08\x01m\x08\x07un\

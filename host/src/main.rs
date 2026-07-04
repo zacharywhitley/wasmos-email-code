@@ -27,7 +27,9 @@ wasmtime::component::bindgen!({
     },
 });
 
-use zerofs::component::object_store::{Host as ObjectStoreHost, ObjectMeta, PutMode, PutResult, StoreError};
+use zerofs::component::object_store::{
+    Host as ObjectStoreHost, ObjectMeta, PutMode, PutResult, StoreError,
+};
 
 /// Per-store host state: WASI + an in-memory object store (path -> bytes).
 struct HostState {
@@ -160,7 +162,10 @@ fn main() -> Result<()> {
         .context("adding object-store import to linker")?;
 
     let state = HostState {
-        wasi: WasiCtxBuilder::new().inherit_stdout().inherit_stderr().build(),
+        wasi: WasiCtxBuilder::new()
+            .inherit_stdout()
+            .inherit_stderr()
+            .build(),
         table: ResourceTable::new(),
         objects: HashMap::new(),
     };
@@ -170,13 +175,21 @@ fn main() -> Result<()> {
         .map_err(anyhow::Error::from)
         .context("instantiating component")?;
 
-    println!("[host] {}", bindings.call_version(&mut store).map_err(anyhow::Error::from)?);
+    println!(
+        "[host] {}",
+        bindings
+            .call_version(&mut store)
+            .map_err(anyhow::Error::from)?
+    );
 
     // Drive the stateful, path-based API across SEPARATE export calls. Each call
     // is an independent invocation of the component; persistence across them
     // proves the mounted ZeroFS (and its host-backed object store) is durable.
     guest(bindings.call_mount(&mut store), "mount")?;
-    guest(bindings.call_make_dir(&mut store, "/docs"), "make-dir /docs")?;
+    guest(
+        bindings.call_make_dir(&mut store, "/docs"),
+        "make-dir /docs",
+    )?;
     let payload = b"persisted across separate component calls".to_vec();
     guest(
         bindings.call_write_file(&mut store, "/docs/readme.txt", &payload),
@@ -191,9 +204,16 @@ fn main() -> Result<()> {
     anyhow::ensure!(got == payload, "read-back mismatch");
 
     let root = guest(bindings.call_list_dir(&mut store, "/"), "list-dir /")?;
-    let docs = guest(bindings.call_list_dir(&mut store, "/docs"), "list-dir /docs")?;
+    let docs = guest(
+        bindings.call_list_dir(&mut store, "/docs"),
+        "list-dir /docs",
+    )?;
 
-    println!("[host] read back {} bytes: {:?}", got.len(), String::from_utf8_lossy(&got));
+    println!(
+        "[host] read back {} bytes: {:?}",
+        got.len(),
+        String::from_utf8_lossy(&got)
+    );
     println!("[host] list / -> {root:?}");
     println!("[host] list /docs -> {docs:?}");
     // --- Exercise the EXPORTED wasi:filesystem interface directly (the WasmMachine
@@ -232,6 +252,68 @@ fn main() -> Result<()> {
     println!(
         "[host] wasi:filesystem wrote {n} bytes, read back {:?}",
         String::from_utf8_lossy(&data)
+    );
+
+    // --- Exercise the *-via-stream path (what std::fs uses). The component
+    // EXPORTS wasi:io/streams and returns guest-owned input/output streams from
+    // read-via-stream / write-via-stream; we drive those exported stream methods
+    // directly to prove a byte round-trip through ZeroFS-backed streams. ---
+    let io_streams = bindings.wasi_io_streams();
+
+    let sfd = desc
+        .call_open_at(
+            &mut store,
+            root,
+            PathFlags::empty(),
+            "wasi-stream.txt",
+            OpenFlags::CREATE,
+            DescriptorFlags::READ | DescriptorFlags::WRITE,
+        )
+        .map_err(anyhow::Error::from)?
+        .map_err(|e| anyhow::anyhow!("wasi open-at (stream): {e:?}"))?;
+
+    // write-via-stream at offset 0, then write + flush the payload.
+    let out = desc
+        .call_write_via_stream(&mut store, sfd, 0)
+        .map_err(anyhow::Error::from)?
+        .map_err(|e| anyhow::anyhow!("write-via-stream: {e:?}"))?;
+    let stream_msg = b"round-tripped through exported wasi:io streams".to_vec();
+    io_streams
+        .output_stream()
+        .call_blocking_write_and_flush(&mut store, out, &stream_msg)
+        .map_err(anyhow::Error::from)?
+        .map_err(|e| anyhow::anyhow!("output-stream write: {e:?}"))?;
+
+    // read-via-stream from offset 0, draining until the stream reports closed.
+    let inp = desc
+        .call_read_via_stream(&mut store, sfd, 0)
+        .map_err(anyhow::Error::from)?
+        .map_err(|e| anyhow::anyhow!("read-via-stream: {e:?}"))?;
+    let mut got_stream = Vec::new();
+    loop {
+        match io_streams
+            .input_stream()
+            .call_blocking_read(&mut store, inp, 4096)
+            .map_err(anyhow::Error::from)?
+        {
+            Ok(chunk) => {
+                if chunk.is_empty() {
+                    break;
+                }
+                got_stream.extend_from_slice(&chunk);
+            }
+            Err(_closed_or_err) => break,
+        }
+    }
+    anyhow::ensure!(
+        got_stream == stream_msg,
+        "stream round-trip mismatch: got {:?}",
+        String::from_utf8_lossy(&got_stream)
+    );
+    println!(
+        "[host] wasi:io streams wrote {} bytes, read back {:?}",
+        stream_msg.len(),
+        String::from_utf8_lossy(&got_stream)
     );
 
     println!(

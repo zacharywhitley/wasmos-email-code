@@ -5,15 +5,16 @@ mod bindings;
 mod fs_api;
 mod host_object_store;
 mod wasi_fs;
+mod wasi_io;
 
 use std::sync::Arc;
 
 use bindings::Guest;
 
 use host_object_store::HostObjectStore;
-use zerofs::fs::ZeroFS;
 use zerofs::fs::permissions::Credentials;
 use zerofs::fs::types::{AuthContext, SetAttributes};
+use zerofs::fs::ZeroFS;
 
 struct Component;
 
