@@ -141,15 +141,31 @@ impl ObjectStore for HostObjectStore {
                 let meta = synth_meta(location, size);
                 Ok(get_result(Bytes::from(data), 0, meta))
             }
-            Some(range) => {
-                // Resolve Offset/Suffix against the true object size via HEAD;
-                // Bounded needs the size too for meta.
+            // A Bounded range is fully specified by the caller (start..end): the
+            // host's native object_store serves it directly (clamping to the true
+            // size on its side), and the hot read paths that use Bounded ranges
+            // (slatedb SST block reads, ZeroFS segment `read_run`) consume only
+            // the returned BYTES -- never `meta.size`/`e_tag`/`version`. So skip
+            // the size-resolving HEAD: it doubles round-trips on the read path for
+            // metadata nobody reads. Meta is synthesized best-effort from the
+            // range end. Offset/Suffix DO need the object size, so they keep the
+            // HEAD (they are not on the hot per-read path).
+            Some(GetRange::Bounded(Range { start, end })) => {
+                let len = end.saturating_sub(start);
+                let data = imp::get_range(path, start, len).map_err(|e| map_err(path, e))?;
+                // The object is at least `start + data.len()` bytes; use that as a
+                // best-effort size for the synthesized meta.
+                let meta = synth_meta(location, start + data.len() as u64);
+                Ok(get_result(Bytes::from(data), start, meta))
+            }
+            Some(range @ (GetRange::Offset(_) | GetRange::Suffix(_))) => {
+                // These are relative to the object end, so the true size is needed.
                 let head = imp::head(path).map_err(|e| map_err(path, e))?;
                 let size = head.size;
                 let (start, len) = match range {
-                    GetRange::Bounded(Range { start, end }) => (start, end.min(size) - start),
                     GetRange::Offset(o) => (o, size.saturating_sub(o)),
                     GetRange::Suffix(n) => (size.saturating_sub(n), n.min(size)),
+                    GetRange::Bounded(_) => unreachable!("handled above"),
                 };
                 let data = imp::get_range(path, start, len).map_err(|e| map_err(path, e))?;
                 Ok(get_result(Bytes::from(data), start, to_object_meta(head)))
