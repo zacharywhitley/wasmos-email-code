@@ -8,4 +8,19 @@ publish = false
 [dependencies]
 wasmtime = "=46.0.1"
 wasmtime-wasi = "=46.0.1"
+# For the e2e binary: provide wasi:http/outgoing-handler so the composed
+# ZeroFS-over-S3 component can reach a real S3 endpoint (MinIO). wasi-http is
+# fundamentally async, so the e2e host runs on a tokio runtime.
+wasmtime-wasi-http = "=46.0.1"
+tokio = { version = "1", features = ["rt", "macros"] }
 anyhow = "1"
+
+# Default binary: the in-memory M2b demo.
+[[bin]]
+name = "host"
+path = "src/main.rs"
+
+# E2E binary: drive the composed component against a real S3 endpoint.
+[[bin]]
+name = "e2e"
+path = "src/e2e.rs"

@@ -1,0 +1,46 @@
+// Compose the four components into a single ZeroFS-over-S3 component.
+//
+//   guest (ZeroFS)        imports zerofs:component/object-store
+//     -> s3-adapter       exports object-store, imports component:s3-wasm/s3-base
+//       -> s3-wasm        exports s3-base, imports aws:sigv4/signer + wasi:http
+//         -> aws-sigv4    exports aws:sigv4/signer
+//
+// The only imports left on the result are host-provided WASI interfaces
+// (wasi:io, wasi:clocks, wasi:cli, wasi:filesystem, wasi:random, wasi:http).
+//
+// Usage (the four inputs must already be built -- see build.sh):
+//   wac compose s3-adapter/compose.wac \
+//     -d zerofs:guest=<guest.wasm> \
+//     -d zerofs:s3-adapter=<s3_adapter.wasm> \
+//     -d component:s3-wasm=<s3_wasm.wasm> \
+//     -d aws:sigv4=<aws_sigv4_wasm.wasm> \
+//     -o composed/zerofs_s3.wasm
+//
+// build.sh uses the equivalent `wac plug` chain; both produce the same graph.
+
+package zerofs:composed;
+
+// aws-sigv4 signer, no imports to wire.
+let sigv4 = new aws:sigv4 { ... };
+
+// s3-wasm: feed it the sigv4 exports; leave wasi:http/cli imports open.
+let s3 = new component:s3-wasm {
+    "aws:sigv4/types@0.1.0": sigv4["aws:sigv4/types@0.1.0"],
+    "aws:sigv4/signer@0.1.0": sigv4["aws:sigv4/signer@0.1.0"],
+    ...,
+};
+
+// adapter: feed it s3-wasm's s3-base export; leave wasi:cli/environment open.
+let adapter = new zerofs:s3-adapter {
+    "component:s3-wasm/s3-base": s3["component:s3-wasm/s3-base"],
+    "component:s3-wasm/s3-types": s3["component:s3-wasm/s3-types"],
+    ...,
+};
+
+// ZeroFS: feed it the adapter's object-store export; leave WASI imports open.
+let zerofs = new zerofs:guest {
+    "zerofs:component/object-store@0.1.0": adapter["zerofs:component/object-store@0.1.0"],
+    ...,
+};
+
+export zerofs...;
