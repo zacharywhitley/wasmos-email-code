@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["host", "guest-probe", "guest", "s3-adapter", "stdfs-consumer"]
+members = ["host", "guest", "s3-adapter", "stdfs-consumer"]
 
 # `cargo build` / `cargo test` at the root only touch the native host. The
 # guest components are built explicitly with `cargo component build -p <name>

@@ -67,11 +67,6 @@ world zerofs-component {
     /// Names a ZeroFS type; proves the fs-core library is linked.
     export version: func() -> string;
 
-    /// Construct a ZeroFS over the imported object store and run a
-    /// mkdir -> create -> write -> read -> readdir round-trip through it.
-    /// Returns a summary or an error string.
-    export run-selftest: func() -> result<string, string>;
-
     // Stateful, path-based filesystem API. `mount` constructs a ZeroFS (over the
     // imported object store) and holds it, with its runtime, for the lifetime of
     // the component instance, so writes persist across separate calls.

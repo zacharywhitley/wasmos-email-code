@@ -9,10 +9,6 @@ default-run = "host"
 [dependencies]
 wasmtime = "=46.0.1"
 wasmtime-wasi = "=46.0.1"
-# For the e2e binary: provide wasi:http/outgoing-handler so the composed
-# ZeroFS-over-S3 component can reach a real S3 endpoint (MinIO). wasi-http is
-# fundamentally async, so the e2e host runs on a tokio runtime.
-wasmtime-wasi-http = "=46.0.1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 anyhow = "1"
 # Native object store backing the async object-store import: in-memory by
@@ -24,11 +20,6 @@ futures = "0.3"
 [[bin]]
 name = "host"
 path = "src/main.rs"
-
-# E2E binary: drive the composed component against a real S3 endpoint.
-[[bin]]
-name = "e2e"
-path = "src/e2e.rs"
 
 # Bench binary: instrumented object-store import to measure serialization
 # (call counts, host-busy time, max in-flight) writing/reading N files.

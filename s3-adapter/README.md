@@ -89,37 +89,34 @@ The composed component's only remaining imports are host-provided WASI:
 `wasi:io`, `wasi:clocks`, `wasi:cli` (environment/exit/stdio), `wasi:filesystem`,
 `wasi:random`, and `wasi:http` (the actual S3 network egress).
 
-## End-to-end testing status
+## Status: composition works, runtime does not (and why)
 
-The `host` crate has a second binary, `e2e` (`host/src/e2e.rs`), that loads the
-composed component, provides `wasi:http/outgoing-handler` (real network egress)
-plus the S3 config env vars, and drives a filesystem round-trip. Run it against
-local MinIO:
+This adapter is a **valid, complete demonstration of all-WASM composition** — it
+builds, and `wac` links guest + adapter + s3-wasm + aws-sigv4 into a single
+component whose only remaining imports are host-provided WASI (see above).
 
-```sh
-docker run -d --name zerofs-minio -p 9000:9000 \
-  -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
-  minio/minio server /data
-# create the bucket (e.g. with mc): mc mb local/zerofs
-ZEROFS_S3_BUCKET=zerofs ZEROFS_S3_ENDPOINT=http://localhost:9000 \
-ZEROFS_S3_REGION=us-east-1 AWS_ACCESS_KEY_ID=minioadmin \
-AWS_SECRET_ACCESS_KEY=minioadmin \
-cargo run -p host --bin e2e -- s3-adapter/composed/zerofs_s3.wasm
-```
+It does **not** run to completion, though. With MinIO up and an async
+`wasi:http` linker, the composed component busy-loops (~1000% CPU) during
+`mount()` before any HTTP reaches MinIO. Root cause: the ZeroFS guest drives
+slatedb with an embedded tokio `block_on` runtime and calls the object-store
+import *synchronously*; here that import is satisfied by **another WASM
+component** (this adapter → s3-wasm → `wasi:http`). Async I/O behind wasm→wasm
+calls has no yield point back to the host reactor, so the outgoing HTTP future
+is never polled.
 
-**Known issue: the round-trip does not currently complete.** With MinIO up and
-the async wasi-http linker wired, the composed component busy-loops (observed
-~1000% CPU) during `mount()` *before any HTTP request reaches MinIO*. The cause
-is a runtime-interaction problem, not the adapter: the ZeroFS guest drives
-slatedb with its own embedded tokio current-thread runtime and busy-polls the
-imported (now `wasi:http`-backed) object-store instead of cooperatively yielding
-back to the host's async reactor, so the outgoing HTTP future never gets polled
-to completion. The adapter, the composition, and the host wiring are all correct
-and in place; making the round-trip complete requires the guest to yield to the
-host reactor (e.g. async wasi:io host calls / an epoch-yield strategy), which is
-out of scope for the adapter itself. The in-memory `host` binary (`src/main.rs`)
-still exercises the same guest fs API successfully because its object-store is a
-synchronous in-process HashMap with no host reactor dependency.
+**The working S3 path is the native async host, not this composition.** The
+main `host` binary (`host/src/main.rs`) implements the object-store import as an
+`async` *host function* backed by the native `object_store` crate (in-memory or
+`AmazonS3`). Under wasmtime `async_support`, the guest's fiber suspends at the
+import while the host awaits real network I/O — the exact yield point missing
+above — so ZeroFS reads/writes to real S3 and persists across process restarts.
+Run it with `ZEROFS_S3_BUCKET=… cargo run --bin host` (see the top-level README).
+
+To make *this component-composition* path run, s3-wasm would need to block
+cooperatively on `wasi:io` (so the host reactor can advance the HTTP), or the
+guest would need component-model async imports (blocked on the wasip3 guest
+toolchain). The adapter, composition, and mapping logic here are all correct and
+reusable if/when that lands.
 
 ## WASI version note
 
