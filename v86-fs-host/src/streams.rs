@@ -14,6 +14,8 @@
 //! straight to ZeroFS at a moving cursor (the sync trait method blocks on the
 //! ZeroFS worker via `ZfsHandle`), so there is nothing to lose on flush.
 
+use std::path::PathBuf;
+
 use bytes::Bytes;
 use wasmtime_wasi::async_trait;
 use wasmtime_wasi::p2::{OutputStream, Pollable, StreamError, StreamResult};
@@ -116,6 +118,68 @@ impl OutputStream for ZfsOutputStream {
     fn flush(&mut self) -> StreamResult<()> {
         // Each write already persisted into ZeroFS's memtable; durability to the
         // object store is the descriptor's `sync` (fsync), not this flush.
+        Ok(())
+    }
+}
+
+/// An `output-stream` that writes each chunk straight to a real host file at a
+/// moving cursor via positioned writes (`write_at`), so a Host-backed
+/// `write-via-stream` never touches ZeroFS. In append mode the cursor is
+/// refreshed to end-of-file before each write.
+pub struct HostOutputStream {
+    path: PathBuf,
+    offset: u64,
+    append: bool,
+}
+
+impl HostOutputStream {
+    pub fn new(path: PathBuf, offset: u64, append: bool) -> Self {
+        HostOutputStream {
+            path,
+            offset,
+            append,
+        }
+    }
+}
+
+#[async_trait]
+impl Pollable for HostOutputStream {
+    async fn ready(&mut self) {}
+}
+
+#[async_trait]
+impl OutputStream for HostOutputStream {
+    fn check_write(&mut self) -> StreamResult<usize> {
+        Ok(WRITE_PERMIT)
+    }
+
+    fn write(&mut self, bytes: Bytes) -> StreamResult<()> {
+        use std::os::unix::fs::FileExt;
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&self.path)
+            .map_err(|e| {
+                StreamError::LastOperationFailed(wasmtime::format_err!("host open: {e}"))
+            })?;
+        let at = if self.append {
+            f.metadata()
+                .map(|m| m.len())
+                .map_err(|e| StreamError::LastOperationFailed(wasmtime::format_err!("stat: {e}")))?
+        } else {
+            self.offset
+        };
+        let n = bytes.len() as u64;
+        f.write_all_at(&bytes, at).map_err(|e| {
+            StreamError::LastOperationFailed(wasmtime::format_err!("host write: {e}"))
+        })?;
+        self.offset = at + n;
+        Ok(())
+    }
+
+    fn flush(&mut self) -> StreamResult<()> {
         Ok(())
     }
 }

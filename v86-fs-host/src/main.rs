@@ -20,6 +20,7 @@
 mod streams;
 mod zfs;
 
+use std::path::{Path as StdPath, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -38,7 +39,7 @@ use zerofs::fs::inode::{Inode, InodeId};
 use zerofs::fs::permissions::Credentials;
 use zerofs::fs::types::{AuthContext, FileType, SetAttributes, SetSize, Timestamp};
 
-use crate::streams::ZfsOutputStream;
+use crate::streams::{HostOutputStream, ZfsOutputStream};
 use crate::zfs::ZfsHandle;
 
 // Custom wasi:filesystem host bindings. The `with` mapping ties the filesystem's
@@ -55,7 +56,7 @@ wasmtime::component::bindgen!({
         "wasi:io/poll": wasmtime_wasi::p2::bindings::io::poll,
         "wasi:io/streams": wasmtime_wasi::p2::bindings::io::streams,
         "wasi:clocks/wall-clock": wasmtime_wasi::p2::bindings::clocks::wall_clock,
-        "wasi:filesystem/types.descriptor": ZfsDescriptor,
+        "wasi:filesystem/types.descriptor": FsDescriptor,
         "wasi:filesystem/types.directory-entry-stream": ZfsDirStream,
     },
 });
@@ -155,14 +156,93 @@ async fn walk(
     Ok(dir)
 }
 
-/// A descriptor is a handle onto a ZeroFS inode.
-pub struct ZfsDescriptor {
-    inode: InodeId,
+/// Which backend a descriptor is served from.
+///
+/// A routing descriptor carries both its guest-absolute path (used to re-route
+/// path-relative ops like `open-at` when they cross into the ZeroFS subtree) and
+/// the concrete backend handle it currently resolves to.
+pub enum Backend {
+    /// Served from the real host filesystem at this absolute OS path.
+    Host(PathBuf),
+    /// Served from native ZeroFS at this inode.
+    Zerofs(InodeId),
+}
+
+/// A descriptor is a handle onto EITHER a real host path or a ZeroFS inode,
+/// plus the guest-absolute path it represents (so children can be re-routed).
+pub struct FsDescriptor {
+    /// Guest-absolute path components (normalized, no `.`/`..`/empty), e.g.
+    /// `["workspace", "out.txt"]`. Empty means the guest root `/`.
+    guest_path: Vec<String>,
+    backend: Backend,
 }
 
 /// A snapshot of a directory's entries, consumed one at a time.
 pub struct ZfsDirStream {
     entries: std::cell::RefCell<std::collections::VecDeque<wt::DirectoryEntry>>,
+}
+
+/// Routing policy: a fast host-backed base, with one guest-path subtree served
+/// from ZeroFS.
+#[derive(Clone)]
+struct Router {
+    /// The real host directory serving everything OUTSIDE the ZeroFS subtree.
+    /// `None` = legacy all-ZeroFS mode (`V86_FS_HOST_ROOT` unset): every path is
+    /// ZeroFS-backed and the guest root maps to ZeroFS inode 0.
+    host_root: Option<PathBuf>,
+    /// Guest-path components of the ZeroFS-backed subtree prefix (e.g.
+    /// `["workspace"]`). Only meaningful when `host_root` is `Some`.
+    zerofs_prefix: Vec<String>,
+}
+
+impl Router {
+    /// True if `guest_path` is at or below the ZeroFS subtree prefix.
+    fn is_zerofs(&self, guest_path: &[String]) -> bool {
+        if self.host_root.is_none() {
+            return true; // legacy: everything is ZeroFS
+        }
+        let p = &self.zerofs_prefix;
+        guest_path.len() >= p.len() && guest_path[..p.len()] == p[..]
+    }
+
+    /// The ZeroFS-relative path of `guest_path` (strips the subtree prefix). In
+    /// legacy mode there is no prefix, so the whole guest path is returned.
+    fn zerofs_subpath<'a>(&self, guest_path: &'a [String]) -> &'a [String] {
+        if self.host_root.is_none() {
+            guest_path
+        } else {
+            &guest_path[self.zerofs_prefix.len()..]
+        }
+    }
+
+    /// The real OS path for a host-backed `guest_path`.
+    fn host_os_path(&self, guest_path: &[String]) -> PathBuf {
+        let mut p = self.host_root.clone().unwrap_or_default();
+        for c in guest_path {
+            p.push(c);
+        }
+        p
+    }
+}
+
+/// Normalize a base guest path + a relative path into guest-absolute
+/// components, resolving `.`/`..` (`..` cannot escape the guest root).
+fn resolve(base: &[String], path: &str) -> Vec<String> {
+    let mut out: Vec<String> = if path.starts_with('/') {
+        Vec::new()
+    } else {
+        base.to_vec()
+    };
+    for comp in path.split('/') {
+        match comp {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            c => out.push(c.to_string()),
+        }
+    }
+    out
 }
 
 struct HostState {
@@ -171,6 +251,7 @@ struct HostState {
     hooks: DefaultHooks,
     table: ResourceTable,
     zfs: ZfsHandle,
+    router: Router,
 }
 
 impl WasiView for HostState {
@@ -207,23 +288,91 @@ impl HostState {
         self.zfs.clone()
     }
 
-    /// Resolve a descriptor resource to its ZeroFS inode, mapping a stale/invalid
-    /// handle to `bad-descriptor` (the return type of these methods is the WIT
+    /// Resolve a descriptor resource, cloning the fields we need. Maps a
+    /// stale/invalid handle to `bad-descriptor` (these methods return the WIT
     /// `result<_, error-code>`, so table errors can't `?`-propagate as traps).
-    fn inode_of(&self, fd: &Resource<ZfsDescriptor>) -> Result<InodeId, wt::ErrorCode> {
-        self.table
+    fn desc(&self, fd: &Resource<FsDescriptor>) -> Result<(Vec<String>, DescKind), wt::ErrorCode> {
+        let d = self
+            .table
             .get(fd)
-            .map(|d| d.inode)
-            .map_err(|_| wt::ErrorCode::BadDescriptor)
+            .map_err(|_| wt::ErrorCode::BadDescriptor)?;
+        let kind = match &d.backend {
+            Backend::Host(p) => DescKind::Host(p.clone()),
+            Backend::Zerofs(i) => DescKind::Zerofs(*i),
+        };
+        Ok((d.guest_path.clone(), kind))
+    }
+}
+
+/// A cloned, table-independent view of a descriptor's backend.
+#[derive(Clone)]
+enum DescKind {
+    Host(PathBuf),
+    Zerofs(InodeId),
+}
+
+/// Map a `std::io::Error` to a wasi `error-code`.
+fn ioc(e: &std::io::Error) -> wt::ErrorCode {
+    use std::io::ErrorKind::*;
+    match e.kind() {
+        NotFound => wt::ErrorCode::NoEntry,
+        AlreadyExists => wt::ErrorCode::Exist,
+        PermissionDenied => wt::ErrorCode::NotPermitted,
+        _ => match e.raw_os_error() {
+            Some(libc::ENOTDIR) => wt::ErrorCode::NotDirectory,
+            Some(libc::EISDIR) => wt::ErrorCode::IsDirectory,
+            Some(libc::ENOTEMPTY) => wt::ErrorCode::NotEmpty,
+            Some(libc::ENOSPC) => wt::ErrorCode::InsufficientSpace,
+            Some(libc::ENAMETOOLONG) => wt::ErrorCode::NameTooLong,
+            _ => wt::ErrorCode::Io,
+        },
+    }
+}
+
+/// Map host `std::fs::FileType` to a wasi `descriptor-type`.
+fn host_dtype(ft: std::fs::FileType) -> wt::DescriptorType {
+    if ft.is_dir() {
+        wt::DescriptorType::Directory
+    } else if ft.is_symlink() {
+        wt::DescriptorType::SymbolicLink
+    } else if ft.is_file() {
+        wt::DescriptorType::RegularFile
+    } else {
+        wt::DescriptorType::Unknown
+    }
+}
+
+fn host_stat(md: &std::fs::Metadata) -> wt::DescriptorStat {
+    use std::os::unix::fs::MetadataExt;
+    let dt = |s: i64, n: i64| wt::Datetime {
+        seconds: s.max(0) as u64,
+        nanoseconds: n.max(0) as u32,
+    };
+    wt::DescriptorStat {
+        type_: host_dtype(md.file_type()),
+        link_count: md.nlink(),
+        size: md.len(),
+        data_access_timestamp: Some(dt(md.atime(), md.atime_nsec())),
+        data_modification_timestamp: Some(dt(md.mtime(), md.mtime_nsec())),
+        status_change_timestamp: Some(dt(md.ctime(), md.ctime_nsec())),
     }
 }
 
 // ---- preopens ----
 impl wp::Host for HostState {
-    async fn get_directories(&mut self) -> Vec<(Resource<ZfsDescriptor>, String)> {
+    async fn get_directories(&mut self) -> Vec<(Resource<FsDescriptor>, String)> {
+        // The guest root "/" maps to the host root when one is configured (fast
+        // path serving kernel/rootfs), else to ZeroFS inode 0 (legacy mode).
+        let backend = match &self.router.host_root {
+            Some(root) => Backend::Host(root.clone()),
+            None => Backend::Zerofs(ROOT),
+        };
         let fd = self
             .table
-            .push(ZfsDescriptor { inode: ROOT })
+            .push(FsDescriptor {
+                guest_path: Vec::new(),
+                backend,
+            })
             .expect("push root descriptor");
         vec![(fd, "/".to_string())]
     }
@@ -243,196 +392,331 @@ impl wt::Host for HostState {
 }
 
 // ---- descriptor ----
+//
+// Every method dispatches on the descriptor's backend: Host ops go through
+// `std::fs` against the real host root (fast, and never touch ZeroFS), Zerofs
+// ops go through the native ZeroFS worker. Path-relative ops (`open-at`,
+// `stat-at`, `create-directory-at`, `*-at`, ...) recompute the child's
+// guest-absolute path and re-route: a Host descriptor crossing INTO the ZeroFS
+// subtree prefix switches to a Zerofs descriptor, and vice-versa.
 impl wt::HostDescriptor for HostState {
     async fn get_type(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
     ) -> Result<wt::DescriptorType, wt::ErrorCode> {
-        let inode = self.inode_of(&fd)?;
-        self.zfs()
-            .block(move |fs| async move { getattr(&fs, inode).await.map(|a| dtype(a.file_type)) })
-            .map_err(ec)
+        match self.desc(&fd)?.1 {
+            DescKind::Host(p) => std::fs::symlink_metadata(&p)
+                .map(|m| host_dtype(m.file_type()))
+                .map_err(|e| ioc(&e)),
+            DescKind::Zerofs(inode) => self
+                .zfs()
+                .block(
+                    move |fs| async move { getattr(&fs, inode).await.map(|a| dtype(a.file_type)) },
+                )
+                .map_err(ec),
+        }
     }
 
     async fn stat(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
     ) -> Result<wt::DescriptorStat, wt::ErrorCode> {
-        let inode = self.inode_of(&fd)?;
-        self.zfs()
-            .block(move |fs| async move { getattr(&fs, inode).await.map(|a| to_stat(&a)) })
-            .map_err(ec)
+        match self.desc(&fd)?.1 {
+            DescKind::Host(p) => std::fs::symlink_metadata(&p)
+                .map(|m| host_stat(&m))
+                .map_err(|e| ioc(&e)),
+            DescKind::Zerofs(inode) => self
+                .zfs()
+                .block(move |fs| async move { getattr(&fs, inode).await.map(|a| to_stat(&a)) })
+                .map_err(ec),
+        }
     }
 
     async fn stat_at(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
-        _path_flags: wt::PathFlags,
+        fd: Resource<FsDescriptor>,
+        path_flags: wt::PathFlags,
         path: String,
     ) -> Result<wt::DescriptorStat, wt::ErrorCode> {
-        let base = self.inode_of(&fd)?;
-        self.zfs()
-            .block(move |fs| async move {
-                let comps: Vec<String> = components(&path).into_iter().map(String::from).collect();
-                let id = walk(&fs, base, &comps).await?;
-                getattr(&fs, id).await.map(|a| to_stat(&a))
-            })
-            .map_err(ec)
+        let (base, _) = self.desc(&fd)?;
+        let target = resolve(&base, &path);
+        let follow = path_flags.contains(wt::PathFlags::SYMLINK_FOLLOW);
+        if self.router.is_zerofs(&target) {
+            let sub: Vec<String> = self.router.zerofs_subpath(&target).to_vec();
+            let root = self.zerofs_root()?;
+            self.zfs()
+                .block(move |fs| async move {
+                    let id = walk(&fs, root, &sub).await?;
+                    getattr(&fs, id).await.map(|a| to_stat(&a))
+                })
+                .map_err(ec)
+        } else {
+            let p = self.router.host_os_path(&target);
+            let md = if follow {
+                std::fs::metadata(&p)
+            } else {
+                std::fs::symlink_metadata(&p)
+            };
+            md.map(|m| host_stat(&m)).map_err(|e| ioc(&e))
+        }
     }
 
     async fn get_flags(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
     ) -> Result<wt::DescriptorFlags, wt::ErrorCode> {
-        self.inode_of(&fd)?;
+        self.desc(&fd)?;
         Ok(wt::DescriptorFlags::READ | wt::DescriptorFlags::WRITE)
     }
 
     async fn set_size(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
         size: u64,
     ) -> Result<(), wt::ErrorCode> {
-        let inode = self.inode_of(&fd)?;
-        self.zfs()
-            .block(move |fs| async move {
-                let sa = SetAttributes {
-                    size: SetSize::Set(size),
-                    ..Default::default()
-                };
-                fs.setattr(&creds(), inode, &sa).await.map(|_| ())
-            })
-            .map_err(ec)
+        match self.desc(&fd)?.1 {
+            DescKind::Host(p) => std::fs::OpenOptions::new()
+                .write(true)
+                .open(&p)
+                .and_then(|f| f.set_len(size))
+                .map_err(|e| ioc(&e)),
+            DescKind::Zerofs(inode) => self
+                .zfs()
+                .block(move |fs| async move {
+                    let sa = SetAttributes {
+                        size: SetSize::Set(size),
+                        ..Default::default()
+                    };
+                    fs.setattr(&creds(), inode, &sa).await.map(|_| ())
+                })
+                .map_err(ec),
+        }
     }
 
     async fn read(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
         length: u64,
         offset: u64,
     ) -> Result<(Vec<u8>, bool), wt::ErrorCode> {
-        let inode = self.inode_of(&fd)?;
-        self.zfs()
-            .block(move |fs| async move {
-                let count = length.min(u32::MAX as u64) as u32;
-                let (data, eof) = fs.read_file(&auth(), inode, offset, count).await?;
-                Ok((data.to_vec(), eof))
-            })
-            .map_err(ec)
+        match self.desc(&fd)?.1 {
+            DescKind::Host(p) => {
+                use std::os::unix::fs::FileExt;
+                let f = std::fs::File::open(&p).map_err(|e| ioc(&e))?;
+                let len = length.min(1 << 20) as usize;
+                let mut buf = vec![0u8; len];
+                let n = f.read_at(&mut buf, offset).map_err(|e| ioc(&e))?;
+                buf.truncate(n);
+                let eof = n < len
+                    || f.metadata()
+                        .map(|m| offset + n as u64 >= m.len())
+                        .unwrap_or(true);
+                Ok((buf, eof))
+            }
+            DescKind::Zerofs(inode) => self
+                .zfs()
+                .block(move |fs| async move {
+                    let count = length.min(u32::MAX as u64) as u32;
+                    let (data, eof) = fs.read_file(&auth(), inode, offset, count).await?;
+                    Ok((data.to_vec(), eof))
+                })
+                .map_err(ec),
+        }
     }
 
     async fn write(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
         buffer: Vec<u8>,
         offset: u64,
     ) -> Result<u64, wt::ErrorCode> {
-        let inode = self.inode_of(&fd)?;
-        self.zfs()
-            .block(move |fs| async move {
-                let n = buffer.len() as u64;
-                fs.write(&auth(), inode, offset, &Bytes::from(buffer))
-                    .await?;
-                Ok(n)
-            })
-            .map_err(ec)
+        match self.desc(&fd)?.1 {
+            DescKind::Host(p) => {
+                use std::os::unix::fs::FileExt;
+                let f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&p)
+                    .map_err(|e| ioc(&e))?;
+                let n = f.write_at(&buffer, offset).map_err(|e| ioc(&e))?;
+                Ok(n as u64)
+            }
+            DescKind::Zerofs(inode) => self
+                .zfs()
+                .block(move |fs| async move {
+                    let n = buffer.len() as u64;
+                    fs.write(&auth(), inode, offset, &Bytes::from(buffer))
+                        .await?;
+                    Ok(n)
+                })
+                .map_err(ec),
+        }
     }
 
     async fn open_at(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
         _path_flags: wt::PathFlags,
         path: String,
         open_flags: wt::OpenFlags,
         _flags: wt::DescriptorFlags,
-    ) -> Result<Resource<ZfsDescriptor>, wt::ErrorCode> {
-        let base = self.inode_of(&fd)?;
-        let inode = self
-            .zfs()
-            .block(move |fs| async move {
-                let comps: Vec<String> = components(&path).into_iter().map(String::from).collect();
-                let Some((name, parents)) = comps.split_last() else {
-                    return Ok(base); // reopen self (the root)
-                };
-                let c = creds();
-                let dir = walk(&fs, base, parents).await?;
-                match fs.lookup(&c, dir, name.as_bytes()).await {
-                    Ok(id) => {
-                        if open_flags.contains(wt::OpenFlags::EXCLUSIVE) {
-                            return Err(FsError::Exists);
+    ) -> Result<Resource<FsDescriptor>, wt::ErrorCode> {
+        let (base, _) = self.desc(&fd)?;
+        let target = resolve(&base, &path);
+
+        if self.router.is_zerofs(&target) {
+            // Route into (or within) the ZeroFS subtree: walk from the ZeroFS
+            // subtree root using the prefix-stripped remainder.
+            let sub: Vec<String> = self.router.zerofs_subpath(&target).to_vec();
+            let root = self.zerofs_root()?;
+            let inode = self
+                .zfs()
+                .block(move |fs| async move {
+                    let Some((name, parents)) = sub.split_last() else {
+                        return Ok(root); // the subtree root itself
+                    };
+                    let c = creds();
+                    let dir = walk(&fs, root, parents).await?;
+                    match fs.lookup(&c, dir, name.as_bytes()).await {
+                        Ok(id) => {
+                            if open_flags.contains(wt::OpenFlags::EXCLUSIVE) {
+                                return Err(FsError::Exists);
+                            }
+                            if open_flags.contains(wt::OpenFlags::TRUNCATE) {
+                                let sa = SetAttributes {
+                                    size: SetSize::Set(0),
+                                    ..Default::default()
+                                };
+                                fs.setattr(&c, id, &sa).await?;
+                            }
+                            Ok(id)
                         }
-                        if open_flags.contains(wt::OpenFlags::TRUNCATE) {
-                            let sa = SetAttributes {
-                                size: SetSize::Set(0),
-                                ..Default::default()
-                            };
-                            fs.setattr(&c, id, &sa).await?;
+                        Err(_) if open_flags.contains(wt::OpenFlags::CREATE) => {
+                            if open_flags.contains(wt::OpenFlags::DIRECTORY) {
+                                Ok(fs
+                                    .mkdir(&c, dir, name.as_bytes(), &SetAttributes::default())
+                                    .await?
+                                    .0)
+                            } else {
+                                Ok(fs
+                                    .create(&c, dir, name.as_bytes(), &SetAttributes::default())
+                                    .await?
+                                    .0)
+                            }
                         }
-                        Ok(id)
+                        Err(e) => Err(e),
                     }
-                    Err(_) if open_flags.contains(wt::OpenFlags::CREATE) => {
-                        if open_flags.contains(wt::OpenFlags::DIRECTORY) {
-                            Ok(fs
-                                .mkdir(&c, dir, name.as_bytes(), &SetAttributes::default())
-                                .await?
-                                .0)
-                        } else {
-                            Ok(fs
-                                .create(&c, dir, name.as_bytes(), &SetAttributes::default())
-                                .await?
-                                .0)
-                        }
-                    }
-                    Err(e) => Err(e),
-                }
-            })
-            .map_err(ec)?;
+                })
+                .map_err(ec)?;
+            return self
+                .table
+                .push(FsDescriptor {
+                    guest_path: target,
+                    backend: Backend::Zerofs(inode),
+                })
+                .map_err(|_| wt::ErrorCode::Io);
+        }
+
+        // Host-backed open.
+        let p = self.router.host_os_path(&target);
+        let exists = p.symlink_metadata().is_ok();
+        if open_flags.contains(wt::OpenFlags::EXCLUSIVE) && exists {
+            return Err(wt::ErrorCode::Exist);
+        }
+        if open_flags.contains(wt::OpenFlags::DIRECTORY) {
+            if open_flags.contains(wt::OpenFlags::CREATE) && !exists {
+                std::fs::create_dir(&p).map_err(|e| ioc(&e))?;
+            } else if !exists {
+                return Err(wt::ErrorCode::NoEntry);
+            }
+        } else if open_flags.contains(wt::OpenFlags::CREATE) {
+            let mut oo = std::fs::OpenOptions::new();
+            oo.write(true).create(true);
+            if open_flags.contains(wt::OpenFlags::TRUNCATE) {
+                oo.truncate(true);
+            }
+            oo.open(&p).map_err(|e| ioc(&e))?;
+        } else if !exists {
+            return Err(wt::ErrorCode::NoEntry);
+        } else if open_flags.contains(wt::OpenFlags::TRUNCATE) {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&p)
+                .map_err(|e| ioc(&e))?;
+        }
         self.table
-            .push(ZfsDescriptor { inode })
+            .push(FsDescriptor {
+                guest_path: target,
+                backend: Backend::Host(p),
+            })
             .map_err(|_| wt::ErrorCode::Io)
     }
 
     async fn create_directory_at(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
         path: String,
     ) -> Result<(), wt::ErrorCode> {
-        let base = self.inode_of(&fd)?;
-        self.zfs()
-            .block(move |fs| async move {
-                let comps: Vec<String> = components(&path).into_iter().map(String::from).collect();
-                let (name, parents) = comps.split_last().ok_or(FsError::InvalidArgument)?;
-                let dir = walk(&fs, base, parents).await?;
-                fs.mkdir(&creds(), dir, name.as_bytes(), &SetAttributes::default())
-                    .await
-                    .map(|_| ())
-            })
-            .map_err(ec)
+        let (base, _) = self.desc(&fd)?;
+        let target = resolve(&base, &path);
+        if self.router.is_zerofs(&target) {
+            let sub: Vec<String> = self.router.zerofs_subpath(&target).to_vec();
+            // Creating the subtree root itself: it is pre-created at startup, so
+            // report EEXIST (which `create_dir_all` treats as success).
+            if sub.is_empty() {
+                return Err(wt::ErrorCode::Exist);
+            }
+            let root = self.zerofs_root()?;
+            self.zfs()
+                .block(move |fs| async move {
+                    let (name, parents) = sub.split_last().ok_or(FsError::InvalidArgument)?;
+                    let dir = walk(&fs, root, parents).await?;
+                    fs.mkdir(&creds(), dir, name.as_bytes(), &SetAttributes::default())
+                        .await
+                        .map(|_| ())
+                })
+                .map_err(ec)
+        } else {
+            std::fs::create_dir(self.router.host_os_path(&target)).map_err(|e| ioc(&e))
+        }
     }
 
     async fn read_directory(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
     ) -> Result<Resource<ZfsDirStream>, wt::ErrorCode> {
-        let inode = self.inode_of(&fd)?;
-        let entries = self
-            .zfs()
-            .block(move |fs| async move {
-                let listing = fs.readdir(&auth(), inode, 0, 4096).await?;
+        let entries = match self.desc(&fd)?.1 {
+            DescKind::Host(p) => {
                 let mut out = Vec::new();
-                for e in &listing.entries {
-                    let name = String::from_utf8_lossy(&e.name).into_owned();
-                    if name == "." || name == ".." {
-                        continue;
-                    }
+                for e in std::fs::read_dir(&p).map_err(|e| ioc(&e))? {
+                    let e = e.map_err(|e| ioc(&e))?;
+                    let ft = e.file_type().map_err(|e| ioc(&e))?;
                     out.push(wt::DirectoryEntry {
-                        type_: dtype(e.attr.file_type),
-                        name,
+                        type_: host_dtype(ft),
+                        name: e.file_name().to_string_lossy().into_owned(),
                     });
                 }
-                Ok::<_, FsError>(out)
-            })
-            .map_err(ec)?;
+                out
+            }
+            DescKind::Zerofs(inode) => self
+                .zfs()
+                .block(move |fs| async move {
+                    let listing = fs.readdir(&auth(), inode, 0, 4096).await?;
+                    let mut out = Vec::new();
+                    for e in &listing.entries {
+                        let name = String::from_utf8_lossy(&e.name).into_owned();
+                        if name == "." || name == ".." {
+                            continue;
+                        }
+                        out.push(wt::DirectoryEntry {
+                            type_: dtype(e.attr.file_type),
+                            name,
+                        });
+                    }
+                    Ok::<_, FsError>(out)
+                })
+                .map_err(ec)?,
+        };
         self.table
             .push(ZfsDirStream {
                 entries: std::cell::RefCell::new(entries.into()),
@@ -442,273 +726,476 @@ impl wt::HostDescriptor for HostState {
 
     async fn unlink_file_at(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
         path: String,
     ) -> Result<(), wt::ErrorCode> {
-        self.remove(fd, path).await
+        let (base, _) = self.desc(&fd)?;
+        let target = resolve(&base, &path);
+        if self.router.is_zerofs(&target) {
+            self.zerofs_remove(&target)
+        } else {
+            std::fs::remove_file(self.router.host_os_path(&target)).map_err(|e| ioc(&e))
+        }
     }
 
     async fn remove_directory_at(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
         path: String,
     ) -> Result<(), wt::ErrorCode> {
-        self.remove(fd, path).await
+        let (base, _) = self.desc(&fd)?;
+        let target = resolve(&base, &path);
+        if self.router.is_zerofs(&target) {
+            self.zerofs_remove(&target)
+        } else {
+            std::fs::remove_dir(self.router.host_os_path(&target)).map_err(|e| ioc(&e))
+        }
     }
 
     async fn rename_at(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
         old_path: String,
-        new_fd: Resource<ZfsDescriptor>,
+        new_fd: Resource<FsDescriptor>,
         new_path: String,
     ) -> Result<(), wt::ErrorCode> {
-        let base = self.inode_of(&fd)?;
-        let new_base = self.inode_of(&new_fd)?;
-        self.zfs()
-            .block(move |fs| async move {
-                let oc: Vec<String> = components(&old_path)
-                    .into_iter()
-                    .map(String::from)
-                    .collect();
-                let nc: Vec<String> = components(&new_path)
-                    .into_iter()
-                    .map(String::from)
-                    .collect();
-                let (oname, op) = oc.split_last().ok_or(FsError::InvalidArgument)?;
-                let (nname, np) = nc.split_last().ok_or(FsError::InvalidArgument)?;
-                let odir = walk(&fs, base, op).await?;
-                let ndir = walk(&fs, new_base, np).await?;
-                fs.rename(&auth(), odir, oname.as_bytes(), ndir, nname.as_bytes())
-                    .await
-            })
-            .map_err(ec)
+        let (obase, _) = self.desc(&fd)?;
+        let (nbase, _) = self.desc(&new_fd)?;
+        let old = resolve(&obase, &old_path);
+        let new = resolve(&nbase, &new_path);
+        match (self.router.is_zerofs(&old), self.router.is_zerofs(&new)) {
+            (true, true) => {
+                let os: Vec<String> = self.router.zerofs_subpath(&old).to_vec();
+                let ns: Vec<String> = self.router.zerofs_subpath(&new).to_vec();
+                let root = self.zerofs_root()?;
+                self.zfs()
+                    .block(move |fs| async move {
+                        let (oname, op) = os.split_last().ok_or(FsError::InvalidArgument)?;
+                        let (nname, np) = ns.split_last().ok_or(FsError::InvalidArgument)?;
+                        let odir = walk(&fs, root, op).await?;
+                        let ndir = walk(&fs, root, np).await?;
+                        fs.rename(&auth(), odir, oname.as_bytes(), ndir, nname.as_bytes())
+                            .await
+                    })
+                    .map_err(ec)
+            }
+            (false, false) => std::fs::rename(
+                self.router.host_os_path(&old),
+                self.router.host_os_path(&new),
+            )
+            .map_err(|e| ioc(&e)),
+            // Cross-backend rename (host<->zerofs) would require a copy; not
+            // supported by a plain rename. Report cross-device.
+            _ => Err(wt::ErrorCode::CrossDevice),
+        }
     }
 
-    async fn sync(&mut self, fd: Resource<ZfsDescriptor>) -> Result<(), wt::ErrorCode> {
-        self.inode_of(&fd)?;
-        self.zfs()
-            .block(move |fs| async move { fs.client_fsync().await })
-            .map_err(ec)
+    async fn sync(&mut self, fd: Resource<FsDescriptor>) -> Result<(), wt::ErrorCode> {
+        match self.desc(&fd)?.1 {
+            // fsync the real file; durability is the OS's job for host paths.
+            DescKind::Host(p) => match std::fs::File::open(&p) {
+                Ok(f) => f.sync_all().map_err(|e| ioc(&e)),
+                Err(e) => Err(ioc(&e)),
+            },
+            // ZeroFS: a client fsync flushes the memtable to the object store.
+            DescKind::Zerofs(_) => self
+                .zfs()
+                .block(move |fs| async move { fs.client_fsync().await })
+                .map_err(ec),
+        }
     }
 
-    async fn sync_data(&mut self, fd: Resource<ZfsDescriptor>) -> Result<(), wt::ErrorCode> {
+    async fn sync_data(&mut self, fd: Resource<FsDescriptor>) -> Result<(), wt::ErrorCode> {
         self.sync(fd).await
     }
 
     async fn is_same_object(
         &mut self,
-        a: Resource<ZfsDescriptor>,
-        b: Resource<ZfsDescriptor>,
+        a: Resource<FsDescriptor>,
+        b: Resource<FsDescriptor>,
     ) -> bool {
-        match (self.inode_of(&a), self.inode_of(&b)) {
-            (Ok(ia), Ok(ib)) => ia == ib,
+        match (self.desc(&a), self.desc(&b)) {
+            (Ok((_, DescKind::Zerofs(ia))), Ok((_, DescKind::Zerofs(ib)))) => ia == ib,
+            (Ok((_, DescKind::Host(pa))), Ok((_, DescKind::Host(pb)))) => pa == pb,
             _ => false,
         }
     }
 
     async fn metadata_hash(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
     ) -> Result<wt::MetadataHashValue, wt::ErrorCode> {
-        let inode = self.inode_of(&fd)?;
-        Ok(wt::MetadataHashValue {
-            lower: inode,
-            upper: 0,
-        })
+        match self.desc(&fd)?.1 {
+            DescKind::Zerofs(inode) => Ok(wt::MetadataHashValue {
+                lower: inode,
+                upper: 0,
+            }),
+            DescKind::Host(p) => {
+                use std::os::unix::fs::MetadataExt;
+                let md = std::fs::symlink_metadata(&p).map_err(|e| ioc(&e))?;
+                Ok(wt::MetadataHashValue {
+                    lower: md.ino(),
+                    upper: md.dev(),
+                })
+            }
+        }
     }
 
     async fn metadata_hash_at(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
         _path_flags: wt::PathFlags,
         path: String,
     ) -> Result<wt::MetadataHashValue, wt::ErrorCode> {
-        let base = self.inode_of(&fd)?;
-        let id = self
-            .zfs()
-            .block(move |fs| async move {
-                let comps: Vec<String> = components(&path).into_iter().map(String::from).collect();
-                walk(&fs, base, &comps).await
+        let (base, _) = self.desc(&fd)?;
+        let target = resolve(&base, &path);
+        if self.router.is_zerofs(&target) {
+            let sub: Vec<String> = self.router.zerofs_subpath(&target).to_vec();
+            let root = self.zerofs_root()?;
+            let id = self
+                .zfs()
+                .block(move |fs| async move { walk(&fs, root, &sub).await })
+                .map_err(ec)?;
+            Ok(wt::MetadataHashValue {
+                lower: id,
+                upper: 0,
             })
-            .map_err(ec)?;
-        Ok(wt::MetadataHashValue {
-            lower: id,
-            upper: 0,
-        })
+        } else {
+            use std::os::unix::fs::MetadataExt;
+            let md = std::fs::symlink_metadata(self.router.host_os_path(&target))
+                .map_err(|e| ioc(&e))?;
+            Ok(wt::MetadataHashValue {
+                lower: md.ino(),
+                upper: md.dev(),
+            })
+        }
     }
 
     async fn advise(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
         _offset: u64,
         _len: u64,
         _advice: wt::Advice,
     ) -> Result<(), wt::ErrorCode> {
-        self.inode_of(&fd)?;
+        // Advisory-only; a no-op is a valid implementation for both backends.
+        self.desc(&fd)?;
         Ok(())
     }
 
     async fn set_times(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
-        _atim: wt::NewTimestamp,
-        _mtim: wt::NewTimestamp,
+        fd: Resource<FsDescriptor>,
+        atim: wt::NewTimestamp,
+        mtim: wt::NewTimestamp,
     ) -> Result<(), wt::ErrorCode> {
-        self.inode_of(&fd)?;
-        Ok(())
+        match self.desc(&fd)?.1 {
+            DescKind::Host(p) => host_set_times(&p, atim, mtim),
+            DescKind::Zerofs(inode) => {
+                let sa = SetAttributes {
+                    atime: to_settime(atim),
+                    mtime: to_settime(mtim),
+                    ..Default::default()
+                };
+                self.zfs()
+                    .block(
+                        move |fs| async move { fs.setattr(&creds(), inode, &sa).await.map(|_| ()) },
+                    )
+                    .map_err(ec)
+            }
+        }
     }
 
     async fn set_times_at(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
         _path_flags: wt::PathFlags,
-        _path: String,
-        _atim: wt::NewTimestamp,
-        _mtim: wt::NewTimestamp,
+        path: String,
+        atim: wt::NewTimestamp,
+        mtim: wt::NewTimestamp,
     ) -> Result<(), wt::ErrorCode> {
-        self.inode_of(&fd)?;
-        Ok(())
+        let (base, _) = self.desc(&fd)?;
+        let target = resolve(&base, &path);
+        if self.router.is_zerofs(&target) {
+            let sub: Vec<String> = self.router.zerofs_subpath(&target).to_vec();
+            let root = self.zerofs_root()?;
+            let sa = SetAttributes {
+                atime: to_settime(atim),
+                mtime: to_settime(mtim),
+                ..Default::default()
+            };
+            self.zfs()
+                .block(move |fs| async move {
+                    let id = walk(&fs, root, &sub).await?;
+                    fs.setattr(&creds(), id, &sa).await.map(|_| ())
+                })
+                .map_err(ec)
+        } else {
+            host_set_times(&self.router.host_os_path(&target), atim, mtim)
+        }
     }
 
     async fn link_at(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
         _old_path_flags: wt::PathFlags,
-        _old_path: String,
-        _new_descriptor: Resource<ZfsDescriptor>,
-        _new_path: String,
+        old_path: String,
+        new_descriptor: Resource<FsDescriptor>,
+        new_path: String,
     ) -> Result<(), wt::ErrorCode> {
-        self.inode_of(&fd)?;
-        Err(wt::ErrorCode::Unsupported)
+        let (obase, _) = self.desc(&fd)?;
+        let (nbase, _) = self.desc(&new_descriptor)?;
+        let old = resolve(&obase, &old_path);
+        let new = resolve(&nbase, &new_path);
+        match (self.router.is_zerofs(&old), self.router.is_zerofs(&new)) {
+            (true, true) => {
+                let os: Vec<String> = self.router.zerofs_subpath(&old).to_vec();
+                let ns: Vec<String> = self.router.zerofs_subpath(&new).to_vec();
+                let root = self.zerofs_root()?;
+                self.zfs()
+                    .block(move |fs| async move {
+                        let fileid = walk(&fs, root, &os).await?;
+                        let (nname, np) = ns.split_last().ok_or(FsError::InvalidArgument)?;
+                        let ndir = walk(&fs, root, np).await?;
+                        fs.link(&auth(), fileid, ndir, nname.as_bytes()).await
+                    })
+                    .map_err(ec)
+            }
+            (false, false) => std::fs::hard_link(
+                self.router.host_os_path(&old),
+                self.router.host_os_path(&new),
+            )
+            .map_err(|e| ioc(&e)),
+            _ => Err(wt::ErrorCode::CrossDevice),
+        }
     }
 
     // symlink/readlink ARE needed for a real rootfs boot: busybox's default
     // init does `busybox --install -s` (creates /bin/sh -> busybox symlinks),
-    // and `exec sh` then resolves that symlink. Backing them with ZeroFS's
-    // native symlink support (vs the earlier Unsupported stub) is what lets
-    // init reach an interactive shell.
+    // and `exec sh` then resolves that symlink.
     async fn symlink_at(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
         old_path: String,
         new_path: String,
     ) -> Result<(), wt::ErrorCode> {
         // WASI `symlink-at(old-path, new-path)`: create a symlink at `new-path`
         // (relative to `fd`) whose target contents are `old-path`.
-        let base = self.inode_of(&fd)?;
-        self.zfs()
-            .block(move |fs| async move {
-                let comps: Vec<String> = components(&new_path)
-                    .into_iter()
-                    .map(String::from)
-                    .collect();
-                let (name, parents) = comps.split_last().ok_or(FsError::InvalidArgument)?;
-                let dir = walk(&fs, base, parents).await?;
-                fs.symlink(
-                    &creds(),
-                    dir,
-                    name.as_bytes(),
-                    old_path.as_bytes(),
-                    &SetAttributes::default(),
-                )
-                .await
-                .map(|_| ())
-            })
-            .map_err(ec)
+        let (base, _) = self.desc(&fd)?;
+        let target = resolve(&base, &new_path);
+        if self.router.is_zerofs(&target) {
+            let sub: Vec<String> = self.router.zerofs_subpath(&target).to_vec();
+            let root = self.zerofs_root()?;
+            self.zfs()
+                .block(move |fs| async move {
+                    let (name, parents) = sub.split_last().ok_or(FsError::InvalidArgument)?;
+                    let dir = walk(&fs, root, parents).await?;
+                    fs.symlink(
+                        &creds(),
+                        dir,
+                        name.as_bytes(),
+                        old_path.as_bytes(),
+                        &SetAttributes::default(),
+                    )
+                    .await
+                    .map(|_| ())
+                })
+                .map_err(ec)
+        } else {
+            std::os::unix::fs::symlink(&old_path, self.router.host_os_path(&target))
+                .map_err(|e| ioc(&e))
+        }
     }
 
     async fn readlink_at(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
         path: String,
     ) -> Result<String, wt::ErrorCode> {
-        let base = self.inode_of(&fd)?;
-        self.zfs()
-            .block(move |fs| async move {
-                let comps: Vec<String> = components(&path).into_iter().map(String::from).collect();
-                let id = walk(&fs, base, &comps).await?;
-                match fs.inode_store.get(id).await? {
-                    Inode::Symlink(s) => Ok(String::from_utf8_lossy(&s.target).into_owned()),
-                    _ => Err(FsError::InvalidArgument),
-                }
-            })
-            .map_err(ec)
+        let (base, _) = self.desc(&fd)?;
+        let target = resolve(&base, &path);
+        if self.router.is_zerofs(&target) {
+            let sub: Vec<String> = self.router.zerofs_subpath(&target).to_vec();
+            let root = self.zerofs_root()?;
+            self.zfs()
+                .block(move |fs| async move {
+                    let id = walk(&fs, root, &sub).await?;
+                    match fs.inode_store.get(id).await? {
+                        Inode::Symlink(s) => Ok(String::from_utf8_lossy(&s.target).into_owned()),
+                        _ => Err(FsError::InvalidArgument),
+                    }
+                })
+                .map_err(ec)
+        } else {
+            std::fs::read_link(self.router.host_os_path(&target))
+                .map(|p| p.to_string_lossy().into_owned())
+                .map_err(|e| ioc(&e))
+        }
     }
 
     // ---- streams: the whole point. These return wasmtime-wasi's OWN
     // DynInputStream/DynOutputStream resources, shared with wasi:http. ----
     async fn read_via_stream(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
         offset: u64,
     ) -> Result<Resource<DynInputStream>, wt::ErrorCode> {
-        let inode = self.inode_of(&fd)?;
         // Read all bytes from `offset` up front and hand back a MemoryInputPipe
         // (a wasmtime-wasi InputStream), so the returned resource IS a
         // wasmtime-wasi io/streams input-stream (shared with wasi:http).
-        let bytes = self
-            .zfs()
-            .block(move |fs| async move {
-                let mut buf = Vec::new();
-                let mut off = offset;
-                loop {
-                    let (data, eof) = fs.read_file(&auth(), inode, off, 65536).await?;
-                    off += data.len() as u64;
-                    let empty = data.is_empty();
-                    buf.extend_from_slice(&data);
-                    if eof || empty {
-                        break;
+        let bytes = match self.desc(&fd)?.1 {
+            DescKind::Host(p) => {
+                use std::os::unix::fs::FileExt;
+                let f = std::fs::File::open(&p).map_err(|e| ioc(&e))?;
+                let total = f.metadata().map_err(|e| ioc(&e))?.len();
+                let start = offset.min(total);
+                let mut buf = vec![0u8; (total - start) as usize];
+                f.read_exact_at(&mut buf, start).map_err(|e| ioc(&e))?;
+                buf
+            }
+            DescKind::Zerofs(inode) => self
+                .zfs()
+                .block(move |fs| async move {
+                    let mut buf = Vec::new();
+                    let mut off = offset;
+                    loop {
+                        let (data, eof) = fs.read_file(&auth(), inode, off, 65536).await?;
+                        off += data.len() as u64;
+                        let empty = data.is_empty();
+                        buf.extend_from_slice(&data);
+                        if eof || empty {
+                            break;
+                        }
                     }
-                }
-                Ok::<_, FsError>(buf)
-            })
-            .map_err(ec)?;
+                    Ok::<_, FsError>(buf)
+                })
+                .map_err(ec)?,
+        };
         let reader: DynInputStream = Box::new(wasmtime_wasi::p2::pipe::MemoryInputPipe::new(bytes));
         self.table.push(reader).map_err(|_| wt::ErrorCode::Io)
     }
 
     async fn write_via_stream(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
         offset: u64,
     ) -> Result<Resource<DynOutputStream>, wt::ErrorCode> {
-        let inode = self.inode_of(&fd)?;
-        let writer: DynOutputStream =
-            Box::new(ZfsOutputStream::new(self.zfs(), inode, offset, false));
+        let writer: DynOutputStream = match self.desc(&fd)?.1 {
+            DescKind::Host(p) => Box::new(HostOutputStream::new(p, offset, false)),
+            DescKind::Zerofs(inode) => {
+                Box::new(ZfsOutputStream::new(self.zfs(), inode, offset, false))
+            }
+        };
         self.table.push(writer).map_err(|_| wt::ErrorCode::Io)
     }
 
     async fn append_via_stream(
         &mut self,
-        fd: Resource<ZfsDescriptor>,
+        fd: Resource<FsDescriptor>,
     ) -> Result<Resource<DynOutputStream>, wt::ErrorCode> {
-        let inode = self.inode_of(&fd)?;
-        let writer: DynOutputStream = Box::new(ZfsOutputStream::new(self.zfs(), inode, 0, true));
+        let writer: DynOutputStream = match self.desc(&fd)?.1 {
+            DescKind::Host(p) => Box::new(HostOutputStream::new(p, 0, true)),
+            DescKind::Zerofs(inode) => Box::new(ZfsOutputStream::new(self.zfs(), inode, 0, true)),
+        };
         self.table.push(writer).map_err(|_| wt::ErrorCode::Io)
     }
 
-    async fn drop(&mut self, fd: Resource<ZfsDescriptor>) -> wasmtime::Result<()> {
+    async fn drop(&mut self, fd: Resource<FsDescriptor>) -> wasmtime::Result<()> {
         self.table.delete(fd)?;
         Ok(())
     }
 }
 
 impl HostState {
-    async fn remove(
-        &mut self,
-        fd: Resource<ZfsDescriptor>,
-        path: String,
-    ) -> Result<(), wt::ErrorCode> {
-        let base = self.inode_of(&fd)?;
+    /// The ZeroFS inode of the subtree root (the inode corresponding to the
+    /// guest path `zerofs_prefix`). In legacy mode this is ZeroFS root inode 0.
+    /// Created on first use if absent.
+    ///
+    /// NOT `async`: it only drives the synchronous `ZfsHandle::block` (which
+    /// blocks the calling thread on the worker), so keeping it sync avoids
+    /// holding a `&HostState` borrow across an await point -- which would make
+    /// the enclosing `HostDescriptor` futures non-`Send` (they must be `Send`).
+    fn zerofs_root(&self) -> Result<InodeId, wt::ErrorCode> {
+        if self.router.host_root.is_none() {
+            return Ok(ROOT);
+        }
+        let prefix = self.router.zerofs_prefix.clone();
         self.zfs()
             .block(move |fs| async move {
-                let comps: Vec<String> = components(&path).into_iter().map(String::from).collect();
-                let (name, parents) = comps.split_last().ok_or(FsError::InvalidArgument)?;
-                let dir = walk(&fs, base, parents).await?;
+                let path = format!("/{}", prefix.join("/"));
+                ensure_dir(&fs, &path).await
+            })
+            .map_err(ec)
+    }
+
+    /// Remove a file or directory entry under the ZeroFS subtree. Sync for the
+    /// same `Send` reason as [`Self::zerofs_root`].
+    fn zerofs_remove(&self, target: &[String]) -> Result<(), wt::ErrorCode> {
+        let sub: Vec<String> = self.router.zerofs_subpath(target).to_vec();
+        let root = self.zerofs_root()?;
+        self.zfs()
+            .block(move |fs| async move {
+                let (name, parents) = sub.split_last().ok_or(FsError::InvalidArgument)?;
+                let dir = walk(&fs, root, parents).await?;
                 fs.remove(&auth(), dir, name.as_bytes()).await
             })
             .map_err(ec)
+    }
+}
+
+/// Convert a WASI `new-timestamp` to a ZeroFS `SetTime`.
+fn to_settime(t: wt::NewTimestamp) -> zerofs::fs::types::SetTime {
+    use zerofs::fs::types::SetTime;
+    match t {
+        wt::NewTimestamp::NoChange => SetTime::NoChange,
+        wt::NewTimestamp::Now => SetTime::SetToServerTime,
+        wt::NewTimestamp::Timestamp(dt) => SetTime::SetToClientTime(Timestamp {
+            seconds: dt.seconds,
+            nanoseconds: dt.nanoseconds,
+        }),
+    }
+}
+
+/// Apply `set-times` to a real host path via `utimensat` (through the `libc`
+/// crate); `now`/`no-change` map to the UTIME_NOW/UTIME_OMIT sentinels.
+fn host_set_times(
+    path: &StdPath,
+    atim: wt::NewTimestamp,
+    mtim: wt::NewTimestamp,
+) -> Result<(), wt::ErrorCode> {
+    use std::os::unix::ffi::OsStrExt;
+    fn spec(t: wt::NewTimestamp) -> libc::timespec {
+        match t {
+            wt::NewTimestamp::NoChange => libc::timespec {
+                tv_sec: 0,
+                tv_nsec: libc::UTIME_OMIT,
+            },
+            wt::NewTimestamp::Now => libc::timespec {
+                tv_sec: 0,
+                tv_nsec: libc::UTIME_NOW,
+            },
+            wt::NewTimestamp::Timestamp(dt) => libc::timespec {
+                tv_sec: dt.seconds as libc::time_t,
+                tv_nsec: dt.nanoseconds as _,
+            },
+        }
+    }
+    let times = [spec(atim), spec(mtim)];
+    let c =
+        std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| wt::ErrorCode::Invalid)?;
+    // SAFETY: `c` is a valid NUL-terminated path; `times` is a 2-element array.
+    let rc = unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            c.as_ptr(),
+            times.as_ptr(),
+            0, // follow symlinks (WASI set-times follows by default)
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(ioc(&std::io::Error::last_os_error()))
     }
 }
 
@@ -1006,9 +1493,57 @@ async fn main() -> Result<()> {
     println!("[v86-fs-host] object-store backend: {backend}");
     let zfs = ZfsHandle::spawn(store).context("spawn ZeroFS")?;
 
+    // Build the routing policy from env.
+    //   V86_FS_HOST_ROOT   -- a real host directory serving everything OUTSIDE
+    //                         the ZeroFS subtree (fast; holds kernel/rootfs).
+    //                         Unset => legacy all-ZeroFS mode (unchanged).
+    //   V86_FS_ZEROFS_SUBTREE -- guest-path prefix served from ZeroFS
+    //                            (default "/workspace"). Created if absent.
+    let router = match std::env::var("V86_FS_HOST_ROOT") {
+        Ok(root) if !root.is_empty() => {
+            let host_root = PathBuf::from(&root);
+            if !host_root.is_dir() {
+                anyhow::bail!("V86_FS_HOST_ROOT {root:?} is not an existing directory");
+            }
+            let subtree =
+                std::env::var("V86_FS_ZEROFS_SUBTREE").unwrap_or_else(|_| "/workspace".to_string());
+            let zerofs_prefix: Vec<String> =
+                components(&subtree).into_iter().map(String::from).collect();
+            if zerofs_prefix.is_empty() {
+                anyhow::bail!(
+                    "V86_FS_ZEROFS_SUBTREE must be a non-root guest path (e.g. /workspace)"
+                );
+            }
+            // Create the ZeroFS subtree so opens under it always find a dir.
+            let prefix_for_init = zerofs_prefix.clone();
+            zfs.block(move |fs| async move {
+                let path = format!("/{}", prefix_for_init.join("/"));
+                ensure_dir(&fs, &path).await.map(|_| ()).ok();
+                fs.client_fsync().await.ok();
+            });
+            println!(
+                "[v86-fs-host] routing: host-root {root:?} (fast) + ZeroFS subtree /{}",
+                zerofs_prefix.join("/")
+            );
+            Router {
+                host_root: Some(host_root),
+                zerofs_prefix,
+            }
+        }
+        _ => {
+            println!("[v86-fs-host] routing: all-ZeroFS (V86_FS_HOST_ROOT unset)");
+            Router {
+                host_root: None,
+                zerofs_prefix: Vec::new(),
+            }
+        }
+    };
+
     // Seed ZeroFS with the kernel + rootfs bits v86 reads (bzImage, busybox),
-    // before we boot it. Since our custom wasi:filesystem is v86's ONLY
-    // filesystem, everything the guest reads must already live in ZeroFS.
+    // before we boot it. In all-ZeroFS mode our custom wasi:filesystem is v86's
+    // ONLY filesystem, so everything the guest reads must already live in ZeroFS.
+    // (In routing mode kernel/rootfs come from V86_FS_HOST_ROOT instead, and
+    // preload targets the ZeroFS subtree only.)
     if let Ok(spec) = std::env::var("V86_FS_PRELOAD") {
         preload(&zfs, &spec)?;
     }
@@ -1038,6 +1573,7 @@ async fn main() -> Result<()> {
         hooks: DefaultHooks,
         table: ResourceTable::new(),
         zfs,
+        router,
     };
     let mut store_cell = Store::new(&engine, state);
 

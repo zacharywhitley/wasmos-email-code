@@ -23,6 +23,8 @@ anyhow = "1"
 object_store = { version = "0.14", features = ["aws"] }
 futures = "0.3"
 bytes = "1.10"
+# Unix errno mapping (std::io::Error -> wasi error-code) for host-backed ops.
+libc = "0.2"
 # Native ZeroFS fs-core.
 zerofs = { path = "/Users/zacharywhitley/git/ZeroFS/zerofs" }
 # slatedb: same git rev + features as ZeroFS's native build (redirected to the

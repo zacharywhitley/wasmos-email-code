@@ -51,6 +51,76 @@ fn body() -> Result<(), String> {
         Err(e) => println!("fshost-consumer: wasi:http request errored (expected, no net): {e:?}"),
     }
 
+    // ---- routing test ----
+    // When V86_FS_ROUTE_TEST is set, exercise the routing filesystem:
+    //   1. read a file from the HOST-backed area (must come from the real host
+    //      dir, NOT ZeroFS);
+    //   2. write + read a file under /workspace (must persist to ZeroFS).
+    // Only the /workspace write should appear as objects in the bucket.
+    if std::env::var("V86_FS_ROUTE_TEST").is_ok() {
+        // (1) Host-backed read: the host preseeds /host-file.txt in the real dir.
+        let hostfile = "/host-file.txt";
+        let hb = fs::read_to_string(hostfile)
+            .map_err(|e| format!("read host-backed {hostfile}: {e}"))?;
+        println!("fshost-consumer: HOST-backed read {hostfile:?} = {hb:?}");
+
+        // (2) /workspace write+read (ZeroFS-backed).
+        fs::create_dir_all("/workspace")
+            .map_err(|e| format!("create_dir_all /workspace: {e}"))?;
+        let wpath = "/workspace/note.txt";
+        let wmsg = "workspace write persisted to ZeroFS";
+        {
+            let wf = fs::File::create(wpath).map_err(|e| format!("create {wpath}: {e}"))?;
+            let mut w = &wf;
+            w.write_all(wmsg.as_bytes())
+                .map_err(|e| format!("write {wpath}: {e}"))?;
+            wf.sync_all().map_err(|e| format!("sync {wpath}: {e}"))?;
+        }
+        let wback =
+            fs::read_to_string(wpath).map_err(|e| format!("read back {wpath}: {e}"))?;
+        if wback != wmsg {
+            return Err(format!("/workspace round-trip mismatch: {wback:?} != {wmsg:?}"));
+        }
+        println!("fshost-consumer: WORKSPACE (ZeroFS) round-trip {wpath:?} = {wback:?}");
+
+        // A run-counter under /workspace proves cross-process durability to the
+        // object store (climbs across host runs against the same bucket).
+        let counter = "/workspace/run-counter.txt";
+        let prev: u64 = fs::read_to_string(counter)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+        let run = prev + 1;
+        {
+            let cf = fs::File::create(counter).map_err(|e| format!("create {counter}: {e}"))?;
+            let mut w = &cf;
+            w.write_all(run.to_string().as_bytes())
+                .map_err(|e| format!("write counter: {e}"))?;
+            cf.sync_all().map_err(|e| format!("sync counter: {e}"))?;
+        }
+        println!("fshost-consumer: WORKSPACE run-counter {prev} -> {run}");
+
+        // (3) Host-backed WRITE: writing outside /workspace must land in the real
+        // host dir (proving host writes bypass ZeroFS). The test harness checks
+        // the real dir for this file afterward.
+        let hout = "/hostout.txt";
+        let hmsg = "written by guest to the host-backed area";
+        {
+            let hf = fs::File::create(hout).map_err(|e| format!("create {hout}: {e}"))?;
+            let mut w = &hf;
+            w.write_all(hmsg.as_bytes())
+                .map_err(|e| format!("write {hout}: {e}"))?;
+            hf.sync_all().map_err(|e| format!("sync {hout}: {e}"))?;
+        }
+        let hback = fs::read_to_string(hout).map_err(|e| format!("read back {hout}: {e}"))?;
+        if hback != hmsg {
+            return Err(format!("host-backed write round-trip mismatch: {hback:?}"));
+        }
+        println!("fshost-consumer: HOST-backed write+read {hout:?} = {hback:?}");
+        println!("fshost-consumer: ROUTE TEST OK");
+        return Ok(());
+    }
+
     // The filesystem round-trip through the host's ZeroFS-backed wasi:filesystem.
     fs::create_dir_all("/data").map_err(|e| format!("create_dir_all /data: {e}"))?;
     let path = "/data/hello.txt";
