@@ -7,6 +7,7 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -54,6 +55,43 @@ pub fn build_control_state_with_auth(
         signing_key: Arc::new(signing_key),
         auth: Some(auth.clone()),
         consent: ConsentRegistry::new(60),
+        exec_hosts: Arc::new(Mutex::new(HashMap::new())),
+    };
+    (state, auth)
+}
+
+/// Same as `build_control_state_with_auth` but caller supplies a specific
+/// consent-registry timeout — useful for the timeout-mapping tests.
+pub fn build_control_state_with_auth_and_consent_timeout(
+    rp_id: &str,
+    rp_origin: &str,
+    session_ttl_secs: u64,
+    consent_timeout_secs: u64,
+) -> (ControlState, Arc<AuthState>) {
+    let webauthn_cfg = WebauthnConfig {
+        rp_id: rp_id.into(),
+        rp_origin: rp_origin.into(),
+        rp_name: "WebMachine test".into(),
+        session_ttl_secs,
+        consent_timeout_secs,
+    };
+    let auth = AuthState::build(&webauthn_cfg).expect("AuthState::build");
+    let cfg = ControlConfig {
+        id: "ctrl-test".into(),
+        listen: "127.0.0.1:0".into(),
+        data_dir: String::new(),
+        exec_hosts: Vec::new(),
+        webauthn: Some(webauthn_cfg),
+    };
+    let signing_key = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
+    let state = ControlState {
+        config: cfg,
+        admission: Arc::new(Mutex::new(AdmissionController::new())),
+        placement: Arc::new(Mutex::new(PlacementController::new())),
+        signing_key: Arc::new(signing_key),
+        auth: Some(auth.clone()),
+        consent: ConsentRegistry::new(consent_timeout_secs),
+        exec_hosts: Arc::new(Mutex::new(HashMap::new())),
     };
     (state, auth)
 }
@@ -75,7 +113,15 @@ pub fn build_control_state_no_auth() -> ControlState {
         signing_key: Arc::new(signing_key),
         auth: None,
         consent: ConsentRegistry::new(60),
+        exec_hosts: Arc::new(Mutex::new(HashMap::new())),
     }
+}
+
+/// Pre-register an execd host_id + shared secret so the
+/// `ExecHostPrincipal` extractor accepts requests for that pair.
+pub async fn register_execd_host(state: &ControlState, host_id: &str, token: &str) {
+    let mut hosts = state.exec_hosts.lock().await;
+    hosts.insert(host_id.to_string(), token.to_string());
 }
 
 /// Wrap the axum router constructor so test files don't have to import

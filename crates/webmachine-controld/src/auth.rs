@@ -195,6 +195,68 @@ impl FromRequestParts<ControlState> for AuthedPrincipal {
     }
 }
 
+/// Identity of an execd host calling into controld (typed distinctly from
+/// `AuthedPrincipal` — an execd is not a user, so it must not resolve into
+/// the user-session table). Populated from
+/// `Authorization: Bearer <execd_registration_token>` + `X-Execd-Host-Id:
+/// <host_id>`, both matched against `ControlState.exec_hosts`.
+///
+/// Dev-mode short-circuit: when `state.auth` is `None`, the extractor accepts
+/// the request unconditionally and reports `host_id = "dev-execd"` (mirrors
+/// `AuthedPrincipal`'s dev doctrine). Production deployments always run with
+/// `state.auth = Some(_)` and every consent request must pass the two-header
+/// check.
+pub struct ExecHostPrincipal {
+    pub host_id: String,
+}
+
+impl FromRequestParts<ControlState> for ExecHostPrincipal {
+    type Rejection = (StatusCode, Json<Value>);
+
+    async fn from_request_parts(parts: &mut Parts, state: &ControlState) -> Result<Self, Self::Rejection> {
+        if state.auth.is_none() {
+            let host_id = parts
+                .headers
+                .get("x-execd-host-id")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("dev-execd")
+                .to_string();
+            return Ok(ExecHostPrincipal { host_id });
+        }
+        let bearer = parts
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .ok_or_else(|| (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": "missing execd Bearer token"})),
+            ))?
+            .to_string();
+        let host_id = parts
+            .headers
+            .get("x-execd-host-id")
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": "missing X-Execd-Host-Id header"})),
+            ))?
+            .to_string();
+        let hosts = state.exec_hosts.lock().await;
+        let expected = hosts.get(&host_id).cloned().ok_or_else(|| (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "unknown execd host_id"})),
+        ))?;
+        if expected != bearer {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": "execd token mismatch"})),
+            ));
+        }
+        Ok(ExecHostPrincipal { host_id })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

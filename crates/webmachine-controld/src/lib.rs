@@ -9,13 +9,21 @@ pub mod admission;
 pub mod api;
 pub mod auth;
 pub mod config;
+pub mod consent_http;
 pub mod consent_ws;
 pub mod placement;
 
 pub use webmachine_webauthn as webauthn_broker;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
+
+/// Registry of execd host bearer tokens keyed by host_id. Populated at
+/// `/v1/hosts/register` (when a host presents an `execd_auth_token`) and
+/// consulted by the `ExecHostPrincipal` extractor. Kept in-memory only for
+/// the MVP; a persistent store is a follow-up.
+pub type ExecHostRegistry = Arc<Mutex<HashMap<String, String>>>;
 
 /// Shared control plane state.
 ///
@@ -32,4 +40,8 @@ pub struct ControlState {
     /// gated route yields a synthetic `dev` principal.
     pub auth: Option<Arc<auth::AuthState>>,
     pub consent: Arc<consent_ws::ConsentRegistry>,
+    /// Execd host bearer tokens. Consulted by the `ExecHostPrincipal`
+    /// extractor on `POST /v1/consent/request` and populated by the
+    /// `/v1/hosts/register` endpoint when a shared token is provided.
+    pub exec_hosts: ExecHostRegistry,
 }

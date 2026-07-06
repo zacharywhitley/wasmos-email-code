@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use webauthn_rs::prelude::*;
 
 use crate::auth::{now_ms, AuthState, AuthedPrincipal, PendingAuthentication, PendingRegistration};
+use crate::consent_http;
 use crate::consent_ws;
 use crate::ControlState;
 use webmachine_types::admission::StartRequest;
@@ -25,6 +26,7 @@ pub fn router(state: ControlState) -> Router {
         .route("/v1/auth/assert/begin", post(auth_assert_begin))
         .route("/v1/auth/assert/finish", post(auth_assert_finish))
         .route("/v1/consent/ws", get(consent_ws::consent_ws_upgrade))
+        .route("/v1/consent/request", post(consent_http::consent_request))
         .route("/v1/consent/status", get(consent_status))
         .route("/health", get(health))
         .layer(cors)
@@ -254,9 +256,24 @@ async fn register_host(
 ) -> Json<Value> {
     let id = body["id"].as_str().unwrap_or("unknown");
     let endpoint = body["endpoint"].as_str().unwrap_or("");
-    let mut placement = state.placement.lock().await;
-    placement.register_host(id, endpoint);
-    Json(json!({"registered": id}))
+    {
+        let mut placement = state.placement.lock().await;
+        placement.register_host(id, endpoint);
+    }
+    // Optional shared-secret registration for the execd→controld
+    // `/v1/consent/request` endpoint. When the caller supplies
+    // `execd_auth_token`, controld records `(host_id → token)` so the
+    // `ExecHostPrincipal` extractor can validate future consent calls.
+    let token_registered = if let Some(token) = body["execd_auth_token"].as_str() {
+        consent_http::register_execd(&state, id, token).await;
+        true
+    } else {
+        false
+    };
+    Json(json!({
+        "registered": id,
+        "execd_token_registered": token_registered,
+    }))
 }
 
 async fn update_capacity(

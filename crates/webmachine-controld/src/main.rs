@@ -87,6 +87,7 @@ async fn main() {
                 signing_key: Arc::new(signing_key),
                 auth,
                 consent,
+                exec_hosts: Arc::new(Mutex::new(std::collections::HashMap::new())),
             };
 
             let app = api::router(state);
