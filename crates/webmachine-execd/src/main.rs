@@ -4,6 +4,7 @@
 //! Accepts signed execution requests from controld.
 //! MUST NOT modify policy, admit capabilities, or expand authority.
 
+mod backend;
 mod cell;
 mod cache;
 mod api;

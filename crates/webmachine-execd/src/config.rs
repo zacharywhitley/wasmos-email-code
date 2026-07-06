@@ -51,6 +51,102 @@ pub struct ExecConfig {
     /// Plain batch tools leave this false and keep the unchanged capture path.
     #[serde(default)]
     pub interactive: bool,
+    /// Phase 3 Stage 2 — the `[execution]` block.
+    ///
+    /// Backend-selection + isolation knobs.  Baked as a nested struct
+    /// (not flattened) so operators can put the whole block in one
+    /// TOML table:
+    ///
+    /// ```toml
+    /// [execution]
+    /// mode = "embedded"
+    /// cell_memory_max_bytes = 268435456
+    /// ```
+    #[serde(default)]
+    pub execution: ExecutionConfig,
+}
+
+/// The `[execution]` block on `ExecConfig`.
+///
+/// Backend selection + per-cell resource caps + panic-shutdown policy.
+///
+/// # Phase 3 Stage 2 shape
+///
+/// * `mode` — `"subprocess"` (default, preserves today's spawn path) or
+///   `"embedded"` (in-process wasmtime via
+///   [`webmachine_runtime::Runtime`]).  Note orthogonal to
+///   `ExecConfig::runtime` (which picks the *program*
+///   subprocess-mode launches — wasmtime vs ducklink).  Ducklink runs
+///   ALWAYS force subprocess regardless of `mode` (see the
+///   `ducklink_footnote` in the cell_runtime design).
+/// * `cell_memory_max_bytes` — per-cell linear-memory cap enforced by
+///   the runtime's [`webmachine_runtime::CellResourceLimits`].
+/// * `cell_wall_deadline_secs` — outer `tokio::time::timeout` around
+///   the guest run task.  Stage 3 wires the timeout; Stage 2 threads
+///   the knob.
+/// * `epoch_tick_ms` — cadence of the shared epoch-bumper task
+///   ([`webmachine_runtime::start_epoch_bumper`]) that lets long-running
+///   guests yield cooperatively.  Stage 3 spawns the bumper on
+///   `main.rs`; Stage 2 stores the tick value.
+/// * `panic_shutdown_threshold` / `panic_shutdown_window_secs` — the
+///   panic-shutdown policy from the isolation design: after N Rust
+///   panics in T seconds, log at error, drain, and exit(75).  Stage 3
+///   wires the counter; Stage 2 exposes the knobs so operators can
+///   plan capacity today.
+/// * `debug_endpoint` — expose `GET /v1/cells/{id}/debug` (authenticated
+///   via the existing `execd_auth_token`, no separate operator token).
+///   Off by default in prod.
+///
+/// # Env var overrides
+///
+/// [`load_config`] applies the following overrides after TOML load:
+///
+/// ```text
+///   WEBMACHINE_EXEC_MODE                → execution.mode
+///   WEBMACHINE_CELL_MEMORY_MAX          → execution.cell_memory_max_bytes
+///   WEBMACHINE_CELL_WALL_DEADLINE_SECS  → execution.cell_wall_deadline_secs
+///   WEBMACHINE_EPOCH_TICK_MS            → execution.epoch_tick_ms
+///   WEBMACHINE_PANIC_SHUTDOWN_THRESHOLD → execution.panic_shutdown_threshold
+///   WEBMACHINE_PANIC_SHUTDOWN_WINDOW    → execution.panic_shutdown_window_secs
+///   WEBMACHINE_DEBUG_ENDPOINT           → execution.debug_endpoint ("1"/"true"/"on")
+/// ```
+///
+/// Systemd unit files can set them without editing TOML.
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct ExecutionConfig {
+    /// `"subprocess"` (default) or `"embedded"`.  See struct-level doc.
+    #[serde(default = "default_execution_mode")]
+    pub mode: String,
+    /// Per-cell linear-memory cap in bytes.  Wired into
+    /// [`webmachine_runtime::CellResourceLimits::memory_size`].
+    /// Default 128 MiB.
+    #[serde(default = "default_cell_memory_max")]
+    pub cell_memory_max_bytes: u64,
+    /// Wall-clock deadline for a single cell run, in seconds.  Default
+    /// 1800 (30 minutes).  Stage 3 wires the outer
+    /// `tokio::time::timeout`.
+    #[serde(default = "default_cell_wall_deadline")]
+    pub cell_wall_deadline_secs: u64,
+    /// Cadence of the shared epoch-bumper task, in milliseconds.
+    /// Default 100 ms — bounds cooperative-yield latency to one tick
+    /// without spending measurable CPU on the bump itself.
+    #[serde(default = "default_epoch_tick_ms")]
+    pub epoch_tick_ms: u64,
+    /// Panic-shutdown policy: after this many Rust panics in
+    /// `panic_shutdown_window_secs`, log at error, drain, and
+    /// `std::process::exit(75)` (EX_TEMPFAIL — systemd/supervisor
+    /// restarts).  Default 3.
+    #[serde(default = "default_panic_shutdown_threshold")]
+    pub panic_shutdown_threshold: u32,
+    /// Sliding-window duration for `panic_shutdown_threshold`, in
+    /// seconds.  Default 60.
+    #[serde(default = "default_panic_shutdown_window")]
+    pub panic_shutdown_window_secs: u64,
+    /// Expose `GET /v1/cells/{id}/debug`.  Authenticated via the
+    /// existing `execd_auth_token` — no separate operator token.  Off
+    /// by default in prod.
+    #[serde(default)]
+    pub debug_endpoint: bool,
 }
 
 fn default_listen() -> String { "127.0.0.1:9091".into() }
@@ -61,6 +157,27 @@ fn default_data_dir() -> String {
 fn default_max_cells() -> u32 { 20 }
 fn default_component() -> String { "target/wasm32-wasip2/release/v86.wasm".into() }
 fn default_runtime() -> String { "wasmtime".into() }
+
+fn default_execution_mode() -> String { "subprocess".into() }
+fn default_cell_memory_max() -> u64 { 128 * 1024 * 1024 }
+fn default_cell_wall_deadline() -> u64 { 1800 }
+fn default_epoch_tick_ms() -> u64 { 100 }
+fn default_panic_shutdown_threshold() -> u32 { 3 }
+fn default_panic_shutdown_window() -> u64 { 60 }
+
+impl Default for ExecutionConfig {
+    fn default() -> Self {
+        Self {
+            mode: default_execution_mode(),
+            cell_memory_max_bytes: default_cell_memory_max(),
+            cell_wall_deadline_secs: default_cell_wall_deadline(),
+            epoch_tick_ms: default_epoch_tick_ms(),
+            panic_shutdown_threshold: default_panic_shutdown_threshold(),
+            panic_shutdown_window_secs: default_panic_shutdown_window(),
+            debug_endpoint: false,
+        }
+    }
+}
 
 impl Default for ExecConfig {
     fn default() -> Self {
@@ -76,15 +193,66 @@ impl Default for ExecConfig {
             controld_endpoint: None,
             execd_auth_token: None,
             interactive: false,
+            execution: ExecutionConfig::default(),
         }
     }
 }
 
-pub fn load_config(path: Option<&Path>) -> ExecConfig {
-    if let Some(p) = path {
-        if let Ok(s) = std::fs::read_to_string(p) {
-            if let Ok(c) = toml::from_str(&s) { return c; }
+/// Apply `WEBMACHINE_*` env-var overrides to the `[execution]` block.
+///
+/// Called from [`load_config`] after TOML-load so operators can pin
+/// values in a config file AND override for a specific systemd unit.
+/// Best-effort: unparsable values are silently rejected (the default
+/// stands) so a typo in the environment doesn't crash execd.
+fn apply_execution_env_overrides(exec: &mut ExecutionConfig) {
+    if let Ok(v) = std::env::var("WEBMACHINE_EXEC_MODE") {
+        exec.mode = v;
+    }
+    if let Ok(v) = std::env::var("WEBMACHINE_CELL_MEMORY_MAX") {
+        if let Ok(n) = v.parse::<u64>() {
+            exec.cell_memory_max_bytes = n;
         }
     }
-    ExecConfig::default()
+    if let Ok(v) = std::env::var("WEBMACHINE_CELL_WALL_DEADLINE_SECS") {
+        if let Ok(n) = v.parse::<u64>() {
+            exec.cell_wall_deadline_secs = n;
+        }
+    }
+    if let Ok(v) = std::env::var("WEBMACHINE_EPOCH_TICK_MS") {
+        if let Ok(n) = v.parse::<u64>() {
+            exec.epoch_tick_ms = n;
+        }
+    }
+    if let Ok(v) = std::env::var("WEBMACHINE_PANIC_SHUTDOWN_THRESHOLD") {
+        if let Ok(n) = v.parse::<u32>() {
+            exec.panic_shutdown_threshold = n;
+        }
+    }
+    if let Ok(v) = std::env::var("WEBMACHINE_PANIC_SHUTDOWN_WINDOW") {
+        if let Ok(n) = v.parse::<u64>() {
+            exec.panic_shutdown_window_secs = n;
+        }
+    }
+    if let Ok(v) = std::env::var("WEBMACHINE_DEBUG_ENDPOINT") {
+        let v = v.to_ascii_lowercase();
+        exec.debug_endpoint = matches!(v.as_str(), "1" | "true" | "on" | "yes");
+    }
+}
+
+pub fn load_config(path: Option<&Path>) -> ExecConfig {
+    let mut cfg = if let Some(p) = path {
+        if let Ok(s) = std::fs::read_to_string(p) {
+            if let Ok(c) = toml::from_str::<ExecConfig>(&s) {
+                c
+            } else {
+                ExecConfig::default()
+            }
+        } else {
+            ExecConfig::default()
+        }
+    } else {
+        ExecConfig::default()
+    };
+    apply_execution_env_overrides(&mut cfg.execution);
+    cfg
 }
