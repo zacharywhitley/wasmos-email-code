@@ -5,16 +5,11 @@
 //!
 //! Does NOT execute workloads. Sends signed execution requests to execd.
 
-mod admission;
-mod auth;
-mod placement;
-mod api;
-mod config;
-mod webauthn_broker;
-
 use clap::Parser;
 use std::sync::Arc;
 use tokio::sync::Mutex;
+
+use webmachine_controld::{admission, api, auth, config, placement, ControlState};
 
 #[derive(Parser)]
 #[command(name = "webmachine-controld", about = "WebMachine control plane")]
@@ -31,17 +26,6 @@ enum Commands {
     Start,
     /// Show status
     Status,
-}
-
-/// Shared control plane state.
-#[derive(Clone)]
-pub struct ControlState {
-    pub config: config::ControlConfig,
-    pub admission: Arc<Mutex<admission::AdmissionController>>,
-    pub placement: Arc<Mutex<placement::PlacementController>>,
-    pub signing_key: Arc<ed25519_dalek::SigningKey>,
-    /// WebAuthn state; None means auth is disabled (dev mode).
-    pub auth: Option<Arc<auth::AuthState>>,
 }
 
 #[tokio::main]
