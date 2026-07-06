@@ -793,6 +793,95 @@ fn add_wasi_except_filesystem(linker: &mut Linker<HostState>) -> Result<()> {
     Ok(())
 }
 
+/// Ensure a directory exists at `path` (guest-absolute), creating every missing
+/// component. Returns the directory's inode. Idempotent.
+async fn ensure_dir(fs: &zerofs::fs::ZeroFS, path: &str) -> Result<InodeId, FsError> {
+    let c = creds();
+    let mut dir = ROOT;
+    for comp in components(path) {
+        dir = match fs.lookup(&c, dir, comp.as_bytes()).await {
+            Ok(id) => id,
+            Err(_) => {
+                fs.mkdir(&c, dir, comp.as_bytes(), &SetAttributes::default())
+                    .await?
+                    .0
+            }
+        };
+    }
+    Ok(dir)
+}
+
+/// Write `data` to the guest-absolute file `path`, creating parent directories
+/// and the file as needed, then truncating+overwriting. Used to seed ZeroFS with
+/// the kernel bzImage + busybox before booting v86.
+async fn write_file(fs: &zerofs::fs::ZeroFS, path: &str, data: &[u8]) -> Result<(), FsError> {
+    let c = creds();
+    let comps: Vec<String> = components(path).into_iter().map(String::from).collect();
+    let (name, parents) = comps.split_last().ok_or(FsError::InvalidArgument)?;
+    let parent_path = format!("/{}", parents.join("/"));
+    let dir = ensure_dir(fs, &parent_path).await?;
+    let inode = match fs.lookup(&c, dir, name.as_bytes()).await {
+        Ok(id) => {
+            let sa = SetAttributes {
+                size: SetSize::Set(0),
+                ..Default::default()
+            };
+            fs.setattr(&c, id, &sa).await?;
+            id
+        }
+        Err(_) => {
+            fs.create(&c, dir, name.as_bytes(), &SetAttributes::default())
+                .await?
+                .0
+        }
+    };
+    // Write in chunks; ZeroFS buffers until fsync.
+    let mut off = 0u64;
+    for chunk in data.chunks(1 << 20) {
+        fs.write(&auth(), inode, off, &Bytes::copy_from_slice(chunk))
+            .await?;
+        off += chunk.len() as u64;
+    }
+    Ok(())
+}
+
+/// Copy native host files into ZeroFS at the paths v86 will read them from, then
+/// fsync so everything is durable in the object store. Spec is a `;`-separated
+/// list of `host_path=guest_path` pairs from `V86_FS_PRELOAD`.
+fn preload(zfs: &ZfsHandle, spec: &str) -> Result<()> {
+    let mut jobs: Vec<(String, Vec<u8>)> = Vec::new();
+    for pair in spec.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        let (host, guest) = pair
+            .split_once('=')
+            .with_context(|| format!("bad V86_FS_PRELOAD entry {pair:?} (want host=guest)"))?;
+        let data = std::fs::read(host).with_context(|| format!("reading preload file {host}"))?;
+        println!(
+            "[v86-fs-host] preload {} -> {} ({} bytes)",
+            host,
+            guest,
+            data.len()
+        );
+        jobs.push((guest.to_string(), data));
+    }
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    zfs.block(move |fs| async move {
+        for (guest, data) in &jobs {
+            write_file(&fs, guest, data)
+                .await
+                .map_err(|e| format!("write {guest}: {e:?}"))?;
+        }
+        fs.client_fsync()
+            .await
+            .map_err(|e| format!("fsync: {e:?}"))?;
+        Ok::<(), String>(())
+    })
+    .map_err(|e| anyhow::anyhow!("preload into ZeroFS failed: {e}"))?;
+    println!("[v86-fs-host] preload complete + fsynced");
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let wasm_path = std::env::args()
@@ -826,6 +915,13 @@ async fn main() -> Result<()> {
     let (store, backend) = make_store()?;
     println!("[v86-fs-host] object-store backend: {backend}");
     let zfs = ZfsHandle::spawn(store).context("spawn ZeroFS")?;
+
+    // Seed ZeroFS with the kernel + rootfs bits v86 reads (bzImage, busybox),
+    // before we boot it. Since our custom wasi:filesystem is v86's ONLY
+    // filesystem, everything the guest reads must already live in ZeroFS.
+    if let Ok(spec) = std::env::var("V86_FS_PRELOAD") {
+        preload(&zfs, &spec)?;
+    }
 
     let state = HostState {
         wasi: WasiCtxBuilder::new()
