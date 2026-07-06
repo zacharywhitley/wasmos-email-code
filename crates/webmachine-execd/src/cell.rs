@@ -645,6 +645,29 @@ impl CellManager {
         self.panic_tracker.clone()
     }
 
+    /// Test-only: mutate `execution.aggregate_rss_soft_limit_bytes`
+    /// after construction so the RSS-watchdog integration test can
+    /// pin the threshold at (current process RSS + slack) once a
+    /// baseline cell is running.  Not part of the production wire
+    /// surface — operators set the limit in TOML / env-var, which is
+    /// baked into the config at `CellManager::new`.  Marked
+    /// `#[doc(hidden)]` (same convention as
+    /// `EmbeddedBackend::__override_webauthn_for_test`) so it doesn't
+    /// clutter the rustdoc surface.
+    #[doc(hidden)]
+    pub fn __set_aggregate_rss_soft_limit_bytes(&mut self, bytes: u64) {
+        self.config.execution.aggregate_rss_soft_limit_bytes = bytes;
+    }
+
+    /// Test-only: read the execd process RSS the watchdog would see
+    /// at admission time.  Exposed so integration tests can pick a
+    /// low-but-realistic threshold (e.g. `rss + 100 KiB`) without
+    /// pulling `sysinfo` into their own Cargo manifest.
+    #[doc(hidden)]
+    pub fn __current_process_rss_bytes(&self) -> u64 {
+        self.current_process_rss_bytes()
+    }
+
     /// Debug-endpoint payload for a cell.  Composes CellInfo (with
     /// stop_reason mirrored in) + backend-specific metadata from
     /// [`CellBackend::debug_info`].
