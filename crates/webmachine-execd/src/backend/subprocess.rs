@@ -28,12 +28,13 @@
 //! `Stdio::piped()` + two `tokio::spawn(drain_pipe(..))` tasks.  Both
 //! feed the same `output` buffer so `read_output` is impl-agnostic.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
+use parking_lot::Mutex;
 use tokio::process::Child;
 
-use webmachine_types::execution::ExecutionRequest;
+use webmachine_types::execution::{ExecutionRequest, StopReason};
 
 use crate::config::ExecConfig;
 
@@ -62,6 +63,16 @@ pub struct SubprocessBackend {
     stdin: Option<Arc<Mutex<std::fs::File>>>,
     /// Memoized exit code once `poll_exit` observes termination.
     exit_code: Option<i32>,
+    /// Structured stop reason.  Populated at first terminal transition.
+    stop_reason: Option<StopReason>,
+    /// Tracing span that scopes every log line emitted by this cell's
+    /// lifecycle.  Entered around every drain_pipe spawn + kill().  A
+    /// dedicated span (not just a `#[instrument]`) lets the pty-reader
+    /// std::thread carry the same fields via [`tracing::Span::enter`]
+    /// on the blocking side too.  Constructed at `start` from
+    /// `(cell_id, pid)`, so the runtime_id-suffix of every subsequent
+    /// log line is stable across the cell's whole lifetime.
+    span: Option<tracing::Span>,
 }
 
 impl SubprocessBackend {
@@ -77,6 +88,8 @@ impl SubprocessBackend {
             child: None,
             stdin: None,
             exit_code: None,
+            stop_reason: None,
+            span: None,
         }
     }
 }
@@ -173,9 +186,9 @@ impl CellBackend for SubprocessBackend {
                     match file.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
-                            if let Ok(mut o) = out_for_reader.lock() {
-                                o.extend_from_slice(&buf[..n]);
-                            }
+                            // parking_lot::Mutex::lock never returns
+                            // Result — no poisoning to check.
+                            out_for_reader.lock().extend_from_slice(&buf[..n]);
                         }
                         // EIO is how a pty master reports the slave
                         // closed.
@@ -206,10 +219,28 @@ impl CellBackend for SubprocessBackend {
             (child, None)
         };
 
-        let runtime_id = format!("pid-{}", child.id().unwrap_or(0));
+        let pid = child.id().unwrap_or(0);
+        let runtime_id = format!("pid-{}", pid);
+        // Structured cell span — every log line from this cell's
+        // lifetime (drain_pipe warns, stop() info, panic reports)
+        // carries `cell.runtime_id` and `cell.pid` as fields.  The
+        // cell.rs layer adds `cell_id` + `machine_id` fields at its
+        // wrapping span.  Log at info at start so operators see the
+        // pid attached to the runtime_id in one line.
+        let span = tracing::info_span!(
+            "cell.subprocess",
+            runtime_id = %runtime_id,
+            pid = pid,
+            interactive = interactive,
+        );
+        span.in_scope(|| {
+            tracing::info!("subprocess cell spawned");
+        });
         self.child = Some(child);
         self.stdin = stdin_handle;
         self.exit_code = None;
+        self.stop_reason = None;
+        self.span = Some(span);
 
         Ok(BackendHandle { runtime_id })
     }
@@ -220,8 +251,41 @@ impl CellBackend for SubprocessBackend {
         }
         if let Some(child) = self.child.as_mut() {
             if let Ok(Some(status)) = child.try_wait() {
+                // Signal-death carries an exit code of None on Unix —
+                // Command::Status::code returns None and we synthesize
+                // a HostError with the signal number so operators can
+                // distinguish "exited(0)" from "SIGKILL".  For the
+                // normal-exit path we record ExitCode(code).
                 let code = status.code().unwrap_or(-1);
                 self.exit_code = Some(code);
+                if self.stop_reason.is_none() {
+                    self.stop_reason = Some(match status.code() {
+                        Some(c) => StopReason::ExitCode(c),
+                        None => {
+                            #[cfg(unix)]
+                            {
+                                use std::os::unix::process::ExitStatusExt;
+                                match status.signal() {
+                                    Some(sig) => StopReason::HostError(
+                                        format!("child killed by signal {}", sig),
+                                    ),
+                                    None => StopReason::HostError(
+                                        "child exited without status".into(),
+                                    ),
+                                }
+                            }
+                            #[cfg(not(unix))]
+                            {
+                                StopReason::HostError("child exited without status".into())
+                            }
+                        }
+                    });
+                }
+                if let Some(span) = self.span.as_ref() {
+                    span.in_scope(|| {
+                        tracing::info!(exit_code = code, "subprocess cell exited");
+                    });
+                }
                 self.child = None;
                 self.stdin = None;
                 return Some(code);
@@ -231,7 +295,7 @@ impl CellBackend for SubprocessBackend {
     }
 
     fn read_output(&self, from: usize) -> Result<(Vec<u8>, usize), String> {
-        let out = self.output.lock().map_err(|_| "output lock poisoned")?;
+        let out = self.output.lock();
         let total = out.len();
         let start = from.min(total);
         Ok((out[start..].to_vec(), total))
@@ -241,7 +305,7 @@ impl CellBackend for SubprocessBackend {
         let handle = self.stdin.as_ref()
             .ok_or("cell is not interactive (no stdin channel)")?;
         use std::io::Write;
-        let mut file = handle.lock().map_err(|_| "stdin lock poisoned")?;
+        let mut file = handle.lock();
         file.write_all(data).map_err(|e| format!("write stdin: {}", e))?;
         file.flush().map_err(|e| format!("flush stdin: {}", e))?;
         Ok(data.len())
@@ -251,6 +315,16 @@ impl CellBackend for SubprocessBackend {
         if let Some(ref mut child) = self.child {
             let _ = child.kill().await;
         }
+        // Only stamp Interrupt if we don't already have a terminal
+        // reason (poll_exit may have raced ahead of us).
+        if self.stop_reason.is_none() {
+            self.stop_reason = Some(StopReason::Interrupt);
+        }
+        if let Some(span) = self.span.as_ref() {
+            span.in_scope(|| {
+                tracing::info!("subprocess cell stopped by host");
+            });
+        }
         self.child = None;
         self.stdin = None;
         Ok(())
@@ -258,6 +332,10 @@ impl CellBackend for SubprocessBackend {
 
     fn is_interactive(&self) -> bool {
         self.interactive
+    }
+
+    fn stop_reason(&self) -> Option<StopReason> {
+        self.stop_reason.clone()
     }
 }
 
@@ -273,9 +351,8 @@ where
         match reader.read(&mut buf).await {
             Ok(0) => break,
             Ok(n) => {
-                if let Ok(mut o) = output.lock() {
-                    o.extend_from_slice(&buf[..n]);
-                }
+                // parking_lot::Mutex never poisons.
+                output.lock().extend_from_slice(&buf[..n]);
             }
             Err(_) => break,
         }

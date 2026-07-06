@@ -35,7 +35,7 @@
 //!   shift originals.
 
 use async_trait::async_trait;
-use webmachine_types::execution::ExecutionRequest;
+use webmachine_types::execution::{ExecutionRequest, StopReason};
 
 pub mod embedded;
 pub mod subprocess;
@@ -92,4 +92,18 @@ pub trait CellBackend: Send + Sync {
     /// cell.  Used by `CellManager` for a fast-path check without
     /// probing.
     fn is_interactive(&self) -> bool;
+
+    /// Structured stop reason once the backend has terminated.
+    ///
+    /// Returns `None` while still running or before any terminal
+    /// transition.  Returns `Some(reason)` after `poll_exit` observes
+    /// termination, `stop` was called, catch_unwind fired, or the
+    /// outer deadline elapsed.  See
+    /// [`webmachine_types::execution::StopReason`] for the classification.
+    ///
+    /// This is a snapshot getter — the backend owns the source of
+    /// truth.  CellManager mirrors the value into `CellInfo.stop_reason`
+    /// on `get()` / `list()` so the axum surface serves it without
+    /// hitting the backend on every request.
+    fn stop_reason(&self) -> Option<StopReason>;
 }

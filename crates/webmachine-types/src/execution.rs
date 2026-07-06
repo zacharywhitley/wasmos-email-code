@@ -137,6 +137,57 @@ pub struct CellInfo {
     /// Uptime in seconds (if running).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uptime_secs: Option<u64>,
+    /// Structured reason the cell terminated.  Populated at the first
+    /// terminal transition (poll_exit observes exit code, catch_unwind
+    /// caught panic, host explicitly stopped, deadline elapsed).  Kept
+    /// as an option so a still-running cell serializes without a
+    /// `stop_reason` key at all.
+    ///
+    /// # Fidelity across backends
+    ///
+    /// * SubprocessBackend: `ExitCode(n)` for normal exit; `HostError(...)`
+    ///   for kernel-signal death or a wait() error.
+    /// * EmbeddedBackend: `ExitCode(n)` for `I32Exit`, `Trap(...)` for a
+    ///   wasmtime trap, `Panic(...)` for a caught Rust panic in the
+    ///   guest-runner task, `Interrupt` for `JoinHandle::abort()`,
+    ///   `Timeout` for the outer `tokio::time::timeout` expiring, and
+    ///   `HostError(...)` for anything else the future returned as
+    ///   `anyhow::Error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<StopReason>,
+}
+
+/// Structured reason a cell terminated.
+///
+/// Populated on the first terminal transition observed by the backend
+/// and carried on [`CellInfo::stop_reason`].  See CellInfo's field doc
+/// for per-backend semantics.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StopReason {
+    /// Guest observably returned an exit code — either a graceful
+    /// `wasi:cli/run.run` return (0/1) or a `wasi:cli/exit.exit-with-code(n)`
+    /// I32Exit downcast.  For SubprocessBackend, this is
+    /// `child.try_wait().code()`.
+    ExitCode(i32),
+    /// Wasmtime returned a trap error that could NOT be downcast to
+    /// I32Exit — memory OOB, integer div by zero, unreachable, table
+    /// OOB, etc.  Detail is the anyhow error chain formatted.
+    Trap(String),
+    /// A Rust panic in the host-side run task was caught by
+    /// `catch_unwind`.  Detail is the panic payload formatted (usually
+    /// the panic message).
+    Panic(String),
+    /// The cell was explicitly interrupted — CellManager::stop bumped
+    /// the epoch + `JoinHandle::abort()`, or the OS delivered SIGKILL
+    /// / SIGTERM to a subprocess cell.
+    Interrupt,
+    /// The outer wall-clock deadline expired before the guest returned.
+    Timeout,
+    /// Anything else the backend couldn't classify — a broker future
+    /// returned an error the guest didn't intercept, the JoinHandle
+    /// resolved with a Tokio JoinError that isn't a panic, etc.
+    HostError(String),
 }
 
 /// Cell lifecycle state.

@@ -41,12 +41,16 @@
 //!   aborts the JoinHandle, waits up to 500 ms for the abort to
 //!   land.
 
-use std::sync::{Arc, Mutex};
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures::FutureExt;
+use parking_lot::Mutex;
 use tokio::io::{AsyncReadExt, duplex};
 use tokio::task::JoinHandle;
+use tracing::Instrument;
 use uuid::Uuid;
 
 use webmachine_runtime::{
@@ -54,12 +58,33 @@ use webmachine_runtime::{
     MachineWebauthnBroker, Runtime,
 };
 use webmachine_types::capability::WebauthnMode;
-use webmachine_types::execution::ExecutionRequest;
+use webmachine_types::execution::{ExecutionRequest, StopReason};
 use webmachine_webauthn::{DeviceKeyBroker, UserConsentClient};
 
 use crate::config::ExecConfig;
 
 use super::{BackendHandle, CellBackend};
+
+/// Callback the CellManager wires in so a caught panic in the guest-
+/// runner task can notify the panic-shutdown watchdog.
+///
+/// See [`crate::cell::PanicTracker`] for the sliding-window policy.
+/// The callback captures the panic-tracker Arc; EmbeddedBackend never
+/// invokes it directly outside of a caught unwind.
+pub type PanicNotify = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// The exit code we record for a caught panic.  Chosen to mirror how
+/// Rust std reports a panic exit — 101 is the process exit code for a
+/// panicking main on tier-1 targets, which makes log-scraping familiar
+/// to operators.
+const PANIC_EXIT_CODE: i32 = 101;
+
+/// Wraps the guest-runner future's raw output — anyhow::Result<i32> —
+/// with the panic-caught channel of `catch_unwind`.  `run_batch_streaming`
+/// returns an `anyhow::Result<i32>`; if a `.unwrap()` inside a host
+/// import (or wasmtime itself) panics, `catch_unwind` catches it and
+/// wraps into `Err(panic_payload)`.
+type TaskOutput = Result<anyhow::Result<i32>, Box<dyn std::any::Any + Send + 'static>>;
 
 /// A wasm cell that runs in-process via [`webmachine_runtime::Runtime`].
 ///
@@ -113,10 +138,32 @@ pub struct EmbeddedBackend {
     /// by two `tokio::spawn` tasks.
     output: Arc<Mutex<Vec<u8>>>,
     /// The guest-runner task.  `Some` between `start` and terminal
-    /// `poll_exit`/`stop`.
-    task: Option<JoinHandle<anyhow::Result<i32>>>,
+    /// `poll_exit`/`stop`.  The outer `TaskOutput` distinguishes a
+    /// caught Rust panic (Err(payload)) from a normal
+    /// `anyhow::Result<i32>` — see `catch_unwind` in `start()`.
+    task: Option<JoinHandle<TaskOutput>>,
     /// Memoized exit code once `poll_exit` observes termination.
     exit_code: Option<i32>,
+    /// Structured stop reason.  Populated at first terminal transition.
+    stop_reason: Arc<Mutex<Option<StopReason>>>,
+    /// Tracing span that wraps the guest-runner task and every
+    /// lifecycle log this backend emits.  Set at `start` from
+    /// (cell_id, machine_id, caller_session_id) via
+    /// [`Self::with_lifecycle_span`].  Kept as `Option` because at
+    /// `new`/`prepare` time we don't yet know the runtime_id and
+    /// prefer not to wrap unrelated pre-start log lines.
+    span: Option<tracing::Span>,
+    /// Panic-shutdown notify callback.  Called from the catch_unwind
+    /// Err path with the formatted panic payload.  Optional — a
+    /// standalone EmbeddedBackend (i.e. from a test that builds it
+    /// directly, no CellManager) has `None` and is a no-op.
+    panic_notify: Option<PanicNotify>,
+    /// Guest-runner wall-clock start time.  Set at `start`, read by the
+    /// debug endpoint via [`Self::elapsed`].
+    started_at: Option<std::time::Instant>,
+    /// Per-cell resource limits snapshot (used for the debug endpoint).
+    /// Populated at start() before consumption by BatchInvocation.
+    resource_limits_snapshot: Option<RuntimeCellLimits>,
 }
 
 impl EmbeddedBackend {
@@ -139,7 +186,36 @@ impl EmbeddedBackend {
             output: Arc::new(Mutex::new(Vec::new())),
             task: None,
             exit_code: None,
+            stop_reason: Arc::new(Mutex::new(None)),
+            span: None,
+            panic_notify: None,
+            started_at: None,
+            resource_limits_snapshot: None,
         }
+    }
+
+    /// Wire a panic-notify callback so a caught unwind bumps the
+    /// CellManager's panic-shutdown watchdog.  Called by
+    /// `CellManager::build_and_prepare_backend`.
+    pub fn with_panic_notify(mut self, notify: PanicNotify) -> Self {
+        self.panic_notify = Some(notify);
+        self
+    }
+
+    /// Elapsed wall-clock since start().  `None` before start.
+    pub fn elapsed(&self) -> Option<Duration> {
+        self.started_at.map(|t| t.elapsed())
+    }
+
+    /// Snapshot of resource limits fed to the guest-runner.  `None`
+    /// before start.  Used by the debug endpoint.
+    pub fn resource_limits_snapshot(&self) -> Option<RuntimeCellLimits> {
+        self.resource_limits_snapshot
+    }
+
+    /// Current cell tracing span (if any).  Useful for debug tooling.
+    pub fn span(&self) -> Option<&tracing::Span> {
+        self.span.as_ref()
     }
 }
 
@@ -245,8 +321,9 @@ impl CellBackend for EmbeddedBackend {
         if cap > 0 {
             limits.memory_size = cap;
         }
+        self.resource_limits_snapshot = Some(limits);
 
-        let mut call = BatchInvocation::new(broker, machine_id);
+        let mut call = BatchInvocation::new(broker, machine_id.clone());
         if let Some(sid) = self.caller_session_id.clone() {
             call = call.with_caller_session_id(sid);
         }
@@ -264,47 +341,92 @@ impl CellBackend for EmbeddedBackend {
         let (stdout_writer, mut stdout_reader) = duplex(64 * 1024);
         let (stderr_writer, mut stderr_reader) = duplex(64 * 1024);
 
+        let runtime_id = format!("task-{}", Uuid::new_v4());
+        // Structured lifecycle span for THIS cell — every log line
+        // emitted from the guest-runner future (via .instrument())
+        // and every host-side info!/warn!/error! in the drain / stop
+        // paths carries `cell.runtime_id`, `cell.machine_id`, and
+        // `cell.caller_session_id`.  See phase3-isolation-design
+        // "audit_and_forensics" for the operator-visible contract.
+        let span = tracing::info_span!(
+            "cell.embedded",
+            runtime_id = %runtime_id,
+            machine_id = %machine_id,
+            caller_session_id = self.caller_session_id.as_deref().unwrap_or("-"),
+        );
+
         let out_stdout = self.output.clone();
         let out_stderr = self.output.clone();
+        let stdout_drain_span = span.clone();
         tokio::spawn(async move {
             let mut buf = [0u8; 8192];
             loop {
                 match stdout_reader.read(&mut buf).await {
                     Ok(0) => break,
                     Ok(n) => {
-                        if let Ok(mut o) = out_stdout.lock() {
-                            o.extend_from_slice(&buf[..n]);
-                        }
+                        out_stdout.lock().extend_from_slice(&buf[..n]);
                     }
                     Err(_) => break,
                 }
             }
-        });
+        }.instrument(stdout_drain_span));
+        let stderr_drain_span = span.clone();
         tokio::spawn(async move {
             let mut buf = [0u8; 8192];
             loop {
                 match stderr_reader.read(&mut buf).await {
                     Ok(0) => break,
                     Ok(n) => {
-                        if let Ok(mut o) = out_stderr.lock() {
-                            o.extend_from_slice(&buf[..n]);
-                        }
+                        out_stderr.lock().extend_from_slice(&buf[..n]);
                     }
                     Err(_) => break,
                 }
             }
-        });
+        }.instrument(stderr_drain_span));
 
+        // ── panic containment ──
+        //
+        // Wrap the run_batch_streaming future in
+        // `AssertUnwindSafe(fut).catch_unwind()` at the tokio::spawn
+        // boundary.  `AssertUnwindSafe` is a **semantic promise**, not
+        // a proof — see phase3-isolation-design "panic_containment"
+        // for the audit that says our HostCtx state is exclusive to
+        // this Store and the `Arc<dyn HostWebauthnBroker>` is
+        // read-only shared.  The DeviceKey filesystem code is behind
+        // a `parking_lot::Mutex` (Stage 3 clippy gate + parking_lot
+        // conversion), so a panic while holding it does NOT poison
+        // peer cells.
+        //
+        // On Err(payload), the tokio task returns
+        // `Err(Box<dyn Any + Send>)`; poll_exit maps this to
+        // `StopReason::Panic` + `PANIC_EXIT_CODE` and (if the
+        // CellManager wired one) invokes the panic-notify callback so
+        // the panic_shutdown watchdog can breach on threshold.
         let runtime = self.runtime.clone();
-        let task = tokio::spawn(async move {
+        let task_span = span.clone();
+        let fut = async move {
             runtime
                 .run_batch_streaming(wasm, call, stdout_writer, stderr_writer)
                 .await
+        };
+        let task = tokio::spawn(
+            AssertUnwindSafe(fut)
+                .catch_unwind()
+                .instrument(task_span),
+        );
+
+        span.in_scope(|| {
+            tracing::info!("embedded cell spawned");
         });
 
-        let runtime_id = format!("task-{}", Uuid::new_v4());
         self.task = Some(task);
         self.exit_code = None;
+        // Fresh start clears any lingering stop_reason from a prior
+        // run against this backend (unusual — normally a fresh
+        // EmbeddedBackend is constructed per cell — but be safe).
+        *self.stop_reason.lock() = None;
+        self.span = Some(span);
+        self.started_at = Some(std::time::Instant::now());
 
         Ok(BackendHandle { runtime_id })
     }
@@ -323,13 +445,53 @@ impl CellBackend for EmbeddedBackend {
         // we just need to poll it once.  Do this via a fresh async
         // block driven synchronously.
         let handle = self.task.take()?;
-        let code = drive_finished(handle);
+        let (code, reason) = drive_finished(handle);
+
+        // Only stamp reason if we don't already have one (stop() may
+        // have raced ahead and stamped Interrupt).
+        {
+            let mut slot = self.stop_reason.lock();
+            if slot.is_none() {
+                *slot = Some(reason.clone());
+            }
+        }
+
+        // Fire the panic-notify callback ONLY on Panic — the tracker
+        // window is Rust-panic-based, not exit-code-based.
+        if let StopReason::Panic(ref payload) = reason {
+            if let Some(notify) = self.panic_notify.as_ref() {
+                notify(payload);
+            }
+        }
+
+        if let Some(span) = self.span.as_ref() {
+            span.in_scope(|| match &reason {
+                StopReason::ExitCode(c) => {
+                    tracing::info!(exit_code = *c, "embedded cell exited");
+                }
+                StopReason::Trap(detail) => {
+                    tracing::error!(detail = %detail, "embedded cell trapped");
+                }
+                StopReason::Panic(detail) => {
+                    tracing::error!(detail = %detail, "embedded cell panicked (caught)");
+                }
+                StopReason::Interrupt => {
+                    tracing::info!("embedded cell interrupted");
+                }
+                StopReason::Timeout => {
+                    tracing::warn!("embedded cell timed out");
+                }
+                StopReason::HostError(detail) => {
+                    tracing::error!(detail = %detail, "embedded cell host error");
+                }
+            });
+        }
         self.exit_code = Some(code);
         Some(code)
     }
 
     fn read_output(&self, from: usize) -> Result<(Vec<u8>, usize), String> {
-        let out = self.output.lock().map_err(|_| "output lock poisoned")?;
+        let out = self.output.lock();
         let total = out.len();
         let start = from.min(total);
         Ok((out[start..].to_vec(), total))
@@ -349,6 +511,23 @@ impl CellBackend for EmbeddedBackend {
         engine.increment_epoch();
         engine.increment_epoch();
 
+        // Stamp Interrupt BEFORE the abort — if the task races and
+        // resolves as `ExitCode(0)` in the window between abort() and
+        // the timeout, poll_exit will still favor its own observed
+        // reason (see poll_exit's "only if unset" guard), but our
+        // Interrupt is the honest first observation.
+        {
+            let mut slot = self.stop_reason.lock();
+            if slot.is_none() {
+                *slot = Some(StopReason::Interrupt);
+            }
+        }
+        if let Some(span) = self.span.as_ref() {
+            span.in_scope(|| {
+                tracing::info!("embedded cell stop requested");
+            });
+        }
+
         if let Some(handle) = self.task.take() {
             handle.abort();
             let _ = tokio::time::timeout(Duration::from_millis(500), handle).await;
@@ -359,20 +538,30 @@ impl CellBackend for EmbeddedBackend {
     fn is_interactive(&self) -> bool {
         false
     }
+
+    fn stop_reason(&self) -> Option<StopReason> {
+        self.stop_reason.lock().clone()
+    }
 }
 
 /// Drive a JoinHandle that is already `is_finished()` to its exit
-/// code.  Since it's finished, `try_join` returns immediately; we
-/// poll it once inside a lightweight blocking wrapper.
+/// code + structured stop reason.  Since it's finished, `try_join`
+/// returns immediately; we poll it once inside a lightweight blocking
+/// wrapper.
 ///
-/// Recovered exit codes:
+/// The outer JoinHandle carries a `TaskOutput` because we wrapped the
+/// guest-runner future in `catch_unwind` at spawn time.
 ///
-/// * `Ok(Ok(code))` — the `run_batch_streaming` returned `Ok(code)`.
-/// * `Ok(Err(_))` — anyhow error inside `run_common` (guest trap not
-///   downcast to `I32Exit`).  Recorded as `-1` — same convention as
-///   `SubprocessBackend`'s `child.try_wait().code().unwrap_or(-1)`.
-/// * `Err(_)` — the task panicked or was aborted.  Recorded as `-1`.
-fn drive_finished(handle: JoinHandle<anyhow::Result<i32>>) -> i32 {
+/// Mapping table:
+///
+/// | Outer `TaskOutput`            | inner `anyhow::Result<i32>`      | (code, reason)                |
+/// |-------------------------------|----------------------------------|-------------------------------|
+/// | `Ok(Ok(code))`                | Ok(code)                         | (code, `ExitCode(code)`)      |
+/// | `Ok(Err(e))`                  | trap not downcast to `I32Exit`   | (-1, `Trap(format e)`)        |
+/// | `Err(panic_payload)`          | catch_unwind fired               | (PANIC_EXIT_CODE, `Panic(..)`)|
+/// | outer `Err(JoinError panic)`  | tokio-side panic (shouldn't happen after catch_unwind) | (PANIC_EXIT_CODE, `Panic(..)`) |
+/// | outer `Err(JoinError abort)`  | JoinHandle::abort was called     | (-1, `Interrupt`)             |
+fn drive_finished(handle: JoinHandle<TaskOutput>) -> (i32, StopReason) {
     // `handle.is_finished()` is true so `now_or_never()` on the
     // JoinHandle future should resolve — but wrapping in a tokio
     // runtime block here would be circular (we're already inside
@@ -396,30 +585,56 @@ fn drive_finished(handle: JoinHandle<anyhow::Result<i32>>) -> i32 {
     let mut cx = Context::from_waker(&waker);
     let mut fut = Box::pin(handle);
     match Future::poll(Pin::as_mut(&mut fut), &mut cx) {
-        Poll::Ready(Ok(Ok(code))) => code,
-        Poll::Ready(Ok(Err(e))) => {
-            tracing::error!(error = %e, "embedded cell guest returned error");
-            -1
+        Poll::Ready(Ok(Ok(Ok(code)))) => (code, StopReason::ExitCode(code)),
+        Poll::Ready(Ok(Ok(Err(e)))) => {
+            let detail = format!("{:?}", e);
+            (-1, StopReason::Trap(detail))
+        }
+        // The catch_unwind wrapper caught a Rust panic in the guest-
+        // runner future.  Payload is `Box<dyn Any + Send + 'static>`
+        // — try to extract the panic message.
+        Poll::Ready(Ok(Err(payload))) => {
+            let detail = format_panic_payload(&payload);
+            (PANIC_EXIT_CODE, StopReason::Panic(detail))
         }
         Poll::Ready(Err(join_err)) => {
             if join_err.is_panic() {
-                tracing::error!(error = %join_err, "embedded cell task panicked");
+                // Should be rare — catch_unwind above should have
+                // absorbed panics inside the future.  A JoinError
+                // panic here means the panic came from OUTSIDE the
+                // catch_unwind wrapper (unlikely with our current
+                // shape) or from a tokio-internal poll.
+                let detail = format!("outer tokio join panic: {}", join_err);
+                (PANIC_EXIT_CODE, StopReason::Panic(detail))
             } else {
-                tracing::warn!(error = %join_err, "embedded cell task aborted");
+                // JoinHandle::abort was called (from
+                // EmbeddedBackend::stop) or the runtime is shutting
+                // down.  Classify as Interrupt.
+                (-1, StopReason::Interrupt)
             }
-            -1
         }
         // `is_finished()` was true so this branch should be
-        // unreachable.  If somehow the JoinHandle is not yet
-        // resolved, treat as still-running.  We can't return
-        // `None` from this helper so we return -1 as a very-
-        // unlikely fallback.  The `poll_exit` caller has already
-        // dropped the handle, so we can't recover — log loud.
-        Poll::Pending => {
-            tracing::error!(
-                "embedded cell JoinHandle::is_finished()=true but poll returned Pending; recording exit=-1"
-            );
-            -1
-        }
+        // unreachable.  Fall through to HostError so operators can
+        // spot the diagnostic if it ever happens.
+        Poll::Pending => (
+            -1,
+            StopReason::HostError(
+                "JoinHandle::is_finished()=true but poll returned Pending".into(),
+            ),
+        ),
+    }
+}
+
+/// Format a catch_unwind panic payload into a human-readable string.
+/// Handles both `&'static str` and `String` payloads — the two forms
+/// `panic!("msg")` produces.  Falls back to a placeholder for anything
+/// else (custom panic types are rare).
+fn format_panic_payload(payload: &Box<dyn std::any::Any + Send + 'static>) -> String {
+    if let Some(s) = payload.downcast_ref::<&'static str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "panic payload not stringifiable".into()
     }
 }

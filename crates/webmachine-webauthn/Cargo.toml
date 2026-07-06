@@ -13,6 +13,11 @@ sha2 = "0.10"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 async-trait = "0.1"
+# Phase 3 Stage 3 — parking_lot::Mutex on the DeviceKeyBroker counter
+# lock so a panic inside credential filesystem code does not poison
+# peer cells' next assert().  See phase3-isolation-design
+# "panic_containment".
+parking_lot = "0.12"
 
 [dev-dependencies]
 tempfile = "3"

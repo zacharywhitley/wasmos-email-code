@@ -20,10 +20,10 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
+use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 
 /// UP (User Present) flag bit in WebAuthn authenticatorData flags.
@@ -97,8 +97,13 @@ impl DeviceKeyBroker {
             return Err(DeviceBrokerError::InvalidChallenge("empty".into()));
         }
 
-        // Guard counter monotonicity across threads.
-        let _guard = self.counter_lock.lock().expect("counter lock poisoned");
+        // Guard counter monotonicity across threads.  parking_lot::Mutex
+        // does not poison — a panic while holding this lock (e.g. an
+        // unwrap in the credential filesystem code) will drop the
+        // guard cleanly and peer cells' next assert() will re-enter
+        // without a poisoned-panic.  See
+        // phase3-isolation-design "panic_containment".
+        let _guard = self.counter_lock.lock();
 
         let (signing_key, cred_id) = self.load_or_create_credential(machine_id, relying_party)?;
         let counter = self.next_counter(machine_id, relying_party)?;

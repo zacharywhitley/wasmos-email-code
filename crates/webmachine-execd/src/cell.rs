@@ -271,6 +271,7 @@ impl CellManager {
             state: CellState::Preparing,
             resources: CellResourceUsage::default(),
             uptime_secs: None,
+            stop_reason: None,
         };
 
         // The Cell-level webauthn broker mirrors what the backend
@@ -436,6 +437,7 @@ mod tests {
             state: CellState::Preparing,
             resources: CellResourceUsage::default(),
             uptime_secs: None,
+            stop_reason: None,
         }
     }
 

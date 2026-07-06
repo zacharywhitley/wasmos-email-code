@@ -36,6 +36,25 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 async-trait = "0.1"
 anyhow = "1"
+# Phase 3 Stage 3 — parking_lot::Mutex replaces std::sync::Mutex on the
+# host-side path (Cell output buffer, DeviceKey counter lock).  No
+# poisoning means a caught panic while holding a shared lock does not
+# wedge peer cells at their next lock acquisition — the load-bearing
+# property in phase3-isolation-design "panic_containment".
+parking_lot = "0.12"
+# Phase 3 Stage 3 — sysinfo reads the execd process RSS for the
+# aggregate soft-limit admission-control watchdog.  On-demand at
+# prepare() time; no background polling.
+sysinfo = { version = "0.32", default-features = false, features = ["system"] }
+# Phase 3 Stage 3 — futures::FutureExt::catch_unwind wraps the
+# guest-runner future at spawn time so a Rust panic in a host import
+# is caught rather than unwinding the tokio task and killing the
+# execd.  See phase3-isolation-design "panic_containment".
+futures = "0.3"
+# Phase 3 Stage 3 — CancellationToken for the shared epoch-bumper the
+# runtime crate exposes.  main.rs holds the token so graceful shutdown
+# cancels the bumper task before the runtime is dropped.
+tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
