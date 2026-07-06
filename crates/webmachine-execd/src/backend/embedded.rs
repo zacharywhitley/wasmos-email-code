@@ -217,6 +217,18 @@ impl EmbeddedBackend {
     pub fn span(&self) -> Option<&tracing::Span> {
         self.span.as_ref()
     }
+
+    /// Test-only broker injection.  Panics-in-broker tests substitute
+    /// a `PanickingHostWebauthnBroker` here to exercise the
+    /// catch_unwind boundary end-to-end.  Only call between prepare()
+    /// and start().
+    #[doc(hidden)]
+    pub fn __override_webauthn_for_test(
+        &mut self,
+        broker: Arc<dyn HostWebauthnBroker>,
+    ) {
+        self.webauthn = Some(broker);
+    }
 }
 
 #[async_trait]

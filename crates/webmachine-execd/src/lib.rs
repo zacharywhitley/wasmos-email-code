@@ -14,6 +14,15 @@
 //!
 //! Consumers outside the test binary should stay on the HTTP API —
 //! the module surface is internal-use-only and may churn.
+//!
+//! # Phase 3 Stage 3 clippy gate
+//!
+//! `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]`
+//! forces production code paths to typed-error handling.  Test-only
+//! code paths carry a scoped `#[allow]` at the module boundary where
+//! needed.  Rationale: an unwrap on the host-side path is a panic;
+//! phase3-isolation-design "panic_containment" (b) forbids them.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;
 use tokio::sync::Mutex;

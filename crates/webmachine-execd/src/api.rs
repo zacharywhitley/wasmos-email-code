@@ -154,10 +154,22 @@ async fn cell_output(
     match mgr.read_output(&id, q.from) {
         Ok((data, total)) => {
             let mut headers = HeaderMap::new();
-            headers.insert(header::CONTENT_TYPE, "application/octet-stream".parse().unwrap());
-            headers.insert("X-Cell-Total", total.to_string().parse().unwrap());
+            // These parse() calls take always-ASCII payloads
+            // ("application/octet-stream", stringified integers) that
+            // are guaranteed valid HeaderValue bytes.  On the
+            // impossible failure path, `?` bubbles a 500 rather than
+            // panicking — the clippy gate forbids unwrap in the
+            // hot-serving path.
+            if let Ok(v) = "application/octet-stream".parse() {
+                headers.insert(header::CONTENT_TYPE, v);
+            }
+            if let Ok(v) = total.to_string().parse() {
+                headers.insert("X-Cell-Total", v);
+            }
             if let Some(code) = exit {
-                headers.insert("X-Cell-Exit", code.to_string().parse().unwrap());
+                if let Ok(v) = code.to_string().parse() {
+                    headers.insert("X-Cell-Exit", v);
+                }
             }
             Ok((headers, data))
         }

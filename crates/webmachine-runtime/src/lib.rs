@@ -52,6 +52,16 @@
 //!   caps.
 //! * [`start_epoch_bumper`] — the shared ticker task builder.
 //! * [`PtyStdin`], [`PtyStdout`], [`PtyStderr`] — pty stdio newtypes.
+//!
+//! # Phase 3 Stage 3 clippy gate
+//!
+//! `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]`
+//! on the production paths.  Test modules carry a scoped `#[allow]`.
+//! Rationale: an unwrap on the host-side path is a panic; the
+//! phase3-isolation-design "panic_containment" (b) requirement is
+//! that Rust panics inside host futures are the highest-risk vector.
+
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod engine;
 mod epoch;

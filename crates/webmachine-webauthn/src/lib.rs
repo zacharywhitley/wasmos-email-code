@@ -18,6 +18,12 @@
 //! [`MachineWebauthnBroker`] is the top-level dispatcher used by execd — it
 //! reads the machine's `CapabilityManifest.webauthn` grants and routes each
 //! call to the right mode.
+//!
+//! # Phase 3 Stage 3 clippy gate
+//!
+//! `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]`
+//! on production paths — see phase3-isolation-design "panic_containment".
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 pub mod broker;
 pub mod device_key;

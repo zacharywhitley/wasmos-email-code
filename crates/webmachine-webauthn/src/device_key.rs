@@ -220,6 +220,7 @@ fn hex_of_sha256(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use ed25519_dalek::Verifier;

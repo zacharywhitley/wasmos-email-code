@@ -174,6 +174,10 @@ fn map_status_only(status: StatusCode) -> UserConsentError {
 }
 
 #[cfg(test)]
+// Tests are allowed to unwrap / expect / panic — they carry test
+// assertions that read cleanly with those constructs.  Production
+// paths above stay under the crate-level clippy gate.
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 
