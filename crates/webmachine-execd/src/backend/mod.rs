@@ -34,15 +34,10 @@
 //!   context — see [`subprocess::SubprocessBackend`] for the lift-and
 //!   shift originals.
 
-// `#[allow(dead_code)]` because Stage 2's first commit introduces the
-// trait + SubprocessBackend without a consumer (CellManager still uses
-// today's inline logic).  The next commit refactors CellManager to
-// delegate through the trait and the allow disappears.
-#![allow(dead_code)]
-
 use async_trait::async_trait;
 use webmachine_types::execution::ExecutionRequest;
 
+pub mod embedded;
 pub mod subprocess;
 
 /// Returned by [`CellBackend::start`] — carries the identifier a

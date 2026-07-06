@@ -1,52 +1,67 @@
 //! Cell manager — manages a pool of execution cells on this host.
 //!
-//! Each cell is one isolated machine instance. One execd hosts many cells.
+//! Each cell is one isolated machine instance.  One execd hosts many
+//! cells.
+//!
+//! # Phase 3 Stage 2 shape
+//!
+//! Each [`Cell`] owns one `Box<dyn CellBackend>` — either a
+//! [`crate::backend::subprocess::SubprocessBackend`] (parity path) or a
+//! [`crate::backend::embedded::EmbeddedBackend`] (in-process
+//! wasmtime).  The lifecycle methods on `CellManager` (`start`,
+//! `poll_exit`, `read_output`, `write_input`, `stop`) delegate through
+//! the trait so the axum handlers keep the same wire shape regardless
+//! of which impl serves the cell.
+//!
+//! Selection happens at `prepare` time (not at `CellManager::new`)
+//! because the per-cell `ExecutionRequest` matters — a request that
+//! names the ducklink `runtime` FORCES subprocess even when the
+//! operator defaulted to embedded.  See
+//! `CellManager::build_and_prepare_backend`.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use tokio::process::Child;
+use std::sync::Arc;
 
+use webmachine_runtime::Runtime;
 use webmachine_types::execution::*;
 use webmachine_webauthn::{
     DeviceKeyBroker, HostWebauthnBroker, MachineWebauthnBroker, UserConsentClient,
     user_consent::DenyingUserConsentClient,
 };
+
+use crate::backend::embedded::EmbeddedBackend;
+use crate::backend::subprocess::SubprocessBackend;
+use crate::backend::CellBackend;
 use crate::cache::ArtifactCache;
 use crate::config::ExecConfig;
 use crate::consent_client::HttpUserConsentClient;
 
 /// A running execution cell.
+///
+/// See the module doc for the Phase 3 Stage 2 shape: everything that
+/// pre-Phase-3 lived on `Cell` as `child`/`output`/`stdin`/`exit_code`
+/// is now behind [`Cell::backend`].
 pub struct Cell {
     pub info: CellInfo,
-    /// The wasmtime/ducklink subprocess.
-    pub child: Option<Child>,
     /// When this cell started.
     pub started_at: std::time::Instant,
-    /// True when launched with an interactive pty (cooked-mode REPL), false for
-    /// the batch `Stdio::piped()` capture path.
+    /// True when launched with an interactive pty (cooked-mode REPL);
+    /// false for the batch capture path.  Mirrored from
+    /// `backend.is_interactive()` at start time and kept on the Cell
+    /// for reporting/logging.
     pub interactive: bool,
-    /// Accumulated child output — the bytes the tool writes. For interactive
-    /// cells these are pty master reads; for batch cells they are the merged
-    /// piped stdout+stderr. The cell stream protocol serves slices of this.
-    pub output: Arc<Mutex<Vec<u8>>>,
-    /// stdin-delivery channel: the pty master, opened for writing. Client input
-    /// (POST /v1/cells/{id}/input) is written here so the REPL reads typed SQL.
-    /// `None` for batch cells (no stdin).
-    pub stdin: Option<Arc<Mutex<std::fs::File>>>,
-    /// Captured exit code once the child has exited.
-    pub exit_code: Option<i32>,
-    /// Async WebAuthn broker for this cell. Dispatches to DeviceKey (host-held
-    /// ed25519, per (machine_id, RP)) or UserConsent (browser via controld,
-    /// currently `DenyingUserConsentClient` — HTTP proxy is follow-up work).
-    /// Runtime consumption is a wit-bindgen host wiring step yet to land;
-    /// today this is constructed so downstream code has a typed handle to
-    /// pass into wasmtime once the embedded host runtime is in place.
+    /// Async WebAuthn broker for this cell.  Dispatches to DeviceKey
+    /// (host-held ed25519, per (machine_id, RP)) or UserConsent
+    /// (browser via controld).  For the embedded backend this same
+    /// broker is passed inside the `BatchInvocation` — the cell keeps
+    /// its own reference for the existing test assertions.
     pub webauthn: Arc<dyn HostWebauthnBroker>,
-    /// Session id of the principal who admitted this cell — propagated on
-    /// `ExecutionRequest.caller_session_id`. The future wit-boundary shim
-    /// stamps this onto every WebAuthn `AssertRequest.session_id` so the
-    /// guest cannot fabricate one. `None` in dev mode.
+    /// Session id of the principal who admitted this cell — propagated
+    /// on `ExecutionRequest.caller_session_id`.  `None` in dev mode.
     pub caller_session_id: Option<String>,
+    /// The per-cell backend — subprocess or embedded.  Chosen at
+    /// prepare() time from the ExecutionRequest + ExecConfig.
+    pub backend: Box<dyn CellBackend>,
 }
 
 /// Manages the pool of execution cells.
@@ -55,17 +70,23 @@ pub struct CellManager {
     config: ExecConfig,
     cache: Arc<ArtifactCache>,
     next_id: u32,
-    /// Shared DeviceKey broker rooted under `{data_dir}/webauthn`. Every cell
-    /// with a DeviceKey WebAuthn grant hits this same broker; per-(machine,RP)
-    /// isolation is enforced inside the broker's own storage layout.
-    device_key: Arc<DeviceKeyBroker>,
-    /// UserConsent transport. Real `HttpUserConsentClient` (POST to
-    /// controld's `/v1/consent/request`) when both `controld_endpoint` and
-    /// an execd shared secret (config or `WEBMACHINE_EXECD_TOKEN` env) are
-    /// set; otherwise a `DenyingUserConsentClient` that always returns
-    /// `NoLiveBrowser`. Held as `Arc<dyn UserConsentClient>` so tests can
-    /// swap in fakes without touching this file.
-    user_consent: Arc<dyn UserConsentClient + Send + Sync>,
+    /// Shared DeviceKey broker rooted under `{data_dir}/webauthn`.
+    /// Every cell with a DeviceKey WebAuthn grant hits this same
+    /// broker; per-(machine,RP) isolation is enforced inside the
+    /// broker's own storage layout.
+    pub(crate) device_key: Arc<DeviceKeyBroker>,
+    /// UserConsent transport.  Real `HttpUserConsentClient` (POST to
+    /// controld's `/v1/consent/request`) when both `controld_endpoint`
+    /// and an execd shared secret are set; otherwise a
+    /// `DenyingUserConsentClient`.
+    pub(crate) user_consent: Arc<dyn UserConsentClient + Send + Sync>,
+    /// Shared embedded runtime.  Cheap to clone; the Engine + Linker
+    /// live inside as `Arc`d state.  Every embedded cell uses the
+    /// same instance (one wasmtime Engine per execd — that's what the
+    /// epoch bumper design assumes).  `None` if runtime construction
+    /// failed at CellManager::new time — CellManager falls back to
+    /// SubprocessBackend for every cell in that case.
+    pub(crate) runtime: Option<Arc<Runtime>>,
 }
 
 impl CellManager {
@@ -74,11 +95,8 @@ impl CellManager {
         let webauthn_root = std::path::Path::new(&config.data_dir).join("webauthn");
         let _ = std::fs::create_dir_all(&webauthn_root);
 
-        // Resolve the execd → controld UserConsent transport. Priority:
-        // config.execd_auth_token → env var → deny stub. The reqwest
-        // timeout is set to consent_timeout + slack (75s) so the server-side
-        // ceremony deadline always fires first — the client sees a
-        // structured `timeout` body rather than a reqwest-side timeout.
+        // Resolve the execd → controld UserConsent transport.
+        // Priority: config.execd_auth_token → env var → deny stub.
         let user_consent: Arc<dyn UserConsentClient + Send + Sync> = {
             let token = config
                 .execd_auth_token
@@ -109,6 +127,23 @@ impl CellManager {
             }
         };
 
+        // Construct the embedded runtime once — the Engine + Linker
+        // are Send + Sync + cheap-Clone so a single instance can
+        // service every embedded cell.  If construction fails (for
+        // example if a build feature drift renders `Runtime::new`
+        // impossible), we log at warn and remember `None` — every
+        // cell then falls back to SubprocessBackend.
+        let runtime = match Runtime::new() {
+            Ok(r) => {
+                tracing::info!("embedded runtime constructed (available for execution.mode=embedded)");
+                Some(Arc::new(r))
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "embedded runtime construction failed; embedded mode will fall back to subprocess");
+                None
+            }
+        };
+
         Self {
             cells: HashMap::new(),
             config,
@@ -116,10 +151,103 @@ impl CellManager {
             next_id: 1,
             device_key: Arc::new(DeviceKeyBroker::new(webauthn_root)),
             user_consent,
+            runtime,
         }
     }
 
-    /// Prepare a cell from an execution request (materialize artifacts).
+    /// Build the appropriate backend for this ExecutionRequest and
+    /// prepare it.
+    ///
+    /// Selection precedence (from the cell_runtime design's
+    /// ducklink_footnote + the user-decision notes):
+    ///
+    /// 1. `runtime == "ducklink"` → SubprocessBackend, ALWAYS.  Log
+    ///    at info if the operator asked for embedded so the override
+    ///    is discoverable.
+    /// 2. `execution.mode == "subprocess"` → SubprocessBackend.
+    /// 3. `execution.mode == "embedded"`:
+    ///    a. If `config.interactive`, log at warn and fall back to
+    ///       SubprocessBackend (embedded doesn't do interactive in
+    ///       Phase 3).
+    ///    b. If the embedded runtime failed to construct (see
+    ///       `CellManager::new`), fall back to SubprocessBackend.
+    ///    c. Build `EmbeddedBackend`; call `prepare` on it.  If it
+    ///       returns the userconsent-refusal error, log at warn and
+    ///       fall back to SubprocessBackend.  Otherwise use the
+    ///       embedded backend.
+    async fn build_and_prepare_backend(
+        &self,
+        req: &ExecutionRequest,
+    ) -> Result<Box<dyn CellBackend>, String> {
+        // (1) Ducklink forces subprocess.
+        if self.config.runtime == "ducklink" {
+            if self.config.execution.mode == "embedded" {
+                tracing::info!("runtime=ducklink forces subprocess backend");
+            }
+            let mut b: Box<dyn CellBackend> =
+                Box::new(SubprocessBackend::new(self.config.clone()));
+            b.prepare(req).await?;
+            return Ok(b);
+        }
+
+        // (2 + 3) mode dispatch.
+        if self.config.execution.mode == "embedded" {
+            // (3a) Interactive fallback.
+            if self.config.interactive {
+                tracing::warn!(
+                    "execution.mode=embedded requested with interactive=true; falling back to subprocess (embedded doesn't support interactive in Phase 3)"
+                );
+                let mut b: Box<dyn CellBackend> =
+                    Box::new(SubprocessBackend::new(self.config.clone()));
+                b.prepare(req).await?;
+                return Ok(b);
+            }
+
+            // (3b) Runtime unavailable fallback.
+            let runtime = match self.runtime.as_ref() {
+                Some(r) => r.clone(),
+                None => {
+                    tracing::warn!(
+                        "execution.mode=embedded requested but runtime unavailable; falling back to subprocess"
+                    );
+                    let mut b: Box<dyn CellBackend> =
+                        Box::new(SubprocessBackend::new(self.config.clone()));
+                    b.prepare(req).await?;
+                    return Ok(b);
+                }
+            };
+
+            // (3c) Try embedded; catch the userconsent-refusal.
+            let mut embedded = EmbeddedBackend::new(
+                runtime,
+                self.config.clone(),
+                self.device_key.clone(),
+                self.user_consent.clone(),
+            );
+            match embedded.prepare(req).await {
+                Ok(()) => return Ok(Box::new(embedded)),
+                Err(e) if e.contains("userconsent grant requires subprocess") => {
+                    tracing::warn!(
+                        error = %e,
+                        "embedded prepare refused; falling back to subprocess"
+                    );
+                    let mut b: Box<dyn CellBackend> =
+                        Box::new(SubprocessBackend::new(self.config.clone()));
+                    b.prepare(req).await?;
+                    return Ok(b);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+
+        // Default: subprocess.
+        let mut b: Box<dyn CellBackend> = Box::new(SubprocessBackend::new(self.config.clone()));
+        b.prepare(req).await?;
+        Ok(b)
+    }
+
+    /// Prepare a cell from an execution request (materialize
+    /// artifacts).
     pub async fn prepare(&mut self, req: &ExecutionRequest) -> Result<PreparedCell, String> {
         if self.cells.len() as u32 >= self.config.max_cells {
             return Err(format!("cell limit reached ({}/{})", self.cells.len(), self.config.max_cells));
@@ -145,22 +273,26 @@ impl CellManager {
             uptime_secs: None,
         };
 
+        // The Cell-level webauthn broker mirrors what the backend
+        // built internally.  Kept for compat with the existing tests
+        // (`cell.webauthn.assert(..)`).
         let webauthn: Arc<dyn HostWebauthnBroker> = Arc::new(MachineWebauthnBroker::new(
             Arc::new(req.capabilities.clone()),
             self.device_key.clone(),
             self.user_consent.clone(),
         ));
 
+        // Build + prepare the backend.  On error, the cell isn't
+        // inserted at all — matches the pre-Phase-3 contract.
+        let backend = self.build_and_prepare_backend(req).await?;
+
         self.cells.insert(cell_id.clone(), Cell {
             info: info.clone(),
-            child: None,
             started_at: std::time::Instant::now(),
             interactive: self.config.interactive,
-            output: Arc::new(Mutex::new(Vec::new())),
-            stdin: None,
-            exit_code: None,
             webauthn,
             caller_session_id: req.caller_session_id.clone(),
+            backend,
         });
 
         tracing::info!(cell = %cell_id, machine = %req.machine_id, "cell prepared ({} artifacts, {} missing)", req.admitted_artifacts.len(), missing);
@@ -173,133 +305,27 @@ impl CellManager {
         })
     }
 
-    /// Start a prepared cell (spawn wasmtime).
+    /// Start a prepared cell.  Delegates to the backend.
     pub async fn start(&mut self, cell_id: &str) -> Result<StartedCell, String> {
         let cell = self.cells.get_mut(cell_id)
             .ok_or_else(|| format!("cell not found: {}", cell_id))?;
 
-        // Runtime selection (config.runtime). The duckdb cli-tool runs under
-        // "ducklink", so a `LOAD <name>` inside the real DuckDB shell dispatches
-        // shell -> ducklink runtime -> resident componentized extension wasm.
-        // Everything else runs under plain `wasmtime run`.
-        let mut cmd = if self.config.runtime == "ducklink" {
-            let bin = self.config.runtime_path.clone()
-                .or_else(|| std::env::var("DUCKLINK_PATH").ok())
-                .unwrap_or_else(|| "ducklink".into());
-            let mut c = tokio::process::Command::new(bin);
-            c.arg("run-tool").arg(&self.config.component_path);
-            if let Some(dir) = &self.config.extensions_dir {
-                c.arg("--extensions-dir").arg(dir);
-            }
-            c
-        } else {
-            let mut c = tokio::process::Command::new(
-                self.config.runtime_path.clone()
-                    .or_else(|| std::env::var("WASMTIME_PATH").ok())
-                    .unwrap_or_else(|| "wasmtime".into())
-            );
-            c.arg("run")
-                // Enable the standardized wasm exception-handling proposal. cli-tool
-                // components built from C/C++ with -fwasm-exceptions (e.g. the real
-                // DuckDB shell, examples/tools/duckdb.tool.json) use try_table/throw_ref
-                // and otherwise fail to even parse ("exception refs not supported
-                // without the exception handling feature"). Permissive: modules that
-                // don't use exceptions are unaffected.
-                .arg("-W").arg("exceptions=y")
-                .arg("-S").arg("http")
-                .arg("-S").arg("inherit-network")
-                .arg("--dir").arg(".::/")
-                .arg("--env").arg("V86_MODE=linux")
-                .arg(&self.config.component_path);
-            c
-        };
-        let interactive = self.config.interactive;
-        let output = cell.output.clone();
-
-        let (child, stdin_handle) = if interactive {
-            // Interactive: allocate a pty, hand the slave to the child as
-            // stdin/stdout/stderr (its line discipline does cooked-mode echo +
-            // backspace), keep the master to bridge the cell stream protocol.
-            let pty = crate::pty::openpty().map_err(|e| format!("openpty: {}", e))?;
-            crate::pty::set_winsize(
-                std::os::fd::AsRawFd::as_raw_fd(&pty.slave),
-                24,
-                120,
-            );
-            // The child needs three independent fds for stdio.
-            let s_raw = std::os::fd::AsRawFd::as_raw_fd(&pty.slave);
-            let cin = crate::pty::dup(s_raw).map_err(|e| format!("dup slave: {}", e))?;
-            let cout = crate::pty::dup(s_raw).map_err(|e| format!("dup slave: {}", e))?;
-            let cerr = crate::pty::dup(s_raw).map_err(|e| format!("dup slave: {}", e))?;
-            cmd.stdin(std::process::Stdio::from(cin))
-                .stdout(std::process::Stdio::from(cout))
-                .stderr(std::process::Stdio::from(cerr));
-
-            let child = cmd.spawn().map_err(|e| format!("spawn: {}", e))?;
-            // Drop our copy of the slave so EOF propagates once the child exits.
-            drop(pty.slave);
-
-            // Master → output buffer (a blocking reader thread; the master is a
-            // single fd so we dup it: one copy reads, one copy writes stdin).
-            let m_raw = std::os::fd::AsRawFd::as_raw_fd(&pty.master);
-            let read_fd = crate::pty::dup(m_raw).map_err(|e| format!("dup master: {}", e))?;
-            let reader_file: std::fs::File = read_fd.into();
-            let out_for_reader = output.clone();
-            std::thread::spawn(move || {
-                use std::io::Read;
-                let mut file = reader_file;
-                let mut buf = [0u8; 8192];
-                loop {
-                    match file.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            if let Ok(mut o) = out_for_reader.lock() {
-                                o.extend_from_slice(&buf[..n]);
-                            }
-                        }
-                        // EIO is how a pty master reports the slave closed.
-                        Err(_) => break,
-                    }
-                }
-            });
-
-            let writer_file: std::fs::File = pty.master.into();
-            (child, Some(Arc::new(Mutex::new(writer_file))))
-        } else {
-            // Batch: unchanged piped capture path. We additionally drain the
-            // pipes into the output buffer so the stream protocol can serve the
-            // tool's stdout/stderr and exit code (previously the pipes were
-            // never consumed).
-            cmd.stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped());
-            let mut child = cmd.spawn().map_err(|e| format!("spawn: {}", e))?;
-            if let Some(out) = child.stdout.take() {
-                let buf = output.clone();
-                tokio::spawn(drain_pipe(out, buf));
-            }
-            if let Some(err) = child.stderr.take() {
-                let buf = output.clone();
-                tokio::spawn(drain_pipe(err, buf));
-            }
-            (child, None)
-        };
-
-        let runtime_id = format!("pid-{}", child.id().unwrap_or(0));
-
+        let handle = cell.backend.start().await?;
         cell.info.state = CellState::Running;
-        cell.interactive = interactive;
-        cell.stdin = stdin_handle;
-        cell.exit_code = None;
-        cell.child = Some(child);
+        cell.interactive = cell.backend.is_interactive();
         cell.started_at = std::time::Instant::now();
 
-        tracing::info!(cell = %cell_id, runtime = %runtime_id, interactive, "cell started");
+        tracing::info!(
+            cell = %cell_id,
+            runtime = %handle.runtime_id,
+            interactive = cell.interactive,
+            "cell started"
+        );
 
         Ok(StartedCell {
             cell_id: cell_id.into(),
             machine_id: cell.info.machine_id.clone(),
-            runtime_id,
+            runtime_id: handle.runtime_id,
         })
     }
 
@@ -307,62 +333,42 @@ impl CellManager {
     pub async fn stop(&mut self, cell_id: &str) -> Result<(), String> {
         let cell = self.cells.get_mut(cell_id)
             .ok_or_else(|| format!("cell not found: {}", cell_id))?;
-
-        if let Some(ref mut child) = cell.child {
-            let _ = child.kill().await;
-        }
-        cell.child = None;
-        cell.stdin = None;
+        cell.backend.stop().await?;
         cell.info.state = CellState::Stopped;
         tracing::info!(cell = %cell_id, "cell stopped");
         Ok(())
     }
 
-    /// Deliver client input to an interactive cell's stdin (the pty master).
-    /// Returns the number of bytes written. Errors for batch (non-pty) cells.
+    /// Deliver client input to an interactive cell's stdin.  Returns
+    /// the number of bytes written.  Errors for batch (non-pty)
+    /// cells with the canonical string
+    /// `"cell is not interactive (no stdin channel)"`.
     pub fn write_input(&self, cell_id: &str, data: &[u8]) -> Result<usize, String> {
         let cell = self.cells.get(cell_id)
             .ok_or_else(|| format!("cell not found: {}", cell_id))?;
-        let handle = cell.stdin.as_ref()
-            .ok_or("cell is not interactive (no stdin channel)")?;
-        use std::io::Write;
-        let mut file = handle.lock().map_err(|_| "stdin lock poisoned")?;
-        file.write_all(data).map_err(|e| format!("write stdin: {}", e))?;
-        file.flush().map_err(|e| format!("flush stdin: {}", e))?;
-        Ok(data.len())
+        cell.backend.write_input(data)
     }
 
-    /// Read accumulated cell output from byte offset `from`. Returns the new
-    /// bytes and the total length so far. This is the cell stream protocol:
-    /// clients poll with an advancing offset to follow the tool's output.
+    /// Read accumulated cell output from byte offset `from`.  Returns
+    /// the new bytes and the total length so far.  This is the cell
+    /// stream protocol: clients poll with an advancing offset to
+    /// follow the tool's output.
     pub fn read_output(&self, cell_id: &str, from: usize) -> Result<(Vec<u8>, usize), String> {
         let cell = self.cells.get(cell_id)
             .ok_or_else(|| format!("cell not found: {}", cell_id))?;
-        let out = cell.output.lock().map_err(|_| "output lock poisoned")?;
-        let total = out.len();
-        let start = from.min(total);
-        Ok((out[start..].to_vec(), total))
+        cell.backend.read_output(from)
     }
 
-    /// Non-blocking exit-code probe: if the child has exited, record its code,
-    /// mark the cell Stopped, and drop the handle. Returns the exit code if
-    /// known. Used by the output/status endpoints.
+    /// Non-blocking exit-code probe.  If the backend has terminated,
+    /// record its code and mark the cell Stopped.  Returns the exit
+    /// code if known.
     pub fn poll_exit(&mut self, cell_id: &str) -> Option<i32> {
         let cell = self.cells.get_mut(cell_id)?;
-        if let Some(code) = cell.exit_code {
-            return Some(code);
+        let code = cell.backend.poll_exit();
+        if code.is_some() {
+            cell.info.state = CellState::Stopped;
         }
-        if let Some(child) = cell.child.as_mut() {
-            if let Ok(Some(status)) = child.try_wait() {
-                let code = status.code().unwrap_or(-1);
-                cell.exit_code = Some(code);
-                cell.info.state = CellState::Stopped;
-                cell.child = None;
-                cell.stdin = None;
-                return Some(code);
-            }
-        }
-        None
+        code
     }
 
     /// Pause a cell (for snapshot).
@@ -433,7 +439,14 @@ mod tests {
         }
     }
 
+    /// Insert a test cell directly.  Uses SubprocessBackend as the
+    /// unstarted stand-in — its `prepare` is a no-op so no state is
+    /// touched, and `read_output` / `write_input` return the same
+    /// canonical strings a real subprocess-mode cell would.
     fn register_cell(mgr: &mut CellManager, cell_id: &str, interactive: bool) {
+        let mut cfg = mgr.config.clone();
+        cfg.interactive = interactive;
+        let backend: Box<dyn CellBackend> = Box::new(SubprocessBackend::new(cfg));
         let webauthn: Arc<dyn HostWebauthnBroker> = Arc::new(MachineWebauthnBroker::new(
             Arc::new(webmachine_types::capability::CapabilityManifest::default()),
             mgr.device_key.clone(),
@@ -441,19 +454,16 @@ mod tests {
         ));
         mgr.cells.insert(cell_id.into(), Cell {
             info: test_cell_info(cell_id),
-            child: None,
             started_at: std::time::Instant::now(),
             interactive,
-            output: Arc::new(Mutex::new(Vec::new())),
-            stdin: None,
-            exit_code: None,
             webauthn,
             caller_session_id: None,
+            backend,
         });
     }
 
-    /// Poll the cell's output until `needle` appears or `deadline` elapses.
-    /// Returns the full accumulated output.
+    /// Poll the cell's output until `needle` appears or `deadline`
+    /// elapses.  Returns the full accumulated output.
     async fn wait_for(mgr: &CellManager, cell_id: &str, needle: &str, secs: u64) -> String {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
         loop {
@@ -470,11 +480,7 @@ mod tests {
     }
 
     /// Interactive REPL through the execd cell layer (the pty bridge).
-    /// Opt-in (needs the ducklink runtime + duckdb shell component). Run:
-    ///   EXECD_PTY_SHELL=/abs/duckdb-shell.wasm \
-    ///   EXECD_PTY_DUCKLINK=/abs/ducklink \
-    ///   EXECD_PTY_EXTDIR=/abs/artifacts/extensions \
-    ///   cargo test -p webmachine-execd pty_interactive_repl -- --ignored --nocapture
+    /// Opt-in (needs the ducklink runtime + duckdb shell component).
     #[tokio::test]
     #[ignore]
     async fn pty_interactive_repl() {
@@ -516,11 +522,9 @@ mod tests {
             String::from_utf8_lossy(&final_out), code);
     }
 
-    /// Batch path no-regression: a plain (non-interactive) tool still runs under
-    /// `Stdio::piped()`, captures stdout, exits with a code, and exposes NO
-    /// stdin channel. Run:
-    ///   EXECD_BATCH_COMPONENT=/abs/test-env.wasm \
-    ///   cargo test -p webmachine-execd batch_capture_no_regression -- --ignored --nocapture
+    /// Batch path no-regression: a plain (non-interactive) tool still
+    /// runs under `Stdio::piped()`, captures stdout, exits with a
+    /// code, and exposes NO stdin channel.
     #[tokio::test]
     #[ignore]
     async fn batch_capture_no_regression() {
@@ -560,12 +564,9 @@ mod tests {
 
     // ---- WebAuthn broker wiring ----
 
-    /// Prove the broker attached to a cell resolves DeviceKey grants against
-    /// the per-execd DeviceKeyBroker without contacting any external service.
-    /// This is the "wire" step from the memory — the runtime consumer
-    /// (wasmtime host embedding) is future work, but the broker is now
-    /// constructed and typed such that dropping it into wasmtime's host
-    /// resource table becomes a one-line change.
+    /// Prove the broker attached to a cell resolves DeviceKey grants
+    /// against the per-execd DeviceKeyBroker without contacting any
+    /// external service.
     #[tokio::test]
     async fn cell_webauthn_broker_signs_devicekey_grant() {
         use webmachine_types::capability::{
@@ -575,10 +576,17 @@ mod tests {
         use webmachine_webauthn::broker::AssertRequest;
 
         let data_dir = tempfile::tempdir().expect("tempdir");
-        let config = ExecConfig {
+        let mut base = ExecConfig {
             data_dir: data_dir.path().to_string_lossy().into_owned(),
             ..ExecConfig::default()
         };
+        // Make sure the component_path is something readable — the
+        // embedded backend would fail prepare on missing wasm bytes,
+        // but this test's mode stays on subprocess (default), so the
+        // component_path doesn't have to exist.  Belt-and-braces:
+        // point at a non-embedded-mode-triggering value.
+        base.execution.mode = "subprocess".into();
+        let config = base;
         let cache = Arc::new(ArtifactCache::new(
             std::path::PathBuf::from(&config.data_dir).join("cache"),
         ));
@@ -678,11 +686,7 @@ mod tests {
     }
 
     /// When `controld_endpoint` + `execd_auth_token` are both set, the
-    /// manager wires the real HTTP UserConsent client. We can't observe the
-    /// concrete type through the trait object, but we CAN observe that a
-    /// UserConsent grant is now dispatched over HTTP instead of the deny
-    /// stub — the client tries to reach the unreachable endpoint (port 1
-    /// on loopback) and surfaces as `Transport` rather than `NoLiveBrowser`.
+    /// manager wires the real HTTP UserConsent client.
     #[tokio::test]
     async fn cell_manager_wires_http_userconsent_client_when_configured() {
         use webmachine_types::capability::{
@@ -711,8 +715,6 @@ mod tests {
             requires_approval: true,
         });
 
-        // Build a MachineWebauthnBroker with the manager's user_consent —
-        // that's the field we're testing was swapped from the Deny stub.
         let broker: Arc<dyn HostWebauthnBroker> = Arc::new(MachineWebauthnBroker::new(
             Arc::new(caps),
             mgr.device_key.clone(),
@@ -733,35 +735,11 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            // The HTTP client tried to connect to 127.0.0.1:1 and failed;
-            // that surfaces as BrokerError through UserConsentError::Transport.
-            // If the wire-up had fallen back to DenyingUserConsentClient we'd
-            // instead see WebauthnError::NoLiveBrowser (the deny variant).
             WebauthnError::BrokerError { .. } => {}
             other => panic!(
                 "expected BrokerError from transport failure, got {:?} — HTTP client not wired",
                 other
             ),
-        }
-    }
-}
-
-/// Copy a piped child stream (batch mode) into the shared output buffer.
-async fn drain_pipe<R>(mut reader: R, output: Arc<Mutex<Vec<u8>>>)
-where
-    R: tokio::io::AsyncRead + Unpin,
-{
-    use tokio::io::AsyncReadExt;
-    let mut buf = [0u8; 8192];
-    loop {
-        match reader.read(&mut buf).await {
-            Ok(0) => break,
-            Ok(n) => {
-                if let Ok(mut o) = output.lock() {
-                    o.extend_from_slice(&buf[..n]);
-                }
-            }
-            Err(_) => break,
         }
     }
 }

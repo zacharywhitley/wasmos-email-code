@@ -4152,6 +4152,7 @@ dependencies = [
 name = "webmachine-execd"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-trait",
  "axum",
  "blake3",
@@ -4167,6 +4168,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "wasmtime",
+ "webmachine-runtime",
  "webmachine-types",
  "webmachine-webauthn",
 ]
