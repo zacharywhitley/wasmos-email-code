@@ -162,8 +162,23 @@ pub struct CellInfo {
 /// Populated on the first terminal transition observed by the backend
 /// and carried on [`CellInfo::stop_reason`].  See CellInfo's field doc
 /// for per-backend semantics.
+///
+/// # Wire shape
+///
+/// Adjacent-tagged (`{"kind": <name>, "detail": <value>}`).  Internal
+/// tagging (`#[serde(tag = "kind")]`) does NOT work here because
+/// serde-json can't serialize newtype variants (Trap(String),
+/// Panic(String), HostError(String), ExitCode(i32)) into an
+/// internally-tagged shape — the inner value has no map key to merge
+/// the tag into.  Adjacent tagging serializes as:
+///
+/// ```json
+/// {"kind": "trap", "detail": "<anyhow error string>"}
+/// {"kind": "exit_code", "detail": 0}
+/// {"kind": "interrupt"}
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
 pub enum StopReason {
     /// Guest observably returned an exit code — either a graceful
     /// `wasi:cli/run.run` return (0/1) or a `wasi:cli/exit.exit-with-code(n)`
