@@ -731,8 +731,9 @@ fn make_store() -> Result<(Arc<dyn object_store::ObjectStore>, String)> {
 fn add_wasi_except_filesystem(linker: &mut Linker<HostState>) -> Result<()> {
     use wasmtime_wasi::cli::{WasiCli, WasiCliView};
     use wasmtime_wasi::clocks::{WasiClocks, WasiClocksView};
-    use wasmtime_wasi::p2::bindings::{cli, clocks, random};
+    use wasmtime_wasi::p2::bindings::{cli, clocks, random, sockets};
     use wasmtime_wasi::random::{WasiRandom, WasiRandomView};
+    use wasmtime_wasi::sockets::{WasiSockets, WasiSocketsView};
 
     // io/error, io/poll, io/streams (host-owned; shared with http + our fs).
     wasmtime_wasi_io::add_to_linker_async(linker)
@@ -764,6 +765,31 @@ fn add_wasi_except_filesystem(linker: &mut Linker<HostState>) -> Result<()> {
     cli::terminal_stdin::add_to_linker::<_, WasiCli>(l, <HostState as WasiCliView>::cli)?;
     cli::terminal_stdout::add_to_linker::<_, WasiCli>(l, <HostState as WasiCliView>::cli)?;
     cli::terminal_stderr::add_to_linker::<_, WasiCli>(l, <HostState as WasiCliView>::cli)?;
+    // sockets (network/instance-network/tcp{,-create-socket}/udp{,-create-socket}).
+    // v86 imports these @0.2.9; without them the guest won't instantiate. The
+    // tcp/udp add_to_linker calls are the async ones (start-bind/connect/send).
+    // We do NOT add ip-name-lookup: this v86 build does not import it, and the
+    // default WasiSocketsCtx leaves name lookup disabled anyway.
+    let net_opts = sockets::network::LinkOptions::default();
+    sockets::network::add_to_linker::<_, WasiSockets>(
+        l,
+        &net_opts,
+        <HostState as WasiSocketsView>::sockets,
+    )?;
+    sockets::instance_network::add_to_linker::<_, WasiSockets>(
+        l,
+        <HostState as WasiSocketsView>::sockets,
+    )?;
+    sockets::tcp_create_socket::add_to_linker::<_, WasiSockets>(
+        l,
+        <HostState as WasiSocketsView>::sockets,
+    )?;
+    sockets::tcp::add_to_linker::<_, WasiSockets>(l, <HostState as WasiSocketsView>::sockets)?;
+    sockets::udp_create_socket::add_to_linker::<_, WasiSockets>(
+        l,
+        <HostState as WasiSocketsView>::sockets,
+    )?;
+    sockets::udp::add_to_linker::<_, WasiSockets>(l, <HostState as WasiSocketsView>::sockets)?;
     Ok(())
 }
 
@@ -807,6 +833,9 @@ async fn main() -> Result<()> {
             .inherit_stderr()
             .inherit_stdin()
             .inherit_env()
+            // Grant TCP+UDP to the guest (mirrors v86 run.sh `-S inherit-network`).
+            // ip-name-lookup stays denied (this v86 build doesn't import it).
+            .inherit_network()
             .args(&["fshost-consumer"])
             .build(),
         http: WasiHttpCtx::new(),
