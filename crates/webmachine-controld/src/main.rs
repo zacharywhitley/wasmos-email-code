@@ -10,6 +10,7 @@ mod auth;
 mod placement;
 mod api;
 mod config;
+mod webauthn_broker;
 
 use clap::Parser;
 use std::sync::Arc;
