@@ -4,7 +4,7 @@
 //! and the boot infrastructure (BootRequest/BootProvider). The spec
 //! declares what kind of machine to run; this module figures out how.
 //!
-//! Doctrine: WasmMachine does not boot an image. It boots a sealed
+//! Doctrine: WebMachine does not boot an image. It boots a sealed
 //! machine specification using a standard kernel profile.
 
 use crate::kernel_gen;

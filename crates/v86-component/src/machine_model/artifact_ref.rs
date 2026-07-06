@@ -95,10 +95,10 @@ pub const MEDIA_BZIMAGE: &str = "application/x-bzimage";
 pub const MEDIA_INITRD: &str = "application/x-cpio";
 pub const MEDIA_DISK_RAW: &str = "application/x-raw-disk-image";
 pub const MEDIA_DISK_QCOW2: &str = "application/x-qcow2";
-pub const MEDIA_SNAPSHOT: &str = "application/x-wasmmachine-snapshot";
-pub const MEDIA_MANIFEST: &str = "application/x-wasmmachine-manifest+json";
-pub const MEDIA_POLICY: &str = "application/x-wasmmachine-policy+json";
-pub const MEDIA_TOOL_PACKAGE: &str = "application/x-wasmmachine-tool+wasm";
+pub const MEDIA_SNAPSHOT: &str = "application/x-webmachine-snapshot";
+pub const MEDIA_MANIFEST: &str = "application/x-webmachine-manifest+json";
+pub const MEDIA_POLICY: &str = "application/x-webmachine-policy+json";
+pub const MEDIA_TOOL_PACKAGE: &str = "application/x-webmachine-tool+wasm";
 
 // ================================================================
 // Validation
@@ -227,8 +227,8 @@ mod tests {
             1024,
             MEDIA_WASM_COMPONENT,
         );
-        r.add_source(SourceKind::Local, "local:/home/user/.wasmmachine/store/blobs/blake3/a1b2c3d4");
-        r.add_source(SourceKind::S3, "s3://wasmmachine-artifacts/blobs/a1b2c3d4");
+        r.add_source(SourceKind::Local, "local:/home/user/.webmachine/store/blobs/blake3/a1b2c3d4");
+        r.add_source(SourceKind::S3, "s3://webmachine-artifacts/blobs/a1b2c3d4");
         r
     }
 

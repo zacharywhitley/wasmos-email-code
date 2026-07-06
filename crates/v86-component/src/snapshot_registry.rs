@@ -188,7 +188,7 @@ impl SnapshotRegistry {
         if let Ok(dir) = std::env::var("V86_REGISTRY_DIR") {
             return PathBuf::from(dir);
         }
-        PathBuf::from("/tmp/wasmmachine-registry")
+        PathBuf::from("/tmp/webmachine-registry")
     }
 
     /// Resolve a name to an alias entry.

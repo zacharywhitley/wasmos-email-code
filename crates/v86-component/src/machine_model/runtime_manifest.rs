@@ -162,7 +162,7 @@ pub fn manifest_for_profile(profile: &crate::kernel_gen::KernelProfile) -> Runti
     }
 
     // Set banner based on profile
-    m.banner = Some(format!("WasmMachine ({})", profile.name));
+    m.banner = Some(format!("WebMachine ({})", profile.name));
 
     m
 }

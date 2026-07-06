@@ -6,7 +6,7 @@
 //! - Verification of alias signatures
 //!
 //! Key format on disk:
-//!   ~/.wasmmachine/keys/<signer-id>/
+//!   ~/.webmachine/keys/<signer-id>/
 //!     secret.key   — 64-byte Ed25519 expanded secret key (hex)
 //!     public.key   — 32-byte Ed25519 public key (hex)
 
@@ -100,7 +100,7 @@ fn keyring_root() -> std::path::PathBuf {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| {
             // Use WASI-friendly path
-            std::path::PathBuf::from("/tmp/.wasmmachine/keys")
+            std::path::PathBuf::from("/tmp/.webmachine/keys")
         })
 }
 

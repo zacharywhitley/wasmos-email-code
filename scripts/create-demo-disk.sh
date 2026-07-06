@@ -27,7 +27,7 @@ if [[ "$(uname)" == "Darwin" ]]; then
     # Create welcome file via debugfs
     WELCOME="${TMPDIR}/README.md"
     cat > "${WELCOME}" << 'EOF'
-# WasmMachine Workspace
+# WebMachine Workspace
 
 This is a persistent ext2 filesystem mounted at `/workspace`.
 
@@ -45,7 +45,7 @@ else
     # Linux: mount directly
     sudo mount -o loop "${OUTPUT}" "${TMPDIR}"
     cat > "${TMPDIR}/README.md" << 'EOF'
-# WasmMachine Workspace
+# WebMachine Workspace
 
 This is a persistent ext2 filesystem mounted at `/workspace`.
 

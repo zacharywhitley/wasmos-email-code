@@ -6,11 +6,11 @@
 //! ## Usage
 //!
 //! ```text
-//! wasmmachine resolve <name>
-//! wasmmachine inspect <name-or-url>
-//! wasmmachine restore <name-or-url>
-//! wasmmachine publish <name> <source>
-//! wasmmachine list
+//! webmachine resolve <name>
+//! webmachine inspect <name-or-url>
+//! webmachine restore <name-or-url>
+//! webmachine publish <name> <source>
+//! webmachine list
 //! ```
 //!
 //! When no subcommand is given, falls through to the existing
@@ -45,28 +45,28 @@ pub fn parse_args() -> Command {
     match args[1].as_str() {
         "resolve" => {
             if args.len() < 3 {
-                eprintln!("Usage: wasmmachine resolve <name>");
+                eprintln!("Usage: webmachine resolve <name>");
                 std::process::exit(1);
             }
             Command::Resolve { name: args[2].clone() }
         }
         "inspect" => {
             if args.len() < 3 {
-                eprintln!("Usage: wasmmachine inspect <name-or-url>");
+                eprintln!("Usage: webmachine inspect <name-or-url>");
                 std::process::exit(1);
             }
             Command::Inspect { target: args[2].clone() }
         }
         "restore" => {
             if args.len() < 3 {
-                eprintln!("Usage: wasmmachine restore <name-or-url>");
+                eprintln!("Usage: webmachine restore <name-or-url>");
                 std::process::exit(1);
             }
             Command::Restore { target: args[2].clone() }
         }
         "publish" => {
             if args.len() < 4 {
-                eprintln!("Usage: wasmmachine publish <name> <source>");
+                eprintln!("Usage: webmachine publish <name> <source>");
                 std::process::exit(1);
             }
             Command::Publish {

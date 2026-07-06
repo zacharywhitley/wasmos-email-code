@@ -1,6 +1,6 @@
 //! I1.0 — IPC doctrine and guest exposure model.
 //!
-//! Local inter-component coordination surface for WasmMachine.
+//! Local inter-component coordination surface for WebMachine.
 //! Exposes service endpoints to the guest without forcing them
 //! through network or filesystem abstractions.
 //!

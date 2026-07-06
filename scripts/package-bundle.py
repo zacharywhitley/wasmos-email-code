@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Build WasmMachine Application Component Bundle manifests from artifacts.
+Build WebMachine Application Component Bundle manifests from artifacts.
 
 Usage:
     scripts/package-bundle.py coreutils ~/git/coreutils-wasm/build
@@ -152,7 +152,7 @@ def build_single_component_bundle(name, wasm_path, **kwargs):
         "name": name,
         "version": kwargs.get("version", "0.1.0"),
         "kind": "application",
-        "description": kwargs.get("description", f"{name} WasmMachine application"),
+        "description": kwargs.get("description", f"{name} WebMachine application"),
         "components": [{
             "name": name,
             "artifact": {
@@ -199,14 +199,14 @@ def main():
             "claude-code", path,
             description="Claude Code AI agent — filesystem, git, command execution, HTTP, terminal",
             entrypoint="claude",
-            wit_world="wasmmachine:agent/agent",
+            wit_world="webmachine:agent/agent",
             requires=[
                 "wasi:cli/command@0.2.0",
                 "wasi:filesystem/types@0.2.0",
                 "wasi:sockets/tcp@0.2.0",
                 "wasi:http/outgoing-handler@0.2.0",
-                "wasmmachine:terminal",
-                "wasmmachine:ai/model-broker",
+                "webmachine:terminal",
+                "webmachine:ai/model-broker",
             ],
             capabilities={
                 "filesystem": [{"path": "/workspace/**", "mode": "read-write"}],

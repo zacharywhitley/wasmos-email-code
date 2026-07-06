@@ -15,8 +15,8 @@ Start a new machine instance.
 ```json
 {
   "machine": {
-    "image": "wasmmachine://machines/claude-code",
-    "snapshot": "wasmmachine://snapshots/shell-ready",
+    "image": "webmachine://machines/claude-code",
+    "snapshot": "webmachine://snapshots/shell-ready",
     "target": "x86-linux"
   },
   "resources": {

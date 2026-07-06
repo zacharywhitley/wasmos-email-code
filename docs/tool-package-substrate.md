@@ -9,13 +9,13 @@
 Tools are installed packages that project capabilities into a governed machine.
 Every tool is: CLI component + manifest + policy + projection.
 
-Claude Code sees `command.exec("jq", args)`. WasmMachine sees governed
+Claude Code sees `command.exec("jq", args)`. WebMachine sees governed
 capability execution with policy admission and proof.
 
 ## Architecture
 
 ```
-wasmmachine install tool jq
+webmachine install tool jq
   → resolve manifest
   → validate schema
   → verify digest
@@ -59,12 +59,12 @@ default = "sandboxed"
 requires_grant = ["filesystem.read"]
 ```
 
-The manifest declares what the tool needs. WasmMachine enforces the boundary.
+The manifest declares what the tool needs. WebMachine enforces the boundary.
 
 ## Content-Addressed Store
 
 ```
-~/.wasmmachine/
+~/.webmachine/
   store/
     blobs/sha256/<digest>     # component artifacts
   tools/

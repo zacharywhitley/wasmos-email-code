@@ -10,7 +10,7 @@
 //!   - Failures are classified using InvocationStatus
 //!   - Trust policy governs which components can back filesystems
 //!
-//! Interface contract: "wasmmachine:filesystem/provider"
+//! Interface contract: "webmachine:filesystem/provider"
 //!   Operations:
 //!     - list(path) → [entry]
 //!     - read(path) → bytes
@@ -33,7 +33,7 @@ use crate::invoke::*;
 // ----------------------------------------------------------------
 
 /// The interface a wasm component must expose to back a filesystem.
-pub const FS_PROVIDER_INTERFACE: &str = "wasmmachine:filesystem/provider";
+pub const FS_PROVIDER_INTERFACE: &str = "webmachine:filesystem/provider";
 
 /// Operations defined by the filesystem provider interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

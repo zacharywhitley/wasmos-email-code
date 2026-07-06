@@ -2401,78 +2401,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasmmachine-controld"
-version = "0.1.0"
-dependencies = [
- "axum",
- "blake3",
- "clap",
- "ed25519-dalek",
- "rand_core 0.6.4",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "toml",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "wasmmachine-types",
- "wireguard-core",
-]
-
-[[package]]
-name = "wasmmachine-daemon"
-version = "0.1.0"
-dependencies = [
- "axum",
- "blake3",
- "clap",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "toml",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "wasmmachine-types",
- "wireguard-core",
-]
-
-[[package]]
-name = "wasmmachine-execd"
-version = "0.1.0"
-dependencies = [
- "axum",
- "blake3",
- "clap",
- "libc",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "toml",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "wasmmachine-types",
-]
-
-[[package]]
-name = "wasmmachine-types"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "serde",
- "serde_json",
- "wit-component 0.239.0",
-]
-
-[[package]]
 name = "wasmparser"
 version = "0.236.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2538,6 +2466,78 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "webmachine-controld"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "blake3",
+ "clap",
+ "ed25519-dalek",
+ "rand_core 0.6.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "webmachine-types",
+ "wireguard-core",
+]
+
+[[package]]
+name = "webmachine-daemon"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "blake3",
+ "clap",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "webmachine-types",
+ "wireguard-core",
+]
+
+[[package]]
+name = "webmachine-execd"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "blake3",
+ "clap",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "webmachine-types",
+]
+
+[[package]]
+name = "webmachine-types"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "serde",
+ "serde_json",
+ "wit-component 0.239.0",
 ]
 
 [[package]]

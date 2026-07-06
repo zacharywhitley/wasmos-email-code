@@ -59,8 +59,8 @@ mod tests {
             assert!(trust_eval.decision.is_allowed());
 
             // 2. Endpoint selection
-            let mut pool = EndpointPool::new("compute.datastore", "wasmmachine:filesystem/provider");
-            pool.add(CandidateEndpoint::new("node-a/runtime-1", "wasmmachine:filesystem/provider")
+            let mut pool = EndpointPool::new("compute.datastore", "webmachine:filesystem/provider");
+            pool.add(CandidateEndpoint::new("node-a/runtime-1", "webmachine:filesystem/provider")
                 .with_health(EndpointHealthState::Healthy)
                 .with_local(true));
             let selection = select_endpoint(
@@ -155,7 +155,7 @@ mod tests {
         #[test]
         fn endpoint_unavailable_maps_to_realization_failure() {
             // Empty pool → no endpoint selected
-            let pool = EndpointPool::new("compute.datastore", "wasmmachine:filesystem/provider");
+            let pool = EndpointPool::new("compute.datastore", "webmachine:filesystem/provider");
             let selection = select_endpoint(
                 &pool, SelectionPolicy::FirstHealthy,
                 TrustPolicy::Permissive, None, None, &[],

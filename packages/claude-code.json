@@ -17,7 +17,7 @@
           }
         ]
       },
-      "wit_world": "wasmmachine:agent/agent"
+      "wit_world": "webmachine:agent/agent"
     }
   ],
   "entrypoints": [
@@ -33,8 +33,8 @@
     "wasi:filesystem/types@0.2.0",
     "wasi:sockets/tcp@0.2.0",
     "wasi:http/outgoing-handler@0.2.0",
-    "wasmmachine:terminal",
-    "wasmmachine:ai/model-broker"
+    "webmachine:terminal",
+    "webmachine:ai/model-broker"
   ],
   "provides": [],
   "filesystem": [],

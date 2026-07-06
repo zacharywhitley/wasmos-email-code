@@ -239,7 +239,7 @@ impl VolumeRegistry {
 
     /// Default registry path.
     pub fn default_path() -> PathBuf {
-        PathBuf::from("/tmp/.wasmmachine/volumes.json")
+        PathBuf::from("/tmp/.webmachine/volumes.json")
     }
 
     /// Create and register a new volume.

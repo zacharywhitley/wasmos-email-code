@@ -73,7 +73,7 @@ done
 cat > "$DEMO_ROOT/catalog.json" <<CATALOG
 {
   "schema_version": 1,
-  "catalog_name": "WasmMachine Demo Catalog v1",
+  "catalog_name": "WebMachine Demo Catalog v1",
   "generated_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "demos": [$ENTRIES
   ]

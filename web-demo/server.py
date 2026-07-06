@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""W1.2 — WasmMachine control server.
+"""W1.2 — WebMachine control server.
 
 Serves the web demo with:
 - Static file serving (with COOP/COEP headers for SharedArrayBuffer)
@@ -286,7 +286,7 @@ async def main():
         await asyncio.Future()
 
 if __name__ == '__main__':
-    print(f'WasmMachine Control Server', file=sys.stderr)
+    print(f'WebMachine Control Server', file=sys.stderr)
     print(f'Demo dir: {DEMO_DIR}', file=sys.stderr)
     try:
         asyncio.run(main())

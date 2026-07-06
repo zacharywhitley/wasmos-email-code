@@ -1,4 +1,4 @@
-# Example wasmmachine-execd config that runs the duckdb cli-tool
+# Example webmachine-execd config that runs the duckdb cli-tool
 # (examples/tools/duckdb.tool.json -> /bin/duckdb) under the ducklink runtime
 # instead of plain wasmtime, so a `LOAD <name>` inside the real DuckDB shell
 # dispatches shell -> ducklink runtime -> resident componentized extension wasm.
@@ -32,7 +32,7 @@ interactive = true
 component_path = "/path/to/duckdb-wasm/build/duckdb-shell-ext/duckdb-shell-ext.wasm"
 
 # Select the ducklink runtime: execd spawns `ducklink run-tool <component>
-# --extensions-dir <dir>` (see crates/wasmmachine-execd/src/cell.rs).
+# --extensions-dir <dir>` (see crates/webmachine-execd/src/cell.rs).
 runtime = "ducklink"
 
 # Optional: explicit path to the ducklink binary (else DUCKLINK_PATH env, else

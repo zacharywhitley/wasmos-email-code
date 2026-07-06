@@ -473,11 +473,11 @@ mod tests {
         let record = execute_workflow("w3-fetch-write-read", &calls, |req, _step| {
             match req.tool.as_str() {
                 "http.fetch" => sim_success("http_fetch", "network.fetch", "wasi-http",
-                    r#"{"name":"WasmMachine","version":"1.0"}"#, 150),
+                    r#"{"name":"WebMachine","version":"1.0"}"#, 150),
                 "fs.write" => sim_success("write_file", "filesystem.write", "wasi-filesystem",
                     "Wrote 37 bytes to /workspace/data.json", 5),
                 "fs.read" => sim_success("read_file", "filesystem.read", "wasi-filesystem",
-                    r#"{"name":"WasmMachine","version":"1.0"}"#, 1),
+                    r#"{"name":"WebMachine","version":"1.0"}"#, 1),
                 _ => panic!("unexpected tool: {}", req.tool),
             }
         });

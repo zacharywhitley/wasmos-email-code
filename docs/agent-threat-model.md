@@ -1,4 +1,4 @@
-# WasmMachine Agent Threat Model
+# WebMachine Agent Threat Model
 
 **Version**: 1.0
 **Date**: 2026-04-24

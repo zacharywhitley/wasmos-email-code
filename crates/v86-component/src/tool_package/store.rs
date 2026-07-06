@@ -13,7 +13,7 @@ use super::manifest::ToolManifest;
 
 /// Content-addressed tool store.
 ///
-/// In production this would be backed by ~/.wasmmachine/store/.
+/// In production this would be backed by ~/.webmachine/store/.
 /// For testing and proof infrastructure, it's in-memory.
 #[derive(Debug, Clone)]
 pub struct ToolStore {

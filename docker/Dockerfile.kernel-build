@@ -1,11 +1,11 @@
-# K2.E — Linux kernel build environment for WasmMachine.
+# K2.E — Linux kernel build environment for WebMachine.
 #
 # Builds x86_32 (i386) Linux kernels from K1 synthesized fragments.
 # Runs on any Docker host (x86_64 or arm64).
 #
 # Usage:
-#   docker build -t wasmmachine/kernel-build -f docker/Dockerfile.kernel-build .
-#   docker run --rm -v $(pwd):/work wasmmachine/kernel-build <profile-name>
+#   docker build -t webmachine/kernel-build -f docker/Dockerfile.kernel-build .
+#   docker run --rm -v $(pwd):/work webmachine/kernel-build <profile-name>
 
 FROM debian:bookworm-slim
 

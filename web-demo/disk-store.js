@@ -40,7 +40,7 @@ export function deleteDisk(name)    { return backend().remove(name) }
 // IndexedDB Backend
 // ================================================================
 
-const IDB_NAME = 'wasmmachine-disks'
+const IDB_NAME = 'webmachine-disks'
 const IDB_VERSION = 1
 const IDB_STORE = 'disks'
 

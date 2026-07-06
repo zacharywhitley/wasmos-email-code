@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the WasmMachine agent component.
+# Run the WebMachine agent component.
 #
 # Sets up:
 #   1. Configuration directory with API key and prompt
@@ -47,7 +47,7 @@ MANIFEST
 
 trap "kill %1 2>/dev/null; rm -rf $RUNTIME_DIR" EXIT
 
-echo "=== WasmMachine Agent ===" >&2
+echo "=== WebMachine Agent ===" >&2
 echo "  workspace: $WORKSPACE" >&2
 echo "  runtime:   $RUNTIME_DIR" >&2
 echo "  prompt:    ${PROMPT:0:80}..." >&2

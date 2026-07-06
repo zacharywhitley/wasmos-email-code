@@ -323,7 +323,7 @@ RESTORE_MODE="snapshot"
 cat > "$DEMO_DIR/machine-spec.json" <<SPEC
 {
   "schema_version": "1.0",
-  "name": "wasmmachine-demo",
+  "name": "webmachine-demo",
   "kernel_profile": {
     "profile_name": "$KERNEL_PROFILE",
     "profile_version": 1,

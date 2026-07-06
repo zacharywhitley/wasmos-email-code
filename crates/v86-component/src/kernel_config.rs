@@ -6,7 +6,7 @@
 //! unset, no comments/timestamps. Hashable and diffable.
 //!
 //! ## Level 2: Semantic Projection
-//! Maps low-level symbols into WasmMachine-relevant dimensions:
+//! Maps low-level symbols into WebMachine-relevant dimensions:
 //! concurrency, preemption, device surface, timer behavior, etc.
 //!
 //! ## Level 3: Contract Manifest
@@ -150,7 +150,7 @@ impl NormalizedConfig {
 // Level 2: Semantic Projection
 // ----------------------------------------------------------------
 
-/// WasmMachine-relevant semantic dimensions derived from kernel config.
+/// WebMachine-relevant semantic dimensions derived from kernel config.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SemanticProfile {
     pub cpu_model: String,       // "uniprocessor" | "smp"

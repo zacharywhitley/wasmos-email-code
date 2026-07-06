@@ -5,11 +5,11 @@
 
 ## Overview
 
-A WasmMachine is a portable, content-addressed machine artifact.
+A WebMachine is a portable, content-addressed machine artifact.
 Deployment targets are merely places where that artifact is realized.
 
 ```
-WasmMachine
+WebMachine
 ├── Machine identity   (MachineSpec — content-addressed artifact graph)
 ├── Storage plane      (where artifacts resolve — S2-S5)
 └── Deployment plane   (where instances run — D1-D5)
@@ -29,8 +29,8 @@ The fundamental unit. Names content by digest, lists where it can be fetched.
   "size": 4000000,
   "media_type": "application/x-bzimage",
   "sources": [
-    { "uri": "local:/home/user/.wasmmachine/store/blobs/blake3/a1b2", "kind": "local" },
-    { "uri": "s3://wasmmachine/blobs/a1b2", "kind": "s3" }
+    { "uri": "local:/home/user/.webmachine/store/blobs/blake3/a1b2", "kind": "local" },
+    { "uri": "s3://webmachine/blobs/a1b2", "kind": "s3" }
   ]
 }
 ```
@@ -91,10 +91,10 @@ Where a machine instance runs. Completely orthogonal to identity.
 | initrd | `application/x-cpio` |
 | Raw disk | `application/x-raw-disk-image` |
 | QCOW2 disk | `application/x-qcow2` |
-| Snapshot | `application/x-wasmmachine-snapshot` |
-| Manifest | `application/x-wasmmachine-manifest+json` |
-| Policy | `application/x-wasmmachine-policy+json` |
-| Tool package | `application/x-wasmmachine-tool+wasm` |
+| Snapshot | `application/x-webmachine-snapshot` |
+| Manifest | `application/x-webmachine-manifest+json` |
+| Policy | `application/x-webmachine-policy+json` |
+| Tool package | `application/x-webmachine-tool+wasm` |
 
 ## Trust Policies
 
@@ -107,9 +107,9 @@ Where a machine instance runs. Completely orthogonal to identity.
 ## CLI Shape (Future)
 
 ```
-wasmmachine run my-machine --target local
-wasmmachine run my-machine --target ssh://host01
-wasmmachine run my-machine --target fly://app-name
-wasmmachine machine publish my-machine
-wasmmachine machine pull my-machine
+webmachine run my-machine --target local
+webmachine run my-machine --target ssh://host01
+webmachine run my-machine --target fly://app-name
+webmachine machine publish my-machine
+webmachine machine pull my-machine
 ```

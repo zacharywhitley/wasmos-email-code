@@ -1,8 +1,8 @@
-# Device Doctrine — WasmMachine Platform Boundary
+# Device Doctrine — WebMachine Platform Boundary
 
 ## Principle
 
-WasmMachine does not pursue multimedia PC fidelity. Only devices
+WebMachine does not pursue multimedia PC fidelity. Only devices
 that contribute to execution, storage, networking, console I/O,
 timing, or explicit capability projection are first-class.
 
@@ -38,10 +38,10 @@ The vendor v86 codebase includes a Sound Blaster 16 emulator
 - Uses IRQ 5 and DMA channels 1/5
 - Adds ~3,400 lines of JavaScript
 - Serializes audio state into snapshots
-- Has no corresponding Rust implementation in WasmMachine
+- Has no corresponding Rust implementation in WebMachine
 
-WasmMachine's Rust I/O dispatch does NOT route these ports.
-The SB16 emulation is inert in our execution path. No WasmMachine
+WebMachine's Rust I/O dispatch does NOT route these ports.
+The SB16 emulation is inert in our execution path. No WebMachine
 workload (dev-shell, rescue shell, batch runner, compute projection)
 requires audio output.
 
@@ -51,5 +51,5 @@ requires audio output.
   validated workload with explicit architectural justification.
 - Reintroduction requires workload-based justification, not
   "PC compatibility completeness."
-- The canonical WasmMachine machine shape does NOT include audio
+- The canonical WebMachine machine shape does NOT include audio
   hardware in its device list or identity hash.

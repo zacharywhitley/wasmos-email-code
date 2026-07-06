@@ -121,11 +121,11 @@ impl EnvironmentProfile {
 pub fn local_profile() -> EnvironmentProfile {
     let mut p = EnvironmentProfile::new("local");
     p.bind("disk.rootfs", BindingSpec::BlockStorage {
-        backing_path: "/tmp/.wasmmachine/disks/rootfs.img".into(),
+        backing_path: "/tmp/.webmachine/disks/rootfs.img".into(),
         mode: "ro".into(),
     });
     p.bind("disk.data", BindingSpec::BlockStorage {
-        backing_path: "/tmp/.wasmmachine/disks/data.img".into(),
+        backing_path: "/tmp/.webmachine/disks/data.img".into(),
         mode: "rw".into(),
     });
     p.bind("net.default", BindingSpec::Network {

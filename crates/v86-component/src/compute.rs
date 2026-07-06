@@ -6,13 +6,13 @@
 //!
 //! Architecture:
 //!   Compute Plane → executes wasm instances
-//!   WasmMachine   → projects resources into guest
+//!   WebMachine   → projects resources into guest
 //!   Guest OS      → consumes via familiar primitives
 //!
 //! Doctrine:
 //!   - WASI is ingress (capabilities into instances)
 //!   - Projection is egress (instances into guest)
-//!   - WasmMachine sits at the boundary
+//!   - WebMachine sits at the boundary
 //!   - Never route compute through x86 unless required for compatibility
 
 use std::collections::BTreeMap;

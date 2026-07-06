@@ -19,7 +19,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WASM="$REPO_ROOT/target/wasm32-wasip2/release/v86.wasm"
 STORAGE_KERNEL="$REPO_ROOT/assets/s13-storage-bzimage.bin"
-VOL_STORE="/tmp/.wasmmachine/volumes"
+VOL_STORE="/tmp/.webmachine/volumes"
 SNAP_DIR="$REPO_ROOT/snapshots"
 
 if [[ ! -f "$STORAGE_KERNEL" ]]; then
@@ -33,7 +33,7 @@ echo "  kernel: $STORAGE_KERNEL"
 echo ""
 
 # Clean state
-rm -rf "$SNAP_DIR" "$VOL_STORE" /tmp/.wasmmachine/volumes.json
+rm -rf "$SNAP_DIR" "$VOL_STORE" /tmp/.webmachine/volumes.json
 mkdir -p "$SNAP_DIR/v86-machine" "$VOL_STORE"
 
 # ---- Helper: run guest with args ----

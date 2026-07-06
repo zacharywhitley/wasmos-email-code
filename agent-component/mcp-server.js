@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * WasmMachine MCP Server — Edge Gateway
+ * WebMachine MCP Server — Edge Gateway
  *
- * Exposes WasmMachine agent tools over the Model Context Protocol
+ * Exposes WebMachine agent tools over the Model Context Protocol
  * (JSON-RPC 2.0 over stdio).
  *
  * Architecture:
@@ -284,7 +284,7 @@ function executeCommandTool(toolName, args) {
 // ================================================================
 
 const SERVER_INFO = {
-  name: "wasmmachine",
+  name: "webmachine",
   version: "0.7.0",
 };
 
@@ -440,4 +440,4 @@ rl.on("close", () => {
 });
 
 // Signal ready on stderr
-process.stderr.write(`[mcp-server] WasmMachine MCP server ready (workspace=${WORKSPACE}, ${Object.keys(INTERNAL_TOOLS).length} tools)\n`);
+process.stderr.write(`[mcp-server] WebMachine MCP server ready (workspace=${WORKSPACE}, ${Object.keys(INTERNAL_TOOLS).length} tools)\n`);

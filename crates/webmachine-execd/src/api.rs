@@ -1,0 +1,171 @@
+//! Execution host HTTP API.
+//!
+//! Called by controld with signed execution requests.
+
+use axum::{
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Json},
+    routing::{get, post},
+    Router,
+};
+use tower_http::cors::CorsLayer;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::ExecState;
+use webmachine_types::execution::ExecutionRequest;
+
+pub fn router(state: ExecState) -> Router {
+    let cors = CorsLayer::permissive();
+
+    Router::new()
+        .route("/v1/cells/prepare", post(prepare_cell))
+        .route("/v1/cells/{id}/start", post(start_cell))
+        .route("/v1/cells/{id}/stop", post(stop_cell))
+        .route("/v1/cells/{id}/pause", post(pause_cell))
+        .route("/v1/cells/{id}/resume", post(resume_cell))
+        .route("/v1/cells/{id}", get(get_cell))
+        // Interactive cell stream protocol: write stdin to the pty master,
+        // poll output (the bytes the tool writes) from an advancing offset.
+        .route("/v1/cells/{id}/input", post(cell_input))
+        .route("/v1/cells/{id}/output", get(cell_output))
+        .route("/v1/cells", get(list_cells))
+        .route("/v1/capacity", get(capacity))
+        .route("/health", get(health))
+        .layer(cors)
+        .with_state(state)
+}
+
+async fn prepare_cell(
+    State(state): State<ExecState>,
+    Json(req): Json<ExecutionRequest>,
+) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
+    // TODO: verify signature from controld
+    let mut mgr = state.cell_manager.lock().await;
+    match mgr.prepare(&req).await {
+        Ok(prepared) => {
+            // Auto-start after prepare
+            let cell_id = prepared.cell_id.clone();
+            match mgr.start(&cell_id).await {
+                Ok(started) => Ok(Json(json!({
+                    "prepared": prepared,
+                    "started": started,
+                }))),
+                Err(e) => Err((axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e})))),
+            }
+        }
+        Err(e) => Err((axum::http::StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": e})))),
+    }
+}
+
+async fn start_cell(
+    State(state): State<ExecState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
+    let mut mgr = state.cell_manager.lock().await;
+    match mgr.start(&id).await {
+        Ok(started) => Ok(Json(json!(started))),
+        Err(e) => Err((axum::http::StatusCode::NOT_FOUND, Json(json!({"error": e})))),
+    }
+}
+
+async fn stop_cell(
+    State(state): State<ExecState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
+    let mut mgr = state.cell_manager.lock().await;
+    match mgr.stop(&id).await {
+        Ok(()) => Ok(Json(json!({"stopped": id}))),
+        Err(e) => Err((axum::http::StatusCode::NOT_FOUND, Json(json!({"error": e})))),
+    }
+}
+
+async fn pause_cell(
+    State(state): State<ExecState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
+    let mut mgr = state.cell_manager.lock().await;
+    match mgr.pause(&id).await {
+        Ok(()) => Ok(Json(json!({"paused": id}))),
+        Err(e) => Err((axum::http::StatusCode::NOT_FOUND, Json(json!({"error": e})))),
+    }
+}
+
+async fn resume_cell(
+    State(state): State<ExecState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
+    let mut mgr = state.cell_manager.lock().await;
+    match mgr.resume(&id).await {
+        Ok(()) => Ok(Json(json!({"resumed": id}))),
+        Err(e) => Err((axum::http::StatusCode::NOT_FOUND, Json(json!({"error": e})))),
+    }
+}
+
+async fn get_cell(
+    State(state): State<ExecState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, axum::http::StatusCode> {
+    let mgr = state.cell_manager.lock().await;
+    mgr.get(&id).map(|info| Json(json!(info))).ok_or(axum::http::StatusCode::NOT_FOUND)
+}
+
+/// Deliver client input to an interactive cell's stdin (raw request body →
+/// the pty master). The REPL reads it as typed keystrokes.
+async fn cell_input(
+    State(state): State<ExecState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mgr = state.cell_manager.lock().await;
+    match mgr.write_input(&id, &body) {
+        Ok(n) => Ok(Json(json!({"written": n}))),
+        Err(e) => Err((StatusCode::BAD_REQUEST, Json(json!({"error": e})))),
+    }
+}
+
+#[derive(Deserialize)]
+struct OutputQuery {
+    #[serde(default)]
+    from: usize,
+}
+
+/// Poll cell output starting at byte offset `from`. The new bytes are the raw
+/// response body; `X-Cell-Total` is the new offset to poll from next and
+/// `X-Cell-Exit` carries the exit code once the child has exited.
+async fn cell_output(
+    State(state): State<ExecState>,
+    Path(id): Path<String>,
+    Query(q): Query<OutputQuery>,
+) -> Result<impl IntoResponse, (StatusCode, Json<Value>)> {
+    let mut mgr = state.cell_manager.lock().await;
+    let exit = mgr.poll_exit(&id);
+    match mgr.read_output(&id, q.from) {
+        Ok((data, total)) => {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, "application/octet-stream".parse().unwrap());
+            headers.insert("X-Cell-Total", total.to_string().parse().unwrap());
+            if let Some(code) = exit {
+                headers.insert("X-Cell-Exit", code.to_string().parse().unwrap());
+            }
+            Ok((headers, data))
+        }
+        Err(e) => Err((StatusCode::NOT_FOUND, Json(json!({"error": e})))),
+    }
+}
+
+async fn list_cells(State(state): State<ExecState>) -> Json<Value> {
+    let mgr = state.cell_manager.lock().await;
+    Json(json!(mgr.list()))
+}
+
+async fn capacity(State(state): State<ExecState>) -> Json<Value> {
+    let mgr = state.cell_manager.lock().await;
+    Json(json!(mgr.capacity()))
+}
+
+async fn health() -> Json<Value> {
+    Json(json!({"status": "ok", "role": "execd"}))
+}

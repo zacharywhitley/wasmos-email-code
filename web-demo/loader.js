@@ -1,5 +1,5 @@
 /**
- * WasmMachine component loader — bridges jco-transpiled v86
+ * WebMachine component loader — bridges jco-transpiled v86
  * component with WASI imports backed by an in-memory filesystem.
  *
  * jco convention: resource methods return raw values on success

@@ -387,7 +387,7 @@ pub fn format_json(result: &RunResult) -> String {
 pub fn format_error(err: &RunError) -> String {
     match err {
         RunError::MachineNotFound { source } =>
-            format!("machine not found: {}\n\nTry:\n  wasmmachine machine list\n  wasmmachine bundle ingest <bundle>", source),
+            format!("machine not found: {}\n\nTry:\n  webmachine machine list\n  webmachine bundle ingest <bundle>", source),
         RunError::AdmissionDenied { diagnostics } => {
             let mut lines = vec!["admission denied:".into()];
             for d in diagnostics {
@@ -398,7 +398,7 @@ pub fn format_error(err: &RunError) -> String {
             lines.join("\n")
         }
         RunError::MaterializationFailed { detail } =>
-            format!("materialization failed: {}\n\nTry:\n  wasmmachine bundle hydrate <bundle>", detail),
+            format!("materialization failed: {}\n\nTry:\n  webmachine bundle hydrate <bundle>", detail),
         RunError::ExecutionFailed { detail } =>
             format!("execution failed: {}", detail),
     }
@@ -607,7 +607,7 @@ mod tests {
         let msg = format_error(&err);
         assert!(msg.contains("machine not found"));
         assert!(msg.contains("ghost"));
-        assert!(msg.contains("wasmmachine"));
+        assert!(msg.contains("webmachine"));
     }
 
     // ---- R1.6: --json emits stable structured result ----

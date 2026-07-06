@@ -7,7 +7,7 @@
 //!   - The compute component processes and returns a response
 //!   - Response bytes return through the IPC session
 //!
-//! Interface contract: "wasmmachine:ipc/handler"
+//! Interface contract: "webmachine:ipc/handler"
 //!   Operation: "handle"
 //!   Input: raw request bytes
 //!   Output: raw response bytes
@@ -28,7 +28,7 @@ use crate::ipc_realize::*;
 // ----------------------------------------------------------------
 
 /// The interface a wasm component must expose to back an IPC endpoint.
-pub const IPC_HANDLER_INTERFACE: &str = "wasmmachine:ipc/handler";
+pub const IPC_HANDLER_INTERFACE: &str = "webmachine:ipc/handler";
 
 /// The default operation name.
 pub const IPC_HANDLE_OPERATION: &str = "handle";

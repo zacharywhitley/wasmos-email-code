@@ -2,7 +2,7 @@
 
 Browser-ready JCO transpile of the SQLink CLI component
 (`sqlite_cli.component.wasm`). The package metadata for the
-WasmMachine registry lives at `../../packages/sqlink.json`.
+WebMachine registry lives at `../../packages/sqlink.json`.
 
 ## Files
 

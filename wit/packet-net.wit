@@ -10,7 +10,7 @@
 /// Doctrine: Do not make the guest think it owns a NIC unless you
 /// need guest-kernel compatibility. Network is authority, not hardware.
 
-package wasmmachine:network@0.1.0;
+package webmachine:network@0.1.0;
 
 interface packet-net {
     /// Packet transport mode.

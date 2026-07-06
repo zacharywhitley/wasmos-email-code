@@ -1,10 +1,10 @@
-# WasmMachine Threat Model
+# WebMachine Threat Model
 
 ## Security Claim
 
-WasmMachine does not trust storage, transport, tags, deployment targets, or runners by default. Trust is established through content identity, verification, admission, and typed execution reports.
+WebMachine does not trust storage, transport, tags, deployment targets, or runners by default. Trust is established through content identity, verification, admission, and typed execution reports.
 
-A WasmMachine is trusted only to the extent that its identity, artifacts, admission decision, and execution report can be verified.
+A WebMachine is trusted only to the extent that its identity, artifacts, admission decision, and execution report can be verified.
 
 ## Assets
 
@@ -13,7 +13,7 @@ A WasmMachine is trusted only to the extent that its identity, artifacts, admiss
 | MachineSpec identity | `machine_id = digest(sealed_spec)` | Derived, not stored |
 | Artifact blobs | Kernel, rootfs, disks, tools, snapshots | Local store, bundles, remote sources |
 | Bundle integrity | MachineSpec + verified blobs as transport package | `.wmachine` files |
-| Local store correctness | Verified cache of content-addressed blobs | `~/.wasmmachine/store/` |
+| Local store correctness | Verified cache of content-addressed blobs | `~/.webmachine/store/` |
 | DeploymentPlan admission | Record of capability/resource checks | In-memory during `run` |
 | Attachment bindings | Filesystem, network, stdio realized from plan | Launch configuration |
 | DeploymentInstance reports | Exit status, stdout, stderr, machine_id | `RunResult` / JSON output |
@@ -42,7 +42,7 @@ A WasmMachine is trusted only to the extent that its identity, artifacts, admiss
 
 **Mitigation**: Named refs are convenience pointers into the local store, not authoritative identity. The `machine_id` (content digest) is always computed and displayed. The operator sees the digest in every output — human and JSON. There is no `:latest` tag. There is no push-to-overwrite at the identity level.
 
-**Non-claim**: Named refs in the local store can be overwritten. WasmMachine does not prevent the operator from updating a name. It does ensure the `machine_id` changes visibly when the underlying spec changes.
+**Non-claim**: Named refs in the local store can be overwritten. WebMachine does not prevent the operator from updating a name. It does ensure the `machine_id` changes visibly when the underlying spec changes.
 
 ### T4 — Malicious transport
 
@@ -92,7 +92,7 @@ A WasmMachine is trusted only to the extent that its identity, artifacts, admiss
 
 **Evidence**: `remote_runner::tests::d4_4_identity_mismatch_rejected`.
 
-**Non-claim**: WasmMachine cannot verify that the remote host actually executed the declared machine. It can only verify that the remote host claims to have done so with the correct identity. Proving honest execution requires attestation beyond the current scope.
+**Non-claim**: WebMachine cannot verify that the remote host actually executed the declared machine. It can only verify that the remote host claims to have done so with the correct identity. Proving honest execution requires attestation beyond the current scope.
 
 ### T10 — Transport failure confused with execution failure
 
@@ -120,19 +120,19 @@ A WasmMachine is trusted only to the extent that its identity, artifacts, admiss
 
 ## Non-Claims
 
-WasmMachine explicitly does not claim:
+WebMachine explicitly does not claim:
 
-**Remote host honesty after execution starts.** Once bytes are handed to a remote runtime, WasmMachine cannot verify what actually happened. The `ExecutionResponse` is a claim, not a proof. Attestation, TEEs, or reproducible builds are required for stronger guarantees.
+**Remote host honesty after execution starts.** Once bytes are handed to a remote runtime, WebMachine cannot verify what actually happened. The `ExecutionResponse` is a claim, not a proof. Attestation, TEEs, or reproducible builds are required for stronger guarantees.
 
-**Malicious kernel/rootfs behavior.** WasmMachine verifies that the kernel and rootfs match their declared digests. It does not analyze their behavior. A correctly-digested kernel that contains a backdoor will pass all verification checks.
+**Malicious kernel/rootfs behavior.** WebMachine verifies that the kernel and rootfs match their declared digests. It does not analyze their behavior. A correctly-digested kernel that contains a backdoor will pass all verification checks.
 
-**Mutable name trustworthiness.** Named refs (`my-machine`) are local convenience pointers. They can be overwritten. WasmMachine ensures the `machine_id` is always visible and correct, but it does not prevent the operator from pointing a name at a different machine.
+**Mutable name trustworthiness.** Named refs (`my-machine`) are local convenience pointers. They can be overwritten. WebMachine ensures the `machine_id` is always visible and correct, but it does not prevent the operator from pointing a name at a different machine.
 
-**Workload sandboxing replacement.** WasmMachine's capability profile and attachment system restrict what the runner configures. The actual sandboxing of the running workload depends on the runtime (wasmtime, container, VM). WasmMachine controls the admission and configuration, not the sandbox enforcement.
+**Workload sandboxing replacement.** WebMachine's capability profile and attachment system restrict what the runner configures. The actual sandboxing of the running workload depends on the runtime (wasmtime, container, VM). WebMachine controls the admission and configuration, not the sandbox enforcement.
 
-**Confidential execution.** WasmMachine does not encrypt artifacts at rest or in transit (beyond what the transport provides). It does not run inside a TEE. Digest verification proves integrity, not confidentiality.
+**Confidential execution.** WebMachine does not encrypt artifacts at rest or in transit (beyond what the transport provides). It does not run inside a TEE. Digest verification proves integrity, not confidentiality.
 
-**Semantic equivalence across targets.** The same MachineSpec run on local wasmtime and on a Fly.io machine may produce different results due to runtime differences, timing, resource limits, or environmental factors. WasmMachine preserves identity, not behavior.
+**Semantic equivalence across targets.** The same MachineSpec run on local wasmtime and on a Fly.io machine may produce different results due to runtime differences, timing, resource limits, or environmental factors. WebMachine preserves identity, not behavior.
 
 ## Trust Boundaries
 
@@ -165,6 +165,6 @@ WasmMachine explicitly does not claim:
 
 ## Doctrine
 
-A WasmMachine is trusted only to the extent that its identity, artifacts, admission decision, and execution report can be verified.
+A WebMachine is trusted only to the extent that its identity, artifacts, admission decision, and execution report can be verified.
 
 Trust does not flow from names, tags, storage locations, transport protocols, or deployment targets. Trust flows from content digests, sealed identity, admission contracts, and typed verification results.

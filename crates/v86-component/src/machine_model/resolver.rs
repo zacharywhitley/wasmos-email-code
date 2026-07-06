@@ -260,7 +260,7 @@ mod tests {
     use super::*;
 
     fn test_data() -> Vec<u8> {
-        b"hello wasmmachine".to_vec()
+        b"hello webmachine".to_vec()
     }
 
     fn test_artifact(data: &[u8]) -> ArtifactRef {

@@ -215,7 +215,7 @@ mod tests {
         let plan = LaunchPlan {
             runtime: "wasmtime".into(),
             args: vec!["run".into(), "--dir=.".into()],
-            env: vec![("WASMMACHINE_ID".into(), "blake3:abc".into())],
+            env: vec![("WEBMACHINE_ID".into(), "blake3:abc".into())],
             cwd: "/workspace".into(),
             dir_mounts: vec![DirMount {
                 host_path: "/tmp/workspace".into(),

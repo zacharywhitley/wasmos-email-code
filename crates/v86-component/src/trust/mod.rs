@@ -2,12 +2,12 @@
 //!
 //! The authoritative model for measurement, signing, trust policy
 //! evaluation, attestation reports, and machine-state lineage
-//! chains.  Answers the question: **how does a WasmMachine prove
+//! chains.  Answers the question: **how does a WebMachine prove
 //! what it is, what it was assembled from, and what state it is
 //! currently running from?**
 //!
 //! Also defines the disk snapshot format (structured bundle
-//! manifest + segment descriptors) from the WasmMachine Snapshot
+//! manifest + segment descriptors) from the WebMachine Snapshot
 //! Subsystem v1 spec.
 //!
 //! ## Architectural position

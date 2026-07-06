@@ -63,7 +63,7 @@ pub struct ExecutionConstraints {
     pub network_permitted: bool,
 }
 
-pub const PROTOCOL_VERSION: &str = "wasmmachine-remote/v1";
+pub const PROTOCOL_VERSION: &str = "webmachine-remote/v1";
 
 // ================================================================
 // Execution response (returned from remote)
@@ -600,7 +600,7 @@ mod tests {
 
         let err = run_remote(&plan, constraints, |req| {
             let mut resp = success_response(&req.machine_id);
-            resp.protocol_version = "wasmmachine-remote/v99".into();
+            resp.protocol_version = "webmachine-remote/v99".into();
             Ok(resp)
         }).unwrap_err();
 

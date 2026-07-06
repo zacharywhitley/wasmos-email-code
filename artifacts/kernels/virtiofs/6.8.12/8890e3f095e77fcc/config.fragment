@@ -1,4 +1,4 @@
-# WasmMachine kernel with virtio-fs support
+# WebMachine kernel with virtio-fs support
 # arch=x86 boot=initramfs-assisted
 # No disk drivers — filesystem projected via virtio-fs
 

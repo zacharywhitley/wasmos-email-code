@@ -16,7 +16,7 @@ use super::wit_boundary::*;
 
 /// Local native adapter that implements host interfaces directly.
 ///
-/// In production, this runs as wasmmachine-hostd.
+/// In production, this runs as webmachine-hostd.
 /// In tests, all execution is simulated.
 #[derive(Debug, Clone)]
 pub struct LocalHostAdapter {
@@ -196,7 +196,7 @@ mod tests {
     #[test]
     fn run_machine_succeeds() {
         let mut adapter = LocalHostAdapter::new(HostPolicy::local_dev());
-        let req = minimal_request("wasmmachine://machines/hello");
+        let req = minimal_request("webmachine://machines/hello");
         let resp = adapter.run_machine(&req, &resolve_ok, ok_executor).unwrap();
 
         assert!(!resp.machine_id.is_empty());
@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn run_machine_captures_failure() {
         let mut adapter = LocalHostAdapter::new(HostPolicy::local_dev());
-        let req = minimal_request("wasmmachine://machines/hello");
+        let req = minimal_request("webmachine://machines/hello");
         let resp = adapter.run_machine(&req, &resolve_ok, fail_executor).unwrap();
 
         assert_eq!(resp.state, InstanceState::Failed);
@@ -216,7 +216,7 @@ mod tests {
     #[test]
     fn denied_request_errors() {
         let mut adapter = LocalHostAdapter::new(HostPolicy::local_dev());
-        let mut req = minimal_request("wasmmachine://machines/hello");
+        let mut req = minimal_request("webmachine://machines/hello");
         req.resources.memory = "100GiB".into(); // exceeds limit
 
         let err = adapter.run_machine(&req, &resolve_ok, ok_executor).unwrap_err();
@@ -226,7 +226,7 @@ mod tests {
     #[test]
     fn instance_registered_after_run() {
         let mut adapter = LocalHostAdapter::new(HostPolicy::local_dev());
-        let req = minimal_request("wasmmachine://machines/hello");
+        let req = minimal_request("webmachine://machines/hello");
         let resp = adapter.run_machine(&req, &resolve_ok, ok_executor).unwrap();
 
         assert_eq!(adapter.instance_count(), 1);
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn machine_id_preserved_in_instance() {
         let mut adapter = LocalHostAdapter::new(HostPolicy::local_dev());
-        let req = minimal_request("wasmmachine://machines/hello");
+        let req = minimal_request("webmachine://machines/hello");
         let resp = adapter.run_machine(&req, &resolve_ok, ok_executor).unwrap();
 
         let inst = adapter.get_instance(&resp.instance_id).unwrap();

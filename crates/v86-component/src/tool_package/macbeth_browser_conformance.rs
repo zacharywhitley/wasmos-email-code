@@ -1,7 +1,7 @@
 //! Conformance test for the external `macbeth-browser` tool package.
 //!
 //! `macbeth-browser` (from the sibling `macbeth` repo) is a one-shot headless
-//! browser packaged as a WasmMachine `cli-tool`: a `wasi:cli` command component
+//! browser packaged as a WebMachine `cli-tool`: a `wasi:cli` command component
 //! (the macbeth browser CLI `wac`-composed over lightpanda-wasm) that the agent
 //! invokes via `command.exec("macbeth-browser", [url, "--text", "h1"])`.
 //!

@@ -197,7 +197,7 @@ impl NicRegistry {
     }
 
     pub fn default_path() -> PathBuf {
-        PathBuf::from("/tmp/.wasmmachine/nics.json")
+        PathBuf::from("/tmp/.webmachine/nics.json")
     }
 
     /// Create a NIC with the default NE2K PCI configuration.

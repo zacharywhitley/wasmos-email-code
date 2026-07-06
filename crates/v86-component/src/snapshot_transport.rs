@@ -92,7 +92,7 @@ impl SnapshotCache {
             return PathBuf::from(dir);
         }
         // Fall back to a temp-ish location inside the WASI filesystem.
-        PathBuf::from("/tmp/wasmmachine-cache/snapshots")
+        PathBuf::from("/tmp/webmachine-cache/snapshots")
     }
 
     /// Cache key path for a given digest.

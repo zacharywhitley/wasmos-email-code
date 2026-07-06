@@ -1,19 +1,19 @@
 services:
   controld:
-    image: wasmmachine-controld
+    image: webmachine-controld
     ports:
       - "9090:9090"
     environment:
-      RUST_LOG: wasmmachine_controld=info
+      RUST_LOG: webmachine_controld=info
 
   execd:
-    image: wasmmachine-execd
+    image: webmachine-execd
     ports:
       - "9091:9091"
     environment:
-      RUST_LOG: wasmmachine_execd=info
+      RUST_LOG: webmachine_execd=info
     volumes:
-      - execd-data:/var/lib/wasmmachine/execd
+      - execd-data:/var/lib/webmachine/execd
     depends_on:
       - controld
 

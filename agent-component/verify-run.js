@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * WasmMachine Agent Run Verifier v2.0
+ * WebMachine Agent Run Verifier v2.0
  *
  * Validates proof artifacts using typed capability model.
  * Every check references capability kind and resource class.
@@ -291,7 +291,7 @@ const dir = process.argv[2];
 if (!dir) { console.error("Usage: node verify-run.js <runtime-dir>"); process.exit(2); }
 
 const result = verify(dir);
-console.log("=== WasmMachine Agent Run Verification (v2.0) ===\n");
+console.log("=== WebMachine Agent Run Verification (v2.0) ===\n");
 for (const p of result.passes) console.log(`  ✓ ${p.check}: ${p.detail}`);
 if (result.violations.length > 0) {
   console.log("");

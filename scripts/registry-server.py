@@ -13,7 +13,7 @@ import sys
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-STORE_FILE = Path("/tmp/wasmmachine-registry-server/aliases.json")
+STORE_FILE = Path("/tmp/webmachine-registry-server/aliases.json")
 STORE_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 def load_store():

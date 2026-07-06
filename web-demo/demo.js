@@ -1,5 +1,5 @@
 /**
- * WasmMachine web demo — loads demo manifest, fetches snapshot
+ * WebMachine web demo — loads demo manifest, fetches snapshot
  * segments, and instantiates the v86 WASM component via loader.js.
  */
 import { createBackend } from './terminal-backend.js'
@@ -25,7 +25,7 @@ async function setupTerminal() {
   const backendName = new URLSearchParams(window.location.search).get('terminal') || 'auto'
   terminal = createBackend(backendName)
   await terminal.mount(document.getElementById('terminal-container'))
-  terminal.writeln('\x1b[1;36mWasmMachine\x1b[0m v0.1.0\r\n')
+  terminal.writeln('\x1b[1;36mWebMachine\x1b[0m v0.1.0\r\n')
   log(`Terminal initialized (${terminal.name})`)
 }
 

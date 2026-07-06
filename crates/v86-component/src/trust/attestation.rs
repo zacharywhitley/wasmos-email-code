@@ -1,7 +1,7 @@
 //! Attestation report types — §10 of the design doc.
 //!
 //! An [`AttestationReport`] is a structured claim about a
-//! WasmMachine's identity, lineage, and trust status at a
+//! WebMachine's identity, lineage, and trust status at a
 //! specific lifecycle point.  Reports are composable: a boot-ready
 //! report references the assembly plan measurement, a runtime
 //! snapshot report references the boot-ready measurement, etc.

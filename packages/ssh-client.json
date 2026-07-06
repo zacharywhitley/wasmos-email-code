@@ -2,7 +2,7 @@
   "name": "ssh-client",
   "version": "0.1.0",
   "kind": "application",
-  "description": "SSH client for WasmMachine \u2014 pure Rust, curve25519-sha256, ed25519, chacha20-poly1305",
+  "description": "SSH client for WebMachine \u2014 pure Rust, curve25519-sha256, ed25519, chacha20-poly1305",
   "components": [
     {
       "name": "ssh-client",
@@ -32,7 +32,7 @@
     "wasi:cli/command@0.2.0",
     "wasi:filesystem/types@0.2.0",
     "wasi:sockets/tcp@0.2.0",
-    "wasmmachine:terminal"
+    "webmachine:terminal"
   ],
   "provides": [],
   "filesystem": [],

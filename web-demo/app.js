@@ -1,5 +1,5 @@
 /**
- * WasmMachine browser app with session control.
+ * WebMachine browser app with session control.
  *
  * Uses session-manager.js for Worker orchestration.
  * Terminal rendering via pluggable backend (xterm.js or ghostty-web).
@@ -384,7 +384,7 @@ async function createAndStartSession() {
 
 async function createRemoteSession() {
   const controldUrl = cfgControldUrl?.value || 'http://localhost:9090'
-  const specName = machineSpec?.name || demoManifest?.name || 'wasmmachine'
+  const specName = machineSpec?.name || demoManifest?.name || 'webmachine'
   const memMiB = parseInt(cfgMemory?.value || '64')
 
   setStatus('Connecting to controld...')
@@ -400,7 +400,7 @@ async function createRemoteSession() {
     if (hosts.length === 0) {
       terminal.writeln('\x1b[31m✗ no execution hosts registered\x1b[0m')
       terminal.writeln('\x1b[90m  Start execd and register it:\x1b[0m')
-      terminal.writeln('\x1b[90m  wasmmachine-execd start\x1b[0m')
+      terminal.writeln('\x1b[90m  webmachine-execd start\x1b[0m')
       terminal.writeln(`\x1b[90m  curl -X POST ${controldUrl}/v1/hosts/register -d '{"id":"execd-1","endpoint":"http://localhost:9091"}'\x1b[0m`)
       setStatus('No execution hosts')
       return
@@ -530,7 +530,7 @@ if (cfgBackend) {
 
 async function init() {
   await setupTerminal()
-  terminal.writeln('\x1b[1;36mWasmMachine\x1b[0m')
+  terminal.writeln('\x1b[1;36mWebMachine\x1b[0m')
   terminal.writeln('Loading...')
   try {
     await loadManifest()

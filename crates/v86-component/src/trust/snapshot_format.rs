@@ -1,5 +1,5 @@
 //! Disk snapshot format types — the structured bundle manifest
-//! schema from the WasmMachine Snapshot Subsystem v1 spec.
+//! schema from the WebMachine Snapshot Subsystem v1 spec.
 //!
 //! A snapshot is a published machine-state object consisting of
 //! one manifest, one or more binary segments, and integrity
@@ -175,7 +175,7 @@ pub struct RuntimeInfo {
 impl Default for RuntimeInfo {
     fn default() -> Self {
         Self {
-            engine: "wasmmachine".into(),
+            engine: "webmachine".into(),
             engine_version: "0.1.0".into(),
             build_id: String::new(),
             serialization_abi: 1,

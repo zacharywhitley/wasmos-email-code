@@ -1,6 +1,6 @@
 //! S5.1 — Compute invocation, contract surface, and audited execution.
 //!
-//! A compute attachment becomes useful only when WasmMachine can invoke
+//! A compute attachment becomes useful only when WebMachine can invoke
 //! a defined capability on it through an explicit interface contract.
 //!
 //! Invocation must be:
@@ -102,7 +102,7 @@ pub enum InvocationState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum InvocationTransport {
-    /// WasmMachine talks to the endpoint through a runtime-specific path.
+    /// WebMachine talks to the endpoint through a runtime-specific path.
     DirectEndpoint,
     /// Invocation routed through the projection machinery.
     ProjectedChannel,

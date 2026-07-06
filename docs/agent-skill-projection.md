@@ -5,7 +5,7 @@
 
 ## Purpose
 
-Generate agent-framework-facing skill descriptors from WasmMachine manifests. Descriptors are for discoverability and prompt construction. They cannot grant execution authority.
+Generate agent-framework-facing skill descriptors from WebMachine manifests. Descriptors are for discoverability and prompt construction. They cannot grant execution authority.
 
 ## Architecture
 

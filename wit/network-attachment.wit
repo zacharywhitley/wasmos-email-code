@@ -9,7 +9,7 @@
 ///   packet-net     — direct TUN/TAP
 ///   wasi-sockets   — component-level WASI sockets (no kernel NIC)
 
-package wasmmachine:network@0.1.0;
+package webmachine:network@0.1.0;
 
 interface network-attachment {
     use packet-net.{packet-mode, net-error};

@@ -184,8 +184,8 @@ pub fn build_launch_config(plan: &DeploymentPlan) -> LaunchConfig {
         .collect();
 
     let mut env = vec![
-        ("WASMMACHINE_ID".into(), plan.machine_id.clone()),
-        ("WASMMACHINE_NAME".into(), plan.machine_name.clone()),
+        ("WEBMACHINE_ID".into(), plan.machine_id.clone()),
+        ("WEBMACHINE_NAME".into(), plan.machine_name.clone()),
     ];
 
     LaunchConfig {
@@ -383,8 +383,8 @@ mod tests {
         assert!(!config.artifact_digests.is_empty());
 
         // Env contains machine identity
-        assert!(config.env.iter().any(|(k, _)| k == "WASMMACHINE_ID"));
-        assert!(config.env.iter().any(|(k, _)| k == "WASMMACHINE_NAME"));
+        assert!(config.env.iter().any(|(k, _)| k == "WEBMACHINE_ID"));
+        assert!(config.env.iter().any(|(k, _)| k == "WEBMACHINE_NAME"));
     }
 
     #[test]

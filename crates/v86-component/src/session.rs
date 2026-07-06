@@ -270,7 +270,7 @@ impl SessionRegistry {
 
     /// Default registry path.
     pub fn default_path() -> std::path::PathBuf {
-        std::path::PathBuf::from("/tmp/.wasmmachine/sessions.json")
+        std::path::PathBuf::from("/tmp/.webmachine/sessions.json")
     }
 
     /// Register a new session.

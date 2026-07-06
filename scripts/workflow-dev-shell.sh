@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # R5.1 — Dev Shell Lifecycle (Golden Path)
 #
-# Demonstrates the full WasmMachine workflow:
+# Demonstrates the full WebMachine workflow:
 #   1. Cold boot Linux → capture shell-ready snapshot
 #   2. Restore snapshot → interactive shell
 #   3. Publish snapshot under a name
@@ -30,12 +30,12 @@ time_ms() {
 }
 
 echo "============================================"
-echo "  WasmMachine Dev Shell Lifecycle"
+echo "  WebMachine Dev Shell Lifecycle"
 echo "============================================"
 echo ""
 
 # Clean state
-rm -rf "$REPO_ROOT/snapshots" "$REPO_ROOT/tmp/wasmmachine-registry" "$REPO_ROOT/tmp/wasmmachine-cache"
+rm -rf "$REPO_ROOT/snapshots" "$REPO_ROOT/tmp/webmachine-registry" "$REPO_ROOT/tmp/webmachine-cache"
 
 # ---- Step 1: Cold boot + capture ----
 echo "--- Step 1: Cold boot Linux + capture shell-ready snapshot ---"

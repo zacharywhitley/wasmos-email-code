@@ -1,15 +1,15 @@
-# WasmMachine Command Reference
+# WebMachine Command Reference
 
 Commands are projections over the verified pipeline, not independent execution paths. No command bypasses admission. No command introduces mutable identity. No command trusts transport without verification.
 
 ## Core Command
 
-### wasmmachine run
+### webmachine run
 
 Executes the full pipeline: resolve, admit, materialize, run, report.
 
 ```
-wasmmachine run <machine> [options]
+webmachine run <machine> [options]
 ```
 
 **Resolution inputs** — `<machine>` may be:
@@ -102,24 +102,24 @@ Check machine requirements against target resources.
 
 ## Tool Commands
 
-### wasmmachine install tool
+### webmachine install tool
 
 Install a tool package into the machine.
 
 ```
-wasmmachine install tool <name>
-wasmmachine install tool <name>@<version>
-wasmmachine install tool <name> --digest sha256:...
+webmachine install tool <name>
+webmachine install tool <name>@<version>
+webmachine install tool <name> --digest sha256:...
 ```
 
 Tools are CLI components projected into the machine PATH. Installing a tool changes the machine, not the agent integration. All tool invocations flow through `command.exec`.
 
-### wasmmachine tool list
+### webmachine tool list
 
 List installed tools.
 
 ```
-wasmmachine tool list
+webmachine tool list
 ```
 
 ```
@@ -127,12 +127,12 @@ jq          1.7.1    /bin/jq         Command-line JSON processor
 coreutils   9.5.0    /bin/coreutils  POSIX core utilities
 ```
 
-### wasmmachine tool info
+### webmachine tool info
 
 Show tool manifest details.
 
 ```
-wasmmachine tool info <name>
+webmachine tool info <name>
 ```
 
 ```
@@ -146,33 +146,33 @@ policy: sandboxed
 requires_grant: filesystem.read
 ```
 
-### wasmmachine tool remove
+### webmachine tool remove
 
 Remove an installed tool.
 
 ```
-wasmmachine tool remove <name>
+webmachine tool remove <name>
 ```
 
-### wasmmachine tool lock / hydrate
+### webmachine tool lock / hydrate
 
 Pin and reproduce tool installations.
 
 ```
-wasmmachine tool lock > wasmmachine-tools.lock
-wasmmachine tool hydrate wasmmachine-tools.lock
+webmachine tool lock > webmachine-tools.lock
+webmachine tool hydrate webmachine-tools.lock
 ```
 
 ---
 
 ## Bundle Commands
 
-### wasmmachine bundle create
+### webmachine bundle create
 
 Create a portable machine bundle.
 
 ```
-wasmmachine bundle create <machine> --mode <mode> --out <path>
+webmachine bundle create <machine> --mode <mode> --out <path>
 ```
 
 **Modes:**
@@ -183,12 +183,12 @@ wasmmachine bundle create <machine> --mode <mode> --out <path>
 | `dehydrated` | MachineSpec + refs only | Lightweight sharing, refs resolved later |
 | `partial` | MachineSpec + cached blobs | Transfer what's available |
 
-### wasmmachine bundle inspect
+### webmachine bundle inspect
 
 Show bundle contents without ingesting.
 
 ```
-wasmmachine bundle inspect <path>
+webmachine bundle inspect <path>
 ```
 
 ```
@@ -200,16 +200,16 @@ bundle_size: 532634000 bytes
   blake3:0000111122... [present] 4000000 bytes application/x-bzimage
   blake3:aaaa0000bb... [present] 16000000 bytes application/x-cpio
   blake3:1111aaaa22... [present] 512000000 bytes application/x-raw-disk-image
-  blake3:aa110000bb... [present] 134000 bytes application/x-wasmmachine-tool+wasm
-  blake3:cc000000dd... [present] 500000 bytes application/x-wasmmachine-tool+wasm
+  blake3:aa110000bb... [present] 134000 bytes application/x-webmachine-tool+wasm
+  blake3:cc000000dd... [present] 500000 bytes application/x-webmachine-tool+wasm
 ```
 
-### wasmmachine bundle ingest
+### webmachine bundle ingest
 
 Ingest a bundle into the local store. Verifies every blob before admission.
 
 ```
-wasmmachine bundle ingest <path>
+webmachine bundle ingest <path>
 ```
 
 ```
@@ -219,45 +219,45 @@ blobs skipped: 0
 blobs rejected: 0
 ```
 
-### wasmmachine bundle dehydrate / hydrate
+### webmachine bundle dehydrate / hydrate
 
 Strip or resolve blobs in a bundle.
 
 ```
-wasmmachine bundle dehydrate <path> --out <thin-path>
-wasmmachine bundle hydrate <path> --out <full-path>
+webmachine bundle dehydrate <path> --out <thin-path>
+webmachine bundle hydrate <path> --out <full-path>
 ```
 
 ---
 
 ## Store Commands
 
-### wasmmachine store has
+### webmachine store has
 
 Check if a digest exists in the local store.
 
 ```
-wasmmachine store has <digest>
+webmachine store has <digest>
 ```
 
 Exit code 0 if present, 1 if absent.
 
-### wasmmachine store get
+### webmachine store get
 
 Retrieve blob bytes by digest.
 
 ```
-wasmmachine store get <digest> > output.bin
+webmachine store get <digest> > output.bin
 ```
 
 Local-only. No source resolution.
 
-### wasmmachine store gc
+### webmachine store gc
 
 Garbage collect unreachable blobs.
 
 ```
-wasmmachine store gc
+webmachine store gc
 ```
 
 ```
@@ -272,29 +272,29 @@ Marks from machine specs and named refs. Sweeps unreferenced blobs.
 
 ## Machine Commands
 
-### wasmmachine machine list
+### webmachine machine list
 
 List machines in the local store.
 
 ```
-wasmmachine machine list
+webmachine machine list
 ```
 
-### wasmmachine machine inspect
+### webmachine machine inspect
 
 Show MachineSpec details.
 
 ```
-wasmmachine machine inspect <machine>
+webmachine machine inspect <machine>
 ```
 
-### wasmmachine machine publish / pull
+### webmachine machine publish / pull
 
 Transfer machine specs between stores.
 
 ```
-wasmmachine machine publish <machine>
-wasmmachine machine pull <machine>
+webmachine machine publish <machine>
+webmachine machine pull <machine>
 ```
 
 ---
@@ -315,7 +315,7 @@ Every command obeys the substrate invariants:
 
 ## Pipeline
 
-Every `wasmmachine run` invocation traverses:
+Every `webmachine run` invocation traverses:
 
 ```
 user input

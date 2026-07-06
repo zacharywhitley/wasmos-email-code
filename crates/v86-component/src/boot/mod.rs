@@ -1,6 +1,6 @@
 //! Boot subsystem.
 //!
-//! This module is the v86-component implementation of the WasmMachine
+//! This module is the v86-component implementation of the WebMachine
 //! Boot Component Design (see project_boot_component_design.md in the
 //! agent's memory store).  It refactors the previous V86_MODE-based
 //! match in `main.rs` into a provider-driven model:

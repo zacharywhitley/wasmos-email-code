@@ -24,7 +24,7 @@ The control plane cannot access the filesystem, spawn processes, read secrets, o
 ├──────────────────────────────────────────────┤
 │  WIT boundary (typed, auditable)             │
 ├──────────────────────────────────────────────┤
-│  wasmmachine-hostd  (non-portable)           │
+│  webmachine-hostd  (non-portable)           │
 │                                              │
 │  Owns: real processes, real disks,           │
 │        real sockets, real keys, real money   │

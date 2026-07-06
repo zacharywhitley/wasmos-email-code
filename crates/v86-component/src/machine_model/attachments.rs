@@ -278,7 +278,7 @@ pub struct HostConfig {
 impl HostConfig {
     pub fn default_local() -> Self {
         Self {
-            workspace_dir: "/tmp/wasmmachine/workspace".into(),
+            workspace_dir: "/tmp/webmachine/workspace".into(),
             allowed_hosts: Vec::new(),
         }
     }
@@ -314,13 +314,13 @@ impl RealizationResult {
             match &att.binding {
                 AttachmentBinding::HostDir { host_path, guest_path, mode } => {
                     env.push((
-                        format!("WASMMACHINE_FS_{}", att.name.to_uppercase()),
+                        format!("WEBMACHINE_FS_{}", att.name.to_uppercase()),
                         format!("{}:{}:{}", host_path, guest_path, mode),
                     ));
                 }
                 AttachmentBinding::NetworkBridge { allowed_hosts } => {
                     env.push((
-                        "WASMMACHINE_NETWORK".into(),
+                        "WEBMACHINE_NETWORK".into(),
                         if allowed_hosts.is_empty() {
                             "bridge".into()
                         } else {
@@ -329,7 +329,7 @@ impl RealizationResult {
                     ));
                 }
                 AttachmentBinding::StdioPassthrough => {
-                    env.push(("WASMMACHINE_STDIO".into(), "passthrough".into()));
+                    env.push(("WEBMACHINE_STDIO".into(), "passthrough".into()));
                 }
                 AttachmentBinding::NotBound { .. } => {}
             }
@@ -529,13 +529,13 @@ mod tests {
         // All env entries come from admitted attachments
         for (key, _) in &env {
             assert!(
-                key.starts_with("WASMMACHINE_"),
+                key.starts_with("WEBMACHINE_"),
                 "unexpected env key: {}", key
             );
         }
 
         // Stdio is admitted
-        assert!(env.iter().any(|(k, v)| k == "WASMMACHINE_STDIO" && v == "passthrough"));
+        assert!(env.iter().any(|(k, v)| k == "WEBMACHINE_STDIO" && v == "passthrough"));
     }
 
     #[test]
@@ -550,7 +550,7 @@ mod tests {
 
         let env = result.to_launch_env();
         // Network should not appear in env since it wasn't admitted
-        assert!(!env.iter().any(|(k, _)| k == "WASMMACHINE_NETWORK"));
+        assert!(!env.iter().any(|(k, _)| k == "WEBMACHINE_NETWORK"));
     }
 
     // ---- D3.4: launch config records attachment provenance ----

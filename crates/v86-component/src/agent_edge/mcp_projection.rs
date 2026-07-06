@@ -102,7 +102,7 @@ pub struct McpToolResult {
     /// Whether the tool call errored (MCP-level).
     #[serde(rename = "isError", default, skip_serializing_if = "is_false")]
     pub is_error: bool,
-    /// Proof metadata (WasmMachine extension, not MCP-standard).
+    /// Proof metadata (WebMachine extension, not MCP-standard).
     #[serde(rename = "_proof", default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<McpProofMeta>,
 }

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 // Start request
 // ================================================================
 
-/// Declarative request to start a WasmMachine instance.
+/// Declarative request to start a WebMachine instance.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct StartRequest {
     /// Machine reference.
@@ -26,7 +26,7 @@ pub struct StartRequest {
 /// How the machine is referenced.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MachineRef {
-    /// Machine image URI (e.g., "wasmmachine://machines/claude-code").
+    /// Machine image URI (e.g., "webmachine://machines/claude-code").
     pub image: String,
     /// Optional snapshot to resume from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -278,14 +278,14 @@ mod tests {
 
     #[test]
     fn minimal_request_valid() {
-        let req = minimal_request("wasmmachine://machines/hello");
+        let req = minimal_request("webmachine://machines/hello");
         assert!(req.validate().valid);
     }
 
     #[test]
     fn developer_request_valid() {
         let req = developer_request(
-            "wasmmachine://machines/claude-code",
+            "webmachine://machines/claude-code",
             vec!["api.anthropic.com".into()],
         );
         assert!(req.validate().valid);
@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn request_json_roundtrip() {
         let req = developer_request(
-            "wasmmachine://machines/claude-code",
+            "webmachine://machines/claude-code",
             vec!["api.anthropic.com".into()],
         );
         let json = serde_json::to_string_pretty(&req).unwrap();

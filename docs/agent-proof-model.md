@@ -1,4 +1,4 @@
-# WasmMachine Agent Proof Model
+# WebMachine Agent Proof Model
 
 **Version**: 1.0
 **Date**: 2026-04-24

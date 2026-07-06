@@ -55,7 +55,7 @@ pub struct ExternalTool {
 pub struct ExternalManifest {
     /// Schema version for the external format.
     pub schema_version: String,
-    /// Format identifier (e.g., "wasmmachine-tools/v1").
+    /// Format identifier (e.g., "webmachine-tools/v1").
     pub format: String,
     /// Source manifest digest (binds back to internal).
     pub source_digest: String,
@@ -138,7 +138,7 @@ pub fn export_manifest(internal: &AgentManifest) -> ExternalManifest {
 
     ExternalManifest {
         schema_version: "1.0".into(),
-        format: "wasmmachine-tools/v1".into(),
+        format: "webmachine-tools/v1".into(),
         source_digest,
         tools,
         capabilities,
@@ -280,7 +280,7 @@ pub fn validate_import(
     // Check 8: unknown fields warning (for extensibility)
     // In Rust serde, unknown fields are already ignored during deserialization.
     // This check is structural — we verify the format field.
-    if !external.format.starts_with("wasmmachine-tools/") {
+    if !external.format.starts_with("webmachine-tools/") {
         warnings.push(format!("unknown format: {}", external.format));
     }
 
@@ -395,7 +395,7 @@ mod tests {
     fn export_has_format_identifier() {
         let internal = test_manifest();
         let external = export_manifest(&internal);
-        assert_eq!(external.format, "wasmmachine-tools/v1");
+        assert_eq!(external.format, "webmachine-tools/v1");
     }
 
     #[test]

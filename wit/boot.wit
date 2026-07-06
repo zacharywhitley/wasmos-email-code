@@ -10,7 +10,7 @@
 // needs to know to drive the boot subsystem.
 //
 // Design sources:
-//   * §22.4 of the "Wasmmachine Boot Component Design" spec
+//   * §22.4 of the "WebMachine Boot Component Design" spec
 //   * crates/v86-component/src/boot/types.rs
 //   * crates/v86-component/src/boot/provider.rs
 //   * crates/v86-component/src/boot/manager.rs

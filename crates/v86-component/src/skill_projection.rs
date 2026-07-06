@@ -1,7 +1,7 @@
 //! B4-lite — Skill-facing projection.
 //!
 //! Generates agent-framework-facing skill descriptors from
-//! WasmMachine manifests. Descriptors are discoverability-only.
+//! WebMachine manifests. Descriptors are discoverability-only.
 //! Execution still resolves through the internal capability model.
 //!
 //! Core rule: descriptors cannot grant authority.
@@ -102,7 +102,7 @@ pub fn project(manifest: &AgentManifest) -> SkillManifest {
     }).collect();
 
     SkillManifest {
-        format: "wasmmachine-skills/v1".into(),
+        format: "webmachine-skills/v1".into(),
         schema_version: "1.0".into(),
         source_digest,
         skills,

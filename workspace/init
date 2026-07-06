@@ -10,6 +10,6 @@ export HOME=/root
 export TERM=xterm
 export PS1='wm \w> '
 echo ''
-echo '  WasmMachine (virtiofs root)'
+echo '  WebMachine (virtiofs root)'
 echo ''
 exec sh </dev/ttyS0 >/dev/ttyS0 2>&1

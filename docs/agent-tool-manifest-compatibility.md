@@ -21,7 +21,7 @@ Internal AgentManifest (authority)
 
 ## External Manifest Format
 
-Format identifier: `wasmmachine-tools/v1`
+Format identifier: `webmachine-tools/v1`
 
 Each exported tool carries:
 - `name` — display name (may differ from internal)

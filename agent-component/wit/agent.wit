@@ -1,4 +1,4 @@
-package wasmmachine:agent@0.1.0;
+package webmachine:agent@0.1.0;
 
 world agent {
   include wasi:cli/command@0.2.0;

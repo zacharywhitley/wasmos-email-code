@@ -1,7 +1,7 @@
 {
-  "name": "wasmmachine-agent",
+  "name": "webmachine-agent",
   "version": "0.1.0",
-  "description": "WasmMachine agent component — Claude Code in a wasip2 sandbox",
+  "description": "WebMachine agent component — Claude Code in a wasip2 sandbox",
   "private": true,
   "type": "module",
   "scripts": {

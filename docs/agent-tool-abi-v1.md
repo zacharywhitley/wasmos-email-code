@@ -6,7 +6,7 @@
 
 ## Overview
 
-The agent tool ABI is the public interface between agents and WasmMachine.
+The agent tool ABI is the public interface between agents and WebMachine.
 Agents see request/response envelopes with stable schemas. Internal execution
 details (adapters, raw traces, canonical results) never cross this boundary.
 

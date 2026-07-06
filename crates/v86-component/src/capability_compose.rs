@@ -263,7 +263,7 @@ mod tests {
 
     #[test]
     fn chain_fetch_write_hash_succeeds() {
-        let json_data = r#"{"name":"WasmMachine","version":"1.0"}"#;
+        let json_data = r#"{"name":"WebMachine","version":"1.0"}"#;
 
         let mut builder = ChainBuilder::new("fetch-write-hash", "");
 

@@ -214,7 +214,7 @@ use crate::volume::{VolumeManifest, AttachMode};
 pub fn volume_store_dir() -> PathBuf {
     std::env::var("V86_VOLUME_STORE")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/tmp/.wasmmachine/volumes"))
+        .unwrap_or_else(|_| PathBuf::from("/tmp/.webmachine/volumes"))
 }
 
 /// Realize a volume manifest as a BlockDevice.

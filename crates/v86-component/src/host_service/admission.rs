@@ -329,7 +329,7 @@ pub fn admit(
             runtime: "wasmtime".into(),
             args: vec!["run".into()],
             env: vec![
-                ("WASMMACHINE_ID".into(), machine_id.clone()),
+                ("WEBMACHINE_ID".into(), machine_id.clone()),
             ],
         },
     };
@@ -375,7 +375,7 @@ mod tests {
 
     #[test]
     fn minimal_request_admitted() {
-        let req = minimal_request("wasmmachine://machines/hello");
+        let req = minimal_request("webmachine://machines/hello");
         let policy = HostPolicy::local_dev();
         let outcome = admit(&req, &policy, &resolve_ok);
 
@@ -387,7 +387,7 @@ mod tests {
     #[test]
     fn developer_request_admitted() {
         let req = developer_request(
-            "wasmmachine://machines/claude-code",
+            "webmachine://machines/claude-code",
             vec!["api.anthropic.com".into()],
         );
         let policy = HostPolicy::local_dev();
@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn unresolvable_machine_denied() {
-        let req = minimal_request("wasmmachine://machines/ghost");
+        let req = minimal_request("webmachine://machines/ghost");
         let policy = HostPolicy::local_dev();
         let outcome = admit(&req, &policy, &resolve_fail);
 
@@ -523,7 +523,7 @@ mod tests {
 
     #[test]
     fn admitted_plan_has_machine_id() {
-        let req = minimal_request("wasmmachine://machines/hello");
+        let req = minimal_request("webmachine://machines/hello");
         let policy = HostPolicy::local_dev();
         let outcome = admit(&req, &policy, &resolve_ok);
 

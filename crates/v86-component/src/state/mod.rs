@@ -5,7 +5,7 @@
 //! at which boundaries, what can be restored, what can be
 //! replayed, and how determinism is tracked.
 //!
-//! Answers the question: **what is the state of a WasmMachine,
+//! Answers the question: **what is the state of a WebMachine,
 //! and how can that state be captured, restored, compared, and
 //! replayed?**
 //!

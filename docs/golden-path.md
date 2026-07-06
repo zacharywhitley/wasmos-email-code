@@ -1,4 +1,4 @@
-# WasmMachine Golden Path
+# WebMachine Golden Path
 
 Run a machine from definition to execution with full verification and no implicit steps.
 
@@ -45,7 +45,7 @@ Create `machine.json`:
       "artifact": {
         "digest": "blake3:c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4",
         "size": 134000,
-        "media_type": "application/x-wasmmachine-tool+wasm"
+        "media_type": "application/x-webmachine-tool+wasm"
       }
     }
   ]
@@ -55,7 +55,7 @@ Create `machine.json`:
 Seal to derive identity:
 
 ```
-$ wasmmachine seal machine.json
+$ webmachine seal machine.json
 machine_id: blake3:9f3a7c12e8b4d6a0f1c2e3d4b5a6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4
 ```
 
@@ -68,7 +68,7 @@ The `machine_id` is `digest(spec)`. Changing any field — name, kernel digest, 
 Check that the machine can be admitted and all artifacts are resolvable:
 
 ```
-$ wasmmachine run machine.json --dry-run
+$ webmachine run machine.json --dry-run
 machine: hello-machine (blake3:9f3a7c12...)
 target: local
 plan: admitted
@@ -92,7 +92,7 @@ No execution occurs. The plan is emitted and the process exits.
 If admission fails:
 
 ```
-$ wasmmachine run machine.json --target ssh://tiny-host --dry-run
+$ webmachine run machine.json --target ssh://tiny-host --dry-run
 machine: hello-machine (blake3:9f3a7c12...)
 target: ssh
 plan: denied
@@ -110,7 +110,7 @@ The diagnostic identifies the exact check that failed, the values compared, and 
 Create a self-contained bundle:
 
 ```
-$ wasmmachine bundle create machine.json --mode hydrated --out hello.wmachine
+$ webmachine bundle create machine.json --mode hydrated --out hello.wmachine
 ```
 
 The bundle contains:
@@ -128,7 +128,7 @@ hello.wmachine
 Inspect without ingesting:
 
 ```
-$ wasmmachine bundle inspect hello.wmachine
+$ webmachine bundle inspect hello.wmachine
 machine: hello-machine
 machine_id: blake3:9f3a7c12...
 mode: Hydrated
@@ -136,13 +136,13 @@ refs: 3 total, 3 present, 0 missing
 bundle_size: 20134000 bytes
   blake3:a1b2c3d4e5... [present] 4000000 bytes application/x-bzimage
   blake3:b2c3d4e5f6... [present] 16000000 bytes application/x-cpio
-  blake3:c3d4e5f6a1... [present] 134000 bytes application/x-wasmmachine-tool+wasm
+  blake3:c3d4e5f6a1... [present] 134000 bytes application/x-webmachine-tool+wasm
 ```
 
 Dehydrate for lightweight transfer:
 
 ```
-$ wasmmachine bundle dehydrate hello.wmachine --out hello-thin.wmachine
+$ webmachine bundle dehydrate hello.wmachine --out hello-thin.wmachine
 ```
 
 The thin bundle contains only the MachineSpec and artifact refs. Blobs are resolved on the receiving side via the resolver (S2).
@@ -150,7 +150,7 @@ The thin bundle contains only the MachineSpec and artifact refs. Blobs are resol
 Ingest on a different machine:
 
 ```
-$ wasmmachine bundle ingest hello.wmachine
+$ webmachine bundle ingest hello.wmachine
 ingested: hello-machine (blake3:9f3a7c12...)
 blobs admitted: 3
 blobs skipped: 0
@@ -170,7 +170,7 @@ blobs rejected: 1
 ## 4. Execute Locally
 
 ```
-$ wasmmachine run machine.json
+$ webmachine run machine.json
 machine: hello-machine (blake3:9f3a7c12...)
 target: local
 plan: admitted
@@ -189,7 +189,7 @@ Pipeline executed:
 5. **Run**: `build_launch_config()` → wasmtime with `--dir` flags and env vars
 6. **Report**: capture exit code, stdout lines, stderr lines, machine_id
 
-The machine's stdout is the machine's output. WasmMachine diagnostics go to stderr. They do not mix.
+The machine's stdout is the machine's output. WebMachine diagnostics go to stderr. They do not mix.
 
 ---
 
@@ -198,7 +198,7 @@ The machine's stdout is the machine's output. WasmMachine diagnostics go to stde
 Same machine, different target:
 
 ```
-$ wasmmachine run machine.json --target ssh://host01
+$ webmachine run machine.json --target ssh://host01
 machine: hello-machine (blake3:9f3a7c12...)
 target: ssh
 plan: admitted
@@ -234,7 +234,7 @@ What does not change:
 ## 6. JSON Output
 
 ```
-$ wasmmachine run machine.json --json
+$ webmachine run machine.json --json
 ```
 
 ```json

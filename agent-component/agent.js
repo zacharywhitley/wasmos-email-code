@@ -1,5 +1,5 @@
 /**
- * WasmMachine Agent Component v0.7.0
+ * WebMachine Agent Component v0.7.0
  *
  * Capability execution adapters: tool handlers dispatch through
  * typed adapters that produce uniform result envelopes.
@@ -855,7 +855,7 @@ function dispatchGit(name, input) {
       break;
     case "git_commit":
       argv = ["git", "-C", repo, "commit", "-m", input.message,
-        "--author", "WasmMachine Agent <agent@wasmmachine>"];
+        "--author", "WebMachine Agent <agent@webmachine>"];
       break;
     case "git_run": {
       // General git subcommand — already policy-checked for allowed subcommand
@@ -1010,7 +1010,7 @@ async function callAnthropic(messages, apiKey) {
     "https://api.anthropic.com/v1/messages",
     { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
     { model: "claude-sonnet-4-6", max_tokens: 8096,
-      system: "You are an agent in a WasmMachine sandbox. Workspace is /workspace. Use tools. Be concise. Don't retry denied tools.",
+      system: "You are an agent in a WebMachine sandbox. Workspace is /workspace. Use tools. Be concise. Don't retry denied tools.",
       tools: TOOLS, messages },
   );
 
@@ -1065,7 +1065,7 @@ async function runAgent(prompt, apiKey) {
 
 export const run = {
   async run() {
-    console.error("[agent] WasmMachine Agent v0.7.0 (capability adapters)");
+    console.error("[agent] WebMachine Agent v0.7.0 (capability adapters)");
     audit("agent", "init", "v0.7.0");
     PROOF.started_at = Date.now();
 

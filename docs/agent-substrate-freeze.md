@@ -6,7 +6,7 @@
 
 ## Freeze Statement
 
-The WasmMachine agent execution substrate is declared stable. All agent tools must enter through the capability model, pass policy enforcement, execute through typed adapters, emit structured envelopes, produce audit/proof artifacts, and pass verifier checks.
+The WebMachine agent execution substrate is declared stable. All agent tools must enter through the capability model, pass policy enforcement, execute through typed adapters, emit structured envelopes, produce audit/proof artifacts, and pass verifier checks.
 
 New tools may be added. The execution substrate may not be reopened.
 

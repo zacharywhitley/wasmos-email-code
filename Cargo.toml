@@ -8,10 +8,10 @@ members = [
     "crates/v86-posix-host",
     "crates/v86-posix-stub",
     "crates/v86-posix-wire",
-    "crates/wasmmachine-types",
-    "crates/wasmmachine-daemon",
-    "crates/wasmmachine-controld",
-    "crates/wasmmachine-execd",
+    "crates/webmachine-types",
+    "crates/webmachine-daemon",
+    "crates/webmachine-controld",
+    "crates/webmachine-execd",
 ]
 
 [workspace.package]

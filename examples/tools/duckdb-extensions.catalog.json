@@ -1,5 +1,5 @@
 {
-  "$comment": "Phase 2 (feat/shell-extensions): name -> content-digest catalog for ducklink duckdb:extension components, projected into the WasmMachine content store (~/.wasmmachine/cache/sha256/<2>/<hex>). The ducklink-host runtime that hosts the duckdb shell resolves `LOAD <name>` -> digest -> blob here, verifies the @MAJOR contract before instantiate (datalink-contract), then drains register-* and bridges callback-dispatch. These four are pure scalar extensions (no host capabilities) from ducklink's catalog, used as the single-extension round-trip proof + a small catalog. Source blobs: ~/git/ducklink/artifacts/extensions/<name>.wasm.",
+  "$comment": "Phase 2 (feat/shell-extensions): name -> content-digest catalog for ducklink duckdb:extension components, projected into the WebMachine content store (~/.webmachine/cache/sha256/<2>/<hex>). The ducklink-host runtime that hosts the duckdb shell resolves `LOAD <name>` -> digest -> blob here, verifies the @MAJOR contract before instantiate (datalink-contract), then drains register-* and bridges callback-dispatch. These four are pure scalar extensions (no host capabilities) from ducklink's catalog, used as the single-extension round-trip proof + a small catalog. Source blobs: ~/git/ducklink/artifacts/extensions/<name>.wasm.",
   "contract": {
     "package": "duckdb:extension",
     "major": 2

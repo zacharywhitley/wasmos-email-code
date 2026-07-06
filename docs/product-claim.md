@@ -1,8 +1,8 @@
-# WasmMachine Product Claim
+# WebMachine Product Claim
 
 ## Claim
 
-A WasmMachine is a content-addressed, capability-declared machine artifact whose execution is gated by a portable WebAssembly admission service, with all host authority explicitly imported through typed interfaces.
+A WebMachine is a content-addressed, capability-declared machine artifact whose execution is gated by a portable WebAssembly admission service, with all host authority explicitly imported through typed interfaces.
 
 ## Three-Layer Model
 
@@ -40,7 +40,7 @@ Most systems collapse admission into infrastructure:
 - Kubernetes admission controllers — cluster-bound, not portable
 - VM provisioning — admission is infrastructure, not part of the artifact lifecycle
 
-WasmMachine separates them:
+WebMachine separates them:
 
 ```
 artifact → admission (portable wasm) → execution (host authority)
@@ -97,7 +97,7 @@ The local runner materializes artifacts, builds a launch configuration, and exec
 Filesystem, network, and stdio attachments are derived from the MachineSpec capability profile. Each is checked against the deployment plan's admission decisions. Network access denied unless explicitly admitted. Environment variables and runtime flags reflect only admitted bindings.
 
 **Tools are installed packages, not per-tool integrations.**
-`command.exec("jq", args)` is the interface. Installing a tool changes the machine, not the agent integration. Install-time policy and runtime policy are separate gates. The tool manifest declares what the tool needs. WasmMachine enforces the boundary.
+`command.exec("jq", args)` is the interface. Installing a tool changes the machine, not the agent integration. Install-time policy and runtime policy are separate gates. The tool manifest declares what the tool needs. WebMachine enforces the boundary.
 
 ## What It Can Do
 
@@ -142,7 +142,7 @@ And the host service:
 ## What It Is Not
 
 **Not Docker-for-Wasm.**
-Docker packages an operational image — a layered filesystem with an entrypoint. WasmMachine derives, verifies, admits, and realizes a capability machine. The MachineSpec is not an image. It is a sealed artifact graph where every component is content-addressed and every capability is declared.
+Docker packages an operational image — a layered filesystem with an entrypoint. WebMachine derives, verifies, admits, and realizes a capability machine. The MachineSpec is not an image. It is a sealed artifact graph where every component is content-addressed and every capability is declared.
 
 **Not a mutable image registry.**
 There is no `:latest` tag. There is no push-to-overwrite. Identity is `digest(content)`. Named refs are pointers into the local store, not authoritative identity. The store is a cache, not a registry.
@@ -154,7 +154,7 @@ Attachments realize admitted bindings. Network access requires explicit admissio
 Trust is digest-based. The resolver never trusts transport metadata. Bundles are verified on ingest. MachineSpec identity is sealed and verifiable. Remote runners verify identity at the protocol boundary. Tampered manifests fail `verify_id`.
 
 **Not a second operating system hidden behind the CLI.**
-The CLI is a projection over the substrate. `wasmmachine run` resolves a machine, admits deployment, materializes artifacts, selects a runner, and reports an instance. Every step flows through the same typed pipeline. There is no separate execution model for the CLI vs the API.
+The CLI is a projection over the substrate. `webmachine run` resolves a machine, admits deployment, materializes artifacts, selects a runner, and reports an instance. Every step flows through the same typed pipeline. There is no separate execution model for the CLI vs the API.
 
 ## Architecture
 
@@ -208,6 +208,6 @@ Agent Substrate
 ## Core Distinction
 
 Docker packages an operational image.
-WasmMachine derives, verifies, admits, and realizes a capability machine.
+WebMachine derives, verifies, admits, and realizes a capability machine.
 
 The image is the artifact. The capability profile is the contract. The digest is the identity. The admission service is portable. The host authority is explicit. The runner is the realization. Nothing is mutable. Nothing is ambient. Nothing is implied.

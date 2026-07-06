@@ -1,20 +1,20 @@
-# WasmMachine
+# WebMachine
 
 A capability-declared, content-addressed machine system.
 
 Define a machine. Seal its identity. Run it anywhere. Verify everything.
 
 ```
-wasmmachine run hello.json
-wasmmachine run hello.json --target ssh://host01
-wasmmachine run hello.json --json
+webmachine run hello.json
+webmachine run hello.json --target ssh://host01
+webmachine run hello.json --json
 ```
 
 Same machine. Same identity. Different target. Every artifact verified.
 
-## What is a WasmMachine?
+## What is a WebMachine?
 
-A WasmMachine is a sealed artifact graph: kernel, filesystem, tools, and capabilities — all content-addressed. The machine's identity is `digest(spec)`. It doesn't change when you move the machine to a different store, bundle it for transport, or deploy it to a different target.
+A WebMachine is a sealed artifact graph: kernel, filesystem, tools, and capabilities — all content-addressed. The machine's identity is `digest(spec)`. It doesn't change when you move the machine to a different store, bundle it for transport, or deploy it to a different target.
 
 ```
 MachineSpec
@@ -27,7 +27,7 @@ MachineSpec
 Seal it:
 
 ```
-$ wasmmachine seal machine.json
+$ webmachine seal machine.json
 machine_id: blake3:9f3a7c12...
 ```
 
@@ -37,9 +37,9 @@ That digest is the identity. Change any field — the digest changes. There is n
 
 Docker packages an operational image — a layered filesystem with an entrypoint. Tags are mutable. Registries are the trust authority. Host access is ambient unless restricted.
 
-WasmMachine derives identity from content. Artifacts are fetched by hint, admitted by digest. Deployment is admitted before execution. Attachments (filesystem, network) are realized from admitted bindings — the runner never invents host access.
+WebMachine derives identity from content. Artifacts are fetched by hint, admitted by digest. Deployment is admitted before execution. Attachments (filesystem, network) are realized from admitted bindings — the runner never invents host access.
 
-| | Docker | WasmMachine |
+| | Docker | WebMachine |
 |-|--------|-------------|
 | Identity | Tag (mutable) | Content digest (immutable) |
 | Trust root | Registry | Digest verification |
@@ -74,7 +74,7 @@ WasmMachine derives identity from content. Artifacts are fetched by hint, admitt
 **2. Validate before running**
 
 ```
-$ wasmmachine run hello.json --dry-run
+$ webmachine run hello.json --dry-run
 machine: hello-machine (blake3:9f3a7c12...)
 target: local
 plan: admitted
@@ -87,7 +87,7 @@ diagnostics:
 **3. Run**
 
 ```
-$ wasmmachine run hello.json
+$ webmachine run hello.json
 machine: hello-machine (blake3:9f3a7c12...)
 target: local
 status: completed
@@ -97,15 +97,15 @@ exit_code: 0
 **4. Bundle and transport**
 
 ```
-$ wasmmachine bundle create hello.json --mode hydrated --out hello.wmachine
-$ wasmmachine bundle inspect hello.wmachine
-$ wasmmachine bundle ingest hello.wmachine   # on another machine
+$ webmachine bundle create hello.json --mode hydrated --out hello.wmachine
+$ webmachine bundle inspect hello.wmachine
+$ webmachine bundle ingest hello.wmachine   # on another machine
 ```
 
 **5. Run remotely (same identity)**
 
 ```
-$ wasmmachine run hello.json --target ssh://host01
+$ webmachine run hello.json --target ssh://host01
 machine: hello-machine (blake3:9f3a7c12...)   # same digest
 target: ssh
 status: completed
@@ -116,9 +116,9 @@ status: completed
 Tools are installed packages, not per-tool integrations. `command.exec("jq", args)` is the interface.
 
 ```
-wasmmachine install tool jq
-wasmmachine install tool ripgrep
-wasmmachine install tool coreutils
+webmachine install tool jq
+webmachine install tool ripgrep
+webmachine install tool coreutils
 ```
 
 Installing a tool changes the machine. It does not change the agent integration. Install-time policy and runtime policy are separate gates.
@@ -159,7 +159,7 @@ See [docs/threat-model.md](docs/threat-model.md) for the full threat model with 
 
 ## Documentation
 
-- [Product Claim](docs/product-claim.md) — what WasmMachine is and is not
+- [Product Claim](docs/product-claim.md) — what WebMachine is and is not
 - [Command Reference](docs/command-reference.md) — every command mapped to substrate operations
 - [Golden Path](docs/golden-path.md) — end-to-end walkthrough with zero ambiguity
 - [Threat Model](docs/threat-model.md) — 12 threats, mitigations, 6 non-claims

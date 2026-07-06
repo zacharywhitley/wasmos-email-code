@@ -35,7 +35,7 @@ use super::resolver;
 /// Content-addressed local store.
 ///
 /// In-memory implementation for proof infrastructure.
-/// Production would use filesystem at ~/.wasmmachine/store/.
+/// Production would use filesystem at ~/.webmachine/store/.
 #[derive(Debug, Clone)]
 pub struct LocalStore {
     /// Blobs indexed by digest.
@@ -371,7 +371,7 @@ mod tests {
     #[test]
     fn put_get_roundtrip() {
         let mut store = LocalStore::new();
-        let data = test_bytes("hello wasmmachine");
+        let data = test_bytes("hello webmachine");
         let artifact = store.put(&data, MEDIA_WASM_COMPONENT).unwrap();
 
         assert!(store.has(&artifact.digest));

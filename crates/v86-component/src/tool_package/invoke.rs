@@ -10,7 +10,7 @@
 //!     → audit/proof record
 //!
 //! Claude sees normal command behavior.
-//! WasmMachine sees governed capability execution.
+//! WebMachine sees governed capability execution.
 
 use std::collections::BTreeMap;
 use super::manifest::*;
@@ -310,12 +310,12 @@ mod tests {
         let policy = RuntimePolicy::sandbox("/workspace");
 
         let result = invoke_tool(&store, &request, &policy, |_manifest, _req| {
-            (0, "\"WasmMachine\"".into(), String::new())
+            (0, "\"WebMachine\"".into(), String::new())
         }).unwrap();
 
         assert!(result.success);
         assert_eq!(result.exit_code, 0);
-        assert_eq!(result.stdout, "\"WasmMachine\"");
+        assert_eq!(result.stdout, "\"WebMachine\"");
         assert_eq!(result.tool_name, "jq");
         assert_eq!(result.request_id, "req-jq-001");
     }

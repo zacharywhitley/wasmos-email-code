@@ -3,7 +3,7 @@
 //! Describes a tool package: what it is, what it needs, where it
 //! projects, and what policy governs it.
 //!
-//! The manifest says what the tool claims it needs. WasmMachine
+//! The manifest says what the tool claims it needs. WebMachine
 //! still enforces the actual runtime boundary.
 
 use std::collections::BTreeMap;
@@ -67,7 +67,7 @@ pub struct ToolEntrypoint {
 
 /// Declared capability requirements.
 ///
-/// The tool declares what it needs. WasmMachine decides what it gets.
+/// The tool declares what it needs. WebMachine decides what it gets.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ToolCapabilities {
     #[serde(default)]

@@ -14,30 +14,30 @@ rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR/crates"
 
 # Copy crates with symlink resolution (cp -L follows symlinks)
-cp -RL "$REPO/crates/wasmmachine-types" "$BUILD_DIR/crates/"
-cp -RL "$REPO/crates/wasmmachine-controld" "$BUILD_DIR/crates/"
-cp -RL "$REPO/crates/wasmmachine-execd" "$BUILD_DIR/crates/"
+cp -RL "$REPO/crates/webmachine-types" "$BUILD_DIR/crates/"
+cp -RL "$REPO/crates/webmachine-controld" "$BUILD_DIR/crates/"
+cp -RL "$REPO/crates/webmachine-execd" "$BUILD_DIR/crates/"
 cp -RL "$REPO/crates/wireguard-core" "$BUILD_DIR/crates/"
 
 echo "=== Building controld ==="
-docker build -t wasmmachine-controld \
-    -f "$REPO/crates/wasmmachine-controld/Dockerfile" \
+docker build -t webmachine-controld \
+    -f "$REPO/crates/webmachine-controld/Dockerfile" \
     "$BUILD_DIR"
 
 echo "=== Building execd ==="
-docker build -t wasmmachine-execd \
-    -f "$REPO/crates/wasmmachine-execd/Dockerfile" \
+docker build -t webmachine-execd \
+    -f "$REPO/crates/webmachine-execd/Dockerfile" \
     "$BUILD_DIR"
 
 rm -rf "$BUILD_DIR"
 
 echo ""
 echo "=== Images built ==="
-docker images | grep wasmmachine
+docker images | grep webmachine
 echo ""
 echo "Run with docker compose:"
 echo "  docker compose up"
 echo ""
 echo "Or individually:"
-echo "  docker run -p 9090:9090 wasmmachine-controld"
-echo "  docker run -p 9091:9091 wasmmachine-execd"
+echo "  docker run -p 9090:9090 webmachine-controld"
+echo "  docker run -p 9091:9091 webmachine-execd"

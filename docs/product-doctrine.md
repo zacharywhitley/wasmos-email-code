@@ -1,10 +1,10 @@
-# WasmMachine Product Doctrine
+# WebMachine Product Doctrine
 
 **Status**: Authoritative. All product claims must reference this document.
 
-## What WasmMachine Is
+## What WebMachine Is
 
-WasmMachine is a **resumable, portable execution capsule**.
+WebMachine is a **resumable, portable execution capsule**.
 
 It runs an x86 guest (Linux kernel + userland) inside a WebAssembly
 component, with deterministic snapshot/restore, content-addressed
@@ -16,7 +16,7 @@ A machine is:
 - **Resumable**: restore to interactive shell in ~265ms
 - **Verifiable**: content-addressed with BLAKE3 integrity
 
-## What WasmMachine Is Not
+## What WebMachine Is Not
 
 - **Not a general-purpose VM**: single CPU, no GPU, no display, serial console only
 - **Not arbitrary Linux checkpointing**: supported guest profiles only
@@ -177,10 +177,10 @@ Each stage is independent. No stage leaks responsibility into another.
 
 ## Decision Framework
 
-When someone asks "should WasmMachine do X?", answer with:
+When someone asks "should WebMachine do X?", answer with:
 
 1. **Does it fit a defined mode?** If not, it's out of scope.
 2. **Does it violate an invariant?** If yes, reject.
-3. **Does it require changing the guest profile?** If yes, it's guest engineering, not WasmMachine engineering.
+3. **Does it require changing the guest profile?** If yes, it's guest engineering, not WebMachine engineering.
 4. **Does it improve a measured bottleneck?** If not measured, measure first.
 5. **Does it serve the core claim?** The core claim is: *resumable, portable, verifiable machine execution*.

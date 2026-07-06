@@ -2597,7 +2597,7 @@ export HOME=/root\n\
 export TERM=xterm\n\
 export PS1='wm \\w> '\n\
 echo ''\n\
-echo '  WasmMachine (virtiofs root)'\n\
+echo '  WebMachine (virtiofs root)'\n\
 echo ''\n\
 exec sh </dev/ttyS0 >/dev/ttyS0 2>&1\n";
                     let _ = std::fs::write(&init_path, init_script);

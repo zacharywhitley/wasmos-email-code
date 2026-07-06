@@ -202,7 +202,7 @@ mod hex {
 }
 
 // ----------------------------------------------------------------
-// PCR allocation for WasmMachine measurements
+// PCR allocation for WebMachine measurements
 // ----------------------------------------------------------------
 
 /// PCR index assignments for the measurement chain.

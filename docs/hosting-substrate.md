@@ -2,7 +2,7 @@
 
 ## Claim
 
-WasmMachine instances are admitted and controlled by a portable WebAssembly web service. Non-portable host authority is isolated behind explicit WIT host capabilities.
+WebMachine instances are admitted and controlled by a portable WebAssembly web service. Non-portable host authority is isolated behind explicit WIT host capabilities.
 
 ## Architecture
 
@@ -16,7 +16,7 @@ HTTP request
     → host capability: secrets (WIT import)
     → host capability: observe (WIT import)
 
-wasmmachine-hostd              (non-portable, owns real resources)
+webmachine-hostd              (non-portable, owns real resources)
   → exports WIT interfaces
   → owns processes, disks, sockets, keys
   → runs on VM, container, or bare metal
@@ -33,11 +33,11 @@ The control plane (`host-service.wasm`):
 - Event stream sequencing
 - Policy evaluation
 
-This can run anywhere WebAssembly runs: local wasmtime, Spin, wasmCloud, Cloudflare Workers, or inside another WasmMachine.
+This can run anywhere WebAssembly runs: local wasmtime, Spin, wasmCloud, Cloudflare Workers, or inside another WebMachine.
 
 ## What Is Not Portable
 
-The host adapter (`wasmmachine-hostd`):
+The host adapter (`webmachine-hostd`):
 
 - Process spawning (fork/exec, wasmtime invocation)
 - Disk allocation and filesystem mounts
@@ -74,7 +74,7 @@ This is specific to the host operating system and deployment mode.
 | Container | Container isolation | Distribution, dev/cloud deployment |
 | Local process | OS process | Development, testing |
 
-The recommendation for production: **one hostd per VM, many WasmMachine instances per hostd.** Containers are packaging convenience. VMs are the trust boundary.
+The recommendation for production: **one hostd per VM, many WebMachine instances per hostd.** Containers are packaging convenience. VMs are the trust boundary.
 
 ## Credential Model
 
@@ -102,7 +102,7 @@ The machine can make model calls. The API key stays host-side.
 
 ## Recursive Property
 
-WasmMachine is hosted by a WebAssembly web service that starts WasmMachines that can themselves host WebAssembly services.
+WebMachine is hosted by a WebAssembly web service that starts WebMachines that can themselves host WebAssembly services.
 
 ```
 WASM service controls WASM machines
@@ -114,7 +114,7 @@ This is not incidental. It is the architecture.
 
 ## What This Is Not
 
-**Not Kubernetes.** Kubernetes solves scheduling but not identity, artifacts, secrets, snapshots, policy, or machine semantics. WasmMachine may run on Kubernetes but does not depend on it.
+**Not Kubernetes.** Kubernetes solves scheduling but not identity, artifacts, secrets, snapshots, policy, or machine semantics. WebMachine may run on Kubernetes but does not depend on it.
 
 **Not a cloud provider.** The host service is infrastructure you run, not a managed service. Managed hosting is a future layer, not this layer.
 

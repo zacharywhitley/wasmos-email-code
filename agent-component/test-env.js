@@ -1,7 +1,7 @@
 // ComponentizeJS async pattern: return a promise from run()
 export const run = {
   async run() {
-    console.log("=== WasmMachine Agent Test ===");
+    console.log("=== WebMachine Agent Test ===");
     
     // Test 1: HTTP fetch
     try {

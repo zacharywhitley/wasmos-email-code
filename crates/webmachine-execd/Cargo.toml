@@ -1,0 +1,27 @@
+[package]
+name = "webmachine-execd"
+version = "0.1.0"
+edition = "2021"
+description = "WebMachine execution daemon — multi-tenant cell host"
+
+[[bin]]
+name = "webmachine-execd"
+path = "src/main.rs"
+
+[dependencies]
+webmachine-types = { path = "../webmachine-types" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+blake3 = "1.8"
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+tower-http = { version = "0.6", features = ["cors"] }
+clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

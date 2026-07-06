@@ -1,4 +1,4 @@
-//! X3 — Operational contracts for the WasmMachine core.
+//! X3 — Operational contracts for the WebMachine core.
 //!
 //! This module defines the externally visible guarantees of the system.
 //! It encodes three distinct layers:

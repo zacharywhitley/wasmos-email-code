@@ -1,4 +1,4 @@
-# WasmMachine Agent Security Claim
+# WebMachine Agent Security Claim
 
 **Version**: 1.0
 **Date**: 2026-04-24
@@ -14,7 +14,7 @@ Given:
 - proof artifact generation (`proof.json`)
 - independent proof verification (`verify-run.js`)
 
-WasmMachine guarantees that every admitted agent tool call is:
+WebMachine guarantees that every admitted agent tool call is:
 
 1. **Declared before use** — the capability kind exists in the manifest before any tool call references it
 2. **Policy-checked before execution** — every tool call passes through a capability-level policy gate before reaching any adapter

@@ -16,7 +16,7 @@
 //!   - Agent-legible: small, explicit, low-ambiguity fields
 //!
 //! Key statement:
-//!   WasmMachine is not exposing tools. It is exposing a
+//!   WebMachine is not exposing tools. It is exposing a
 //!   capability-defined operating environment, where tools are
 //!   simply the userland representation of those capabilities.
 
@@ -39,7 +39,7 @@ pub const MANIFEST_SCHEMA_VERSION: &str = "1.0";
 pub enum ToolClass {
     /// Pure in-guest execution. No host interaction.
     Local,
-    /// Backed by WasmMachine projections. Auditable, policy-enforced.
+    /// Backed by WebMachine projections. Auditable, policy-enforced.
     Projected,
     /// High-risk operations requiring policy gates or approval.
     Brokered,

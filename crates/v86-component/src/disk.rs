@@ -235,12 +235,12 @@ impl DiskRegistry {
     }
 
     pub fn default_path() -> PathBuf {
-        PathBuf::from("/tmp/.wasmmachine/disks.json")
+        PathBuf::from("/tmp/.webmachine/disks.json")
     }
 
     /// Default backing directory for disk images.
     pub fn default_backing_dir() -> PathBuf {
-        PathBuf::from("/tmp/.wasmmachine/disks")
+        PathBuf::from("/tmp/.webmachine/disks")
     }
 
     /// Create a new disk with a blank backing file.

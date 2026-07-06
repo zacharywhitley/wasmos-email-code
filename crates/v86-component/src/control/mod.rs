@@ -6,7 +6,7 @@
 //! control, and diagnostics aggregation into a single coherent
 //! operational surface.
 //!
-//! Answers the question: **how is a WasmMachine defined and
+//! Answers the question: **how is a WebMachine defined and
 //! operated as a coherent system?**
 //!
 //! ## Architectural position
