@@ -9,7 +9,11 @@ name = "v86"
 path = "src/main.rs"
 
 [dependencies]
-wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+# Runtime symbols for wit-bindgen-generated code live inside the
+# `wit-bindgen` crate itself from 0.45+ (the standalone `wit-bindgen-rt`
+# stopped at 0.44.0). Pull in the workspace-pinned `wit-bindgen` so any
+# transitive bindings resolve `wit_bindgen::rt::*` at 0.54.0.
+wit-bindgen.workspace = true
 wasi = "0.11"
 wstd = "0.6"
 # wasip3 is used from main.rs on the `wasip3` branch to attach an
@@ -17,7 +21,7 @@ wstd = "0.6"
 # alongside rust std's default sync main.  The goal is to be able
 # to `.await` wasip3 async imports without hitting the canonical
 # ABI's "cannot block a synchronous task" trap.
-wasip3 = "0.5"
+wasip3.workspace = true
 v86-core = { path = "../v86-core" }
 v86-devices = { path = "../v86-devices" }
 wireguard-core = { path = "../../../wireguard-wasm/wireguard-core" }

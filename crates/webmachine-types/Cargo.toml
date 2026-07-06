@@ -11,7 +11,7 @@ blake3 = "1.8"
 # Component introspection at admission time (loader-only); off by default so the
 # shared types crate stays light for the WASM component build.
 
-wit-component = { version = "0.239", optional = true }
+wit-component = { workspace = true, optional = true }
 
 [features]
 introspect = ["dep:wit-component"]

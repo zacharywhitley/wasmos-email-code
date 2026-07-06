@@ -21,6 +21,38 @@ edition = "2024"
 license = "BSD-2-Clause"
 repository = "https://github.com/zacharywhitley/v86"
 
+[workspace.dependencies]
+# Host-side wasmtime — embedded runtime for execd cells (Phase 1+ of the
+# wasmtime embedding plan). 45.0.0 chosen for wasi 0.3 draft
+# rc-2026-03-15 support and empirical virtiofs test compatibility
+# (docs/virtiofs-root-coldboot-hang.md:190; docs/wasip3-migration.md:165).
+# Not consumed today — added so any future host crate (webmachine-runtime,
+# webmachine-execd Phase 1+) shares the same major.
+wasmtime           = { version = "45.0.0", default-features = false, features = ["component-model", "async", "cranelift", "cache", "parallel-compilation"] }
+wasmtime-wasi      = { version = "45.0.0", default-features = false, features = ["preview1"] }
+wasmtime-wasi-http = { version = "45.0.0", default-features = false }
+
+# Guest-side wit-bindgen — unified at 0.54.0 across the workspace. 0.54 is
+# required transitively by wasip3 0.5.0; codifying it here prevents drift
+# and lets us drop async-spawn without breaking consumers (block_on /
+# StreamReader / StreamWriter live under `async`).
+#
+# Note: the historic `wit-bindgen-rt` crate stopped publishing separately
+# at 0.44.0; from 0.45+ the runtime symbols (`Cleanup::new`,
+# `run_ctors_once`, `maybe_link_cabi_realloc`, `bitflags::bitflags!`) live
+# inside the `wit-bindgen` crate itself, gated on the `bitflags` feature.
+# We therefore pin a single `wit-bindgen` at workspace level (with the
+# `bitflags` feature enabled for consumers whose generated code uses
+# `wit_bindgen::rt::bitflags::*`) and let each consumer alias it.
+wit-bindgen = { version = "0.54.0", default-features = false, features = ["async", "bitflags"] }
+
+# Host-side introspection — aligned with wasmtime 45's wit-parser.
+wit-component = { version = "0.244" }
+
+# wasip3 pin explicit at the workspace level so v86-component and
+# v86-devices never diverge on the draft revision.
+wasip3 = { version = "0.5" }
+
 [profile.release]
 opt-level = "s"
 lto = true

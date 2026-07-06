@@ -11,12 +11,13 @@ description = "Stub component that exports v86:posix/process v0.1.0 with every s
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
-# Runtime support for wit-bindgen-generated code. Same version v86-component
-# uses so we stay on one wit-bindgen-rt across the workspace.
-wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 # Provides the `wit_bindgen::rt::*` symbols + the `export!` macro the
-# generated bindings reference. Same release line.
-wit-bindgen = "0.44.0"
+# generated bindings reference. Workspace-unified at 0.54.0 (matching
+# what wasip3 0.5 requires transitively). The standalone
+# `wit-bindgen-rt` crate stopped at 0.44.0; the runtime now lives inside
+# `wit-bindgen` itself, gated on the `bitflags` and `async` features
+# enabled at the workspace pin.
+wit-bindgen.workspace = true
 
 [package.metadata.component]
 package = "v86:posix-stub"

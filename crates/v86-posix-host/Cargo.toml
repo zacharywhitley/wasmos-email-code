@@ -9,9 +9,12 @@ description = "Host-side wasm component exporting v86:posix/process v0.1.0 — b
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
-# Same wit-bindgen pin v86-posix-stub uses, keeps the workspace on one copy.
-wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
-wit-bindgen = "0.44.0"
+# Workspace-unified pin — same version v86-posix-stub uses so the
+# workspace stays on one copy of wit-bindgen (0.54.0, matching what
+# wasip3 0.5 requires transitively). Runtime symbols including
+# `wit_bindgen::rt::bitflags::bitflags!` come from the `bitflags` and
+# `async` features enabled at the workspace pin.
+wit-bindgen.workspace = true
 # Wire types shared with the in-guest helper.
 v86-posix-wire = { path = "../v86-posix-wire" }
 

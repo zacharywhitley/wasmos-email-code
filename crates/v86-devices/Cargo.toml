@@ -21,13 +21,15 @@ wasip2 = "1.0"
 # sockets module here has a much cleaner API than wasip2's
 # poll-based surface (single `bind` / `connect` calls, stream-
 # based send/receive).
-wasip3 = "0.5"
-# Direct dep on wit-bindgen with `async-spawn` enabled so we can
-# use `async_support::spawn` from the streaming TCP proxy.  The
-# wasip3 crate depends on wit-bindgen with only the `async`
-# feature, so spawn is otherwise compiled out.  Pinning the same
-# version ensures we use the exact build wasip3 already pulled in.
-wit-bindgen = { version = "0.54", default-features = false, features = ["async", "async-spawn"] }
+wasip3.workspace = true
+# Direct dep on wit-bindgen so this crate can name the runtime types
+# (`StreamReader<u8>`, `StreamWriter<u8>`, `FutureReader`, `StreamResult`,
+# `block_on`) that live under the base `async` feature.  Version is
+# unified with the workspace pin (0.54.0, forced transitively by
+# wasip3 0.5); async-spawn was declared but never actually invoked, so
+# it was dropped as a hygiene step — block_on / StreamReader /
+# StreamWriter live under `async` and continue to work.
+wit-bindgen.workspace = true
 # futures-lite is already in the transitive dep graph via wstd;
 # we import it directly to get `future::race` for timing out
 # async `receive()` calls on the wasip3 side.
