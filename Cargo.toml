@@ -13,6 +13,15 @@ members = [
     "crates/webmachine-daemon",
     "crates/webmachine-controld",
     "crates/webmachine-execd",
+    # Phase 1 wasmtime embedding pathfinder — host runtime crate + toy
+    # guest component that exercises the webauthn-broker WIT boundary end
+    # to end. See docs/wasmtime-embedding-plan.md (planned) and
+    # `crates/webmachine-runtime/src/lib.rs` for the crate-level doc.
+    "crates/webmachine-runtime",
+    # Enumerated explicitly (rather than via a `crates/examples/*` glob)
+    # so an unrelated future example crate can't be silently pulled into
+    # the workspace build.
+    "crates/examples/webauthn-hello-broker",
 ]
 
 [workspace.package]
@@ -28,8 +37,8 @@ repository = "https://github.com/zacharywhitley/v86"
 # (docs/virtiofs-root-coldboot-hang.md:190; docs/wasip3-migration.md:165).
 # Not consumed today — added so any future host crate (webmachine-runtime,
 # webmachine-execd Phase 1+) shares the same major.
-wasmtime           = { version = "45.0.0", default-features = false, features = ["component-model", "async", "cranelift", "cache", "parallel-compilation"] }
-wasmtime-wasi      = { version = "45.0.0", default-features = false, features = ["preview1"] }
+wasmtime           = { version = "45.0.0", default-features = false, features = ["component-model", "async", "cranelift", "cache", "parallel-compilation", "runtime"] }
+wasmtime-wasi      = { version = "45.0.0", default-features = false, features = ["p2"] }
 wasmtime-wasi-http = { version = "45.0.0", default-features = false }
 
 # Guest-side wit-bindgen — unified at 0.54.0 across the workspace. 0.54 is

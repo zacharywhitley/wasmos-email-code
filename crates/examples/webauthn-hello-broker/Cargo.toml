@@ -1,0 +1,21 @@
+[package]
+name = "webauthn-hello-broker"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+description = "Phase 1 pathfinder toy guest — wasip2 component that calls webauthn-broker.assert() so the runtime's host-side stub can prove the WIT boundary end to end."
+
+[[bin]]
+name = "webauthn-hello-broker"
+path = "src/main.rs"
+
+[dependencies]
+# Workspace-pinned wit-bindgen 0.54.0 with `bitflags` for runtime
+# symbols consumed by the generated code (Cleanup::new, etc.).  Also
+# adds the `macros` feature on top of the workspace default because
+# this crate is the only one in the workspace that invokes
+# `wit_bindgen::generate!` directly (v86-component and v86-posix-stub
+# use pre-generated bindings and don't need the proc macro).  This is
+# the same pin every other guest in this workspace uses — no third
+# copy of wit-bindgen gets dragged into Cargo.lock.
+wit-bindgen = { workspace = true, features = ["macros", "realloc"] }

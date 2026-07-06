@@ -1,0 +1,46 @@
+[package]
+name = "webmachine-runtime"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+description = "Embedded wasmtime component runtime for WebMachine cells — Phase 1 pathfinder that proves webauthn-broker host wiring end to end."
+
+[dependencies]
+# Workspace-pinned wasmtime 45.  We layer three features on top of
+# the workspace's feature set:
+#   * `runtime`   — actually EXECUTING components (not just linking
+#                   their metadata) requires it.
+#   * `anyhow`    — enables `impl From<wasmtime::Error> for
+#                   anyhow::Error`; without it, `?` from
+#                   `wasmtime::Result<T>` into `anyhow::Result<T>`
+#                   fails to type-check.
+# The workspace pin was written before there was a real host consumer
+# — Phase 2 will fold these into the workspace pin (paired with the
+# `wasmtime-wasi`-p2-features fix that Phase 1 also had to make).
+wasmtime = { workspace = true, features = ["runtime", "anyhow"] }
+
+# wasmtime-wasi p2 module — the toy guest is a wasip2 Rust std
+# component, so it imports the full wasi:cli/{command,stdio,exit,…}
+# set even though it only ever calls the broker.  The linker MUST
+# satisfy those imports or instantiation traps before `main` runs.
+wasmtime-wasi.workspace = true
+
+anyhow = "1"
+
+# Phase 2 target types — depended on now (unused) so Phase 2 is a
+# rename, not an add-dependency.  See `pub trait StubBroker` in
+# `src/host.rs` for the mirrored sync-of-async intent.
+webmachine-webauthn = { path = "../webmachine-webauthn" }
+
+[dev-dependencies]
+# `assert!` failure messages benefit from anyhow's Context.
+anyhow = "1"
+
+[build-dependencies]
+# `build.rs` shells out to `cargo build --target wasm32-wasip2 -p
+# webauthn-hello-broker` and writes the resulting `.wasm` path into
+# `WEBAUTHN_HELLO_BROKER_WASM`.  Rejected alternatives: committed
+# .wasm blob (goes stale silently, blob-review burden); env-var +
+# #[ignore] like `pty_interactive_repl` (opt-in tests don't fail CI
+# when the wiring rots, unacceptable for a *pathfinder*).
+anyhow = "1"
