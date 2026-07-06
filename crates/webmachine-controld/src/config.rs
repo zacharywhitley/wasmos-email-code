@@ -36,11 +36,17 @@ pub struct WebauthnConfig {
     pub rp_name: String,
     #[serde(default = "default_session_ttl_secs")]
     pub session_ttl_secs: u64,
+    /// UserConsent ceremony timeout (seconds). Time from ConsentPrompt
+    /// dispatch to first ConsentApprove/ConsentReject before the guest sees
+    /// `WebauthnError::Timeout`. Independent of the WS-level heartbeat.
+    #[serde(default = "default_consent_timeout_secs")]
+    pub consent_timeout_secs: u64,
 }
 
 fn default_listen() -> String { "127.0.0.1:9090".into() }
 fn default_rp_name() -> String { "WebMachine".into() }
 fn default_session_ttl_secs() -> u64 { 86_400 }
+fn default_consent_timeout_secs() -> u64 { 60 }
 
 impl Default for ControlConfig {
     fn default() -> Self {

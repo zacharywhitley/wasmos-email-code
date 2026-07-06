@@ -34,6 +34,13 @@ pub type RegChallengeId = String;
 /// Server-side handle for a pending assertion ceremony.
 pub type AuthChallengeId = String;
 
+/// Hook fired when a session is revoked. Registered at startup by whoever
+/// cares (currently the UserConsent WebSocket registry, so live browser
+/// sockets for the revoked session can be closed and pending challenges
+/// drained). Kept as a callback rather than a hard dep so `AuthState` does
+/// not have to know about `ConsentRegistry`.
+pub type RevocationHook = Arc<dyn Fn(SessionId) + Send + Sync>;
+
 /// AuthState is the shared, mutable authentication state on controld.
 pub struct AuthState {
     pub webauthn: Webauthn,
@@ -42,6 +49,9 @@ pub struct AuthState {
     pub credentials: Mutex<HashMap<UserId, Vec<Passkey>>>,
     pub reg_states: Mutex<HashMap<RegChallengeId, PendingRegistration>>,
     pub auth_states: Mutex<HashMap<AuthChallengeId, PendingAuthentication>>,
+    /// Callback fired on `revoke()`; wired at startup so the consent
+    /// registry can close browser sockets for the revoked session.
+    pub revocation_hook: Mutex<Option<RevocationHook>>,
 }
 
 pub struct PendingRegistration {
@@ -73,7 +83,14 @@ impl AuthState {
             credentials: Mutex::new(HashMap::new()),
             reg_states: Mutex::new(HashMap::new()),
             auth_states: Mutex::new(HashMap::new()),
+            revocation_hook: Mutex::new(None),
         }))
+    }
+
+    /// Install (or replace) the revocation hook. Called once at startup from
+    /// `main.rs` after `ConsentRegistry` exists.
+    pub async fn install_revocation_hook(&self, hook: RevocationHook) {
+        *self.revocation_hook.lock().await = Some(hook);
     }
 
     /// Mint a new session for `username` (already authenticated via WebAuthn).
@@ -102,9 +119,19 @@ impl AuthState {
         Some(p.clone())
     }
 
-    /// Explicitly revoke a session.
+    /// Explicitly revoke a session. Fires the revocation hook so the
+    /// consent registry can close live browser sockets and drain pending
+    /// challenges with `WebauthnError::SessionRevoked`.
     pub async fn revoke(&self, token: &str) -> bool {
-        self.sessions.lock().await.remove(&SessionId::new(token)).is_some()
+        let sid = SessionId::new(token);
+        let removed = self.sessions.lock().await.remove(&sid).is_some();
+        if removed {
+            let hook = self.revocation_hook.lock().await.clone();
+            if let Some(hook) = hook {
+                hook(sid);
+            }
+        }
+        removed
     }
 }
 
@@ -178,6 +205,7 @@ mod tests {
             rp_origin: "http://localhost:9090".into(),
             rp_name: "WebMachine dev".into(),
             session_ttl_secs: 60,
+            consent_timeout_secs: 60,
         }
     }
 
@@ -219,6 +247,7 @@ mod tests {
             rp_origin: "not a url at all".into(),
             rp_name: "x".into(),
             session_ttl_secs: 60,
+            consent_timeout_secs: 60,
         };
         assert!(AuthState::build(&bad).is_err());
     }

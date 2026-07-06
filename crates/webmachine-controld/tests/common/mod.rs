@@ -16,6 +16,7 @@ use webmachine_controld::{
     api,
     auth::{self, AuthState},
     config::{ControlConfig, WebauthnConfig},
+    consent_ws::ConsentRegistry,
     placement::PlacementController,
     ControlState,
 };
@@ -35,6 +36,7 @@ pub fn build_control_state_with_auth(
         rp_origin: rp_origin.into(),
         rp_name: "WebMachine test".into(),
         session_ttl_secs,
+        consent_timeout_secs: 60,
     };
     let auth = AuthState::build(&webauthn_cfg).expect("AuthState::build");
     let cfg = ControlConfig {
@@ -51,6 +53,7 @@ pub fn build_control_state_with_auth(
         placement: Arc::new(Mutex::new(PlacementController::new())),
         signing_key: Arc::new(signing_key),
         auth: Some(auth.clone()),
+        consent: ConsentRegistry::new(60),
     };
     (state, auth)
 }
@@ -71,6 +74,7 @@ pub fn build_control_state_no_auth() -> ControlState {
         placement: Arc::new(Mutex::new(PlacementController::new())),
         signing_key: Arc::new(signing_key),
         auth: None,
+        consent: ConsentRegistry::new(60),
     }
 }
 

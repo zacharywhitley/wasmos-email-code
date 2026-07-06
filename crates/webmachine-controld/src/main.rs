@@ -9,7 +9,7 @@ use clap::Parser;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-use webmachine_controld::{admission, api, auth, config, placement, ControlState};
+use webmachine_controld::{admission, api, auth, config, consent_ws, placement, ControlState};
 
 #[derive(Parser)]
 #[command(name = "webmachine-controld", about = "WebMachine control plane")]
@@ -61,12 +61,32 @@ async fn main() {
                     None
                 }
             };
+
+            let consent_timeout_secs = config
+                .webauthn
+                .as_ref()
+                .map(|c| c.consent_timeout_secs)
+                .unwrap_or(60);
+            let consent = consent_ws::ConsentRegistry::new(consent_timeout_secs);
+
+            if let Some(auth) = &auth {
+                let consent_hook = consent.clone();
+                auth.install_revocation_hook(std::sync::Arc::new(move |sid| {
+                    let c = consent_hook.clone();
+                    tokio::spawn(async move {
+                        c.on_session_revoked(&sid).await;
+                    });
+                }))
+                .await;
+            }
+
             let state = ControlState {
                 config: config.clone(),
                 admission: Arc::new(Mutex::new(admission::AdmissionController::new())),
                 placement: Arc::new(Mutex::new(placement::PlacementController::new())),
                 signing_key: Arc::new(signing_key),
                 auth,
+                consent,
             };
 
             let app = api::router(state);

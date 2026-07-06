@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use webauthn_rs::prelude::*;
 
 use crate::auth::{now_ms, AuthState, AuthedPrincipal, PendingAuthentication, PendingRegistration};
+use crate::consent_ws;
 use crate::ControlState;
 use webmachine_types::admission::StartRequest;
 use webmachine_types::execution::HostCapacity;
@@ -23,6 +24,8 @@ pub fn router(state: ControlState) -> Router {
         .route("/v1/auth/register/finish", post(auth_register_finish))
         .route("/v1/auth/assert/begin", post(auth_assert_begin))
         .route("/v1/auth/assert/finish", post(auth_assert_finish))
+        .route("/v1/consent/ws", get(consent_ws::consent_ws_upgrade))
+        .route("/v1/consent/status", get(consent_status))
         .route("/health", get(health))
         .layer(cors)
         .with_state(state)
@@ -269,4 +272,20 @@ async fn update_capacity(
 
 async fn health() -> Json<Value> {
     Json(json!({"status": "ok", "role": "controld"}))
+}
+
+/// Diagnostic — live tab count and pending-challenge count for the caller's
+/// session. Frontend uses it to show a "consent bridge disconnected" banner.
+async fn consent_status(
+    State(state): State<ControlState>,
+    AuthedPrincipal(principal): AuthedPrincipal,
+) -> Json<Value> {
+    let (live_tabs, pending) = state.consent.status_for(&principal.session_id).await;
+    Json(json!({
+        "session_id_short": principal.session_id.as_str().chars().take(8).collect::<String>(),
+        "live_tabs": live_tabs,
+        "pending_challenges": pending,
+        "heartbeat_secs": consent_ws::HEARTBEAT_SECS,
+        "default_timeout_secs": state.consent.default_timeout_secs,
+    }))
 }

@@ -17,8 +17,9 @@ toml = "0.8"
 blake3 = "1.8"
 sha2 = "0.10"
 tokio = { version = "1", features = ["full"] }
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["cors"] }
+futures-util = "0.3"
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tracing = "0.1"
@@ -34,3 +35,4 @@ url = "2"
 axum-test = "17"
 tempfile = "3"
 webauthn-authenticator-rs = { version = "0.5", features = ["softpasskey"] }
+tokio = { version = "1", features = ["full", "test-util", "macros"] }

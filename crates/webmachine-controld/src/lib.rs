@@ -9,6 +9,7 @@ pub mod admission;
 pub mod api;
 pub mod auth;
 pub mod config;
+pub mod consent_ws;
 pub mod placement;
 pub mod webauthn_broker;
 
@@ -29,4 +30,5 @@ pub struct ControlState {
     /// WebAuthn state; `None` means auth is disabled (dev mode) and every
     /// gated route yields a synthetic `dev` principal.
     pub auth: Option<Arc<auth::AuthState>>,
+    pub consent: Arc<consent_ws::ConsentRegistry>,
 }
