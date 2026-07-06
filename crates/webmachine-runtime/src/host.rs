@@ -29,6 +29,8 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use webmachine_webauthn::HostWebauthnBroker;
 use webmachine_webauthn::broker::{AssertRequest, WebauthnError};
 
+use crate::limits::CellResourceLimits;
+
 // pathfinder.wit lives at `wit/pathfinder/` and its webauthn-broker
 // dep is symlinked in under `deps/`.  The path is resolved relative
 // to this crate's Cargo.toml.  We point at the subdirectory (not the
@@ -80,12 +82,22 @@ pub struct HostCtx {
     pub machine_id: String,
     pub caller_session_id: Option<String>,
     pub now_ms: NowMs,
+    /// Per-Store resource caps.  `Runtime::run_batch` attaches this
+    /// to the store via `store.limiter(|ctx| &mut ctx.limits)` so
+    /// wasmtime enforces `memory.grow` / `table.grow` caps at every
+    /// attempt.  Kept `pub` so external embedders that build their
+    /// own Store shapes can read/mutate it.
+    pub limits: CellResourceLimits,
 }
 
 impl HostCtx {
     /// Convenience constructor.  Callers who need finer control over
     /// the `WasiCtxBuilder` (stdio pipes, env vars) build it
     /// themselves and stuff the fields directly.
+    ///
+    /// `limits` defaults to [`CellResourceLimits::defaults`] — the
+    /// caller can mutate `HostCtx.limits` before handing the ctx to
+    /// `Store::new` if a per-cell override is needed.
     pub fn new(
         wasi: WasiCtx,
         webauthn: Arc<dyn HostWebauthnBroker>,
@@ -100,6 +112,7 @@ impl HostCtx {
             machine_id: machine_id.into(),
             caller_session_id,
             now_ms,
+            limits: CellResourceLimits::defaults(),
         }
     }
 }

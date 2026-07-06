@@ -41,10 +41,12 @@
 
 mod engine;
 mod host;
+mod limits;
 mod pty_stream;
 mod runtime;
 
 pub use host::{HostCtx, NowMs, wit};
+pub use limits::CellResourceLimits;
 pub use pty_stream::{PtyStderr, PtyStdin, PtyStdout};
 pub use runtime::{BatchInvocation, CapturedRun, Runtime};
 

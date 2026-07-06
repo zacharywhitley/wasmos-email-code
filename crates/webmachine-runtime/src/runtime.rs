@@ -37,6 +37,7 @@ use webmachine_webauthn::HostWebauthnBroker;
 
 use crate::engine::build_engine;
 use crate::host::{HostCtx, NowMs, add_to_linker};
+use crate::limits::CellResourceLimits;
 
 /// Stdio + exit-code capture from a completed `run_batch` call.
 pub struct CapturedRun {
@@ -66,6 +67,13 @@ pub struct BatchInvocation {
     /// Injected clock.  If `None`, `Runtime` supplies
     /// `SystemTime::now()`.
     pub now_ms: Option<NowMs>,
+    /// Per-cell resource caps.  If `None`,
+    /// [`CellResourceLimits::defaults`] is used.
+    ///
+    /// Stage 3's execd derives this per cell from
+    /// `ExecutionRequest.resource_limits.memory_bytes` (clamped by
+    /// operator ceiling).
+    pub resource_limits: Option<CellResourceLimits>,
 }
 
 impl BatchInvocation {
@@ -76,6 +84,7 @@ impl BatchInvocation {
             caller_session_id: None,
             env: Vec::new(),
             now_ms: None,
+            resource_limits: None,
         }
     }
 
@@ -91,6 +100,13 @@ impl BatchInvocation {
 
     pub fn with_now_ms(mut self, now_ms: NowMs) -> Self {
         self.now_ms = Some(now_ms);
+        self
+    }
+
+    /// Override the per-cell resource caps.  See
+    /// [`CellResourceLimits`] for the field-by-field defaults.
+    pub fn with_resource_limits(mut self, limits: CellResourceLimits) -> Self {
+        self.resource_limits = Some(limits);
         self
     }
 }
@@ -145,17 +161,28 @@ impl Runtime {
 
         let now_ms: NowMs = call.now_ms.unwrap_or_else(default_now_ms);
 
-        let ctx = HostCtx::new(
+        let mut ctx = HostCtx::new(
             wasi,
             call.broker,
             call.machine_id,
             call.caller_session_id,
             now_ms,
         );
+        if let Some(limits) = call.resource_limits {
+            ctx.limits = limits;
+        }
         let mut store = Store::new(&self.engine, ctx);
-        // Phase 3 wires the epoch-bumper thread + a per-cell
-        // deadline policy; Phase 2 disables interruption by
-        // pushing the deadline out of reach.
+
+        // Attach the per-cell resource limiter so `memory.grow` /
+        // `table.grow` beyond the cap return -1 to the guest instead
+        // of unbounded host allocation.  Stage 3 (execd) derives the
+        // caps from ExecConfig + per-request overrides; the runtime
+        // just enforces whatever the caller set.
+        store.limiter(|ctx: &mut HostCtx| &mut ctx.limits as &mut dyn wasmtime::ResourceLimiter);
+
+        // Phase 3's epoch bumper is wired in a follow-up commit; for
+        // now the Phase 2 shape (u64::MAX deadline = no interruption)
+        // is preserved verbatim.
         store.set_epoch_deadline(u64::MAX);
 
         // `wasmtime::Error` deliberately does NOT implement
