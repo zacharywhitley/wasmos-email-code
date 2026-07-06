@@ -5,9 +5,12 @@
 
 use clap::Parser;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use webmachine_execd::{api, cache, cell, config, ExecState};
+use webmachine_runtime::start_epoch_bumper;
 
 #[derive(Parser)]
 #[command(name = "webmachine-execd", about = "WebMachine execution host")]
@@ -43,11 +46,33 @@ async fn main() {
             let cache = Arc::new(cache::ArtifactCache::new(
                 std::path::PathBuf::from(&config.data_dir).join("cache"),
             ));
-            let cell_manager = Arc::new(Mutex::new(cell::CellManager::new(
-                config.clone(),
-                cache.clone(),
-            )));
+            let manager = cell::CellManager::new(config.clone(), cache.clone());
 
+            // Phase 3 Stage 3 — start the shared epoch-bumper task.
+            // ONE bumper per execd, holds a wasmtime::EngineWeak so it
+            // exits on either shutdown-token cancel OR the last Engine
+            // strong ref being dropped.  See webmachine_runtime::epoch
+            // for the lifecycle contract.  We hold the JoinHandle in
+            // the async main scope so a graceful ctrl-c (Phase 4 will
+            // wire signal handling) can .cancel() the token and .await
+            // the handle before exiting.
+            let shutdown = CancellationToken::new();
+            let epoch_handle = if let Some(runtime) = manager.runtime() {
+                let tick = Duration::from_millis(config.execution.epoch_tick_ms);
+                let engine = runtime.engine().clone();
+                tracing::info!(
+                    tick_ms = config.execution.epoch_tick_ms,
+                    "starting shared epoch bumper",
+                );
+                Some(start_epoch_bumper(engine, tick, shutdown.clone()))
+            } else {
+                tracing::warn!(
+                    "embedded runtime unavailable; skipping epoch bumper (all cells will fall back to subprocess mode)"
+                );
+                None
+            };
+
+            let cell_manager = Arc::new(Mutex::new(manager));
             let state = ExecState { config: config.clone(), cell_manager, cache };
 
             // Register with controld if configured
@@ -69,6 +94,17 @@ async fn main() {
                 .expect("cannot bind");
             tracing::info!("execd listening on {}", config.listen);
             axum::serve(listener, app).await.expect("server error");
+
+            // Graceful shutdown — cancel the epoch bumper token and
+            // await the JoinHandle so the ticker task exits before we
+            // return from main.  Unreachable in practice today (axum
+            // serves forever), but wires the plumbing so a future
+            // signal handler on `axum::serve(..).with_graceful_shutdown(..)`
+            // has an obvious integration point.
+            shutdown.cancel();
+            if let Some(handle) = epoch_handle {
+                let _ = handle.await;
+            }
         }
         Commands::Status => {
             let url = format!("http://{}/health", config.listen);

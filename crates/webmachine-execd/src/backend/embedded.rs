@@ -542,6 +542,41 @@ impl CellBackend for EmbeddedBackend {
     fn stop_reason(&self) -> Option<StopReason> {
         self.stop_reason.lock().clone()
     }
+
+    fn debug_info(&self, backtrace: bool) -> serde_json::Value {
+        let elapsed_ms = self.elapsed().map(|d| d.as_millis() as u64);
+        let limits = self.resource_limits_snapshot();
+        let reason = self.stop_reason.lock().clone();
+        // Best-effort backtrace: for Trap or HostError we already
+        // captured the anyhow debug-format in the reason detail.  For
+        // a live cell we don't have one.  Phase 4 will plumb the raw
+        // `wasmtime::WasmBacktrace` through if it becomes actionable.
+        let backtrace_detail = if backtrace {
+            match &reason {
+                Some(StopReason::Trap(d)) | Some(StopReason::HostError(d)) => {
+                    Some(d.clone())
+                }
+                Some(StopReason::Panic(d)) => Some(format!("panic: {}", d)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        serde_json::json!({
+            "backend": "embedded",
+            "elapsed_ms": elapsed_ms,
+            "exit_code": self.exit_code,
+            "stop_reason": reason,
+            "resource_limits": limits.map(|l| serde_json::json!({
+                "memory_size_bytes": l.memory_size,
+                "table_elements": l.table_elements,
+                "instances": l.instances,
+                "tables": l.tables,
+                "memories": l.memories,
+            })),
+            "backtrace": backtrace_detail,
+        })
+    }
 }
 
 /// Drive a JoinHandle that is already `is_finished()` to its exit

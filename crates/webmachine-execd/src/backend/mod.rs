@@ -106,4 +106,23 @@ pub trait CellBackend: Send + Sync {
     /// on `get()` / `list()` so the axum surface serves it without
     /// hitting the backend on every request.
     fn stop_reason(&self) -> Option<StopReason>;
+
+    /// Backend-specific structured metadata for the debug endpoint.
+    ///
+    /// Returns a serde_json::Value with whatever the backend can
+    /// cheaply expose without probing wasm-internal state:
+    ///
+    /// * SubprocessBackend: runtime_id, pid, interactive flag.
+    /// * EmbeddedBackend: runtime_id, elapsed_ms since start,
+    ///   resource_limits (memory cap, table cap), stop_reason if
+    ///   terminated.
+    ///
+    /// The `backtrace` query parameter is a hint for the caller — if
+    /// `true`, the backend SHOULD include the formatted trap backtrace
+    /// if it has one.  In Phase 3 wasmtime backtraces are not
+    /// captured at trap time (they live in the trap's error chain,
+    /// which we discard by design after formatting).  A best-effort
+    /// value is included when possible; Phase 4 will plumb the raw
+    /// wasmtime::WasmBacktrace through.
+    fn debug_info(&self, backtrace: bool) -> serde_json::Value;
 }

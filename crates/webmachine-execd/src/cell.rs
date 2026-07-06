@@ -645,6 +645,32 @@ impl CellManager {
         self.panic_tracker.clone()
     }
 
+    /// Debug-endpoint payload for a cell.  Composes CellInfo (with
+    /// stop_reason mirrored in) + backend-specific metadata from
+    /// [`CellBackend::debug_info`].
+    ///
+    /// `backtrace` — the query-param flag; forwarded to the backend
+    /// so it can include a formatted trap backtrace if it has one.
+    ///
+    /// See phase3-isolation-design "audit_and_forensics" (3).
+    pub fn debug(&self, cell_id: &str, backtrace: bool) -> Option<serde_json::Value> {
+        let cell = self.cells.get(cell_id)?;
+        let mut info = cell.info.clone();
+        if info.state == CellState::Running {
+            info.uptime_secs = Some(cell.started_at.elapsed().as_secs());
+        }
+        if let Some(reason) = cell.backend.stop_reason() {
+            info.stop_reason = Some(reason);
+        }
+        let backend = cell.backend.debug_info(backtrace);
+        Some(serde_json::json!({
+            "cell": info,
+            "interactive": cell.interactive,
+            "caller_session_id": cell.caller_session_id,
+            "backend_detail": backend,
+        }))
+    }
+
     /// Report host capacity to controld.
     pub fn capacity(&self) -> HostCapacity {
         HostCapacity {

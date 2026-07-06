@@ -337,6 +337,18 @@ impl CellBackend for SubprocessBackend {
     fn stop_reason(&self) -> Option<StopReason> {
         self.stop_reason.clone()
     }
+
+    fn debug_info(&self, _backtrace: bool) -> serde_json::Value {
+        let pid = self.child.as_ref().and_then(|c| c.id()).unwrap_or(0);
+        serde_json::json!({
+            "backend": "subprocess",
+            "runtime": self.config.runtime,
+            "pid": pid,
+            "interactive": self.interactive,
+            "exit_code": self.exit_code,
+            "stop_reason": self.stop_reason,
+        })
+    }
 }
 
 /// Copy a piped child stream (batch mode) into the shared output

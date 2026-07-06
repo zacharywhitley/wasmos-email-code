@@ -20,7 +20,7 @@ use webmachine_types::execution::ExecutionRequest;
 pub fn router(state: ExecState) -> Router {
     let cors = CorsLayer::permissive();
 
-    Router::new()
+    let mut router = Router::new()
         .route("/v1/cells/prepare", post(prepare_cell))
         .route("/v1/cells/{id}/start", post(start_cell))
         .route("/v1/cells/{id}/stop", post(stop_cell))
@@ -33,9 +33,18 @@ pub fn router(state: ExecState) -> Router {
         .route("/v1/cells/{id}/output", get(cell_output))
         .route("/v1/cells", get(list_cells))
         .route("/v1/capacity", get(capacity))
-        .route("/health", get(health))
-        .layer(cors)
-        .with_state(state)
+        .route("/health", get(health));
+
+    // Phase 3 Stage 3 — opt-in debug endpoint.  Config-gated: iff
+    // `execution.debug_endpoint == true` the route is registered.
+    // Otherwise the axum surface has no such route (404).  This
+    // matches the "off by default in prod" contract from
+    // phase3-isolation-design "operator_facing_config".
+    if state.config.execution.debug_endpoint {
+        router = router.route("/v1/cells/{id}/debug", get(cell_debug));
+    }
+
+    router.layer(cors).with_state(state)
 }
 
 async fn prepare_cell(
@@ -168,4 +177,58 @@ async fn capacity(State(state): State<ExecState>) -> Json<Value> {
 
 async fn health() -> Json<Value> {
     Json(json!({"status": "ok", "role": "execd"}))
+}
+
+#[derive(Deserialize, Default)]
+struct DebugQuery {
+    /// Include a formatted trap backtrace if the cell has one.  Passed
+    /// through to [`crate::backend::CellBackend::debug_info`].  Falls
+    /// back to `false` if absent.
+    #[serde(default)]
+    backtrace: u8,
+}
+
+/// GET /v1/cells/{id}/debug — Phase 3 Stage 3 debug endpoint.
+///
+/// Config-gated: registered iff
+/// `ExecConfig.execution.debug_endpoint == true`.  Authenticated via
+/// the existing `execd_auth_token` — the shared bearer secret the
+/// controld ↔ execd control plane already uses.  No separate operator
+/// token (see phase3-isolation-design "operator_facing_config").
+///
+/// Behavior:
+///
+/// * Missing / mismatched `Authorization: Bearer <token>` header when
+///   `execd_auth_token` is set → 401.
+/// * Unknown cell → 404.
+/// * Otherwise: JSON body composed from CellInfo (with `stop_reason`
+///   mirrored in) plus backend-specific fields from
+///   `CellBackend::debug_info(?backtrace=1)`.
+async fn cell_debug(
+    State(state): State<ExecState>,
+    Path(id): Path<String>,
+    Query(q): Query<DebugQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    // Auth gate: when execd_auth_token is set, require it as the
+    // Bearer token.  Absent-token config means auth is off (dev mode).
+    if let Some(expected) = state.config.execd_auth_token.as_deref() {
+        let ok = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(|t| t == expected)
+            .unwrap_or(false);
+        if !ok {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": "missing or invalid Authorization Bearer token"})),
+            ));
+        }
+    }
+    let backtrace = q.backtrace != 0;
+    let mgr = state.cell_manager.lock().await;
+    mgr.debug(&id, backtrace)
+        .map(Json)
+        .ok_or((StatusCode::NOT_FOUND, Json(json!({"error": "cell not found"}))))
 }
