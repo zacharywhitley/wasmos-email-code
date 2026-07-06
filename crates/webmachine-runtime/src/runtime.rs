@@ -74,6 +74,15 @@ pub struct BatchInvocation {
     /// `ExecutionRequest.resource_limits.memory_bytes` (clamped by
     /// operator ceiling).
     pub resource_limits: Option<CellResourceLimits>,
+    /// Epoch-deadline budget, in ticks of the shared epoch bumper
+    /// (see [`crate::start_epoch_bumper`]).  When `Some(n)`, the
+    /// store is configured with
+    /// `set_epoch_deadline(n)` +
+    /// `epoch_deadline_async_yield_and_update(1)` — a compute-bound
+    /// guest yields to tokio every bumper tick, peer cells get CPU,
+    /// and the deadline still bounds total runtime.  When `None`,
+    /// the Phase 2 u64::MAX shape is preserved (no interruption).
+    pub deadline_ticks: Option<u64>,
 }
 
 impl BatchInvocation {
@@ -85,6 +94,7 @@ impl BatchInvocation {
             env: Vec::new(),
             now_ms: None,
             resource_limits: None,
+            deadline_ticks: None,
         }
     }
 
@@ -107,6 +117,14 @@ impl BatchInvocation {
     /// [`CellResourceLimits`] for the field-by-field defaults.
     pub fn with_resource_limits(mut self, limits: CellResourceLimits) -> Self {
         self.resource_limits = Some(limits);
+        self
+    }
+
+    /// Set the epoch-deadline budget in bumper ticks.  Passing `0`
+    /// would make wasmtime trap immediately on first check, so
+    /// callers usually want `>=1`.
+    pub fn with_deadline_ticks(mut self, ticks: u64) -> Self {
+        self.deadline_ticks = Some(ticks);
         self
     }
 }
@@ -180,10 +198,31 @@ impl Runtime {
         // just enforces whatever the caller set.
         store.limiter(|ctx: &mut HostCtx| &mut ctx.limits as &mut dyn wasmtime::ResourceLimiter);
 
-        // Phase 3's epoch bumper is wired in a follow-up commit; for
-        // now the Phase 2 shape (u64::MAX deadline = no interruption)
-        // is preserved verbatim.
-        store.set_epoch_deadline(u64::MAX);
+        // Configure epoch behaviour.  Without a deadline, the Phase
+        // 2 shape (u64::MAX = no interruption) is preserved; with
+        // one, we opt into cooperative time-slicing via the shared
+        // epoch bumper.
+        match call.deadline_ticks {
+            None => {
+                // No interruption.  If a shared epoch bumper is
+                // running on the same engine, this store simply
+                // never checks in with it.
+                store.set_epoch_deadline(u64::MAX);
+            }
+            Some(ticks) => {
+                // Cooperative time-slicing.
+                // `set_epoch_deadline(ticks)` bounds the total run
+                // to `ticks` bumper ticks.
+                // `epoch_deadline_async_yield_and_update(1)` makes
+                // wasmtime yield to tokio on every 1-tick check-in
+                // and re-arm the deadline for +1 tick — cooperative
+                // multitasking works, peer cells get CPU.  Combined
+                // effect: the guest keeps running with visible
+                // progress until the total tick budget is exhausted.
+                store.set_epoch_deadline(ticks);
+                store.epoch_deadline_async_yield_and_update(1);
+            }
+        }
 
         // `wasmtime::Error` deliberately does NOT implement
         // `std::error::Error` (see the "our hands are tied here"

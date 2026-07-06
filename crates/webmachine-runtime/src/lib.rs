@@ -40,11 +40,13 @@
 //! `run_interactive` is additive.
 
 mod engine;
+mod epoch;
 mod host;
 mod limits;
 mod pty_stream;
 mod runtime;
 
+pub use epoch::start_epoch_bumper;
 pub use host::{HostCtx, NowMs, wit};
 pub use limits::CellResourceLimits;
 pub use pty_stream::{PtyStderr, PtyStdin, PtyStdout};

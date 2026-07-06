@@ -37,8 +37,13 @@ webmachine-webauthn = { path = "../webmachine-webauthn" }
 # the slave-side fd dupped off an openpty(3) pair.  The `fs` feature
 # is the one that pulls `tokio::fs::File`; `io-util` is a soft
 # convenience but keeps the surface honest for the async stream
-# adapters.
-tokio = { version = "1", default-features = false, features = ["rt", "time", "sync", "fs", "io-util"] }
+# adapters.  `macros` is for the epoch-bumper's `select!`.
+tokio = { version = "1", default-features = false, features = ["rt", "time", "sync", "fs", "io-util", "macros"] }
+# `CancellationToken` for the epoch-bumper's cooperative shutdown —
+# execd's `main.rs` will hold the token and cancel it on daemon
+# shutdown so the bumper task exits its `select!` loop cleanly
+# instead of being torn down mid-tick.
+tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
 
 [dev-dependencies]
 # `assert!` failure messages benefit from anyhow's Context.
