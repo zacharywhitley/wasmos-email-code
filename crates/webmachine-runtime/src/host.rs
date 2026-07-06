@@ -1,28 +1,33 @@
-//! Host-side bindgen! macro invocation, the `Host` impl that receives
-//! the guest's `webauthn-broker.assert(..)` call, and the sync
-//! [`StubBroker`] trait Phase 1 tests plug in.
+//! Host-side bindgen! macro invocation, the async `Host` impl that
+//! receives the guest's `webauthn-broker.assert(..)` call, and the
+//! per-store [`HostCtx`] holding the real
+//! [`HostWebauthnBroker`](webmachine_webauthn::HostWebauthnBroker)
+//! that dispatch flows through.
 //!
-//! # Phase 2 delta
+//! # Phase 2 delta from Phase 1
 //!
-//! Phase 2 will:
-//!
-//! 1. Flip the `bindgen!` invocation to `async: true` so the
-//!    generated `Host` trait's methods are `async fn`.
-//! 2. Replace `Arc<dyn StubBroker>` with `Arc<dyn HostWebauthnBroker>`
-//!    (the async trait already defined in
-//!    `webmachine-webauthn::broker`).
-//! 3. Delete `HardcodedStub`.
-//! 4. Move `HostCtx.broker` to the real dispatcher.
-//!
-//! Everything else — `HostCtx` shape, `WasiView` impl, `add_to_linker`
-//! signature — stays as-is.
+//! * `bindgen!` invocation: `imports: { default: async | trappable }`
+//!   — wasmtime 45's syntax for "every imported function is
+//!   trappable AND is generated as `async fn` on the Host trait".
+//!   The old sync stub trait is gone; the generated `Host` trait's
+//!   `assert` is `async fn`.
+//! * `HostCtx::broker` is now `Arc<dyn HostWebauthnBroker>` — the
+//!   real async broker.  Phase 1's `StubBroker` is retired.
+//! * Two new fields on `HostCtx` — `machine_id` and
+//!   `caller_session_id` — that the Host impl uses to OVERWRITE the
+//!   guest-supplied `session_id`/`machine_id` before dispatch.  This
+//!   is the "host-stamped; guest input is ignored" contract from
+//!   wit/webauthn-broker.wit's doc-comments.
+//! * `now_ms` — injected clock closure so tests can pin
+//!   `issued_at_ms`.  Prod uses `SystemTime::now()`.
 
 use std::sync::Arc;
 
 use wasmtime::component::{Linker, ResourceTable};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
-use webmachine_webauthn::broker::{AssertRequest, DelegatedAssertion, WebauthnError};
+use webmachine_webauthn::HostWebauthnBroker;
+use webmachine_webauthn::broker::{AssertRequest, WebauthnError};
 
 // pathfinder.wit lives at `wit/pathfinder/` and its webauthn-broker
 // dep is symlinked in under `deps/`.  The path is resolved relative
@@ -31,63 +36,72 @@ use webmachine_webauthn::broker::{AssertRequest, DelegatedAssertion, WebauthnErr
 // single package — see wit/pathfinder/pathfinder.wit for the full
 // rationale.
 //
-// `imports: { default: trappable }` makes every imported function
-// return `wasmtime::Result<Result<T, E>>` — the outer `Result` is the
-// trap/error channel, the inner is the WIT `result<T, E>`.  Phase 1's
-// stub only ever returns Ok, but wiring the trappable path now costs
-// nothing.
+// `imports: { default: async | trappable }`:
+// * `trappable` — every imported function returns
+//   `wasmtime::Result<Result<T, E>>`; the outer Result is the
+//   trap/error channel, the inner is the WIT `result<T, E>`.
+// * `async` — the generated `Host` trait's methods are `async fn`.
+//   This is required because our real broker's
+//   `HostWebauthnBroker::assert` is `async fn` (the UserConsent path
+//   awaits a browser round trip) and we bridge that future
+//   through the wasm boundary without `block_on`.
 wasmtime::component::bindgen!({
     path: "../../wit/pathfinder",
     world: "pathfinder",
-    imports: { default: trappable },
+    imports: { default: async | trappable },
 });
 
 use webmachine::webauthn::webauthn_broker as broker_iface;
 
-/// Sync mirror of `HostWebauthnBroker` — Phase 2 will swap uses of
-/// this trait for `Arc<dyn HostWebauthnBroker>` (async) and flip the
-/// bindgen! macro to `async: true`.
-///
-/// The whole reason this exists as its own trait is so Phase 1 can
-/// keep the entire crate synchronous (no tokio runtime inside
-/// `run_component`) while still exercising the exact same shape of
-/// wiring — Store, Linker, `impl Host for HostCtx`, `Arc<dyn _>` on
-/// the state.  Nothing about `Runtime` changes when Phase 2 lands.
-pub trait StubBroker: Send + Sync {
-    fn assert(&self, req: &AssertRequest) -> Result<DelegatedAssertion, WebauthnError>;
-}
-
-/// Hardcoded Phase-1 stub.  The point of the pathfinder is that the
-/// guest reaches THIS `assert` — no real crypto involved.  The
-/// integration test greps for `credential_id: "hello"` and
-/// `issued_at_ms: 42` on stdout to prove the WIT boundary carried
-/// both a string and a `u64` intact.
-pub struct HardcodedStub;
-
-impl StubBroker for HardcodedStub {
-    fn assert(&self, _req: &AssertRequest) -> Result<DelegatedAssertion, WebauthnError> {
-        Ok(DelegatedAssertion {
-            credential_id: "hello".to_string(),
-            signature: "AAAA".to_string(),
-            // base64url of "{}" — real client-data-json shape, so a
-            // future guest-side assertion-validating test could still
-            // parse it.
-            client_data_json: "e30".to_string(),
-            authenticator_data: "AAAA".to_string(),
-            issued_at_ms: 42,
-        })
-    }
-}
+/// Type alias for the injected clock closure so `HostCtx::new` and
+/// downstream `Runtime::run_batch` signatures don't spell out the
+/// whole trait object every time.  Production callers pass a closure
+/// that reads `SystemTime::now()`; tests pin the return value so the
+/// `issued_at_ms` field is deterministic.
+pub type NowMs = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// Per-store host state.
 ///
-/// `WasiCtx` and `ResourceTable` are the two things `wasmtime-wasi`
-/// requires; `broker` is the Phase-1 stub the `Host` impl below
-/// dispatches into.
+/// * `wasi` + `table` — required by `wasmtime_wasi::WasiView`.
+/// * `webauthn` — the async broker dispatch flows through.  Owning
+///   as `Arc<dyn>` so the same broker (with its ed25519 signing key
+///   + manifest) can be shared across many Store's if the caller
+///   chooses.
+/// * `machine_id` + `caller_session_id` — host-stamped identity that
+///   the Host impl OVERWRITES onto every AssertRequest before
+///   dispatch (guest-supplied values are ignored).
+/// * `now_ms` — injected clock the Host impl passes to
+///   `broker.assert()` as `now_ms`.  Prod supplies SystemTime::now();
+///   tests pin a constant.
 pub struct HostCtx {
     pub wasi: WasiCtx,
     pub table: ResourceTable,
-    pub broker: Arc<dyn StubBroker>,
+    pub webauthn: Arc<dyn HostWebauthnBroker>,
+    pub machine_id: String,
+    pub caller_session_id: Option<String>,
+    pub now_ms: NowMs,
+}
+
+impl HostCtx {
+    /// Convenience constructor.  Callers who need finer control over
+    /// the `WasiCtxBuilder` (stdio pipes, env vars) build it
+    /// themselves and stuff the fields directly.
+    pub fn new(
+        wasi: WasiCtx,
+        webauthn: Arc<dyn HostWebauthnBroker>,
+        machine_id: impl Into<String>,
+        caller_session_id: Option<String>,
+        now_ms: NowMs,
+    ) -> Self {
+        Self {
+            wasi,
+            table: ResourceTable::new(),
+            webauthn,
+            machine_id: machine_id.into(),
+            caller_session_id,
+            now_ms,
+        }
+    }
 }
 
 impl WasiView for HostCtx {
@@ -99,22 +113,37 @@ impl WasiView for HostCtx {
     }
 }
 
+// The async bindgen (imports: { default: async }) generates a Host
+// trait whose methods are `async fn`.  wasmtime 45's macro expansion
+// emits `async fn` directly (not `impl Future` boxes), so we mirror
+// that shape here.  The trait is NOT `#[async_trait]` — the
+// bindgen-generated version uses the modern `async fn in trait` shape.
 impl broker_iface::Host for HostCtx {
-    fn assert(
+    async fn assert(
         &mut self,
         req: broker_iface::AssertRequest,
     ) -> wasmtime::Result<Result<broker_iface::Assertion, broker_iface::BrokerError>> {
-        // WIT `record` -> host struct; dispatch; convert back.  Phase
-        // 2 will keep this shape and just await the async result.
+        // The WIT contract (wit/webauthn-broker.wit) is that
+        // session-id and machine-id are HOST-STAMPED — the guest
+        // cannot impersonate a different session or machine.  We
+        // ignore whatever the guest supplied and overwrite with the
+        // caller-configured values.  A guest test that supplies
+        // `hostile` values relies on this to prove the mechanism.
         let host_req = AssertRequest {
             relying_party: req.relying_party,
             challenge: req.challenge,
             origin: req.origin,
-            session_id: req.session_id,
-            machine_id: req.machine_id,
+            session_id: self.caller_session_id.clone().unwrap_or_default(),
+            machine_id: self.machine_id.clone(),
             purpose: req.purpose,
         };
-        match self.broker.assert(&host_req) {
+        let now = (self.now_ms)();
+        // Clone the Arc so the future is not tied to `&mut self` — the
+        // bindgen-generated fn wants `Send`-able returns and the
+        // broker call itself takes `&self`, so an Arc clone is the
+        // cheapest way to detach from the self borrow.
+        let broker = self.webauthn.clone();
+        match broker.assert(&host_req, now).await {
             Ok(a) => Ok(Ok(broker_iface::Assertion {
                 credential_id: a.credential_id,
                 signature: a.signature,
@@ -126,25 +155,25 @@ impl broker_iface::Host for HostCtx {
         }
     }
 
-    fn list_credentials(
+    async fn list_credentials(
         &mut self,
         _session_id: String,
     ) -> wasmtime::Result<Vec<broker_iface::CredentialSummary>> {
-        // Phase 1 only exists to exercise `assert`.  Returning the
-        // empty list is the honest answer (no credentials registered
-        // against this stub) and satisfies the WIT contract.
+        // Phase 2 doesn't need list-credentials for the pathfinder;
+        // returning the empty list is the honest answer against the
+        // current broker (it doesn't index credentials by session).
+        // Wiring the async signature costs nothing.
         Ok(vec![])
     }
 }
 
 /// Best-effort mapping from the rich `WebauthnError` (which carries
 /// extra detail strings) to the enum-only WIT `broker-error`.
-/// Phase 1 only ever hits `broker_error` in the sync-stub path, but
-/// wiring the mapping up front means Phase 2 diff-only replaces the
-/// broker impl without touching this file.
 fn map_webauthn_error(e: &WebauthnError) -> broker_iface::BrokerError {
     match e {
-        WebauthnError::RelyingPartyNotAllowed { .. } => broker_iface::BrokerError::RelyingPartyNotAllowed,
+        WebauthnError::RelyingPartyNotAllowed { .. } => {
+            broker_iface::BrokerError::RelyingPartyNotAllowed
+        }
         WebauthnError::NoCredential { .. } => broker_iface::BrokerError::NoCredential,
         WebauthnError::NoLiveBrowser => broker_iface::BrokerError::NoLiveBrowser,
         WebauthnError::UserDeclined => broker_iface::BrokerError::UserDeclined,
@@ -154,16 +183,16 @@ fn map_webauthn_error(e: &WebauthnError) -> broker_iface::BrokerError {
     }
 }
 
-/// Wire WASIp2 + the pathfinder broker interface into `linker`.
+/// Wire WASIp2 (async) + the pathfinder broker interface into `linker`.
 /// Called once at `Runtime::new` time and reused across every
-/// `run_component` invocation.
+/// `run_batch` invocation.
 pub(crate) fn add_to_linker(linker: &mut Linker<HostCtx>) -> anyhow::Result<()> {
-    // Sync bindings — Phase 1 doesn't need a tokio reactor at
-    // instantiation time.  `add_to_linker_sync` uses a per-store
-    // block_on internally for the wasip2 interfaces that *do* need to
-    // await (streams, tcp), which is fine because the toy guest
-    // never actually calls them.
-    wasmtime_wasi::p2::add_to_linker_sync(linker)?;
+    // Async bindings — the engine has async execution enabled (see
+    // engine.rs) and every wasip2 interface goes through
+    // wasmtime-wasi's async surface.  `add_to_linker_async` covers
+    // the full wasi:cli/{command,stdio,exit,filesystem,clocks,…} set
+    // that a wasip2 std guest imports.
+    wasmtime_wasi::p2::add_to_linker_async(linker)?;
     broker_iface::add_to_linker::<HostCtx, HasHost>(linker, |ctx: &mut HostCtx| ctx)?;
     Ok(())
 }
@@ -175,4 +204,14 @@ struct HasHost;
 
 impl wasmtime::component::HasData for HasHost {
     type Data<'a> = &'a mut HostCtx;
+}
+
+/// Re-exports of the bindgen-generated WIT types so downstream
+/// callers (Phase 3's execd `EmbeddedRuntime`) have ONE canonical
+/// shape.  Deliberately re-exported from the crate root via
+/// `pub use runtime::wit`.
+pub mod wit {
+    pub use super::broker_iface::{
+        Assertion, AssertRequest, BrokerError, CredentialSummary,
+    };
 }

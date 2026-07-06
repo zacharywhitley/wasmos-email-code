@@ -3,7 +3,7 @@ name = "webmachine-runtime"
 version.workspace = true
 edition = "2021"
 license.workspace = true
-description = "Embedded wasmtime component runtime for WebMachine cells — Phase 1 pathfinder that proves webauthn-broker host wiring end to end."
+description = "Embedded wasmtime component runtime for WebMachine cells — Phase 2 async host + real MachineWebauthnBroker."
 
 [dependencies]
 # Workspace-pinned wasmtime 45.  We layer three features on top of
@@ -14,27 +14,45 @@ description = "Embedded wasmtime component runtime for WebMachine cells — Phas
 #                   anyhow::Error`; without it, `?` from
 #                   `wasmtime::Result<T>` into `anyhow::Result<T>`
 #                   fails to type-check.
-# The workspace pin was written before there was a real host consumer
-# — Phase 2 will fold these into the workspace pin (paired with the
-# `wasmtime-wasi`-p2-features fix that Phase 1 also had to make).
+# `async` is already in the workspace feature set.
 wasmtime = { workspace = true, features = ["runtime", "anyhow"] }
 
-# wasmtime-wasi p2 module — the toy guest is a wasip2 Rust std
-# component, so it imports the full wasi:cli/{command,stdio,exit,…}
+# wasmtime-wasi p2 (async) module — the toy guest is a wasip2 Rust
+# std component, so it imports the full wasi:cli/{command,stdio,exit,…}
 # set even though it only ever calls the broker.  The linker MUST
 # satisfy those imports or instantiation traps before `main` runs.
+# `add_to_linker_async` from this crate does that in one call.
 wasmtime-wasi.workspace = true
 
 anyhow = "1"
 
-# Phase 2 target types — depended on now (unused) so Phase 2 is a
-# rename, not an add-dependency.  See `pub trait StubBroker` in
-# `src/host.rs` for the mirrored sync-of-async intent.
+# Real async broker + DeviceKey signer + UserConsent client trait.
+# Phase 2 dispatches through the Host impl on `HostCtx` into an
+# `Arc<dyn HostWebauthnBroker>` supplied by the caller — usually a
+# `MachineWebauthnBroker::new(manifest, device_key, user_consent)`.
 webmachine-webauthn = { path = "../webmachine-webauthn" }
 
 [dev-dependencies]
 # `assert!` failure messages benefit from anyhow's Context.
 anyhow = "1"
+# Async test harness.  `flavor = "multi_thread"` proves the Send
+# bounds on host futures.
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync"] }
+# Per-test DeviceKey store root.
+tempfile = "3"
+# The signature-verifies-through-wasm test rebuilds the signed bytes
+# from `authenticator_data || SHA-256(client_data_json)` and calls
+# ed25519_dalek::Verifier — same recipe as the broker's unit test.
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+sha2 = "0.10"
+base64 = "0.22"
+# Test broker impls need to build capability manifests directly.
+webmachine-types = { path = "../webmachine-types" }
+# `async_trait` for the test-only fake broker traits.
+async-trait = "0.1"
+# For the two-concurrent-calls test that spawns clones of the
+# generated wasm bytes.
+futures = "0.3"
 
 [build-dependencies]
 # `build.rs` shells out to `cargo build --target wasm32-wasip2 -p
