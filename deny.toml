@@ -1,0 +1,174 @@
+# cargo-deny — workspace supply-chain freeze policy (primary gate).
+#
+# Consumed by `scripts/supply-chain.sh` and CI.  See
+# `docs/wasmtime-supply-chain.md` for the full policy and 30-day SLO.
+#
+# Four checks are enabled:
+#   advisories  — RustSec DB, mirrors `.cargo/audit.toml`.
+#   bans        — enforces the workspace wasmtime major-version pin.
+#   licenses    — permissive-only allowlist (non-blocking today —
+#                 workspace-internal crates need a follow-up hygiene
+#                 pass to declare `license.workspace = true`).
+#   sources     — crates.io only.
+
+# Scan every non-test target that matters for what we ship: native
+# host tools (darwin + linux, x86_64 + aarch64) plus the two guest
+# targets the workspace builds today.  Anything outside this list is
+# elided from the graph, so target-specific advisories on e.g. Windows
+# forks won't false-positive.
+[graph]
+targets = [
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "wasm32-wasip1",
+    "wasm32-wasip2",
+]
+all-features = false
+no-default-features = false
+
+# ---------------------------------------------------------------
+# Advisories — mirrors .cargo/audit.toml, but authoritative.
+# ---------------------------------------------------------------
+[advisories]
+# Leave `db-path` unset — cargo-deny resolves the default
+# `$CARGO_HOME/advisory-dbs` correctly.  A literal `~/...` here would
+# be treated as a relative path (no tilde expansion) and clone the DB
+# into a `./~/` directory next to the lockfile.
+db-urls = ["https://github.com/RustSec/advisory-db"]
+yanked = "deny"
+version = 2
+# `all` matches cargo-audit's behaviour: any unmaintained crate
+# anywhere in the graph counts.  Default of `workspace` would silently
+# swallow transitive unmaintained warnings (see e.g. the instant +
+# proc-macro-error2 entries below).
+unmaintained = "all"
+
+# See .cargo/audit.toml for the same list with per-entry rationale
+# and expiration dates.  Kept in sync by hand; the supply-chain
+# script warns if they drift.  Advisories that no longer match a
+# crate in the graph are downgraded to a warning — they stay until
+# the crate is dropped, then the entry is removed in the same PR.
+ignore = [
+    { id = "RUSTSEC-2024-0384", reason = "unmaintained `instant` via wstd 0.6 -> futures-lite -> fastrand 1.x; guest-side only. expires: 2026-10-06" },
+    { id = "RUSTSEC-2026-0173", reason = "unmaintained `proc-macro-error2` via smoltcp 0.13 -> defmt-macros; build-time proc-macro only. expires: 2026-10-06" },
+]
+
+# ---------------------------------------------------------------
+# Bans — enforce the workspace wasmtime major-version pin.
+# ---------------------------------------------------------------
+#
+# The workspace pins `wasmtime = "45.0.0"` (see the
+# [workspace.dependencies] block in Cargo.toml).  These rules make that
+# pin load-bearing: any Cargo.lock that resolves wasmtime outside 45.x
+# fails CI.  Duplicate resolution (two majors of the same crate) is
+# still a `warn` at the top level; the wasmtime family below escalates
+# to `deny` via explicit version bounds.
+[bans]
+multiple-versions = "warn"
+# Path-only wildcards (workspace-internal deps like
+# `wireguard-core = { path = "..." }` implicitly `version = "*"`) are
+# workspace-internal by construction — downgrade to a warning so they
+# don't mask the more interesting checks.  crates.io publishes still
+# reject wildcards on their own.
+wildcards = "warn"
+allow-wildcard-paths = true
+highlight = "all"
+
+# Deny wasmtime outside the workspace-pinned 45.x range.  Bumping to
+# 46 is a single-commit change: bump Cargo.toml, cargo update, then
+# widen these ranges here in the same PR.
+[[bans.deny]]
+crate = "wasmtime:<45"
+[[bans.deny]]
+crate = "wasmtime:>=46"
+[[bans.deny]]
+crate = "wasmtime-wasi:<45"
+[[bans.deny]]
+crate = "wasmtime-wasi:>=46"
+[[bans.deny]]
+crate = "wasmtime-wasi-http:<45"
+[[bans.deny]]
+crate = "wasmtime-wasi-http:>=46"
+
+# ---------------------------------------------------------------
+# Licenses — permissive-only allowlist.
+# ---------------------------------------------------------------
+#
+# NOTE — several workspace-internal crates (webmachine-{controld,
+# daemon, execd, types, webauthn}) and the vendored wireguard-core
+# don't yet declare `license.workspace = true`.  Fixing that is a
+# follow-up hygiene pass tracked in the supply-chain doc; until then
+# `scripts/supply-chain.sh` skips this check by default.  Run
+#     cargo deny check licenses
+# manually to surface it.
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",   # webpki-roots (Mozilla trust list)
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Zlib",
+]
+
+# ring bundles a custom license blob; upstream never migrated it to
+# SPDX.  Clarify explicitly rather than lowering the allow bar.
+[[licenses.clarify]]
+crate = "ring"
+expression = "MIT AND ISC AND OpenSSL"
+license-files = [
+    { path = "LICENSE", hash = 0xbd0eed23 },
+]
+
+# Workspace-internal crates that don't yet declare
+# `license.workspace = true`.  Each entry MUST list an owner +
+# expiration.
+# expires: 2026-10-06 (block: crate-license hygiene follow-up)
+[[licenses.exceptions]]
+crate = "webmachine-controld"
+allow = ["BSD-2-Clause"]
+[[licenses.exceptions]]
+crate = "webmachine-daemon"
+allow = ["BSD-2-Clause"]
+[[licenses.exceptions]]
+crate = "webmachine-execd"
+allow = ["BSD-2-Clause"]
+[[licenses.exceptions]]
+crate = "webmachine-types"
+allow = ["BSD-2-Clause"]
+[[licenses.exceptions]]
+crate = "webmachine-webauthn"
+allow = ["BSD-2-Clause"]
+# wireguard-core is a workspace-local path dep vendored from
+# wireguard-wasm.  Track upstream's license once it's published.
+[[licenses.exceptions]]
+crate = "wireguard-core"
+allow = ["BSD-2-Clause"]
+
+[licenses.private]
+ignore = true
+
+# ---------------------------------------------------------------
+# Sources — crates.io only; git deps must be on this allow list.
+# ---------------------------------------------------------------
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+
+[sources.allow-org]
+github = []
