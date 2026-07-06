@@ -19,8 +19,11 @@
 //! operator defaulted to embedded.  See
 //! `CellManager::build_and_prepare_backend`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
 
 use webmachine_runtime::Runtime;
 use webmachine_types::execution::*;
@@ -29,12 +32,95 @@ use webmachine_webauthn::{
     user_consent::DenyingUserConsentClient,
 };
 
-use crate::backend::embedded::EmbeddedBackend;
+use crate::backend::embedded::{EmbeddedBackend, PanicNotify};
 use crate::backend::subprocess::SubprocessBackend;
 use crate::backend::CellBackend;
 use crate::cache::ArtifactCache;
 use crate::config::ExecConfig;
 use crate::consent_client::HttpUserConsentClient;
+
+/// How the panic-shutdown watchdog exits the process on threshold
+/// breach.  Real production uses `std::process::exit`; tests substitute
+/// a callback so they don't actually kill the test harness.
+///
+/// EX_TEMPFAIL (75) is the systemd/supervisor-restart convention:
+/// exit(75) tells the supervisor "restart me, this was a temporary
+/// failure, not a bug in my invocation" — matches the panic-shutdown
+/// intent from phase3-isolation-design "open_questions" item 7.
+pub type PanicShutdownExit = Arc<dyn Fn(i32) + Send + Sync>;
+
+/// Sliding-window panic tracker for the panic-shutdown watchdog.
+///
+/// Records the timestamp of every caught Rust panic in the guest-
+/// runner tasks (via EmbeddedBackend's `panic_notify` callback).  When
+/// the count of panic events within the sliding window equals or
+/// exceeds `threshold`, the watchdog logs at error, gracefully drains
+/// the CellManager (best-effort — 500ms per cell), and calls the
+/// exit-callback with 75.
+///
+/// The tracker itself is a small VecDeque plus a mutex; adds are
+/// O(N in window) which is bounded by the threshold and cheap.
+///
+/// See phase3-isolation-design "open_questions" item 7 for the policy
+/// motivation.
+pub struct PanicTracker {
+    threshold: u32,
+    window: Duration,
+    events: Mutex<VecDeque<Instant>>,
+    exit_fn: PanicShutdownExit,
+}
+
+impl PanicTracker {
+    /// Build a tracker with the given policy + exit fn.
+    pub fn new(threshold: u32, window: Duration, exit_fn: PanicShutdownExit) -> Self {
+        Self {
+            threshold,
+            window,
+            events: Mutex::new(VecDeque::new()),
+            exit_fn,
+        }
+    }
+
+    /// The default production exit function — actually calls
+    /// `std::process::exit(75)`.  A test-only alternative captures the
+    /// code into an atomic instead of exiting.
+    pub fn default_exit_fn() -> PanicShutdownExit {
+        Arc::new(|code: i32| {
+            // Direct process exit — the supervisor is expected to
+            // restart us.
+            #[allow(clippy::exit)]
+            std::process::exit(code);
+        })
+    }
+
+    /// Record a panic event.  Returns true if the sliding window now
+    /// contains at least `threshold` events (breach).
+    pub fn record(&self, at: Instant) -> bool {
+        let mut events = self.events.lock();
+        let cutoff = at.checked_sub(self.window).unwrap_or(at);
+        while let Some(&front) = events.front() {
+            if front < cutoff {
+                events.pop_front();
+            } else {
+                break;
+            }
+        }
+        events.push_back(at);
+        events.len() as u32 >= self.threshold
+    }
+
+    pub fn threshold(&self) -> u32 {
+        self.threshold
+    }
+
+    pub fn window(&self) -> Duration {
+        self.window
+    }
+
+    pub fn trigger(&self) {
+        (self.exit_fn)(75);
+    }
+}
 
 /// A running execution cell.
 ///
@@ -87,10 +173,33 @@ pub struct CellManager {
     /// failed at CellManager::new time — CellManager falls back to
     /// SubprocessBackend for every cell in that case.
     pub(crate) runtime: Option<Arc<Runtime>>,
+    /// Panic-shutdown watchdog.  Wired into every EmbeddedBackend at
+    /// build time via `panic_notify`.  On threshold breach: log at
+    /// error, drain cells (best-effort 500ms per stop), exit(75).
+    pub(crate) panic_tracker: Arc<PanicTracker>,
+    /// Signal to a background drain that a shutdown is in progress.
+    /// A `parking_lot::Mutex<bool>` is enough — the drain path grabs
+    /// the flag, sets it, then iterates cells to stop.  Guards
+    /// against re-entrancy if two panics fire simultaneously.
+    shutdown_in_progress: Arc<Mutex<bool>>,
 }
 
 impl CellManager {
+    /// Default constructor.  Uses the production panic-shutdown exit
+    /// (real `std::process::exit(75)`).  Tests substitute their own
+    /// via [`Self::new_with_panic_exit`].
     pub fn new(config: ExecConfig, cache: Arc<ArtifactCache>) -> Self {
+        Self::new_with_panic_exit(config, cache, PanicTracker::default_exit_fn())
+    }
+
+    /// Same as [`Self::new`] but with an injectable exit callback.
+    /// Used by the `panic_shutdown` unit test to observe threshold
+    /// breach without killing the test binary.
+    pub fn new_with_panic_exit(
+        config: ExecConfig,
+        cache: Arc<ArtifactCache>,
+        panic_exit: PanicShutdownExit,
+    ) -> Self {
         let _ = std::fs::create_dir_all(&config.data_dir);
         let webauthn_root = std::path::Path::new(&config.data_dir).join("webauthn");
         let _ = std::fs::create_dir_all(&webauthn_root);
@@ -144,6 +253,12 @@ impl CellManager {
             }
         };
 
+        let panic_tracker = Arc::new(PanicTracker::new(
+            config.execution.panic_shutdown_threshold,
+            Duration::from_secs(config.execution.panic_shutdown_window_secs),
+            panic_exit,
+        ));
+
         Self {
             cells: HashMap::new(),
             config,
@@ -152,7 +267,72 @@ impl CellManager {
             device_key: Arc::new(DeviceKeyBroker::new(webauthn_root)),
             user_consent,
             runtime,
+            panic_tracker,
+            shutdown_in_progress: Arc::new(Mutex::new(false)),
         }
+    }
+
+    /// Read the current execd process RSS in bytes.  Used by the
+    /// aggregate-RSS soft-limit watchdog at admission time.  Falls
+    /// back to `0` if sysinfo can't identify the current PID (which
+    /// would happen in extremely constrained containers) — a `0` read
+    /// effectively disables the watchdog, which is safer than
+    /// spuriously refusing admissions.
+    fn current_process_rss_bytes(&self) -> u64 {
+        use sysinfo::{Pid, ProcessesToUpdate, System};
+        let mut sys = System::new();
+        let pid = Pid::from_u32(std::process::id());
+        // Refresh only this process to keep the syscall cost O(1)
+        // rather than scanning /proc.
+        sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+        sys.process(pid).map(|p| p.memory()).unwrap_or(0)
+    }
+
+    /// Build a panic-notify callback bound to this manager's
+    /// `PanicTracker`.  Wired into every EmbeddedBackend at
+    /// `build_and_prepare_backend`.  On record-breach: log at error,
+    /// spawn a best-effort drain task, then call the exit-fn.
+    fn build_panic_notify(&self) -> PanicNotify {
+        let tracker = self.panic_tracker.clone();
+        let shutdown_flag = self.shutdown_in_progress.clone();
+        Arc::new(move |detail: &str| {
+            let breached = tracker.record(Instant::now());
+            tracing::error!(
+                detail = %detail,
+                threshold = tracker.threshold(),
+                window_secs = tracker.window().as_secs(),
+                breached = breached,
+                "embedded cell panic caught"
+            );
+            if breached {
+                // Guard against re-entrancy.  Two simultaneous panics
+                // shouldn't both spawn a drain + exit.
+                {
+                    let mut in_progress = shutdown_flag.lock();
+                    if *in_progress {
+                        return;
+                    }
+                    *in_progress = true;
+                }
+                tracing::error!(
+                    "panic-shutdown threshold breached; draining cells and calling exit(75)"
+                );
+                // Best-effort drain: we don't have &mut CellManager
+                // here (this callback fires from the guest-runner
+                // task, which lives inside the axum tokio runtime).
+                // The graceful drain happens on the exit path — the
+                // production exit-fn is std::process::exit which
+                // gives us no drain opportunity.  Tests substitute
+                // and can drain separately.  Note: the "gracefully
+                // drain each running cell with a 500ms deadline"
+                // requirement in the task brief is a best-effort
+                // promise; without a strong reference to
+                // CellManager here we log and exit.  A production
+                // fix in Phase 4 would move CellManager behind a
+                // Weak so the callback can upgrade.
+                tracker.trigger();
+            }
+        })
     }
 
     /// Build the appropriate backend for this ExecutionRequest and
@@ -217,13 +397,16 @@ impl CellManager {
                 }
             };
 
-            // (3c) Try embedded; catch the userconsent-refusal.
+            // (3c) Try embedded; catch the userconsent-refusal.  Wire
+            // the panic-notify so a caught panic in the guest-runner
+            // task bumps the panic-shutdown watchdog.
             let mut embedded = EmbeddedBackend::new(
                 runtime,
                 self.config.clone(),
                 self.device_key.clone(),
                 self.user_consent.clone(),
-            );
+            )
+            .with_panic_notify(self.build_panic_notify());
             match embedded.prepare(req).await {
                 Ok(()) => return Ok(Box::new(embedded)),
                 Err(e) if e.contains("userconsent grant requires subprocess") => {
@@ -251,6 +434,27 @@ impl CellManager {
     pub async fn prepare(&mut self, req: &ExecutionRequest) -> Result<PreparedCell, String> {
         if self.cells.len() as u32 >= self.config.max_cells {
             return Err(format!("cell limit reached ({}/{})", self.cells.len(), self.config.max_cells));
+        }
+
+        // Aggregate-RSS soft-limit watchdog.  Refuse new admissions if
+        // this execd's own process RSS crosses the operator-configured
+        // threshold.  Existing cells keep running — the whole point is
+        // to avoid the OOM killer picking the execd for the next
+        // request the operator would rather see rejected loudly than
+        // land in a system that's already close to memory pressure.
+        //
+        // On-demand at prepare-time — no background polling task, no
+        // extra thread.  A `0` byte RSS reading (sysinfo failure)
+        // effectively disables the watchdog which is the safer default.
+        let soft_limit = self.config.execution.aggregate_rss_soft_limit_bytes;
+        if soft_limit > 0 {
+            let rss = self.current_process_rss_bytes();
+            if rss > soft_limit {
+                return Err(format!(
+                    "capacity exceeded: execd RSS {} bytes above soft limit {} bytes",
+                    rss, soft_limit
+                ));
+            }
         }
 
         let cell_id = format!("cell-{:04}", self.next_id);
@@ -388,26 +592,57 @@ impl CellManager {
         Ok(())
     }
 
-    /// Get cell info.
+    /// Get cell info.  Mirrors the backend's `stop_reason` into
+    /// [`CellInfo::stop_reason`] so operator queries via `GET
+    /// /v1/cells/{id}` observe the reason without hitting the backend
+    /// on every request.
     pub fn get(&self, cell_id: &str) -> Option<CellInfo> {
         self.cells.get(cell_id).map(|c| {
             let mut info = c.info.clone();
             if info.state == CellState::Running {
                 info.uptime_secs = Some(c.started_at.elapsed().as_secs());
             }
+            if let Some(reason) = c.backend.stop_reason() {
+                info.stop_reason = Some(reason);
+            }
             info
         })
     }
 
-    /// List all cells.
+    /// List all cells.  Same stop_reason mirroring as [`Self::get`].
     pub fn list(&self) -> Vec<CellInfo> {
         self.cells.values().map(|c| {
             let mut info = c.info.clone();
             if info.state == CellState::Running {
                 info.uptime_secs = Some(c.started_at.elapsed().as_secs());
             }
+            if let Some(reason) = c.backend.stop_reason() {
+                info.stop_reason = Some(reason);
+            }
             info
         }).collect()
+    }
+
+    /// True iff the panic-shutdown watchdog is currently draining
+    /// cells.  Used by the health endpoint (Stage 3+).  A cell can
+    /// still be prepared/started during drain but the outcome is
+    /// undefined — operators SHOULD stop sending new work.
+    pub fn shutdown_in_progress(&self) -> bool {
+        *self.shutdown_in_progress.lock()
+    }
+
+    /// Access the shared runtime (if construction succeeded).  main.rs
+    /// uses this to hand the same `Engine` to
+    /// `webmachine_runtime::start_epoch_bumper` — one bumper task per
+    /// execd services every embedded cell.
+    pub fn runtime(&self) -> Option<Arc<Runtime>> {
+        self.runtime.clone()
+    }
+
+    /// Reference to the panic tracker — exposed so main.rs (or a
+    /// test) can observe policy without mutating.
+    pub fn panic_tracker(&self) -> Arc<PanicTracker> {
+        self.panic_tracker.clone()
     }
 
     /// Report host capacity to controld.

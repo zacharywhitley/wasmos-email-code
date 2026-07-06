@@ -102,13 +102,14 @@ pub struct ExecConfig {
 /// [`load_config`] applies the following overrides after TOML load:
 ///
 /// ```text
-///   WEBMACHINE_EXEC_MODE                → execution.mode
-///   WEBMACHINE_CELL_MEMORY_MAX          → execution.cell_memory_max_bytes
-///   WEBMACHINE_CELL_WALL_DEADLINE_SECS  → execution.cell_wall_deadline_secs
-///   WEBMACHINE_EPOCH_TICK_MS            → execution.epoch_tick_ms
-///   WEBMACHINE_PANIC_SHUTDOWN_THRESHOLD → execution.panic_shutdown_threshold
-///   WEBMACHINE_PANIC_SHUTDOWN_WINDOW    → execution.panic_shutdown_window_secs
-///   WEBMACHINE_DEBUG_ENDPOINT           → execution.debug_endpoint ("1"/"true"/"on")
+///   WEBMACHINE_EXEC_MODE                    → execution.mode
+///   WEBMACHINE_CELL_MEMORY_MAX              → execution.cell_memory_max_bytes
+///   WEBMACHINE_CELL_WALL_DEADLINE_SECS      → execution.cell_wall_deadline_secs
+///   WEBMACHINE_EPOCH_TICK_MS                → execution.epoch_tick_ms
+///   WEBMACHINE_PANIC_SHUTDOWN_THRESHOLD     → execution.panic_shutdown_threshold
+///   WEBMACHINE_PANIC_SHUTDOWN_WINDOW        → execution.panic_shutdown_window_secs
+///   WEBMACHINE_DEBUG_ENDPOINT               → execution.debug_endpoint ("1"/"true"/"on")
+///   WEBMACHINE_AGGREGATE_RSS_SOFT_LIMIT     → execution.aggregate_rss_soft_limit_bytes
 /// ```
 ///
 /// Systemd unit files can set them without editing TOML.
@@ -147,6 +148,14 @@ pub struct ExecutionConfig {
     /// by default in prod.
     #[serde(default)]
     pub debug_endpoint: bool,
+    /// Aggregate-RSS soft-limit for the execd process, in bytes.  When
+    /// [`CellManager::prepare`] runs, if the execd's own process RSS
+    /// (via `sysinfo`) is above this threshold, admission returns a
+    /// structured `capacity exceeded` error.  Existing cells keep
+    /// running.  A value of `0` disables the watchdog.  Default:
+    /// 4 GiB.  See phase3-isolation-design "per_cell_resource_isolation".
+    #[serde(default = "default_aggregate_rss_soft_limit")]
+    pub aggregate_rss_soft_limit_bytes: u64,
 }
 
 fn default_listen() -> String { "127.0.0.1:9091".into() }
@@ -164,6 +173,7 @@ fn default_cell_wall_deadline() -> u64 { 1800 }
 fn default_epoch_tick_ms() -> u64 { 100 }
 fn default_panic_shutdown_threshold() -> u32 { 3 }
 fn default_panic_shutdown_window() -> u64 { 60 }
+fn default_aggregate_rss_soft_limit() -> u64 { 4 * 1024 * 1024 * 1024 }
 
 impl Default for ExecutionConfig {
     fn default() -> Self {
@@ -175,6 +185,7 @@ impl Default for ExecutionConfig {
             panic_shutdown_threshold: default_panic_shutdown_threshold(),
             panic_shutdown_window_secs: default_panic_shutdown_window(),
             debug_endpoint: false,
+            aggregate_rss_soft_limit_bytes: default_aggregate_rss_soft_limit(),
         }
     }
 }
@@ -236,6 +247,11 @@ fn apply_execution_env_overrides(exec: &mut ExecutionConfig) {
     if let Ok(v) = std::env::var("WEBMACHINE_DEBUG_ENDPOINT") {
         let v = v.to_ascii_lowercase();
         exec.debug_endpoint = matches!(v.as_str(), "1" | "true" | "on" | "yes");
+    }
+    if let Ok(v) = std::env::var("WEBMACHINE_AGGREGATE_RSS_SOFT_LIMIT") {
+        if let Ok(n) = v.parse::<u64>() {
+            exec.aggregate_rss_soft_limit_bytes = n;
+        }
     }
 }
 
