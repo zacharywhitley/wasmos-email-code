@@ -1,20 +1,13 @@
 //! webmachine-execd — multi-tenant execution host.
 //!
-//! Hosts many execution cells. Each cell is one isolated machine instance.
-//! Accepts signed execution requests from controld.
-//! MUST NOT modify policy, admit capabilities, or expand authority.
-
-mod backend;
-mod cell;
-mod cache;
-mod api;
-mod config;
-mod consent_client;
-mod pty;
+//! Thin binary entrypoint on top of the `webmachine_execd` library.
+//! See `src/lib.rs` for the module structure.
 
 use clap::Parser;
 use std::sync::Arc;
 use tokio::sync::Mutex;
+
+use webmachine_execd::{api, cache, cell, config, ExecState};
 
 #[derive(Parser)]
 #[command(name = "webmachine-execd", about = "WebMachine execution host")]
@@ -29,14 +22,6 @@ struct Cli {
 enum Commands {
     Start,
     Status,
-}
-
-/// Shared execution host state.
-#[derive(Clone)]
-pub struct ExecState {
-    pub config: config::ExecConfig,
-    pub cell_manager: Arc<Mutex<cell::CellManager>>,
-    pub cache: Arc<cache::ArtifactCache>,
 }
 
 #[tokio::main]
@@ -99,13 +84,9 @@ async fn main() {
 mod http_tests {
     use super::*;
 
-    /// Interactive REPL through the FULL execd HTTP path: POST prepare (auto
-    /// start) -> POST input -> GET output (the cell stream protocol). Opt-in.
-    /// Run:
-    ///   EXECD_PTY_SHELL=/abs/duckdb-shell.wasm \
-    ///   EXECD_PTY_DUCKLINK=/abs/ducklink \
-    ///   EXECD_PTY_EXTDIR=/abs/artifacts/extensions \
-    ///   cargo test -p webmachine-execd http_interactive_repl -- --ignored --nocapture
+    /// Interactive REPL through the FULL execd HTTP path: POST prepare
+    /// (auto start) -> POST input -> GET output (the cell stream
+    /// protocol).  Opt-in.
     #[tokio::test]
     #[ignore]
     async fn http_interactive_repl() {
@@ -186,7 +167,6 @@ mod http_tests {
         };
 
         wait(&cell_id, "D ", 120).await;
-        // POST input — typed SQL delivered to the pty master.
         http.post(format!("{}/v1/cells/{}/input", base, cell_id))
             .body("SELECT 42 AS answer;\n").send().await.unwrap();
         let out = wait(&cell_id, "42", 60).await;

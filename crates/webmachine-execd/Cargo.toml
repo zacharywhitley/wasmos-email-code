@@ -42,3 +42,9 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+
+[build-dependencies]
+# The build.rs shells out to `cargo build --target wasm32-wasip2 -p
+# webauthn-hello-broker` so the parity + pty tests can bundle the same
+# wasm blob the runtime crate uses.
+anyhow = "1"
