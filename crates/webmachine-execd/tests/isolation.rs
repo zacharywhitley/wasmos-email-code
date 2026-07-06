@@ -290,18 +290,42 @@ async fn panic_containment_isolates_one_cell_of_five() {
 }
 
 // ============================================================
-// Test 2 — Cancellation SLO (looser p95 bar than sign-off).
+// Test 2 — Cancellation SLO.
 // ============================================================
+//
+// Two shapes, one gate:
+//
+// * `cancellation_slo_smoke_under_300ms_p95_10iter` (default) —
+//   fast smoke: 10 iterations, p95 < 300ms.  Keeps the isolation-
+//   policy plumbing under a lightweight rolling assertion so any
+//   regression that pushes stop latency into the seconds-range gets
+//   caught on every `cargo test`.
+//
+// * `cancellation_slo_p95_under_200ms_p99_under_1s_1000iter` (`#[ignore]`) —
+//   sign-off checklist item #4.  1000 iterations, p95 < 200ms, p99 < 1s.
+//   Run explicitly before Phase 4 default-flip readiness — 1000
+//   iterations of guest-run + stop takes real time so it's kept out
+//   of the default CI loop.
 
-/// 10 iterations of start()+immediate stop().  Assert p95 stop-latency
-/// < 300ms.  The sign-off checklist gates default-flip on p95 < 200ms;
-/// Phase 3's opt-in ship uses this looser bar so we can prove the
-/// isolation-policy plumbing is in place without breeding CI-machine
-/// flakes.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cancellation_slo_stop_returns_under_300ms_p95() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let component_path = stage_wasm(&tmp);
+/// Compute the `pct`-th percentile of `sorted` (already sorted
+/// ascending) using the nearest-rank method: ceil(pct/100 * N) - 1
+/// clamped to [0, N-1].  Cheap and unambiguous for our sample sizes.
+fn percentile_ns(sorted: &[Duration], pct: u32) -> Duration {
+    debug_assert!((1..=100).contains(&pct));
+    debug_assert!(!sorted.is_empty());
+    let n = sorted.len();
+    let rank = ((pct as usize * n).div_ceil(100)).saturating_sub(1).min(n - 1);
+    sorted[rank]
+}
+
+/// Run `iters` iterations of prepare→start→stop, timing the stop
+/// wall-clock and returning the sorted latency samples.
+async fn cancellation_slo_samples(
+    tmp: &TempDir,
+    iters: usize,
+    label: &str,
+) -> Vec<Duration> {
+    let component_path = stage_wasm(tmp);
 
     let cfg = ExecConfig {
         data_dir: tmp.path().to_string_lossy().into_owned(),
@@ -314,15 +338,18 @@ async fn cancellation_slo_stop_returns_under_300ms_p95() {
     let device_key = Arc::new(DeviceKeyBroker::new(tmp.path().join("webauthn")));
     let user_consent = Arc::new(DenyingUserConsentClient);
 
-    let mut samples: Vec<Duration> = Vec::with_capacity(10);
-    for i in 0..10 {
+    let mut samples: Vec<Duration> = Vec::with_capacity(iters);
+    for i in 0..iters {
         let mut b = EmbeddedBackend::new(
             runtime.clone(),
             cfg.clone(),
             device_key.clone(),
             user_consent.clone(),
         );
-        let req = test_execution_request(&format!("m-slo-{}", i), hello_broker_capabilities());
+        let req = test_execution_request(
+            &format!("m-{}-{}", label, i),
+            hello_broker_capabilities(),
+        );
         b.prepare(&req).await.expect("prepare");
         b.start().await.expect("start");
         let t0 = Instant::now();
@@ -330,6 +357,16 @@ async fn cancellation_slo_stop_returns_under_300ms_p95() {
         samples.push(t0.elapsed());
     }
     samples.sort();
+    samples
+}
+
+/// Smoke-fast baseline (default CI): 10 iterations, p95 < 300ms.
+/// Renamed from the pre-Phase-4 `cancellation_slo_stop_returns_under_300ms_p95`
+/// to make the smoke vs sign-off shape obvious in the test list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancellation_slo_smoke_under_300ms_p95_10iter() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let samples = cancellation_slo_samples(&tmp, 10, "slo-smoke").await;
     // p95 across 10 samples ≈ the 10th (last) — a strict p95 on 10
     // samples doesn't have a rigorous definition, so this is the
     // pragmatic reading.
@@ -338,6 +375,45 @@ async fn cancellation_slo_stop_returns_under_300ms_p95() {
         p95 < Duration::from_millis(300),
         "p95 stop latency {:?} exceeded Phase 3 opt-in bar (300ms); samples={:?}",
         p95, samples
+    );
+}
+
+/// Sign-off checklist item #4 — run explicitly for phase-4 default-flip readiness.
+///
+/// 1000 iterations of prepare→start→stop, asserting p95 < 200ms and
+/// p99 < 1s.  `#[ignore]`d because 1000 iterations of guest-run + stop
+/// takes real time on CI; run with:
+///
+/// ```sh
+/// cargo test -p webmachine-execd cancellation_slo_p95_under_200ms_p99_under_1s_1000iter -- --ignored --nocapture
+/// ```
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn cancellation_slo_p95_under_200ms_p99_under_1s_1000iter() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let samples = cancellation_slo_samples(&tmp, 1000, "slo-1000").await;
+
+    let min = samples[0];
+    let median = percentile_ns(&samples, 50);
+    let p95 = percentile_ns(&samples, 95);
+    let p99 = percentile_ns(&samples, 99);
+    let max = samples[samples.len() - 1];
+
+    let stats = format!(
+        "iters=1000 min={:?} p50={:?} p95={:?} p99={:?} max={:?}",
+        min, median, p95, p99, max
+    );
+    eprintln!("cancellation SLO 1000-iter: {}", stats);
+
+    assert!(
+        p95 < Duration::from_millis(200),
+        "p95 stop latency {:?} exceeded sign-off gate 200ms ({})",
+        p95, stats
+    );
+    assert!(
+        p99 < Duration::from_secs(1),
+        "p99 stop latency {:?} exceeded sign-off gate 1s ({})",
+        p99, stats
     );
 }
 
