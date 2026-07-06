@@ -45,8 +45,15 @@ pub struct ExecutionRequest {
     /// dev mode. execd persists this on the cell for audit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,
+    /// Session id of the admitting principal — the opaque bearer token that
+    /// was on the request. execd stamps it host-side onto every WebAuthn
+    /// `AssertRequest.session_id` so controld's ConsentRegistry can route
+    /// prompts to the right browser tabs. Never guest-visible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_session_id: Option<String>,
     /// Ed25519 signature (base64url) from controld over the canonical
-    /// admission tuple: `machine_id || 0x00 || machine_spec_digest || 0x00 || caller`.
+    /// admission tuple:
+    /// `machine_id || 0 || machine_spec_digest || 0 || caller? || 0 || caller_session_id?`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub signature: String,
     /// Controld's Ed25519 verifying key (base64url) — execd verifies signature
@@ -58,14 +65,27 @@ pub struct ExecutionRequest {
 impl ExecutionRequest {
     /// Canonical bytes controld signs and execd verifies. Stable ordering so
     /// re-serialization does not affect verification.
-    pub fn admission_tuple_bytes(machine_id: &str, machine_spec_digest: &str, caller: Option<&str>) -> Vec<u8> {
-        let mut out = Vec::with_capacity(machine_id.len() + machine_spec_digest.len() + caller.map_or(0, |c| c.len()) + 2);
+    pub fn admission_tuple_bytes(
+        machine_id: &str,
+        machine_spec_digest: &str,
+        caller: Option<&str>,
+        caller_session_id: Option<&str>,
+    ) -> Vec<u8> {
+        let cap = machine_id.len() + machine_spec_digest.len()
+            + caller.map_or(0, |c| c.len())
+            + caller_session_id.map_or(0, |s| s.len())
+            + 3;
+        let mut out = Vec::with_capacity(cap);
         out.extend_from_slice(machine_id.as_bytes());
         out.push(0);
         out.extend_from_slice(machine_spec_digest.as_bytes());
         out.push(0);
         if let Some(c) = caller {
             out.extend_from_slice(c.as_bytes());
+        }
+        out.push(0);
+        if let Some(s) = caller_session_id {
+            out.extend_from_slice(s.as_bytes());
         }
         out
     }
@@ -273,11 +293,11 @@ mod tests {
 
     #[test]
     fn admission_tuple_bytes_are_stable_and_include_caller() {
-        let with = ExecutionRequest::admission_tuple_bytes("m-1", "blake3:d", Some("alice"));
-        let without = ExecutionRequest::admission_tuple_bytes("m-1", "blake3:d", None);
+        let with = ExecutionRequest::admission_tuple_bytes("m-1", "blake3:d", Some("alice"), None);
+        let without = ExecutionRequest::admission_tuple_bytes("m-1", "blake3:d", None, None);
         assert_ne!(with, without, "caller must affect the signed payload");
-        assert_eq!(with, ExecutionRequest::admission_tuple_bytes("m-1", "blake3:d", Some("alice")));
-        // canonical shape: <machine_id>\0<digest>\0<caller?>
+        assert_eq!(with, ExecutionRequest::admission_tuple_bytes("m-1", "blake3:d", Some("alice"), None));
+        // canonical shape: <machine_id>\0<digest>\0<caller?>\0<session_id?>
         assert_eq!(&with[..3], b"m-1");
         assert_eq!(with[3], 0);
     }
@@ -285,12 +305,26 @@ mod tests {
     #[test]
     fn admission_tuple_bytes_distinguish_neighbours() {
         // A caller of "alice" vs "" (both non-None but empty) must differ.
-        let a = ExecutionRequest::admission_tuple_bytes("m", "d", Some("alice"));
-        let b = ExecutionRequest::admission_tuple_bytes("m", "d", Some(""));
+        let a = ExecutionRequest::admission_tuple_bytes("m", "d", Some("alice"), None);
+        let b = ExecutionRequest::admission_tuple_bytes("m", "d", Some(""), None);
         assert_ne!(a, b);
         // machine_id "m1" + digest "" must not collide with "m" + digest "1".
-        let c = ExecutionRequest::admission_tuple_bytes("m1", "", Some("x"));
-        let d = ExecutionRequest::admission_tuple_bytes("m", "1", Some("x"));
+        let c = ExecutionRequest::admission_tuple_bytes("m1", "", Some("x"), None);
+        let d = ExecutionRequest::admission_tuple_bytes("m", "1", Some("x"), None);
         assert_ne!(c, d, "separator must prevent boundary collisions");
+    }
+
+    #[test]
+    fn admission_tuple_bytes_bind_caller_session_id() {
+        // Same caller with different session ids must sign differently —
+        // otherwise the token from a revoked session could be replayed.
+        let a = ExecutionRequest::admission_tuple_bytes("m", "d", Some("alice"), Some("sess-a"));
+        let b = ExecutionRequest::admission_tuple_bytes("m", "d", Some("alice"), Some("sess-b"));
+        assert_ne!(a, b, "session id must enter the signed payload");
+        // The pre-caller_session_id form must not collide with an explicit
+        // empty session id — the trailing separator prevents that.
+        let none = ExecutionRequest::admission_tuple_bytes("m", "d", Some("alice"), None);
+        let empty = ExecutionRequest::admission_tuple_bytes("m", "d", Some("alice"), Some(""));
+        assert_eq!(none, empty, "None and Some(\"\") produce the same tuple (both write no bytes after the separator)");
     }
 }

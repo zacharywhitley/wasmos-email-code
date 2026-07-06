@@ -57,8 +57,12 @@ async fn admit_with_directly_minted_session_returns_200_and_signed_execution_req
     let sig_b64 = body["execution_request"]["signature"].as_str().unwrap();
     let sig_bytes = enc.decode(sig_b64).unwrap();
     let sig = ed25519_dalek::Signature::from_slice(&sig_bytes).unwrap();
-    let payload =
-        ExecutionRequest::admission_tuple_bytes(machine_id, machine_spec_digest, Some("alice"));
+    let payload = ExecutionRequest::admission_tuple_bytes(
+        machine_id,
+        machine_spec_digest,
+        Some("alice"),
+        Some(token.as_str()),
+    );
 
     expected_vk
         .verify(&payload, &sig)

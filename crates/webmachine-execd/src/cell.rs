@@ -42,6 +42,11 @@ pub struct Cell {
     /// today this is constructed so downstream code has a typed handle to
     /// pass into wasmtime once the embedded host runtime is in place.
     pub webauthn: Arc<dyn HostWebauthnBroker>,
+    /// Session id of the principal who admitted this cell — propagated on
+    /// `ExecutionRequest.caller_session_id`. The future wit-boundary shim
+    /// stamps this onto every WebAuthn `AssertRequest.session_id` so the
+    /// guest cannot fabricate one. `None` in dev mode.
+    pub caller_session_id: Option<String>,
 }
 
 /// Manages the pool of execution cells.
@@ -155,6 +160,7 @@ impl CellManager {
             stdin: None,
             exit_code: None,
             webauthn,
+            caller_session_id: req.caller_session_id.clone(),
         });
 
         tracing::info!(cell = %cell_id, machine = %req.machine_id, "cell prepared ({} artifacts, {} missing)", req.admitted_artifacts.len(), missing);
@@ -442,6 +448,7 @@ mod tests {
             stdin: None,
             exit_code: None,
             webauthn,
+            caller_session_id: None,
         });
     }
 
@@ -622,12 +629,15 @@ mod tests {
             environment: Vec::new(),
             restore_from: None,
             caller: Some("test".into()),
+            caller_session_id: Some("sess-test".into()),
             signature: String::new(),
             signing_key: String::new(),
         };
 
         let prepared = mgr.prepare(&req).await.expect("prepare cell");
         let cell = mgr.cells.get(&prepared.cell_id).expect("cell exists");
+        assert_eq!(cell.caller_session_id.as_deref(), Some("sess-test"),
+            "prepare must propagate ExecutionRequest.caller_session_id onto the cell");
         let assertion = cell.webauthn.assert(&AssertRequest {
             relying_party: "example.com".into(),
             challenge: "Y2hhbGxlbmdlLTMy".into(),

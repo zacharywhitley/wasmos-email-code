@@ -170,8 +170,12 @@ async fn session_token_from_round_trip_gates_admit_and_returns_signed_execution_
         .as_str()
         .unwrap();
     let sig = ed25519_dalek::Signature::from_slice(&sig_bytes).unwrap();
-    let payload =
-        ExecutionRequest::admission_tuple_bytes(machine_id, machine_spec_digest, Some("alice"));
+    let payload = ExecutionRequest::admission_tuple_bytes(
+        machine_id,
+        machine_spec_digest,
+        Some("alice"),
+        Some(token.as_str()),
+    );
     expected_vk
         .verify(&payload, &sig)
         .expect("chain: WebAuthn ceremony → session → gated route → signed admission");

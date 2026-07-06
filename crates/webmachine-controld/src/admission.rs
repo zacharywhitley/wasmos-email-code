@@ -28,6 +28,7 @@ impl AdmissionController {
         &mut self,
         req: &StartRequest,
         caller: Option<&str>,
+        caller_session_id: Option<&str>,
         signing_key: &SigningKey,
     ) -> Result<ExecutionRequest, String> {
         let outcome = admission::admit(req, &self.policy, self.admitted_count);
@@ -58,6 +59,7 @@ impl AdmissionController {
             &machine_id,
             &machine_spec_digest,
             caller,
+            caller_session_id,
         );
         let signature = signing_key.sign(&payload);
         let signature_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -80,6 +82,7 @@ impl AdmissionController {
             environment: Vec::new(),
             restore_from: req.restore_from.clone(),
             caller: caller.map(String::from),
+            caller_session_id: caller_session_id.map(String::from),
             signature: signature_b64,
             signing_key: verifying_b64,
         })
@@ -134,8 +137,9 @@ mod tests {
             spec: dev_spec(),
             restore_from: None,
         };
-        let exec = ctrl.admit(&req, Some("alice"), &key).unwrap();
+        let exec = ctrl.admit(&req, Some("alice"), Some("sess-a"), &key).unwrap();
         assert_eq!(exec.caller.as_deref(), Some("alice"));
+        assert_eq!(exec.caller_session_id.as_deref(), Some("sess-a"));
         assert!(!exec.signature.is_empty());
         assert!(!exec.signing_key.is_empty());
 
@@ -148,7 +152,7 @@ mod tests {
         let sig = ed25519_dalek::Signature::from_slice(&sig_bytes).unwrap();
         let vk = VerifyingKey::from_bytes(&vk_bytes.try_into().unwrap()).unwrap();
         let payload = ExecutionRequest::admission_tuple_bytes(
-            &exec.machine_id, &exec.machine_spec_digest, Some("alice"),
+            &exec.machine_id, &exec.machine_spec_digest, Some("alice"), Some("sess-a"),
         );
         assert!(vk.verify(&payload, &sig).is_ok(), "controld signature must verify");
     }
@@ -161,8 +165,22 @@ mod tests {
             spec: dev_spec(),
             restore_from: None,
         };
-        let a = ctrl.admit(&req, Some("alice"), &key).unwrap();
-        let b = ctrl.admit(&req, Some("mallory"), &key).unwrap();
+        let a = ctrl.admit(&req, Some("alice"), None, &key).unwrap();
+        let b = ctrl.admit(&req, Some("mallory"), None, &key).unwrap();
         assert_ne!(a.signature, b.signature, "signature must vary with caller — replay defense");
+    }
+
+    #[test]
+    fn admit_with_different_session_id_produces_different_signature() {
+        let mut ctrl = AdmissionController::new();
+        let key = SigningKey::generate(&mut rand_core::OsRng);
+        let req = webmachine_types::admission::StartRequest {
+            spec: dev_spec(),
+            restore_from: None,
+        };
+        let a = ctrl.admit(&req, Some("alice"), Some("sess-a"), &key).unwrap();
+        let b = ctrl.admit(&req, Some("alice"), Some("sess-b"), &key).unwrap();
+        assert_ne!(a.signature, b.signature,
+            "session id must enter the signed payload — otherwise a revoked-session token could be replayed");
     }
 }

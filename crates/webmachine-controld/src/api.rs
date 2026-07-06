@@ -187,8 +187,9 @@ async fn admit_machine(
     Json(req): Json<StartRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let caller = principal.id.as_str();
+    let session_id = principal.session_id.as_str();
     let mut ctrl = state.admission.lock().await;
-    match ctrl.admit(&req, Some(caller), &state.signing_key) {
+    match ctrl.admit(&req, Some(caller), Some(session_id), &state.signing_key) {
         Ok(exec_req) => Ok(Json(json!({
             "status": "admitted",
             "machine_id": exec_req.machine_id,
@@ -205,10 +206,11 @@ async fn schedule_machine(
     Json(req): Json<StartRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let caller = principal.id.as_str().to_string();
+    let session_id = principal.session_id.as_str().to_string();
     // Admit
     let exec_req = {
         let mut ctrl = state.admission.lock().await;
-        ctrl.admit(&req, Some(&caller), &state.signing_key)
+        ctrl.admit(&req, Some(&caller), Some(&session_id), &state.signing_key)
             .map_err(|e| (StatusCode::FORBIDDEN, Json(json!({"error": e}))))?
     };
 
