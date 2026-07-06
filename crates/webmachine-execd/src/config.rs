@@ -33,6 +33,16 @@ pub struct ExecConfig {
     /// Control plane endpoint (for registration).
     #[serde(default)]
     pub controld_endpoint: Option<String>,
+    /// Shared bearer secret this execd presents to controld for the
+    /// `/v1/consent/request` endpoint. Registered with controld at
+    /// `/v1/hosts/register` (as `execd_auth_token`). When set together with
+    /// `controld_endpoint`, `CellManager` swaps the denying stub
+    /// `UserConsentClient` for the real HTTP transport.
+    ///
+    /// Falls back to the `WEBMACHINE_EXECD_TOKEN` env var; operators can put
+    /// it in the TOML instead when config file is more convenient.
+    #[serde(default)]
+    pub execd_auth_token: Option<String>,
     /// Launch the cli-tool with an interactive pty instead of the batch
     /// `Stdio::piped()` capture path. When true, execd allocates a pty, hands
     /// the slave to the child as stdin/stdout/stderr (cooked line editing), and
@@ -64,6 +74,7 @@ impl Default for ExecConfig {
             runtime_path: None,
             extensions_dir: None,
             controld_endpoint: None,
+            execd_auth_token: None,
             interactive: false,
         }
     }

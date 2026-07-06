@@ -57,9 +57,19 @@ impl From<UserConsentError> for WebauthnError {
 
 /// Transport that carries an `AssertRequest` to whatever runs the consent
 /// ceremony (browser via controld WS; something else in tests).
+///
+/// `allowed_origins` is passed in explicitly rather than looked up on the
+/// request because AssertRequest does not carry it — the origin whitelist
+/// is a manifest-side artifact resolved by `MachineWebauthnBroker` at
+/// dispatch time, and the client must forward it so controld can enforce
+/// the whitelist browser-side.
 #[async_trait]
 pub trait UserConsentClient: Send + Sync {
-    async fn request(&self, req: &AssertRequest) -> Result<DelegatedAssertion, UserConsentError>;
+    async fn request(
+        &self,
+        req: &AssertRequest,
+        allowed_origins: &[String],
+    ) -> Result<DelegatedAssertion, UserConsentError>;
 }
 
 /// Zero-config placeholder for hosts that haven't wired up a real client yet.
@@ -70,7 +80,11 @@ pub struct DenyingUserConsentClient;
 
 #[async_trait]
 impl UserConsentClient for DenyingUserConsentClient {
-    async fn request(&self, _req: &AssertRequest) -> Result<DelegatedAssertion, UserConsentError> {
+    async fn request(
+        &self,
+        _req: &AssertRequest,
+        _allowed_origins: &[String],
+    ) -> Result<DelegatedAssertion, UserConsentError> {
         Err(UserConsentError::NoLiveBrowser)
     }
 }

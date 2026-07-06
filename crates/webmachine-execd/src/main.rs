@@ -8,6 +8,7 @@ mod cell;
 mod cache;
 mod api;
 mod config;
+mod consent_client;
 mod pty;
 
 use clap::Parser;

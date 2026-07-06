@@ -8,11 +8,12 @@ use tokio::process::Child;
 
 use webmachine_types::execution::*;
 use webmachine_webauthn::{
-    DeviceKeyBroker, HostWebauthnBroker, MachineWebauthnBroker,
+    DeviceKeyBroker, HostWebauthnBroker, MachineWebauthnBroker, UserConsentClient,
     user_consent::DenyingUserConsentClient,
 };
 use crate::cache::ArtifactCache;
 use crate::config::ExecConfig;
+use crate::consent_client::HttpUserConsentClient;
 
 /// A running execution cell.
 pub struct Cell {
@@ -53,9 +54,13 @@ pub struct CellManager {
     /// with a DeviceKey WebAuthn grant hits this same broker; per-(machine,RP)
     /// isolation is enforced inside the broker's own storage layout.
     device_key: Arc<DeviceKeyBroker>,
-    /// UserConsent transport. Deferred until the execd→controld HTTP client
-    /// lands — today all UserConsent asserts fail with `NoLiveBrowser`.
-    user_consent: Arc<webmachine_webauthn::user_consent::DenyingUserConsentClient>,
+    /// UserConsent transport. Real `HttpUserConsentClient` (POST to
+    /// controld's `/v1/consent/request`) when both `controld_endpoint` and
+    /// an execd shared secret (config or `WEBMACHINE_EXECD_TOKEN` env) are
+    /// set; otherwise a `DenyingUserConsentClient` that always returns
+    /// `NoLiveBrowser`. Held as `Arc<dyn UserConsentClient>` so tests can
+    /// swap in fakes without touching this file.
+    user_consent: Arc<dyn UserConsentClient + Send + Sync>,
 }
 
 impl CellManager {
@@ -63,13 +68,49 @@ impl CellManager {
         let _ = std::fs::create_dir_all(&config.data_dir);
         let webauthn_root = std::path::Path::new(&config.data_dir).join("webauthn");
         let _ = std::fs::create_dir_all(&webauthn_root);
+
+        // Resolve the execd → controld UserConsent transport. Priority:
+        // config.execd_auth_token → env var → deny stub. The reqwest
+        // timeout is set to consent_timeout + slack (75s) so the server-side
+        // ceremony deadline always fires first — the client sees a
+        // structured `timeout` body rather than a reqwest-side timeout.
+        let user_consent: Arc<dyn UserConsentClient + Send + Sync> = {
+            let token = config
+                .execd_auth_token
+                .clone()
+                .or_else(|| std::env::var("WEBMACHINE_EXECD_TOKEN").ok());
+            match (config.controld_endpoint.as_ref(), token) {
+                (Some(endpoint), Some(token)) => {
+                    match HttpUserConsentClient::new(
+                        endpoint.clone(),
+                        config.id.clone(),
+                        token,
+                        std::time::Duration::from_secs(75),
+                    ) {
+                        Ok(c) => {
+                            tracing::info!(endpoint = %endpoint, "userconsent HTTP client wired");
+                            Arc::new(c)
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                "consent client init failed ({}); falling back to Deny",
+                                e
+                            );
+                            Arc::new(DenyingUserConsentClient)
+                        }
+                    }
+                }
+                _ => Arc::new(DenyingUserConsentClient),
+            }
+        };
+
         Self {
             cells: HashMap::new(),
             config,
             cache,
             next_id: 1,
             device_key: Arc::new(DeviceKeyBroker::new(webauthn_root)),
-            user_consent: Arc::new(DenyingUserConsentClient),
+            user_consent,
         }
     }
 
@@ -624,6 +665,74 @@ mod tests {
             purpose: None,
         }, 0).await.unwrap_err();
         assert!(matches!(err, WebauthnError::RelyingPartyNotAllowed { .. }));
+    }
+
+    /// When `controld_endpoint` + `execd_auth_token` are both set, the
+    /// manager wires the real HTTP UserConsent client. We can't observe the
+    /// concrete type through the trait object, but we CAN observe that a
+    /// UserConsent grant is now dispatched over HTTP instead of the deny
+    /// stub — the client tries to reach the unreachable endpoint (port 1
+    /// on loopback) and surfaces as `Transport` rather than `NoLiveBrowser`.
+    #[tokio::test]
+    async fn cell_manager_wires_http_userconsent_client_when_configured() {
+        use webmachine_types::capability::{
+            CapabilityManifest, CredentialSource, WebauthnGrant, WebauthnMode,
+        };
+        use webmachine_webauthn::broker::{AssertRequest, WebauthnError};
+
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let config = ExecConfig {
+            data_dir: data_dir.path().to_string_lossy().into_owned(),
+            controld_endpoint: Some("http://127.0.0.1:1".into()),
+            execd_auth_token: Some("dev-token".into()),
+            ..ExecConfig::default()
+        };
+        let cache = Arc::new(ArtifactCache::new(
+            std::path::PathBuf::from(&config.data_dir).join("cache"),
+        ));
+        let mgr = CellManager::new(config, cache);
+
+        let mut caps = CapabilityManifest::default();
+        caps.webauthn.push(WebauthnGrant {
+            relying_party: "example.com".into(),
+            allowed_origins: vec!["https://example.com".into()],
+            mode: WebauthnMode::UserConsent,
+            credential_source: CredentialSource::UserAuthenticator,
+            requires_approval: true,
+        });
+
+        // Build a MachineWebauthnBroker with the manager's user_consent —
+        // that's the field we're testing was swapped from the Deny stub.
+        let broker: Arc<dyn HostWebauthnBroker> = Arc::new(MachineWebauthnBroker::new(
+            Arc::new(caps),
+            mgr.device_key.clone(),
+            mgr.user_consent.clone(),
+        ));
+        let err = broker
+            .assert(
+                &AssertRequest {
+                    relying_party: "example.com".into(),
+                    challenge: "Y2hhbGxlbmdl".into(),
+                    origin: "https://example.com".into(),
+                    session_id: "s".into(),
+                    machine_id: "m".into(),
+                    purpose: None,
+                },
+                0,
+            )
+            .await
+            .unwrap_err();
+        match err {
+            // The HTTP client tried to connect to 127.0.0.1:1 and failed;
+            // that surfaces as BrokerError through UserConsentError::Transport.
+            // If the wire-up had fallen back to DenyingUserConsentClient we'd
+            // instead see WebauthnError::NoLiveBrowser (the deny variant).
+            WebauthnError::BrokerError { .. } => {}
+            other => panic!(
+                "expected BrokerError from transport failure, got {:?} — HTTP client not wired",
+                other
+            ),
+        }
     }
 }
 

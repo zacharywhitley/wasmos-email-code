@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use webmachine_types::capability::{CapabilityManifest, WebauthnMode};
 
 use crate::device_key::{DeviceAssertion, DeviceKeyBroker};
-use crate::user_consent::{UserConsentClient, UserConsentError};
+use crate::user_consent::UserConsentClient;
 
 /// Assert request — same JSON shape as the wit-boundary AssertRequest so a
 /// wit-bindgen host adapter can hand it straight through.
@@ -133,7 +133,7 @@ impl HostWebauthnBroker for MachineWebauthnBroker {
             }
             WebauthnMode::UserConsent => {
                 self.user_consent
-                    .request(req)
+                    .request(req, &grant.allowed_origins)
                     .await
                     .map_err(WebauthnError::from)
             }
@@ -148,12 +148,18 @@ mod tests {
         CapabilityManifest, CredentialSource, WebauthnGrant, WebauthnMode,
     };
 
+    use crate::user_consent::UserConsentError;
+
     #[derive(Default)]
     struct StubUserConsent;
 
     #[async_trait]
     impl UserConsentClient for StubUserConsent {
-        async fn request(&self, _req: &AssertRequest) -> Result<DelegatedAssertion, UserConsentError> {
+        async fn request(
+            &self,
+            _req: &AssertRequest,
+            _allowed_origins: &[String],
+        ) -> Result<DelegatedAssertion, UserConsentError> {
             Err(UserConsentError::NoLiveBrowser)
         }
     }
