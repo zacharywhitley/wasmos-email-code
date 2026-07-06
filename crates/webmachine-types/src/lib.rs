@@ -16,4 +16,5 @@ pub mod vtpm;
 pub mod capability;
 pub mod component_admission;
 pub mod execution;
+pub mod principal;
 pub mod workload;

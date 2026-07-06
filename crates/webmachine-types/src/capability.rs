@@ -27,6 +27,9 @@ pub struct CapabilityManifest {
     /// Model API access grants.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model: Vec<ModelGrant>,
+    /// WebAuthn (FIDO2) grants — assertion capability, per relying-party + mode.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub webauthn: Vec<WebauthnGrant>,
     /// Explicit denials (always takes precedence).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deny: Vec<String>,
@@ -66,6 +69,42 @@ pub struct ModelGrant {
     pub models: Vec<String>,
 }
 
+/// How a WebAuthn assertion is produced for a machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WebauthnMode {
+    /// Broker pushes a challenge to the admitting user's browser; user taps their key.
+    UserConsent,
+    /// Host-held credential (per-machine or per-cell) signs without human interaction.
+    DeviceKey,
+}
+
+/// Where the WebAuthn credential material lives.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "type")]
+pub enum CredentialSource {
+    /// Ed25519 key file managed by the host (DeviceKey mode).
+    HostKeyFile { path: String },
+    /// vTPM-backed key (DeviceKey mode, harder to exfiltrate).
+    HostVtpm { slot: u32 },
+    /// User's browser-attached authenticator (UserConsent mode).
+    UserAuthenticator,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct WebauthnGrant {
+    /// FIDO2 relying-party identifier the machine may request assertions for.
+    pub relying_party: String,
+    /// Origins the assertion is valid against.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_origins: Vec<String>,
+    pub mode: WebauthnMode,
+    pub credential_source: CredentialSource,
+    /// Whether user approval is required per-assertion (usually true for UserConsent).
+    #[serde(default)]
+    pub requires_approval: bool,
+}
+
 impl CapabilityManifest {
     /// Check if a specific capability is denied.
     pub fn is_denied(&self, capability: &str) -> bool {
@@ -88,6 +127,14 @@ impl CapabilityManifest {
             return false;
         }
         self.commands.iter().any(|g| g.command == command || g.command == "*")
+    }
+
+    /// Check if WebAuthn assertions may be requested for a given relying-party.
+    pub fn can_webauthn(&self, relying_party: &str) -> Option<&WebauthnGrant> {
+        if self.is_denied("webauthn") {
+            return None;
+        }
+        self.webauthn.iter().find(|g| g.relying_party == relying_party)
     }
 }
 
@@ -193,6 +240,9 @@ pub enum AuditKind {
     CommandExecuted,
     NetworkAccess,
     PolicyViolation,
+    WebauthnAssertRequested,
+    WebauthnAssertGranted,
+    WebauthnAssertDenied,
 }
 
 // ================================================================
@@ -254,6 +304,30 @@ mod tests {
         assert!(!budget.is_exhausted());
         budget.record_usage(6000, 60); // exceeds token limit
         assert!(budget.is_exhausted());
+    }
+
+    #[test]
+    fn webauthn_grant_lookup() {
+        let manifest = CapabilityManifest {
+            webauthn: vec![WebauthnGrant {
+                relying_party: "example.com".into(),
+                allowed_origins: vec!["https://example.com".into()],
+                mode: WebauthnMode::DeviceKey,
+                credential_source: CredentialSource::HostKeyFile { path: "/var/lib/webmachine/wa.key".into() },
+                requires_approval: false,
+            }],
+            ..Default::default()
+        };
+
+        assert!(manifest.can_webauthn("example.com").is_some());
+        assert!(manifest.can_webauthn("evil.com").is_none());
+
+        let denied = CapabilityManifest {
+            webauthn: manifest.webauthn.clone(),
+            deny: vec!["webauthn".into()],
+            ..Default::default()
+        };
+        assert!(denied.can_webauthn("example.com").is_none());
     }
 
     #[test]

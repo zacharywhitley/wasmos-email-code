@@ -312,6 +312,8 @@ fn is_empty_binding(spec: &BindingSpec) -> bool {
         BindingSpec::Ipc { endpoint, target_source, .. } => endpoint.is_empty() && target_source.is_empty(),
         BindingSpec::Projection { host_endpoint, .. } => host_endpoint.is_empty(),
         BindingSpec::Compute { endpoint, .. } => endpoint.is_empty(),
+        BindingSpec::Webauthn { relying_party, credential_source, .. } =>
+            relying_party.is_empty() && credential_source.is_empty(),
     }
 }
 
@@ -380,6 +382,21 @@ fn validate_binding(spec: &BindingSpec, realization: RealizationRequirement) -> 
                 Err("compute endpoint must be specified".into())
             } else if component.is_empty() {
                 Err("compute component identity must be specified".into())
+            } else {
+                Ok(())
+            }
+        }
+        BindingSpec::Webauthn { relying_party, mode, credential_source, .. } => {
+            if relying_party.is_empty() {
+                Err("webauthn relying_party must be specified".into())
+            } else if mode != "user-consent" && mode != "device-key" {
+                Err(format!("webauthn mode must be 'user-consent' or 'device-key', got '{}'", mode))
+            } else if credential_source.is_empty() {
+                Err("webauthn credential_source must be specified".into())
+            } else if mode == "device-key" && credential_source == "user-authenticator" {
+                Err("device-key mode cannot use user-authenticator source".into())
+            } else if mode == "user-consent" && credential_source != "user-authenticator" {
+                Err(format!("user-consent mode requires user-authenticator source, got '{}'", credential_source))
             } else {
                 Ok(())
             }

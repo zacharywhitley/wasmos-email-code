@@ -36,6 +36,8 @@ pub enum ResourceClass {
     Filesystem,
     /// Local inter-component coordination channel (I1).
     Ipc,
+    /// Brokered WebAuthn (FIDO2) assertion surface (A1).
+    Webauthn,
 }
 
 impl ResourceClass {
@@ -47,6 +49,7 @@ impl ResourceClass {
             Self::Compute => "compute",
             Self::Filesystem => "filesystem",
             Self::Ipc => "ipc",
+            Self::Webauthn => "webauthn",
         }
     }
 
@@ -57,7 +60,7 @@ impl ResourceClass {
 
     /// Whether this class represents a live interaction surface.
     pub fn is_live(&self) -> bool {
-        matches!(self, Self::Network | Self::Projection | Self::Compute | Self::Ipc)
+        matches!(self, Self::Network | Self::Projection | Self::Compute | Self::Ipc | Self::Webauthn)
     }
 
     /// Whether this class represents a hierarchical storage surface.
@@ -181,6 +184,34 @@ pub enum BindingSpec {
         /// Protocol hint.
         protocol: String,
     },
+    /// WebAuthn (FIDO2) brokered assertion (A1).
+    ///
+    /// Two modes:
+    ///   - "user-consent" — controld pushes challenge to admitting user's browser;
+    ///     user taps their authenticator; assertion flows back.
+    ///   - "device-key" — host holds a per-machine credential and signs without
+    ///     human interaction. Same crypto shape, no live-user requirement.
+    ///
+    /// The guest requests an assertion via the `webmachine:webauthn/webauthn-broker`
+    /// WIT interface; the mode is chosen by policy (never by the guest).
+    Webauthn {
+        /// FIDO2 relying-party id (e.g., "example.com").
+        relying_party: String,
+        /// Allowed origins the assertion is valid against.
+        #[serde(default)]
+        allowed_origins: Vec<String>,
+        /// "user-consent" or "device-key".
+        mode: String,
+        /// Where the credential material lives.
+        /// "user-authenticator" (UserConsent), "host-key-file", "host-vtpm".
+        credential_source: String,
+        /// Backend-specific config (key file path, vTPM slot, etc.).
+        #[serde(default)]
+        source_config: BTreeMap<String, String>,
+        /// Whether user approval is required per-assertion.
+        #[serde(default)]
+        requires_approval: bool,
+    },
 }
 
 impl BindingSpec {
@@ -192,6 +223,7 @@ impl BindingSpec {
             Self::Ipc { .. } => ResourceClass::Ipc,
             Self::Projection { .. } => ResourceClass::Projection,
             Self::Compute { .. } => ResourceClass::Compute,
+            Self::Webauthn { .. } => ResourceClass::Webauthn,
         }
     }
 
@@ -215,6 +247,8 @@ impl BindingSpec {
             }
             Self::Projection { guest_ip, guest_port, host_endpoint, protocol } =>
                 format!("proj:{}:{} → {} ({})", guest_ip, guest_port, host_endpoint, protocol),
+            Self::Webauthn { relying_party, mode, credential_source, .. } =>
+                format!("webauthn:{} ({}, src={})", relying_party, mode, credential_source),
         }
     }
 }
@@ -451,6 +485,15 @@ pub fn apply_overrides(manifest: &mut AttachmentManifest, overrides: &str) {
                             _ => continue,
                         }
                     }
+                    BindingSpec::Webauthn { ref mut relying_party, ref mut mode, ref mut credential_source, ref mut requires_approval, ref mut source_config, .. } => {
+                        match field {
+                            "relying_party" => *relying_party = value.into(),
+                            "mode" => *mode = value.into(),
+                            "credential_source" => *credential_source = value.into(),
+                            "requires_approval" => *requires_approval = value == "true",
+                            _ => { source_config.insert(field.into(), value.into()); }
+                        }
+                    }
                 }
                 att.requested = new_binding;
                 att.overridden = true;
@@ -543,6 +586,17 @@ pub fn resolve_attachments(manifest: &mut AttachmentManifest) -> ResolutionPlan 
             BindingSpec::Compute { endpoint, .. } => {
                 if endpoint.is_empty() {
                     Err("no compute endpoint specified".into())
+                } else {
+                    Ok(())
+                }
+            }
+            BindingSpec::Webauthn { relying_party, mode, credential_source, .. } => {
+                if relying_party.is_empty() {
+                    Err("webauthn relying_party is required".into())
+                } else if mode != "user-consent" && mode != "device-key" {
+                    Err(format!("webauthn mode must be 'user-consent' or 'device-key', got '{}'", mode))
+                } else if credential_source.is_empty() {
+                    Err("webauthn credential_source is required".into())
                 } else {
                     Ok(())
                 }

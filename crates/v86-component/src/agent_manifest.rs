@@ -335,6 +335,7 @@ pub fn generate_manifest(config: &ManifestConfig) -> AgentManifest {
     let has_compute = config.resource_classes.contains(&ResourceClass::Compute);
     let has_filesystem = config.resource_classes.contains(&ResourceClass::Filesystem);
     let has_ipc = config.resource_classes.contains(&ResourceClass::Ipc);
+    let has_webauthn = config.resource_classes.contains(&ResourceClass::Webauthn);
 
     // Stage 1: Filesystem
     let filesystem = FilesystemSection {
@@ -415,6 +416,14 @@ pub fn generate_manifest(config: &ManifestConfig) -> AgentManifest {
             name: "ipc/control".into(),
             resource_class: "Ipc".into(),
             mode: "enabled".into(),
+            tools: Vec::new(),
+        });
+    }
+    if has_webauthn {
+        capabilities.push(CapabilityEntry {
+            name: "webauthn/assert".into(),
+            resource_class: "Webauthn".into(),
+            mode: "brokered".into(),
             tools: Vec::new(),
         });
     }

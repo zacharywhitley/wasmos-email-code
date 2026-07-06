@@ -702,7 +702,7 @@ pub fn check_compatibility(
             ResourceClass::Filesystem => {
                 // Always supported via tmpfs/initramfs
             }
-            ResourceClass::Projection | ResourceClass::Compute | ResourceClass::Ipc => {
+            ResourceClass::Projection | ResourceClass::Compute | ResourceClass::Ipc | ResourceClass::Webauthn => {
                 // Control-plane resources — no kernel requirement
                 // But networking may be needed for projection
                 if *resource == ResourceClass::Projection && !artifact.networking {
