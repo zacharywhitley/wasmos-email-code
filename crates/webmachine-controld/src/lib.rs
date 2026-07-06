@@ -11,7 +11,8 @@ pub mod auth;
 pub mod config;
 pub mod consent_ws;
 pub mod placement;
-pub mod webauthn_broker;
+
+pub use webmachine_webauthn as webauthn_broker;
 
 use std::sync::Arc;
 use tokio::sync::Mutex;

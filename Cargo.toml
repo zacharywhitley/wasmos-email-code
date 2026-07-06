@@ -9,6 +9,7 @@ members = [
     "crates/v86-posix-stub",
     "crates/v86-posix-wire",
     "crates/webmachine-types",
+    "crates/webmachine-webauthn",
     "crates/webmachine-daemon",
     "crates/webmachine-controld",
     "crates/webmachine-execd",

@@ -7,6 +7,10 @@ use std::sync::{Arc, Mutex};
 use tokio::process::Child;
 
 use webmachine_types::execution::*;
+use webmachine_webauthn::{
+    DeviceKeyBroker, HostWebauthnBroker, MachineWebauthnBroker,
+    user_consent::DenyingUserConsentClient,
+};
 use crate::cache::ArtifactCache;
 use crate::config::ExecConfig;
 
@@ -30,6 +34,13 @@ pub struct Cell {
     pub stdin: Option<Arc<Mutex<std::fs::File>>>,
     /// Captured exit code once the child has exited.
     pub exit_code: Option<i32>,
+    /// Async WebAuthn broker for this cell. Dispatches to DeviceKey (host-held
+    /// ed25519, per (machine_id, RP)) or UserConsent (browser via controld,
+    /// currently `DenyingUserConsentClient` — HTTP proxy is follow-up work).
+    /// Runtime consumption is a wit-bindgen host wiring step yet to land;
+    /// today this is constructed so downstream code has a typed handle to
+    /// pass into wasmtime once the embedded host runtime is in place.
+    pub webauthn: Arc<dyn HostWebauthnBroker>,
 }
 
 /// Manages the pool of execution cells.
@@ -38,16 +49,27 @@ pub struct CellManager {
     config: ExecConfig,
     cache: Arc<ArtifactCache>,
     next_id: u32,
+    /// Shared DeviceKey broker rooted under `{data_dir}/webauthn`. Every cell
+    /// with a DeviceKey WebAuthn grant hits this same broker; per-(machine,RP)
+    /// isolation is enforced inside the broker's own storage layout.
+    device_key: Arc<DeviceKeyBroker>,
+    /// UserConsent transport. Deferred until the execd→controld HTTP client
+    /// lands — today all UserConsent asserts fail with `NoLiveBrowser`.
+    user_consent: Arc<webmachine_webauthn::user_consent::DenyingUserConsentClient>,
 }
 
 impl CellManager {
     pub fn new(config: ExecConfig, cache: Arc<ArtifactCache>) -> Self {
         let _ = std::fs::create_dir_all(&config.data_dir);
+        let webauthn_root = std::path::Path::new(&config.data_dir).join("webauthn");
+        let _ = std::fs::create_dir_all(&webauthn_root);
         Self {
             cells: HashMap::new(),
             config,
             cache,
             next_id: 1,
+            device_key: Arc::new(DeviceKeyBroker::new(webauthn_root)),
+            user_consent: Arc::new(DenyingUserConsentClient),
         }
     }
 
@@ -77,6 +99,12 @@ impl CellManager {
             uptime_secs: None,
         };
 
+        let webauthn: Arc<dyn HostWebauthnBroker> = Arc::new(MachineWebauthnBroker::new(
+            Arc::new(req.capabilities.clone()),
+            self.device_key.clone(),
+            self.user_consent.clone(),
+        ));
+
         self.cells.insert(cell_id.clone(), Cell {
             info: info.clone(),
             child: None,
@@ -85,6 +113,7 @@ impl CellManager {
             output: Arc::new(Mutex::new(Vec::new())),
             stdin: None,
             exit_code: None,
+            webauthn,
         });
 
         tracing::info!(cell = %cell_id, machine = %req.machine_id, "cell prepared ({} artifacts, {} missing)", req.admitted_artifacts.len(), missing);
@@ -358,6 +387,11 @@ mod tests {
     }
 
     fn register_cell(mgr: &mut CellManager, cell_id: &str, interactive: bool) {
+        let webauthn: Arc<dyn HostWebauthnBroker> = Arc::new(MachineWebauthnBroker::new(
+            Arc::new(webmachine_types::capability::CapabilityManifest::default()),
+            mgr.device_key.clone(),
+            mgr.user_consent.clone(),
+        ));
         mgr.cells.insert(cell_id.into(), Cell {
             info: test_cell_info(cell_id),
             child: None,
@@ -366,6 +400,7 @@ mod tests {
             output: Arc::new(Mutex::new(Vec::new())),
             stdin: None,
             exit_code: None,
+            webauthn,
         });
     }
 
@@ -473,6 +508,122 @@ mod tests {
         println!("\n===== BATCH SESSION (piped capture through execd cell) =====\n{}\n===== exit={:?} =====",
             out, code);
         assert_eq!(code, Some(0), "batch exit code");
+    }
+
+    // ---- WebAuthn broker wiring ----
+
+    /// Prove the broker attached to a cell resolves DeviceKey grants against
+    /// the per-execd DeviceKeyBroker without contacting any external service.
+    /// This is the "wire" step from the memory — the runtime consumer
+    /// (wasmtime host embedding) is future work, but the broker is now
+    /// constructed and typed such that dropping it into wasmtime's host
+    /// resource table becomes a one-line change.
+    #[tokio::test]
+    async fn cell_webauthn_broker_signs_devicekey_grant() {
+        use webmachine_types::capability::{
+            CapabilityManifest, CredentialSource, WebauthnGrant, WebauthnMode,
+        };
+        use webmachine_types::machine::MachineSpec;
+        use webmachine_webauthn::broker::AssertRequest;
+
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let config = ExecConfig {
+            data_dir: data_dir.path().to_string_lossy().into_owned(),
+            ..ExecConfig::default()
+        };
+        let cache = Arc::new(ArtifactCache::new(
+            std::path::PathBuf::from(&config.data_dir).join("cache"),
+        ));
+        let mut mgr = CellManager::new(config, cache);
+
+        let mut caps = CapabilityManifest::default();
+        caps.webauthn.push(WebauthnGrant {
+            relying_party: "example.com".into(),
+            allowed_origins: vec!["https://example.com".into()],
+            mode: WebauthnMode::DeviceKey,
+            credential_source: CredentialSource::HostKeyFile { path: String::new() },
+            requires_approval: false,
+        });
+
+        let req = ExecutionRequest {
+            machine_id: "m-broker-test".into(),
+            machine_spec_digest: "blake3:test".into(),
+            spec: MachineSpec {
+                schema_version: "1".into(),
+                name: "broker-test".into(),
+                machine_id: "m-broker-test".into(),
+                capability_profile: webmachine_types::machine::CapabilityProfile {
+                    trust_mode: "strict".into(),
+                    filesystem: false, network: false, compute: false, repository: false,
+                    memory_bytes: 64 * 1024 * 1024, cpus: 1,
+                },
+                kernel_ref: webmachine_types::artifact::ArtifactRef {
+                    digest: "blake3:kernel".into(),
+                    size: 4096,
+                    media_type: "application/x-bzimage".into(),
+                    sources: Vec::new(),
+                },
+                rootfs_ref: None,
+                disk_refs: Vec::new(),
+                snapshot_refs: Vec::new(),
+                tool_refs: Vec::new(),
+                restore_policy: None,
+                vtpm_binding: None,
+                network_attachments: Vec::new(),
+                network_policy: None,
+                policy_ref: None,
+                deployment_hints: Vec::new(),
+            },
+            admitted_artifacts: Vec::new(),
+            capabilities: caps,
+            runtime_backend: RuntimeBackend::Wasmtime,
+            resource_limits: CellResourceLimits::default(),
+            environment: Vec::new(),
+            restore_from: None,
+            caller: Some("test".into()),
+            signature: String::new(),
+            signing_key: String::new(),
+        };
+
+        let prepared = mgr.prepare(&req).await.expect("prepare cell");
+        let cell = mgr.cells.get(&prepared.cell_id).expect("cell exists");
+        let assertion = cell.webauthn.assert(&AssertRequest {
+            relying_party: "example.com".into(),
+            challenge: "Y2hhbGxlbmdlLTMy".into(),
+            origin: "https://example.com".into(),
+            session_id: "sess-test".into(),
+            machine_id: "m-broker-test".into(),
+            purpose: None,
+        }, 1234).await.expect("assert");
+
+        assert!(!assertion.signature.is_empty());
+        assert_eq!(assertion.issued_at_ms, 1234);
+    }
+
+    #[tokio::test]
+    async fn cell_webauthn_broker_rejects_relying_party_without_grant() {
+        use webmachine_webauthn::broker::{AssertRequest, WebauthnError};
+
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let config = ExecConfig {
+            data_dir: data_dir.path().to_string_lossy().into_owned(),
+            ..ExecConfig::default()
+        };
+        let cache = Arc::new(ArtifactCache::new(
+            std::path::PathBuf::from(&config.data_dir).join("cache"),
+        ));
+        let mut mgr = CellManager::new(config, cache);
+        register_cell(&mut mgr, "cell-no-grant", false);
+        let cell = mgr.cells.get("cell-no-grant").expect("cell");
+        let err = cell.webauthn.assert(&AssertRequest {
+            relying_party: "evil.example.com".into(),
+            challenge: "Y2hhbGxlbmdl".into(),
+            origin: "https://evil.example.com".into(),
+            session_id: "s".into(),
+            machine_id: "m".into(),
+            purpose: None,
+        }, 0).await.unwrap_err();
+        assert!(matches!(err, WebauthnError::RelyingPartyNotAllowed { .. }));
     }
 }
 
