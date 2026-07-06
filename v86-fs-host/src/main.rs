@@ -34,7 +34,7 @@ use wasmtime_wasi_http::WasiHttpCtx;
 use wasmtime_wasi_io::streams::{DynInputStream, DynOutputStream};
 
 use zerofs::fs::errors::FsError;
-use zerofs::fs::inode::InodeId;
+use zerofs::fs::inode::{Inode, InodeId};
 use zerofs::fs::permissions::Credentials;
 use zerofs::fs::types::{AuthContext, FileType, SetAttributes, SetSize, Timestamp};
 
@@ -583,23 +583,57 @@ impl wt::HostDescriptor for HostState {
         Err(wt::ErrorCode::Unsupported)
     }
 
+    // symlink/readlink ARE needed for a real rootfs boot: busybox's default
+    // init does `busybox --install -s` (creates /bin/sh -> busybox symlinks),
+    // and `exec sh` then resolves that symlink. Backing them with ZeroFS's
+    // native symlink support (vs the earlier Unsupported stub) is what lets
+    // init reach an interactive shell.
     async fn symlink_at(
         &mut self,
         fd: Resource<ZfsDescriptor>,
-        _old_path: String,
-        _new_path: String,
+        old_path: String,
+        new_path: String,
     ) -> Result<(), wt::ErrorCode> {
-        self.inode_of(&fd)?;
-        Err(wt::ErrorCode::Unsupported)
+        // WASI `symlink-at(old-path, new-path)`: create a symlink at `new-path`
+        // (relative to `fd`) whose target contents are `old-path`.
+        let base = self.inode_of(&fd)?;
+        self.zfs()
+            .block(move |fs| async move {
+                let comps: Vec<String> = components(&new_path)
+                    .into_iter()
+                    .map(String::from)
+                    .collect();
+                let (name, parents) = comps.split_last().ok_or(FsError::InvalidArgument)?;
+                let dir = walk(&fs, base, parents).await?;
+                fs.symlink(
+                    &creds(),
+                    dir,
+                    name.as_bytes(),
+                    old_path.as_bytes(),
+                    &SetAttributes::default(),
+                )
+                .await
+                .map(|_| ())
+            })
+            .map_err(ec)
     }
 
     async fn readlink_at(
         &mut self,
         fd: Resource<ZfsDescriptor>,
-        _path: String,
+        path: String,
     ) -> Result<String, wt::ErrorCode> {
-        self.inode_of(&fd)?;
-        Err(wt::ErrorCode::Unsupported)
+        let base = self.inode_of(&fd)?;
+        self.zfs()
+            .block(move |fs| async move {
+                let comps: Vec<String> = components(&path).into_iter().map(String::from).collect();
+                let id = walk(&fs, base, &comps).await?;
+                match fs.inode_store.get(id).await? {
+                    Inode::Symlink(s) => Ok(String::from_utf8_lossy(&s.target).into_owned()),
+                    _ => Err(FsError::InvalidArgument),
+                }
+            })
+            .map_err(ec)
     }
 
     // ---- streams: the whole point. These return wasmtime-wasi's OWN
@@ -845,6 +879,62 @@ async fn write_file(fs: &zerofs::fs::ZeroFS, path: &str, data: &[u8]) -> Result<
     Ok(())
 }
 
+/// Create a symlink at guest-absolute `link` pointing to `target` (the link's
+/// text contents), creating parent directories as needed. Idempotent-ish:
+/// replaces an existing entry of the same name.
+async fn make_symlink(fs: &zerofs::fs::ZeroFS, link: &str, target: &str) -> Result<(), FsError> {
+    let c = creds();
+    let comps: Vec<String> = components(link).into_iter().map(String::from).collect();
+    let (name, parents) = comps.split_last().ok_or(FsError::InvalidArgument)?;
+    let parent_path = format!("/{}", parents.join("/"));
+    let dir = ensure_dir(fs, &parent_path).await?;
+    if fs.lookup(&c, dir, name.as_bytes()).await.is_ok() {
+        let _ = fs.remove(&auth(), dir, name.as_bytes()).await;
+    }
+    fs.symlink(
+        &c,
+        dir,
+        name.as_bytes(),
+        target.as_bytes(),
+        &SetAttributes::default(),
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Seed ZeroFS with busybox symlinks under `V86_FS_SYMLINK`, a `;`-separated
+/// list of `link->target` pairs. v86's virtio-fs device does NOT implement the
+/// FUSE_SYMLINK opcode, so `busybox --install -s` inside the guest silently
+/// fails to create /bin/sh etc.; we must pre-seed them host-side (ZeroFS DOES
+/// support symlinks) so init's `exec sh` resolves.
+fn preload_symlinks(zfs: &ZfsHandle, spec: &str) -> Result<()> {
+    let mut links: Vec<(String, String)> = Vec::new();
+    for pair in spec.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        let (link, target) = pair
+            .split_once("->")
+            .with_context(|| format!("bad V86_FS_SYMLINK entry {pair:?} (want link->target)"))?;
+        links.push((link.trim().to_string(), target.trim().to_string()));
+    }
+    if links.is_empty() {
+        return Ok(());
+    }
+    let n = links.len();
+    zfs.block(move |fs| async move {
+        for (link, target) in &links {
+            make_symlink(&fs, link, target)
+                .await
+                .map_err(|e| format!("symlink {link} -> {target}: {e:?}"))?;
+        }
+        fs.client_fsync()
+            .await
+            .map_err(|e| format!("fsync: {e:?}"))?;
+        Ok::<(), String>(())
+    })
+    .map_err(|e| anyhow::anyhow!("preload symlinks into ZeroFS failed: {e}"))?;
+    println!("[v86-fs-host] preloaded {n} symlink(s) + fsynced");
+    Ok(())
+}
+
 /// Copy native host files into ZeroFS at the paths v86 will read them from, then
 /// fsync so everything is durable in the object store. Spec is a `;`-separated
 /// list of `host_path=guest_path` pairs from `V86_FS_PRELOAD`.
@@ -921,6 +1011,9 @@ async fn main() -> Result<()> {
     // filesystem, everything the guest reads must already live in ZeroFS.
     if let Ok(spec) = std::env::var("V86_FS_PRELOAD") {
         preload(&zfs, &spec)?;
+    }
+    if let Ok(spec) = std::env::var("V86_FS_SYMLINK") {
+        preload_symlinks(&zfs, &spec)?;
     }
 
     let state = HostState {
