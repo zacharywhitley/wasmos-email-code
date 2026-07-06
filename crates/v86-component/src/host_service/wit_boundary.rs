@@ -164,49 +164,18 @@ pub struct DelegatedSecret {
 // ================================================================
 // webauthn-broker interface
 // ================================================================
-
-/// Brokered WebAuthn (FIDO2) assertion for the guest.
-/// WIT: interface webauthn-broker { ... }
-///
-/// The guest never touches raw credential material. Two modes, selected by the
-/// host from the session's grants (never the guest):
-///   - UserConsent: broker pushes challenge to admitting user's browser; user taps.
-///   - DeviceKey:   host holds credential (per-machine or per-cell) and signs.
-pub trait WebauthnBroker {
-    fn assert(&self, req: &AssertRequest) -> Result<DelegatedAssertion, WebauthnError>;
-    fn list_credentials(&self, session_id: &str) -> Result<Vec<CredentialSummary>, WebauthnError>;
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct AssertRequest {
-    pub relying_party: String,
-    /// 32-byte challenge, base64url-encoded.
-    pub challenge: String,
-    pub session_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub purpose: Option<String>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct DelegatedAssertion {
-    /// Base64url-encoded credential id.
-    pub credential_id: String,
-    /// Base64url-encoded signature.
-    pub signature: String,
-    /// Base64url-encoded clientDataJSON.
-    pub client_data_json: String,
-    /// Base64url-encoded authenticatorData.
-    pub authenticator_data: String,
-    pub issued_at_ms: u64,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct CredentialSummary {
-    pub credential_id: String,
-    pub relying_party: String,
-    /// "user-consent" or "device-key".
-    pub mode: String,
-}
+//
+// The host-side broker trait is `webmachine_webauthn::HostWebauthnBroker`
+// (async, canonical). The wit-boundary spec-mirror that used to live here
+// was deleted on 2026-07-06 — Phase 0 of the embedding migration. The
+// authoritative source of truth is now:
+//   - wit/webauthn-broker.wit               (interface contract)
+//   - webmachine-webauthn::broker           (host-side impl trait + types)
+//   - webmachine-webauthn::user_consent     (UserConsent transport trait)
+//
+// Once wasmtime::component::bindgen! generates the guest-import Host trait
+// under the embedded runtime, the generated types will be re-exported from
+// v86-component::host_service instead of hand-mirrored here.
 
 // ================================================================
 // Error types
@@ -247,15 +216,6 @@ pub enum SecretError {
     DelegationExpired { delegation_id: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WebauthnError {
-    RelyingPartyNotAllowed { relying_party: String },
-    NoCredential { relying_party: String },
-    UserDeclined,
-    Timeout,
-    SessionRevoked { session_id: String },
-    BrokerError { detail: String },
-}
 
 // ================================================================
 // Tests
@@ -352,7 +312,6 @@ mod tests {
         let spawn = SpawnError::Timeout;
         let storage = StorageError::AllocationFailed { detail: "full".into() };
         let secret = SecretError::BrokerUnavailable;
-        let webauthn = WebauthnError::UserDeclined;
 
         // Each is a distinct type — cannot be confused
         assert_eq!(ctrl, ControlError::Denied { reason: "test".into() });
@@ -360,66 +319,10 @@ mod tests {
         assert_eq!(spawn, SpawnError::Timeout);
         assert_eq!(storage, StorageError::AllocationFailed { detail: "full".into() });
         assert_eq!(secret, SecretError::BrokerUnavailable);
-        assert_eq!(webauthn, WebauthnError::UserDeclined);
+        // WebauthnError moved to webmachine-webauthn — see Phase 0 hygiene commit.
     }
 
-    // ---- WebAuthn broker types ----
-
-    #[test]
-    fn assert_request_roundtrip() {
-        let req = AssertRequest {
-            relying_party: "example.com".into(),
-            challenge: "Y2hhbGxlbmdlLTMy".into(),
-            session_id: "sess-abc".into(),
-            purpose: Some("sign in to example".into()),
-        };
-        let json = serde_json::to_string(&req).unwrap();
-        let parsed: AssertRequest = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.relying_party, "example.com");
-        assert_eq!(parsed.purpose.as_deref(), Some("sign in to example"));
-    }
-
-    #[test]
-    fn delegated_assertion_roundtrip() {
-        let a = DelegatedAssertion {
-            credential_id: "cred-b64".into(),
-            signature: "sig-b64".into(),
-            client_data_json: "cdj-b64".into(),
-            authenticator_data: "ad-b64".into(),
-            issued_at_ms: 1_720_000_000_000,
-        };
-        let json = serde_json::to_string(&a).unwrap();
-        let parsed: DelegatedAssertion = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.credential_id, "cred-b64");
-        assert_eq!(parsed.issued_at_ms, 1_720_000_000_000);
-    }
-
-    /// Trait-object test stub — proves the trait is object-safe and gives
-    /// downstream code a starting point for real implementations.
-    struct DenyingWebauthnBroker;
-    impl WebauthnBroker for DenyingWebauthnBroker {
-        fn assert(&self, req: &AssertRequest) -> Result<DelegatedAssertion, WebauthnError> {
-            Err(WebauthnError::RelyingPartyNotAllowed {
-                relying_party: req.relying_party.clone(),
-            })
-        }
-        fn list_credentials(&self, _session_id: &str) -> Result<Vec<CredentialSummary>, WebauthnError> {
-            Ok(Vec::new())
-        }
-    }
-
-    #[test]
-    fn webauthn_broker_is_object_safe_and_denies_by_default() {
-        let broker: Box<dyn WebauthnBroker> = Box::new(DenyingWebauthnBroker);
-        let err = broker.assert(&AssertRequest {
-            relying_party: "example.com".into(),
-            challenge: "c".into(),
-            session_id: "s".into(),
-            purpose: None,
-        }).unwrap_err();
-        assert_eq!(err, WebauthnError::RelyingPartyNotAllowed { relying_party: "example.com".into() });
-        assert_eq!(broker.list_credentials("s").unwrap(), Vec::new());
-    }
+    // ---- WebAuthn broker types moved to webmachine-webauthn (Phase 0) ----
 
     // ---- Secret policy ----
 
