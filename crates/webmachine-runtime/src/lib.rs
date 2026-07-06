@@ -1,43 +1,57 @@
-//! Phase 2 of the wasmtime embedding plan — async host + real
-//! `MachineWebauthnBroker`.
+//! Phase 3 Stage 1 of the wasmtime embedding plan — enhance the
+//! Phase 2 async host with the primitives execd's `EmbeddedBackend`
+//! will consume in Stage 3.
 //!
-//! # Purpose
+//! # What Phase 2 shipped
 //!
-//! Phase 1 shipped a synchronous stub `Host` that fabricated an
-//! assertion.  Phase 2 replaces every load-bearing piece of that
-//! stub with the real thing:
-//!
-//! * `bindgen!` is now `imports: { default: async | trappable }` —
-//!   the generated `Host` trait's methods are `async fn`.
+//! * `bindgen!` with `imports: { default: async | trappable }` — the
+//!   generated `Host` trait's methods are `async fn`.
 //! * The Host impl on [`HostCtx`] calls `self.webauthn.assert(..)`
 //!   on an `Arc<dyn HostWebauthnBroker>` supplied by the caller.
-//! * The DeviceKey path exercises a real ed25519 signing key held
-//!   inside the webauthn broker, and the load-bearing integration
-//!   test verifies the resulting signature AFTER it has crossed the
-//!   wasm boundary.
-//! * Two host-stamped identity fields — `machine_id` and
-//!   `caller_session_id` — that the Host impl OVERWRITES onto every
-//!   `AssertRequest` before dispatch, so a hostile guest cannot
-//!   impersonate a different session or machine (the "host-stamped;
-//!   guest input is ignored" contract in wit/webauthn-broker.wit).
-//! * An injected `now_ms` clock so tests can pin `issued_at_ms`.
+//! * DeviceKey ed25519 signing verified after crossing the wasm
+//!   boundary.
+//! * Host-stamped `machine_id` and `caller_session_id` — the guest
+//!   cannot impersonate a different session or machine.
+//! * Injected `now_ms` clock so tests can pin `issued_at_ms`.
 //!
-//! # Public API
+//! # What Phase 3 Stage 1 adds
+//!
+//! * [`Runtime::run_batch_streaming`] — sibling of `run_batch` that
+//!   pipes stdout / stderr into caller-supplied `AsyncWrite` sinks
+//!   (typically the write half of a `tokio::io::duplex` pair) and
+//!   returns only the exit code.  Enables execd cells whose client
+//!   is tailing stdout.
+//! * [`CellResourceLimits`] — per-Store `ResourceLimiter` attached
+//!   via `store.limiter(..)`.  Bounds guest `memory.grow` /
+//!   `table.grow` per-cell.  Default 128 MiB memory / 10 tables.
+//! * [`start_epoch_bumper`] — a `tokio::task` that periodically
+//!   calls [`wasmtime::Engine::increment_epoch`] so long-running
+//!   guests can cooperatively yield via
+//!   [`Store::epoch_deadline_async_yield_and_update`](wasmtime::Store::epoch_deadline_async_yield_and_update).
+//!   [`BatchInvocation::deadline_ticks`] opts in per-call.
+//! * [`PtyStdin`] / [`PtyStdout`] / [`PtyStderr`] — newtype wrappers
+//!   around wasmtime-wasi 45's `AsyncStdinStream` / `AsyncStdoutStream`
+//!   that override `IsTerminal::is_terminal` to `true`.  Load-bearing
+//!   for the DuckDB shell (and every other tty-checking cli-tool)
+//!   when it runs inside an embedded wasmtime cell fed by a pty
+//!   slave dup.
+//!
+//! # Public API surface
 //!
 //! * [`Runtime`] — engine + linker with WASIp2 (async) + broker host
-//!   wired in.  Reused across many `run_batch` calls.
+//!   wired in.  Reused across many `run_batch` /
+//!   `run_batch_streaming` calls.
 //! * [`BatchInvocation`] — per-call parameters (broker, machine id,
-//!   session id, env, injected clock).
+//!   session id, env, injected clock, per-cell limits, deadline).
+//! * [`CapturedRun`] — return value from `run_batch`.
 //! * [`HostCtx`] — per-store state.  Callers usually don't touch
-//!   this directly — `Runtime::run_batch` builds it — but the
-//!   struct is public so downstream (Phase 3's execd
-//!   `EmbeddedRuntime`) can build its own Store shapes if the
-//!   `run_batch` surface doesn't cover them.
-//!
-//! Phase 3 will add a streaming `run_interactive` variant for
-//! cli-tools (batch pathfinder is one-shot).  Nothing about
-//! `Runtime`/`HostCtx`/`BatchInvocation` should churn there —
-//! `run_interactive` is additive.
+//!   this directly, but the struct is public so downstream (execd's
+//!   `EmbeddedRuntime`) can build its own Store shapes if
+//!   `run_batch`/`run_batch_streaming` don't cover them.
+//! * [`CellResourceLimits`] — per-cell memory / table / instance
+//!   caps.
+//! * [`start_epoch_bumper`] — the shared ticker task builder.
+//! * [`PtyStdin`], [`PtyStdout`], [`PtyStderr`] — pty stdio newtypes.
 
 mod engine;
 mod epoch;

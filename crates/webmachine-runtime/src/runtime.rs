@@ -5,31 +5,38 @@
 //! reconstructing wasmtime state.  Each call gets its own `Store`
 //! with fresh `WasiCtx` + `ResourceTable`.
 //!
-//! # Phase 2 delta
+//! # Phase 3 Stage 1 delta
 //!
-//! * `run_component` renamed to `run_batch` — Phase 3 will add
-//!   `run_interactive` for streaming cli-tools, and having the batch
-//!   variant carry that name from day one avoids a churn commit
-//!   later.
-//! * `run_batch` is now `async fn` — the underlying
-//!   `Command::instantiate_async` + `call_run(..).await` chain
-//!   requires it, and bindgen's async host trait wants a live async
-//!   executor at every wasm call site.
-//! * The broker parameter type changes from
-//!   `Arc<dyn StubBroker>` (Phase 1's sync stub) to
-//!   `Arc<dyn HostWebauthnBroker>` — the real async broker.
-//! * `run_batch` grows `machine_id`, `caller_session_id`,
-//!   `now_ms`, and an optional `env` map so tests can drive the
-//!   guest deterministically (fixed challenge, host-stamped
-//!   session).  The pathfinder guest reads these via
-//!   `std::env::var(..)`.
+//! Adds the primitives execd's `EmbeddedBackend` (Stage 3) will
+//! consume:
+//!
+//! * [`Runtime::run_batch_streaming`] — sibling of `run_batch` that
+//!   pipes stdout/stderr into caller-supplied async sinks (typically
+//!   the write half of a `tokio::io::duplex` pair).  Returns just the
+//!   exit code; the caller is expected to consume the sink to see
+//!   what the guest produced.  `run_batch` (unchanged) is still there
+//!   for the atomic-at-exit pathfinder tests.
+//! * Per-Store [`CellResourceLimits`](crate::CellResourceLimits) —
+//!   attached via `store.limiter(|ctx| &mut ctx.limits)`.
+//!   `BatchInvocation::with_resource_limits` sets it; the default
+//!   (128 MiB memory) is in effect otherwise.
+//! * Epoch-based cooperative interruption — `BatchInvocation`'s
+//!   `deadline_ticks` field opts in to
+//!   `Store::epoch_deadline_async_yield_and_update(1)` so a
+//!   CPU-bound guest yields to the tokio scheduler on every tick
+//!   of the shared bumper task (see `crate::epoch`).  When
+//!   `deadline_ticks` is `None`, the pathfinder u64::MAX shape
+//!   from Phase 2 is preserved verbatim — nothing yields, nothing
+//!   traps.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+use tokio::io::AsyncWrite;
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
+use wasmtime_wasi::cli::AsyncStdoutStream;
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{I32Exit, WasiCtxBuilder};
 
@@ -53,9 +60,10 @@ pub struct CapturedRun {
     pub exit_code: i32,
 }
 
-/// Per-call parameters for [`Runtime::run_batch`].  Kept as a struct
-/// so Phase 3 can add fields (cell id, resource limits, cancellation
-/// token) without churning the method signature at every call site.
+/// Per-call parameters for [`Runtime::run_batch`] and
+/// [`Runtime::run_batch_streaming`].  Kept as a struct so future
+/// stages can add fields (cell id, cancellation token) without
+/// churning the method signature at every call site.
 pub struct BatchInvocation {
     pub broker: Arc<dyn HostWebauthnBroker>,
     pub machine_id: String,
@@ -129,7 +137,7 @@ impl BatchInvocation {
     }
 }
 
-/// Embedded wasmtime component runtime — Phase 2 shape.
+/// Embedded wasmtime component runtime — Phase 3 Stage 1 shape.
 ///
 /// `Runtime` is `Send + Sync + Clone`-cheap (the Engine is Arc'd
 /// inside, the Linker holds only fn-pointers) so a single instance
@@ -152,7 +160,8 @@ impl Runtime {
 
     /// Access the underlying engine.  Used by tests that want to
     /// prove a subsequent call on the SAME engine still works after
-    /// an earlier trap.
+    /// an earlier trap, and by execd Stage 3 which passes the engine
+    /// into [`crate::start_epoch_bumper`].
     pub fn engine(&self) -> &Engine {
         &self.engine
     }
@@ -161,8 +170,8 @@ impl Runtime {
     /// `wasi:cli/run.run` export to completion, and return captured
     /// stdio + the observed exit code.
     ///
-    /// `broker` is the real async broker the host `impl` in
-    /// `host.rs` dispatches into.
+    /// `broker` inside `call` is the real async broker the host
+    /// `impl` in `host.rs` dispatches into.
     pub async fn run_batch(&self, wasm: &[u8], call: BatchInvocation) -> Result<CapturedRun> {
         // 4 MiB is way more than any pathfinder test needs but small
         // enough that a runaway guest exits with an obvious
@@ -171,12 +180,87 @@ impl Runtime {
         let stderr_pipe = MemoryOutputPipe::new(4 * 1024 * 1024);
 
         let mut builder = WasiCtxBuilder::new();
-        builder.stdout(stdout_pipe.clone()).stderr(stderr_pipe.clone());
+        builder
+            .stdout(stdout_pipe.clone())
+            .stderr(stderr_pipe.clone());
         for (k, v) in &call.env {
             builder.env(k, v);
         }
         let wasi = builder.build();
 
+        let exit_code = self.run_common(wasm, wasi, call).await?;
+
+        let stdout = stdout_pipe.contents().to_vec();
+        let stderr = stderr_pipe.contents().to_vec();
+
+        Ok(CapturedRun {
+            stdout,
+            stderr,
+            exit_code,
+        })
+    }
+
+    /// Streaming sibling of [`Runtime::run_batch`] — pipes stdout /
+    /// stderr into caller-supplied [`AsyncWrite`] sinks and returns
+    /// only the exit code.
+    ///
+    /// The caller is expected to hold the *read* end of each sink
+    /// (typically `tokio::io::duplex`) and consume it in a separate
+    /// task while `run_batch_streaming` is executing — this is the
+    /// core piece that unblocks a cli-tool cell whose client is
+    /// tailing stdout (see phase3-pty-migration-design "stdout_stderr_capture").
+    ///
+    /// `wasm` is `Arc<Vec<u8>>` so a caller running many concurrent
+    /// cells on the same wasm blob (Stage 3's `EmbeddedBackend` will
+    /// keep a per-tool cache) does not re-copy the bytes into the
+    /// wasmtime call.  Internally we borrow it as `&[u8]` for the
+    /// `Component::from_binary` call.
+    ///
+    /// The sinks are wrapped in
+    /// [`wasmtime_wasi::cli::AsyncStdoutStream`] — that's the async
+    /// stdio surface wasmtime-wasi 45 exposes for `impl AsyncWrite`
+    /// (see `wasmtime-wasi-45.0.3/src/cli/locked_async.rs:137-154`).
+    /// A 4 MiB write budget matches the batch-path
+    /// `MemoryOutputPipe` cap.
+    pub async fn run_batch_streaming<Out, Err>(
+        &self,
+        wasm: Arc<Vec<u8>>,
+        call: BatchInvocation,
+        stdout_sink: Out,
+        stderr_sink: Err,
+    ) -> Result<i32>
+    where
+        Out: AsyncWrite + Send + Sync + 'static,
+        Err: AsyncWrite + Send + Sync + 'static,
+    {
+        let stdout_stream = AsyncStdoutStream::new(4 * 1024 * 1024, stdout_sink);
+        let stderr_stream = AsyncStdoutStream::new(4 * 1024 * 1024, stderr_sink);
+
+        let mut builder = WasiCtxBuilder::new();
+        builder.stdout(stdout_stream).stderr(stderr_stream);
+        for (k, v) in &call.env {
+            builder.env(k, v);
+        }
+        let wasi = builder.build();
+
+        self.run_common(&wasm, wasi, call).await
+    }
+
+    /// Shared driver for `run_batch` and `run_batch_streaming`.  The
+    /// only piece those two variants differ on is the
+    /// `WasiCtxBuilder::stdout/stderr` wiring; everything from
+    /// `HostCtx` construction through `call_run(&mut store).await` is
+    /// identical.
+    ///
+    /// Kept `async` (not just returning a future) so the `?` at
+    /// wasmtime call sites propagates the `Store` borrow scope
+    /// cleanly.
+    async fn run_common(
+        &self,
+        wasm: &[u8],
+        wasi: wasmtime_wasi::WasiCtx,
+        call: BatchInvocation,
+    ) -> Result<i32> {
         let now_ms: NowMs = call.now_ms.unwrap_or_else(default_now_ms);
 
         let mut ctx = HostCtx::new(
@@ -189,36 +273,33 @@ impl Runtime {
         if let Some(limits) = call.resource_limits {
             ctx.limits = limits;
         }
+
         let mut store = Store::new(&self.engine, ctx);
 
         // Attach the per-cell resource limiter so `memory.grow` /
         // `table.grow` beyond the cap return -1 to the guest instead
-        // of unbounded host allocation.  Stage 3 (execd) derives the
-        // caps from ExecConfig + per-request overrides; the runtime
-        // just enforces whatever the caller set.
+        // of unbounded host allocation.
         store.limiter(|ctx: &mut HostCtx| &mut ctx.limits as &mut dyn wasmtime::ResourceLimiter);
 
-        // Configure epoch behaviour.  Without a deadline, the Phase
-        // 2 shape (u64::MAX = no interruption) is preserved; with
-        // one, we opt into cooperative time-slicing via the shared
-        // epoch bumper.
+        // Configure epoch behavior.
         match call.deadline_ticks {
             None => {
-                // No interruption.  If a shared epoch bumper is
-                // running on the same engine, this store simply
-                // never checks in with it.
+                // Phase 2 shape — no interruption.  Push deadline out
+                // of reach.  If a shared epoch bumper is running,
+                // this store simply never checks in with it.
                 store.set_epoch_deadline(u64::MAX);
             }
             Some(ticks) => {
                 // Cooperative time-slicing.
-                // `set_epoch_deadline(ticks)` bounds the total run
-                // to `ticks` bumper ticks.
+                // `set_epoch_deadline(ticks)` bounds the total run to
+                // `ticks` bumper ticks.
                 // `epoch_deadline_async_yield_and_update(1)` makes
                 // wasmtime yield to tokio on every 1-tick check-in
                 // and re-arm the deadline for +1 tick — cooperative
                 // multitasking works, peer cells get CPU.  Combined
-                // effect: the guest keeps running with visible
-                // progress until the total tick budget is exhausted.
+                // effect: total ticks capped at `ticks`, but the
+                // guest keeps running with visible progress across
+                // the whole budget.
                 store.set_epoch_deadline(ticks);
                 store.epoch_deadline_async_yield_and_update(1);
             }
@@ -270,14 +351,7 @@ impl Runtime {
             }
         };
 
-        let stdout = stdout_pipe.contents().to_vec();
-        let stderr = stderr_pipe.contents().to_vec();
-
-        Ok(CapturedRun {
-            stdout,
-            stderr,
-            exit_code,
-        })
+        Ok(exit_code)
     }
 }
 
