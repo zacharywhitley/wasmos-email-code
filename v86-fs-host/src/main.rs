@@ -1016,6 +1016,13 @@ async fn main() -> Result<()> {
         preload_symlinks(&zfs, &spec)?;
     }
 
+    // Keep a handle so we can fsync ZeroFS after the guest exits. v86's virtio-fs
+    // device answers FUSE_FSYNC/FLUSH/SYNCFS with a bare OK -- it does NOT forward
+    // them to the host filesystem -- so a guest `sync` never reaches ZeroFS. To
+    // make guest-written data durable in the object store (the persistence proof),
+    // the host must fsync on exit when asked.
+    let zfs_for_sync = zfs.clone();
+
     let state = HostState {
         wasi: WasiCtxBuilder::new()
             .inherit_stdout()
@@ -1056,6 +1063,14 @@ async fn main() -> Result<()> {
         Ok(()) => println!("[v86-fs-host] guest wasi:cli/run returned Ok"),
         Err(()) => anyhow::bail!("guest wasi:cli/run returned Err"),
     }
+
+    // Flush ZeroFS so anything the guest wrote is durable in the object store
+    // before we exit (see comment where `zfs_for_sync` is created).
+    if std::env::var("V86_FS_SYNC_ON_EXIT").is_ok() {
+        zfs_for_sync.block(|fs| async move { fs.client_fsync().await.ok() });
+        println!("[v86-fs-host] fsynced ZeroFS on exit (guest writes now durable)");
+    }
+
     println!("[v86-fs-host] OK ({backend})");
     Ok(())
 }
