@@ -77,3 +77,23 @@ futures = "0.3"
 # #[ignore] like `pty_interactive_repl` (opt-in tests don't fail CI
 # when the wiring rots, unacceptable for a *pathfinder*).
 anyhow = "1"
+
+# Phase 3 sign-off item #8 — parity benchmarks.  Criterion drives
+# both the embedded `run_batch` bench and the subprocess
+# `wasmtime run` baseline it's being compared against.  `async_tokio`
+# lets criterion await the async `run_batch` future on a tokio
+# runtime built up-front and reused across iterations (no per-iter
+# runtime setup that would drown out the wasmtime cost).  Version
+# 0.5 is unpinned at the workspace level — no other crate consumes
+# criterion — so we take the current major here.
+[dev-dependencies.criterion]
+version = "0.5"
+features = ["html_reports", "async_tokio"]
+
+# One `[[bench]]` per file so `cargo bench -p webmachine-runtime`
+# picks the file up.  `harness = false` hands the entrypoint to
+# `criterion::main!` instead of libtest — that's the criterion
+# convention.
+[[bench]]
+name = "backend_bench"
+harness = false

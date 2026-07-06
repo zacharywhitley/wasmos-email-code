@@ -59,11 +59,9 @@ fn run() -> Result<()> {
     let cargo = env::var_os("CARGO")
         .ok_or_else(|| anyhow!("CARGO env var not set — build.rs must run under cargo"))?;
 
-    // Share the workspace target directory so cargo's file lock
-    // coordinates the inner invocation instead of blocking on a
-    // separate lock file.  The `OUT_DIR` from the outer invocation
-    // is inside the workspace target already; walk up to find the
-    // workspace root.
+    // Locate the workspace root (walk 2 ancestors up from this
+    // crate's manifest dir: crates/webmachine-runtime → crates →
+    // workspace root).
     let manifest_dir =
         PathBuf::from(env::var("CARGO_MANIFEST_DIR").context("CARGO_MANIFEST_DIR unset")?);
     let workspace_root = manifest_dir
@@ -71,7 +69,24 @@ fn run() -> Result<()> {
         .nth(2)
         .ok_or_else(|| anyhow!("workspace root walk failed"))?
         .to_path_buf();
-    let target_dir = workspace_root.join("target");
+
+    // Historical shape shared the workspace target dir with the outer
+    // cargo invocation ("cargo's own file lock coordinates them").
+    // That works when the outer profile differs from the inner
+    // `--release` — but under `cargo bench --no-run` (bench inherits
+    // release) or `cargo test --release --benches` the outer holds
+    // exclusive on `target/release/.cargo-build-lock` and the inner
+    // needs the same lock → deadlock ("Blocking waiting for file lock
+    // on build directory").
+    //
+    // Fix: use a sibling target dir dedicated to the guest build.
+    // The build-guest/ subdir has its own `.cargo-build-lock`, so it
+    // doesn't compete with the outer cargo profile.  Concurrent
+    // worktrees each have their own workspace_root so no cross-tree
+    // contention either.  First build is slow (fresh wit-bindgen), all
+    // subsequent are cached by the timestamps under
+    // `<workspace>/target/build-guest/`.
+    let target_dir = workspace_root.join("target").join("build-guest");
 
     let status = Command::new(&cargo)
         .arg("build")
