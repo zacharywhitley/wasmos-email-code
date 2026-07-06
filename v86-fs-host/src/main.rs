@@ -1,0 +1,843 @@
+//! Host that attaches ZeroFS to a wasip2 guest via HOST-provided
+//! `wasi:filesystem`, so a guest that ALSO uses `wasi:http` works -- which pure
+//! `wac` composition cannot do.
+//!
+//! The host provides:
+//!   * ALL of wasmtime-wasi EXCEPT `wasi:filesystem` (io/streams/cli/clocks/
+//!     random are host-owned), added per-interface so we can skip filesystem;
+//!   * `wasi:http` via wasmtime-wasi-http;
+//!   * a CUSTOM `wasi:filesystem/{types,preopens}` backed by NATIVE ZeroFS.
+//!
+//! The custom filesystem's stream types ARE wasmtime-wasi's io/streams (via
+//! bindgen `with`), so the `input-stream`/`output-stream` returned by
+//! `read/write-via-stream` share resource identity with `wasi:http`'s streams.
+//! That shared identity is precisely what blocks `wac` composition and what this
+//! host resolves.
+//!
+//! Object store: in-memory by default, real S3 (AmazonS3) when `ZEROFS_S3_*`
+//! env is set -- same wiring as `host/src/main.rs`.
+
+mod streams;
+mod zfs;
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use bytes::Bytes;
+use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
+use wasmtime::{Config, Engine, Store};
+use wasmtime_wasi::p2::bindings::Command;
+use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+use wasmtime_wasi_http::p2::{WasiHttpCtxView, WasiHttpView};
+use wasmtime_wasi_http::WasiHttpCtx;
+
+use wasmtime_wasi_io::streams::{DynInputStream, DynOutputStream};
+
+use zerofs::fs::errors::FsError;
+use zerofs::fs::inode::InodeId;
+use zerofs::fs::permissions::Credentials;
+use zerofs::fs::types::{AuthContext, FileType, SetAttributes, SetSize, Timestamp};
+
+use crate::streams::ZfsOutputStream;
+use crate::zfs::ZfsHandle;
+
+// Custom wasi:filesystem host bindings. The `with` mapping ties the filesystem's
+// io/streams + clocks types to wasmtime-wasi's, so returned streams share
+// resource identity with wasi:http. Descriptor / directory-entry-stream are our
+// own host resource types.
+wasmtime::component::bindgen!({
+    path: "wit",
+    world: "fs-provider",
+    imports: { default: async },
+    require_store_data_send: true,
+    with: {
+        "wasi:io/error": wasmtime_wasi::p2::bindings::io::error,
+        "wasi:io/poll": wasmtime_wasi::p2::bindings::io::poll,
+        "wasi:io/streams": wasmtime_wasi::p2::bindings::io::streams,
+        "wasi:clocks/wall-clock": wasmtime_wasi::p2::bindings::clocks::wall_clock,
+        "wasi:filesystem/types.descriptor": ZfsDescriptor,
+        "wasi:filesystem/types.directory-entry-stream": ZfsDirStream,
+    },
+});
+
+use wasi::filesystem::preopens as wp;
+use wasi::filesystem::types as wt;
+
+const ROOT: InodeId = 0;
+
+fn auth() -> AuthContext {
+    AuthContext {
+        uid: 0,
+        gid: 0,
+        gids: vec![0],
+    }
+}
+
+fn creds() -> Credentials {
+    Credentials {
+        uid: 0,
+        gid: 0,
+        groups: [0u32; 16],
+        groups_count: 1,
+    }
+}
+
+fn components(path: &str) -> Vec<&str> {
+    path.split('/').filter(|c| !c.is_empty()).collect()
+}
+
+/// Map a ZeroFS `FsError` to a wasi `error-code`.
+fn ec(e: FsError) -> wt::ErrorCode {
+    match e {
+        FsError::NotFound => wt::ErrorCode::NoEntry,
+        FsError::Exists => wt::ErrorCode::Exist,
+        FsError::IsDirectory => wt::ErrorCode::IsDirectory,
+        FsError::NotDirectory => wt::ErrorCode::NotDirectory,
+        FsError::NotEmpty => wt::ErrorCode::NotEmpty,
+        FsError::PermissionDenied | FsError::OperationNotPermitted => wt::ErrorCode::NotPermitted,
+        FsError::InvalidArgument | FsError::InvalidData => wt::ErrorCode::Invalid,
+        FsError::NameTooLong => wt::ErrorCode::NameTooLong,
+        FsError::NoSpace => wt::ErrorCode::InsufficientSpace,
+        FsError::NotSupported => wt::ErrorCode::Unsupported,
+        _ => wt::ErrorCode::Io,
+    }
+}
+
+fn dtype(t: FileType) -> wt::DescriptorType {
+    match t {
+        FileType::Regular => wt::DescriptorType::RegularFile,
+        FileType::Directory => wt::DescriptorType::Directory,
+        FileType::Symlink => wt::DescriptorType::SymbolicLink,
+        FileType::Fifo => wt::DescriptorType::Fifo,
+        FileType::Socket => wt::DescriptorType::Socket,
+        FileType::CharDevice => wt::DescriptorType::CharacterDevice,
+        FileType::BlockDevice => wt::DescriptorType::BlockDevice,
+    }
+}
+
+fn datetime(ts: Timestamp) -> wt::Datetime {
+    wt::Datetime {
+        seconds: ts.seconds,
+        nanoseconds: ts.nanoseconds,
+    }
+}
+
+/// getattr via a no-op setattr, which returns the current `FileAttributes`.
+async fn getattr(
+    fs: &zerofs::fs::ZeroFS,
+    inode: InodeId,
+) -> Result<zerofs::fs::types::FileAttributes, FsError> {
+    fs.setattr(&creds(), inode, &SetAttributes::default()).await
+}
+
+fn to_stat(attr: &zerofs::fs::types::FileAttributes) -> wt::DescriptorStat {
+    wt::DescriptorStat {
+        type_: dtype(attr.file_type),
+        link_count: attr.nlink as u64,
+        size: attr.size,
+        data_access_timestamp: Some(datetime(attr.atime)),
+        data_modification_timestamp: Some(datetime(attr.mtime)),
+        status_change_timestamp: Some(datetime(attr.ctime)),
+    }
+}
+
+/// Walk `parents` from `base`, returning the directory inode.
+async fn walk(
+    fs: &zerofs::fs::ZeroFS,
+    base: InodeId,
+    parents: &[String],
+) -> Result<InodeId, FsError> {
+    let c = creds();
+    let mut dir = base;
+    for p in parents {
+        dir = fs.lookup(&c, dir, p.as_bytes()).await?;
+    }
+    Ok(dir)
+}
+
+/// A descriptor is a handle onto a ZeroFS inode.
+pub struct ZfsDescriptor {
+    inode: InodeId,
+}
+
+/// A snapshot of a directory's entries, consumed one at a time.
+pub struct ZfsDirStream {
+    entries: std::cell::RefCell<std::collections::VecDeque<wt::DirectoryEntry>>,
+}
+
+struct HostState {
+    wasi: WasiCtx,
+    http: WasiHttpCtx,
+    hooks: DefaultHooks,
+    table: ResourceTable,
+    zfs: ZfsHandle,
+}
+
+impl WasiView for HostState {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.table,
+        }
+    }
+}
+
+impl wasmtime_wasi_io::IoView for HostState {
+    fn table(&mut self) -> &mut ResourceTable {
+        &mut self.table
+    }
+}
+
+impl WasiHttpView for HostState {
+    fn http(&mut self) -> WasiHttpCtxView<'_> {
+        WasiHttpCtxView {
+            ctx: &mut self.http,
+            table: &mut self.table,
+            hooks: &mut self.hooks,
+        }
+    }
+}
+
+/// Stateless default `wasi:http` hooks (the crate's default behavior).
+struct DefaultHooks;
+impl wasmtime_wasi_http::p2::WasiHttpHooks for DefaultHooks {}
+
+impl HostState {
+    fn zfs(&self) -> ZfsHandle {
+        self.zfs.clone()
+    }
+
+    /// Resolve a descriptor resource to its ZeroFS inode, mapping a stale/invalid
+    /// handle to `bad-descriptor` (the return type of these methods is the WIT
+    /// `result<_, error-code>`, so table errors can't `?`-propagate as traps).
+    fn inode_of(&self, fd: &Resource<ZfsDescriptor>) -> Result<InodeId, wt::ErrorCode> {
+        self.table
+            .get(fd)
+            .map(|d| d.inode)
+            .map_err(|_| wt::ErrorCode::BadDescriptor)
+    }
+}
+
+// ---- preopens ----
+impl wp::Host for HostState {
+    async fn get_directories(&mut self) -> Vec<(Resource<ZfsDescriptor>, String)> {
+        let fd = self
+            .table
+            .push(ZfsDescriptor { inode: ROOT })
+            .expect("push root descriptor");
+        vec![(fd, "/".to_string())]
+    }
+}
+
+// ---- types (top-level) ----
+impl wt::Host for HostState {
+    async fn filesystem_error_code(
+        &mut self,
+        _err: Resource<wasmtime::Error>,
+    ) -> Option<wt::ErrorCode> {
+        // Our stream errors are plain `wasmtime::Error`; we don't carry a
+        // structured FsError through them, so report none (the guest treats the
+        // originating stream error as a generic failure).
+        None
+    }
+}
+
+// ---- descriptor ----
+impl wt::HostDescriptor for HostState {
+    async fn get_type(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+    ) -> Result<wt::DescriptorType, wt::ErrorCode> {
+        let inode = self.inode_of(&fd)?;
+        self.zfs()
+            .block(move |fs| async move { getattr(&fs, inode).await.map(|a| dtype(a.file_type)) })
+            .map_err(ec)
+    }
+
+    async fn stat(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+    ) -> Result<wt::DescriptorStat, wt::ErrorCode> {
+        let inode = self.inode_of(&fd)?;
+        self.zfs()
+            .block(move |fs| async move { getattr(&fs, inode).await.map(|a| to_stat(&a)) })
+            .map_err(ec)
+    }
+
+    async fn stat_at(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        _path_flags: wt::PathFlags,
+        path: String,
+    ) -> Result<wt::DescriptorStat, wt::ErrorCode> {
+        let base = self.inode_of(&fd)?;
+        self.zfs()
+            .block(move |fs| async move {
+                let comps: Vec<String> = components(&path).into_iter().map(String::from).collect();
+                let id = walk(&fs, base, &comps).await?;
+                getattr(&fs, id).await.map(|a| to_stat(&a))
+            })
+            .map_err(ec)
+    }
+
+    async fn get_flags(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+    ) -> Result<wt::DescriptorFlags, wt::ErrorCode> {
+        self.inode_of(&fd)?;
+        Ok(wt::DescriptorFlags::READ | wt::DescriptorFlags::WRITE)
+    }
+
+    async fn set_size(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        size: u64,
+    ) -> Result<(), wt::ErrorCode> {
+        let inode = self.inode_of(&fd)?;
+        self.zfs()
+            .block(move |fs| async move {
+                let sa = SetAttributes {
+                    size: SetSize::Set(size),
+                    ..Default::default()
+                };
+                fs.setattr(&creds(), inode, &sa).await.map(|_| ())
+            })
+            .map_err(ec)
+    }
+
+    async fn read(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        length: u64,
+        offset: u64,
+    ) -> Result<(Vec<u8>, bool), wt::ErrorCode> {
+        let inode = self.inode_of(&fd)?;
+        self.zfs()
+            .block(move |fs| async move {
+                let count = length.min(u32::MAX as u64) as u32;
+                let (data, eof) = fs.read_file(&auth(), inode, offset, count).await?;
+                Ok((data.to_vec(), eof))
+            })
+            .map_err(ec)
+    }
+
+    async fn write(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        buffer: Vec<u8>,
+        offset: u64,
+    ) -> Result<u64, wt::ErrorCode> {
+        let inode = self.inode_of(&fd)?;
+        self.zfs()
+            .block(move |fs| async move {
+                let n = buffer.len() as u64;
+                fs.write(&auth(), inode, offset, &Bytes::from(buffer))
+                    .await?;
+                Ok(n)
+            })
+            .map_err(ec)
+    }
+
+    async fn open_at(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        _path_flags: wt::PathFlags,
+        path: String,
+        open_flags: wt::OpenFlags,
+        _flags: wt::DescriptorFlags,
+    ) -> Result<Resource<ZfsDescriptor>, wt::ErrorCode> {
+        let base = self.inode_of(&fd)?;
+        let inode = self
+            .zfs()
+            .block(move |fs| async move {
+                let comps: Vec<String> = components(&path).into_iter().map(String::from).collect();
+                let Some((name, parents)) = comps.split_last() else {
+                    return Ok(base); // reopen self (the root)
+                };
+                let c = creds();
+                let dir = walk(&fs, base, parents).await?;
+                match fs.lookup(&c, dir, name.as_bytes()).await {
+                    Ok(id) => {
+                        if open_flags.contains(wt::OpenFlags::EXCLUSIVE) {
+                            return Err(FsError::Exists);
+                        }
+                        if open_flags.contains(wt::OpenFlags::TRUNCATE) {
+                            let sa = SetAttributes {
+                                size: SetSize::Set(0),
+                                ..Default::default()
+                            };
+                            fs.setattr(&c, id, &sa).await?;
+                        }
+                        Ok(id)
+                    }
+                    Err(_) if open_flags.contains(wt::OpenFlags::CREATE) => {
+                        if open_flags.contains(wt::OpenFlags::DIRECTORY) {
+                            Ok(fs
+                                .mkdir(&c, dir, name.as_bytes(), &SetAttributes::default())
+                                .await?
+                                .0)
+                        } else {
+                            Ok(fs
+                                .create(&c, dir, name.as_bytes(), &SetAttributes::default())
+                                .await?
+                                .0)
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            })
+            .map_err(ec)?;
+        self.table
+            .push(ZfsDescriptor { inode })
+            .map_err(|_| wt::ErrorCode::Io)
+    }
+
+    async fn create_directory_at(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        path: String,
+    ) -> Result<(), wt::ErrorCode> {
+        let base = self.inode_of(&fd)?;
+        self.zfs()
+            .block(move |fs| async move {
+                let comps: Vec<String> = components(&path).into_iter().map(String::from).collect();
+                let (name, parents) = comps.split_last().ok_or(FsError::InvalidArgument)?;
+                let dir = walk(&fs, base, parents).await?;
+                fs.mkdir(&creds(), dir, name.as_bytes(), &SetAttributes::default())
+                    .await
+                    .map(|_| ())
+            })
+            .map_err(ec)
+    }
+
+    async fn read_directory(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+    ) -> Result<Resource<ZfsDirStream>, wt::ErrorCode> {
+        let inode = self.inode_of(&fd)?;
+        let entries = self
+            .zfs()
+            .block(move |fs| async move {
+                let listing = fs.readdir(&auth(), inode, 0, 4096).await?;
+                let mut out = Vec::new();
+                for e in &listing.entries {
+                    let name = String::from_utf8_lossy(&e.name).into_owned();
+                    if name == "." || name == ".." {
+                        continue;
+                    }
+                    out.push(wt::DirectoryEntry {
+                        type_: dtype(e.attr.file_type),
+                        name,
+                    });
+                }
+                Ok::<_, FsError>(out)
+            })
+            .map_err(ec)?;
+        self.table
+            .push(ZfsDirStream {
+                entries: std::cell::RefCell::new(entries.into()),
+            })
+            .map_err(|_| wt::ErrorCode::Io)
+    }
+
+    async fn unlink_file_at(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        path: String,
+    ) -> Result<(), wt::ErrorCode> {
+        self.remove(fd, path).await
+    }
+
+    async fn remove_directory_at(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        path: String,
+    ) -> Result<(), wt::ErrorCode> {
+        self.remove(fd, path).await
+    }
+
+    async fn rename_at(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        old_path: String,
+        new_fd: Resource<ZfsDescriptor>,
+        new_path: String,
+    ) -> Result<(), wt::ErrorCode> {
+        let base = self.inode_of(&fd)?;
+        let new_base = self.inode_of(&new_fd)?;
+        self.zfs()
+            .block(move |fs| async move {
+                let oc: Vec<String> = components(&old_path)
+                    .into_iter()
+                    .map(String::from)
+                    .collect();
+                let nc: Vec<String> = components(&new_path)
+                    .into_iter()
+                    .map(String::from)
+                    .collect();
+                let (oname, op) = oc.split_last().ok_or(FsError::InvalidArgument)?;
+                let (nname, np) = nc.split_last().ok_or(FsError::InvalidArgument)?;
+                let odir = walk(&fs, base, op).await?;
+                let ndir = walk(&fs, new_base, np).await?;
+                fs.rename(&auth(), odir, oname.as_bytes(), ndir, nname.as_bytes())
+                    .await
+            })
+            .map_err(ec)
+    }
+
+    async fn sync(&mut self, fd: Resource<ZfsDescriptor>) -> Result<(), wt::ErrorCode> {
+        self.inode_of(&fd)?;
+        self.zfs()
+            .block(move |fs| async move { fs.client_fsync().await })
+            .map_err(ec)
+    }
+
+    async fn sync_data(&mut self, fd: Resource<ZfsDescriptor>) -> Result<(), wt::ErrorCode> {
+        self.sync(fd).await
+    }
+
+    async fn is_same_object(
+        &mut self,
+        a: Resource<ZfsDescriptor>,
+        b: Resource<ZfsDescriptor>,
+    ) -> bool {
+        match (self.inode_of(&a), self.inode_of(&b)) {
+            (Ok(ia), Ok(ib)) => ia == ib,
+            _ => false,
+        }
+    }
+
+    async fn metadata_hash(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+    ) -> Result<wt::MetadataHashValue, wt::ErrorCode> {
+        let inode = self.inode_of(&fd)?;
+        Ok(wt::MetadataHashValue {
+            lower: inode,
+            upper: 0,
+        })
+    }
+
+    async fn metadata_hash_at(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        _path_flags: wt::PathFlags,
+        path: String,
+    ) -> Result<wt::MetadataHashValue, wt::ErrorCode> {
+        let base = self.inode_of(&fd)?;
+        let id = self
+            .zfs()
+            .block(move |fs| async move {
+                let comps: Vec<String> = components(&path).into_iter().map(String::from).collect();
+                walk(&fs, base, &comps).await
+            })
+            .map_err(ec)?;
+        Ok(wt::MetadataHashValue {
+            lower: id,
+            upper: 0,
+        })
+    }
+
+    async fn advise(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        _offset: u64,
+        _len: u64,
+        _advice: wt::Advice,
+    ) -> Result<(), wt::ErrorCode> {
+        self.inode_of(&fd)?;
+        Ok(())
+    }
+
+    async fn set_times(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        _atim: wt::NewTimestamp,
+        _mtim: wt::NewTimestamp,
+    ) -> Result<(), wt::ErrorCode> {
+        self.inode_of(&fd)?;
+        Ok(())
+    }
+
+    async fn set_times_at(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        _path_flags: wt::PathFlags,
+        _path: String,
+        _atim: wt::NewTimestamp,
+        _mtim: wt::NewTimestamp,
+    ) -> Result<(), wt::ErrorCode> {
+        self.inode_of(&fd)?;
+        Ok(())
+    }
+
+    async fn link_at(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        _old_path_flags: wt::PathFlags,
+        _old_path: String,
+        _new_descriptor: Resource<ZfsDescriptor>,
+        _new_path: String,
+    ) -> Result<(), wt::ErrorCode> {
+        self.inode_of(&fd)?;
+        Err(wt::ErrorCode::Unsupported)
+    }
+
+    async fn symlink_at(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        _old_path: String,
+        _new_path: String,
+    ) -> Result<(), wt::ErrorCode> {
+        self.inode_of(&fd)?;
+        Err(wt::ErrorCode::Unsupported)
+    }
+
+    async fn readlink_at(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        _path: String,
+    ) -> Result<String, wt::ErrorCode> {
+        self.inode_of(&fd)?;
+        Err(wt::ErrorCode::Unsupported)
+    }
+
+    // ---- streams: the whole point. These return wasmtime-wasi's OWN
+    // DynInputStream/DynOutputStream resources, shared with wasi:http. ----
+    async fn read_via_stream(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        offset: u64,
+    ) -> Result<Resource<DynInputStream>, wt::ErrorCode> {
+        let inode = self.inode_of(&fd)?;
+        // Read all bytes from `offset` up front and hand back a MemoryInputPipe
+        // (a wasmtime-wasi InputStream), so the returned resource IS a
+        // wasmtime-wasi io/streams input-stream (shared with wasi:http).
+        let bytes = self
+            .zfs()
+            .block(move |fs| async move {
+                let mut buf = Vec::new();
+                let mut off = offset;
+                loop {
+                    let (data, eof) = fs.read_file(&auth(), inode, off, 65536).await?;
+                    off += data.len() as u64;
+                    let empty = data.is_empty();
+                    buf.extend_from_slice(&data);
+                    if eof || empty {
+                        break;
+                    }
+                }
+                Ok::<_, FsError>(buf)
+            })
+            .map_err(ec)?;
+        let reader: DynInputStream = Box::new(wasmtime_wasi::p2::pipe::MemoryInputPipe::new(bytes));
+        self.table.push(reader).map_err(|_| wt::ErrorCode::Io)
+    }
+
+    async fn write_via_stream(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        offset: u64,
+    ) -> Result<Resource<DynOutputStream>, wt::ErrorCode> {
+        let inode = self.inode_of(&fd)?;
+        let writer: DynOutputStream =
+            Box::new(ZfsOutputStream::new(self.zfs(), inode, offset, false));
+        self.table.push(writer).map_err(|_| wt::ErrorCode::Io)
+    }
+
+    async fn append_via_stream(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+    ) -> Result<Resource<DynOutputStream>, wt::ErrorCode> {
+        let inode = self.inode_of(&fd)?;
+        let writer: DynOutputStream = Box::new(ZfsOutputStream::new(self.zfs(), inode, 0, true));
+        self.table.push(writer).map_err(|_| wt::ErrorCode::Io)
+    }
+
+    async fn drop(&mut self, fd: Resource<ZfsDescriptor>) -> wasmtime::Result<()> {
+        self.table.delete(fd)?;
+        Ok(())
+    }
+}
+
+impl HostState {
+    async fn remove(
+        &mut self,
+        fd: Resource<ZfsDescriptor>,
+        path: String,
+    ) -> Result<(), wt::ErrorCode> {
+        let base = self.inode_of(&fd)?;
+        self.zfs()
+            .block(move |fs| async move {
+                let comps: Vec<String> = components(&path).into_iter().map(String::from).collect();
+                let (name, parents) = comps.split_last().ok_or(FsError::InvalidArgument)?;
+                let dir = walk(&fs, base, parents).await?;
+                fs.remove(&auth(), dir, name.as_bytes()).await
+            })
+            .map_err(ec)
+    }
+}
+
+// ---- directory-entry-stream ----
+impl wt::HostDirectoryEntryStream for HostState {
+    async fn read_directory_entry(
+        &mut self,
+        s: Resource<ZfsDirStream>,
+    ) -> Result<Option<wt::DirectoryEntry>, wt::ErrorCode> {
+        let s = self.table.get(&s).map_err(|_| wt::ErrorCode::Io)?;
+        Ok(s.entries.borrow_mut().pop_front())
+    }
+
+    async fn drop(&mut self, s: Resource<ZfsDirStream>) -> wasmtime::Result<()> {
+        self.table.delete(s)?;
+        Ok(())
+    }
+}
+
+/// Pick the object store backend: real S3 if `ZEROFS_S3_BUCKET` is set, else
+/// in-memory. (Same wiring as host/src/main.rs.)
+fn make_store() -> Result<(Arc<dyn object_store::ObjectStore>, String)> {
+    if let Ok(bucket) = std::env::var("ZEROFS_S3_BUCKET") {
+        let mut b = object_store::aws::AmazonS3Builder::new()
+            .with_bucket_name(&bucket)
+            .with_virtual_hosted_style_request(false); // path-style (MinIO)
+        if let Ok(ep) = std::env::var("ZEROFS_S3_ENDPOINT") {
+            b = b.with_endpoint(ep).with_allow_http(true);
+        }
+        if let Ok(r) = std::env::var("ZEROFS_S3_REGION") {
+            b = b.with_region(r);
+        }
+        if let Ok(k) = std::env::var("AWS_ACCESS_KEY_ID") {
+            b = b.with_access_key_id(k);
+        }
+        if let Ok(s) = std::env::var("AWS_SECRET_ACCESS_KEY") {
+            b = b.with_secret_access_key(s);
+        }
+        Ok((Arc::new(b.build()?), format!("S3 bucket {bucket:?}")))
+    } else {
+        Ok((
+            Arc::new(object_store::memory::InMemory::new()),
+            "in-memory".to_string(),
+        ))
+    }
+}
+
+/// Add all of wasmtime-wasi's p2 interfaces EXCEPT `wasi:filesystem`
+/// (io/streams/cli/clocks/random are host-owned; filesystem is our custom one).
+/// Mirrors wasmtime-wasi's own `add_to_linker_async` minus the two
+/// `filesystem::{types,preopens}` adds, so nothing else provides filesystem and
+/// there is exactly ONE `input-stream`/`output-stream` resource type across
+/// io/streams, http, and our custom filesystem.
+fn add_wasi_except_filesystem(linker: &mut Linker<HostState>) -> Result<()> {
+    use wasmtime_wasi::cli::{WasiCli, WasiCliView};
+    use wasmtime_wasi::clocks::{WasiClocks, WasiClocksView};
+    use wasmtime_wasi::p2::bindings::{cli, clocks, random};
+    use wasmtime_wasi::random::{WasiRandom, WasiRandomView};
+
+    // io/error, io/poll, io/streams (host-owned; shared with http + our fs).
+    wasmtime_wasi_io::add_to_linker_async(linker)
+        .map_err(anyhow::Error::from)
+        .context("add wasi:io")?;
+
+    let l = linker;
+    // clocks
+    clocks::wall_clock::add_to_linker::<_, WasiClocks>(l, <HostState as WasiClocksView>::clocks)?;
+    clocks::monotonic_clock::add_to_linker::<_, WasiClocks>(
+        l,
+        <HostState as WasiClocksView>::clocks,
+    )?;
+    // random
+    random::random::add_to_linker::<_, WasiRandom>(l, <HostState as WasiRandomView>::random)?;
+    random::insecure::add_to_linker::<_, WasiRandom>(l, <HostState as WasiRandomView>::random)?;
+    random::insecure_seed::add_to_linker::<_, WasiRandom>(
+        l,
+        <HostState as WasiRandomView>::random,
+    )?;
+    // cli (stdio/env/exit/terminal)
+    cli::exit::add_to_linker::<_, WasiCli>(l, <HostState as WasiCliView>::cli)?;
+    cli::environment::add_to_linker::<_, WasiCli>(l, <HostState as WasiCliView>::cli)?;
+    cli::stdin::add_to_linker::<_, WasiCli>(l, <HostState as WasiCliView>::cli)?;
+    cli::stdout::add_to_linker::<_, WasiCli>(l, <HostState as WasiCliView>::cli)?;
+    cli::stderr::add_to_linker::<_, WasiCli>(l, <HostState as WasiCliView>::cli)?;
+    cli::terminal_input::add_to_linker::<_, WasiCli>(l, <HostState as WasiCliView>::cli)?;
+    cli::terminal_output::add_to_linker::<_, WasiCli>(l, <HostState as WasiCliView>::cli)?;
+    cli::terminal_stdin::add_to_linker::<_, WasiCli>(l, <HostState as WasiCliView>::cli)?;
+    cli::terminal_stdout::add_to_linker::<_, WasiCli>(l, <HostState as WasiCliView>::cli)?;
+    cli::terminal_stderr::add_to_linker::<_, WasiCli>(l, <HostState as WasiCliView>::cli)?;
+    Ok(())
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let wasm_path = std::env::args()
+        .nth(1)
+        .context("usage: v86-fs-host <consumer.wasm>")?;
+
+    let mut config = Config::new();
+    config.async_support(true);
+    let engine = Engine::new(&config)?;
+    let component = Component::from_file(&engine, &wasm_path)
+        .map_err(anyhow::Error::from)
+        .with_context(|| format!("loading component from {wasm_path}"))?;
+
+    let mut linker: Linker<HostState> = Linker::new(&engine);
+    add_wasi_except_filesystem(&mut linker)?;
+    // Our custom wasi:filesystem, backed by native ZeroFS. Add ONLY the two
+    // filesystem interfaces (NOT the whole `FsProvider` world, which would also
+    // try to re-add io/clocks -- those are already host-owned via wasmtime-wasi).
+    wasi::filesystem::types::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s| s)
+        .map_err(anyhow::Error::from)
+        .context("adding wasi:filesystem/types")?;
+    wasi::filesystem::preopens::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s| s)
+        .map_err(anyhow::Error::from)
+        .context("adding wasi:filesystem/preopens")?;
+    // wasi:http (needs the async linker); add ONLY the http interfaces since we
+    // already added the rest of wasi above.
+    wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker)
+        .map_err(anyhow::Error::from)
+        .context("adding wasi:http")?;
+
+    let (store, backend) = make_store()?;
+    println!("[v86-fs-host] object-store backend: {backend}");
+    let zfs = ZfsHandle::spawn(store).context("spawn ZeroFS")?;
+
+    let state = HostState {
+        wasi: WasiCtxBuilder::new()
+            .inherit_stdout()
+            .inherit_stderr()
+            .inherit_stdin()
+            .inherit_env()
+            .args(&["fshost-consumer"])
+            .build(),
+        http: WasiHttpCtx::new(),
+        hooks: DefaultHooks,
+        table: ResourceTable::new(),
+        zfs,
+    };
+    let mut store_cell = Store::new(&engine, state);
+
+    // Instantiate the consumer as a wasi:cli command and run it. If this
+    // instantiation succeeds, the custom wasi:filesystem + wasi:http coexist
+    // WITHOUT a resource-type conflict -- the critical validation.
+    let command = Command::instantiate_async(&mut store_cell, &component, &linker)
+        .await
+        .map_err(anyhow::Error::from)
+        .context("instantiating fs+http command component")?;
+    println!(
+        "[v86-fs-host] instantiated OK: custom wasi:filesystem + wasi:http coexist \
+         (no io/streams resource conflict)"
+    );
+
+    let run = command
+        .wasi_cli_run()
+        .call_run(&mut store_cell)
+        .await
+        .map_err(anyhow::Error::from)
+        .context("calling wasi:cli/run")?;
+    match run {
+        Ok(()) => println!("[v86-fs-host] guest wasi:cli/run returned Ok"),
+        Err(()) => anyhow::bail!("guest wasi:cli/run returned Err"),
+    }
+    println!("[v86-fs-host] OK ({backend})");
+    Ok(())
+}

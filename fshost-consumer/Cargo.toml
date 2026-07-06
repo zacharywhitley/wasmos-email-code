@@ -1,0 +1,32 @@
+[package]
+name = "fshost-consumer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# A wasm32-wasip2 command component that imports BOTH wasi:filesystem (via
+# std::fs) and wasi:http (bound below), and exports wasi:cli/run. Built with
+# `cargo component build -p fshost-consumer --target wasm32-wasip2`.
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+
+[package.metadata.component]
+package = "zerofs:fshost-consumer"
+
+[package.metadata.component.target]
+path = "wit"
+world = "fshost-consumer"
+
+[package.metadata.component.target.dependencies]
+"wasi:http" = { path = "wit/deps/http.wit" }
+"wasi:io" = { path = "wit/deps/io.wit" }
+"wasi:clocks" = { path = "wit/deps/clocks.wit" }
+"wasi:cli" = { path = "wit/deps/cli.wit" }
+"wasi:filesystem" = { path = "wit/deps/filesystem.wit" }
+"wasi:random" = { path = "wit/deps/random.wit" }
+"wasi:sockets" = { path = "wit/deps/sockets.wit" }
