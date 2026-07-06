@@ -32,12 +32,22 @@ anyhow = "1"
 # `MachineWebauthnBroker::new(manifest, device_key, user_consent)`.
 webmachine-webauthn = { path = "../webmachine-webauthn" }
 
+# Phase 3 Stage 1 needs `tokio::fs::File` as the concrete type
+# `PtyStdin::new` / `PtyStdout::new` / `PtyStderr::new` wrap around
+# the slave-side fd dupped off an openpty(3) pair.  The `fs` feature
+# is the one that pulls `tokio::fs::File`; `io-util` is a soft
+# convenience but keeps the surface honest for the async stream
+# adapters.
+tokio = { version = "1", default-features = false, features = ["rt", "time", "sync", "fs", "io-util"] }
+
 [dev-dependencies]
 # `assert!` failure messages benefit from anyhow's Context.
 anyhow = "1"
 # Async test harness.  `flavor = "multi_thread"` proves the Send
-# bounds on host futures.
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync"] }
+# bounds on host futures.  Tests want `macros` for `#[tokio::test]`
+# and `io-util`/`fs` for the pty_stream integration tests that build
+# `tokio::io::duplex` pairs.
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "io-util", "fs"] }
 # Per-test DeviceKey store root.
 tempfile = "3"
 # The signature-verifies-through-wasm test rebuilds the signed bytes
