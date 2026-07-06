@@ -12,6 +12,10 @@ pub struct ControlConfig {
     /// Execution hosts this controld can schedule to.
     #[serde(default)]
     pub exec_hosts: Vec<ExecHostConfig>,
+    /// WebAuthn relying-party configuration. When omitted, auth is disabled
+    /// (dev mode) and all machine routes are unauthenticated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webauthn: Option<WebauthnConfig>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -22,7 +26,21 @@ pub struct ExecHostConfig {
     pub max_cells: u32,
 }
 
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct WebauthnConfig {
+    /// FIDO2 relying-party id — usually the eTLD+1 of the origin.
+    pub rp_id: String,
+    /// Origin the browser will send in clientDataJSON (e.g. "https://ctrl.example.com").
+    pub rp_origin: String,
+    #[serde(default = "default_rp_name")]
+    pub rp_name: String,
+    #[serde(default = "default_session_ttl_secs")]
+    pub session_ttl_secs: u64,
+}
+
 fn default_listen() -> String { "127.0.0.1:9090".into() }
+fn default_rp_name() -> String { "WebMachine".into() }
+fn default_session_ttl_secs() -> u64 { 86_400 }
 
 impl Default for ControlConfig {
     fn default() -> Self {
@@ -31,6 +49,7 @@ impl Default for ControlConfig {
             listen: default_listen(),
             data_dir: String::new(),
             exec_hosts: Vec::new(),
+            webauthn: None,
         }
     }
 }

@@ -40,12 +40,35 @@ pub struct ExecutionRequest {
     /// Restore from snapshot (if any).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_from: Option<String>,
-    /// Signature from controld (over the request minus this field).
+    /// Principal who admitted this execution — the authenticated caller of
+    /// /v1/machines/admit or /v1/machines/schedule. `None` only in unauthenticated
+    /// dev mode. execd persists this on the cell for audit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
+    /// Ed25519 signature (base64url) from controld over the canonical
+    /// admission tuple: `machine_id || 0x00 || machine_spec_digest || 0x00 || caller`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub signature: String,
-    /// Signing key identifier.
+    /// Controld's Ed25519 verifying key (base64url) — execd verifies signature
+    /// against this. Rotate by rolling controld with a new key.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub signing_key: String,
+}
+
+impl ExecutionRequest {
+    /// Canonical bytes controld signs and execd verifies. Stable ordering so
+    /// re-serialization does not affect verification.
+    pub fn admission_tuple_bytes(machine_id: &str, machine_spec_digest: &str, caller: Option<&str>) -> Vec<u8> {
+        let mut out = Vec::with_capacity(machine_id.len() + machine_spec_digest.len() + caller.map_or(0, |c| c.len()) + 2);
+        out.extend_from_slice(machine_id.as_bytes());
+        out.push(0);
+        out.extend_from_slice(machine_spec_digest.as_bytes());
+        out.push(0);
+        if let Some(c) = caller {
+            out.extend_from_slice(c.as_bytes());
+        }
+        out
+    }
 }
 
 /// An artifact admitted for this execution.
@@ -246,5 +269,28 @@ mod tests {
         let limits = CellResourceLimits::default();
         assert_eq!(limits.memory_bytes, 256 * 1024 * 1024);
         assert_eq!(limits.cpus, 1.0);
+    }
+
+    #[test]
+    fn admission_tuple_bytes_are_stable_and_include_caller() {
+        let with = ExecutionRequest::admission_tuple_bytes("m-1", "blake3:d", Some("alice"));
+        let without = ExecutionRequest::admission_tuple_bytes("m-1", "blake3:d", None);
+        assert_ne!(with, without, "caller must affect the signed payload");
+        assert_eq!(with, ExecutionRequest::admission_tuple_bytes("m-1", "blake3:d", Some("alice")));
+        // canonical shape: <machine_id>\0<digest>\0<caller?>
+        assert_eq!(&with[..3], b"m-1");
+        assert_eq!(with[3], 0);
+    }
+
+    #[test]
+    fn admission_tuple_bytes_distinguish_neighbours() {
+        // A caller of "alice" vs "" (both non-None but empty) must differ.
+        let a = ExecutionRequest::admission_tuple_bytes("m", "d", Some("alice"));
+        let b = ExecutionRequest::admission_tuple_bytes("m", "d", Some(""));
+        assert_ne!(a, b);
+        // machine_id "m1" + digest "" must not collide with "m" + digest "1".
+        let c = ExecutionRequest::admission_tuple_bytes("m1", "", Some("x"));
+        let d = ExecutionRequest::admission_tuple_bytes("m", "1", Some("x"));
+        assert_ne!(c, d, "separator must prevent boundary collisions");
     }
 }

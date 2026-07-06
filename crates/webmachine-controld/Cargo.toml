@@ -25,3 +25,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
+webauthn-rs = { version = "0.5", features = ["danger-allow-state-serialisation"] }
+base64 = "0.22"
+url = "2"

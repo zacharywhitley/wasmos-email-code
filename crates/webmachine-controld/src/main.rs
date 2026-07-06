@@ -6,6 +6,7 @@
 //! Does NOT execute workloads. Sends signed execution requests to execd.
 
 mod admission;
+mod auth;
 mod placement;
 mod api;
 mod config;
@@ -38,6 +39,8 @@ pub struct ControlState {
     pub admission: Arc<Mutex<admission::AdmissionController>>,
     pub placement: Arc<Mutex<placement::PlacementController>>,
     pub signing_key: Arc<ed25519_dalek::SigningKey>,
+    /// WebAuthn state; None means auth is disabled (dev mode).
+    pub auth: Option<Arc<auth::AuthState>>,
 }
 
 #[tokio::main]
@@ -57,11 +60,28 @@ async fn main() {
             tracing::info!(id = %config.id, listen = %config.listen, "starting controld");
 
             let signing_key = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
+            let auth = match &config.webauthn {
+                Some(cfg) => match auth::AuthState::build(cfg) {
+                    Ok(s) => {
+                        tracing::info!(rp_id = %cfg.rp_id, rp_origin = %cfg.rp_origin, "webauthn RP configured");
+                        Some(s)
+                    }
+                    Err(e) => {
+                        tracing::error!("webauthn config invalid: {}", e);
+                        std::process::exit(1);
+                    }
+                },
+                None => {
+                    tracing::warn!("no webauthn config — running in permissive dev mode (all routes unauthenticated)");
+                    None
+                }
+            };
             let state = ControlState {
                 config: config.clone(),
                 admission: Arc::new(Mutex::new(admission::AdmissionController::new())),
                 placement: Arc::new(Mutex::new(placement::PlacementController::new())),
                 signing_key: Arc::new(signing_key),
+                auth,
             };
 
             let app = api::router(state);
