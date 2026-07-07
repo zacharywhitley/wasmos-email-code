@@ -2,6 +2,12 @@
 /bindings/
 /target/
 
+# Local scratch dirs holding pre-refactor code kept for reference
+/wit-parked/
+/src-parked/
+/wasmtime-cli-parked/
+/examples-parked/
+
 # Build artifacts
 *.wasm
 *.wat
