@@ -5,6 +5,8 @@
 # Build artifacts
 *.wasm
 *.wat
+# ...but source WATs used by tests/examples are intentional
+!wasmtime-cli/examples/*.wat
 
 # IDE
 .vscode/

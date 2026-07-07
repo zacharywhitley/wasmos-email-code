@@ -1,3 +1,6 @@
+[workspace]
+members = ["wasmtime-cli"]
+
 [package]
 name = "wasmtime-wit-impl"
 version = "0.1.0"
