@@ -1,14 +1,11 @@
 package host:wasmtime;
 
 /// Linker for resolving imports across modules.
-///
-/// Phase 1 supports registering already-instantiated modules and
-/// linker-driven instantiation; guest-defined host functions are out of scope.
 interface linker {
     use engine.{engine};
     use store.{store};
     use module.{module};
-    use instance.{instance};
+    use instance.{instance, wasm-func, wasm-memory, wasm-table, wasm-global};
     use types.{error};
 
     resource linker {
@@ -20,6 +17,37 @@ interface linker {
             store: borrow<store>,
             module-name: string,
             %instance: borrow<instance>,
+        ) -> result<_, error>;
+
+        /// Register an individual export as `(module, name)`. Use these when a
+        /// guest wants to compose imports from multiple sources without going
+        /// through `define-instance`.
+        define-func: func(
+            store: borrow<store>,
+            module: string,
+            name: string,
+            %func: borrow<wasm-func>,
+        ) -> result<_, error>;
+
+        define-memory: func(
+            store: borrow<store>,
+            module: string,
+            name: string,
+            %memory: borrow<wasm-memory>,
+        ) -> result<_, error>;
+
+        define-table: func(
+            store: borrow<store>,
+            module: string,
+            name: string,
+            %table: borrow<wasm-table>,
+        ) -> result<_, error>;
+
+        define-global: func(
+            store: borrow<store>,
+            module: string,
+            name: string,
+            %global: borrow<wasm-global>,
         ) -> result<_, error>;
 
         /// Alias one (module, name) export to a new (module, name) key.

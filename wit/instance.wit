@@ -25,8 +25,8 @@ interface instance {
     }
 
     resource wasm-func {
-        param-types: func() -> list<val-type>;
-        result-types: func() -> list<val-type>;
+        param-types: func(store: borrow<store>) -> list<val-type>;
+        result-types: func(store: borrow<store>) -> list<val-type>;
 
         call: func(store: borrow<store>, args: list<val>) -> result<list<val>, error>;
     }
@@ -46,13 +46,13 @@ interface instance {
     }
 
     resource wasm-table {
-        element-type: func() -> val-type;
+        element-type: func(store: borrow<store>) -> val-type;
         size: func(store: borrow<store>) -> u64;
     }
 
     resource wasm-global {
-        content-type: func() -> val-type;
-        mutability: func() -> mutability;
+        content-type: func(store: borrow<store>) -> val-type;
+        mutability: func(store: borrow<store>) -> mutability;
 
         get: func(store: borrow<store>) -> val;
         set: func(store: borrow<store>, value: val) -> result<_, error>;

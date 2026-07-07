@@ -203,10 +203,13 @@ impl w::engine::HostEngine for HostState {
         self.table.push(engine).expect("engine table push")
     }
 
-    fn from_config(&mut self, config: Resource<HostEngineConfig>) -> Resource<HostEngine> {
-        let config = self.table.delete(config).expect("config delete");
-        let engine = wasmtime::Engine::new(&config).unwrap_or_else(|_| wasmtime::Engine::default());
-        self.table.push(engine).expect("engine table push")
+    fn from_config(
+        &mut self,
+        config: Resource<HostEngineConfig>,
+    ) -> std::result::Result<Resource<HostEngine>, Error> {
+        let config = self.table.delete(config).map_err(err)?;
+        let engine = wasmtime::Engine::new(&config).map_err(err)?;
+        self.table.push(engine).map_err(err)
     }
 
     fn increment_epoch(&mut self, self_: Resource<HostEngine>) {
@@ -421,12 +424,25 @@ impl w::instance::HostInstance for HostState {
 }
 
 impl w::instance::HostWasmFunc for HostState {
-    fn param_types(&mut self, _self_: Resource<HostWasmFunc>) -> Vec<ValType> {
-        // Function type inspection needs a Store context, which isn't in scope here;
-        // deferred until phase 2.
-        vec![]
+    fn param_types(
+        &mut self,
+        self_: Resource<HostWasmFunc>,
+        store: Resource<HostStore>,
+    ) -> Vec<ValType> {
+        let f = match self.table.get(&self_) { Ok(f) => *f, Err(_) => return vec![] };
+        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return vec![] };
+        f.ty(&*s).params().map(|t| wasmtime_val_type_to_wit(&t)).collect()
     }
-    fn result_types(&mut self, _self_: Resource<HostWasmFunc>) -> Vec<ValType> { vec![] }
+
+    fn result_types(
+        &mut self,
+        self_: Resource<HostWasmFunc>,
+        store: Resource<HostStore>,
+    ) -> Vec<ValType> {
+        let f = match self.table.get(&self_) { Ok(f) => *f, Err(_) => return vec![] };
+        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return vec![] };
+        f.ty(&*s).results().map(|t| wasmtime_val_type_to_wit(&t)).collect()
+    }
 
     fn call(
         &mut self,
@@ -519,9 +535,14 @@ impl w::instance::HostWasmMemory for HostState {
 }
 
 impl w::instance::HostWasmTable for HostState {
-    fn element_type(&mut self, _self_: Resource<HostWasmTable>) -> ValType {
-        // Requires a Store to introspect; return funcref as a placeholder.
-        ValType::Funcref
+    fn element_type(
+        &mut self,
+        self_: Resource<HostWasmTable>,
+        store: Resource<HostStore>,
+    ) -> ValType {
+        let t = match self.table.get(&self_) { Ok(t) => *t, Err(_) => return ValType::Funcref };
+        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return ValType::Funcref };
+        wasmtime_val_type_to_wit(&t.ty(&*s).element().clone().into())
     }
 
     fn size(&mut self, self_: Resource<HostWasmTable>, store: Resource<HostStore>) -> u64 {
@@ -536,12 +557,27 @@ impl w::instance::HostWasmTable for HostState {
 }
 
 impl w::instance::HostWasmGlobal for HostState {
-    fn content_type(&mut self, _self_: Resource<HostWasmGlobal>) -> ValType {
-        ValType::I32
+    fn content_type(
+        &mut self,
+        self_: Resource<HostWasmGlobal>,
+        store: Resource<HostStore>,
+    ) -> ValType {
+        let g = match self.table.get(&self_) { Ok(g) => *g, Err(_) => return ValType::I32 };
+        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return ValType::I32 };
+        wasmtime_val_type_to_wit(g.ty(&*s).content())
     }
 
-    fn mutability(&mut self, _self_: Resource<HostWasmGlobal>) -> Mutability {
-        Mutability::Immutable
+    fn mutability(
+        &mut self,
+        self_: Resource<HostWasmGlobal>,
+        store: Resource<HostStore>,
+    ) -> Mutability {
+        let g = match self.table.get(&self_) { Ok(g) => *g, Err(_) => return Mutability::Immutable };
+        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return Mutability::Immutable };
+        match g.ty(&*s).mutability() {
+            wasmtime::Mutability::Const => Mutability::Immutable,
+            wasmtime::Mutability::Var => Mutability::Mutable,
+        }
     }
 
     fn get(&mut self, self_: Resource<HostWasmGlobal>, store: Resource<HostStore>) -> Val {
@@ -587,6 +623,70 @@ impl w::linker::HostLinker for HostState {
         let linker = linker_table.get_mut(&self_).map_err(err)?;
         let s = table.get_mut(&store).map_err(err)?;
         linker.instance(&mut *s, &module_name, instance).map_err(err)?;
+        Ok(())
+    }
+
+    fn define_func(
+        &mut self,
+        self_: Resource<HostLinker>,
+        store: Resource<HostStore>,
+        module: String,
+        name: String,
+        func: Resource<HostWasmFunc>,
+    ) -> std::result::Result<(), Error> {
+        let HostState { table, linker_table } = self;
+        let f = *table.get(&func).map_err(err)?;
+        let linker = linker_table.get_mut(&self_).map_err(err)?;
+        let s = table.get_mut(&store).map_err(err)?;
+        linker.define(&*s, &module, &name, f).map_err(err)?;
+        Ok(())
+    }
+
+    fn define_memory(
+        &mut self,
+        self_: Resource<HostLinker>,
+        store: Resource<HostStore>,
+        module: String,
+        name: String,
+        memory: Resource<HostWasmMemory>,
+    ) -> std::result::Result<(), Error> {
+        let HostState { table, linker_table } = self;
+        let m = *table.get(&memory).map_err(err)?;
+        let linker = linker_table.get_mut(&self_).map_err(err)?;
+        let s = table.get_mut(&store).map_err(err)?;
+        linker.define(&*s, &module, &name, m).map_err(err)?;
+        Ok(())
+    }
+
+    fn define_table(
+        &mut self,
+        self_: Resource<HostLinker>,
+        store: Resource<HostStore>,
+        module: String,
+        name: String,
+        table: Resource<HostWasmTable>,
+    ) -> std::result::Result<(), Error> {
+        let HostState { table: tab, linker_table } = self;
+        let t = *tab.get(&table).map_err(err)?;
+        let linker = linker_table.get_mut(&self_).map_err(err)?;
+        let s = tab.get_mut(&store).map_err(err)?;
+        linker.define(&*s, &module, &name, t).map_err(err)?;
+        Ok(())
+    }
+
+    fn define_global(
+        &mut self,
+        self_: Resource<HostLinker>,
+        store: Resource<HostStore>,
+        module: String,
+        name: String,
+        global: Resource<HostWasmGlobal>,
+    ) -> std::result::Result<(), Error> {
+        let HostState { table, linker_table } = self;
+        let g = *table.get(&global).map_err(err)?;
+        let linker = linker_table.get_mut(&self_).map_err(err)?;
+        let s = table.get_mut(&store).map_err(err)?;
+        linker.define(&*s, &module, &name, g).map_err(err)?;
         Ok(())
     }
 

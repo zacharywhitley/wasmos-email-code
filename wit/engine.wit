@@ -3,13 +3,15 @@ package host:wasmtime;
 /// The core compilation & runtime environment.
 interface engine {
     use config.{engine-config};
+    use types.{error};
 
     resource engine {
         /// Create with default configuration.
         constructor();
 
-        /// Create with a configuration builder. Consumes the config.
-        from-config: static func(config: engine-config) -> engine;
+        /// Create with a configuration builder. Consumes the config. Fails if
+        /// the configuration rejects validation (e.g. incompatible feature set).
+        from-config: static func(config: engine-config) -> result<engine, error>;
 
         /// Bump the engine's epoch counter (drives epoch-based interruption).
         increment-epoch: func();

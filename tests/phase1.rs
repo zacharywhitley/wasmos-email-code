@@ -13,11 +13,11 @@ use wasmtime_wit_impl::{add_to_linker, HostState};
 use wasmtime_wit_impl::host::wasmtime as w;
 use w::config::HostEngineConfig;
 use w::engine::HostEngine;
-use w::instance::{HostInstance, HostWasmFunc, HostWasmMemory};
+use w::instance::{HostInstance, HostWasmFunc, HostWasmGlobal, HostWasmMemory};
 use w::linker::HostLinker;
 use w::module::HostModule;
 use w::store::HostStore;
-use w::types::Val;
+use w::types::{Mutability, Val, ValType};
 
 /// Borrow-copy of an owned `Resource<T>`. Safe because we drive impls
 /// directly from Rust; the resource-table only frees on explicit `drop`.
@@ -43,7 +43,7 @@ fn phase1_end_to_end_add_and_memory() {
 
     let cfg = <HostState as HostEngineConfig>::new(s);
     <HostState as HostEngineConfig>::set_debug_info(s, b(&cfg), true);
-    let engine = <HostState as HostEngine>::from_config(s, cfg);
+    let engine = <HostState as HostEngine>::from_config(s, cfg).expect("from_config");
 
     let wat = r#"
         (module
@@ -124,5 +124,91 @@ fn phase1_linker_registers_and_resolves() {
     match &out[..] {
         [Val::VI32(x)] => assert_eq!(*x, 7),
         other => panic!("expected [i32(7)], got {other:?}"),
+    }
+}
+
+/// Phase 2.1: type introspection on wasm-func/table/global returns real
+/// values once we thread a store through the calls.
+#[test]
+fn phase2_1_introspection_reports_real_types() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let engine = <HostState as HostEngine>::new(s);
+    let store = <HostState as HostStore>::new(s, b(&engine));
+
+    let wat = r#"
+        (module
+            (global (export "g") (mut i64) (i64.const 42))
+            (func (export "f") (param i32 f32) (result i64)
+                i64.const 0))
+    "#;
+    let m = <HostState as HostModule>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
+    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m).expect("instantiate");
+
+    let f = <HostState as HostInstance>::get_func(
+        s, b(&inst), b(&store), "f".to_string(),
+    ).expect("no f");
+    let params = <HostState as HostWasmFunc>::param_types(s, b(&f), b(&store));
+    let results = <HostState as HostWasmFunc>::result_types(s, f, b(&store));
+    assert_eq!(params, vec![ValType::I32, ValType::F32]);
+    assert_eq!(results, vec![ValType::I64]);
+
+    let g = <HostState as HostInstance>::get_global(
+        s, inst, b(&store), "g".to_string(),
+    ).expect("no g");
+    assert_eq!(
+        <HostState as HostWasmGlobal>::content_type(s, b(&g), b(&store)),
+        ValType::I64,
+    );
+    assert_eq!(
+        <HostState as HostWasmGlobal>::mutability(s, g, store),
+        Mutability::Mutable,
+    );
+}
+
+/// Phase 2.1: guest wires a single exported function as a named import into
+/// another module via `linker.define-func`.
+#[test]
+fn phase2_1_linker_define_func_composes_across_modules() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let engine = <HostState as HostEngine>::new(s);
+    let store = <HostState as HostStore>::new(s, b(&engine));
+
+    // Module A: exports a function returning 100.
+    let a_wat = r#"(module (func (export "hundred") (result i32) i32.const 100))"#;
+    let a_mod = <HostState as HostModule>::from_wat(s, b(&engine), a_wat.to_string()).expect("A");
+    let a_inst = <HostState as HostInstance>::instantiate(s, b(&store), a_mod).expect("A i");
+    let hundred = <HostState as HostInstance>::get_func(
+        s, a_inst, b(&store), "hundred".to_string(),
+    ).expect("no hundred");
+
+    // Module B imports "env.callback" and adds 1.
+    let b_wat = r#"
+        (module
+            (import "env" "callback" (func $cb (result i32)))
+            (func (export "run") (result i32)
+                call $cb
+                i32.const 1
+                i32.add))
+    "#;
+    let b_mod = <HostState as HostModule>::from_wat(s, b(&engine), b_wat.to_string()).expect("B");
+
+    let linker = <HostState as HostLinker>::new(s, engine);
+    <HostState as HostLinker>::define_func(
+        s, b(&linker), b(&store), "env".to_string(), "callback".to_string(), hundred,
+    ).expect("define_func");
+    let b_inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), b_mod).expect("B i");
+    let run = <HostState as HostInstance>::get_func(
+        s, b_inst, b(&store), "run".to_string(),
+    ).expect("no run");
+    let out = <HostState as HostWasmFunc>::call(s, run, store, vec![]).expect("run");
+    match &out[..] {
+        [Val::VI32(x)] => assert_eq!(*x, 101),
+        other => panic!("expected [i32(101)], got {other:?}"),
     }
 }
