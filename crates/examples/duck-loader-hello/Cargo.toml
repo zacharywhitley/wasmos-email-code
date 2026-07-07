@@ -1,0 +1,19 @@
+[package]
+name = "duck-loader-hello"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+description = "Phase 4 Option B / Phase 2 pathfinder toy guest — wasip2 component that calls webmachine:duckdb/extension-loader.load(<name>) so the runtime's host-side loader impl can prove the WIT boundary end to end (guest actually receives extension state through a resource handle)."
+
+[[bin]]
+name = "duck-loader-hello"
+path = "src/main.rs"
+
+[dependencies]
+# Workspace-pinned wit-bindgen 0.54.0.  Same shape as the sibling
+# webauthn-hello-broker guest: the `macros` feature enables the
+# `wit_bindgen::generate!` proc macro this crate is the only
+# workspace member (besides webauthn-hello-broker) to invoke;
+# `realloc` provides the runtime symbols the generated code needs
+# for owned resource handles crossing the ABI boundary.
+wit-bindgen = { workspace = true, features = ["macros", "realloc"] }
