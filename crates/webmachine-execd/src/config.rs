@@ -2,6 +2,74 @@
 
 use std::path::Path;
 
+/// Phase 4 precompile-policy posture for the embedded backend.
+///
+/// The knob is READ by (a) `EmbeddedBackend::prepare` to decide
+/// whether to hot-compile as a last resort under [`Self::Soft`],
+/// (b) `CellManager::build_and_prepare_backend` to decide whether to
+/// fall back to subprocess under [`Self::HardFallback`], and (c)
+/// startup registration (future work — see the Phase 4 design's
+/// controld_admission_policy_impact).
+///
+/// # Wire form
+///
+/// serde deserializes from lowercase strings via kebab-case:
+///
+/// | rust                           | toml/env value        |
+/// |--------------------------------|-----------------------|
+/// | `PrecompilePolicy::Soft`        | `"soft"`              |
+/// | `PrecompilePolicy::HardFallback`| `"hard-fallback"`     |
+/// | `PrecompilePolicy::HardRefuse`  | `"hard-refuse"`       |
+///
+/// # Default
+///
+/// `Soft` — backward-compat during rollout.  A future flip-day commit
+/// changes the default to `HardFallback` once artifact-warming is
+/// automatic across the fleet.  See MIGRATION.md (planned): to avoid
+/// subprocess fallback warnings after the flip, run
+/// `webmachine-execd precompile-all` before upgrading OR trigger
+/// admin POST /v1/artifacts/{digest}/precompile for each digest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PrecompilePolicy {
+    /// Existing behavior — on cache miss, hot-compile in
+    /// `spawn_blocking` and emit a `tracing::warn` recommending
+    /// precompilation for production.
+    Soft,
+    /// Refuse hot-compile in the embedded backend.  A cache miss is
+    /// returned as a stable typed error; CellManager catches it,
+    /// logs a `tracing::warn`, and falls back to the subprocess
+    /// backend for THIS request.  A subsequent request for the same
+    /// digest (once someone has warmed the cache) takes the embedded
+    /// path.
+    HardFallback,
+    /// Refuse hot-compile AND refuse to fall back.  A cache miss is
+    /// surfaced to the caller as an admission-level error.  Intended
+    /// posture for airgapped / regulated deployments where the
+    /// operator explicitly wants execution gated on cache warmth.
+    HardRefuse,
+}
+
+impl PrecompilePolicy {
+    /// Case-insensitive parse from a wire string.  Accepts both the
+    /// TOML/JSON kebab-case forms and the `HARD_FALLBACK` /
+    /// `HARDFALLBACK` shapes an operator might type into a systemd
+    /// unit env-var.
+    pub fn parse_ci(s: &str) -> Option<Self> {
+        let normalized: String = s
+            .chars()
+            .filter(|c| !matches!(c, '-' | '_' | ' '))
+            .flat_map(|c| c.to_lowercase())
+            .collect();
+        match normalized.as_str() {
+            "soft" => Some(Self::Soft),
+            "hardfallback" => Some(Self::HardFallback),
+            "hardrefuse" => Some(Self::HardRefuse),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct ExecConfig {
     pub id: String,
@@ -110,6 +178,7 @@ pub struct ExecConfig {
 ///   WEBMACHINE_PANIC_SHUTDOWN_WINDOW        → execution.panic_shutdown_window_secs
 ///   WEBMACHINE_DEBUG_ENDPOINT               → execution.debug_endpoint ("1"/"true"/"on")
 ///   WEBMACHINE_AGGREGATE_RSS_SOFT_LIMIT     → execution.aggregate_rss_soft_limit_bytes
+///   WEBMACHINE_PRECOMPILE_POLICY            → execution.precompile_policy ("soft"|"hard-fallback"|"hard-refuse", case-insensitive)
 /// ```
 ///
 /// Systemd unit files can set them without editing TOML.
@@ -156,6 +225,19 @@ pub struct ExecutionConfig {
     /// 4 GiB.  See phase3-isolation-design "per_cell_resource_isolation".
     #[serde(default = "default_aggregate_rss_soft_limit")]
     pub aggregate_rss_soft_limit_bytes: u64,
+    /// Phase 4 precompile posture for the embedded backend.  See
+    /// [`PrecompilePolicy`] for the modes.  Default is `Soft` for
+    /// backward compat; a flip-day commit changes this to
+    /// `HardFallback` (user decision) once fleet-wide artifact-warming
+    /// is automatic.
+    ///
+    /// PHASE 4 TODO: advertise this on the `/v1/hosts/register`
+    /// capability descriptor so controld's placement can route
+    /// embedded-only work to hosts whose precompile-policy matches.
+    /// Deferred for a follow-up once `HostCapacity` grows a
+    /// `runtime_capabilities` field.
+    #[serde(default = "default_precompile_policy")]
+    pub precompile_policy: PrecompilePolicy,
 }
 
 fn default_listen() -> String { "127.0.0.1:9091".into() }
@@ -174,6 +256,7 @@ fn default_epoch_tick_ms() -> u64 { 100 }
 fn default_panic_shutdown_threshold() -> u32 { 3 }
 fn default_panic_shutdown_window() -> u64 { 60 }
 fn default_aggregate_rss_soft_limit() -> u64 { 4 * 1024 * 1024 * 1024 }
+fn default_precompile_policy() -> PrecompilePolicy { PrecompilePolicy::Soft }
 
 impl Default for ExecutionConfig {
     fn default() -> Self {
@@ -186,6 +269,7 @@ impl Default for ExecutionConfig {
             panic_shutdown_window_secs: default_panic_shutdown_window(),
             debug_endpoint: false,
             aggregate_rss_soft_limit_bytes: default_aggregate_rss_soft_limit(),
+            precompile_policy: default_precompile_policy(),
         }
     }
 }
@@ -251,6 +335,11 @@ fn apply_execution_env_overrides(exec: &mut ExecutionConfig) {
     if let Ok(v) = std::env::var("WEBMACHINE_AGGREGATE_RSS_SOFT_LIMIT") {
         if let Ok(n) = v.parse::<u64>() {
             exec.aggregate_rss_soft_limit_bytes = n;
+        }
+    }
+    if let Ok(v) = std::env::var("WEBMACHINE_PRECOMPILE_POLICY") {
+        if let Some(p) = PrecompilePolicy::parse_ci(&v) {
+            exec.precompile_policy = p;
         }
     }
 }
