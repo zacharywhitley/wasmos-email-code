@@ -21,14 +21,18 @@
 //! * `now_ms` — injected clock closure so tests can pin
 //!   `issued_at_ms`.  Prod uses `SystemTime::now()`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use wasmtime::Engine;
 use wasmtime::component::{Linker, ResourceTable};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
+use webmachine_duck_extensions::{ContentStore, ExtensionCatalog};
 use webmachine_webauthn::HostWebauthnBroker;
 use webmachine_webauthn::broker::{AssertRequest, WebauthnError};
 
+use crate::extension_loader::LoadedExtensionState;
 use crate::limits::CellResourceLimits;
 
 // pathfinder.wit lives at `wit/pathfinder/` and its webauthn-broker
@@ -88,6 +92,37 @@ pub struct HostCtx {
     /// attempt.  Kept `pub` so external embedders that build their
     /// own Store shapes can read/mutate it.
     pub limits: CellResourceLimits,
+    /// A handle on the engine that owns this Store — Phase 2's
+    /// extension-loader `load()` needs it to `Component::from_binary`
+    /// the extension bytes before pushing a resource handle.
+    ///
+    /// Cheap to hold: `wasmtime::Engine` is `Clone` (it's Arc-inside).
+    pub engine: Engine,
+    /// Optional per-cell catalog of DuckDB extension names →
+    /// content digests, consumed by the Phase 2 extension-loader
+    /// host impl.  `None` means the loader import is registered but
+    /// every call returns `LoaderError::PolicyDenied` — belt-and-
+    /// suspenders default so a cell that never opted in to the
+    /// loader cannot accidentally load an extension.
+    pub extension_catalog: Option<Arc<ExtensionCatalog>>,
+    /// Optional per-cell content store for extension `.wasm` blobs,
+    /// keyed by the digest strings that appear in the catalog.
+    /// Pairs with `extension_catalog` — both must be `Some` for the
+    /// loader to serve a `load()`.
+    pub extension_content_store: Option<Arc<dyn ContentStore>>,
+    /// Live `loaded-extension` resource state, keyed by the u32 rep
+    /// that appears in the corresponding `Resource<LoadedExtension>`
+    /// handle.  The generated `LoadedExtension` marker is an
+    /// uninhabited enum, so we cannot store state in the
+    /// `ResourceTable` directly — see
+    /// `crate::extension_loader`'s module doc-comment for the
+    /// full rationale.  The map's lifetime is tied to the
+    /// resource's WIT `drop()` call, which removes the entry.
+    pub loaded_extensions: HashMap<u32, LoadedExtensionState>,
+    /// The next rep to hand out from `extension-loader/load`.
+    /// Starts at 1 so `0` remains "no such handle" (an implicit
+    /// sentinel useful when reasoning about a wrap-around).
+    pub next_ext_rep: u32,
 }
 
 impl HostCtx {
@@ -104,6 +139,7 @@ impl HostCtx {
         machine_id: impl Into<String>,
         caller_session_id: Option<String>,
         now_ms: NowMs,
+        engine: Engine,
     ) -> Self {
         Self {
             wasi,
@@ -113,6 +149,11 @@ impl HostCtx {
             caller_session_id,
             now_ms,
             limits: CellResourceLimits::defaults(),
+            engine,
+            extension_catalog: None,
+            extension_content_store: None,
+            loaded_extensions: HashMap::new(),
+            next_ext_rep: 1,
         }
     }
 }
@@ -196,9 +237,18 @@ fn map_webauthn_error(e: &WebauthnError) -> broker_iface::BrokerError {
     }
 }
 
-/// Wire WASIp2 (async) + the pathfinder broker interface into `linker`.
-/// Called once at `Runtime::new` time and reused across every
-/// `run_batch` invocation.
+/// Wire WASIp2 (async), the pathfinder broker interface, and the
+/// Phase 2 extension-loader interface into `linker`.  Called once at
+/// `Runtime::new` time and reused across every `run_batch`
+/// invocation.
+///
+/// The extension-loader import is registered UNCONDITIONALLY — even
+/// when no cell will ever wire an `extension_catalog`.  The Host impl
+/// defends against a missing catalog by returning
+/// `LoaderError::PolicyDenied` (see `extension_loader.rs`); this way
+/// a guest that imports the loader interface can still instantiate
+/// against a stock runtime, and the policy check is deterministic
+/// rather than a wasmtime linker-side "missing import" error.
 pub(crate) fn add_to_linker(linker: &mut Linker<HostCtx>) -> anyhow::Result<()> {
     // Async bindings — the engine has async execution enabled (see
     // engine.rs) and every wasip2 interface goes through
@@ -207,6 +257,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostCtx>) -> anyhow::Result<()> 
     // that a wasip2 std guest imports.
     wasmtime_wasi::p2::add_to_linker_async(linker)?;
     broker_iface::add_to_linker::<HostCtx, HasHost>(linker, |ctx: &mut HostCtx| ctx)?;
+    crate::extension_loader::add_to_linker(linker)?;
     Ok(())
 }
 
