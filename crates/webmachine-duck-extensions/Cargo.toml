@@ -1,0 +1,56 @@
+[package]
+name = "webmachine-duck-extensions"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+description = "Duck-extension loader contract for WebMachine — pure-Rust catalog + resolver + `duckdb:extension@MAJOR.MINOR` contract-version guard, ported from ducklink's datalink-contract crate. Phase 1 of Option B (fold ducklink LOAD into the embedded webmachine-runtime); no WIT surface yet, no wasm instantiation — that is Phase 2 (see docs/wasmtime-embedding-plan.md and scratchpad/phase4-ducklink-design.json)."
+
+[dependencies]
+# Contract manifest deserialization.  The catalog JSON shape mirrors
+# `examples/tools/duckdb-extensions.catalog.json` (name -> sha256:<hex>
+# digest, plus a `contract` and `extensions` block).  serde_json 1.x is
+# already the workspace-wide baseline (webmachine-types uses it) so we
+# take an unpinned major here rather than adding a workspace pin.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Typed loader errors.  `thiserror` is used so callers can `match` on
+# specific variants (Phase 2 will map these variants 1:1 into the
+# `duckdb:extension-loader/loader-error` WIT enum) without hand-rolling
+# the Display impls.
+thiserror = "1"
+
+# Async-facing `ContentStore` trait — the resolver returns a Future so
+# Phase 2's host impl can plug in the real webmachine-execd
+# `ArtifactCache` (which is async) without a second trait definition.
+# `tokio` is only used for `AsyncFn` bounds via `async fn in trait` +
+# `Send`; the crate does NOT spawn or drive a runtime.
+async-trait = "0.1"
+
+# Component-model introspection for `verify_contract()` — the runtime
+# equivalent of the check_component_contract call datalink-contract
+# performs pre-instantiation.  wasmtime is workspace-pinned at 45; the
+# API surface we use (`Component::component_type().imports(engine)`) is
+# stable across 45.x and the upstream datalink-contract's wasmtime 46.
+# We add the `runtime` feature so we can hold a real `Engine` in tests
+# (loading a bytes-blob into `Component::new` needs runtime, not just
+# metadata) and `anyhow` so wasmtime errors flow into `anyhow::Error`
+# for the `InstantiateFailed` variant's payload.
+wasmtime = { workspace = true, features = ["runtime", "anyhow"] }
+
+# Anyhow only for adapting wasmtime errors into `LoaderError` payloads.
+# The public API is `Result<_, LoaderError>`; anyhow is an
+# implementation detail of the `verify_contract` seam.
+anyhow = "1"
+
+[dev-dependencies]
+# Async test harness — `#[tokio::test]` runs the mock ContentStore. `fs`
+# enables `tokio::fs::read` so the FsStore in `tests/scalars.rs` can serve
+# blobs from the temp dir without blocking the reactor.
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs"] }
+# Per-test temp catalog + blob dir.
+tempfile = "3"
+# For the `verify_contract` unit tests we build a component from raw
+# wasm bytes with the `wat` text form — cheaper than building a full
+# component with cargo-component + a WIT toolchain.
+wat = "1"

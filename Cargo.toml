@@ -12,6 +12,12 @@ members = [
     "crates/webmachine-webauthn",
     "crates/webmachine-daemon",
     "crates/webmachine-controld",
+    # Phase 4 Option B / Phase 1 — pure-Rust catalog + contract-version
+    # guard for the duck-extension loader.  Vendors the `datalink-contract`
+    # crate's guard functions from ~/git/datalink (MIT-licensed) so this
+    # workspace is self-contained; see `crates/webmachine-duck-extensions/
+    # src/contract.rs` for the SPDX header + attribution.
+    "crates/webmachine-duck-extensions",
     "crates/webmachine-execd",
     # Phase 1 wasmtime embedding pathfinder — host runtime crate + toy
     # guest component that exercises the webauthn-broker WIT boundary end
