@@ -54,14 +54,14 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 use webmachine_runtime::{
-    BatchInvocation, CellResourceLimits as RuntimeCellLimits, HostWebauthnBroker,
+    BatchInvocation, CellResourceLimits as RuntimeCellLimits, ComponentCache, HostWebauthnBroker,
     MachineWebauthnBroker, Runtime,
 };
 use webmachine_types::capability::WebauthnMode;
 use webmachine_types::execution::{ExecutionRequest, StopReason};
 use webmachine_webauthn::{DeviceKeyBroker, UserConsentClient};
 
-use crate::config::ExecConfig;
+use crate::config::{ExecConfig, PrecompilePolicy};
 
 use super::{BackendHandle, CellBackend};
 
@@ -78,6 +78,22 @@ pub type PanicNotify = Arc<dyn Fn(&str) + Send + Sync>;
 /// panicking main on tier-1 targets, which makes log-scraping familiar
 /// to operators.
 const PANIC_EXIT_CODE: i32 = 101;
+
+/// Stable prefix on the error string returned by
+/// [`EmbeddedBackend::prepare`] under
+/// [`PrecompilePolicy::HardFallback`] when the component cache
+/// misses.  The exact spelling is load-bearing — CellManager's
+/// `build_and_prepare_backend` matches this substring to decide
+/// whether to fall back to SubprocessBackend for the request.
+pub const PRECOMPILE_FALLBACK_ERROR: &str =
+    "prepare error: precompiled artifact required for embedded mode, falling back to subprocess";
+
+/// Stable prefix on the error string returned by
+/// [`EmbeddedBackend::prepare`] under [`PrecompilePolicy::HardRefuse`]
+/// when the component cache misses.  CellManager does NOT fall back
+/// on this variant — the error propagates to the admission surface.
+pub const PRECOMPILE_REFUSE_ERROR: &str =
+    "prepare error: precompiled artifact required, embedded runtime is configured to refuse hot-compile";
 
 /// Wraps the guest-runner future's raw output — anyhow::Result<i32> —
 /// with the panic-caught channel of `catch_unwind`.  `run_batch_streaming`
@@ -114,6 +130,12 @@ pub struct EmbeddedBackend {
     /// we refuse UserConsent grants at prepare) but we hold it for
     /// broker construction symmetry with subprocess.
     user_consent: Arc<dyn UserConsentClient + Send + Sync>,
+    /// Phase 4 shared ComponentCache.  Cheap-Clone via `Arc`.  When
+    /// present, `prepare` probes it (both in-memory + `.cwasm`
+    /// sidecar) to decide whether the request can run in embedded
+    /// mode without a hot-compile.  When `None`, the cache-miss
+    /// branch fires unconditionally under HardFallback/HardRefuse.
+    component_cache: Option<Arc<ComponentCache>>,
 
     // Populated in prepare():
     /// Wasm bytes.  `Arc<Vec<u8>>` because [`Runtime::run_batch_streaming`]
@@ -178,6 +200,7 @@ impl EmbeddedBackend {
             config,
             device_key,
             user_consent,
+            component_cache: None,
             wasm_bytes: None,
             webauthn: None,
             machine_id: None,
@@ -199,6 +222,17 @@ impl EmbeddedBackend {
     /// `CellManager::build_and_prepare_backend`.
     pub fn with_panic_notify(mut self, notify: PanicNotify) -> Self {
         self.panic_notify = Some(notify);
+        self
+    }
+
+    /// Wire the shared component cache.  CellManager hands its own
+    /// `Arc<ComponentCache>` in via this builder so `prepare` can
+    /// probe the two-tier cache under Phase 4 precompile policies.
+    /// A `None` cache (backend built directly without a CellManager)
+    /// means every non-Soft policy sees a miss and takes its miss
+    /// branch — which is fine for the standalone-tests path.
+    pub fn with_component_cache(mut self, cache: Arc<ComponentCache>) -> Self {
+        self.component_cache = Some(cache);
         self
     }
 
@@ -266,30 +300,87 @@ impl CellBackend for EmbeddedBackend {
             .map_err(|e| format!("read component_path: {}", e))?;
         let arc = Arc::new(bytes);
 
-        // (User decision 2) Precompile softness — best-effort
-        // `Component::from_binary` on spawn_blocking.  Warn on
-        // failure, proceed anyway.  A real cold compile will happen
-        // again inside `run_common`, but for now we surface the
-        // "please precompile in production" nudge in the log.
-        let engine = self.runtime.engine().clone();
-        let bytes_for_check = arc.clone();
-        let compile_check = tokio::task::spawn_blocking(move || {
-            wasmtime::component::Component::from_binary(&engine, &bytes_for_check).map(|_| ())
-        })
-        .await;
-        match compile_check {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                tracing::warn!(
-                    error = %e,
-                    "hot-compiling wasm component in embedded runtime; precompiled artifact recommended for production"
-                );
-            }
-            Err(join_err) => {
-                tracing::warn!(
-                    error = %join_err,
-                    "component precompile check task join failed; hot-compile will retry at start"
-                );
+        // Phase 4 precompile-policy dispatch.
+        //
+        // Compute the wasm digest and probe the component cache
+        // (in-memory + `.cwasm` sidecar, no compile) via
+        // `ComponentCache::contains`.  On HIT, always OK — no
+        // policy check.  On MISS, dispatch by
+        // `config.execution.precompile_policy`:
+        //
+        // * Soft            — legacy behavior: hot-compile probe on
+        //                     spawn_blocking + warn; proceed.
+        // * HardFallback    — return the PRECOMPILE_FALLBACK_ERROR
+        //                     sentinel; CellManager catches it and
+        //                     falls back to SubprocessBackend, matching
+        //                     the pattern used for UserConsent grants.
+        // * HardRefuse      — return the PRECOMPILE_REFUSE_ERROR
+        //                     sentinel; CellManager does NOT catch it,
+        //                     the error surfaces at admission.
+        let digest = format!("blake3:{}", blake3::hash(&arc).to_hex());
+        let cached = self
+            .component_cache
+            .as_ref()
+            .map(|cc| cc.contains(&digest))
+            .unwrap_or(false);
+        if !cached {
+            match self.config.execution.precompile_policy {
+                PrecompilePolicy::Soft => {
+                    // Legacy path — best-effort `Component::from_binary`
+                    // probe + warn.  Proceed regardless.
+                    let engine = self.runtime.engine().clone();
+                    let bytes_for_check = arc.clone();
+                    let compile_check = tokio::task::spawn_blocking(move || {
+                        wasmtime::component::Component::from_binary(&engine, &bytes_for_check)
+                            .map(|_| ())
+                    })
+                    .await;
+                    match compile_check {
+                        Ok(Ok(())) => {
+                            tracing::warn!(
+                                digest = %digest,
+                                policy = "soft",
+                                "hot-compiling wasm component in embedded runtime; precompiled artifact recommended for production"
+                            );
+                        }
+                        Ok(Err(e)) => {
+                            tracing::warn!(
+                                digest = %digest,
+                                error = %e,
+                                "hot-compiling wasm component in embedded runtime; precompiled artifact recommended for production"
+                            );
+                        }
+                        Err(join_err) => {
+                            tracing::warn!(
+                                digest = %digest,
+                                error = %join_err,
+                                "component precompile check task join failed; hot-compile will retry at start"
+                            );
+                        }
+                    }
+                }
+                PrecompilePolicy::HardFallback => {
+                    tracing::warn!(
+                        digest = %digest,
+                        policy = "hard-fallback",
+                        "embedded precompile miss; CellManager will fall back to subprocess"
+                    );
+                    return Err(format!(
+                        "{} (digest={})",
+                        PRECOMPILE_FALLBACK_ERROR, digest
+                    ));
+                }
+                PrecompilePolicy::HardRefuse => {
+                    tracing::error!(
+                        digest = %digest,
+                        policy = "hard-refuse",
+                        "embedded precompile miss; refusing to hot-compile"
+                    );
+                    return Err(format!(
+                        "{} (digest={}); run POST /v1/artifacts/{}/precompile to warm",
+                        PRECOMPILE_REFUSE_ERROR, digest, digest
+                    ));
+                }
             }
         }
         self.wasm_bytes = Some(arc);
