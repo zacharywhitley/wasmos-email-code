@@ -1,65 +1,44 @@
-package wasmtime:runtime;
+package host:wasmtime;
 
-/// Core types used throughout Wasmtime
+/// Core value types and errors used across the runtime interfaces.
 interface types {
-    /// WebAssembly value types
+    /// WebAssembly core value types.
     enum val-type {
-        i32,
-        i64,
-        f32,
-        f64,
-        v128,
+        %i32,
+        %i64,
+        %f32,
+        %f64,
+        %v128,
         funcref,
         externref,
     }
 
-    /// WebAssembly values for function calls and globals
-    variant val {
-        i32(s32),
-        i64(s64),
-        f32(float32),
-        f64(float64),
-        funcref(option<u32>), // function index
-        externref(option<u32>), // opaque reference ID
-    }
-
-    /// Mutability of globals
+    /// Mutability of a global.
     enum mutability {
-        const,
-        var,
+        immutable,
+        mutable,
     }
 
-    /// Trap code indicating what went wrong
-    enum trap-code {
-        /// Stack overflow
-        stack-overflow,
-        /// Memory access out of bounds
-        memory-out-of-bounds,
-        /// Heap misaligned
-        heap-misaligned,
-        /// Table access out of bounds
-        table-out-of-bounds,
-        /// Indirect call to null
-        indirect-call-to-null,
-        /// Signature mismatch on indirect call
-        bad-signature,
-        /// Integer divide by zero
-        integer-divide-by-zero,
-        /// Integer overflow
-        integer-overflow,
-        /// Bad conversion to integer
-        bad-conversion-to-integer,
-        /// Unreachable code executed
-        unreachable-code-reached,
-        /// Interrupt
-        interrupt,
-        /// Always trap adapter
-        always-trap-adapter,
+    /// A WebAssembly value used for function arguments/results and globals.
+    ///
+    /// funcref/externref are represented as null-only for phase 1; typed
+    /// references will be added when the reference-types host is wired up.
+    variant val {
+        v-i32(s32),
+        v-i64(s64),
+        v-f32(f32),
+        v-f64(f64),
+        v-v128(list<u8>),
+        v-funcref-null,
+        v-externref-null,
     }
+    // Note: variant payload types use WIT primitives (f32/f64 primitives are
+    // reserved by WIT). Payload positions accept them; the case *names* above
+    // are prefixed with `v-` to stay clear of keyword rules that apply to
+    // enum-case identifiers.
 
-    /// Error type returned by Wasmtime operations
+    /// Error type returned by runtime operations.
     record error {
         message: string,
-        trap-code: option<trap-code>,
     }
 }

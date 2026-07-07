@@ -1,52 +1,27 @@
-package wasmtime:runtime;
+package host:wasmtime;
 
-/// Store - per-instance execution context
+/// A store: per-instance execution context owned by an engine.
 interface store {
     use engine.{engine};
     use types.{error};
 
-    /// A store contains WebAssembly instances and their state
-    resource store {
-        /// Create a new store associated with the given engine
-        constructor(engine: borrow<engine>);
-
-        /// Set fuel for execution metering
-        /// Returns error if fuel metering is not enabled
-        set-fuel: func(fuel: u64) -> result<_, error>;
-
-        /// Get remaining fuel
-        get-fuel: func() -> result<u64, error>;
-
-        /// Consume fuel
-        consume-fuel: func(amount: u64) -> result<u64, error>;
-
-        /// Set epoch deadline for interruption
-        set-epoch-deadline: func(ticks: u64);
-
-        /// Set WASM stack limit
-        set-wasm-stack-limit: func(size: u64);
-
-        /// Add fuel to the store
-        add-fuel: func(fuel: u64) -> result<_, error>;
-
-        /// Enable fuel consumption
-        fuel-async-yield-interval: func(interval: option<u64>) -> result<_, error>;
-
-        /// Set store limits
-        limiter: func(limits: store-limits);
+    /// Resource limits applied to a store.
+    record store-limits {
+        max-memory-size: option<u64>,
+        max-table-elements: option<u64>,
+        max-instances: option<u32>,
+        max-tables: option<u32>,
+        max-memories: option<u32>,
     }
 
-    /// Resource limits for a store
-    record store-limits {
-        /// Maximum memory in bytes
-        max-memory-size: option<u64>,
-        /// Maximum number of table elements
-        max-table-elements: option<u32>,
-        /// Maximum number of instances
-        max-instances: option<u32>,
-        /// Maximum number of tables
-        max-tables: option<u32>,
-        /// Maximum number of memories
-        max-memories: option<u32>,
+    resource store {
+        constructor(engine: borrow<engine>);
+
+        set-fuel: func(fuel: u64) -> result<_, error>;
+        get-fuel: func() -> result<u64, error>;
+
+        set-epoch-deadline: func(ticks: u64);
+
+        set-limits: func(limits: store-limits);
     }
 }

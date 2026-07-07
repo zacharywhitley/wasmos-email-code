@@ -1,61 +1,13 @@
-package wasmtime:runtime;
+package host:wasmtime;
 
-/// Main Wasmtime runtime world
-world wasmtime {
-    /// Core type definitions
+/// Phase-1 host surface: enough for a guest to compile a wasm module,
+/// stand up a store, instantiate it, and call exported functions.
+world runtime-host {
     import types;
-
-    /// Engine configuration
     import config;
-
-    /// Wasmtime engine
     import engine;
-
-    /// Store management
     import store;
-
-    /// Module compilation
     import module;
-
-    /// Instance operations
     import instance;
-
-    /// Linker for imports
     import linker;
-
-    /// Component model support
-    import component;
-
-    /// WASI integration
-    import wasi;
-
-    /// Profiling and performance monitoring
-    import profiling;
-
-    /// Debugging support
-    import debug;
-
-    /// Async execution
-    import async;
-
-    /// Compilation caching
-    import cache;
-
-    /// Advanced compiler configuration
-    import compiler;
-
-    /// Trap handling
-    import trap;
-
-    /// Resource limiting
-    import limiter;
-
-    /// Garbage collection support
-    import gc;
-
-    /// Logging and tracing
-    import logging;
-
-    /// Threading support
-    import threads;
 }

@@ -1,103 +1,60 @@
-package wasmtime:runtime;
+package host:wasmtime;
 
-/// WebAssembly instance creation and execution
+/// Instantiated modules and the runtime values they export.
 interface instance {
     use store.{store};
     use module.{module};
-    use types.{error, val};
+    use types.{error, val, val-type, mutability};
 
-    /// An instantiated WebAssembly module
     resource instance {
-        /// Instantiate a module with the given imports
-        constructor(store: borrow<store>, module: borrow<module>, imports: list<extern-ref>) -> result<instance, error>;
+        /// Instantiate a module that has no imports.
+        ///
+        /// Modules that require imports must be instantiated via the linker.
+        instantiate: static func(
+            store: borrow<store>,
+            module: borrow<module>,
+        ) -> result<instance, error>;
 
-        /// Get an export by name
-        get-export: func(store: borrow<store>, name: string) -> option<extern-ref>;
+        /// Get the names of everything exported by this instance.
+        export-names: func(store: borrow<store>) -> list<string>;
 
-        /// Get a typed function export
-        get-func: func(store: borrow<store>, name: string) -> option<func>;
-
-        /// Get a memory export
-        get-memory: func(store: borrow<store>, name: string) -> option<memory>;
-
-        /// Get a table export
-        get-table: func(store: borrow<store>, name: string) -> option<table>;
-
-        /// Get a global export
-        get-global: func(store: borrow<store>, name: string) -> option<global>;
-
-        /// List all exports
-        exports: func(store: borrow<store>) -> list<export-name>;
+        get-func: func(store: borrow<store>, name: string) -> option<wasm-func>;
+        get-memory: func(store: borrow<store>, name: string) -> option<wasm-memory>;
+        get-table: func(store: borrow<store>, name: string) -> option<wasm-table>;
+        get-global: func(store: borrow<store>, name: string) -> option<wasm-global>;
     }
 
-    /// Reference to an external item (func, memory, table, global)
-    type extern-ref = u32;
+    resource wasm-func {
+        param-types: func() -> list<val-type>;
+        result-types: func() -> list<val-type>;
 
-    /// Export name
-    record export-name {
-        name: string,
-    }
-
-    /// A WebAssembly function
-    resource func {
-        /// Call the function with the given arguments
         call: func(store: borrow<store>, args: list<val>) -> result<list<val>, error>;
-
-        /// Get the function's parameter types
-        param-types: func() -> list<u8>; // val-type encoded as u8
-
-        /// Get the function's result types
-        result-types: func() -> list<u8>; // val-type encoded as u8
     }
 
-    /// A WebAssembly linear memory
-    resource memory {
-        /// Create a new memory
-        constructor(store: borrow<store>, min: u64, max: option<u64>) -> result<memory, error>;
-
-        /// Get the size in pages (64KiB each)
+    resource wasm-memory {
+        /// Current size in wasm pages (64 KiB each).
         size: func(store: borrow<store>) -> u64;
 
-        /// Grow memory by delta pages
-        grow: func(store: borrow<store>, delta: u64) -> result<u64, error>;
-
-        /// Get the data size in bytes
+        /// Current size in bytes.
         data-size: func(store: borrow<store>) -> u64;
 
-        /// Read bytes from memory
-        read: func(store: borrow<store>, offset: u64, length: u64) -> result<list<u8>, error>;
+        /// Grow by `delta` pages. Returns previous size in pages, or an error.
+        grow: func(store: borrow<store>, delta: u64) -> result<u64, error>;
 
-        /// Write bytes to memory
+        read: func(store: borrow<store>, offset: u64, length: u64) -> result<list<u8>, error>;
         write: func(store: borrow<store>, offset: u64, data: list<u8>) -> result<_, error>;
     }
 
-    /// A WebAssembly table
-    resource table {
-        /// Create a new table
-        constructor(store: borrow<store>, element-type: u8, min: u32, max: option<u32>) -> result<table, error>;
-
-        /// Get the table size
-        size: func(store: borrow<store>) -> u32;
-
-        /// Grow the table by delta elements
-        grow: func(store: borrow<store>, delta: u32, init: option<extern-ref>) -> result<u32, error>;
-
-        /// Get element at index
-        get: func(store: borrow<store>, index: u32) -> result<option<extern-ref>, error>;
-
-        /// Set element at index
-        set: func(store: borrow<store>, index: u32, value: option<extern-ref>) -> result<_, error>;
+    resource wasm-table {
+        element-type: func() -> val-type;
+        size: func(store: borrow<store>) -> u64;
     }
 
-    /// A WebAssembly global
-    resource global {
-        /// Create a new global
-        constructor(store: borrow<store>, value: val, mutable: bool) -> result<global, error>;
+    resource wasm-global {
+        content-type: func() -> val-type;
+        mutability: func() -> mutability;
 
-        /// Get the global's current value
         get: func(store: borrow<store>) -> val;
-
-        /// Set the global's value (must be mutable)
         set: func(store: borrow<store>, value: val) -> result<_, error>;
     }
 }

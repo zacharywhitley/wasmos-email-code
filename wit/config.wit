@@ -1,91 +1,39 @@
-package wasmtime:runtime;
+package host:wasmtime;
 
-/// Engine configuration
+/// Engine configuration.
 interface config {
-    /// Configuration for the Wasmtime engine
-    resource engine-config {
-        /// Create a new default configuration
-        constructor();
-
-        /// Enable or disable Cranelift debug verifier
-        debug-info: func(enable: bool);
-
-        /// Enable or disable parallel compilation
-        parallel-compilation: func(enable: bool);
-
-        /// Set the optimization level
-        /// - "none" - No optimizations
-        /// - "speed" - Optimize for speed
-        /// - "speed_and_size" - Optimize for speed and size
-        optimization-level: func(level: string) -> result<_, string>;
-
-        /// Configure Cranelift compiler flags
-        cranelift-flag-enable: func(flag: string) -> result<_, string>;
-
-        /// Set a Cranelift setting
-        cranelift-flag-set: func(name: string, value: string) -> result<_, string>;
-
-        /// Enable reference types proposal
-        wasm-reference-types: func(enable: bool);
-
-        /// Enable multi-value proposal
-        wasm-multi-value: func(enable: bool);
-
-        /// Enable bulk memory proposal
-        wasm-bulk-memory: func(enable: bool);
-
-        /// Enable SIMD proposal
-        wasm-simd: func(enable: bool);
-
-        /// Enable multi-memory proposal
-        wasm-multi-memory: func(enable: bool);
-
-        /// Enable memory64 proposal
-        wasm-memory64: func(enable: bool);
-
-        /// Enable threads proposal
-        wasm-threads: func(enable: bool);
-
-        /// Enable component model support
-        wasm-component-model: func(enable: bool);
-
-        /// Configure maximum WebAssembly stack size
-        max-wasm-stack: func(size: u64);
-
-        /// Enable async support
-        async-support: func(enable: bool);
-
-        /// Enable epoch interruption
-        epoch-interruption: func(enable: bool);
-
-        /// Set memory maximum size
-        static-memory-maximum-size: func(size: u64);
-
-        /// Enable static memory forced
-        static-memory-forced: func(enable: bool);
-
-        /// Set guard size for static memories
-        static-memory-guard-size: func(size: u64);
-
-        /// Set guard size for dynamic memories
-        dynamic-memory-guard-size: func(size: u64);
-
-        /// Configure pooling allocator
-        pooling-allocation-strategy: func(config: pooling-allocation-config) -> result<_, string>;
-
-        /// Enable memory init COW (copy-on-write)
-        memory-init-cow: func(enable: bool);
+    /// Optimization level for the Cranelift compiler.
+    enum opt-level {
+        none,
+        speed,
+        speed-and-size,
     }
 
-    /// Pooling allocation configuration for high-concurrency scenarios
-    record pooling-allocation-config {
-        /// Maximum number of concurrent instances
-        max-instances: u32,
-        /// Maximum number of memories per instance
-        max-memories-per-instance: u32,
-        /// Maximum number of tables per instance
-        max-tables-per-instance: u32,
-        /// Maximum memory size (in bytes)
-        max-memory-size: u64,
+    /// Compilation strategy.
+    enum strategy {
+        auto,
+        cranelift,
+    }
+
+    /// A mutable engine configuration builder.
+    ///
+    /// Construct one, apply settings, then hand it to `engine.from-config`.
+    resource engine-config {
+        constructor();
+
+        set-debug-info: func(enable: bool);
+        set-consume-fuel: func(enable: bool);
+        set-epoch-interruption: func(enable: bool);
+
+        set-cranelift-opt-level: func(level: opt-level);
+        set-strategy: func(strategy: strategy);
+
+        set-wasm-threads: func(enable: bool);
+        set-wasm-reference-types: func(enable: bool);
+        set-wasm-simd: func(enable: bool);
+        set-wasm-bulk-memory: func(enable: bool);
+        set-wasm-multi-value: func(enable: bool);
+        set-wasm-multi-memory: func(enable: bool);
+        set-wasm-memory64: func(enable: bool);
     }
 }

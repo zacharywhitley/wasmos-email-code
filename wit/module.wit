@@ -1,86 +1,66 @@
-package wasmtime:runtime;
+package host:wasmtime;
 
-/// WebAssembly module compilation and management
+/// WebAssembly module compilation & introspection.
 interface module {
     use engine.{engine};
     use types.{error, val-type};
 
-    /// A compiled WebAssembly module
-    resource module {
-        /// Compile a module from WebAssembly binary bytes
-        constructor(engine: borrow<engine>, bytes: list<u8>) -> result<module, error>;
-
-        /// Compile a module from WAT text format
-        from-wat: static func(engine: borrow<engine>, wat: string) -> result<module, error>;
-
-        /// Validate WebAssembly binary without compiling
-        validate: static func(engine: borrow<engine>, bytes: list<u8>) -> result<_, error>;
-
-        /// Get the list of imports required by this module
-        imports: func() -> list<import-type>;
-
-        /// Get the list of exports provided by this module
-        exports: func() -> list<export-type>;
-
-        /// Serialize the compiled module to bytes
-        serialize: func() -> result<list<u8>, error>;
-
-        /// Deserialize a previously serialized module
-        deserialize: static func(engine: borrow<engine>, bytes: list<u8>) -> result<module, error>;
-
-        /// Deserialize a module from a file
-        deserialize-file: static func(engine: borrow<engine>, path: string) -> result<module, error>;
-    }
-
-    /// Import descriptor
-    record import-type {
-        /// Module name
-        module: string,
-        /// Field name
-        name: string,
-        /// Type of import
-        ty: extern-type,
-    }
-
-    /// Export descriptor
-    record export-type {
-        /// Export name
-        name: string,
-        /// Type of export
-        ty: extern-type,
-    }
-
-    /// External type - can be a function, table, memory, or global
-    variant extern-type {
-        func(func-type),
-        table(table-type),
-        memory(memory-type),
-        global(global-type),
-    }
-
-    /// Function type signature
+    /// A signature for a wasm function.
     record func-type {
         params: list<val-type>,
         results: list<val-type>,
     }
 
-    /// Table type
     record table-type {
         element: val-type,
         min: u32,
         max: option<u32>,
     }
 
-    /// Memory type
     record memory-type {
         min: u64,
         max: option<u64>,
         memory64: bool,
     }
 
-    /// Global type
     record global-type {
         content: val-type,
         mutable: bool,
+    }
+
+    /// Kind + type descriptor for an import or export.
+    variant extern-type {
+        %func(func-type),
+        %table(table-type),
+        %memory(memory-type),
+        %global(global-type),
+    }
+
+    record import-type {
+        module: string,
+        name: string,
+        ty: extern-type,
+    }
+
+    record export-type {
+        name: string,
+        ty: extern-type,
+    }
+
+    resource module {
+        /// Compile from raw wasm bytes.
+        from-binary: static func(engine: borrow<engine>, bytes: list<u8>) -> result<module, error>;
+
+        /// Compile from WAT text.
+        from-wat: static func(engine: borrow<engine>, wat: string) -> result<module, error>;
+
+        /// Validate wasm bytes without compiling.
+        validate: static func(engine: borrow<engine>, bytes: list<u8>) -> result<_, error>;
+
+        imports: func() -> list<import-type>;
+        exports: func() -> list<export-type>;
+
+        serialize: func() -> result<list<u8>, error>;
+        deserialize: static func(engine: borrow<engine>, bytes: list<u8>) -> result<module, error>;
     }
 }
