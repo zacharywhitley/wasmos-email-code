@@ -9,19 +9,9 @@ members = [
     "crates/v86-posix-stub",
     "crates/v86-posix-wire",
     "crates/webmachine-types",
-    "crates/webmachine-webauthn",
     "crates/webmachine-daemon",
     "crates/webmachine-controld",
     "crates/webmachine-execd",
-    # Phase 1 wasmtime embedding pathfinder — host runtime crate + toy
-    # guest component that exercises the webauthn-broker WIT boundary end
-    # to end. See docs/wasmtime-embedding-plan.md (planned) and
-    # `crates/webmachine-runtime/src/lib.rs` for the crate-level doc.
-    "crates/webmachine-runtime",
-    # Enumerated explicitly (rather than via a `crates/examples/*` glob)
-    # so an unrelated future example crate can't be silently pulled into
-    # the workspace build.
-    "crates/examples/webauthn-hello-broker",
 ]
 
 [workspace.package]

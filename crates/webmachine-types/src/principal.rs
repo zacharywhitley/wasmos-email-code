@@ -1,9 +1,8 @@
-//! Principal, session, and WebAuthn assertion types.
+//! Principal and session types.
 //!
 //! The Principal identifies who is calling controld — populated from a valid
-//! WebAuthn-minted session. Attached to admission requests so execd can audit
-//! who admitted a machine, and threaded into the WebAuthn broker's UserConsent
-//! mode to know whose browser to push a challenge to.
+//! passkey-server-minted session. Attached to admission requests so execd
+//! can audit who admitted a machine.
 
 /// A caller identity. Opaque outside of controld — inside, it maps to a
 /// credential set + audit trail.
@@ -54,21 +53,6 @@ impl Principal {
     }
 }
 
-/// A single WebAuthn assertion returned by the broker.
-///
-/// All fields are base64url-encoded bytes so the shape crosses the WIT boundary
-/// as strings. The broker guarantees the assertion is bound to (relying_party,
-/// challenge); consumers verify the signature against the credential's public key.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct WebauthnAssertion {
-    pub credential_id: String,
-    pub signature: String,
-    pub client_data_json: String,
-    pub authenticator_data: String,
-    /// Milliseconds since epoch when the assertion was produced (for replay windows).
-    pub issued_at_ms: u64,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,18 +70,4 @@ mod tests {
         assert!(p.is_expired(1001));
     }
 
-    #[test]
-    fn assertion_roundtrips_json() {
-        let a = WebauthnAssertion {
-            credential_id: "cred-b64".into(),
-            signature: "sig-b64".into(),
-            client_data_json: "cdj-b64".into(),
-            authenticator_data: "ad-b64".into(),
-            issued_at_ms: 42,
-        };
-        let s = serde_json::to_string(&a).unwrap();
-        let parsed: WebauthnAssertion = serde_json::from_str(&s).unwrap();
-        assert_eq!(parsed.credential_id, "cred-b64");
-        assert_eq!(parsed.issued_at_ms, 42);
-    }
 }

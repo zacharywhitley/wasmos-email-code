@@ -2,51 +2,14 @@
 
 use std::path::Path;
 
-/// Phase 4 precompile-policy posture for the embedded backend.
-///
-/// The knob is READ by (a) `EmbeddedBackend::prepare` to decide
-/// whether to hot-compile as a last resort under [`Self::Soft`],
-/// (b) `CellManager::build_and_prepare_backend` to decide whether to
-/// fall back to subprocess under [`Self::HardFallback`], and (c)
-/// startup registration (future work — see the Phase 4 design's
-/// controld_admission_policy_impact).
-///
-/// # Wire form
-///
-/// serde deserializes from lowercase strings via kebab-case:
-///
-/// | rust                           | toml/env value        |
-/// |--------------------------------|-----------------------|
-/// | `PrecompilePolicy::Soft`        | `"soft"`              |
-/// | `PrecompilePolicy::HardFallback`| `"hard-fallback"`     |
-/// | `PrecompilePolicy::HardRefuse`  | `"hard-refuse"`       |
-///
-/// # Default
-///
-/// `Soft` — backward-compat during rollout.  A future flip-day commit
-/// changes the default to `HardFallback` once artifact-warming is
-/// automatic across the fleet.  See MIGRATION.md (planned): to avoid
-/// subprocess fallback warnings after the flip, run
-/// `webmachine-execd precompile-all` before upgrading OR trigger
-/// admin POST /v1/artifacts/{digest}/precompile for each digest.
+/// Precompile-policy posture. Retained for wire-compat with existing
+/// TOML files even though the embedded backend that consumed the knob
+/// was removed alongside the webauthn broker crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PrecompilePolicy {
-    /// Existing behavior — on cache miss, hot-compile in
-    /// `spawn_blocking` and emit a `tracing::warn` recommending
-    /// precompilation for production.
     Soft,
-    /// Refuse hot-compile in the embedded backend.  A cache miss is
-    /// returned as a stable typed error; CellManager catches it,
-    /// logs a `tracing::warn`, and falls back to the subprocess
-    /// backend for THIS request.  A subsequent request for the same
-    /// digest (once someone has warmed the cache) takes the embedded
-    /// path.
     HardFallback,
-    /// Refuse hot-compile AND refuse to fall back.  A cache miss is
-    /// surfaced to the caller as an admission-level error.  Intended
-    /// posture for airgapped / regulated deployments where the
-    /// operator explicitly wants execution gated on cache warmth.
     HardRefuse,
 }
 
@@ -101,14 +64,10 @@ pub struct ExecConfig {
     /// Control plane endpoint (for registration).
     #[serde(default)]
     pub controld_endpoint: Option<String>,
-    /// Shared bearer secret this execd presents to controld for the
-    /// `/v1/consent/request` endpoint. Registered with controld at
-    /// `/v1/hosts/register` (as `execd_auth_token`). When set together with
-    /// `controld_endpoint`, `CellManager` swaps the denying stub
-    /// `UserConsentClient` for the real HTTP transport.
-    ///
-    /// Falls back to the `WEBMACHINE_EXECD_TOKEN` env var; operators can put
-    /// it in the TOML instead when config file is more convenient.
+    /// Shared bearer secret this execd historically presented to
+    /// controld for the deleted `/v1/consent/request` endpoint. Kept in
+    /// the config surface so existing TOML deployments still parse;
+    /// unused by the code path today.
     #[serde(default)]
     pub execd_auth_token: Option<String>,
     /// Launch the cli-tool with an interactive pty instead of the batch
@@ -136,34 +95,10 @@ pub struct ExecConfig {
 
 /// The `[execution]` block on `ExecConfig`.
 ///
-/// Backend selection + per-cell resource caps + panic-shutdown policy.
-///
-/// # Phase 3 Stage 2 shape
-///
-/// * `mode` — `"subprocess"` (default, preserves today's spawn path) or
-///   `"embedded"` (in-process wasmtime via
-///   [`webmachine_runtime::Runtime`]).  Note orthogonal to
-///   `ExecConfig::runtime` (which picks the *program*
-///   subprocess-mode launches — wasmtime vs ducklink).  Ducklink runs
-///   ALWAYS force subprocess regardless of `mode` (see the
-///   `ducklink_footnote` in the cell_runtime design).
-/// * `cell_memory_max_bytes` — per-cell linear-memory cap enforced by
-///   the runtime's [`webmachine_runtime::CellResourceLimits`].
-/// * `cell_wall_deadline_secs` — outer `tokio::time::timeout` around
-///   the guest run task.  Stage 3 wires the timeout; Stage 2 threads
-///   the knob.
-/// * `epoch_tick_ms` — cadence of the shared epoch-bumper task
-///   ([`webmachine_runtime::start_epoch_bumper`]) that lets long-running
-///   guests yield cooperatively.  Stage 3 spawns the bumper on
-///   `main.rs`; Stage 2 stores the tick value.
-/// * `panic_shutdown_threshold` / `panic_shutdown_window_secs` — the
-///   panic-shutdown policy from the isolation design: after N Rust
-///   panics in T seconds, log at error, drain, and exit(75).  Stage 3
-///   wires the counter; Stage 2 exposes the knobs so operators can
-///   plan capacity today.
-/// * `debug_endpoint` — expose `GET /v1/cells/{id}/debug` (authenticated
-///   via the existing `execd_auth_token`, no separate operator token).
-///   Off by default in prod.
+/// Panic-shutdown policy + capacity knobs. Historical embedded-backend
+/// fields (`mode`, `cell_memory_max_bytes`, `cell_wall_deadline_secs`,
+/// `epoch_tick_ms`, `precompile_policy`) survive in the wire schema so
+/// existing TOML files still parse; they no longer drive behavior.
 ///
 /// # Env var overrides
 ///
@@ -187,9 +122,8 @@ pub struct ExecutionConfig {
     /// `"subprocess"` (default) or `"embedded"`.  See struct-level doc.
     #[serde(default = "default_execution_mode")]
     pub mode: String,
-    /// Per-cell linear-memory cap in bytes.  Wired into
-    /// [`webmachine_runtime::CellResourceLimits::memory_size`].
-    /// Default 128 MiB.
+    /// Per-cell linear-memory cap in bytes. Default 128 MiB. No longer
+    /// enforced by the code after the embedded backend was removed.
     #[serde(default = "default_cell_memory_max")]
     pub cell_memory_max_bytes: u64,
     /// Wall-clock deadline for a single cell run, in seconds.  Default

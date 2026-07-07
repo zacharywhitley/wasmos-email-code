@@ -1,10 +1,10 @@
 //! Per-cell execution backend abstraction.
 //!
 //! One [`crate::cell::Cell`] owns one `Box<dyn CellBackend>`.  The
-//! backend is either a [`subprocess::SubprocessBackend`] (today's
-//! `wasmtime run` / `ducklink run-tool` spawn) or an
-//! [`embedded::EmbeddedBackend`] (in-process wasmtime via
-//! [`webmachine_runtime::Runtime`]).
+//! backend today is [`subprocess::SubprocessBackend`] — `wasmtime run` /
+//! `ducklink run-tool` spawn. The embedded in-process wasmtime backend
+//! that shipped alongside the webauthn broker crate was removed when
+//! that stack was excised.
 //!
 //! The trait mirrors `CellManager`'s five load-bearing lifecycle
 //! events (prepare / start / poll_exit / read_output / write_input)
@@ -37,14 +37,11 @@
 use async_trait::async_trait;
 use webmachine_types::execution::{ExecutionRequest, StopReason};
 
-pub mod embedded;
 pub mod subprocess;
 
 /// Returned by [`CellBackend::start`] — carries the identifier a
-/// human or operator uses to correlate logs.
-///
-/// * `"pid-<n>"` — [`subprocess::SubprocessBackend`].
-/// * `"task-<uuid>"` — [`embedded::EmbeddedBackend`].
+/// human or operator uses to correlate logs. Currently `"pid-<n>"` for
+/// the subprocess backend.
 #[derive(Debug, Clone)]
 pub struct BackendHandle {
     pub runtime_id: String,
@@ -58,10 +55,7 @@ pub trait CellBackend: Send + Sync {
     /// overwrite).
     async fn prepare(&mut self, req: &ExecutionRequest) -> Result<(), String>;
 
-    /// Launch execution.  Subprocess: spawns the child; embedded:
-    /// spawns a tokio task that drives
-    /// [`webmachine_runtime::Runtime::run_batch_streaming`] and pipes
-    /// stdio into the shared output buffer.  On return the cell is
+    /// Launch execution.  Spawns the child; on return the cell is
     /// observably `Running`.
     async fn start(&mut self) -> Result<BackendHandle, String>;
 
@@ -84,8 +78,7 @@ pub trait CellBackend: Send + Sync {
     /// byte-identical.
     fn write_input(&self, data: &[u8]) -> Result<usize, String>;
 
-    /// Terminate the backend.  Sends SIGKILL (subprocess) or bumps
-    /// the engine's epoch + aborts the tokio task (embedded).
+    /// Terminate the backend. Subprocess: sends SIGKILL.
     async fn stop(&mut self) -> Result<(), String>;
 
     /// True iff [`Self::write_input`] is expected to succeed for this
@@ -113,9 +106,6 @@ pub trait CellBackend: Send + Sync {
     /// cheaply expose without probing wasm-internal state:
     ///
     /// * SubprocessBackend: runtime_id, pid, interactive flag.
-    /// * EmbeddedBackend: runtime_id, elapsed_ms since start,
-    ///   resource_limits (memory cap, table cap), stop_reason if
-    ///   terminated.
     ///
     /// The `backtrace` query parameter is a hint for the caller — if
     /// `true`, the backend SHOULD include the formatted trap backtrace

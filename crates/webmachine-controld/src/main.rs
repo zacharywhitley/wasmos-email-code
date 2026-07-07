@@ -9,7 +9,8 @@ use clap::Parser;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-use webmachine_controld::{admission, api, auth, config, consent_ws, placement, ControlState};
+use passkey_server::{InMemorySessionBackend, PasskeyState};
+use webmachine_controld::{admission, api, config, placement, ControlState};
 
 #[derive(Parser)]
 #[command(name = "webmachine-controld", about = "WebMachine control plane")]
@@ -45,40 +46,31 @@ async fn main() {
             tracing::info!(id = %config.id, listen = %config.listen, "starting controld");
 
             let signing_key = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
-            let auth = match &config.webauthn {
-                Some(cfg) => match auth::AuthState::build(cfg) {
-                    Ok(s) => {
-                        tracing::info!(rp_id = %cfg.rp_id, rp_origin = %cfg.rp_origin, "webauthn RP configured");
-                        Some(s)
+            let auth = match &config.passkey {
+                Some(cfg) => {
+                    let backend = Arc::new(InMemorySessionBackend::new());
+                    match PasskeyState::build(cfg, backend) {
+                        Ok(s) => {
+                            tracing::info!(
+                                rp_id = %cfg.rp_id,
+                                rp_origin = %cfg.rp_origin,
+                                "passkey RP configured"
+                            );
+                            Some(s)
+                        }
+                        Err(e) => {
+                            tracing::error!("passkey config invalid: {}", e);
+                            std::process::exit(1);
+                        }
                     }
-                    Err(e) => {
-                        tracing::error!("webauthn config invalid: {}", e);
-                        std::process::exit(1);
-                    }
-                },
+                }
                 None => {
-                    tracing::warn!("no webauthn config — running in permissive dev mode (all routes unauthenticated)");
+                    tracing::warn!(
+                        "no passkey config — running in permissive dev mode (all routes unauthenticated)"
+                    );
                     None
                 }
             };
-
-            let consent_timeout_secs = config
-                .webauthn
-                .as_ref()
-                .map(|c| c.consent_timeout_secs)
-                .unwrap_or(60);
-            let consent = consent_ws::ConsentRegistry::new(consent_timeout_secs);
-
-            if let Some(auth) = &auth {
-                let consent_hook = consent.clone();
-                auth.install_revocation_hook(std::sync::Arc::new(move |sid| {
-                    let c = consent_hook.clone();
-                    tokio::spawn(async move {
-                        c.on_session_revoked(&sid).await;
-                    });
-                }))
-                .await;
-            }
 
             let state = ControlState {
                 config: config.clone(),
@@ -86,8 +78,6 @@ async fn main() {
                 placement: Arc::new(Mutex::new(placement::PlacementController::new())),
                 signing_key: Arc::new(signing_key),
                 auth,
-                consent,
-                exec_hosts: Arc::new(Mutex::new(std::collections::HashMap::new())),
             };
 
             let app = api::router(state);

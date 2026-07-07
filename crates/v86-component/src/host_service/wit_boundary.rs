@@ -162,20 +162,14 @@ pub struct DelegatedSecret {
 }
 
 // ================================================================
-// webauthn-broker interface
+// webauthn-broker interface (removed)
 // ================================================================
 //
-// The host-side broker trait is `webmachine_webauthn::HostWebauthnBroker`
-// (async, canonical). The wit-boundary spec-mirror that used to live here
-// was deleted on 2026-07-06 — Phase 0 of the embedding migration. The
-// authoritative source of truth is now:
-//   - wit/webauthn-broker.wit               (interface contract)
-//   - webmachine-webauthn::broker           (host-side impl trait + types)
-//   - webmachine-webauthn::user_consent     (UserConsent transport trait)
-//
-// Once wasmtime::component::bindgen! generates the guest-import Host trait
-// under the embedded runtime, the generated types will be re-exported from
-// v86-component::host_service instead of hand-mirrored here.
+// The webauthn broker crate, the wit/webauthn-broker.wit contract, and
+// the paired user-consent transport were excised when passkey-server
+// took over the ceremony layer. If a future component needs assertions
+// again, model the interface on passkey-server's session semantics
+// rather than resurrecting the broker shape.
 
 // ================================================================
 // Error types
@@ -319,10 +313,9 @@ mod tests {
         assert_eq!(spawn, SpawnError::Timeout);
         assert_eq!(storage, StorageError::AllocationFailed { detail: "full".into() });
         assert_eq!(secret, SecretError::BrokerUnavailable);
-        // WebauthnError moved to webmachine-webauthn — see Phase 0 hygiene commit.
     }
 
-    // ---- WebAuthn broker types moved to webmachine-webauthn (Phase 0) ----
+    // ---- WebAuthn broker types removed with the passkey-server migration. ----
 
     // ---- Secret policy ----
 

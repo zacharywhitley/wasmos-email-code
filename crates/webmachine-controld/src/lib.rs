@@ -9,39 +9,41 @@ pub mod admission;
 pub mod api;
 pub mod auth;
 pub mod config;
-pub mod consent_http;
-pub mod consent_ws;
 pub mod placement;
 
-pub use webmachine_webauthn as webauthn_broker;
-
-use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::Mutex;
 
-/// Registry of execd host bearer tokens keyed by host_id. Populated at
-/// `/v1/hosts/register` (when a host presents an `execd_auth_token`) and
-/// consulted by the `ExecHostPrincipal` extractor. Kept in-memory only for
-/// the MVP; a persistent store is a follow-up.
-pub type ExecHostRegistry = Arc<Mutex<HashMap<String, String>>>;
+use axum::extract::FromRef;
+use passkey_server::PasskeyState;
 
 /// Shared control plane state.
 ///
 /// Cloned into every axum handler via `with_state(state)`. All interior
-/// mutability is behind `Arc<Mutex<...>>` (or `Arc<AuthState>` — AuthState
-/// keeps its own interior mutability).
+/// mutability is behind `Arc<Mutex<...>>` (or `PasskeyState` — the
+/// passkey-server state owns its own interior mutability).
 #[derive(Clone)]
 pub struct ControlState {
     pub config: config::ControlConfig,
-    pub admission: Arc<Mutex<admission::AdmissionController>>,
-    pub placement: Arc<Mutex<placement::PlacementController>>,
+    pub admission: Arc<tokio::sync::Mutex<admission::AdmissionController>>,
+    pub placement: Arc<tokio::sync::Mutex<placement::PlacementController>>,
     pub signing_key: Arc<ed25519_dalek::SigningKey>,
-    /// WebAuthn state; `None` means auth is disabled (dev mode) and every
+    /// Passkey state; `None` means auth is disabled (dev mode) and every
     /// gated route yields a synthetic `dev` principal.
-    pub auth: Option<Arc<auth::AuthState>>,
-    pub consent: Arc<consent_ws::ConsentRegistry>,
-    /// Execd host bearer tokens. Consulted by the `ExecHostPrincipal`
-    /// extractor on `POST /v1/consent/request` and populated by the
-    /// `/v1/hosts/register` endpoint when a shared token is provided.
-    pub exec_hosts: ExecHostRegistry,
+    pub auth: Option<PasskeyState>,
+}
+
+/// `passkey-server` mounts its sub-router with `.with_state(...)` where
+/// the state is `PasskeyState`. Nesting under our composite `ControlState`
+/// works because `FromRef` projects the inner `PasskeyState`.
+///
+/// Only mount the `/v1/auth` sub-router when `state.auth.is_some()` —
+/// this `FromRef` panics in dev mode, which is fine because the router
+/// factory guards the mount.
+impl FromRef<ControlState> for PasskeyState {
+    fn from_ref(input: &ControlState) -> Self {
+        input
+            .auth
+            .clone()
+            .expect("PasskeyState requested from ControlState in dev mode; guard the mount")
+    }
 }
