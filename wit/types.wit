@@ -2,6 +2,8 @@ package host:wasmtime;
 
 /// Core value types and errors used across the runtime interfaces.
 interface types {
+    use trap.{trap-code, backtrace-frame};
+
     /// WebAssembly core value types.
     enum val-type {
         %i32,
@@ -32,13 +34,15 @@ interface types {
         v-funcref-null,
         v-externref-null,
     }
-    // Note: variant payload types use WIT primitives (f32/f64 primitives are
-    // reserved by WIT). Payload positions accept them; the case *names* above
-    // are prefixed with `v-` to stay clear of keyword rules that apply to
-    // enum-case identifiers.
 
     /// Error type returned by runtime operations.
+    ///
+    /// For traps produced by executing wasm, `trap-code` and `wasm-backtrace`
+    /// carry structured info. For plain host errors (validation, allocation)
+    /// only `message` is set.
     record error {
         message: string,
+        trap-code: option<trap-code>,
+        wasm-backtrace: option<list<backtrace-frame>>,
     }
 }

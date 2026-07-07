@@ -4,6 +4,7 @@ package host:wasmtime;
 /// stand up a store, instantiate it, and call exported functions.
 world runtime-host {
     import types;
+    import trap;
     import config;
     import engine;
     import store;

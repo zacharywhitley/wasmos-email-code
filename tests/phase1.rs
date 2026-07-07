@@ -17,6 +17,7 @@ use w::instance::{HostInstance, HostWasmFunc, HostWasmGlobal, HostWasmMemory};
 use w::linker::HostLinker;
 use w::module::HostModule;
 use w::store::HostStore;
+use w::trap::TrapCode;
 use w::types::{Mutability, Val, ValType};
 
 /// Borrow-copy of an owned `Resource<T>`. Safe because we drive impls
@@ -211,4 +212,39 @@ fn phase2_1_linker_define_func_composes_across_modules() {
         [Val::VI32(x)] => assert_eq!(*x, 101),
         other => panic!("expected [i32(101)], got {other:?}"),
     }
+}
+
+/// Phase 2.2: a wasm trap surfaces as a WIT `error` with the trap classified
+/// and a non-empty wasm backtrace.
+#[test]
+fn phase2_2_trap_surfaces_code_and_backtrace() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let engine = <HostState as HostEngine>::new(s);
+    let store = <HostState as HostStore>::new(s, b(&engine));
+
+    // integer-divide-by-zero, wrapped in a named function for the backtrace.
+    let wat = r#"
+        (module
+            (func $bomb (export "bomb") (result i32)
+                i32.const 1
+                i32.const 0
+                i32.div_s))
+    "#;
+    let m = <HostState as HostModule>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
+    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m).expect("i");
+    let bomb = <HostState as HostInstance>::get_func(
+        s, inst, b(&store), "bomb".to_string(),
+    ).expect("no bomb");
+
+    let err = <HostState as HostWasmFunc>::call(s, bomb, store, vec![]).expect_err("bomb didn't trap");
+    assert_eq!(err.trap_code, Some(TrapCode::IntegerDivideByZero),
+        "expected divide-by-zero, got {:?} — message={:?}", err.trap_code, err.message);
+    let bt = err.wasm_backtrace.as_ref().expect("no backtrace");
+    assert!(!bt.is_empty(), "empty backtrace");
+    // Innermost frame should be `bomb`.
+    assert_eq!(bt[0].func_name.as_deref(), Some("bomb"),
+        "frame 0 = {:?}, full bt = {:?}", bt[0].func_name, bt);
 }

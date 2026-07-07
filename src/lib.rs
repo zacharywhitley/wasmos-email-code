@@ -40,6 +40,7 @@ wasmtime::component::bindgen!({
 });
 
 use host::wasmtime as w;
+use w::trap::{BacktraceFrame, TrapCode};
 use w::types::{Error, Val, ValType, Mutability};
 
 /// State the outer `wasmtime::Store<HostState>` carries around.
@@ -130,8 +131,48 @@ fn wasmtime_val_to_wit(v: &wasmtime::Val) -> Val {
     }
 }
 
-fn err<E: std::fmt::Display>(e: E) -> Error {
-    Error { message: e.to_string() }
+/// Convert any error convertible to `wasmtime::Error` into the WIT `error`,
+/// downcasting for a wasm trap classification and backtrace when attached.
+fn err<E: Into<wasmtime::Error>>(e: E) -> Error {
+    let we: wasmtime::Error = e.into();
+    let trap_code = we.downcast_ref::<wasmtime::Trap>().map(map_trap);
+    let wasm_backtrace = we
+        .downcast_ref::<wasmtime::WasmBacktrace>()
+        .map(|bt| bt.frames().iter().map(map_frame).collect::<Vec<_>>());
+    Error {
+        message: format!("{we:#}"),
+        trap_code,
+        wasm_backtrace,
+    }
+}
+
+fn map_trap(t: &wasmtime::Trap) -> TrapCode {
+    use wasmtime::Trap as T;
+    match t {
+        T::StackOverflow => TrapCode::StackOverflow,
+        T::MemoryOutOfBounds => TrapCode::MemoryOutOfBounds,
+        T::HeapMisaligned => TrapCode::HeapMisaligned,
+        T::TableOutOfBounds => TrapCode::TableOutOfBounds,
+        T::IndirectCallToNull => TrapCode::IndirectCallToNull,
+        T::BadSignature => TrapCode::BadSignature,
+        T::IntegerOverflow => TrapCode::IntegerOverflow,
+        T::IntegerDivisionByZero => TrapCode::IntegerDivideByZero,
+        T::BadConversionToInteger => TrapCode::BadConversionToInteger,
+        T::UnreachableCodeReached => TrapCode::UnreachableCodeReached,
+        T::Interrupt => TrapCode::Interrupt,
+        T::OutOfFuel => TrapCode::OutOfFuel,
+        T::AtomicWaitNonSharedMemory => TrapCode::AtomicWaitNonSharedMemory,
+        _ => TrapCode::Other,
+    }
+}
+
+fn map_frame(f: &wasmtime::FrameInfo) -> BacktraceFrame {
+    BacktraceFrame {
+        module_name: f.module().name().map(|s| s.to_string()),
+        func_index: f.func_index(),
+        func_name: f.func_name().map(|s| s.to_string()),
+        func_offset: f.func_offset().map(|o| o as u32),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -139,6 +180,7 @@ fn err<E: std::fmt::Display>(e: E) -> Error {
 // ---------------------------------------------------------------------------
 
 impl w::types::Host for HostState {}
+impl w::trap::Host for HostState {}
 
 impl w::config::HostEngineConfig for HostState {
     fn new(&mut self) -> Resource<HostEngineConfig> {
@@ -510,9 +552,11 @@ impl w::instance::HostWasmMemory for HostState {
         let s = self.table.get_mut(&store).map_err(err)?;
         let data = mem.data(&*s);
         let start = offset as usize;
-        let end = start.checked_add(length as usize).ok_or_else(|| Error { message: "overflow".into() })?;
+        let end = start
+            .checked_add(length as usize)
+            .ok_or_else(|| err(wasmtime::Error::msg("overflow")))?;
         if end > data.len() {
-            return Err(Error { message: "out of bounds".into() });
+            return Err(err(wasmtime::Error::msg("out of bounds")));
         }
         Ok(data[start..end].to_vec())
     }

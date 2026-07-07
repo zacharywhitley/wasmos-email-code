@@ -1,0 +1,33 @@
+package host:wasmtime;
+
+/// Trap classification & backtrace shape for errors returned by `func.call`,
+/// `module.instantiate`, and similar wasm-executing operations.
+interface trap {
+    /// Structured cause of a wasm trap. Non-trap errors surface as `other`.
+    enum trap-code {
+        stack-overflow,
+        memory-out-of-bounds,
+        heap-misaligned,
+        table-out-of-bounds,
+        indirect-call-to-null,
+        bad-signature,
+        integer-overflow,
+        integer-divide-by-zero,
+        bad-conversion-to-integer,
+        unreachable-code-reached,
+        interrupt,
+        out-of-fuel,
+        atomic-wait-non-shared-memory,
+        other,
+    }
+
+    /// One frame in a wasm backtrace, innermost first.
+    record backtrace-frame {
+        module-name: option<string>,
+        func-index: u32,
+        func-name: option<string>,
+        /// Byte offset within the function body of the trapping instruction,
+        /// if wasmtime could resolve it.
+        func-offset: option<u32>,
+    }
+}
