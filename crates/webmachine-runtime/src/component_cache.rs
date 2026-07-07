@@ -161,6 +161,15 @@ impl CachedComponent {
     }
 }
 
+impl std::fmt::Debug for CachedComponent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CachedComponent")
+            .field("key", &self.key)
+            .field("wasm_size", &self.wasm_size)
+            .finish()
+    }
+}
+
 /// Per-Engine cache of compiled Components.
 ///
 /// See the module-level doc for the design rationale.  Typical
