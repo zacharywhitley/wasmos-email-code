@@ -1,10 +1,625 @@
-//! Host implementation of the `wasmtime:runtime` WIT world.
+//! Host implementation of the `host:wasmtime` phase-1 WIT world.
 //!
-//! Guest components import the interfaces defined in `wit/`; this crate
-//! generates the corresponding `Host*` traits with `wasmtime::component::bindgen!`
-//! and implements them by delegating to the native `wasmtime::*` API.
+//! Guest components import interfaces from the `host:wasmtime` package to
+//! drive a nested `wasmtime::*` runtime; this crate satisfies those imports.
+
+use wasmtime::component::{HasData, Linker, Resource, ResourceTable};
+
+fn wt_err<E: std::error::Error + Send + Sync + 'static>(e: E) -> wasmtime::Error {
+    wasmtime::Error::from(e)
+}
+
+// Substitute the bindgen-generated marker types with real wasmtime types so
+// each resource can be stored directly in a `ResourceTable`.
+pub type HostEngine = wasmtime::Engine;
+pub type HostEngineConfig = wasmtime::Config;
+pub type HostStore = wasmtime::Store<()>;
+pub type HostModule = wasmtime::Module;
+pub type HostInstance = wasmtime::Instance;
+pub type HostWasmFunc = wasmtime::Func;
+pub type HostWasmMemory = wasmtime::Memory;
+pub type HostWasmTable = wasmtime::Table;
+pub type HostWasmGlobal = wasmtime::Global;
+pub type HostLinker = wasmtime::Linker<()>;
 
 wasmtime::component::bindgen!({
     path: "wit",
     world: "runtime-host",
+    with: {
+        "host:wasmtime/engine.engine": HostEngine,
+        "host:wasmtime/config.engine-config": HostEngineConfig,
+        "host:wasmtime/store.store": HostStore,
+        "host:wasmtime/module.module": HostModule,
+        "host:wasmtime/instance.instance": HostInstance,
+        "host:wasmtime/instance.wasm-func": HostWasmFunc,
+        "host:wasmtime/instance.wasm-memory": HostWasmMemory,
+        "host:wasmtime/instance.wasm-table": HostWasmTable,
+        "host:wasmtime/instance.wasm-global": HostWasmGlobal,
+        "host:wasmtime/linker.linker": HostLinker,
+    },
 });
+
+use host::wasmtime as w;
+use w::types::{Error, Val, ValType, Mutability};
+
+/// State the outer `wasmtime::Store<HostState>` carries around.
+///
+/// Guest-created engines, configs, stores, modules, instances, funcs, memories,
+/// tables, and globals live in `table`. Linkers live in `linker_table` — a
+/// separate table so that a method needing `&mut Linker` and `&mut Store`
+/// simultaneously (e.g. linker-driven instantiation) can borrow one from each
+/// without conflicting on a single `ResourceTable`.
+#[derive(Default)]
+pub struct HostState {
+    table: ResourceTable,
+    linker_table: ResourceTable,
+}
+
+impl HostState {
+    pub fn new() -> Self { Self::default() }
+}
+
+/// Marker used to plumb `&mut HostState` through `bindgen!`'s `HasData` layer.
+pub struct HostData;
+
+impl HasData for HostData {
+    type Data<'a> = &'a mut HostState;
+}
+
+/// Adds every phase-1 host interface to `linker`.
+pub fn add_to_linker<T: Send + 'static>(
+    linker: &mut Linker<T>,
+    getter: fn(&mut T) -> &mut HostState,
+) -> wasmtime::Result<()> {
+    RuntimeHost::add_to_linker::<T, HostData>(linker, getter)
+}
+
+// ---------------------------------------------------------------------------
+// Value / type conversions between the WIT surface and `wasmtime::*`.
+// ---------------------------------------------------------------------------
+
+fn wasmtime_val_type_to_wit(t: &wasmtime::ValType) -> ValType {
+    match t {
+        wasmtime::ValType::I32 => ValType::I32,
+        wasmtime::ValType::I64 => ValType::I64,
+        wasmtime::ValType::F32 => ValType::F32,
+        wasmtime::ValType::F64 => ValType::F64,
+        wasmtime::ValType::V128 => ValType::V128,
+        wasmtime::ValType::Ref(rt) => {
+            if rt.heap_type().matches(&wasmtime::HeapType::Func) {
+                ValType::Funcref
+            } else {
+                ValType::Externref
+            }
+        }
+    }
+}
+
+fn wit_val_to_wasmtime(v: Val) -> wasmtime::Val {
+    match v {
+        Val::VI32(x) => wasmtime::Val::I32(x),
+        Val::VI64(x) => wasmtime::Val::I64(x),
+        Val::VF32(x) => wasmtime::Val::F32(x.to_bits()),
+        Val::VF64(x) => wasmtime::Val::F64(x.to_bits()),
+        Val::VV128(bytes) => {
+            let mut arr = [0u8; 16];
+            let n = bytes.len().min(16);
+            arr[..n].copy_from_slice(&bytes[..n]);
+            wasmtime::Val::V128(u128::from_le_bytes(arr).into())
+        }
+        Val::VFuncrefNull => wasmtime::Val::FuncRef(None),
+        Val::VExternrefNull => wasmtime::Val::ExternRef(None),
+    }
+}
+
+fn wasmtime_val_to_wit(v: &wasmtime::Val) -> Val {
+    match v {
+        wasmtime::Val::I32(x) => Val::VI32(*x),
+        wasmtime::Val::I64(x) => Val::VI64(*x),
+        wasmtime::Val::F32(bits) => Val::VF32(f32::from_bits(*bits)),
+        wasmtime::Val::F64(bits) => Val::VF64(f64::from_bits(*bits)),
+        wasmtime::Val::V128(x) => {
+            let bytes: [u8; 16] = u128::from(*x).to_le_bytes();
+            Val::VV128(bytes.to_vec())
+        }
+        wasmtime::Val::FuncRef(_) => Val::VFuncrefNull,
+        wasmtime::Val::ExternRef(_)
+        | wasmtime::Val::AnyRef(_)
+        | wasmtime::Val::ExnRef(_)
+        | wasmtime::Val::ContRef(_) => Val::VExternrefNull,
+    }
+}
+
+fn err<E: std::fmt::Display>(e: E) -> Error {
+    Error { message: e.to_string() }
+}
+
+// ---------------------------------------------------------------------------
+// Trait impls
+// ---------------------------------------------------------------------------
+
+impl w::types::Host for HostState {}
+
+impl w::config::HostEngineConfig for HostState {
+    fn new(&mut self) -> Resource<HostEngineConfig> {
+        self.table.push(wasmtime::Config::new()).expect("config table push")
+    }
+
+    fn set_debug_info(&mut self, self_: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&self_) { c.debug_info(enable); }
+    }
+    fn set_consume_fuel(&mut self, self_: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&self_) { c.consume_fuel(enable); }
+    }
+    fn set_epoch_interruption(&mut self, self_: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&self_) { c.epoch_interruption(enable); }
+    }
+    fn set_cranelift_opt_level(&mut self, self_: Resource<HostEngineConfig>, level: w::config::OptLevel) {
+        let l = match level {
+            w::config::OptLevel::None => wasmtime::OptLevel::None,
+            w::config::OptLevel::Speed => wasmtime::OptLevel::Speed,
+            w::config::OptLevel::SpeedAndSize => wasmtime::OptLevel::SpeedAndSize,
+        };
+        if let Ok(c) = self.table.get_mut(&self_) { c.cranelift_opt_level(l); }
+    }
+    fn set_strategy(&mut self, self_: Resource<HostEngineConfig>, strategy: w::config::Strategy) {
+        let s = match strategy {
+            w::config::Strategy::Auto => wasmtime::Strategy::Auto,
+            w::config::Strategy::Cranelift => wasmtime::Strategy::Cranelift,
+        };
+        if let Ok(c) = self.table.get_mut(&self_) { c.strategy(s); }
+    }
+    fn set_wasm_threads(&mut self, self_: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&self_) { c.wasm_threads(enable); }
+    }
+    fn set_wasm_reference_types(&mut self, self_: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&self_) { c.wasm_reference_types(enable); }
+    }
+    fn set_wasm_simd(&mut self, self_: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&self_) { c.wasm_simd(enable); }
+    }
+    fn set_wasm_bulk_memory(&mut self, self_: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&self_) { c.wasm_bulk_memory(enable); }
+    }
+    fn set_wasm_multi_value(&mut self, self_: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&self_) { c.wasm_multi_value(enable); }
+    }
+    fn set_wasm_multi_memory(&mut self, self_: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&self_) { c.wasm_multi_memory(enable); }
+    }
+    fn set_wasm_memory64(&mut self, self_: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&self_) { c.wasm_memory64(enable); }
+    }
+    fn drop(&mut self, rep: Resource<HostEngineConfig>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::config::Host for HostState {}
+
+impl w::engine::HostEngine for HostState {
+    fn new(&mut self) -> Resource<HostEngine> {
+        let engine = wasmtime::Engine::default();
+        self.table.push(engine).expect("engine table push")
+    }
+
+    fn from_config(&mut self, config: Resource<HostEngineConfig>) -> Resource<HostEngine> {
+        let config = self.table.delete(config).expect("config delete");
+        let engine = wasmtime::Engine::new(&config).unwrap_or_else(|_| wasmtime::Engine::default());
+        self.table.push(engine).expect("engine table push")
+    }
+
+    fn increment_epoch(&mut self, self_: Resource<HostEngine>) {
+        if let Ok(e) = self.table.get(&self_) { e.increment_epoch(); }
+    }
+
+    fn drop(&mut self, rep: Resource<HostEngine>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::engine::Host for HostState {}
+
+impl w::store::HostStore for HostState {
+    fn new(&mut self, engine: Resource<HostEngine>) -> Resource<HostStore> {
+        let engine = self.table.get(&engine).expect("engine lookup").clone();
+        let store = wasmtime::Store::new(&engine, ());
+        self.table.push(store).expect("store table push")
+    }
+
+    fn set_fuel(&mut self, self_: Resource<HostStore>, fuel: u64) -> std::result::Result<(), Error> {
+        let s = self.table.get_mut(&self_).map_err(err)?;
+        s.set_fuel(fuel).map_err(err)
+    }
+
+    fn get_fuel(&mut self, self_: Resource<HostStore>) -> std::result::Result<u64, Error> {
+        let s = self.table.get_mut(&self_).map_err(err)?;
+        s.get_fuel().map_err(err)
+    }
+
+    fn set_epoch_deadline(&mut self, self_: Resource<HostStore>, ticks: u64) {
+        if let Ok(s) = self.table.get_mut(&self_) { s.set_epoch_deadline(ticks); }
+    }
+
+    fn set_limits(&mut self, _self_: Resource<HostStore>, _limits: w::store::StoreLimits) {
+        // Applying `StoreLimits` requires wiring up a wasmtime::StoreLimits and a
+        // limiter callback; deferred until phase 2.
+    }
+
+    fn drop(&mut self, rep: Resource<HostStore>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::store::Host for HostState {}
+
+impl w::module::HostModule for HostState {
+    fn from_binary(
+        &mut self,
+        engine: Resource<HostEngine>,
+        bytes: Vec<u8>,
+    ) -> std::result::Result<Resource<HostModule>, Error> {
+        let engine = self.table.get(&engine).map_err(err)?.clone();
+        let module = wasmtime::Module::from_binary(&engine, &bytes).map_err(err)?;
+        self.table.push(module).map_err(err)
+    }
+
+    fn from_wat(
+        &mut self,
+        engine: Resource<HostEngine>,
+        wat: String,
+    ) -> std::result::Result<Resource<HostModule>, Error> {
+        let engine = self.table.get(&engine).map_err(err)?.clone();
+        let module = wasmtime::Module::new(&engine, wat.as_bytes()).map_err(err)?;
+        self.table.push(module).map_err(err)
+    }
+
+    fn validate(
+        &mut self,
+        engine: Resource<HostEngine>,
+        bytes: Vec<u8>,
+    ) -> std::result::Result<(), Error> {
+        let engine = self.table.get(&engine).map_err(err)?.clone();
+        wasmtime::Module::validate(&engine, &bytes).map_err(err)
+    }
+
+    fn imports(&mut self, self_: Resource<HostModule>) -> Vec<w::module::ImportType> {
+        let module = match self.table.get(&self_) { Ok(m) => m.clone(), Err(_) => return vec![] };
+        module.imports().map(|i| w::module::ImportType {
+            module: i.module().to_string(),
+            name: i.name().to_string(),
+            ty: extern_type_to_wit(&i.ty()),
+        }).collect()
+    }
+
+    fn exports(&mut self, self_: Resource<HostModule>) -> Vec<w::module::ExportType> {
+        let module = match self.table.get(&self_) { Ok(m) => m.clone(), Err(_) => return vec![] };
+        module.exports().map(|e| w::module::ExportType {
+            name: e.name().to_string(),
+            ty: extern_type_to_wit(&e.ty()),
+        }).collect()
+    }
+
+    fn serialize(&mut self, self_: Resource<HostModule>) -> std::result::Result<Vec<u8>, Error> {
+        let module = self.table.get(&self_).map_err(err)?.clone();
+        module.serialize().map_err(err)
+    }
+
+    fn deserialize(
+        &mut self,
+        engine: Resource<HostEngine>,
+        bytes: Vec<u8>,
+    ) -> std::result::Result<Resource<HostModule>, Error> {
+        let engine = self.table.get(&engine).map_err(err)?.clone();
+        // SAFETY: guest-supplied bytes; we assume they came from a matching engine.
+        // Callers must have obtained them via `serialize`.
+        let module = unsafe { wasmtime::Module::deserialize(&engine, &bytes) }.map_err(err)?;
+        self.table.push(module).map_err(err)
+    }
+
+    fn drop(&mut self, rep: Resource<HostModule>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::module::Host for HostState {}
+
+fn extern_type_to_wit(t: &wasmtime::ExternType) -> w::module::ExternType {
+    use w::module::*;
+    match t {
+        wasmtime::ExternType::Func(ft) => ExternType::Func(FuncType {
+            params: ft.params().map(|t| wasmtime_val_type_to_wit(&t)).collect(),
+            results: ft.results().map(|t| wasmtime_val_type_to_wit(&t)).collect(),
+        }),
+        wasmtime::ExternType::Table(tt) => ExternType::Table(TableType {
+            element: wasmtime_val_type_to_wit(&tt.element().clone().into()),
+            min: tt.minimum() as u32,
+            max: tt.maximum().map(|v| v as u32),
+        }),
+        wasmtime::ExternType::Memory(mt) => ExternType::Memory(MemoryType {
+            min: mt.minimum(),
+            max: mt.maximum(),
+            memory64: mt.is_64(),
+        }),
+        wasmtime::ExternType::Global(gt) => ExternType::Global(GlobalType {
+            content: wasmtime_val_type_to_wit(gt.content()),
+            mutable: gt.mutability() == wasmtime::Mutability::Var,
+        }),
+        wasmtime::ExternType::Tag(_) => ExternType::Func(FuncType { params: vec![], results: vec![] }),
+    }
+}
+
+impl w::instance::HostInstance for HostState {
+    fn instantiate(
+        &mut self,
+        store: Resource<HostStore>,
+        module: Resource<HostModule>,
+    ) -> std::result::Result<Resource<HostInstance>, Error> {
+        let module = self.table.get(&module).map_err(err)?.clone();
+        let s = self.table.get_mut(&store).map_err(err)?;
+        let instance = wasmtime::Instance::new(s, &module, &[]).map_err(err)?;
+        self.table.push(instance).map_err(err)
+    }
+
+    fn export_names(&mut self, self_: Resource<HostInstance>, store: Resource<HostStore>) -> Vec<String> {
+        let instance = match self.table.get(&self_) { Ok(i) => *i, Err(_) => return vec![] };
+        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return vec![] };
+        instance.exports(s).map(|e| e.name().to_string()).collect()
+    }
+
+    fn get_func(
+        &mut self,
+        self_: Resource<HostInstance>,
+        store: Resource<HostStore>,
+        name: String,
+    ) -> Option<Resource<HostWasmFunc>> {
+        let instance = *self.table.get(&self_).ok()?;
+        let s = self.table.get_mut(&store).ok()?;
+        let f = instance.get_func(s, &name)?;
+        self.table.push(f).ok()
+    }
+
+    fn get_memory(
+        &mut self,
+        self_: Resource<HostInstance>,
+        store: Resource<HostStore>,
+        name: String,
+    ) -> Option<Resource<HostWasmMemory>> {
+        let instance = *self.table.get(&self_).ok()?;
+        let s = self.table.get_mut(&store).ok()?;
+        let m = instance.get_memory(s, &name)?;
+        self.table.push(m).ok()
+    }
+
+    fn get_table(
+        &mut self,
+        self_: Resource<HostInstance>,
+        store: Resource<HostStore>,
+        name: String,
+    ) -> Option<Resource<HostWasmTable>> {
+        let instance = *self.table.get(&self_).ok()?;
+        let s = self.table.get_mut(&store).ok()?;
+        let t = instance.get_table(s, &name)?;
+        self.table.push(t).ok()
+    }
+
+    fn get_global(
+        &mut self,
+        self_: Resource<HostInstance>,
+        store: Resource<HostStore>,
+        name: String,
+    ) -> Option<Resource<HostWasmGlobal>> {
+        let instance = *self.table.get(&self_).ok()?;
+        let s = self.table.get_mut(&store).ok()?;
+        let g = instance.get_global(s, &name)?;
+        self.table.push(g).ok()
+    }
+
+    fn drop(&mut self, rep: Resource<HostInstance>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::instance::HostWasmFunc for HostState {
+    fn param_types(&mut self, _self_: Resource<HostWasmFunc>) -> Vec<ValType> {
+        // Function type inspection needs a Store context, which isn't in scope here;
+        // deferred until phase 2.
+        vec![]
+    }
+    fn result_types(&mut self, _self_: Resource<HostWasmFunc>) -> Vec<ValType> { vec![] }
+
+    fn call(
+        &mut self,
+        self_: Resource<HostWasmFunc>,
+        store: Resource<HostStore>,
+        args: Vec<Val>,
+    ) -> std::result::Result<Vec<Val>, Error> {
+        let func = *self.table.get(&self_).map_err(err)?;
+        let s = self.table.get_mut(&store).map_err(err)?;
+        let wt_args: Vec<wasmtime::Val> = args.into_iter().map(wit_val_to_wasmtime).collect();
+        let ty = func.ty(&*s);
+        let mut results: Vec<wasmtime::Val> = ty.results().map(|t| default_val_for(&t)).collect();
+        func.call(s, &wt_args, &mut results).map_err(err)?;
+        Ok(results.iter().map(wasmtime_val_to_wit).collect())
+    }
+
+    fn drop(&mut self, rep: Resource<HostWasmFunc>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+fn default_val_for(t: &wasmtime::ValType) -> wasmtime::Val {
+    match t {
+        wasmtime::ValType::I32 => wasmtime::Val::I32(0),
+        wasmtime::ValType::I64 => wasmtime::Val::I64(0),
+        wasmtime::ValType::F32 => wasmtime::Val::F32(0),
+        wasmtime::ValType::F64 => wasmtime::Val::F64(0),
+        wasmtime::ValType::V128 => wasmtime::Val::V128(0u128.into()),
+        wasmtime::ValType::Ref(_) => wasmtime::Val::FuncRef(None),
+    }
+}
+
+impl w::instance::HostWasmMemory for HostState {
+    fn size(&mut self, self_: Resource<HostWasmMemory>, store: Resource<HostStore>) -> u64 {
+        let mem = match self.table.get(&self_) { Ok(m) => *m, Err(_) => return 0 };
+        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return 0 };
+        mem.size(s)
+    }
+
+    fn data_size(&mut self, self_: Resource<HostWasmMemory>, store: Resource<HostStore>) -> u64 {
+        let mem = match self.table.get(&self_) { Ok(m) => *m, Err(_) => return 0 };
+        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return 0 };
+        mem.data_size(s) as u64
+    }
+
+    fn grow(
+        &mut self,
+        self_: Resource<HostWasmMemory>,
+        store: Resource<HostStore>,
+        delta: u64,
+    ) -> std::result::Result<u64, Error> {
+        let mem = *self.table.get(&self_).map_err(err)?;
+        let s = self.table.get_mut(&store).map_err(err)?;
+        mem.grow(s, delta).map_err(err)
+    }
+
+    fn read(
+        &mut self,
+        self_: Resource<HostWasmMemory>,
+        store: Resource<HostStore>,
+        offset: u64,
+        length: u64,
+    ) -> std::result::Result<Vec<u8>, Error> {
+        let mem = *self.table.get(&self_).map_err(err)?;
+        let s = self.table.get_mut(&store).map_err(err)?;
+        let data = mem.data(&*s);
+        let start = offset as usize;
+        let end = start.checked_add(length as usize).ok_or_else(|| Error { message: "overflow".into() })?;
+        if end > data.len() {
+            return Err(Error { message: "out of bounds".into() });
+        }
+        Ok(data[start..end].to_vec())
+    }
+
+    fn write(
+        &mut self,
+        self_: Resource<HostWasmMemory>,
+        store: Resource<HostStore>,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> std::result::Result<(), Error> {
+        let mem = *self.table.get(&self_).map_err(err)?;
+        let s = self.table.get_mut(&store).map_err(err)?;
+        mem.write(s, offset as usize, &data).map_err(err)
+    }
+
+    fn drop(&mut self, rep: Resource<HostWasmMemory>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::instance::HostWasmTable for HostState {
+    fn element_type(&mut self, _self_: Resource<HostWasmTable>) -> ValType {
+        // Requires a Store to introspect; return funcref as a placeholder.
+        ValType::Funcref
+    }
+
+    fn size(&mut self, self_: Resource<HostWasmTable>, store: Resource<HostStore>) -> u64 {
+        let table = match self.table.get(&self_) { Ok(t) => *t, Err(_) => return 0 };
+        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return 0 };
+        table.size(s)
+    }
+
+    fn drop(&mut self, rep: Resource<HostWasmTable>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::instance::HostWasmGlobal for HostState {
+    fn content_type(&mut self, _self_: Resource<HostWasmGlobal>) -> ValType {
+        ValType::I32
+    }
+
+    fn mutability(&mut self, _self_: Resource<HostWasmGlobal>) -> Mutability {
+        Mutability::Immutable
+    }
+
+    fn get(&mut self, self_: Resource<HostWasmGlobal>, store: Resource<HostStore>) -> Val {
+        let g = match self.table.get(&self_) { Ok(g) => *g, Err(_) => return Val::VI32(0) };
+        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return Val::VI32(0) };
+        wasmtime_val_to_wit(&g.get(s))
+    }
+
+    fn set(
+        &mut self,
+        self_: Resource<HostWasmGlobal>,
+        store: Resource<HostStore>,
+        value: Val,
+    ) -> std::result::Result<(), Error> {
+        let g = *self.table.get(&self_).map_err(err)?;
+        let s = self.table.get_mut(&store).map_err(err)?;
+        g.set(s, wit_val_to_wasmtime(value)).map_err(err)
+    }
+
+    fn drop(&mut self, rep: Resource<HostWasmGlobal>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::instance::Host for HostState {}
+
+impl w::linker::HostLinker for HostState {
+    fn new(&mut self, engine: Resource<HostEngine>) -> Resource<HostLinker> {
+        let engine = self.table.get(&engine).expect("engine lookup").clone();
+        let linker: wasmtime::Linker<()> = wasmtime::Linker::new(&engine);
+        self.linker_table.push(linker).expect("linker table push")
+    }
+
+    fn define_instance(
+        &mut self,
+        self_: Resource<HostLinker>,
+        store: Resource<HostStore>,
+        module_name: String,
+        instance: Resource<HostInstance>,
+    ) -> std::result::Result<(), Error> {
+        let HostState { table, linker_table } = self;
+        let instance = *table.get(&instance).map_err(err)?;
+        let linker = linker_table.get_mut(&self_).map_err(err)?;
+        let s = table.get_mut(&store).map_err(err)?;
+        linker.instance(&mut *s, &module_name, instance).map_err(err)?;
+        Ok(())
+    }
+
+    fn alias(
+        &mut self,
+        self_: Resource<HostLinker>,
+        module: String,
+        name: String,
+        as_module: String,
+        as_name: String,
+    ) -> std::result::Result<(), Error> {
+        let linker = self.linker_table.get_mut(&self_).map_err(err)?;
+        linker.alias(&module, &name, &as_module, &as_name).map_err(err)?;
+        Ok(())
+    }
+
+    fn instantiate(
+        &mut self,
+        self_: Resource<HostLinker>,
+        store: Resource<HostStore>,
+        module: Resource<HostModule>,
+    ) -> std::result::Result<Resource<HostInstance>, Error> {
+        let HostState { table, linker_table } = self;
+        let module = table.get(&module).map_err(err)?.clone();
+        let linker = linker_table.get(&self_).map_err(err)?;
+        let s = table.get_mut(&store).map_err(err)?;
+        let instance = linker.instantiate(s, &module).map_err(err)?;
+        table.push(instance).map_err(err)
+    }
+
+    fn drop(&mut self, rep: Resource<HostLinker>) -> wasmtime::Result<()> {
+        self.linker_table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::linker::Host for HostState {}

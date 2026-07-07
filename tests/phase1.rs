@@ -1,0 +1,128 @@
+//! Phase-1 integration tests.
+//!
+//! Level 1: `add_to_linker` must run cleanly against a real `Linker<HostState>`
+//! — this verifies the generated `Host*` trait signatures match every impl.
+//! Level 2: exercise the impls directly in Rust to prove the semantic layer.
+//! An end-to-end test with a real guest component is deferred until we have a
+//! guest crate that imports `host:wasmtime`.
+
+use wasmtime::component::{Linker, Resource};
+use wasmtime::{Engine, Store};
+use wasmtime_wit_impl::{add_to_linker, HostState};
+
+use wasmtime_wit_impl::host::wasmtime as w;
+use w::config::HostEngineConfig;
+use w::engine::HostEngine;
+use w::instance::{HostInstance, HostWasmFunc, HostWasmMemory};
+use w::linker::HostLinker;
+use w::module::HostModule;
+use w::store::HostStore;
+use w::types::Val;
+
+/// Borrow-copy of an owned `Resource<T>`. Safe because we drive impls
+/// directly from Rust; the resource-table only frees on explicit `drop`.
+fn b<T: 'static>(r: &Resource<T>) -> Resource<T> {
+    Resource::new_borrow(r.rep())
+}
+
+/// Sanity-check that `add_to_linker` wires every generated `Host*` trait onto
+/// a real component `Linker<HostState>`. If any impl is missing this fails
+/// to compile or panics at runtime.
+#[test]
+fn phase1_add_to_linker_wires_up_every_interface() {
+    let engine = Engine::default();
+    let mut linker: Linker<HostState> = Linker::new(&engine);
+    add_to_linker(&mut linker, |s| s).expect("add_to_linker");
+}
+
+#[test]
+fn phase1_end_to_end_add_and_memory() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let cfg = <HostState as HostEngineConfig>::new(s);
+    <HostState as HostEngineConfig>::set_debug_info(s, b(&cfg), true);
+    let engine = <HostState as HostEngine>::from_config(s, cfg);
+
+    let wat = r#"
+        (module
+            (memory (export "mem") 1)
+            (func (export "add") (param i32 i32) (result i32)
+                local.get 0
+                local.get 1
+                i32.add)
+            (data (i32.const 0) "hello"))
+    "#;
+    let module = <HostState as HostModule>::from_wat(
+        s, b(&engine), wat.to_string()
+    ).expect("from_wat");
+
+    let store = <HostState as HostStore>::new(s, engine);
+    let instance = <HostState as HostInstance>::instantiate(
+        s, b(&store), module
+    ).expect("instantiate");
+
+    let names = <HostState as HostInstance>::export_names(s, b(&instance), b(&store));
+    assert!(names.contains(&"add".to_string()), "no add: {names:?}");
+    assert!(names.contains(&"mem".to_string()), "no mem: {names:?}");
+
+    let f = <HostState as HostInstance>::get_func(
+        s, b(&instance), b(&store), "add".to_string()
+    ).expect("no `add` export");
+    let results = <HostState as HostWasmFunc>::call(
+        s, f, b(&store), vec![Val::VI32(21), Val::VI32(21)]
+    ).expect("call");
+    assert_eq!(results.len(), 1);
+    match &results[0] {
+        Val::VI32(x) => assert_eq!(*x, 42),
+        other => panic!("expected i32(42), got {other:?}"),
+    }
+
+    let mem = <HostState as HostInstance>::get_memory(
+        s, b(&instance), b(&store), "mem".to_string()
+    ).expect("no `mem` export");
+
+    let bytes = <HostState as HostWasmMemory>::read(s, b(&mem), b(&store), 0, 5).expect("read");
+    assert_eq!(&bytes, b"hello");
+
+    <HostState as HostWasmMemory>::write(s, b(&mem), b(&store), 6, b"WORLD".to_vec()).expect("write");
+    let back = <HostState as HostWasmMemory>::read(s, mem, store, 6, 5).expect("read back");
+    assert_eq!(&back, b"WORLD");
+}
+
+#[test]
+fn phase1_linker_registers_and_resolves() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let engine = <HostState as HostEngine>::new(s);
+    let store = <HostState as HostStore>::new(s, b(&engine));
+
+    let a_wat = r#"(module (func (export "f") (result i32) i32.const 7))"#;
+    let a_mod = <HostState as HostModule>::from_wat(s, b(&engine), a_wat.to_string()).expect("A compile");
+    let a_inst = <HostState as HostInstance>::instantiate(s, b(&store), a_mod).expect("A instantiate");
+
+    let b_wat = r#"
+        (module
+            (import "a" "f" (func $af (result i32)))
+            (func (export "g") (result i32) call $af))
+    "#;
+    let b_mod = <HostState as HostModule>::from_wat(s, b(&engine), b_wat.to_string()).expect("B compile");
+
+    let linker = <HostState as HostLinker>::new(s, engine);
+    <HostState as HostLinker>::define_instance(
+        s, b(&linker), b(&store), "a".to_string(), a_inst,
+    ).expect("define_instance");
+    let b_inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), b_mod).expect("B instantiate");
+
+    let g = <HostState as HostInstance>::get_func(
+        s, b_inst, b(&store), "g".to_string()
+    ).expect("no g");
+    let out = <HostState as HostWasmFunc>::call(s, g, store, vec![]).expect("call g");
+    match &out[..] {
+        [Val::VI32(x)] => assert_eq!(*x, 7),
+        other => panic!("expected [i32(7)], got {other:?}"),
+    }
+}
