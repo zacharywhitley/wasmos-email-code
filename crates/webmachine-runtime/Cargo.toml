@@ -5,6 +5,13 @@ edition = "2021"
 license.workspace = true
 description = "Embedded wasmtime component runtime for WebMachine cells — Phase 2 async host + real MachineWebauthnBroker."
 
+[features]
+# Phase 4 component cache — the compile-count probe used by
+# `component_cache_singleflight.rs` (integration test) and by
+# consumers who want to verify sidecar-vs-compile paths at runtime.
+# Off by default; the internal cfg(test) unit tests always see it.
+test-probe = []
+
 [dependencies]
 # Workspace-pinned wasmtime 45.  We layer three features on top of
 # the workspace's feature set:
@@ -44,6 +51,27 @@ tokio = { version = "1", default-features = false, features = ["rt", "time", "sy
 # shutdown so the bumper task exits its `select!` loop cleanly
 # instead of being torn down mid-tick.
 tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
+
+# Phase 4 component cache — DashMap is the sharded-concurrent hot map
+# holding one `Arc<tokio::sync::OnceCell<Arc<CachedComponent>>>` per
+# `(wasm_digest, engine_fingerprint)`.  6.x is the current stable
+# major; no other workspace crate consumes DashMap so we take it
+# unshared here.
+dashmap = "6"
+
+# Phase 4 component cache — `blake3` hashes wasmtime's Config +
+# version string into an engine fingerprint that pins each cached
+# component to the exact engine that produced it.  The workspace
+# already carries blake3 transitively via webmachine-execd; here we
+# name it explicitly because `runtime::ComponentCache` needs the
+# `Hasher::update` + `finalize` surface directly.
+blake3 = "1.8"
+
+# Phase 4 component cache — `tracing` is used to log the on-disk
+# sidecar hit/miss/write-fail events so operators can observe cache
+# warmth without a separate metrics surface.  Cheap; every crate in
+# the workspace already pulls tracing transitively.
+tracing = "0.1"
 
 [dev-dependencies]
 # `assert!` failure messages benefit from anyhow's Context.

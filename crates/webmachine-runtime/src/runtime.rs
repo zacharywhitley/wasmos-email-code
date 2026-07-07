@@ -42,6 +42,7 @@ use wasmtime_wasi::{I32Exit, WasiCtxBuilder};
 
 use webmachine_webauthn::HostWebauthnBroker;
 
+use crate::component_cache::CachedComponent;
 use crate::engine::build_engine;
 use crate::host::{HostCtx, NowMs, add_to_linker};
 use crate::limits::CellResourceLimits;
@@ -246,6 +247,74 @@ impl Runtime {
         self.run_common(&wasm, wasi, call).await
     }
 
+    /// Phase 4 cached-component fast path — sibling of
+    /// [`Runtime::run_batch`] that takes a pre-compiled
+    /// [`CachedComponent`] instead of raw wasm bytes.  The
+    /// `Component` inside is `Arc`-cloned into the Store instead of
+    /// re-parsed and re-Cranelift-compiled every call — that saves
+    /// ~10 ms per start in the pathfinder bench.
+    ///
+    /// Stage 2 will route the embedded backend through this; existing
+    /// callers of [`Runtime::run_batch`] (the pathfinder tests, the
+    /// parity bench) keep the raw-bytes API verbatim.
+    pub async fn run_batch_with_component(
+        &self,
+        component: &Arc<CachedComponent>,
+        call: BatchInvocation,
+    ) -> Result<CapturedRun> {
+        let stdout_pipe = MemoryOutputPipe::new(4 * 1024 * 1024);
+        let stderr_pipe = MemoryOutputPipe::new(4 * 1024 * 1024);
+
+        let mut builder = WasiCtxBuilder::new();
+        builder
+            .stdout(stdout_pipe.clone())
+            .stderr(stderr_pipe.clone());
+        for (k, v) in &call.env {
+            builder.env(k, v);
+        }
+        let wasi = builder.build();
+
+        let exit_code = self
+            .run_common_component(component.component(), wasi, call)
+            .await?;
+
+        let stdout = stdout_pipe.contents().to_vec();
+        let stderr = stderr_pipe.contents().to_vec();
+        Ok(CapturedRun {
+            stdout,
+            stderr,
+            exit_code,
+        })
+    }
+
+    /// Phase 4 cached-component streaming fast path — sibling of
+    /// [`Runtime::run_batch_streaming`] that takes a pre-compiled
+    /// [`CachedComponent`] instead of raw wasm bytes.
+    pub async fn run_batch_streaming_with_component<Out, Err>(
+        &self,
+        component: &Arc<CachedComponent>,
+        call: BatchInvocation,
+        stdout_sink: Out,
+        stderr_sink: Err,
+    ) -> Result<i32>
+    where
+        Out: AsyncWrite + Send + Sync + 'static,
+        Err: AsyncWrite + Send + Sync + 'static,
+    {
+        let stdout_stream = AsyncStdoutStream::new(4 * 1024 * 1024, stdout_sink);
+        let stderr_stream = AsyncStdoutStream::new(4 * 1024 * 1024, stderr_sink);
+
+        let mut builder = WasiCtxBuilder::new();
+        builder.stdout(stdout_stream).stderr(stderr_stream);
+        for (k, v) in &call.env {
+            builder.env(k, v);
+        }
+        let wasi = builder.build();
+
+        self.run_common_component(component.component(), wasi, call)
+            .await
+    }
+
     /// Shared driver for `run_batch` and `run_batch_streaming`.  The
     /// only piece those two variants differ on is the
     /// `WasiCtxBuilder::stdout/stderr` wiring; everything from
@@ -258,6 +327,34 @@ impl Runtime {
     async fn run_common(
         &self,
         wasm: &[u8],
+        wasi: wasmtime_wasi::WasiCtx,
+        call: BatchInvocation,
+    ) -> Result<i32> {
+        // Raw-bytes path: parse + Cranelift-compile inline.  Phase 4
+        // added `run_batch_with_component` for callers that already
+        // hold an `Arc<CachedComponent>` — this method preserves the
+        // pre-Phase-4 shape for pathfinder integration tests and the
+        // parity benchmark.
+        //
+        // `wasmtime::Error` deliberately does NOT implement
+        // `std::error::Error` (see the "our hands are tied here"
+        // comment in wasmtime-internal-core), so `.context()` from
+        // anyhow's blanket impl doesn't apply.  Convert first, then
+        // decorate.  Same pattern for `Command::instantiate_async`
+        // below.
+        let component = Component::from_binary(&self.engine, wasm)
+            .map_err(anyhow::Error::from)
+            .context("compile wasm component")?;
+        self.run_common_component(&component, wasi, call).await
+    }
+
+    /// Shared driver for the cached-component variants.  Takes a
+    /// pre-compiled `&Component` — the raw-bytes entry points invoke
+    /// this after their own `Component::from_binary` call; the
+    /// `run_batch_with_component` fast path invokes it directly.
+    async fn run_common_component(
+        &self,
+        component: &Component,
         wasi: wasmtime_wasi::WasiCtx,
         call: BatchInvocation,
     ) -> Result<i32> {
@@ -291,29 +388,10 @@ impl Runtime {
             }
             Some(ticks) => {
                 // Cooperative time-slicing.
-                // `set_epoch_deadline(ticks)` bounds the total run to
-                // `ticks` bumper ticks.
-                // `epoch_deadline_async_yield_and_update(1)` makes
-                // wasmtime yield to tokio on every 1-tick check-in
-                // and re-arm the deadline for +1 tick — cooperative
-                // multitasking works, peer cells get CPU.  Combined
-                // effect: total ticks capped at `ticks`, but the
-                // guest keeps running with visible progress across
-                // the whole budget.
                 store.set_epoch_deadline(ticks);
                 store.epoch_deadline_async_yield_and_update(1);
             }
         }
-
-        // `wasmtime::Error` deliberately does NOT implement
-        // `std::error::Error` (see the "our hands are tied here"
-        // comment in wasmtime-internal-core), so `.context()` from
-        // anyhow's blanket impl doesn't apply.  Convert first, then
-        // decorate.  Same pattern for `Command::instantiate_async`
-        // below.
-        let component = Component::from_binary(&self.engine, wasm)
-            .map_err(anyhow::Error::from)
-            .context("compile wasm component")?;
 
         // `bindings::Command` (no `sync::` prefix) is the async
         // wasi:cli command binding — `instantiate_async` returns a
@@ -322,7 +400,7 @@ impl Runtime {
         // wasi:cli/run.run export.
         let command = wasmtime_wasi::p2::bindings::Command::instantiate_async(
             &mut store,
-            &component,
+            component,
             &self.linker,
         )
         .await

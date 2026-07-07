@@ -63,6 +63,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod component_cache;
 mod engine;
 mod epoch;
 mod host;
@@ -70,6 +71,10 @@ mod limits;
 mod pty_stream;
 mod runtime;
 
+pub use component_cache::{
+    CWASM_SIDECAR_SUBDIR, CacheKey, CachedComponent, ComponentCache, EngineFingerprint,
+    default_engine_fingerprint,
+};
 pub use epoch::start_epoch_bumper;
 pub use host::{HostCtx, NowMs, wit};
 pub use limits::CellResourceLimits;
