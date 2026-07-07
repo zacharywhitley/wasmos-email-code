@@ -11,4 +11,5 @@ world runtime-host {
     import module;
     import instance;
     import linker;
+    import wasi;
 }

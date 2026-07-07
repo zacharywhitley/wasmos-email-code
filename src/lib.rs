@@ -9,18 +9,38 @@ fn wt_err<E: std::error::Error + Send + Sync + 'static>(e: E) -> wasmtime::Error
     wasmtime::Error::from(e)
 }
 
+/// Per-store state for guest-created wasmtime stores.
+///
+/// Holds a preview-1 WASI ctx so any core-wasm module the guest instantiates
+/// via the linker can import `wasi_snapshot_preview1.*`. Starts empty; the
+/// guest customizes it through `wasi-ctx-builder`.
+pub struct GuestStoreState {
+    wasi: wasmtime_wasi::p1::WasiP1Ctx,
+}
+
+impl GuestStoreState {
+    pub fn new() -> Self {
+        Self { wasi: wasmtime_wasi::WasiCtxBuilder::new().build_p1() }
+    }
+}
+
+impl Default for GuestStoreState {
+    fn default() -> Self { Self::new() }
+}
+
 // Substitute the bindgen-generated marker types with real wasmtime types so
 // each resource can be stored directly in a `ResourceTable`.
 pub type HostEngine = wasmtime::Engine;
 pub type HostEngineConfig = wasmtime::Config;
-pub type HostStore = wasmtime::Store<()>;
+pub type HostStore = wasmtime::Store<GuestStoreState>;
 pub type HostModule = wasmtime::Module;
 pub type HostInstance = wasmtime::Instance;
 pub type HostWasmFunc = wasmtime::Func;
 pub type HostWasmMemory = wasmtime::Memory;
 pub type HostWasmTable = wasmtime::Table;
 pub type HostWasmGlobal = wasmtime::Global;
-pub type HostLinker = wasmtime::Linker<()>;
+pub type HostLinker = wasmtime::Linker<GuestStoreState>;
+pub type HostWasiCtxBuilder = wasmtime_wasi::WasiCtxBuilder;
 
 wasmtime::component::bindgen!({
     path: "wit",
@@ -36,6 +56,7 @@ wasmtime::component::bindgen!({
         "host:wasmtime/instance.wasm-table": HostWasmTable,
         "host:wasmtime/instance.wasm-global": HostWasmGlobal,
         "host:wasmtime/linker.linker": HostLinker,
+        "host:wasmtime/wasi.wasi-ctx-builder": HostWasiCtxBuilder,
     },
 });
 
@@ -268,7 +289,7 @@ impl w::engine::Host for HostState {}
 impl w::store::HostStore for HostState {
     fn new(&mut self, engine: Resource<HostEngine>) -> Resource<HostStore> {
         let engine = self.table.get(&engine).expect("engine lookup").clone();
-        let store = wasmtime::Store::new(&engine, ());
+        let store = wasmtime::Store::new(&engine, GuestStoreState::new());
         self.table.push(store).expect("store table push")
     }
 
@@ -651,7 +672,12 @@ impl w::instance::Host for HostState {}
 impl w::linker::HostLinker for HostState {
     fn new(&mut self, engine: Resource<HostEngine>) -> Resource<HostLinker> {
         let engine = self.table.get(&engine).expect("engine lookup").clone();
-        let linker: wasmtime::Linker<()> = wasmtime::Linker::new(&engine);
+        let mut linker: wasmtime::Linker<GuestStoreState> = wasmtime::Linker::new(&engine);
+        // Pre-register wasi_snapshot_preview1.* so any module the guest
+        // instantiates against this linker can import WASI. If linking fails
+        // (e.g. wasi feature was disabled), swallow — guests that don't use
+        // wasi are unaffected.
+        let _ = wasmtime_wasi::p1::add_to_linker_sync(&mut linker, |s| &mut s.wasi);
         self.linker_table.push(linker).expect("linker table push")
     }
 
@@ -767,3 +793,61 @@ impl w::linker::HostLinker for HostState {
 }
 
 impl w::linker::Host for HostState {}
+
+impl w::wasi::HostWasiCtxBuilder for HostState {
+    fn new(&mut self) -> Resource<HostWasiCtxBuilder> {
+        self.table.push(wasmtime_wasi::WasiCtxBuilder::new()).expect("wasi builder push")
+    }
+
+    fn inherit_stdin(&mut self, self_: Resource<HostWasiCtxBuilder>) {
+        if let Ok(b) = self.table.get_mut(&self_) { b.inherit_stdin(); }
+    }
+    fn inherit_stdout(&mut self, self_: Resource<HostWasiCtxBuilder>) {
+        if let Ok(b) = self.table.get_mut(&self_) { b.inherit_stdout(); }
+    }
+    fn inherit_stderr(&mut self, self_: Resource<HostWasiCtxBuilder>) {
+        if let Ok(b) = self.table.get_mut(&self_) { b.inherit_stderr(); }
+    }
+    fn inherit_env(&mut self, self_: Resource<HostWasiCtxBuilder>) {
+        if let Ok(b) = self.table.get_mut(&self_) { b.inherit_env(); }
+    }
+
+    fn arg(&mut self, self_: Resource<HostWasiCtxBuilder>, value: String) {
+        if let Ok(b) = self.table.get_mut(&self_) { b.arg(&value); }
+    }
+
+    fn env(&mut self, self_: Resource<HostWasiCtxBuilder>, key: String, value: String) {
+        if let Ok(b) = self.table.get_mut(&self_) { b.env(&key, &value); }
+    }
+
+    fn preopened_dir(
+        &mut self,
+        self_: Resource<HostWasiCtxBuilder>,
+        host_path: String,
+        guest_path: String,
+    ) -> std::result::Result<(), Error> {
+        use wasmtime_wasi::{DirPerms, FilePerms};
+        let b = self.table.get_mut(&self_).map_err(err)?;
+        b.preopened_dir(&host_path, &guest_path, DirPerms::all(), FilePerms::all())
+            .map(|_| ())
+            .map_err(err)
+    }
+
+    fn attach_to(
+        &mut self,
+        self_: Resource<HostWasiCtxBuilder>,
+        store: Resource<HostStore>,
+    ) -> std::result::Result<(), Error> {
+        let builder = self.table.get_mut(&self_).map_err(err)?;
+        let ctx = builder.build_p1();
+        let s = self.table.get_mut(&store).map_err(err)?;
+        s.data_mut().wasi = ctx;
+        Ok(())
+    }
+
+    fn drop(&mut self, rep: Resource<HostWasiCtxBuilder>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::wasi::Host for HostState {}

@@ -19,6 +19,7 @@ use w::module::HostModule;
 use w::store::HostStore;
 use w::trap::TrapCode;
 use w::types::{Mutability, Val, ValType};
+use w::wasi::HostWasiCtxBuilder;
 
 /// Borrow-copy of an owned `Resource<T>`. Safe because we drive impls
 /// directly from Rust; the resource-table only frees on explicit `drop`.
@@ -247,4 +248,50 @@ fn phase2_2_trap_surfaces_code_and_backtrace() {
     // Innermost frame should be `bomb`.
     assert_eq!(bt[0].func_name.as_deref(), Some("bomb"),
         "frame 0 = {:?}, full bt = {:?}", bt[0].func_name, bt);
+}
+
+/// Phase 2.3: any core module instantiated through a `linker` can import
+/// `wasi_snapshot_preview1.*`. After attaching a builder with two argv entries
+/// the module observes `argc == 2`.
+#[test]
+fn phase2_3_wasi_args_reflected_after_attach() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let engine = <HostState as HostEngine>::new(s);
+    let store = <HostState as HostStore>::new(s, b(&engine));
+
+    // Configure two argv entries via the WIT builder and swap the ctx in.
+    let builder = <HostState as HostWasiCtxBuilder>::new(s);
+    <HostState as HostWasiCtxBuilder>::arg(s, b(&builder), "prog".to_string());
+    <HostState as HostWasiCtxBuilder>::arg(s, b(&builder), "arg1".to_string());
+    <HostState as HostWasiCtxBuilder>::attach_to(s, builder, b(&store)).expect("attach_to");
+
+    // Module reads argc via wasi_snapshot_preview1.args_sizes_get.
+    // WASI preview1 expects the module's memory to be named exactly `memory`.
+    let wat = r#"
+        (module
+            (import "wasi_snapshot_preview1" "args_sizes_get"
+                (func $args_sizes_get (param i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (func (export "argc") (result i32)
+                i32.const 0
+                i32.const 4
+                call $args_sizes_get
+                drop
+                i32.const 0
+                i32.load))
+    "#;
+    let m = <HostState as HostModule>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
+    let linker = <HostState as HostLinker>::new(s, engine);
+    let inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), m).expect("instantiate");
+    let argc = <HostState as HostInstance>::get_func(
+        s, inst, b(&store), "argc".to_string(),
+    ).expect("no argc");
+    let out = <HostState as HostWasmFunc>::call(s, argc, store, vec![]).expect("call argc");
+    match &out[..] {
+        [Val::VI32(x)] => assert_eq!(*x, 2, "argc should be 2 after two `arg` calls"),
+        other => panic!("expected [i32(2)], got {other:?}"),
+    }
 }
