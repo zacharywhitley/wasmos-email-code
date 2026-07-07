@@ -39,14 +39,6 @@ anyhow = "1"
 # `MachineWebauthnBroker::new(manifest, device_key, user_consent)`.
 webmachine-webauthn = { path = "../webmachine-webauthn" }
 
-# Phase 4 Option B / Phase 2 — the vendored duck-extension catalog
-# + resolver + contract-version guard.  The runtime's Phase 2
-# `extension-loader` host impl dispatches through this crate's
-# `ExtensionCatalog::lookup`, `ContentStore::get_bytes`, and
-# `verify_contract`.  Path dep, no published version — this crate
-# is co-versioned with the workspace.
-webmachine-duck-extensions = { path = "../webmachine-duck-extensions" }
-
 # Phase 3 Stage 1 needs `tokio::fs::File` as the concrete type
 # `PtyStdin::new` / `PtyStdout::new` / `PtyStderr::new` wrap around
 # the slave-side fd dupped off an openpty(3) pair.  The `fs` feature
