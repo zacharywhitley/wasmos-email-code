@@ -8,6 +8,14 @@ description = "WebMachine execution daemon — multi-tenant cell host"
 name = "webmachine-execd"
 path = "src/main.rs"
 
+# Phase 4 sign-off item #12 — 24-hour endurance soak harness.
+# Documented in docs/phase4-soak.md.  Depends on the same
+# `webauthn-hello-broker` wasip2 guest the isolation tests use (built
+# by this crate's `build.rs`).
+[[bin]]
+name = "soak"
+path = "src/bin/soak.rs"
+
 [dependencies]
 webmachine-types = { path = "../webmachine-types" }
 webmachine-webauthn = { path = "../webmachine-webauthn" }
@@ -55,12 +63,14 @@ futures = "0.3"
 # runtime crate exposes.  main.rs holds the token so graceful shutdown
 # cancels the bumper task before the runtime is dropped.
 tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
+# Phase 4 sign-off item #12 — the `soak` bin stages the hello-broker
+# wasm blob into a tempdir per run so a 24 h endurance test doesn't
+# clutter the operator's home dir.  Moved from dev-dependencies so the
+# extra binary target picks it up.
+tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[dev-dependencies]
-tempfile = "3"
 
 [build-dependencies]
 # The build.rs shells out to `cargo build --target wasm32-wasip2 -p
