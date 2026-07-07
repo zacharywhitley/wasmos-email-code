@@ -266,11 +266,13 @@ impl ComponentCache {
         self.map.is_empty()
     }
 
-    /// Drop the in-memory entry for `key`.  Test-only — the LRU
-    /// eviction policy the design promises is a Phase 4b follow-up.
-    /// Exposed to tests so the "second call reads .cwasm from disk"
-    /// scenario is directly observable without process restart.
-    #[cfg(any(test, feature = "test-probe"))]
+    /// Drop the in-memory entry for `key`.  Not part of the
+    /// production hot path — used by tests to observe the
+    /// "second call reads .cwasm from disk" scenario without a
+    /// full process restart, and reserved for a Phase 4b LRU
+    /// eviction policy.  `#[doc(hidden)]` so it doesn't clutter
+    /// rustdoc.  Returns `true` when the key was present.
+    #[doc(hidden)]
     pub fn __evict(&self, key: &CacheKey) -> bool {
         self.map.remove(key).is_some()
     }
