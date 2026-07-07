@@ -40,7 +40,6 @@ use wasmtime_wasi::cli::AsyncStdoutStream;
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{I32Exit, WasiCtxBuilder};
 
-use webmachine_duck_extensions::{ContentStore, ExtensionCatalog};
 use webmachine_webauthn::HostWebauthnBroker;
 
 use crate::component_cache::CachedComponent;
@@ -93,23 +92,6 @@ pub struct BatchInvocation {
     /// and the deadline still bounds total runtime.  When `None`,
     /// the Phase 2 u64::MAX shape is preserved (no interruption).
     pub deadline_ticks: Option<u64>,
-    /// Phase 2 Option B — per-cell catalog of DuckDB extension names
-    /// mapped to content digests.  Populated by callers that want
-    /// the guest to be able to `LOAD <name>` an extension through
-    /// the embedded `webmachine:duckdb/extension-loader` interface.
-    ///
-    /// When `None` — the default — the loader host impl still
-    /// resolves the import (so guests that reference the interface
-    /// can still instantiate) but every `load()` call returns
-    /// `LoaderError::PolicyDenied`.  This is the "belt-and-
-    /// suspenders" default from the task brief: a cell that never
-    /// opted in to the loader cannot silently load an extension.
-    pub extension_catalog: Option<Arc<ExtensionCatalog>>,
-    /// Phase 2 Option B — per-cell content store from which the
-    /// loader fetches extension `.wasm` blobs by digest.  Same
-    /// gating semantics as `extension_catalog`: both must be `Some`
-    /// for `load()` to succeed.
-    pub extension_content_store: Option<Arc<dyn ContentStore>>,
 }
 
 impl BatchInvocation {
@@ -122,30 +104,7 @@ impl BatchInvocation {
             now_ms: None,
             resource_limits: None,
             deadline_ticks: None,
-            extension_catalog: None,
-            extension_content_store: None,
         }
-    }
-
-    /// Wire an extension catalog + content store for the Phase 2
-    /// `extension-loader` host impl.  Both are passed together
-    /// because either alone is meaningless — the loader needs both
-    /// the name→digest map (catalog) and the digest→bytes fetcher
-    /// (store).
-    ///
-    /// After this, a guest that calls
-    /// `webmachine:duckdb/extension-loader.load(name)` will resolve
-    /// through the catalog + store.  Absent this call, the loader
-    /// returns `PolicyDenied` for every load (belt-and-suspenders
-    /// default from the task brief).
-    pub fn with_extension_loader(
-        mut self,
-        catalog: Arc<ExtensionCatalog>,
-        content_store: Arc<dyn ContentStore>,
-    ) -> Self {
-        self.extension_catalog = Some(catalog);
-        self.extension_content_store = Some(content_store);
-        self
     }
 
     pub fn with_caller_session_id(mut self, s: impl Into<String>) -> Self {
@@ -407,18 +366,10 @@ impl Runtime {
             call.machine_id,
             call.caller_session_id,
             now_ms,
-            self.engine.clone(),
         );
         if let Some(limits) = call.resource_limits {
             ctx.limits = limits;
         }
-        // Phase 2 Option B — wire the loader plumbing onto the ctx
-        // BEFORE the store is constructed.  Absent both fields (the
-        // BatchInvocation default) the loader Host impl returns
-        // `PolicyDenied` for every `load()`, which is the
-        // belt-and-suspenders default called out in the task brief.
-        ctx.extension_catalog = call.extension_catalog;
-        ctx.extension_content_store = call.extension_content_store;
 
         let mut store = Store::new(&self.engine, ctx);
 
