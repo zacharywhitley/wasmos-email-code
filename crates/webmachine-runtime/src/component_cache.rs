@@ -248,6 +248,36 @@ impl ComponentCache {
             .map(|dir| dir.join(format!("{}.cwasm", key.hex())))
     }
 
+    /// Non-mutating probe: is a compiled or on-disk-precompiled
+    /// entry available for `digest` under this cache's fingerprint?
+    ///
+    /// Returns `true` when EITHER
+    ///
+    /// * the in-memory tier has an initialized `CachedComponent` for
+    ///   the key (a prior `get_or_compile` completed), OR
+    /// * a `.cwasm` sidecar file exists on disk at the key's
+    ///   deterministic path.
+    ///
+    /// This does NOT read the sidecar (no `unsafe deserialize_file`)
+    /// and does NOT trigger a compile.  Used by
+    /// `EmbeddedBackend::prepare` under the Phase 4 HardFallback /
+    /// HardRefuse precompile policies to decide whether the cell can
+    /// run without paying a hot-compile cost.
+    pub fn contains(&self, digest: &str) -> bool {
+        let key = CacheKey::new(digest, self.fingerprint);
+        if let Some(cell_arc) = self.map.get(&key) {
+            if cell_arc.initialized() {
+                return true;
+            }
+        }
+        if let Some(path) = self.sidecar_path_for(&key) {
+            if path.exists() {
+                return true;
+            }
+        }
+        false
+    }
+
     /// The number of times `Component::from_binary` has been called
     /// through this cache.  Test-only probe.
     #[cfg(any(test, feature = "test-probe"))]
