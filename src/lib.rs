@@ -41,6 +41,10 @@ pub type HostWasmTable = wasmtime::Table;
 pub type HostWasmGlobal = wasmtime::Global;
 pub type HostLinker = wasmtime::Linker<GuestStoreState>;
 pub type HostWasiCtxBuilder = wasmtime_wasi::WasiCtxBuilder;
+pub type HostComponent = wasmtime::component::Component;
+pub type HostComponentLinker = wasmtime::component::Linker<GuestStoreState>;
+pub type HostComponentInstance = wasmtime::component::Instance;
+pub type HostComponentFunc = wasmtime::component::Func;
 
 wasmtime::component::bindgen!({
     path: "wit",
@@ -57,6 +61,10 @@ wasmtime::component::bindgen!({
         "host:wasmtime/instance.wasm-global": HostWasmGlobal,
         "host:wasmtime/linker.linker": HostLinker,
         "host:wasmtime/wasi.wasi-ctx-builder": HostWasiCtxBuilder,
+        "host:wasmtime/component.component": HostComponent,
+        "host:wasmtime/component.component-linker": HostComponentLinker,
+        "host:wasmtime/component.component-instance": HostComponentInstance,
+        "host:wasmtime/component.component-func": HostComponentFunc,
     },
 });
 
@@ -851,3 +859,149 @@ impl w::wasi::HostWasiCtxBuilder for HostState {
 }
 
 impl w::wasi::Host for HostState {}
+
+// ---------------------------------------------------------------------------
+// Component model
+// ---------------------------------------------------------------------------
+
+use w::component::ComponentVal;
+
+fn wit_to_comp_val(v: ComponentVal) -> wasmtime::component::Val {
+    use wasmtime::component::Val as C;
+    match v {
+        ComponentVal::CvBool(x) => C::Bool(x),
+        ComponentVal::CvS8(x) => C::S8(x),
+        ComponentVal::CvS16(x) => C::S16(x),
+        ComponentVal::CvS32(x) => C::S32(x),
+        ComponentVal::CvS64(x) => C::S64(x),
+        ComponentVal::CvU8(x) => C::U8(x),
+        ComponentVal::CvU16(x) => C::U16(x),
+        ComponentVal::CvU32(x) => C::U32(x),
+        ComponentVal::CvU64(x) => C::U64(x),
+        ComponentVal::CvF32(x) => C::Float32(x),
+        ComponentVal::CvF64(x) => C::Float64(x),
+        ComponentVal::CvChar(x) => C::Char(x),
+        ComponentVal::CvString(x) => C::String(x),
+    }
+}
+
+fn comp_to_wit_val(v: &wasmtime::component::Val) -> std::result::Result<ComponentVal, Error> {
+    use wasmtime::component::Val as C;
+    Ok(match v {
+        C::Bool(x) => ComponentVal::CvBool(*x),
+        C::S8(x) => ComponentVal::CvS8(*x),
+        C::S16(x) => ComponentVal::CvS16(*x),
+        C::S32(x) => ComponentVal::CvS32(*x),
+        C::S64(x) => ComponentVal::CvS64(*x),
+        C::U8(x) => ComponentVal::CvU8(*x),
+        C::U16(x) => ComponentVal::CvU16(*x),
+        C::U32(x) => ComponentVal::CvU32(*x),
+        C::U64(x) => ComponentVal::CvU64(*x),
+        C::Float32(x) => ComponentVal::CvF32(*x),
+        C::Float64(x) => ComponentVal::CvF64(*x),
+        C::Char(x) => ComponentVal::CvChar(*x),
+        C::String(x) => ComponentVal::CvString(x.clone()),
+        other => return Err(err(wasmtime::Error::msg(format!(
+            "component result type not yet supported by phase-2.4 surface: {other:?}"
+        )))),
+    })
+}
+
+impl w::component::HostComponent for HostState {
+    fn from_binary(
+        &mut self,
+        engine: Resource<HostEngine>,
+        bytes: Vec<u8>,
+    ) -> std::result::Result<Resource<HostComponent>, Error> {
+        let engine = self.table.get(&engine).map_err(err)?.clone();
+        let c = wasmtime::component::Component::from_binary(&engine, &bytes).map_err(err)?;
+        self.table.push(c).map_err(err)
+    }
+
+    fn from_wat(
+        &mut self,
+        engine: Resource<HostEngine>,
+        wat: String,
+    ) -> std::result::Result<Resource<HostComponent>, Error> {
+        let engine = self.table.get(&engine).map_err(err)?.clone();
+        // `wat::parse_str` handles both core modules and components.
+        let bytes = wat::parse_str(&wat).map_err(err)?;
+        let c = wasmtime::component::Component::from_binary(&engine, &bytes).map_err(err)?;
+        self.table.push(c).map_err(err)
+    }
+
+    fn drop(&mut self, rep: Resource<HostComponent>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::component::HostComponentLinker for HostState {
+    fn new(&mut self, engine: Resource<HostEngine>) -> Resource<HostComponentLinker> {
+        let engine = self.table.get(&engine).expect("engine lookup").clone();
+        let linker: wasmtime::component::Linker<GuestStoreState> =
+            wasmtime::component::Linker::new(&engine);
+        // A component linker gets its own table entry — reuse `linker_table`
+        // for the same reason as the core linker: prevents borrow conflicts
+        // between linker and store on instantiate.
+        self.linker_table.push(linker).expect("component linker table push")
+    }
+
+    fn instantiate(
+        &mut self,
+        self_: Resource<HostComponentLinker>,
+        store: Resource<HostStore>,
+        comp: Resource<HostComponent>,
+    ) -> std::result::Result<Resource<HostComponentInstance>, Error> {
+        let HostState { table, linker_table } = self;
+        let comp = table.get(&comp).map_err(err)?.clone();
+        let linker = linker_table.get(&self_).map_err(err)?;
+        let s = table.get_mut(&store).map_err(err)?;
+        let inst = linker.instantiate(s, &comp).map_err(err)?;
+        table.push(inst).map_err(err)
+    }
+
+    fn drop(&mut self, rep: Resource<HostComponentLinker>) -> wasmtime::Result<()> {
+        self.linker_table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::component::HostComponentInstance for HostState {
+    fn get_func(
+        &mut self,
+        self_: Resource<HostComponentInstance>,
+        store: Resource<HostStore>,
+        name: String,
+    ) -> Option<Resource<HostComponentFunc>> {
+        let inst = *self.table.get(&self_).ok()?;
+        let s = self.table.get_mut(&store).ok()?;
+        let f = inst.get_func(s, &name)?;
+        self.table.push(f).ok()
+    }
+
+    fn drop(&mut self, rep: Resource<HostComponentInstance>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::component::HostComponentFunc for HostState {
+    fn call(
+        &mut self,
+        self_: Resource<HostComponentFunc>,
+        store: Resource<HostStore>,
+        args: Vec<ComponentVal>,
+    ) -> std::result::Result<Vec<ComponentVal>, Error> {
+        let f = *self.table.get(&self_).map_err(err)?;
+        let s = self.table.get_mut(&store).map_err(err)?;
+        let result_count = f.ty(&*s).results().len();
+        let params: Vec<_> = args.into_iter().map(wit_to_comp_val).collect();
+        let mut results = vec![wasmtime::component::Val::Bool(false); result_count];
+        f.call(&mut *s, &params, &mut results).map_err(err)?;
+        results.iter().map(comp_to_wit_val).collect()
+    }
+
+    fn drop(&mut self, rep: Resource<HostComponentFunc>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::component::Host for HostState {}

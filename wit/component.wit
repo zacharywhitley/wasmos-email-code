@@ -1,0 +1,62 @@
+package host:wasmtime;
+
+/// Component-model support: guests can compile and instantiate real
+/// components (not just core modules) and call typed component exports.
+///
+/// Phase 2.4 covers primitives, char, string, and list; records, variants,
+/// tuples, enums, flags, options, results, and resources are out of scope
+/// and will come in later phases.
+interface component {
+    use engine.{engine};
+    use store.{store};
+    use types.{error};
+
+    /// A dynamic component-model value. Phase 2.4 covers primitives, char,
+    /// and string; container types (list, record, variant, tuple, option,
+    /// result, flags) need recursive type support in the surface and are
+    /// deferred until a later phase.
+    variant component-val {
+        cv-bool(bool),
+        cv-s8(s8),
+        cv-s16(s16),
+        cv-s32(s32),
+        cv-s64(s64),
+        cv-u8(u8),
+        cv-u16(u16),
+        cv-u32(u32),
+        cv-u64(u64),
+        cv-f32(f32),
+        cv-f64(f64),
+        cv-char(char),
+        cv-string(string),
+    }
+
+    resource component {
+        /// Compile a component from a raw component binary.
+        from-binary: static func(engine: borrow<engine>, bytes: list<u8>) -> result<component, error>;
+
+        /// Compile a component from WAT-of-component text.
+        from-wat: static func(engine: borrow<engine>, wat: string) -> result<component, error>;
+    }
+
+    resource component-linker {
+        constructor(engine: borrow<engine>);
+
+        instantiate: func(
+            store: borrow<store>,
+            comp: borrow<component>,
+        ) -> result<component-instance, error>;
+    }
+
+    resource component-instance {
+        /// Look up an exported component-level function by name.
+        get-func: func(store: borrow<store>, name: string) -> option<component-func>;
+    }
+
+    resource component-func {
+        call: func(
+            store: borrow<store>,
+            args: list<component-val>,
+        ) -> result<list<component-val>, error>;
+    }
+}

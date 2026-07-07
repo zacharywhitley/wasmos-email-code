@@ -20,6 +20,9 @@ use w::store::HostStore;
 use w::trap::TrapCode;
 use w::types::{Mutability, Val, ValType};
 use w::wasi::HostWasiCtxBuilder;
+use w::component::{
+    ComponentVal, HostComponent, HostComponentFunc, HostComponentInstance, HostComponentLinker,
+};
 
 /// Borrow-copy of an owned `Resource<T>`. Safe because we drive impls
 /// directly from Rust; the resource-table only frees on explicit `drop`.
@@ -293,5 +296,48 @@ fn phase2_3_wasi_args_reflected_after_attach() {
     match &out[..] {
         [Val::VI32(x)] => assert_eq!(*x, 2, "argc should be 2 after two `arg` calls"),
         other => panic!("expected [i32(2)], got {other:?}"),
+    }
+}
+
+/// Phase 2.4: guest compiles a real WASM component from WAT, instantiates it
+/// through the component linker, and calls a typed component export.
+#[test]
+fn phase2_4_component_compile_instantiate_call() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let engine = <HostState as HostEngine>::new(s);
+    let store = <HostState as HostStore>::new(s, b(&engine));
+
+    // A tiny component that lifts a core wasm add function into a typed
+    // component-model export.
+    let wat = r#"
+        (component
+            (core module $m
+                (func (export "add") (param i32 i32) (result i32)
+                    local.get 0
+                    local.get 1
+                    i32.add))
+            (core instance $mi (instantiate $m))
+            (func (export "add") (param "a" u32) (param "b" u32) (result u32)
+                (canon lift (core func $mi "add")))
+        )
+    "#;
+    let c = <HostState as HostComponent>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
+
+    let linker = <HostState as HostComponentLinker>::new(s, engine);
+    let inst = <HostState as HostComponentLinker>::instantiate(s, linker, b(&store), c).expect("i");
+
+    let add = <HostState as HostComponentInstance>::get_func(
+        s, inst, b(&store), "add".to_string(),
+    ).expect("no add");
+
+    let out = <HostState as HostComponentFunc>::call(
+        s, add, store, vec![ComponentVal::CvU32(19), ComponentVal::CvU32(23)],
+    ).expect("call add");
+    match &out[..] {
+        [ComponentVal::CvU32(x)] => assert_eq!(*x, 42),
+        other => panic!("expected [u32(42)], got {other:?}"),
     }
 }
