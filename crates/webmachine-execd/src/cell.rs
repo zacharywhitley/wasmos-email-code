@@ -32,7 +32,9 @@ use webmachine_webauthn::{
     user_consent::DenyingUserConsentClient,
 };
 
-use crate::backend::embedded::{EmbeddedBackend, PanicNotify};
+use crate::backend::embedded::{
+    EmbeddedBackend, PanicNotify, PRECOMPILE_FALLBACK_ERROR,
+};
 use crate::backend::subprocess::SubprocessBackend;
 use crate::backend::CellBackend;
 use crate::cache::ArtifactCache;
@@ -450,9 +452,12 @@ impl CellManager {
                 }
             };
 
-            // (3c) Try embedded; catch the userconsent-refusal.  Wire
+            // (3c) Try embedded; catch the userconsent-refusal AND
+            // the Phase 4 HardFallback precompile-miss sentinel.  Wire
             // the panic-notify so a caught panic in the guest-runner
-            // task bumps the panic-shutdown watchdog.
+            // task bumps the panic-shutdown watchdog, and hand in the
+            // shared ComponentCache so `prepare` can probe both tiers
+            // for the request's wasm digest.
             let mut embedded = EmbeddedBackend::new(
                 runtime,
                 self.config.clone(),
@@ -460,12 +465,31 @@ impl CellManager {
                 self.user_consent.clone(),
             )
             .with_panic_notify(self.build_panic_notify());
+            if let Some(cc) = self.component_cache.clone() {
+                embedded = embedded.with_component_cache(cc);
+            }
             match embedded.prepare(req).await {
                 Ok(()) => return Ok(Box::new(embedded)),
                 Err(e) if e.contains("userconsent grant requires subprocess") => {
                     tracing::warn!(
                         error = %e,
                         "embedded prepare refused; falling back to subprocess"
+                    );
+                    let mut b: Box<dyn CellBackend> =
+                        Box::new(SubprocessBackend::new(self.config.clone()));
+                    b.prepare(req).await?;
+                    return Ok(b);
+                }
+                // Phase 4 HardFallback: precompile miss under
+                // hard-fallback policy — fall back to subprocess for
+                // THIS request.  Matches the UserConsent fallback
+                // pattern above.  HardRefuse (a separate sentinel)
+                // falls through to the generic `Err(e)` arm so the
+                // error propagates to admission.
+                Err(e) if e.contains(PRECOMPILE_FALLBACK_ERROR) => {
+                    tracing::warn!(
+                        error = %e,
+                        "embedded precompile miss under hard-fallback; falling back to subprocess"
                     );
                     let mut b: Box<dyn CellBackend> =
                         Box::new(SubprocessBackend::new(self.config.clone()));
