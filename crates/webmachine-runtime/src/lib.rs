@@ -66,6 +66,7 @@
 mod component_cache;
 mod engine;
 mod epoch;
+mod extension_loader;
 mod host;
 mod limits;
 mod pty_stream;
@@ -76,6 +77,7 @@ pub use component_cache::{
     default_engine_fingerprint,
 };
 pub use epoch::start_epoch_bumper;
+pub use extension_loader::LoadedExtensionState;
 pub use host::{HostCtx, NowMs, wit};
 pub use limits::CellResourceLimits;
 pub use pty_stream::{PtyStderr, PtyStdin, PtyStdout};
@@ -85,3 +87,11 @@ pub use runtime::{BatchInvocation, CapturedRun, Runtime};
 // 3 execd `EmbeddedRuntime` doesn't need to depend on
 // webmachine-webauthn separately just to name the trait bound.
 pub use webmachine_webauthn::{HostWebauthnBroker, MachineWebauthnBroker};
+
+// Re-export the vendored duck-extensions surface so a Phase 3 execd
+// `EmbeddedBackend` doesn't need to depend on
+// webmachine-duck-extensions separately just to build the
+// `BatchInvocation::with_extension_loader` argument types.
+pub use webmachine_duck_extensions::{
+    ContentStore, ContentDigest, ExtensionCatalog, ExtensionEntry, LoaderError, StoreError,
+};
