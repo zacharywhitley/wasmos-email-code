@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
-use webmachine_runtime::Runtime;
+use webmachine_runtime::{ComponentCache, Runtime, default_engine_fingerprint};
 use webmachine_types::execution::*;
 use webmachine_webauthn::{
     DeviceKeyBroker, HostWebauthnBroker, MachineWebauthnBroker, UserConsentClient,
@@ -173,6 +173,12 @@ pub struct CellManager {
     /// failed at CellManager::new time — CellManager falls back to
     /// SubprocessBackend for every cell in that case.
     pub(crate) runtime: Option<Arc<Runtime>>,
+    /// Phase 4 shared component cache — populated iff `runtime` is
+    /// Some.  `EmbeddedBackend` (Stage 2 wiring) will consume this
+    /// to skip the ~10 ms `Component::from_binary` cost per start
+    /// after the first compile.  Kept `None` when the runtime failed
+    /// to construct so `SubprocessBackend` fallback stays functional.
+    pub(crate) component_cache: Option<Arc<ComponentCache>>,
     /// Panic-shutdown watchdog.  Wired into every EmbeddedBackend at
     /// build time via `panic_notify`.  On threshold breach: log at
     /// error, drain cells (best-effort 500ms per stop), exit(75).
@@ -197,7 +203,7 @@ impl CellManager {
     /// breach without killing the test binary.
     pub fn new_with_panic_exit(
         config: ExecConfig,
-        cache: Arc<ArtifactCache>,
+        mut cache: Arc<ArtifactCache>,
         panic_exit: PanicShutdownExit,
     ) -> Self {
         let _ = std::fs::create_dir_all(&config.data_dir);
@@ -253,6 +259,44 @@ impl CellManager {
             }
         };
 
+        // Phase 4 shared ComponentCache — one per execd, pinned to
+        // the runtime's Engine.  Sidecar dir is `{data_dir}/cwasm`;
+        // if `data_dir` is unwritable the ComponentCache still
+        // functions in-memory only.  Only built when the runtime
+        // itself constructed successfully — a `None` runtime means
+        // SubprocessBackend takes every cell, and no ComponentCache
+        // is needed.
+        let component_cache = runtime.as_ref().map(|rt| {
+            let cwasm_dir = std::path::PathBuf::from(&config.data_dir)
+                .join(webmachine_runtime::CWASM_SIDECAR_SUBDIR);
+            ComponentCache::new(
+                rt.engine().clone(),
+                default_engine_fingerprint(),
+                Some(cwasm_dir),
+            )
+        });
+
+        // Wire the shared ComponentCache into the ArtifactCache so
+        // `put_verified` gets the precompile-on-ingest fan-out.
+        // `Arc::get_mut` succeeds when this scope holds the sole
+        // reference (typical for the axum-lifecycle path where
+        // main.rs constructs the ArtifactCache Arc and immediately
+        // hands it into CellManager::new).  If a caller pre-shared
+        // the Arc, the wire-up is a no-op here and the caller is
+        // expected to use `ArtifactCache::with_component_cache`
+        // upstream.  Idempotent either way — a ComponentCache
+        // reference on the ArtifactCache is safe from any number
+        // of clones.
+        if let Some(cc) = component_cache.clone() {
+            if let Some(inner) = Arc::get_mut(&mut cache) {
+                inner.set_component_cache(cc);
+            } else {
+                tracing::debug!(
+                    "ArtifactCache Arc has multiple owners at CellManager::new — precompile-on-ingest wired only when the ArtifactCache is constructed with with_component_cache upstream"
+                );
+            }
+        }
+
         let panic_tracker = Arc::new(PanicTracker::new(
             config.execution.panic_shutdown_threshold,
             Duration::from_secs(config.execution.panic_shutdown_window_secs),
@@ -267,9 +311,18 @@ impl CellManager {
             device_key: Arc::new(DeviceKeyBroker::new(webauthn_root)),
             user_consent,
             runtime,
+            component_cache,
             panic_tracker,
             shutdown_in_progress: Arc::new(Mutex::new(false)),
         }
+    }
+
+    /// Access the shared component cache (if constructed).  Stage 2
+    /// hands this into every `EmbeddedBackend` at
+    /// `build_and_prepare_backend` time so `Runtime::run_batch_with_component`
+    /// picks up the ~10 ms compile saving.
+    pub fn component_cache(&self) -> Option<Arc<ComponentCache>> {
+        self.component_cache.clone()
     }
 
     /// Read the current execd process RSS in bytes.  Used by the
