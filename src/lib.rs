@@ -16,11 +16,18 @@ fn wt_err<E: std::error::Error + Send + Sync + 'static>(e: E) -> wasmtime::Error
 /// guest customizes it through `wasi-ctx-builder`.
 pub struct GuestStoreState {
     wasi: wasmtime_wasi::p1::WasiP1Ctx,
+    /// Resource limits enforced by wasmtime when the guest tries to grow
+    /// memories/tables or instantiate more modules than allowed. Rebuilt on
+    /// each `store.set-limits` call by the guest.
+    limits: wasmtime::StoreLimits,
 }
 
 impl GuestStoreState {
     pub fn new() -> Self {
-        Self { wasi: wasmtime_wasi::WasiCtxBuilder::new().build_p1() }
+        Self {
+            wasi: wasmtime_wasi::WasiCtxBuilder::new().build_p1(),
+            limits: wasmtime::StoreLimits::default(),
+        }
     }
 }
 
@@ -297,7 +304,9 @@ impl w::engine::Host for HostState {}
 impl w::store::HostStore for HostState {
     fn new(&mut self, engine: Resource<HostEngine>) -> Resource<HostStore> {
         let engine = self.table.get(&engine).expect("engine lookup").clone();
-        let store = wasmtime::Store::new(&engine, GuestStoreState::new());
+        let mut store = wasmtime::Store::new(&engine, GuestStoreState::new());
+        // Route resource-growth checks through this store's own limits field.
+        store.limiter(|s| &mut s.limits);
         self.table.push(store).expect("store table push")
     }
 
@@ -315,9 +324,15 @@ impl w::store::HostStore for HostState {
         if let Ok(s) = self.table.get_mut(&self_) { s.set_epoch_deadline(ticks); }
     }
 
-    fn set_limits(&mut self, _self_: Resource<HostStore>, _limits: w::store::StoreLimits) {
-        // Applying `StoreLimits` requires wiring up a wasmtime::StoreLimits and a
-        // limiter callback; deferred until phase 2.
+    fn set_limits(&mut self, self_: Resource<HostStore>, limits: w::store::StoreLimits) {
+        let Ok(s) = self.table.get_mut(&self_) else { return };
+        let mut b = wasmtime::StoreLimitsBuilder::new();
+        if let Some(v) = limits.max_memory_size { b = b.memory_size(v as usize); }
+        if let Some(v) = limits.max_table_elements { b = b.table_elements(v as usize); }
+        if let Some(v) = limits.max_instances { b = b.instances(v as usize); }
+        if let Some(v) = limits.max_tables { b = b.tables(v as usize); }
+        if let Some(v) = limits.max_memories { b = b.memories(v as usize); }
+        s.data_mut().limits = b.build();
     }
 
     fn drop(&mut self, rep: Resource<HostStore>) -> wasmtime::Result<()> {

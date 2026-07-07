@@ -1,0 +1,135 @@
+package wasmtime:runtime;
+
+/// Resource limiting and monitoring
+interface limiter {
+    use store.{store, store-limits};
+    use types.{error};
+
+    /// Resource limiter for controlling resource consumption
+    resource resource-limiter {
+        /// Create a resource limiter with limits
+        constructor(limits: store-limits);
+
+        /// Set memory growth limit
+        memory-growing: func(
+            current-bytes: u64,
+            desired-bytes: u64,
+            maximum-bytes: option<u64>
+        ) -> result<bool, error>;
+
+        /// Set table growth limit
+        table-growing: func(
+            current-elements: u32,
+            desired-elements: u32,
+            maximum-elements: option<u32>
+        ) -> result<bool, error>;
+
+        /// Set instance limit
+        instances: func(count: u32) -> result<bool, error>;
+
+        /// Set table limit
+        tables: func(count: u32) -> result<bool, error>;
+
+        /// Set memory limit
+        memories: func(count: u32) -> result<bool, error>;
+
+        /// Get current resource usage
+        usage: func() -> resource-usage;
+
+        /// Reset resource counters
+        reset: func();
+    }
+
+    /// Current resource usage statistics
+    record resource-usage {
+        /// Current memory usage in bytes
+        memory-bytes: u64,
+        /// Current table element count
+        table-elements: u32,
+        /// Current instance count
+        instances: u32,
+        /// Current table count
+        tables: u32,
+        /// Current memory count
+        memories: u32,
+    }
+
+    /// Attach limiter to store
+    attach-limiter: func(store: borrow<store>, limiter: resource-limiter) -> result<_, error>;
+
+    /// Resource limiter callback interface
+    resource limiter-callback {
+        /// Register callback for memory growth
+        on-memory-grow: func(callback-id: u32);
+
+        /// Register callback for table growth
+        on-table-grow: func(callback-id: u32);
+
+        /// Register callback for instance creation
+        on-instance-create: func(callback-id: u32);
+    }
+
+    /// Memory growth event
+    record memory-grow-event {
+        /// Current size in bytes
+        current: u64,
+        /// Requested size in bytes
+        requested: u64,
+        /// Maximum allowed size
+        maximum: option<u64>,
+    }
+
+    /// Table growth event
+    record table-grow-event {
+        /// Current element count
+        current: u32,
+        /// Requested element count
+        requested: u32,
+        /// Maximum allowed elements
+        maximum: option<u32>,
+    }
+
+    /// Async resource limiter for async stores
+    resource async-resource-limiter {
+        /// Create async limiter
+        constructor(limits: store-limits);
+
+        /// Async memory growth check
+        memory-growing-async: func(
+            current: u64,
+            desired: u64,
+            maximum: option<u64>
+        ) -> result<bool, error>;
+
+        /// Async table growth check
+        table-growing-async: func(
+            current: u32,
+            desired: u32,
+            maximum: option<u32>
+        ) -> result<bool, error>;
+    }
+
+    /// Store limits builder
+    resource limits-builder {
+        /// Create new limits builder
+        constructor();
+
+        /// Set maximum memory size
+        max-memory: func(bytes: u64) -> limits-builder;
+
+        /// Set maximum table elements
+        max-table-elements: func(elements: u32) -> limits-builder;
+
+        /// Set maximum instances
+        max-instances: func(count: u32) -> limits-builder;
+
+        /// Set maximum tables
+        max-tables: func(count: u32) -> limits-builder;
+
+        /// Set maximum memories
+        max-memories: func(count: u32) -> limits-builder;
+
+        /// Build the limits
+        build: func() -> store-limits;
+    }
+}

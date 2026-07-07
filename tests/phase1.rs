@@ -16,7 +16,7 @@ use w::engine::HostEngine;
 use w::instance::{HostInstance, HostWasmFunc, HostWasmGlobal, HostWasmMemory};
 use w::linker::HostLinker;
 use w::module::HostModule;
-use w::store::HostStore;
+use w::store::{HostStore, StoreLimits};
 use w::trap::TrapCode;
 use w::types::{Mutability, Val, ValType};
 use w::wasi::HostWasiCtxBuilder;
@@ -340,4 +340,36 @@ fn phase2_4_component_compile_instantiate_call() {
         [ComponentVal::CvU32(x)] => assert_eq!(*x, 42),
         other => panic!("expected [u32(42)], got {other:?}"),
     }
+}
+
+/// Phase 3.1: after `store.set-limits` caps memory growth, an attempt to
+/// grow past the cap fails via `wasm-memory.grow`.
+#[test]
+fn phase3_1_store_limits_reject_memory_growth() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let engine = <HostState as HostEngine>::new(s);
+    let store = <HostState as HostStore>::new(s, b(&engine));
+
+    // Cap total memory at 64 KiB — one wasm page.
+    <HostState as HostStore>::set_limits(s, b(&store), StoreLimits {
+        max_memory_size: Some(65536),
+        max_table_elements: None,
+        max_instances: None,
+        max_tables: None,
+        max_memories: None,
+    });
+
+    let wat = r#"(module (memory (export "mem") 1))"#;
+    let m = <HostState as HostModule>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
+    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m).expect("instantiate");
+    let mem = <HostState as HostInstance>::get_memory(
+        s, inst, b(&store), "mem".to_string(),
+    ).expect("no mem");
+
+    // Growing by 1 page (would put us at 128 KiB, past the 64 KiB cap) fails.
+    let res = <HostState as HostWasmMemory>::grow(s, mem, store, 1);
+    assert!(res.is_err(), "grow past limit should have failed, got {res:?}");
 }
