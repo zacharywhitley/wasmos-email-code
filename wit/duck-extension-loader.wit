@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: BSD-2-Clause
+//
+// duck-extension-loader — the guest-facing loader for DuckDB-shell
+// extensions, folded into the embedded webmachine-runtime as a Phase 2
+// sibling of `webauthn-broker`.  Design source:
+// `scratchpad/phase4-ducklink-design.json` under
+// `option_b.wit_interface_shape`.
+//
+// # Deviation from the design source
+//
+// The design's `wit_interface_shape` opens with
+// `use webmachine:common/types@0.1.0.{content-digest}` and returns
+// `content-digest` from the `loaded-extension.digest` method.  This
+// workspace does not yet have a `webmachine:common` package — landing
+// it as a sibling of this file for one type would drag every other
+// broker into a new package boundary that Phase 5 will re-design more
+// deliberately.  Phase 2 sidesteps that by returning `string` for the
+// digest (the `sha256:<hex>` audit-trail shape used throughout the
+// existing catalog file and the vendored `ContentDigest` newtype).
+// Phase 5 can promote it to `content-digest` in the same rev where the
+// common types package lands, without breaking hosts or guests built
+// against Phase 2's `string` shape (they can widen-decode).
+//
+// # World shape
+//
+// The `duck-tool` world declared here is the *canonical* one.  For the
+// Phase 2 pathfinder we ship a smaller sibling world in
+// `wit/duck-loader-pathfinder/` that imports only `extension-loader`
+// (no broker imports, no wasi:cli/command include) so the toy guest
+// stays scoped to what this WIT actually proves.  Phase 3+ will use
+// this `duck-tool` world when the duckdb-shell rebuild lands.
+
+package webmachine:duckdb@0.1.0;
+
+interface extension-loader {
+    /// Broker errors returned when `load` cannot produce a
+    /// `loaded-extension` resource.  Kept 1:1 with the vendored
+    /// `webmachine_duck_extensions::LoaderError` variants so the host
+    /// impl in `webmachine-runtime` can translate without inventing
+    /// new names.  Component-model `enum` cannot carry a payload; the
+    /// diagnostic strings from `LoaderError` are dropped at the WIT
+    /// boundary but preserved in host tracing.
+    enum loader-error {
+        /// `LOAD <name>` asked for an extension whose name is not in
+        /// the catalog for this cell.
+        unknown-extension,
+        /// The catalog resolved the name to a digest, but the
+        /// content store does not have the blob.
+        blob-not-cached,
+        /// Component compiled but wasmtime rejected instantiation
+        /// (link, verify_contract, resource table).
+        instantiate-failed,
+        /// Extension declares a `duckdb:extension` contract package
+        /// or MAJOR/MINOR the host does not speak.
+        contract-mismatch,
+        /// Extension callback trapped or exited during dispatch.
+        callback-trapped,
+        /// Host refused per policy — extensions_dir empty, allowlist
+        /// mismatch, per-cell quota exceeded, or the runtime was
+        /// constructed without an `extension_catalog` /
+        /// `extension_content_store` (belt-and-suspenders default).
+        policy-denied,
+    }
+
+    /// A handle to a loaded DuckDB extension.  The host owns the
+    /// backing `Component` (and, when Phase 3 lands full dispatch, a
+    /// nested `Store<InnerCtx>`).  Dropping the resource tears the
+    /// inner instance down — the WIT drop is implicit; there is no
+    /// guest-callable close method.
+    resource loaded-extension {
+        /// The name the extension registered under (the argument to
+        /// `LOAD <name>` in DuckDB).
+        name: func() -> string;
+        /// The content digest of the underlying wasm blob (audit
+        /// trail) — a `sha256:<hex>` string.  See the file-level
+        /// deviation note about `content-digest` vs `string`.
+        digest: func() -> string;
+        /// Dispatch a callback registered by the extension.  Phase 2's
+        /// host impl echoes `args` back so the guest can observe the
+        /// round-trip; Phase 3 will translate through the
+        /// `datalink-contract@2` `register-*`/`callback` interfaces on
+        /// the nested store.  Returns a serialized result payload or
+        /// a `callback-trapped` error.
+        dispatch: func(callback-name: string, args: list<u8>) -> result<list<u8>, loader-error>;
+    }
+
+    /// Guest calls this on `LOAD <name>`.  The host resolves via the
+    /// cell's extension catalog (name -> digest), fetches the blob
+    /// from the content store, verifies `duckdb:extension@2`, and
+    /// returns a resource handle.  See `loader-error` for failure
+    /// shapes.
+    load: func(name: string) -> result<loaded-extension, loader-error>;
+
+    /// Enumerate the names the loader can resolve — the catalog keys.
+    /// Used by `.tables` / diagnostics.  Returns the empty list when
+    /// no catalog is wired (policy is denied everywhere).
+    ///
+    /// Named `list-names` rather than `list` because `list` is a
+    /// reserved WIT keyword (the built-in list type constructor); a
+    /// function named `list` fails to parse.  `list-names` mirrors
+    /// the design's intent without the parser collision.
+    list-names: func() -> list<string>;
+}
+
+/// Canonical world for a DuckDB-shell-shaped cli-tool.  Phase 2 ships
+/// the loader import only; Phase 3+ adds the broker imports (see the
+/// design source for the full shape — the webauthn-broker + wasi:cli
+/// includes are deferred until the duckdb-shell rebuild moves onto
+/// this world).  The Phase 2 pathfinder uses the smaller sibling
+/// world under `wit/duck-loader-pathfinder/`; this file is the
+/// authoritative interface + design-facing world declaration.
+///
+/// The `import extension-loader;` shorthand references the local
+/// interface (same package as the world); a fully-qualified
+/// `webmachine:duckdb/extension-loader@0.1.0` would be self-
+/// referential and rejected by wit-parser.
+world duck-tool {
+    import extension-loader;
+}

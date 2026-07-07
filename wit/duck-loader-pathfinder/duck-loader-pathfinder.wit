@@ -1,0 +1,43 @@
+// duck-loader-pathfinder — throwaway world for the Phase 2
+// extension-loader end-to-end proof.
+//
+// Lives in its own subdirectory of the workspace's top-level `wit/`
+// for the same reason the `wit/pathfinder/` throwaway world does:
+// wit-parser 0.245 treats each directory as a single package, so the
+// package-declaring `wit/duck-extension-loader.wit` at top level cannot
+// also declare a runtime-consumable world in a directory that already
+// hosts several other package files.  BOTH the runtime host
+// (`wasmtime::component::bindgen!`) and the toy guest
+// (`wit_bindgen::generate!`) point at this directory so they resolve
+// types out of ONE canonical WIT tree — the
+// `webmachine-duckdb/duck-extension-loader.wit` under `deps/` is a
+// symlink to the workspace-top-level `wit/duck-extension-loader.wit`,
+// so there's no copy to drift.
+//
+// Deliberately NOT `world duck-tool` (that world is the canonical
+// design shape in `wit/duck-extension-loader.wit`, and imports the
+// webauthn broker + wasi:cli/command include, both out of scope for
+// this Phase 2 loader-only proof).  This world imports ONLY
+// extension-loader so the pathfinder toy guest stays scoped to what
+// the loader host impl actually delivers.  When Phase 3 wires the
+// loader into `EmbeddedBackend`, the runtime bindgen! flips to the
+// canonical `duck-tool` world in one line and this directory is
+// `git rm`'d.
+//
+// Also deliberately does NOT `include wasi:cli/command` — same
+// rationale as `wit/pathfinder/`: rustc's wasm32-wasip2 std already
+// emits the full wasi:cli import set and the wasi:cli/run.run export,
+// so an `include` here would clash with std's built-in run export in
+// wit-bindgen's generated `impl Guest for wasi::cli::run` scaffolding.
+
+// This package name is deliberately distinct from `webmachine:duckdb`
+// (which owns the extension-loader interface): our world lives in
+// `webmachine:runtime` and imports the interface across the package
+// boundary via `import webmachine:duckdb/extension-loader@0.1.0`.
+// A shorthand `import extension-loader;` would try to resolve inside
+// this world's own package and produce "package depends on itself".
+package webmachine:runtime@0.1.0;
+
+world duck-loader-pathfinder {
+    import webmachine:duckdb/extension-loader@0.1.0;
+}
