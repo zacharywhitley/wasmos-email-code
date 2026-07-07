@@ -51,12 +51,8 @@ fn run() -> Result<()> {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=../../wit/pathfinder/pathfinder.wit");
     println!("cargo::rerun-if-changed=../../wit/webauthn-broker.wit");
-    println!("cargo::rerun-if-changed=../../wit/duck-loader-pathfinder/duck-loader-pathfinder.wit");
-    println!("cargo::rerun-if-changed=../../wit/duck-extension-loader.wit");
     println!("cargo::rerun-if-changed=../examples/webauthn-hello-broker/Cargo.toml");
     println!("cargo::rerun-if-changed=../examples/webauthn-hello-broker/src/main.rs");
-    println!("cargo::rerun-if-changed=../examples/duck-loader-hello/Cargo.toml");
-    println!("cargo::rerun-if-changed=../examples/duck-loader-hello/src/main.rs");
 
     // Path to the outer cargo binary (this build.rs is running under
     // cargo, so CARGO is always set).
@@ -92,11 +88,6 @@ fn run() -> Result<()> {
     // `<workspace>/target/build-guest/`.
     let target_dir = workspace_root.join("target").join("build-guest");
 
-    // Both toy guests are built by a single `cargo build -p ... -p ...`
-    // — a single cargo invocation resolves the workspace deps once
-    // and shares crate compilations across the two guests.  Doubling
-    // up as a per-guest loop would work but re-locks and re-resolves
-    // for no gain.
     let status = Command::new(&cargo)
         .arg("build")
         .arg("--release")
@@ -104,8 +95,6 @@ fn run() -> Result<()> {
         .arg("wasm32-wasip2")
         .arg("-p")
         .arg("webauthn-hello-broker")
-        .arg("-p")
-        .arg("duck-loader-hello")
         .arg("--target-dir")
         .arg(&target_dir)
         // Manifest-path pin so the inner invocation doesn't
@@ -124,10 +113,7 @@ fn run() -> Result<()> {
         .env_remove("RUSTC_WRAPPER")
         .env_remove("CARGO_BUILD_TARGET")
         .status()
-        .context(
-            "spawn `cargo build --target wasm32-wasip2 -p webauthn-hello-broker \
-             -p duck-loader-hello`",
-        )?;
+        .context("spawn `cargo build --target wasm32-wasip2 -p webauthn-hello-broker`")?;
 
     if !status.success() {
         // Common failure: `rustup target add wasm32-wasip2` missing.
@@ -149,38 +135,24 @@ fn run() -> Result<()> {
 
     // `[[bin]]` targets keep the dashed name; only libs get the
     // `-` -> `_` munge.
-    let webauthn_wasm = target_dir
+    let wasm_path = target_dir
         .join("wasm32-wasip2")
         .join("release")
         .join("webauthn-hello-broker.wasm");
-    if !webauthn_wasm.exists() {
+    if !wasm_path.exists() {
         bail!(
             "inner cargo build reported success but {} does not exist",
-            webauthn_wasm.display()
-        );
-    }
-    let duck_loader_wasm = target_dir
-        .join("wasm32-wasip2")
-        .join("release")
-        .join("duck-loader-hello.wasm");
-    if !duck_loader_wasm.exists() {
-        bail!(
-            "inner cargo build reported success but {} does not exist",
-            duck_loader_wasm.display()
+            wasm_path.display()
         );
     }
 
-    // Export the absolute paths so `include_bytes!(env!(...))`
-    // picks them up at test-compile time.  `cargo::rustc-env` is
-    // scoped to the crate whose build.rs emits it — the test binary
-    // sees this, downstream crates don't.
+    // Export the absolute path so `include_bytes!(env!(...))` picks
+    // it up at test-compile time.  `cargo::rustc-env` is scoped to
+    // the crate whose build.rs emits it — the test binary sees this,
+    // downstream crates don't.
     println!(
         "cargo::rustc-env=WEBAUTHN_HELLO_BROKER_WASM={}",
-        webauthn_wasm.display()
-    );
-    println!(
-        "cargo::rustc-env=DUCK_LOADER_HELLO_WASM={}",
-        duck_loader_wasm.display()
+        wasm_path.display()
     );
 
     Ok(())

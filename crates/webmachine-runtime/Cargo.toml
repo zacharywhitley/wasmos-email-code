@@ -104,12 +104,6 @@ async-trait = "0.1"
 # For the two-concurrent-calls test that spawns clones of the
 # generated wasm bytes.
 futures = "0.3"
-# The Phase 2 extension-loader tests need a real wasm-component blob
-# whose imports pass `verify_contract` at host-major 2.  `wat`
-# assembles a valid `(component (import "duckdb:extension/runtime
-# @2.0.0" ...))` component from a text literal — cheaper than
-# building a full component with cargo-component + a WIT toolchain.
-wat = "1"
 
 [build-dependencies]
 # `build.rs` shells out to `cargo build --target wasm32-wasip2 -p

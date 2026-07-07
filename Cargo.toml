@@ -28,10 +28,6 @@ members = [
     # so an unrelated future example crate can't be silently pulled into
     # the workspace build.
     "crates/examples/webauthn-hello-broker",
-    # Phase 4 Option B Phase 2 pathfinder toy guest — proves the
-    # embedded runtime's extension-loader host impl carries a
-    # resource handle end to end.
-    "crates/examples/duck-loader-hello",
 ]
 
 [workspace.package]
