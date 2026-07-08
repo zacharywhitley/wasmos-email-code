@@ -110,14 +110,37 @@ use w::types::{Error, Val, ValType, Mutability};
 /// separate table so that a method needing `&mut Linker` and `&mut Store`
 /// simultaneously (e.g. linker-driven instantiation) can borrow one from each
 /// without conflicting on a single `ResourceTable`.
-#[derive(Default)]
+///
+/// `wasi` + `wasi_table` back a preview-2 `WasiView` impl so a guest component
+/// running directly in the outer store can import `wasi:cli/*`, `wasi:io/*`,
+/// etc. Used only when the embedder grants `caps::wasi_p2` — the fields exist
+/// but stay default-empty otherwise.
 pub struct HostState {
     table: ResourceTable,
     linker_table: ResourceTable,
+    wasi: wasmtime_wasi::WasiCtx,
+    wasi_table: ResourceTable,
 }
 
 impl HostState {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self {
+            table: ResourceTable::new(),
+            linker_table: ResourceTable::new(),
+            wasi: wasmtime_wasi::WasiCtxBuilder::new().build(),
+            wasi_table: ResourceTable::new(),
+        }
+    }
+}
+
+impl Default for HostState {
+    fn default() -> Self { Self::new() }
+}
+
+impl wasmtime_wasi::WasiView for HostState {
+    fn ctx(&mut self) -> wasmtime_wasi::WasiCtxView<'_> {
+        wasmtime_wasi::WasiCtxView { ctx: &mut self.wasi, table: &mut self.wasi_table }
+    }
 }
 
 /// Marker used to plumb `&mut HostState` through `bindgen!`'s `HasData` layer.
@@ -251,6 +274,18 @@ pub mod caps {
     /// Async-support config toggle (no-op in wasmtime 46+).
     pub fn runtime_async<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
         host::wasmtime::runtime_async::add_to_linker::<T, HostData>(l, g)
+    }
+
+    /// **NOT a `host:wasmtime` interface** — this registers upstream
+    /// `wasmtime_wasi::p2` (wasi:cli/*, wasi:filesystem/*, wasi:io/*,
+    /// wasi:sockets/*, wasi:random/*, wasi:clocks/*) on the outer component
+    /// linker so a guest component built with cargo-component / wit-bindgen
+    /// can import them and link cleanly.
+    ///
+    /// Grant only when the guest is trusted to have I/O + clocks + random +
+    /// network access — this is a substantial capability grant.
+    pub fn wasi_p2(l: &mut Linker<HostState>) -> wasmtime::Result<()> {
+        wasmtime_wasi::p2::add_to_linker_sync(l)
     }
 }
 
@@ -842,7 +877,7 @@ impl w::linker::HostLinker for HostState {
         module_name: String,
         instance: Resource<HostInstance>,
     ) -> std::result::Result<(), Error> {
-        let HostState { table, linker_table } = self;
+        let HostState { table, linker_table, .. } = self;
         let instance = *table.get(&instance).map_err(err)?;
         let linker = linker_table.get_mut(&self_).map_err(err)?;
         let s = table.get_mut(&store).map_err(err)?;
@@ -858,7 +893,7 @@ impl w::linker::HostLinker for HostState {
         name: String,
         func: Resource<HostWasmFunc>,
     ) -> std::result::Result<(), Error> {
-        let HostState { table, linker_table } = self;
+        let HostState { table, linker_table, .. } = self;
         let f = *table.get(&func).map_err(err)?;
         let linker = linker_table.get_mut(&self_).map_err(err)?;
         let s = table.get_mut(&store).map_err(err)?;
@@ -874,7 +909,7 @@ impl w::linker::HostLinker for HostState {
         name: String,
         memory: Resource<HostWasmMemory>,
     ) -> std::result::Result<(), Error> {
-        let HostState { table, linker_table } = self;
+        let HostState { table, linker_table, .. } = self;
         let m = *table.get(&memory).map_err(err)?;
         let linker = linker_table.get_mut(&self_).map_err(err)?;
         let s = table.get_mut(&store).map_err(err)?;
@@ -890,7 +925,7 @@ impl w::linker::HostLinker for HostState {
         name: String,
         table: Resource<HostWasmTable>,
     ) -> std::result::Result<(), Error> {
-        let HostState { table: tab, linker_table } = self;
+        let HostState { table: tab, linker_table, .. } = self;
         let t = *tab.get(&table).map_err(err)?;
         let linker = linker_table.get_mut(&self_).map_err(err)?;
         let s = tab.get_mut(&store).map_err(err)?;
@@ -906,7 +941,7 @@ impl w::linker::HostLinker for HostState {
         name: String,
         global: Resource<HostWasmGlobal>,
     ) -> std::result::Result<(), Error> {
-        let HostState { table, linker_table } = self;
+        let HostState { table, linker_table, .. } = self;
         let g = *table.get(&global).map_err(err)?;
         let linker = linker_table.get_mut(&self_).map_err(err)?;
         let s = table.get_mut(&store).map_err(err)?;
@@ -933,7 +968,7 @@ impl w::linker::HostLinker for HostState {
         store: Resource<HostStore>,
         module: Resource<HostModule>,
     ) -> std::result::Result<Resource<HostInstance>, Error> {
-        let HostState { table, linker_table } = self;
+        let HostState { table, linker_table, .. } = self;
         let module = table.get(&module).map_err(err)?.clone();
         let linker = linker_table.get(&self_).map_err(err)?;
         let s = table.get_mut(&store).map_err(err)?;
@@ -1091,7 +1126,7 @@ impl w::component::HostComponentLinker for HostState {
         store: Resource<HostStore>,
         comp: Resource<HostComponent>,
     ) -> std::result::Result<Resource<HostComponentInstance>, Error> {
-        let HostState { table, linker_table } = self;
+        let HostState { table, linker_table, .. } = self;
         let comp = table.get(&comp).map_err(err)?.clone();
         let linker = linker_table.get(&self_).map_err(err)?;
         let s = table.get_mut(&store).map_err(err)?;

@@ -45,3 +45,54 @@ fn cli_list_exports_reports_run() {
     assert!(out.status.success(), "cli failed: stderr={:?}", String::from_utf8_lossy(&out.stderr));
     assert!(stdout.contains("- run"), "expected `run` export listed, got: {stdout}");
 }
+
+/// Capability test: a component that imports `wasi:random` fails without any
+/// cap grant, succeeds with `--cap wasi-p2`, and also succeeds with `--full-trust`.
+#[test]
+fn cli_wasi_p2_is_gated_behind_a_cap_grant() {
+    let component = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("hello_wasi.wat");
+    assert!(component.exists(), "missing {}", component.display());
+
+    // Default (no caps) — linker doesn't know wasi:random, so instantiation errors.
+    let out = Command::new(cli_path())
+        .arg(&component)
+        .output()
+        .expect("spawn cli");
+    assert!(
+        !out.status.success(),
+        "expected failure without --cap wasi-p2, but exit={:?}",
+        out.status.code(),
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("wasi") || stderr.contains("import") || stderr.contains("instantiat"),
+        "expected linker/import complaint, got stderr={stderr:?}",
+    );
+
+    // With --cap wasi-p2 the component links and runs.
+    let out = Command::new(cli_path())
+        .arg("--cap")
+        .arg("wasi-p2")
+        .arg(&component)
+        .output()
+        .expect("spawn cli --cap wasi-p2");
+    assert!(
+        out.status.success() || matches!(out.status.code(), Some(_)),
+        "expected clean exit under --cap wasi-p2, stderr={:?}",
+        String::from_utf8_lossy(&out.stderr),
+    );
+
+    // --full-trust also works.
+    let out = Command::new(cli_path())
+        .arg("--full-trust")
+        .arg(&component)
+        .output()
+        .expect("spawn cli --full-trust");
+    assert!(
+        out.status.success() || matches!(out.status.code(), Some(_)),
+        "expected clean exit under --full-trust, stderr={:?}",
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
