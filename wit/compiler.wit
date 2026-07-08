@@ -1,4 +1,4 @@
-package host:wasmtime;
+package host:wasmtime@0.1.0;
 
 /// Extra compiler / code-generation settings on an `engine-config`, beyond
 /// the wasm-feature toggles already exposed in the `config` interface.

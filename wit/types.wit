@@ -1,4 +1,4 @@
-package host:wasmtime;
+package host:wasmtime@0.1.0;
 
 /// Core value types and errors used across the runtime interfaces.
 interface types {

@@ -1,4 +1,4 @@
-package host:wasmtime;
+package host:wasmtime@0.1.0;
 
 /// Instantiated modules and the runtime values they export.
 interface instance {
