@@ -29,7 +29,6 @@ use w::compiler::{Host as CompilerHost, RegallocAlgorithm};
 use w::profiling::{Host as ProfilingHost, ProfilingStrategy};
 use w::debug::{BacktraceDetails, Host as DebugHost};
 use w::gc::{Collector, Host as GcHost};
-use w::runtime_async::Host as RuntimeAsyncHost;
 use w::threads::HostSharedMemory;
 
 /// Borrow-copy of an owned `Resource<T>`. Safe because we drive impls
@@ -572,11 +571,11 @@ fn phase3_6_debug_setters_dont_break_the_backtrace() {
     assert!(!bt.is_empty(), "no frames captured despite wasm-backtrace enabled");
 }
 
-/// Phase 3.7: gc / runtime-async / threads stubs.
+/// Phase 3.7: gc / threads stubs.
 ///
 /// GC config setters are real and must not break engine construction with
-/// GC + function-references + copying collector all on. Runtime-async's
-/// set-async-support is a no-op. Shared-memory.open returns an error.
+/// GC + function-references + copying collector all on. Shared-memory.open
+/// returns an error.
 #[test]
 fn phase3_7_stubs_behave_as_advertised() {
     let outer_engine = Engine::default();
@@ -589,9 +588,6 @@ fn phase3_7_stubs_behave_as_advertised() {
     <HostState as GcHost>::set_wasm_function_references(s, b(&cfg), true);
     <HostState as GcHost>::set_wasm_gc(s, b(&cfg), true);
     <HostState as GcHost>::set_collector(s, b(&cfg), Collector::Copying);
-
-    // runtime-async — no-op that mustn't panic.
-    <HostState as RuntimeAsyncHost>::set_async_support(s, b(&cfg), true);
 
     let engine = <HostState as HostEngine>::from_config(s, cfg).expect("engine builds with gc+funcrefs on");
 

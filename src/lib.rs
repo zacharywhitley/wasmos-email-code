@@ -316,10 +316,6 @@ pub mod caps {
     pub fn threads<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
         host::wasmtime::threads::add_to_linker::<T, HostData>(l, g)
     }
-    /// Async-support config toggle (no-op in wasmtime 46+).
-    pub fn runtime_async<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
-        host::wasmtime::runtime_async::add_to_linker::<T, HostData>(l, g)
-    }
 
     /// **NOT a `host:wasmtime` interface** — this registers upstream
     /// `wasmtime_wasi::p2` (wasi:cli/*, wasi:filesystem/*, wasi:io/*,
@@ -1499,7 +1495,7 @@ impl w::profiling::Host for HostState {
 }
 
 // ---------------------------------------------------------------------------
-// Phase-3.7 stubs: gc / threads / runtime-async
+// Phase-3.7 stubs: gc / threads
 // ---------------------------------------------------------------------------
 
 impl w::gc::Host for HostState {
@@ -1542,10 +1538,3 @@ impl w::threads::HostSharedMemory for HostState {
 }
 
 impl w::threads::Host for HostState {}
-
-impl w::runtime_async::Host for HostState {
-    fn set_async_support(&mut self, _cfg: Resource<HostEngineConfig>, _enable: bool) {
-        // Kept in the WIT for API stability; wasmtime::Config::async_support
-        // is deprecated as of 46 — async is always available so we no-op.
-    }
-}

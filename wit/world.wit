@@ -20,5 +20,4 @@ world runtime-host {
     import debug;
     import gc;
     import threads;
-    import runtime-async;
 }
