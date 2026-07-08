@@ -27,6 +27,7 @@ use w::cache::{Host as CacheHost, HostCache};
 use w::logging::{Host as LoggingHost, LogLevel};
 use w::compiler::{Host as CompilerHost, RegallocAlgorithm};
 use w::profiling::{Host as ProfilingHost, ProfilingStrategy};
+use w::debug::{BacktraceDetails, Host as DebugHost};
 
 /// Borrow-copy of an owned `Resource<T>`. Safe because we drive impls
 /// directly from Rust; the resource-table only frees on explicit `drop`.
@@ -534,5 +535,35 @@ fn phase3_5_profiling_setter_accepts_all_strategies() {
     let _m = <HostState as HostModule>::from_wat(
         s, engine, r#"(module (func (export "z")))"#.to_string(),
     ).expect("compile");
+}
+
+/// Phase 3.6: the debug-info config setters all take effect and the engine
+/// still builds. A round-trip through the divide-by-zero trap surface should
+/// still produce a backtrace with a nonzero frame count (proving
+/// wasm-backtrace stayed enabled).
+#[test]
+fn phase3_6_debug_setters_dont_break_the_backtrace() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let cfg = <HostState as HostEngineConfig>::new(s);
+    <HostState as DebugHost>::set_generate_address_map(s, b(&cfg), true);
+    <HostState as DebugHost>::set_wasm_backtrace(s, b(&cfg), true);
+    <HostState as DebugHost>::set_wasm_backtrace_details(s, b(&cfg), BacktraceDetails::Enable);
+    <HostState as DebugHost>::set_wasm_backtrace_max_frames(s, b(&cfg), 32);
+
+    let engine = <HostState as HostEngine>::from_config(s, cfg).expect("from_config");
+    let store = <HostState as HostStore>::new(s, b(&engine));
+    let m = <HostState as HostModule>::from_wat(
+        s, engine,
+        r#"(module (func $bomb (export "bomb") (result i32) i32.const 1 i32.const 0 i32.div_s))"#.into(),
+    ).expect("compile");
+    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m).expect("i");
+    let f = <HostState as HostInstance>::get_func(s, inst, b(&store), "bomb".into())
+        .expect("no bomb");
+    let err = <HostState as HostWasmFunc>::call(s, f, store, vec![]).expect_err("bomb didn't trap");
+    let bt = err.wasm_backtrace.as_ref().expect("backtrace missing");
+    assert!(!bt.is_empty(), "no frames captured despite wasm-backtrace enabled");
 }
 

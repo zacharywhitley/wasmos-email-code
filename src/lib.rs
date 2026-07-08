@@ -1115,6 +1115,40 @@ impl w::compiler::Host for HostState {
 // Profiling
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Debug info
+// ---------------------------------------------------------------------------
+
+impl w::debug::Host for HostState {
+    fn set_generate_address_map(&mut self, cfg: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&cfg) { c.generate_address_map(enable); }
+    }
+    fn set_wasm_backtrace(&mut self, cfg: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&cfg) {
+            #[allow(deprecated)]
+            c.wasm_backtrace(enable);
+        }
+    }
+    fn set_wasm_backtrace_details(
+        &mut self,
+        cfg: Resource<HostEngineConfig>,
+        details: w::debug::BacktraceDetails,
+    ) {
+        let d = match details {
+            w::debug::BacktraceDetails::Enable      => wasmtime::WasmBacktraceDetails::Enable,
+            w::debug::BacktraceDetails::Disable     => wasmtime::WasmBacktraceDetails::Disable,
+            w::debug::BacktraceDetails::Environment => wasmtime::WasmBacktraceDetails::Environment,
+        };
+        if let Ok(c) = self.table.get_mut(&cfg) { c.wasm_backtrace_details(d); }
+    }
+    fn set_wasm_backtrace_max_frames(&mut self, cfg: Resource<HostEngineConfig>, limit: u32) {
+        if let Ok(c) = self.table.get_mut(&cfg) {
+            let l = std::num::NonZeroUsize::new(limit as usize);
+            c.wasm_backtrace_max_frames(l);
+        }
+    }
+}
+
 impl w::profiling::Host for HostState {
     fn set_strategy(&mut self, cfg: Resource<HostEngineConfig>, strategy: w::profiling::ProfilingStrategy) {
         let s = match strategy {

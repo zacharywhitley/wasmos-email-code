@@ -1,0 +1,30 @@
+package host:wasmtime;
+
+/// Debug-info config knobs affecting what shows up in backtraces and how
+/// generated code maps back to wasm source.
+interface debug {
+    use config.{engine-config};
+
+    /// How to decide whether wasmtime parses wasm debug info for backtraces.
+    enum backtrace-details {
+        /// Always parse debug info.
+        enable,
+        /// Never parse debug info.
+        disable,
+        /// Parse when the `WASMTIME_BACKTRACE_DETAILS` environment variable is set.
+        environment,
+    }
+
+    /// Emit line-number mappings for generated code (drives address-to-source
+    /// resolution in backtraces).
+    set-generate-address-map: func(cfg: borrow<engine-config>, enable: bool);
+
+    /// Enable collection of wasm backtraces on trap.
+    set-wasm-backtrace: func(cfg: borrow<engine-config>, enable: bool);
+
+    /// Whether wasm backtraces should include file/module debug details.
+    set-wasm-backtrace-details: func(cfg: borrow<engine-config>, details: backtrace-details);
+
+    /// Cap the number of frames captured per backtrace. 0 removes the cap.
+    set-wasm-backtrace-max-frames: func(cfg: borrow<engine-config>, limit: u32);
+}
