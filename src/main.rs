@@ -183,9 +183,15 @@ fn main() -> Result<()> {
 
     let n_results = ty.results().len();
     let mut results = vec![Val::Bool(false); n_results];
-    run.call(&mut store, &[], &mut results)
-        .map_err(anyhow::Error::from)
-        .context("calling `run`")?;
+    if let Err(e) = run.call(&mut store, &[], &mut results) {
+        // A component calling wasi:cli/exit.exit(N) surfaces as an
+        // I32Exit downcast on the returned wasmtime::Error. Treat it as
+        // the guest's declared exit code, not a runtime failure.
+        if let Some(exit) = e.downcast_ref::<wasmtime_wasi::I32Exit>() {
+            std::process::exit(exit.0);
+        }
+        return Err(anyhow::Error::from(e).context("calling `run`"));
+    }
 
     match &results[..] {
         [] => {
