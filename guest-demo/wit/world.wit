@@ -9,6 +9,7 @@ world compile-and-run {
     import host:wasmtime/engine@0.2.0;
     import host:wasmtime/store@0.2.0;
     import host:wasmtime/module@0.2.0;
+    import host:wasmtime/module-wat@0.2.0;
     import host:wasmtime/instance@0.2.0;
 
     /// Runs the demo. Returns the value the nested wasm function computed

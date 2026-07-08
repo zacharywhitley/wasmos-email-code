@@ -9,6 +9,8 @@ world runtime-host {
     import engine;
     import store;
     import module;
+    import module-compile;
+    import module-wat;
     import instance;
     import linker;
     import wasi;

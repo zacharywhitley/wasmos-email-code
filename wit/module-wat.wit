@@ -1,0 +1,13 @@
+package host:wasmtime@0.2.0;
+
+/// Compile a wasm module from WAT text. Splitting this out from
+/// `module-compile` lets a paranoid embedder grant WAT compilation without
+/// exposing raw-binary compilation — the WAT parser (`wat` crate) is a
+/// smaller attack surface than the general binary decoder.
+interface module-wat {
+    use engine.{engine};
+    use module.{module};
+    use types.{error};
+
+    from-wat: func(engine: borrow<engine>, wat: string) -> result<module, error>;
+}

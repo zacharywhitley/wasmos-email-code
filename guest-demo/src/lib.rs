@@ -10,6 +10,7 @@ use bindings::Guest;
 use bindings::host::wasmtime::engine::Engine;
 use bindings::host::wasmtime::instance::Instance;
 use bindings::host::wasmtime::module::Module;
+use bindings::host::wasmtime::module_wat;
 use bindings::host::wasmtime::store::Store;
 use bindings::host::wasmtime::types::Val;
 
@@ -28,7 +29,7 @@ impl Guest for Component {
                     i32.add))
         "#;
 
-        let module = Module::from_wat(&engine, wat)
+        let module: Module = module_wat::from_wat(&engine, wat)
             .expect("host:wasmtime should compile a valid WAT module");
         let instance = Instance::instantiate(&store, &module)
             .expect("nested module has no imports so instantiation must succeed");

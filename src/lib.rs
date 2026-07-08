@@ -214,6 +214,10 @@ pub fn add_to_linker<T: Send + 'static>(
     caps::engine(linker, getter)?;
     caps::store(linker, getter)?;
     caps::module(linker, getter)?;
+    // module_wat is in the bootstrap because "compile and run" is the whole
+    // point; the WAT surface is the smaller attack surface than raw binary.
+    // module_compile (raw wasm binary) stays opt-in.
+    caps::module_wat(linker, getter)?;
     caps::instance(linker, getter)?;
     caps::linker(linker, getter)?;
     Ok(())
@@ -265,9 +269,21 @@ pub mod caps {
     pub fn store<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
         host::wasmtime::store::add_to_linker::<T, HostData>(l, g)
     }
-    /// Module compilation and introspection.
+    /// Module resource + safe introspection (imports / exports / serialize).
+    /// Does NOT include compile-from-binary or compile-from-WAT — those are
+    /// separate caps below.
     pub fn module<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
         host::wasmtime::module::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Compile a module from raw wasm bytes, or validate them without
+    /// compiling. Feeds attacker-controlled input to the wasmtime compiler
+    /// — grant only when the guest is trusted with that surface.
+    pub fn module_compile<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::module_compile::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Compile a module from WAT text (smaller attack surface than raw binary).
+    pub fn module_wat<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::module_wat::add_to_linker::<T, HostData>(l, g)
     }
     /// Instance + wasm-func/memory/table/global.
     pub fn instance<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
@@ -629,35 +645,6 @@ impl w::store::HostStore for HostState {
 impl w::store::Host for HostState {}
 
 impl w::module::HostModule for HostState {
-    fn from_binary(
-        &mut self,
-        engine: Resource<HostEngine>,
-        bytes: Vec<u8>,
-    ) -> std::result::Result<Resource<HostModule>, Error> {
-        let engine = self.table.get(&engine).map_err(err)?.clone();
-        let module = wasmtime::Module::from_binary(&engine, &bytes).map_err(err)?;
-        self.table.push(module).map_err(err)
-    }
-
-    fn from_wat(
-        &mut self,
-        engine: Resource<HostEngine>,
-        wat: String,
-    ) -> std::result::Result<Resource<HostModule>, Error> {
-        let engine = self.table.get(&engine).map_err(err)?.clone();
-        let module = wasmtime::Module::new(&engine, wat.as_bytes()).map_err(err)?;
-        self.table.push(module).map_err(err)
-    }
-
-    fn validate(
-        &mut self,
-        engine: Resource<HostEngine>,
-        bytes: Vec<u8>,
-    ) -> std::result::Result<(), Error> {
-        let engine = self.table.get(&engine).map_err(err)?.clone();
-        wasmtime::Module::validate(&engine, &bytes).map_err(err)
-    }
-
     fn imports(&mut self, self_: Resource<HostModule>) -> Vec<w::module::ImportType> {
         let module = match self.table.get(&self_) { Ok(m) => m.clone(), Err(_) => return vec![] };
         module.imports().map(|i| w::module::ImportType {
@@ -686,6 +673,44 @@ impl w::module::HostModule for HostState {
 }
 
 impl w::module::Host for HostState {}
+
+// module.wit historically exposed from-binary / from-wat / validate as
+// static methods on the module resource. Phase 7.1 moved them to sibling
+// interfaces so an embedder can grant each independently (see the
+// caps::module_compile and caps::module_wat helpers).
+
+impl w::module_compile::Host for HostState {
+    fn from_binary(
+        &mut self,
+        engine: Resource<HostEngine>,
+        bytes: Vec<u8>,
+    ) -> std::result::Result<Resource<HostModule>, Error> {
+        let engine = self.table.get(&engine).map_err(err)?.clone();
+        let module = wasmtime::Module::from_binary(&engine, &bytes).map_err(err)?;
+        self.table.push(module).map_err(err)
+    }
+
+    fn validate(
+        &mut self,
+        engine: Resource<HostEngine>,
+        bytes: Vec<u8>,
+    ) -> std::result::Result<(), Error> {
+        let engine = self.table.get(&engine).map_err(err)?.clone();
+        wasmtime::Module::validate(&engine, &bytes).map_err(err)
+    }
+}
+
+impl w::module_wat::Host for HostState {
+    fn from_wat(
+        &mut self,
+        engine: Resource<HostEngine>,
+        wat: String,
+    ) -> std::result::Result<Resource<HostModule>, Error> {
+        let engine = self.table.get(&engine).map_err(err)?.clone();
+        let module = wasmtime::Module::new(&engine, wat.as_bytes()).map_err(err)?;
+        self.table.push(module).map_err(err)
+    }
+}
 
 fn extern_type_to_wit(t: &wasmtime::ExternType) -> w::module::ExternType {
     use w::module::*;

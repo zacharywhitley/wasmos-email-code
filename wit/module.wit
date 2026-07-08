@@ -1,6 +1,9 @@
 package host:wasmtime@0.2.0;
 
-/// WebAssembly module compilation & introspection.
+/// A compiled wasm module and its safe introspection API. Constructors live
+/// on the sibling `module-compile` and `module-wat` interfaces so an
+/// embedder can grant introspection without granting the ability to compile
+/// (which stresses the wasmtime compiler on attacker-controlled input).
 interface module {
     use engine.{engine};
     use types.{error, val-type};
@@ -48,15 +51,6 @@ interface module {
     }
 
     resource module {
-        /// Compile from raw wasm bytes.
-        from-binary: static func(engine: borrow<engine>, bytes: list<u8>) -> result<module, error>;
-
-        /// Compile from WAT text.
-        from-wat: static func(engine: borrow<engine>, wat: string) -> result<module, error>;
-
-        /// Validate wasm bytes without compiling.
-        validate: static func(engine: borrow<engine>, bytes: list<u8>) -> result<_, error>;
-
         imports: func() -> list<import-type>;
         exports: func() -> list<export-type>;
 

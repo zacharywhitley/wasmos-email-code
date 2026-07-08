@@ -16,6 +16,8 @@ use w::engine::HostEngine;
 use w::instance::{HostInstance, HostWasmFunc, HostWasmGlobal, HostWasmMemory};
 use w::linker::HostLinker;
 use w::module::HostModule;
+use w::module_compile::Host as ModuleCompileHost;
+use w::module_wat::Host as ModuleWatHost;
 use w::store::{HostStore, StoreLimits};
 use w::trap::TrapCode;
 use w::types::{Mutability, Val, ValType};
@@ -68,7 +70,7 @@ fn phase1_end_to_end_add_and_memory() {
                 i32.add)
             (data (i32.const 0) "hello"))
     "#;
-    let module = <HostState as HostModule>::from_wat(
+    let module = <HostState as ModuleWatHost>::from_wat(
         s, b(&engine), wat.to_string()
     ).expect("from_wat");
 
@@ -115,7 +117,7 @@ fn phase1_linker_registers_and_resolves() {
     let store = <HostState as HostStore>::new(s, b(&engine));
 
     let a_wat = r#"(module (func (export "f") (result i32) i32.const 7))"#;
-    let a_mod = <HostState as HostModule>::from_wat(s, b(&engine), a_wat.to_string()).expect("A compile");
+    let a_mod = <HostState as ModuleWatHost>::from_wat(s, b(&engine), a_wat.to_string()).expect("A compile");
     let a_inst = <HostState as HostInstance>::instantiate(s, b(&store), a_mod).expect("A instantiate");
 
     let b_wat = r#"
@@ -123,7 +125,7 @@ fn phase1_linker_registers_and_resolves() {
             (import "a" "f" (func $af (result i32)))
             (func (export "g") (result i32) call $af))
     "#;
-    let b_mod = <HostState as HostModule>::from_wat(s, b(&engine), b_wat.to_string()).expect("B compile");
+    let b_mod = <HostState as ModuleWatHost>::from_wat(s, b(&engine), b_wat.to_string()).expect("B compile");
 
     let linker = <HostState as HostLinker>::new(s, engine);
     <HostState as HostLinker>::define_instance(
@@ -158,7 +160,7 @@ fn phase2_1_introspection_reports_real_types() {
             (func (export "f") (param i32 f32) (result i64)
                 i64.const 0))
     "#;
-    let m = <HostState as HostModule>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
+    let m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
     let inst = <HostState as HostInstance>::instantiate(s, b(&store), m).expect("instantiate");
 
     let f = <HostState as HostInstance>::get_func(
@@ -195,7 +197,7 @@ fn phase2_1_linker_define_func_composes_across_modules() {
 
     // Module A: exports a function returning 100.
     let a_wat = r#"(module (func (export "hundred") (result i32) i32.const 100))"#;
-    let a_mod = <HostState as HostModule>::from_wat(s, b(&engine), a_wat.to_string()).expect("A");
+    let a_mod = <HostState as ModuleWatHost>::from_wat(s, b(&engine), a_wat.to_string()).expect("A");
     let a_inst = <HostState as HostInstance>::instantiate(s, b(&store), a_mod).expect("A i");
     let hundred = <HostState as HostInstance>::get_func(
         s, a_inst, b(&store), "hundred".to_string(),
@@ -210,7 +212,7 @@ fn phase2_1_linker_define_func_composes_across_modules() {
                 i32.const 1
                 i32.add))
     "#;
-    let b_mod = <HostState as HostModule>::from_wat(s, b(&engine), b_wat.to_string()).expect("B");
+    let b_mod = <HostState as ModuleWatHost>::from_wat(s, b(&engine), b_wat.to_string()).expect("B");
 
     let linker = <HostState as HostLinker>::new(s, engine);
     <HostState as HostLinker>::define_func(
@@ -246,7 +248,7 @@ fn phase2_2_trap_surfaces_code_and_backtrace() {
                 i32.const 0
                 i32.div_s))
     "#;
-    let m = <HostState as HostModule>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
+    let m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
     let inst = <HostState as HostInstance>::instantiate(s, b(&store), m).expect("i");
     let bomb = <HostState as HostInstance>::get_func(
         s, inst, b(&store), "bomb".to_string(),
@@ -295,7 +297,7 @@ fn phase2_3_wasi_args_reflected_after_attach() {
                 i32.const 0
                 i32.load))
     "#;
-    let m = <HostState as HostModule>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
+    let m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
     let linker = <HostState as HostLinker>::new(s, engine);
     let inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), m).expect("instantiate");
     let argc = <HostState as HostInstance>::get_func(
@@ -372,7 +374,7 @@ fn phase3_1_store_limits_reject_memory_growth() {
     });
 
     let wat = r#"(module (memory (export "mem") 1))"#;
-    let m = <HostState as HostModule>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
+    let m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
     let inst = <HostState as HostInstance>::instantiate(s, b(&store), m).expect("instantiate");
     let mem = <HostState as HostInstance>::get_memory(
         s, inst, b(&store), "mem".to_string(),
@@ -410,7 +412,7 @@ fn phase3_2_cache_records_hits_across_engines() {
     let cfg1 = <HostState as HostEngineConfig>::new(s);
     <HostState as CacheHost>::install_on_config(s, b(&cache), b(&cfg1)).expect("install 1");
     let e1 = <HostState as HostEngine>::from_config(s, cfg1).expect("engine 1");
-    let _m1 = <HostState as HostModule>::from_wat(s, e1, wat.to_string()).expect("compile 1");
+    let _m1 = <HostState as ModuleWatHost>::from_wat(s, e1, wat.to_string()).expect("compile 1");
 
     let hits_before = <HostState as HostCache>::hits(s, b(&cache));
     let misses_before = <HostState as HostCache>::misses(s, b(&cache));
@@ -419,7 +421,7 @@ fn phase3_2_cache_records_hits_across_engines() {
     let cfg2 = <HostState as HostEngineConfig>::new(s);
     <HostState as CacheHost>::install_on_config(s, b(&cache), b(&cfg2)).expect("install 2");
     let e2 = <HostState as HostEngine>::from_config(s, cfg2).expect("engine 2");
-    let _m2 = <HostState as HostModule>::from_wat(s, e2, wat.to_string()).expect("compile 2");
+    let _m2 = <HostState as ModuleWatHost>::from_wat(s, e2, wat.to_string()).expect("compile 2");
 
     let hits_after = <HostState as HostCache>::hits(s, b(&cache));
     let misses_after = <HostState as HostCache>::misses(s, cache);
@@ -506,7 +508,7 @@ fn phase3_4_compiler_setters_produce_a_working_engine() {
 
     let engine = <HostState as HostEngine>::from_config(s, cfg).expect("from_config");
 
-    let m = <HostState as HostModule>::from_wat(
+    let m = <HostState as ModuleWatHost>::from_wat(
         s, engine, r#"(module (func (export "z") (result i32) i32.const 0))"#.to_string(),
     ).expect("compile");
     let exports = <HostState as HostModule>::exports(s, m);
@@ -536,7 +538,7 @@ fn phase3_5_profiling_setter_accepts_all_strategies() {
         <HostState as ProfilingHost>::set_strategy(s, b(&cfg), strat);
     }
     let engine = <HostState as HostEngine>::from_config(s, cfg).expect("from_config");
-    let _m = <HostState as HostModule>::from_wat(
+    let _m = <HostState as ModuleWatHost>::from_wat(
         s, engine, r#"(module (func (export "z")))"#.to_string(),
     ).expect("compile");
 }
@@ -559,7 +561,7 @@ fn phase3_6_debug_setters_dont_break_the_backtrace() {
 
     let engine = <HostState as HostEngine>::from_config(s, cfg).expect("from_config");
     let store = <HostState as HostStore>::new(s, b(&engine));
-    let m = <HostState as HostModule>::from_wat(
+    let m = <HostState as ModuleWatHost>::from_wat(
         s, engine,
         r#"(module (func $bomb (export "bomb") (result i32) i32.const 1 i32.const 0 i32.div_s))"#.into(),
     ).expect("compile");
@@ -698,7 +700,7 @@ fn phase5_3_attach_to_wires_both_p1_and_p2_wasi() {
                 i32.const 0
                 i32.load))
     "#;
-    let m = <HostState as HostModule>::from_wat(s, b(&engine), core_wat.to_string()).expect("core compile");
+    let m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), core_wat.to_string()).expect("core compile");
     let linker = <HostState as HostLinker>::new(s, b(&engine));
     let core_inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), m).expect("core i");
     let argc = <HostState as HostInstance>::get_func(s, core_inst, b(&store), "argc".into())
@@ -785,7 +787,7 @@ fn phase6_2_shared_memory_crosses_stores() {
                 local.get 1
                 i32.store))
     "#;
-    let writer_m = <HostState as HostModule>::from_wat(s, b(&engine), writer_wat.into()).expect("compile writer");
+    let writer_m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), writer_wat.into()).expect("compile writer");
     let writer_inst = <HostState as HostLinker>::instantiate(s, b(&linker_a), b(&store_a), writer_m)
         .expect("instantiate writer");
     let write = <HostState as HostInstance>::get_func(s, writer_inst, b(&store_a), "write".into())
@@ -801,7 +803,7 @@ fn phase6_2_shared_memory_crosses_stores() {
                 local.get 0
                 i32.load))
     "#;
-    let reader_m = <HostState as HostModule>::from_wat(s, b(&engine), reader_wat.into()).expect("compile reader");
+    let reader_m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), reader_wat.into()).expect("compile reader");
     let reader_inst = <HostState as HostLinker>::instantiate(s, b(&linker_b), b(&store_b), reader_m)
         .expect("instantiate reader");
     let read = <HostState as HostInstance>::get_func(s, reader_inst, b(&store_b), "read".into())
@@ -812,6 +814,38 @@ fn phase6_2_shared_memory_crosses_stores() {
         [Val::VI32(v)] => assert_eq!(*v, 0x1234, "reader saw {v:#x}, expected 0x1234"),
         other => panic!("expected [i32], got {other:?}"),
     }
+}
+
+/// Phase 7.1: module-compile (raw wasm binary + validate) and module-wat
+/// (WAT text) are separate WIT interfaces, so an embedder can grant one
+/// without the other. Both round-trip a compile through the impl.
+#[test]
+fn phase7_1_module_compile_and_module_wat_work_independently() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let engine = <HostState as HostEngine>::new(s);
+
+    let wat = r#"(module (func (export "f") (result i32) i32.const 3))"#;
+
+    // module-wat compiles from text.
+    let via_wat = <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string())
+        .expect("module-wat should compile");
+    let _ = via_wat; // just proving the call path works
+
+    // Round-trip the WAT through wat::parse_str so we have raw binary bytes
+    // (matching what a real guest would receive from a network / disk).
+    let bin = wat::parse_str(wat).expect("wat -> bin");
+
+    // module-compile validates the binary...
+    <HostState as ModuleCompileHost>::validate(s, b(&engine), bin.clone())
+        .expect("module-compile should validate a well-formed binary");
+
+    // ...and compiles it.
+    let via_bin = <HostState as ModuleCompileHost>::from_binary(s, b(&engine), bin)
+        .expect("module-compile should compile a well-formed binary");
+    let _ = via_bin;
 }
 
 /// Phase 5.4: monomorphic list variants exist on ComponentVal and the

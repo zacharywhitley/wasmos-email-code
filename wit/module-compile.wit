@@ -1,0 +1,19 @@
+package host:wasmtime@0.2.0;
+
+/// Compile a wasm module from raw binary bytes, or validate them without
+/// compiling. Both entry points feed attacker-controlled input directly to
+/// the wasmtime compiler — grant only when the guest is trusted with the
+/// full compile surface.
+///
+/// A guest that only needs to run WAT-authored modules should be granted
+/// `module-wat` instead; a guest that only needs to introspect an already-
+/// compiled `module` needs neither and just receives the resource.
+interface module-compile {
+    use engine.{engine};
+    use module.{module};
+    use types.{error};
+
+    from-binary: func(engine: borrow<engine>, bytes: list<u8>) -> result<module, error>;
+
+    validate: func(engine: borrow<engine>, bytes: list<u8>) -> result<_, error>;
+}
