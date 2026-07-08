@@ -13,14 +13,16 @@ use wasmtime_wit_impl::{add_to_linker, add_all_to_linker, caps, HostState};
 use wasmtime_wit_impl::host::wasmtime as w;
 use w::config::HostEngineConfig;
 use w::engine::HostEngine;
-use w::instance::{HostInstance, HostWasmFunc, HostWasmGlobal, HostWasmMemory};
+use w::instance::{HostInstance, HostWasmGlobal, HostWasmMemory};
+use w::refs::HostWasmFunc;
 use w::linker::HostLinker;
 use w::module::HostModule;
 use w::module_compile::Host as ModuleCompileHost;
 use w::module_wat::Host as ModuleWatHost;
 use w::store::{HostStore, StoreLimits};
 use w::trap::TrapCode;
-use w::types::{Mutability, Val, ValType};
+use w::types::{Mutability, ValType};
+use w::refs::Val;
 use w::wasi::HostWasiCtxBuilder;
 use w::component::{
     ComponentVal, HostComponent, HostComponentFunc, HostComponentInstance, HostComponentLinker,
@@ -1119,6 +1121,51 @@ fn phase9_1_array_ref_alloc_get_set_and_len() {
     match <HostState as HostArrayRef>::get(s, arr, store, 2).expect("get after set") {
         Val::VI32(x) => assert_eq!(x, 100),
         other => panic!("index 2 after set: expected i32(100), got {other:?}"),
+    }
+}
+
+/// Phase 10.1: struct-ref upcast to any-ref, downcast back, verify round-trip.
+/// Proves the typed-refs plumbing works — the anyref carries a real
+/// wasmtime handle across the guest-facing boundary.
+#[test]
+fn phase10_1_struct_upcast_to_anyref_and_downcast() {
+    use w::gc_heap::{FieldStorage, FieldTypeDescriptor, HostStructRef};
+
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let cfg = <HostState as HostEngineConfig>::new(s);
+    <HostState as HostEngineConfig>::set_wasm_reference_types(s, b(&cfg), true);
+    <HostState as GcHost>::set_wasm_function_references(s, b(&cfg), true);
+    <HostState as GcHost>::set_wasm_gc(s, b(&cfg), true);
+    let engine = <HostState as HostEngine>::from_config(s, cfg).expect("engine");
+    let store = <HostState as HostStore>::new(s, b(&engine));
+
+    let fields = vec![
+        FieldTypeDescriptor {
+            mutability: Mutability::Mutable,
+            storage: FieldStorage::StValType(ValType::I32),
+        },
+    ];
+    let ty = <HostState as HostStructType>::create(s, b(&engine), fields).expect("struct-type");
+    let pre = <HostState as HostStructRefPre>::create(s, b(&store), b(&ty)).expect("pre");
+    let sr = <HostState as HostStructRef>::alloc(s, b(&store), b(&pre), vec![Val::VI32(42)])
+        .expect("alloc");
+
+    // Upcast to anyref.
+    let ar = <HostState as HostStructRef>::to_anyref(s, b(&sr), b(&store))
+        .expect("upcast");
+
+    // Downcast back to struct-ref.
+    let sr2 = <HostState as HostStructRef>::try_from_anyref(s, b(&store), b(&ar))
+        .expect("downcast")
+        .expect("downcast some");
+
+    // The downcast should point at the same underlying struct — verify field 0.
+    match <HostState as HostStructRef>::get_field(s, sr2, store, 0).expect("get field") {
+        Val::VI32(x) => assert_eq!(x, 42),
+        other => panic!("expected i32(42), got {other:?}"),
     }
 }
 

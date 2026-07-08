@@ -5,7 +5,8 @@ interface linker {
     use engine.{engine};
     use store.{store};
     use module.{module};
-    use instance.{instance, wasm-func, wasm-memory, wasm-table, wasm-global};
+    use instance.{instance, wasm-memory, wasm-table, wasm-global};
+    use refs.{wasm-func};
     use threads.{shared-memory};
     use types.{error};
 

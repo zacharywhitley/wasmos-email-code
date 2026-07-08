@@ -108,6 +108,8 @@ pub type HostStructRef = wasmtime::OwnedRooted<wasmtime::StructRef>;
 pub type HostArrayType = wasmtime::ArrayType;
 pub type HostArrayRefPre = wasmtime::ArrayRefPre;
 pub type HostArrayRef = wasmtime::OwnedRooted<wasmtime::ArrayRef>;
+pub type HostExternRef = wasmtime::OwnedRooted<wasmtime::ExternRef>;
+pub type HostAnyRef = wasmtime::OwnedRooted<wasmtime::AnyRef>;
 
 wasmtime::component::bindgen!({
     path: "wit",
@@ -118,7 +120,9 @@ wasmtime::component::bindgen!({
         "host:wasmtime/store.store": HostStore,
         "host:wasmtime/module.module": HostModule,
         "host:wasmtime/instance.instance": HostInstance,
-        "host:wasmtime/instance.wasm-func": HostWasmFunc,
+        "host:wasmtime/refs.wasm-func": HostWasmFunc,
+        "host:wasmtime/refs.extern-ref": HostExternRef,
+        "host:wasmtime/refs.any-ref": HostAnyRef,
         "host:wasmtime/instance.wasm-memory": HostWasmMemory,
         "host:wasmtime/instance.wasm-table": HostWasmTable,
         "host:wasmtime/instance.wasm-global": HostWasmGlobal,
@@ -141,7 +145,8 @@ wasmtime::component::bindgen!({
 
 use host::wasmtime as w;
 use w::trap::{BacktraceFrame, TrapCode};
-use w::types::{Error, Val, ValType, Mutability};
+use w::types::{Error, ValType, Mutability};
+use w::refs::Val;
 
 /// State the outer `wasmtime::Store<HostState>` carries around.
 ///
@@ -158,10 +163,16 @@ use w::types::{Error, Val, ValType, Mutability};
 pub struct HostState {
     table: ResourceTable,
     linker_table: ResourceTable,
-    /// GC-heap resources (StructRef OwnedRooteds etc.) live here so
-    /// `gc-heap.struct-ref.get-field` can borrow the OwnedRooted immutably
-    /// AND borrow the inner Store mutably from `table` at the same time.
+    /// GC-heap resources (OwnedRooted<StructRef|ArrayRef|ExternRef|AnyRef>,
+    /// StructRefPre, ArrayRefPre) live here so a method can borrow one of
+    /// these AND grab a `&mut Store` from `stores` at the same time.
     gc_table: ResourceTable,
+    /// Guest-created wasmtime::Store<GuestStoreState> resources. Kept in
+    /// their own table so `&mut Store` and `&mut ResourceTable` (either
+    /// `table` or `gc_table`) can be held simultaneously — needed for
+    /// typed-refs `val` conversion which resolves handles from tables and
+    /// then calls `to_rooted(store)`.
+    stores: ResourceTable,
     wasi: wasmtime_wasi::WasiCtx,
     wasi_table: ResourceTable,
     /// Optional resource limits enforced on the *outer* wasmtime::Store<HostState>.
@@ -185,6 +196,7 @@ impl HostState {
             table: ResourceTable::new(),
             linker_table: ResourceTable::new(),
             gc_table: ResourceTable::new(),
+            stores: ResourceTable::new(),
             wasi: ctx,
             wasi_table: ResourceTable::new(),
             outer_limits: wasmtime::StoreLimits::default(),
@@ -235,6 +247,7 @@ pub fn add_to_linker<T: Send + 'static>(
     // point; the WAT surface is the smaller attack surface than raw binary.
     // module_compile (raw wasm binary) stays opt-in.
     caps::module_wat(linker, getter)?;
+    caps::refs(linker, getter)?;
     caps::instance(linker, getter)?;
     caps::linker(linker, getter)?;
     Ok(())
@@ -305,6 +318,11 @@ pub mod caps {
     /// Instance + wasm-func/memory/table/global.
     pub fn instance<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
         host::wasmtime::instance::add_to_linker::<T, HostData>(l, g)
+    }
+    /// wasm-func / extern-ref / any-ref resources + typed `val` variant.
+    /// Required for anything that speaks `val`.
+    pub fn refs<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::refs::add_to_linker::<T, HostData>(l, g)
     }
     /// Linker for cross-module import wiring.
     pub fn linker<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
@@ -457,8 +475,18 @@ fn wasmtime_val_type_to_wit(t: &wasmtime::ValType) -> ValType {
     }
 }
 
-fn wit_val_to_wasmtime(v: Val) -> wasmtime::Val {
-    match v {
+/// Lower a WIT `val` into a `wasmtime::Val`, resolving any resource handles
+/// (funcref / externref / anyref) through the resource tables.
+///
+/// Takes the two ResourceTables and the guest store split from HostState so
+/// callers can bring the borrows into scope structurally.
+fn wit_val_to_wasmtime(
+    v: Val,
+    table: &mut ResourceTable,
+    gc_table: &mut ResourceTable,
+    store: &mut wasmtime::Store<GuestStoreState>,
+) -> std::result::Result<wasmtime::Val, Error> {
+    Ok(match v {
         Val::VI32(x) => wasmtime::Val::I32(x),
         Val::VI64(x) => wasmtime::Val::I64(x),
         Val::VF32(x) => wasmtime::Val::F32(x.to_bits()),
@@ -471,11 +499,32 @@ fn wit_val_to_wasmtime(v: Val) -> wasmtime::Val {
         }
         Val::VFuncrefNull => wasmtime::Val::FuncRef(None),
         Val::VExternrefNull => wasmtime::Val::ExternRef(None),
-    }
+        Val::VAnyrefNull => wasmtime::Val::AnyRef(None),
+
+        Val::VFuncref(h) => {
+            let f = *table.get(&h).map_err(err)?;
+            wasmtime::Val::FuncRef(Some(f))
+        }
+        Val::VExternref(h) => {
+            let owned = gc_table.get(&h).map_err(err)?;
+            wasmtime::Val::ExternRef(Some(owned.to_rooted(&mut *store)))
+        }
+        Val::VAnyref(h) => {
+            let owned = gc_table.get(&h).map_err(err)?;
+            wasmtime::Val::AnyRef(Some(owned.to_rooted(&mut *store)))
+        }
+    })
 }
 
-fn wasmtime_val_to_wit(v: &wasmtime::Val) -> Val {
-    match v {
+/// Lift a `wasmtime::Val` into a WIT `val`, promoting funcref / externref /
+/// anyref values into fresh resource handles.
+fn wasmtime_val_to_wit(
+    v: &wasmtime::Val,
+    table: &mut ResourceTable,
+    gc_table: &mut ResourceTable,
+    store: &mut wasmtime::Store<GuestStoreState>,
+) -> std::result::Result<Val, Error> {
+    Ok(match v {
         wasmtime::Val::I32(x) => Val::VI32(*x),
         wasmtime::Val::I64(x) => Val::VI64(*x),
         wasmtime::Val::F32(bits) => Val::VF32(f32::from_bits(*bits)),
@@ -484,12 +533,27 @@ fn wasmtime_val_to_wit(v: &wasmtime::Val) -> Val {
             let bytes: [u8; 16] = u128::from(*x).to_le_bytes();
             Val::VV128(bytes.to_vec())
         }
-        wasmtime::Val::FuncRef(_) => Val::VFuncrefNull,
-        wasmtime::Val::ExternRef(_)
-        | wasmtime::Val::AnyRef(_)
-        | wasmtime::Val::ExnRef(_)
-        | wasmtime::Val::ContRef(_) => Val::VExternrefNull,
-    }
+        wasmtime::Val::FuncRef(None) => Val::VFuncrefNull,
+        wasmtime::Val::FuncRef(Some(f)) => {
+            let h = table.push(*f).map_err(err)?;
+            Val::VFuncref(h)
+        }
+        wasmtime::Val::ExternRef(None) => Val::VExternrefNull,
+        wasmtime::Val::ExternRef(Some(rooted)) => {
+            let owned = rooted.to_owned_rooted(&mut *store).map_err(err)?;
+            let h = gc_table.push(owned).map_err(err)?;
+            Val::VExternref(h)
+        }
+        wasmtime::Val::AnyRef(None) => Val::VAnyrefNull,
+        wasmtime::Val::AnyRef(Some(rooted)) => {
+            let owned = rooted.to_owned_rooted(&mut *store).map_err(err)?;
+            let h = gc_table.push(owned).map_err(err)?;
+            Val::VAnyref(h)
+        }
+        // Continuation / exception refs land in the anyref-null shape; the
+        // WIT surface doesn't yet distinguish them.
+        wasmtime::Val::ExnRef(_) | wasmtime::Val::ContRef(_) => Val::VAnyrefNull,
+    })
 }
 
 /// Convert any error convertible to `wasmtime::Error` into the WIT `error`,
@@ -635,25 +699,25 @@ impl w::store::HostStore for HostState {
         let mut store = wasmtime::Store::new(&engine, GuestStoreState::new());
         // Route resource-growth checks through this store's own limits field.
         store.limiter(|s| &mut s.limits);
-        self.table.push(store).expect("store table push")
+        self.stores.push(store).expect("store table push")
     }
 
     fn set_fuel(&mut self, self_: Resource<HostStore>, fuel: u64) -> std::result::Result<(), Error> {
-        let s = self.table.get_mut(&self_).map_err(err)?;
+        let s = self.stores.get_mut(&self_).map_err(err)?;
         s.set_fuel(fuel).map_err(err)
     }
 
     fn get_fuel(&mut self, self_: Resource<HostStore>) -> std::result::Result<u64, Error> {
-        let s = self.table.get_mut(&self_).map_err(err)?;
+        let s = self.stores.get_mut(&self_).map_err(err)?;
         s.get_fuel().map_err(err)
     }
 
     fn set_epoch_deadline(&mut self, self_: Resource<HostStore>, ticks: u64) {
-        if let Ok(s) = self.table.get_mut(&self_) { s.set_epoch_deadline(ticks); }
+        if let Ok(s) = self.stores.get_mut(&self_) { s.set_epoch_deadline(ticks); }
     }
 
     fn set_limits(&mut self, self_: Resource<HostStore>, limits: w::store::StoreLimits) {
-        let Ok(s) = self.table.get_mut(&self_) else { return };
+        let Ok(s) = self.stores.get_mut(&self_) else { return };
         let mut b = wasmtime::StoreLimitsBuilder::new();
         if let Some(v) = limits.max_memory_size { b = b.memory_size(v as usize); }
         if let Some(v) = limits.max_table_elements { b = b.table_elements(v as usize); }
@@ -664,7 +728,7 @@ impl w::store::HostStore for HostState {
     }
 
     fn drop(&mut self, rep: Resource<HostStore>) -> wasmtime::Result<()> {
-        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+        self.stores.delete(rep).map(|_| ()).map_err(wt_err)
     }
 }
 
@@ -770,14 +834,14 @@ impl w::instance::HostInstance for HostState {
         module: Resource<HostModule>,
     ) -> std::result::Result<Resource<HostInstance>, Error> {
         let module = self.table.get(&module).map_err(err)?.clone();
-        let s = self.table.get_mut(&store).map_err(err)?;
+        let s = self.stores.get_mut(&store).map_err(err)?;
         let instance = wasmtime::Instance::new(s, &module, &[]).map_err(err)?;
         self.table.push(instance).map_err(err)
     }
 
     fn export_names(&mut self, self_: Resource<HostInstance>, store: Resource<HostStore>) -> Vec<String> {
         let instance = match self.table.get(&self_) { Ok(i) => *i, Err(_) => return vec![] };
-        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return vec![] };
+        let s = match self.stores.get_mut(&store) { Ok(s) => s, Err(_) => return vec![] };
         instance.exports(s).map(|e| e.name().to_string()).collect()
     }
 
@@ -788,7 +852,7 @@ impl w::instance::HostInstance for HostState {
         name: String,
     ) -> Option<Resource<HostWasmFunc>> {
         let instance = *self.table.get(&self_).ok()?;
-        let s = self.table.get_mut(&store).ok()?;
+        let s = self.stores.get_mut(&store).ok()?;
         let f = instance.get_func(s, &name)?;
         self.table.push(f).ok()
     }
@@ -800,7 +864,7 @@ impl w::instance::HostInstance for HostState {
         name: String,
     ) -> Option<Resource<HostWasmMemory>> {
         let instance = *self.table.get(&self_).ok()?;
-        let s = self.table.get_mut(&store).ok()?;
+        let s = self.stores.get_mut(&store).ok()?;
         let m = instance.get_memory(s, &name)?;
         self.table.push(m).ok()
     }
@@ -812,7 +876,7 @@ impl w::instance::HostInstance for HostState {
         name: String,
     ) -> Option<Resource<HostWasmTable>> {
         let instance = *self.table.get(&self_).ok()?;
-        let s = self.table.get_mut(&store).ok()?;
+        let s = self.stores.get_mut(&store).ok()?;
         let t = instance.get_table(s, &name)?;
         self.table.push(t).ok()
     }
@@ -824,7 +888,7 @@ impl w::instance::HostInstance for HostState {
         name: String,
     ) -> Option<Resource<HostWasmGlobal>> {
         let instance = *self.table.get(&self_).ok()?;
-        let s = self.table.get_mut(&store).ok()?;
+        let s = self.stores.get_mut(&store).ok()?;
         let g = instance.get_global(s, &name)?;
         self.table.push(g).ok()
     }
@@ -834,14 +898,14 @@ impl w::instance::HostInstance for HostState {
     }
 }
 
-impl w::instance::HostWasmFunc for HostState {
+impl w::refs::HostWasmFunc for HostState {
     fn param_types(
         &mut self,
         self_: Resource<HostWasmFunc>,
         store: Resource<HostStore>,
     ) -> Vec<ValType> {
         let f = match self.table.get(&self_) { Ok(f) => *f, Err(_) => return vec![] };
-        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return vec![] };
+        let s = match self.stores.get_mut(&store) { Ok(s) => s, Err(_) => return vec![] };
         f.ty(&*s).params().map(|t| wasmtime_val_type_to_wit(&t)).collect()
     }
 
@@ -851,7 +915,7 @@ impl w::instance::HostWasmFunc for HostState {
         store: Resource<HostStore>,
     ) -> Vec<ValType> {
         let f = match self.table.get(&self_) { Ok(f) => *f, Err(_) => return vec![] };
-        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return vec![] };
+        let s = match self.stores.get_mut(&store) { Ok(s) => s, Err(_) => return vec![] };
         f.ty(&*s).results().map(|t| wasmtime_val_type_to_wit(&t)).collect()
     }
 
@@ -862,12 +926,20 @@ impl w::instance::HostWasmFunc for HostState {
         args: Vec<Val>,
     ) -> std::result::Result<Vec<Val>, Error> {
         let func = *self.table.get(&self_).map_err(err)?;
-        let s = self.table.get_mut(&store).map_err(err)?;
-        let wt_args: Vec<wasmtime::Val> = args.into_iter().map(wit_val_to_wasmtime).collect();
+        let HostState { table, gc_table, stores, .. } = self;
+        let s = stores.get_mut(&store).map_err(err)?;
+        let mut wt_args: Vec<wasmtime::Val> = Vec::with_capacity(args.len());
+        for a in args {
+            wt_args.push(wit_val_to_wasmtime(a, table, gc_table, &mut *s)?);
+        }
         let ty = func.ty(&*s);
         let mut results: Vec<wasmtime::Val> = ty.results().map(|t| default_val_for(&t)).collect();
-        func.call(s, &wt_args, &mut results).map_err(err)?;
-        Ok(results.iter().map(wasmtime_val_to_wit).collect())
+        func.call(&mut *s, &wt_args, &mut results).map_err(err)?;
+        let mut out = Vec::with_capacity(results.len());
+        for r in &results {
+            out.push(wasmtime_val_to_wit(r, table, gc_table, &mut *s)?);
+        }
+        Ok(out)
     }
 
     fn drop(&mut self, rep: Resource<HostWasmFunc>) -> wasmtime::Result<()> {
@@ -889,13 +961,13 @@ fn default_val_for(t: &wasmtime::ValType) -> wasmtime::Val {
 impl w::instance::HostWasmMemory for HostState {
     fn size(&mut self, self_: Resource<HostWasmMemory>, store: Resource<HostStore>) -> u64 {
         let mem = match self.table.get(&self_) { Ok(m) => *m, Err(_) => return 0 };
-        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return 0 };
+        let s = match self.stores.get_mut(&store) { Ok(s) => s, Err(_) => return 0 };
         mem.size(s)
     }
 
     fn data_size(&mut self, self_: Resource<HostWasmMemory>, store: Resource<HostStore>) -> u64 {
         let mem = match self.table.get(&self_) { Ok(m) => *m, Err(_) => return 0 };
-        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return 0 };
+        let s = match self.stores.get_mut(&store) { Ok(s) => s, Err(_) => return 0 };
         mem.data_size(s) as u64
     }
 
@@ -906,7 +978,7 @@ impl w::instance::HostWasmMemory for HostState {
         delta: u64,
     ) -> std::result::Result<u64, Error> {
         let mem = *self.table.get(&self_).map_err(err)?;
-        let s = self.table.get_mut(&store).map_err(err)?;
+        let s = self.stores.get_mut(&store).map_err(err)?;
         mem.grow(s, delta).map_err(err)
     }
 
@@ -918,7 +990,7 @@ impl w::instance::HostWasmMemory for HostState {
         length: u64,
     ) -> std::result::Result<Vec<u8>, Error> {
         let mem = *self.table.get(&self_).map_err(err)?;
-        let s = self.table.get_mut(&store).map_err(err)?;
+        let s = self.stores.get_mut(&store).map_err(err)?;
         let data = mem.data(&*s);
         let start = offset as usize;
         let end = start
@@ -938,7 +1010,7 @@ impl w::instance::HostWasmMemory for HostState {
         data: Vec<u8>,
     ) -> std::result::Result<(), Error> {
         let mem = *self.table.get(&self_).map_err(err)?;
-        let s = self.table.get_mut(&store).map_err(err)?;
+        let s = self.stores.get_mut(&store).map_err(err)?;
         mem.write(s, offset as usize, &data).map_err(err)
     }
 
@@ -954,13 +1026,13 @@ impl w::instance::HostWasmTable for HostState {
         store: Resource<HostStore>,
     ) -> ValType {
         let t = match self.table.get(&self_) { Ok(t) => *t, Err(_) => return ValType::Funcref };
-        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return ValType::Funcref };
+        let s = match self.stores.get_mut(&store) { Ok(s) => s, Err(_) => return ValType::Funcref };
         wasmtime_val_type_to_wit(&t.ty(&*s).element().clone().into())
     }
 
     fn size(&mut self, self_: Resource<HostWasmTable>, store: Resource<HostStore>) -> u64 {
         let table = match self.table.get(&self_) { Ok(t) => *t, Err(_) => return 0 };
-        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return 0 };
+        let s = match self.stores.get_mut(&store) { Ok(s) => s, Err(_) => return 0 };
         table.size(s)
     }
 
@@ -976,7 +1048,7 @@ impl w::instance::HostWasmGlobal for HostState {
         store: Resource<HostStore>,
     ) -> ValType {
         let g = match self.table.get(&self_) { Ok(g) => *g, Err(_) => return ValType::I32 };
-        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return ValType::I32 };
+        let s = match self.stores.get_mut(&store) { Ok(s) => s, Err(_) => return ValType::I32 };
         wasmtime_val_type_to_wit(g.ty(&*s).content())
     }
 
@@ -986,7 +1058,7 @@ impl w::instance::HostWasmGlobal for HostState {
         store: Resource<HostStore>,
     ) -> Mutability {
         let g = match self.table.get(&self_) { Ok(g) => *g, Err(_) => return Mutability::Immutable };
-        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return Mutability::Immutable };
+        let s = match self.stores.get_mut(&store) { Ok(s) => s, Err(_) => return Mutability::Immutable };
         match g.ty(&*s).mutability() {
             wasmtime::Mutability::Const => Mutability::Immutable,
             wasmtime::Mutability::Var => Mutability::Mutable,
@@ -995,8 +1067,10 @@ impl w::instance::HostWasmGlobal for HostState {
 
     fn get(&mut self, self_: Resource<HostWasmGlobal>, store: Resource<HostStore>) -> Val {
         let g = match self.table.get(&self_) { Ok(g) => *g, Err(_) => return Val::VI32(0) };
-        let s = match self.table.get_mut(&store) { Ok(s) => s, Err(_) => return Val::VI32(0) };
-        wasmtime_val_to_wit(&g.get(s))
+        let HostState { table, gc_table, stores, .. } = self;
+        let s = match stores.get_mut(&store) { Ok(s) => s, Err(_) => return Val::VI32(0) };
+        let raw = g.get(&mut *s);
+        wasmtime_val_to_wit(&raw, table, gc_table, &mut *s).unwrap_or(Val::VI32(0))
     }
 
     fn set(
@@ -1006,8 +1080,10 @@ impl w::instance::HostWasmGlobal for HostState {
         value: Val,
     ) -> std::result::Result<(), Error> {
         let g = *self.table.get(&self_).map_err(err)?;
-        let s = self.table.get_mut(&store).map_err(err)?;
-        g.set(s, wit_val_to_wasmtime(value)).map_err(err)
+        let HostState { table, gc_table, stores, .. } = self;
+        let s = stores.get_mut(&store).map_err(err)?;
+        let wt_val = wit_val_to_wasmtime(value, table, gc_table, &mut *s)?;
+        g.set(&mut *s, wt_val).map_err(err)
     }
 
     fn drop(&mut self, rep: Resource<HostWasmGlobal>) -> wasmtime::Result<()> {
@@ -1036,10 +1112,10 @@ impl w::linker::HostLinker for HostState {
         module_name: String,
         instance: Resource<HostInstance>,
     ) -> std::result::Result<(), Error> {
-        let HostState { table, linker_table, .. } = self;
+        let HostState { table, linker_table, stores, .. } = self;
         let instance = *table.get(&instance).map_err(err)?;
         let linker = linker_table.get_mut(&self_).map_err(err)?;
-        let s = table.get_mut(&store).map_err(err)?;
+        let s = stores.get_mut(&store).map_err(err)?;
         linker.instance(&mut *s, &module_name, instance).map_err(err)?;
         Ok(())
     }
@@ -1052,10 +1128,10 @@ impl w::linker::HostLinker for HostState {
         name: String,
         func: Resource<HostWasmFunc>,
     ) -> std::result::Result<(), Error> {
-        let HostState { table, linker_table, .. } = self;
+        let HostState { table, linker_table, stores, .. } = self;
         let f = *table.get(&func).map_err(err)?;
         let linker = linker_table.get_mut(&self_).map_err(err)?;
-        let s = table.get_mut(&store).map_err(err)?;
+        let s = stores.get_mut(&store).map_err(err)?;
         linker.define(&*s, &module, &name, f).map_err(err)?;
         Ok(())
     }
@@ -1068,10 +1144,10 @@ impl w::linker::HostLinker for HostState {
         name: String,
         memory: Resource<HostWasmMemory>,
     ) -> std::result::Result<(), Error> {
-        let HostState { table, linker_table, .. } = self;
+        let HostState { table, linker_table, stores, .. } = self;
         let m = *table.get(&memory).map_err(err)?;
         let linker = linker_table.get_mut(&self_).map_err(err)?;
-        let s = table.get_mut(&store).map_err(err)?;
+        let s = stores.get_mut(&store).map_err(err)?;
         linker.define(&*s, &module, &name, m).map_err(err)?;
         Ok(())
     }
@@ -1084,7 +1160,7 @@ impl w::linker::HostLinker for HostState {
         name: String,
         table: Resource<HostWasmTable>,
     ) -> std::result::Result<(), Error> {
-        let HostState { table: tab, linker_table, .. } = self;
+        let HostState { table: tab, linker_table, stores, .. } = self;
         let t = *tab.get(&table).map_err(err)?;
         let linker = linker_table.get_mut(&self_).map_err(err)?;
         let s = tab.get_mut(&store).map_err(err)?;
@@ -1100,12 +1176,12 @@ impl w::linker::HostLinker for HostState {
         name: String,
         memory: Resource<HostSharedMemory>,
     ) -> std::result::Result<(), Error> {
-        let HostState { table, linker_table, .. } = self;
+        let HostState { table, linker_table, stores, .. } = self;
         // SharedMemory is Clone (Arc-backed), so clone from the table and hand
         // the clone to the linker without moving the resource out.
         let sm = table.get(&memory).map_err(err)?.clone();
         let linker = linker_table.get_mut(&self_).map_err(err)?;
-        let s = table.get_mut(&store).map_err(err)?;
+        let s = stores.get_mut(&store).map_err(err)?;
         linker.define(&*s, &module, &name, sm).map_err(err)?;
         Ok(())
     }
@@ -1118,10 +1194,10 @@ impl w::linker::HostLinker for HostState {
         name: String,
         global: Resource<HostWasmGlobal>,
     ) -> std::result::Result<(), Error> {
-        let HostState { table, linker_table, .. } = self;
+        let HostState { table, linker_table, stores, .. } = self;
         let g = *table.get(&global).map_err(err)?;
         let linker = linker_table.get_mut(&self_).map_err(err)?;
-        let s = table.get_mut(&store).map_err(err)?;
+        let s = stores.get_mut(&store).map_err(err)?;
         linker.define(&*s, &module, &name, g).map_err(err)?;
         Ok(())
     }
@@ -1145,10 +1221,10 @@ impl w::linker::HostLinker for HostState {
         store: Resource<HostStore>,
         module: Resource<HostModule>,
     ) -> std::result::Result<Resource<HostInstance>, Error> {
-        let HostState { table, linker_table, .. } = self;
+        let HostState { table, linker_table, stores, .. } = self;
         let module = table.get(&module).map_err(err)?.clone();
         let linker = linker_table.get(&self_).map_err(err)?;
-        let s = table.get_mut(&store).map_err(err)?;
+        let s = stores.get_mut(&store).map_err(err)?;
         let instance = linker.instantiate(s, &module).map_err(err)?;
         table.push(instance).map_err(err)
     }
@@ -1197,7 +1273,7 @@ impl w::wasi::HostWasiCtxBuilder for HostState {
         let prefs = self.table.get(&self_).map_err(err)?;
         let p1 = prefs.to_wasmtime_builder().build_p1();
         let p2 = prefs.to_wasmtime_builder().build();
-        let s = self.table.get_mut(&store).map_err(err)?;
+        let s = self.stores.get_mut(&store).map_err(err)?;
         let data = s.data_mut();
         data.wasi = p1;
         data.wasi_p2 = p2;
@@ -1484,10 +1560,10 @@ impl w::component::HostComponentLinker for HostState {
         store: Resource<HostStore>,
         comp: Resource<HostComponent>,
     ) -> std::result::Result<Resource<HostComponentInstance>, Error> {
-        let HostState { table, linker_table, .. } = self;
+        let HostState { table, linker_table, stores, .. } = self;
         let comp = table.get(&comp).map_err(err)?.clone();
         let linker = linker_table.get(&self_).map_err(err)?;
-        let s = table.get_mut(&store).map_err(err)?;
+        let s = stores.get_mut(&store).map_err(err)?;
         let inst = linker.instantiate(s, &comp).map_err(err)?;
         table.push(inst).map_err(err)
     }
@@ -1505,7 +1581,7 @@ impl w::component::HostComponentInstance for HostState {
         name: String,
     ) -> Option<Resource<HostComponentFunc>> {
         let inst = *self.table.get(&self_).ok()?;
-        let s = self.table.get_mut(&store).ok()?;
+        let s = self.stores.get_mut(&store).ok()?;
         let f = inst.get_func(s, &name)?;
         self.table.push(f).ok()
     }
@@ -1523,7 +1599,7 @@ impl w::component::HostComponentFunc for HostState {
         args: Vec<ComponentVal>,
     ) -> std::result::Result<Vec<ComponentVal>, Error> {
         let f = *self.table.get(&self_).map_err(err)?;
-        let s = self.table.get_mut(&store).map_err(err)?;
+        let s = self.stores.get_mut(&store).map_err(err)?;
         let ty = f.ty(&*s);
         let param_count = ty.params().len();
         let result_count = ty.results().len();
@@ -1806,7 +1882,7 @@ impl w::threads::Host for HostState {}
 
 impl w::interrupt::Host for HostState {
     fn epoch_deadline_trap(&mut self, store: Resource<HostStore>) {
-        if let Ok(s) = self.table.get_mut(&store) {
+        if let Ok(s) = self.stores.get_mut(&store) {
             s.epoch_deadline_trap();
         }
     }
@@ -1816,7 +1892,7 @@ impl w::interrupt::Host for HostState {
         store: Resource<HostStore>,
         interval: Option<u64>,
     ) -> std::result::Result<(), Error> {
-        let s = self.table.get_mut(&store).map_err(err)?;
+        let s = self.stores.get_mut(&store).map_err(err)?;
         s.fuel_async_yield_interval(interval).map_err(err)
     }
 }
@@ -1881,7 +1957,7 @@ impl w::gc_heap::HostStructRefPre for HostState {
         ty: Resource<HostStructType>,
     ) -> std::result::Result<Resource<HostStructRefPre>, Error> {
         let ty_cloned = self.table.get(&ty).map_err(err)?.clone();
-        let s = self.table.get_mut(&store).map_err(err)?;
+        let s = self.stores.get_mut(&store).map_err(err)?;
         let pre = wasmtime::StructRefPre::new(&mut *s, ty_cloned);
         // Stored in gc_table so we can borrow &StructRefPre immutably while
         // grabbing &mut Store from `table` in HostStructRef::alloc.
@@ -1900,10 +1976,13 @@ impl w::gc_heap::HostStructRef for HostState {
         pre: Resource<HostStructRefPre>,
         initial_fields: Vec<Val>,
     ) -> std::result::Result<Resource<HostStructRef>, Error> {
-        let field_vals: Vec<wasmtime::Val> = initial_fields.into_iter().map(wit_val_to_wasmtime).collect();
-        let HostState { table, gc_table, .. } = self;
+        let HostState { table, gc_table, stores, .. } = self;
+        let s = stores.get_mut(&store).map_err(err)?;
+        let mut field_vals: Vec<wasmtime::Val> = Vec::with_capacity(initial_fields.len());
+        for v in initial_fields {
+            field_vals.push(wit_val_to_wasmtime(v, table, gc_table, &mut *s)?);
+        }
         let pre_ref = gc_table.get(&pre).map_err(err)?;
-        let s = table.get_mut(&store).map_err(err)?;
         let sr = wasmtime::StructRef::new(&mut *s, pre_ref, &field_vals).map_err(err)?;
         let owned = sr.to_owned_rooted(&mut *s).map_err(err)?;
         gc_table.push(owned).map_err(err)
@@ -1915,12 +1994,12 @@ impl w::gc_heap::HostStructRef for HostState {
         store: Resource<HostStore>,
         index: u32,
     ) -> std::result::Result<Val, Error> {
-        let HostState { table, gc_table, .. } = self;
+        let HostState { table, gc_table, stores, .. } = self;
         let owned = gc_table.get(&self_).map_err(err)?;
-        let s = table.get_mut(&store).map_err(err)?;
+        let s = stores.get_mut(&store).map_err(err)?;
         let sr_rooted = owned.to_rooted(&mut *s);
         let v = sr_rooted.field(&mut *s, index as usize).map_err(err)?;
-        Ok(wasmtime_val_to_wit(&v))
+        wasmtime_val_to_wit(&v, table, gc_table, &mut *s)
     }
 
     fn set_field(
@@ -1930,11 +2009,44 @@ impl w::gc_heap::HostStructRef for HostState {
         index: u32,
         value: Val,
     ) -> std::result::Result<(), Error> {
-        let HostState { table, gc_table, .. } = self;
+        let HostState { table, gc_table, stores, .. } = self;
+        let s = stores.get_mut(&store).map_err(err)?;
+        let wt_val = wit_val_to_wasmtime(value, table, gc_table, &mut *s)?;
         let owned = gc_table.get(&self_).map_err(err)?;
-        let s = table.get_mut(&store).map_err(err)?;
         let sr_rooted = owned.to_rooted(&mut *s);
-        sr_rooted.set_field(&mut *s, index as usize, wit_val_to_wasmtime(value)).map_err(err)
+        sr_rooted.set_field(&mut *s, index as usize, wt_val).map_err(err)
+    }
+
+    fn to_anyref(
+        &mut self,
+        self_: Resource<HostStructRef>,
+        store: Resource<HostStore>,
+    ) -> std::result::Result<Resource<HostAnyRef>, Error> {
+        let HostState { table: _, gc_table, stores, .. } = self;
+        let s = stores.get_mut(&store).map_err(err)?;
+        let owned = gc_table.get(&self_).map_err(err)?;
+        let rooted = owned.to_rooted(&mut *s);
+        let ar_rooted = rooted.to_anyref();
+        let owned_any = ar_rooted.to_owned_rooted(&mut *s).map_err(err)?;
+        gc_table.push(owned_any).map_err(err)
+    }
+
+    fn try_from_anyref(
+        &mut self,
+        store: Resource<HostStore>,
+        ar: Resource<HostAnyRef>,
+    ) -> std::result::Result<Option<Resource<HostStructRef>>, Error> {
+        let HostState { table: _, gc_table, stores, .. } = self;
+        let s = stores.get_mut(&store).map_err(err)?;
+        let owned_any = gc_table.get(&ar).map_err(err)?;
+        let any_rooted = owned_any.to_rooted(&mut *s);
+        let opt = any_rooted.as_struct(&*s).map_err(err)?;
+        if let Some(sr) = opt {
+            let owned = sr.to_owned_rooted(&mut *s).map_err(err)?;
+            Ok(Some(gc_table.push(owned).map_err(err)?))
+        } else {
+            Ok(None)
+        }
     }
 
     fn drop(&mut self, rep: Resource<HostStructRef>) -> wasmtime::Result<()> {
@@ -1977,7 +2089,7 @@ impl w::gc_heap::HostArrayRefPre for HostState {
         ty: Resource<HostArrayType>,
     ) -> std::result::Result<Resource<HostArrayRefPre>, Error> {
         let ty_cloned = self.table.get(&ty).map_err(err)?.clone();
-        let s = self.table.get_mut(&store).map_err(err)?;
+        let s = self.stores.get_mut(&store).map_err(err)?;
         let pre = wasmtime::ArrayRefPre::new(&mut *s, ty_cloned);
         self.gc_table.push(pre).map_err(err)
     }
@@ -1995,19 +2107,19 @@ impl w::gc_heap::HostArrayRef for HostState {
         len: u32,
         init: Val,
     ) -> std::result::Result<Resource<HostArrayRef>, Error> {
-        let elem = wit_val_to_wasmtime(init);
-        let HostState { table, gc_table, .. } = self;
+        let HostState { table, gc_table, stores, .. } = self;
+        let s = stores.get_mut(&store).map_err(err)?;
+        let elem = wit_val_to_wasmtime(init, table, gc_table, &mut *s)?;
         let pre_ref = gc_table.get(&pre).map_err(err)?;
-        let s = table.get_mut(&store).map_err(err)?;
         let arr = wasmtime::ArrayRef::new(&mut *s, pre_ref, &elem, len).map_err(err)?;
         let owned = arr.to_owned_rooted(&mut *s).map_err(err)?;
         gc_table.push(owned).map_err(err)
     }
 
     fn len(&mut self, self_: Resource<HostArrayRef>, store: Resource<HostStore>) -> std::result::Result<u32, Error> {
-        let HostState { table, gc_table, .. } = self;
+        let HostState { table: _, gc_table, stores, .. } = self;
         let owned = gc_table.get(&self_).map_err(err)?;
-        let s = table.get_mut(&store).map_err(err)?;
+        let s = stores.get_mut(&store).map_err(err)?;
         let ar = owned.to_rooted(&mut *s);
         ar.len(&*s).map_err(err)
     }
@@ -2018,12 +2130,12 @@ impl w::gc_heap::HostArrayRef for HostState {
         store: Resource<HostStore>,
         index: u32,
     ) -> std::result::Result<Val, Error> {
-        let HostState { table, gc_table, .. } = self;
+        let HostState { table, gc_table, stores, .. } = self;
         let owned = gc_table.get(&self_).map_err(err)?;
-        let s = table.get_mut(&store).map_err(err)?;
+        let s = stores.get_mut(&store).map_err(err)?;
         let ar = owned.to_rooted(&mut *s);
         let v = ar.get(&mut *s, index).map_err(err)?;
-        Ok(wasmtime_val_to_wit(&v))
+        wasmtime_val_to_wit(&v, table, gc_table, &mut *s)
     }
 
     fn set(
@@ -2033,11 +2145,44 @@ impl w::gc_heap::HostArrayRef for HostState {
         index: u32,
         value: Val,
     ) -> std::result::Result<(), Error> {
-        let HostState { table, gc_table, .. } = self;
+        let HostState { table, gc_table, stores, .. } = self;
+        let s = stores.get_mut(&store).map_err(err)?;
+        let wt_val = wit_val_to_wasmtime(value, table, gc_table, &mut *s)?;
         let owned = gc_table.get(&self_).map_err(err)?;
-        let s = table.get_mut(&store).map_err(err)?;
         let ar = owned.to_rooted(&mut *s);
-        ar.set(&mut *s, index, wit_val_to_wasmtime(value)).map_err(err)
+        ar.set(&mut *s, index, wt_val).map_err(err)
+    }
+
+    fn to_anyref(
+        &mut self,
+        self_: Resource<HostArrayRef>,
+        store: Resource<HostStore>,
+    ) -> std::result::Result<Resource<HostAnyRef>, Error> {
+        let HostState { table: _, gc_table, stores, .. } = self;
+        let s = stores.get_mut(&store).map_err(err)?;
+        let owned = gc_table.get(&self_).map_err(err)?;
+        let rooted = owned.to_rooted(&mut *s);
+        let ar_rooted = rooted.to_anyref();
+        let owned_any = ar_rooted.to_owned_rooted(&mut *s).map_err(err)?;
+        gc_table.push(owned_any).map_err(err)
+    }
+
+    fn try_from_anyref(
+        &mut self,
+        store: Resource<HostStore>,
+        ar: Resource<HostAnyRef>,
+    ) -> std::result::Result<Option<Resource<HostArrayRef>>, Error> {
+        let HostState { table: _, gc_table, stores, .. } = self;
+        let s = stores.get_mut(&store).map_err(err)?;
+        let owned_any = gc_table.get(&ar).map_err(err)?;
+        let any_rooted = owned_any.to_rooted(&mut *s);
+        let opt = any_rooted.as_array(&*s).map_err(err)?;
+        if let Some(sr) = opt {
+            let owned = sr.to_owned_rooted(&mut *s).map_err(err)?;
+            Ok(Some(gc_table.push(owned).map_err(err)?))
+        } else {
+            Ok(None)
+        }
     }
 
     fn drop(&mut self, rep: Resource<HostArrayRef>) -> wasmtime::Result<()> {
@@ -2046,3 +2191,50 @@ impl w::gc_heap::HostArrayRef for HostState {
 }
 
 impl w::gc_heap::Host for HostState {}
+
+// ---------------------------------------------------------------------------
+// refs interface: wasm-func (impl earlier), extern-ref, any-ref
+// ---------------------------------------------------------------------------
+
+impl w::refs::HostExternRef for HostState {
+    fn create(
+        &mut self,
+        store: Resource<HostStore>,
+        tag: u32,
+    ) -> std::result::Result<Resource<HostExternRef>, Error> {
+        let HostState { table: _, gc_table, stores, .. } = self;
+        let s = stores.get_mut(&store).map_err(err)?;
+        let er = wasmtime::ExternRef::new(&mut *s, tag).map_err(err)?;
+        let owned = er.to_owned_rooted(&mut *s).map_err(err)?;
+        gc_table.push(owned).map_err(err)
+    }
+
+    fn tag(
+        &mut self,
+        self_: Resource<HostExternRef>,
+        store: Resource<HostStore>,
+    ) -> std::result::Result<u32, Error> {
+        let HostState { table: _, gc_table, stores, .. } = self;
+        let s = stores.get_mut(&store).map_err(err)?;
+        let owned = gc_table.get(&self_).map_err(err)?;
+        let rooted = owned.to_rooted(&mut *s);
+        let any_opt = rooted.data(&*s).map_err(err)?;
+        let any = any_opt.ok_or_else(|| err(wasmtime::Error::msg("extern-ref had no data")))?;
+        let tag: u32 = *any
+            .downcast_ref::<u32>()
+            .ok_or_else(|| err(wasmtime::Error::msg("extern-ref data was not a u32 tag")))?;
+        Ok(tag)
+    }
+
+    fn drop(&mut self, rep: Resource<HostExternRef>) -> wasmtime::Result<()> {
+        self.gc_table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::refs::HostAnyRef for HostState {
+    fn drop(&mut self, rep: Resource<HostAnyRef>) -> wasmtime::Result<()> {
+        self.gc_table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::refs::Host for HostState {}

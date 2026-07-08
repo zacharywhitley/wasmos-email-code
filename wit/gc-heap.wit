@@ -14,7 +14,8 @@ package host:wasmtime@0.5.0;
 interface gc-heap {
     use engine.{engine};
     use store.{store};
-    use types.{val, val-type, error, mutability};
+    use types.{val-type, error, mutability};
+    use refs.{val, any-ref};
 
     /// The storage of a struct field. `st-i8` and `st-i16` are wasm-gc's
     /// packed representations for narrow integer fields; `st-val-type`
@@ -55,6 +56,14 @@ interface gc-heap {
 
         get-field: func(store: borrow<store>, index: u32) -> result<val, error>;
         set-field: func(store: borrow<store>, index: u32, value: val) -> result<_, error>;
+
+        /// Upcast to the wasm-gc `any-ref` superclass so it can flow through
+        /// any surface that takes an anyref (e.g. `v-anyref` inside `val`).
+        to-anyref: func(store: borrow<store>) -> result<any-ref, error>;
+
+        /// Downcast an anyref back to a struct-ref if it actually is one.
+        /// Returns `none` otherwise.
+        try-from-anyref: static func(store: borrow<store>, ar: borrow<any-ref>) -> result<option<struct-ref>, error>;
     }
 
     /// Engine-scoped type descriptor for a wasm-gc array. Arrays are
@@ -81,5 +90,11 @@ interface gc-heap {
         len: func(store: borrow<store>) -> result<u32, error>;
         get: func(store: borrow<store>, index: u32) -> result<val, error>;
         set: func(store: borrow<store>, index: u32, value: val) -> result<_, error>;
+
+        /// Upcast to `any-ref`.
+        to-anyref: func(store: borrow<store>) -> result<any-ref, error>;
+
+        /// Downcast an `any-ref` back to an array-ref if it actually is one.
+        try-from-anyref: static func(store: borrow<store>, ar: borrow<any-ref>) -> result<option<array-ref>, error>;
     }
 }

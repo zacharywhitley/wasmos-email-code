@@ -5,6 +5,7 @@ package guest:demo;
 world compile-and-run {
     import host:wasmtime/types@0.5.0;
     import host:wasmtime/trap@0.5.0;
+    import host:wasmtime/refs@0.5.0;
     import host:wasmtime/config@0.5.0;
     import host:wasmtime/engine@0.5.0;
     import host:wasmtime/store@0.5.0;

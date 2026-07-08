@@ -1,0 +1,54 @@
+package host:wasmtime@0.5.0;
+
+/// Wasm value type + all reference-typed resources.
+///
+/// Splitting these out from `types` avoids the cycle that would arise if
+/// `variant val` carried resource-owning cases and those resources needed
+/// to reference `val` themselves. `val` lives here alongside `wasm-func`,
+/// `extern-ref`, and `any-ref` — everything that participates in typed
+/// reference passing.
+interface refs {
+    use store.{store};
+    use types.{val-type, error};
+
+    /// A handle to a wasm function. Cheap to pass (backed by `wasmtime::Func`,
+    /// which is `Copy`), not GC-tracked. Obtained from `instance.get-func`
+    /// or `wasm-func` payloads inside `val`.
+    resource wasm-func {
+        param-types: func(store: borrow<store>) -> list<val-type>;
+        result-types: func(store: borrow<store>) -> list<val-type>;
+
+        call: func(store: borrow<store>, args: list<val>) -> result<list<val>, error>;
+    }
+
+    /// An opaque externref. Carries a `u32` tag on the host side that
+    /// wasm cannot see; useful as an anonymous handle when a component
+    /// wants to hand wasm a reference and later match it.
+    resource extern-ref {
+        create: static func(store: borrow<store>, tag: u32) -> result<extern-ref, error>;
+        tag: func(store: borrow<store>) -> result<u32, error>;
+    }
+
+    /// The wasm-gc `anyref` — the superclass of `struct-ref`, `array-ref`,
+    /// `i31ref`, and `externref`. `any-ref` values arrive here through
+    /// upcasts (see `struct-ref.to-anyref` and `array-ref.to-anyref` in
+    /// gc-heap.wit); downcasts back to a specific type are also on gc-heap.
+    resource any-ref {}
+
+    /// A WebAssembly value used for function arguments/results and globals.
+    /// funcref/externref/anyref cases carry owned handles; the `*-null`
+    /// shorthands stand in for a null reference.
+    variant val {
+        v-i32(s32),
+        v-i64(s64),
+        v-f32(f32),
+        v-f64(f64),
+        v-v128(list<u8>),
+        v-funcref(wasm-func),
+        v-funcref-null,
+        v-externref(extern-ref),
+        v-externref-null,
+        v-anyref(any-ref),
+        v-anyref-null,
+    }
+}

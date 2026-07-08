@@ -5,6 +5,7 @@ package host:wasmtime@0.5.0;
 world runtime-host {
     import types;
     import trap;
+    import refs;
     import config;
     import engine;
     import store;

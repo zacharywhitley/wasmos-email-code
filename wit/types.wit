@@ -1,6 +1,9 @@
 package host:wasmtime@0.5.0;
 
-/// Core value types and errors used across the runtime interfaces.
+/// Core value-type / mutability / error types.
+///
+/// The `val` variant used to live here — as of the typed-refs work it
+/// lives in `refs` so it can name the resource types it carries.
 interface types {
     use trap.{trap-code, backtrace-frame};
 
@@ -19,20 +22,6 @@ interface types {
     enum mutability {
         immutable,
         mutable,
-    }
-
-    /// A WebAssembly value used for function arguments/results and globals.
-    ///
-    /// funcref/externref are represented as null-only for phase 1; typed
-    /// references will be added when the reference-types host is wired up.
-    variant val {
-        v-i32(s32),
-        v-i64(s64),
-        v-f32(f32),
-        v-f64(f64),
-        v-v128(list<u8>),
-        v-funcref-null,
-        v-externref-null,
     }
 
     /// Error type returned by runtime operations.

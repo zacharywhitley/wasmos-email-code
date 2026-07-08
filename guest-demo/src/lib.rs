@@ -12,7 +12,7 @@ use bindings::host::wasmtime::instance::Instance;
 use bindings::host::wasmtime::module::Module;
 use bindings::host::wasmtime::module_wat;
 use bindings::host::wasmtime::store::Store;
-use bindings::host::wasmtime::types::Val;
+use bindings::host::wasmtime::refs::Val;
 
 struct Component;
 
@@ -39,7 +39,7 @@ impl Guest for Component {
             .expect("module exports `add`");
 
         let out = add
-            .call(&store, &[Val::VI32(20), Val::VI32(22)])
+            .call(&store, vec![Val::VI32(20), Val::VI32(22)])
             .expect("add(20,22) shouldn't trap");
 
         match out.as_slice() {

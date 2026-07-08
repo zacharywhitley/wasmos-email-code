@@ -4,7 +4,8 @@ package host:wasmtime@0.5.0;
 interface instance {
     use store.{store};
     use module.{module};
-    use types.{error, val, val-type, mutability};
+    use types.{error, val-type, mutability};
+    use refs.{wasm-func, val};
 
     resource instance {
         /// Instantiate a module that has no imports.
@@ -22,13 +23,6 @@ interface instance {
         get-memory: func(store: borrow<store>, name: string) -> option<wasm-memory>;
         get-table: func(store: borrow<store>, name: string) -> option<wasm-table>;
         get-global: func(store: borrow<store>, name: string) -> option<wasm-global>;
-    }
-
-    resource wasm-func {
-        param-types: func(store: borrow<store>) -> list<val-type>;
-        result-types: func(store: borrow<store>) -> list<val-type>;
-
-        call: func(store: borrow<store>, args: list<val>) -> result<list<val>, error>;
     }
 
     resource wasm-memory {
