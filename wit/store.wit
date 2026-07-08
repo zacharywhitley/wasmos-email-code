@@ -1,4 +1,4 @@
-package host:wasmtime@0.6.0;
+package host:wasmtime@0.7.0;
 
 /// A store: per-instance execution context owned by an engine.
 interface store {

@@ -1,4 +1,4 @@
-package host:wasmtime@0.6.0;
+package host:wasmtime@0.7.0;
 
 /// Trap classification & backtrace shape for errors returned by `func.call`,
 /// `module.instantiate`, and similar wasm-executing operations.

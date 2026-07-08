@@ -1,4 +1,4 @@
-package host:wasmtime@0.6.0;
+package host:wasmtime@0.7.0;
 
 /// Component-model support: guests can compile and instantiate real
 /// components (not just core modules) and call typed component exports.
