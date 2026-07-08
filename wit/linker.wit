@@ -1,4 +1,4 @@
-package host:wasmtime@0.4.0;
+package host:wasmtime@0.5.0;
 
 /// Linker for resolving imports across modules.
 interface linker {

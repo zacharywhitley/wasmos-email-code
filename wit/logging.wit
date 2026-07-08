@@ -1,4 +1,4 @@
-package host:wasmtime@0.4.0;
+package host:wasmtime@0.5.0;
 
 /// Simple structured logging: guests emit records to whatever logger is
 /// installed in the host process (the `log` crate's global logger).

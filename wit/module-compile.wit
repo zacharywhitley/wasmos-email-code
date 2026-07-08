@@ -1,4 +1,4 @@
-package host:wasmtime@0.4.0;
+package host:wasmtime@0.5.0;
 
 /// Compile a wasm module from raw binary bytes, or validate them without
 /// compiling. Both entry points feed attacker-controlled input directly to
