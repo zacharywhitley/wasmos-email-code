@@ -96,3 +96,48 @@ fn cli_wasi_p2_is_gated_behind_a_cap_grant() {
         String::from_utf8_lossy(&out.stderr),
     );
 }
+
+/// `--fuel N` caps the outer-store fuel budget. A spinning component runs
+/// out and traps; the same spinning component without --fuel would hang.
+#[test]
+fn cli_fuel_cap_traps_a_spinning_guest() {
+    let component = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("hello_spin.wat");
+    assert!(component.exists(), "missing {}", component.display());
+
+    let out = Command::new(cli_path())
+        .arg("--fuel")
+        .arg("100000")
+        .arg(&component)
+        .output()
+        .expect("spawn cli --fuel");
+    assert!(
+        !out.status.success(),
+        "expected trap, exit={:?} stdout={:?}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("fuel") || stderr.contains("trap"),
+        "expected fuel/trap in stderr, got: {stderr}",
+    );
+}
+
+/// `--fuel` with a comfortable budget lets a well-behaved component finish.
+#[test]
+fn cli_fuel_cap_lets_a_finite_guest_finish() {
+    let component = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("hello.wat");
+
+    let out = Command::new(cli_path())
+        .arg("--fuel")
+        .arg("1000000")
+        .arg(&component)
+        .output()
+        .expect("spawn cli --fuel");
+    assert_eq!(out.status.code(), Some(7), "hello.wat under --fuel: stderr={:?}",
+        String::from_utf8_lossy(&out.stderr));
+}

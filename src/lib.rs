@@ -120,6 +120,11 @@ pub struct HostState {
     linker_table: ResourceTable,
     wasi: wasmtime_wasi::WasiCtx,
     wasi_table: ResourceTable,
+    /// Optional resource limits enforced on the *outer* wasmtime::Store<HostState>.
+    /// The embedder writes this once via wasmtime::Store::limiter; it's
+    /// separate from the inner-store limits configured via WIT
+    /// (`GuestStoreState.limits`).
+    pub outer_limits: wasmtime::StoreLimits,
 }
 
 impl HostState {
@@ -129,6 +134,7 @@ impl HostState {
             linker_table: ResourceTable::new(),
             wasi: wasmtime_wasi::WasiCtxBuilder::new().build(),
             wasi_table: ResourceTable::new(),
+            outer_limits: wasmtime::StoreLimits::default(),
         }
     }
 }

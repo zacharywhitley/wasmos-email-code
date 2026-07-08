@@ -61,6 +61,16 @@ struct Cli {
     /// known capability.
     #[arg(long)]
     full_trust: bool,
+
+    /// Fuel to spend on the outer component run. When exhausted the guest
+    /// traps with the wasmtime OutOfFuel trap code.
+    #[arg(long, value_name = "N")]
+    fuel: Option<u64>,
+
+    /// Cap the total linear memory the guest can allocate in the outer store,
+    /// in bytes. Grows past this cap fail.
+    #[arg(long, value_name = "BYTES")]
+    memory_max: Option<usize>,
 }
 
 fn main() -> Result<()> {
@@ -87,7 +97,12 @@ fn main() -> Result<()> {
             .into_owned()
     };
 
-    let engine = Engine::default();
+    // Build the outer engine — if the user set --fuel we have to enable
+    // consume_fuel on the config, otherwise store.set_fuel would error.
+    let mut config = wasmtime::Config::new();
+    if cli.fuel.is_some() { config.consume_fuel(true); }
+    let engine = Engine::new(&config).map_err(anyhow::Error::from).context("outer engine build")?;
+
     let mut linker: Linker<HostState> = Linker::new(&engine);
 
     if cli.full_trust {
@@ -106,6 +121,21 @@ fn main() -> Result<()> {
         .context("compiling component")?;
 
     let mut store = Store::new(&engine, HostState::new());
+
+    // Apply the outer resource caps the user asked for. Fuel needs the
+    // consume_fuel Config toggle set above; memory-max flows via
+    // StoreLimitsBuilder + Store::limiter routed through HostState.limits.
+    if let Some(fuel) = cli.fuel {
+        store.set_fuel(fuel).map_err(anyhow::Error::from).context("set_fuel")?;
+    }
+    if let Some(cap) = cli.memory_max {
+        // Wire outer-store StoreLimits — one-time, no need to expose a WIT.
+        store.data_mut().outer_limits = wasmtime::StoreLimitsBuilder::new()
+            .memory_size(cap)
+            .build();
+        store.limiter(|s: &mut HostState| &mut s.outer_limits);
+    }
+
     let instance = linker
         .instantiate(&mut store, &component)
         .map_err(anyhow::Error::from)
