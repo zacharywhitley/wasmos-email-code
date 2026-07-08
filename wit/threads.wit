@@ -1,4 +1,4 @@
-package host:wasmtime@0.2.0;
+package host:wasmtime@0.3.0;
 
 /// WebAssembly threads / shared-memory support.
 ///
