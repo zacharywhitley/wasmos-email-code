@@ -32,6 +32,7 @@ use w::profiling::{Host as ProfilingHost, ProfilingStrategy};
 use w::debug::{BacktraceDetails, Host as DebugHost};
 use w::gc::{Collector, Host as GcHost};
 use w::threads::HostSharedMemory;
+use w::interrupt::Host as InterruptHost;
 
 /// Borrow-copy of an owned `Resource<T>`. Safe because we drive impls
 /// directly from Rust; the resource-table only frees on explicit `drop`.
@@ -967,5 +968,49 @@ fn phase7_2_container_component_val_round_trip() {
     let second = rest.get(children[1] as usize - 1).expect("second child in arena");
     assert!(matches!(first, CV::CvU32(42)), "first field: {first:?}");
     assert!(matches!(second, CV::CvString(s) if s == "hi"), "second field: {second:?}");
+}
+
+/// Phase 8.1: `interrupt.epoch-deadline-trap` on a store makes a spinning
+/// guest module trap on the next epoch check after
+/// `engine.increment-epoch`. Real cooperative-interrupt primitive.
+#[test]
+fn phase8_1_epoch_deadline_trap_stops_a_spinning_module() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    // Config with epoch interruption on.
+    let cfg = <HostState as HostEngineConfig>::new(s);
+    <HostState as HostEngineConfig>::set_epoch_interruption(s, b(&cfg), true);
+    let engine = <HostState as HostEngine>::from_config(s, cfg).expect("engine w/ epochs");
+
+    let store = <HostState as HostStore>::new(s, b(&engine));
+
+    // Set deadline = 0 (already elapsed) and configure the trap behavior.
+    <HostState as HostStore>::set_epoch_deadline(s, b(&store), 0);
+    <HostState as InterruptHost>::epoch_deadline_trap(s, b(&store));
+
+    // A module that would loop forever without an interrupt.
+    let wat = r#"
+        (module
+            (func (export "spin")
+                (loop $l (br $l))))
+    "#;
+    let m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.into()).expect("compile");
+    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m).expect("instantiate");
+    let spin = <HostState as HostInstance>::get_func(s, inst, b(&store), "spin".into())
+        .expect("no spin");
+
+    // Bump the epoch once so the store's deadline (0 beyond current) is
+    // guaranteed to be past.
+    <HostState as HostEngine>::increment_epoch(s, engine);
+
+    // spin() should trap on the first epoch check inside the loop.
+    let e = <HostState as HostWasmFunc>::call(s, spin, store, vec![])
+        .expect_err("spin should have trapped");
+    assert_eq!(
+        e.trap_code, Some(TrapCode::Interrupt),
+        "expected interrupt trap, got {:?} — message={:?}", e.trap_code, e.message,
+    );
 }
 

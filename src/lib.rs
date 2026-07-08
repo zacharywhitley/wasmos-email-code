@@ -329,6 +329,11 @@ pub mod caps {
     pub fn threads<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
         host::wasmtime::threads::add_to_linker::<T, HostData>(l, g)
     }
+    /// Cooperative interrupt controls — epoch-deadline-trap and
+    /// fuel-async-yield-interval on a store.
+    pub fn interrupt<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::interrupt::add_to_linker::<T, HostData>(l, g)
+    }
 
     /// **NOT a `host:wasmtime` interface** — this registers upstream
     /// `wasmtime_wasi::p2` (wasi:cli/*, wasi:filesystem/*, wasi:io/*,
@@ -1773,3 +1778,24 @@ impl w::threads::HostSharedMemory for HostState {
 }
 
 impl w::threads::Host for HostState {}
+
+// ---------------------------------------------------------------------------
+// Cooperative interrupt controls (epoch / fuel yield)
+// ---------------------------------------------------------------------------
+
+impl w::interrupt::Host for HostState {
+    fn epoch_deadline_trap(&mut self, store: Resource<HostStore>) {
+        if let Ok(s) = self.table.get_mut(&store) {
+            s.epoch_deadline_trap();
+        }
+    }
+
+    fn set_fuel_async_yield_interval(
+        &mut self,
+        store: Resource<HostStore>,
+        interval: Option<u64>,
+    ) -> std::result::Result<(), Error> {
+        let s = self.table.get_mut(&store).map_err(err)?;
+        s.fuel_async_yield_interval(interval).map_err(err)
+    }
+}

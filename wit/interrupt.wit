@@ -1,0 +1,27 @@
+package host:wasmtime@0.3.0;
+
+/// Cooperative-interrupt controls for a guest-created store.
+///
+/// wasmtime doesn't yield a running module unless the module cooperates:
+/// either the module runs into an epoch check (inserted every N wasm ops
+/// when epoch interruption is on) or it consumes fuel and hits the yield
+/// interval. This interface exposes both — pair them with
+/// `config.set-epoch-interruption` and `config.set-consume-fuel`
+/// respectively, and (for epoch mode) with `engine.increment-epoch` on a
+/// separate cadence.
+interface interrupt {
+    use store.{store};
+    use types.{error};
+
+    /// Configure this store to *trap* when its epoch deadline elapses.
+    /// Without this call, an elapsed deadline aborts silently by returning
+    /// to the host; with it, the next epoch check inside wasm traps with
+    /// wasmtime's `Interrupt` trap code.
+    epoch-deadline-trap: func(store: borrow<store>);
+
+    /// Set the fuel-consumption interval that yields cooperatively back to
+    /// the async runtime (or the host when no runtime is active). Passing
+    /// `none` disables the yield. Only meaningful when the config had
+    /// `set-consume-fuel(true)`.
+    set-fuel-async-yield-interval: func(store: borrow<store>, interval: option<u64>) -> result<_, error>;
+}
