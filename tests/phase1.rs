@@ -602,3 +602,48 @@ fn phase3_7_stubs_behave_as_advertised() {
     );
 }
 
+/// Phase 3.8: a component whose `run` function calls
+/// `wasi:random/random.get-random-u64` links and executes — proves the p2
+/// WASI ctx is wired into the component linker.
+#[test]
+fn phase3_8_component_can_import_wasi_p2_random() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let engine = <HostState as HostEngine>::new(s);
+    let store = <HostState as HostStore>::new(s, b(&engine));
+
+    // Component: import wasi:random/random.get-random-u64, lower it through
+    // a core module, and export the result as `run: func() -> u64`.
+    let wat = r#"
+        (component
+            (import "wasi:random/random@0.2.12" (instance $r
+                (export "get-random-u64" (func (result u64)))
+            ))
+            (core func $get_lower (canon lower (func $r "get-random-u64")))
+            (core module $m
+                (import "wasi" "get-random-u64" (func $get (result i64)))
+                (func (export "run") (result i64) call $get))
+            (core instance $mi (instantiate $m
+                (with "wasi" (instance (export "get-random-u64" (func $get_lower))))
+            ))
+            (func (export "run") (result u64)
+                (canon lift (core func $mi "run")))
+        )
+    "#;
+    let c = <HostState as HostComponent>::from_wat(s, b(&engine), wat.to_string())
+        .expect("component compile");
+    let linker = <HostState as HostComponentLinker>::new(s, engine);
+    let inst = <HostState as HostComponentLinker>::instantiate(s, linker, b(&store), c)
+        .expect("instantiate — did wasi:random get wired?");
+    let run = <HostState as HostComponentInstance>::get_func(
+        s, inst, b(&store), "run".into(),
+    ).expect("no run");
+    let out = <HostState as HostComponentFunc>::call(s, run, store, vec![]).expect("call");
+    match &out[..] {
+        [ComponentVal::CvU64(_)] => {} // any 64-bit value is valid
+        other => panic!("expected [u64], got {other:?}"),
+    }
+}
+

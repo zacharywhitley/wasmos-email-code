@@ -15,7 +15,16 @@ fn wt_err<E: std::error::Error + Send + Sync + 'static>(e: E) -> wasmtime::Error
 /// via the linker can import `wasi_snapshot_preview1.*`. Starts empty; the
 /// guest customizes it through `wasi-ctx-builder`.
 pub struct GuestStoreState {
+    /// Preview-1 WASI ctx used by any core-wasm module the guest instantiates
+    /// via the (core) linker. Customized by wasi-ctx-builder.attach-to.
     wasi: wasmtime_wasi::p1::WasiP1Ctx,
+    /// Preview-2 WASI ctx used by any component the guest instantiates via
+    /// the component linker. Currently defaults to an empty ctx; customizing
+    /// it via WIT is a follow-up phase.
+    wasi_p2: wasmtime_wasi::WasiCtx,
+    /// Backing resource table for the preview-2 WASI ctx (streams, files,
+    /// pollables, sockets, etc.).
+    wasi_p2_table: wasmtime::component::ResourceTable,
     /// Resource limits enforced by wasmtime when the guest tries to grow
     /// memories/tables or instantiate more modules than allowed. Rebuilt on
     /// each `store.set-limits` call by the guest.
@@ -26,8 +35,16 @@ impl GuestStoreState {
     pub fn new() -> Self {
         Self {
             wasi: wasmtime_wasi::WasiCtxBuilder::new().build_p1(),
+            wasi_p2: wasmtime_wasi::WasiCtxBuilder::new().build(),
+            wasi_p2_table: wasmtime::component::ResourceTable::new(),
             limits: wasmtime::StoreLimits::default(),
         }
+    }
+}
+
+impl wasmtime_wasi::WasiView for GuestStoreState {
+    fn ctx(&mut self) -> wasmtime_wasi::WasiCtxView<'_> {
+        wasmtime_wasi::WasiCtxView { ctx: &mut self.wasi_p2, table: &mut self.wasi_p2_table }
     }
 }
 
@@ -960,8 +977,14 @@ impl w::component::HostComponent for HostState {
 impl w::component::HostComponentLinker for HostState {
     fn new(&mut self, engine: Resource<HostEngine>) -> Resource<HostComponentLinker> {
         let engine = self.table.get(&engine).expect("engine lookup").clone();
-        let linker: wasmtime::component::Linker<GuestStoreState> =
+        let mut linker: wasmtime::component::Linker<GuestStoreState> =
             wasmtime::component::Linker::new(&engine);
+        // Pre-register wasi:cli/*, wasi:io/*, wasi:filesystem/*, wasi:sockets/*
+        // etc. so a component built with cargo-component (or any wit-bindgen)
+        // can import them and link against this linker. Swallow errors so
+        // components that don't use WASI still work if the wasi feature set
+        // isn't buildable in this environment.
+        let _ = wasmtime_wasi::p2::add_to_linker_sync(&mut linker);
         // A component linker gets its own table entry — reuse `linker_table`
         // for the same reason as the core linker: prevents borrow conflicts
         // between linker and store on instantiate.
