@@ -1,4 +1,4 @@
-package host:wasmtime@0.5.0;
+package host:wasmtime@0.6.0;
 
 /// Phase-1 host surface: enough for a guest to compile a wasm module,
 /// stand up a store, instantiate it, and call exported functions.
