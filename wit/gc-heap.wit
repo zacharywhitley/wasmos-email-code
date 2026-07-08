@@ -1,0 +1,59 @@
+package host:wasmtime@0.3.0;
+
+/// Allocate and manipulate GC-managed struct instances.
+///
+/// Pattern:
+///   1. `struct-type.create(engine, fields)` builds an engine-scoped
+///      type descriptor.
+///   2. `struct-ref-pre` binds a type to a specific store's allocator.
+///   3. `struct-ref.alloc(store, pre, initial-values)` allocates an
+///      instance in the store; `get-field` / `set-field` walk it.
+///
+/// Requires the config to have wasm-gc + wasm-function-references on
+/// and the collector configured — see gc.wit.
+interface gc-heap {
+    use engine.{engine};
+    use store.{store};
+    use types.{val, val-type, error, mutability};
+
+    /// The storage of a struct field. `st-i8` and `st-i16` are wasm-gc's
+    /// packed representations for narrow integer fields; `st-val-type`
+    /// wraps a normal wasm value type.
+    variant field-storage {
+        st-i8,
+        st-i16,
+        st-val-type(val-type),
+    }
+
+    /// One field's shape inside a struct-type: a storage type + mutability.
+    record field-type-descriptor {
+        %mutability: mutability,
+        storage: field-storage,
+    }
+
+    /// Engine-scoped type descriptor for a wasm-gc struct.
+    resource struct-type {
+        create: static func(engine: borrow<engine>, fields: list<field-type-descriptor>) -> result<struct-type, error>;
+        field-count: func() -> u32;
+    }
+
+    /// Store-scoped allocator + type binding — reuse it to cheaply
+    /// allocate many instances of the same struct type in the same store.
+    resource struct-ref-pre {
+        create: static func(store: borrow<store>, ty: borrow<struct-type>) -> result<struct-ref-pre, error>;
+    }
+
+    /// An allocated struct instance, held by a persistent GC root so it
+    /// survives across host calls. Dropping the resource unroots it (the
+    /// collector may then reclaim it).
+    resource struct-ref {
+        alloc: static func(
+            store: borrow<store>,
+            pre: borrow<struct-ref-pre>,
+            initial-fields: list<val>,
+        ) -> result<struct-ref, error>;
+
+        get-field: func(store: borrow<store>, index: u32) -> result<val, error>;
+        set-field: func(store: borrow<store>, index: u32, value: val) -> result<_, error>;
+    }
+}

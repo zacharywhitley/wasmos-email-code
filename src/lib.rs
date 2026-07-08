@@ -102,6 +102,9 @@ pub type HostComponentInstance = wasmtime::component::Instance;
 pub type HostComponentFunc = wasmtime::component::Func;
 pub type HostCache = wasmtime::Cache;
 pub type HostSharedMemory = wasmtime::SharedMemory;
+pub type HostStructType = wasmtime::StructType;
+pub type HostStructRefPre = wasmtime::StructRefPre;
+pub type HostStructRef = wasmtime::OwnedRooted<wasmtime::StructRef>;
 
 wasmtime::component::bindgen!({
     path: "wit",
@@ -124,6 +127,9 @@ wasmtime::component::bindgen!({
         "host:wasmtime/component.component-func": HostComponentFunc,
         "host:wasmtime/cache.cache": HostCache,
         "host:wasmtime/threads.shared-memory": HostSharedMemory,
+        "host:wasmtime/gc-heap.struct-type": HostStructType,
+        "host:wasmtime/gc-heap.struct-ref-pre": HostStructRefPre,
+        "host:wasmtime/gc-heap.struct-ref": HostStructRef,
     },
 });
 
@@ -146,6 +152,10 @@ use w::types::{Error, Val, ValType, Mutability};
 pub struct HostState {
     table: ResourceTable,
     linker_table: ResourceTable,
+    /// GC-heap resources (StructRef OwnedRooteds etc.) live here so
+    /// `gc-heap.struct-ref.get-field` can borrow the OwnedRooted immutably
+    /// AND borrow the inner Store mutably from `table` at the same time.
+    gc_table: ResourceTable,
     wasi: wasmtime_wasi::WasiCtx,
     wasi_table: ResourceTable,
     /// Optional resource limits enforced on the *outer* wasmtime::Store<HostState>.
@@ -168,6 +178,7 @@ impl HostState {
         Self {
             table: ResourceTable::new(),
             linker_table: ResourceTable::new(),
+            gc_table: ResourceTable::new(),
             wasi: ctx,
             wasi_table: ResourceTable::new(),
             outer_limits: wasmtime::StoreLimits::default(),
@@ -324,6 +335,10 @@ pub mod caps {
     /// WebAssembly GC proposal toggle + collector choice.
     pub fn gc<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
         host::wasmtime::gc::add_to_linker::<T, HostData>(l, g)
+    }
+    /// GC heap: struct-type + struct-ref-pre + struct-ref allocation.
+    pub fn gc_heap<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::gc_heap::add_to_linker::<T, HostData>(l, g)
     }
     /// Shared-memory scaffolding (stub in this phase).
     pub fn threads<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
@@ -1799,3 +1814,126 @@ impl w::interrupt::Host for HostState {
         s.fuel_async_yield_interval(interval).map_err(err)
     }
 }
+
+// ---------------------------------------------------------------------------
+// GC heap: struct type + struct allocation
+// ---------------------------------------------------------------------------
+
+fn wit_field_storage_to_wasmtime(fs: &w::gc_heap::FieldStorage) -> wasmtime::StorageType {
+    match fs {
+        w::gc_heap::FieldStorage::StI8 => wasmtime::StorageType::I8,
+        w::gc_heap::FieldStorage::StI16 => wasmtime::StorageType::I16,
+        w::gc_heap::FieldStorage::StValType(vt) => {
+            wasmtime::StorageType::ValType(wit_val_type_to_wasmtime(*vt))
+        }
+    }
+}
+
+fn wit_val_type_to_wasmtime(t: ValType) -> wasmtime::ValType {
+    match t {
+        ValType::I32 => wasmtime::ValType::I32,
+        ValType::I64 => wasmtime::ValType::I64,
+        ValType::F32 => wasmtime::ValType::F32,
+        ValType::F64 => wasmtime::ValType::F64,
+        ValType::V128 => wasmtime::ValType::V128,
+        ValType::Funcref => wasmtime::ValType::FUNCREF,
+        ValType::Externref => wasmtime::ValType::EXTERNREF,
+    }
+}
+
+impl w::gc_heap::HostStructType for HostState {
+    fn create(
+        &mut self,
+        engine: Resource<HostEngine>,
+        fields: Vec<w::gc_heap::FieldTypeDescriptor>,
+    ) -> std::result::Result<Resource<HostStructType>, Error> {
+        let engine = self.table.get(&engine).map_err(err)?.clone();
+        let field_types: Vec<wasmtime::FieldType> = fields.iter().map(|f| {
+            let mutability = match f.mutability {
+                Mutability::Immutable => wasmtime::Mutability::Const,
+                Mutability::Mutable   => wasmtime::Mutability::Var,
+            };
+            wasmtime::FieldType::new(mutability, wit_field_storage_to_wasmtime(&f.storage))
+        }).collect();
+        let ty = wasmtime::StructType::new(&engine, field_types).map_err(err)?;
+        self.table.push(ty).map_err(err)
+    }
+
+    fn field_count(&mut self, self_: Resource<HostStructType>) -> u32 {
+        self.table.get(&self_).map(|t| t.fields().len() as u32).unwrap_or(0)
+    }
+
+    fn drop(&mut self, rep: Resource<HostStructType>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::gc_heap::HostStructRefPre for HostState {
+    fn create(
+        &mut self,
+        store: Resource<HostStore>,
+        ty: Resource<HostStructType>,
+    ) -> std::result::Result<Resource<HostStructRefPre>, Error> {
+        let ty_cloned = self.table.get(&ty).map_err(err)?.clone();
+        let s = self.table.get_mut(&store).map_err(err)?;
+        let pre = wasmtime::StructRefPre::new(&mut *s, ty_cloned);
+        // Stored in gc_table so we can borrow &StructRefPre immutably while
+        // grabbing &mut Store from `table` in HostStructRef::alloc.
+        self.gc_table.push(pre).map_err(err)
+    }
+
+    fn drop(&mut self, rep: Resource<HostStructRefPre>) -> wasmtime::Result<()> {
+        self.gc_table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::gc_heap::HostStructRef for HostState {
+    fn alloc(
+        &mut self,
+        store: Resource<HostStore>,
+        pre: Resource<HostStructRefPre>,
+        initial_fields: Vec<Val>,
+    ) -> std::result::Result<Resource<HostStructRef>, Error> {
+        let field_vals: Vec<wasmtime::Val> = initial_fields.into_iter().map(wit_val_to_wasmtime).collect();
+        let HostState { table, gc_table, .. } = self;
+        let pre_ref = gc_table.get(&pre).map_err(err)?;
+        let s = table.get_mut(&store).map_err(err)?;
+        let sr = wasmtime::StructRef::new(&mut *s, pre_ref, &field_vals).map_err(err)?;
+        let owned = sr.to_owned_rooted(&mut *s).map_err(err)?;
+        gc_table.push(owned).map_err(err)
+    }
+
+    fn get_field(
+        &mut self,
+        self_: Resource<HostStructRef>,
+        store: Resource<HostStore>,
+        index: u32,
+    ) -> std::result::Result<Val, Error> {
+        let HostState { table, gc_table, .. } = self;
+        let owned = gc_table.get(&self_).map_err(err)?;
+        let s = table.get_mut(&store).map_err(err)?;
+        let sr_rooted = owned.to_rooted(&mut *s);
+        let v = sr_rooted.field(&mut *s, index as usize).map_err(err)?;
+        Ok(wasmtime_val_to_wit(&v))
+    }
+
+    fn set_field(
+        &mut self,
+        self_: Resource<HostStructRef>,
+        store: Resource<HostStore>,
+        index: u32,
+        value: Val,
+    ) -> std::result::Result<(), Error> {
+        let HostState { table, gc_table, .. } = self;
+        let owned = gc_table.get(&self_).map_err(err)?;
+        let s = table.get_mut(&store).map_err(err)?;
+        let sr_rooted = owned.to_rooted(&mut *s);
+        sr_rooted.set_field(&mut *s, index as usize, wit_val_to_wasmtime(value)).map_err(err)
+    }
+
+    fn drop(&mut self, rep: Resource<HostStructRef>) -> wasmtime::Result<()> {
+        self.gc_table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::gc_heap::Host for HostState {}

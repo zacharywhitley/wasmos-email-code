@@ -33,6 +33,10 @@ use w::debug::{BacktraceDetails, Host as DebugHost};
 use w::gc::{Collector, Host as GcHost};
 use w::threads::HostSharedMemory;
 use w::interrupt::Host as InterruptHost;
+use w::gc_heap::{
+    FieldStorage, FieldTypeDescriptor,
+    HostStructRef, HostStructRefPre, HostStructType,
+};
 
 /// Borrow-copy of an owned `Resource<T>`. Safe because we drive impls
 /// directly from Rust; the resource-table only frees on explicit `drop`.
@@ -1012,5 +1016,63 @@ fn phase8_1_epoch_deadline_trap_stops_a_spinning_module() {
         e.trap_code, Some(TrapCode::Interrupt),
         "expected interrupt trap, got {:?} — message={:?}", e.trap_code, e.message,
     );
+}
+
+/// Phase 8.2: allocate a wasm-gc struct with two i32 fields, set one, read
+/// both. Runs entirely through the WIT surface — proves the whole gc-heap
+/// impl works end-to-end without needing any wasm module.
+#[test]
+fn phase8_2_struct_ref_alloc_get_and_set_fields() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    // Config: enable function-references + wasm-gc so StructType::new is legal.
+    let cfg = <HostState as HostEngineConfig>::new(s);
+    <HostState as HostEngineConfig>::set_wasm_reference_types(s, b(&cfg), true);
+    <HostState as GcHost>::set_wasm_function_references(s, b(&cfg), true);
+    <HostState as GcHost>::set_wasm_gc(s, b(&cfg), true);
+    let engine = <HostState as HostEngine>::from_config(s, cfg).expect("engine");
+    let store = <HostState as HostStore>::new(s, b(&engine));
+
+    // struct { mut i32, mut i32 }
+    let fields = vec![
+        FieldTypeDescriptor {
+            mutability: Mutability::Mutable,
+            storage: FieldStorage::StValType(ValType::I32),
+        },
+        FieldTypeDescriptor {
+            mutability: Mutability::Mutable,
+            storage: FieldStorage::StValType(ValType::I32),
+        },
+    ];
+    let ty = <HostState as HostStructType>::create(s, b(&engine), fields)
+        .expect("create struct-type");
+    assert_eq!(<HostState as HostStructType>::field_count(s, b(&ty)), 2);
+
+    let pre = <HostState as HostStructRefPre>::create(s, b(&store), b(&ty))
+        .expect("create struct-ref-pre");
+
+    let inst = <HostState as HostStructRef>::alloc(
+        s, b(&store), b(&pre), vec![Val::VI32(10), Val::VI32(20)],
+    ).expect("alloc struct-ref");
+
+    // Read both fields.
+    match <HostState as HostStructRef>::get_field(s, b(&inst), b(&store), 0).expect("get f0") {
+        Val::VI32(x) => assert_eq!(x, 10),
+        other => panic!("field 0: expected i32(10), got {other:?}"),
+    }
+    match <HostState as HostStructRef>::get_field(s, b(&inst), b(&store), 1).expect("get f1") {
+        Val::VI32(x) => assert_eq!(x, 20),
+        other => panic!("field 1: expected i32(20), got {other:?}"),
+    }
+
+    // Mutate field 1.
+    <HostState as HostStructRef>::set_field(s, b(&inst), b(&store), 1, Val::VI32(99))
+        .expect("set f1");
+    match <HostState as HostStructRef>::get_field(s, inst, store, 1).expect("get f1 after set") {
+        Val::VI32(x) => assert_eq!(x, 99),
+        other => panic!("field 1 after set: expected i32(99), got {other:?}"),
+    }
 }
 
