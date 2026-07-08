@@ -114,6 +114,15 @@ pub type HostAnyRef = wasmtime::OwnedRooted<wasmtime::AnyRef>;
 wasmtime::component::bindgen!({
     path: "wit",
     world: "runtime-host",
+    // Mark the three interfaces that host hot-spot operations as `async` so
+    // their bodies can `.await` real wasmtime async APIs (call_async,
+    // instantiate_async). Every other interface stays sync — their bodies
+    // don't do anything worth awaiting.
+    imports: {
+        "host:wasmtime/refs": async,
+        "host:wasmtime/component": async,
+        "host:wasmtime/linker": async,
+    },
     with: {
         "host:wasmtime/engine.engine": HostEngine,
         "host:wasmtime/config.engine-config": HostEngineConfig,
@@ -899,7 +908,7 @@ impl w::instance::HostInstance for HostState {
 }
 
 impl w::refs::HostWasmFunc for HostState {
-    fn param_types(
+    async fn param_types(
         &mut self,
         self_: Resource<HostWasmFunc>,
         store: Resource<HostStore>,
@@ -909,7 +918,7 @@ impl w::refs::HostWasmFunc for HostState {
         f.ty(&*s).params().map(|t| wasmtime_val_type_to_wit(&t)).collect()
     }
 
-    fn result_types(
+    async fn result_types(
         &mut self,
         self_: Resource<HostWasmFunc>,
         store: Resource<HostStore>,
@@ -919,7 +928,7 @@ impl w::refs::HostWasmFunc for HostState {
         f.ty(&*s).results().map(|t| wasmtime_val_type_to_wit(&t)).collect()
     }
 
-    fn call(
+    async fn call(
         &mut self,
         self_: Resource<HostWasmFunc>,
         store: Resource<HostStore>,
@@ -934,7 +943,7 @@ impl w::refs::HostWasmFunc for HostState {
         }
         let ty = func.ty(&*s);
         let mut results: Vec<wasmtime::Val> = ty.results().map(|t| default_val_for(&t)).collect();
-        func.call(&mut *s, &wt_args, &mut results).map_err(err)?;
+        func.call_async(&mut *s, &wt_args, &mut results).await.map_err(err)?;
         let mut out = Vec::with_capacity(results.len());
         for r in &results {
             out.push(wasmtime_val_to_wit(r, table, gc_table, &mut *s)?);
@@ -942,7 +951,7 @@ impl w::refs::HostWasmFunc for HostState {
         Ok(out)
     }
 
-    fn drop(&mut self, rep: Resource<HostWasmFunc>) -> wasmtime::Result<()> {
+    async fn drop(&mut self, rep: Resource<HostWasmFunc>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(wt_err)
     }
 }
@@ -1094,7 +1103,7 @@ impl w::instance::HostWasmGlobal for HostState {
 impl w::instance::Host for HostState {}
 
 impl w::linker::HostLinker for HostState {
-    fn new(&mut self, engine: Resource<HostEngine>) -> Resource<HostLinker> {
+    async fn new(&mut self, engine: Resource<HostEngine>) -> Resource<HostLinker> {
         let engine = self.table.get(&engine).expect("engine lookup").clone();
         let mut linker: wasmtime::Linker<GuestStoreState> = wasmtime::Linker::new(&engine);
         // Pre-register wasi_snapshot_preview1.* so any module the guest
@@ -1105,7 +1114,7 @@ impl w::linker::HostLinker for HostState {
         self.linker_table.push(linker).expect("linker table push")
     }
 
-    fn define_instance(
+    async fn define_instance(
         &mut self,
         self_: Resource<HostLinker>,
         store: Resource<HostStore>,
@@ -1120,7 +1129,7 @@ impl w::linker::HostLinker for HostState {
         Ok(())
     }
 
-    fn define_func(
+    async fn define_func(
         &mut self,
         self_: Resource<HostLinker>,
         store: Resource<HostStore>,
@@ -1136,7 +1145,7 @@ impl w::linker::HostLinker for HostState {
         Ok(())
     }
 
-    fn define_memory(
+    async fn define_memory(
         &mut self,
         self_: Resource<HostLinker>,
         store: Resource<HostStore>,
@@ -1152,7 +1161,7 @@ impl w::linker::HostLinker for HostState {
         Ok(())
     }
 
-    fn define_table(
+    async fn define_table(
         &mut self,
         self_: Resource<HostLinker>,
         store: Resource<HostStore>,
@@ -1168,7 +1177,7 @@ impl w::linker::HostLinker for HostState {
         Ok(())
     }
 
-    fn define_shared_memory(
+    async fn define_shared_memory(
         &mut self,
         self_: Resource<HostLinker>,
         store: Resource<HostStore>,
@@ -1186,7 +1195,7 @@ impl w::linker::HostLinker for HostState {
         Ok(())
     }
 
-    fn define_global(
+    async fn define_global(
         &mut self,
         self_: Resource<HostLinker>,
         store: Resource<HostStore>,
@@ -1202,7 +1211,7 @@ impl w::linker::HostLinker for HostState {
         Ok(())
     }
 
-    fn alias(
+    async fn alias(
         &mut self,
         self_: Resource<HostLinker>,
         module: String,
@@ -1215,7 +1224,7 @@ impl w::linker::HostLinker for HostState {
         Ok(())
     }
 
-    fn instantiate(
+    async fn instantiate(
         &mut self,
         self_: Resource<HostLinker>,
         store: Resource<HostStore>,
@@ -1225,11 +1234,11 @@ impl w::linker::HostLinker for HostState {
         let module = table.get(&module).map_err(err)?.clone();
         let linker = linker_table.get(&self_).map_err(err)?;
         let s = stores.get_mut(&store).map_err(err)?;
-        let instance = linker.instantiate(s, &module).map_err(err)?;
+        let instance = linker.instantiate_async(s, &module).await.map_err(err)?;
         table.push(instance).map_err(err)
     }
 
-    fn drop(&mut self, rep: Resource<HostLinker>) -> wasmtime::Result<()> {
+    async fn drop(&mut self, rep: Resource<HostLinker>) -> wasmtime::Result<()> {
         self.linker_table.delete(rep).map(|_| ()).map_err(wt_err)
     }
 }
@@ -1510,7 +1519,7 @@ fn fast_list_to_wit(items: &[wasmtime::component::Val]) -> Option<ComponentVal> 
 }
 
 impl w::component::HostComponent for HostState {
-    fn from_binary(
+    async fn from_binary(
         &mut self,
         engine: Resource<HostEngine>,
         bytes: Vec<u8>,
@@ -1520,7 +1529,7 @@ impl w::component::HostComponent for HostState {
         self.table.push(c).map_err(err)
     }
 
-    fn from_wat(
+    async fn from_wat(
         &mut self,
         engine: Resource<HostEngine>,
         wat: String,
@@ -1532,13 +1541,13 @@ impl w::component::HostComponent for HostState {
         self.table.push(c).map_err(err)
     }
 
-    fn drop(&mut self, rep: Resource<HostComponent>) -> wasmtime::Result<()> {
+    async fn drop(&mut self, rep: Resource<HostComponent>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(wt_err)
     }
 }
 
 impl w::component::HostComponentLinker for HostState {
-    fn new(&mut self, engine: Resource<HostEngine>) -> Resource<HostComponentLinker> {
+    async fn new(&mut self, engine: Resource<HostEngine>) -> Resource<HostComponentLinker> {
         let engine = self.table.get(&engine).expect("engine lookup").clone();
         let mut linker: wasmtime::component::Linker<GuestStoreState> =
             wasmtime::component::Linker::new(&engine);
@@ -1554,7 +1563,7 @@ impl w::component::HostComponentLinker for HostState {
         self.linker_table.push(linker).expect("component linker table push")
     }
 
-    fn instantiate(
+    async fn instantiate(
         &mut self,
         self_: Resource<HostComponentLinker>,
         store: Resource<HostStore>,
@@ -1564,17 +1573,17 @@ impl w::component::HostComponentLinker for HostState {
         let comp = table.get(&comp).map_err(err)?.clone();
         let linker = linker_table.get(&self_).map_err(err)?;
         let s = stores.get_mut(&store).map_err(err)?;
-        let inst = linker.instantiate(s, &comp).map_err(err)?;
+        let inst = linker.instantiate_async(s, &comp).await.map_err(err)?;
         table.push(inst).map_err(err)
     }
 
-    fn drop(&mut self, rep: Resource<HostComponentLinker>) -> wasmtime::Result<()> {
+    async fn drop(&mut self, rep: Resource<HostComponentLinker>) -> wasmtime::Result<()> {
         self.linker_table.delete(rep).map(|_| ()).map_err(wt_err)
     }
 }
 
 impl w::component::HostComponentInstance for HostState {
-    fn get_func(
+    async fn get_func(
         &mut self,
         self_: Resource<HostComponentInstance>,
         store: Resource<HostStore>,
@@ -1586,13 +1595,13 @@ impl w::component::HostComponentInstance for HostState {
         self.table.push(f).ok()
     }
 
-    fn drop(&mut self, rep: Resource<HostComponentInstance>) -> wasmtime::Result<()> {
+    async fn drop(&mut self, rep: Resource<HostComponentInstance>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(wt_err)
     }
 }
 
 impl w::component::HostComponentFunc for HostState {
-    fn call(
+    async fn call(
         &mut self,
         self_: Resource<HostComponentFunc>,
         store: Resource<HostStore>,
@@ -1619,7 +1628,7 @@ impl w::component::HostComponentFunc for HostState {
         }
 
         let mut results = vec![wasmtime::component::Val::Bool(false); result_count];
-        f.call(&mut *s, &params, &mut results).map_err(err)?;
+        f.call_async(&mut *s, &params, &mut results).await.map_err(err)?;
 
         // Build a return arena: roots at the front (positions 0..result_count),
         // then any sub-nodes container cases pushed while flattening.
@@ -1650,7 +1659,7 @@ impl w::component::HostComponentFunc for HostState {
         Ok(out)
     }
 
-    fn drop(&mut self, rep: Resource<HostComponentFunc>) -> wasmtime::Result<()> {
+    async fn drop(&mut self, rep: Resource<HostComponentFunc>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(wt_err)
     }
 }
@@ -2197,7 +2206,7 @@ impl w::gc_heap::Host for HostState {}
 // ---------------------------------------------------------------------------
 
 impl w::refs::HostExternRef for HostState {
-    fn create(
+    async fn create(
         &mut self,
         store: Resource<HostStore>,
         tag: u32,
@@ -2209,7 +2218,7 @@ impl w::refs::HostExternRef for HostState {
         gc_table.push(owned).map_err(err)
     }
 
-    fn tag(
+    async fn tag(
         &mut self,
         self_: Resource<HostExternRef>,
         store: Resource<HostStore>,
@@ -2226,13 +2235,13 @@ impl w::refs::HostExternRef for HostState {
         Ok(tag)
     }
 
-    fn drop(&mut self, rep: Resource<HostExternRef>) -> wasmtime::Result<()> {
+    async fn drop(&mut self, rep: Resource<HostExternRef>) -> wasmtime::Result<()> {
         self.gc_table.delete(rep).map(|_| ()).map_err(wt_err)
     }
 }
 
 impl w::refs::HostAnyRef for HostState {
-    fn drop(&mut self, rep: Resource<HostAnyRef>) -> wasmtime::Result<()> {
+    async fn drop(&mut self, rep: Resource<HostAnyRef>) -> wasmtime::Result<()> {
         self.gc_table.delete(rep).map(|_| ()).map_err(wt_err)
     }
 }

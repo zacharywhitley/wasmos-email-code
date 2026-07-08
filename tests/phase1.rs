@@ -50,8 +50,8 @@ fn b<T: 'static>(r: &Resource<T>) -> Resource<T> {
 /// Sanity-check that `add_to_linker` wires every generated `Host*` trait onto
 /// a real component `Linker<HostState>`. If any impl is missing this fails
 /// to compile or panics at runtime.
-#[test]
-fn phase1_add_to_linker_wires_up_every_interface() {
+#[tokio::test]
+async fn phase1_add_to_linker_wires_up_every_interface() {
     let engine = Engine::default();
     // `add_all_to_linker` grants every interface — sanity check that every
     // generated Host* trait we implement matches the bindgen signatures.
@@ -59,8 +59,8 @@ fn phase1_add_to_linker_wires_up_every_interface() {
     add_all_to_linker(&mut linker, |s| s).expect("add_all_to_linker");
 }
 
-#[test]
-fn phase1_end_to_end_add_and_memory() {
+#[tokio::test]
+async fn phase1_end_to_end_add_and_memory() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -96,7 +96,7 @@ fn phase1_end_to_end_add_and_memory() {
     ).expect("no `add` export");
     let results = <HostState as HostWasmFunc>::call(
         s, f, b(&store), vec![Val::VI32(21), Val::VI32(21)]
-    ).expect("call");
+    ).await.expect("call");
     assert_eq!(results.len(), 1);
     match &results[0] {
         Val::VI32(x) => assert_eq!(*x, 42),
@@ -115,8 +115,8 @@ fn phase1_end_to_end_add_and_memory() {
     assert_eq!(&back, b"WORLD");
 }
 
-#[test]
-fn phase1_linker_registers_and_resolves() {
+#[tokio::test]
+async fn phase1_linker_registers_and_resolves() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -135,16 +135,16 @@ fn phase1_linker_registers_and_resolves() {
     "#;
     let b_mod = <HostState as ModuleWatHost>::from_wat(s, b(&engine), b_wat.to_string()).expect("B compile");
 
-    let linker = <HostState as HostLinker>::new(s, engine);
+    let linker = <HostState as HostLinker>::new(s, engine).await;
     <HostState as HostLinker>::define_instance(
         s, b(&linker), b(&store), "a".to_string(), a_inst,
-    ).expect("define_instance");
-    let b_inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), b_mod).expect("B instantiate");
+    ).await.expect("define_instance");
+    let b_inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), b_mod).await.expect("B instantiate");
 
     let g = <HostState as HostInstance>::get_func(
         s, b_inst, b(&store), "g".to_string()
     ).expect("no g");
-    let out = <HostState as HostWasmFunc>::call(s, g, store, vec![]).expect("call g");
+    let out = <HostState as HostWasmFunc>::call(s, g, store, vec![]).await.expect("call g");
     match &out[..] {
         [Val::VI32(x)] => assert_eq!(*x, 7),
         other => panic!("expected [i32(7)], got {other:?}"),
@@ -153,8 +153,8 @@ fn phase1_linker_registers_and_resolves() {
 
 /// Phase 2.1: type introspection on wasm-func/table/global returns real
 /// values once we thread a store through the calls.
-#[test]
-fn phase2_1_introspection_reports_real_types() {
+#[tokio::test]
+async fn phase2_1_introspection_reports_real_types() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -174,8 +174,8 @@ fn phase2_1_introspection_reports_real_types() {
     let f = <HostState as HostInstance>::get_func(
         s, b(&inst), b(&store), "f".to_string(),
     ).expect("no f");
-    let params = <HostState as HostWasmFunc>::param_types(s, b(&f), b(&store));
-    let results = <HostState as HostWasmFunc>::result_types(s, f, b(&store));
+    let params = <HostState as HostWasmFunc>::param_types(s, b(&f), b(&store)).await;
+    let results = <HostState as HostWasmFunc>::result_types(s, f, b(&store)).await;
     assert_eq!(params, vec![ValType::I32, ValType::F32]);
     assert_eq!(results, vec![ValType::I64]);
 
@@ -194,8 +194,8 @@ fn phase2_1_introspection_reports_real_types() {
 
 /// Phase 2.1: guest wires a single exported function as a named import into
 /// another module via `linker.define-func`.
-#[test]
-fn phase2_1_linker_define_func_composes_across_modules() {
+#[tokio::test]
+async fn phase2_1_linker_define_func_composes_across_modules() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -222,15 +222,15 @@ fn phase2_1_linker_define_func_composes_across_modules() {
     "#;
     let b_mod = <HostState as ModuleWatHost>::from_wat(s, b(&engine), b_wat.to_string()).expect("B");
 
-    let linker = <HostState as HostLinker>::new(s, engine);
+    let linker = <HostState as HostLinker>::new(s, engine).await;
     <HostState as HostLinker>::define_func(
         s, b(&linker), b(&store), "env".to_string(), "callback".to_string(), hundred,
-    ).expect("define_func");
-    let b_inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), b_mod).expect("B i");
+    ).await.expect("define_func");
+    let b_inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), b_mod).await.expect("B i");
     let run = <HostState as HostInstance>::get_func(
         s, b_inst, b(&store), "run".to_string(),
     ).expect("no run");
-    let out = <HostState as HostWasmFunc>::call(s, run, store, vec![]).expect("run");
+    let out = <HostState as HostWasmFunc>::call(s, run, store, vec![]).await.expect("run");
     match &out[..] {
         [Val::VI32(x)] => assert_eq!(*x, 101),
         other => panic!("expected [i32(101)], got {other:?}"),
@@ -239,8 +239,8 @@ fn phase2_1_linker_define_func_composes_across_modules() {
 
 /// Phase 2.2: a wasm trap surfaces as a WIT `error` with the trap classified
 /// and a non-empty wasm backtrace.
-#[test]
-fn phase2_2_trap_surfaces_code_and_backtrace() {
+#[tokio::test]
+async fn phase2_2_trap_surfaces_code_and_backtrace() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -262,7 +262,7 @@ fn phase2_2_trap_surfaces_code_and_backtrace() {
         s, inst, b(&store), "bomb".to_string(),
     ).expect("no bomb");
 
-    let err = <HostState as HostWasmFunc>::call(s, bomb, store, vec![]).expect_err("bomb didn't trap");
+    let err = <HostState as HostWasmFunc>::call(s, bomb, store, vec![]).await.expect_err("bomb didn't trap");
     assert_eq!(err.trap_code, Some(TrapCode::IntegerDivideByZero),
         "expected divide-by-zero, got {:?} — message={:?}", err.trap_code, err.message);
     let bt = err.wasm_backtrace.as_ref().expect("no backtrace");
@@ -275,8 +275,8 @@ fn phase2_2_trap_surfaces_code_and_backtrace() {
 /// Phase 2.3: any core module instantiated through a `linker` can import
 /// `wasi_snapshot_preview1.*`. After attaching a builder with two argv entries
 /// the module observes `argc == 2`.
-#[test]
-fn phase2_3_wasi_args_reflected_after_attach() {
+#[tokio::test]
+async fn phase2_3_wasi_args_reflected_after_attach() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -306,12 +306,12 @@ fn phase2_3_wasi_args_reflected_after_attach() {
                 i32.load))
     "#;
     let m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
-    let linker = <HostState as HostLinker>::new(s, engine);
-    let inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), m).expect("instantiate");
+    let linker = <HostState as HostLinker>::new(s, engine).await;
+    let inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), m).await.expect("instantiate");
     let argc = <HostState as HostInstance>::get_func(
         s, inst, b(&store), "argc".to_string(),
     ).expect("no argc");
-    let out = <HostState as HostWasmFunc>::call(s, argc, store, vec![]).expect("call argc");
+    let out = <HostState as HostWasmFunc>::call(s, argc, store, vec![]).await.expect("call argc");
     match &out[..] {
         [Val::VI32(x)] => assert_eq!(*x, 2, "argc should be 2 after two `arg` calls"),
         other => panic!("expected [i32(2)], got {other:?}"),
@@ -320,8 +320,8 @@ fn phase2_3_wasi_args_reflected_after_attach() {
 
 /// Phase 2.4: guest compiles a real WASM component from WAT, instantiates it
 /// through the component linker, and calls a typed component export.
-#[test]
-fn phase2_4_component_compile_instantiate_call() {
+#[tokio::test]
+async fn phase2_4_component_compile_instantiate_call() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -343,18 +343,18 @@ fn phase2_4_component_compile_instantiate_call() {
                 (canon lift (core func $mi "add")))
         )
     "#;
-    let c = <HostState as HostComponent>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
+    let c = <HostState as HostComponent>::from_wat(s, b(&engine), wat.to_string()).await.expect("compile");
 
-    let linker = <HostState as HostComponentLinker>::new(s, engine);
-    let inst = <HostState as HostComponentLinker>::instantiate(s, linker, b(&store), c).expect("i");
+    let linker = <HostState as HostComponentLinker>::new(s, engine).await;
+    let inst = <HostState as HostComponentLinker>::instantiate(s, linker, b(&store), c).await.expect("i");
 
     let add = <HostState as HostComponentInstance>::get_func(
         s, inst, b(&store), "add".to_string(),
-    ).expect("no add");
+    ).await.expect("no add");
 
     let out = <HostState as HostComponentFunc>::call(
         s, add, store, vec![ComponentVal::CvU32(19), ComponentVal::CvU32(23)],
-    ).expect("call add");
+    ).await.expect("call add");
     match &out[..] {
         [ComponentVal::CvU32(x)] => assert_eq!(*x, 42),
         other => panic!("expected [u32(42)], got {other:?}"),
@@ -363,8 +363,8 @@ fn phase2_4_component_compile_instantiate_call() {
 
 /// Phase 3.1: after `store.set-limits` caps memory growth, an attempt to
 /// grow past the cap fails via `wasm-memory.grow`.
-#[test]
-fn phase3_1_store_limits_reject_memory_growth() {
+#[tokio::test]
+async fn phase3_1_store_limits_reject_memory_growth() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -396,8 +396,8 @@ fn phase3_1_store_limits_reject_memory_growth() {
 /// Phase 3.2: attach a compilation cache to a config; a second engine built
 /// from the same cache should observe at least one hit after compiling the
 /// same module bytes.
-#[test]
-fn phase3_2_cache_records_hits_across_engines() {
+#[tokio::test]
+async fn phase3_2_cache_records_hits_across_engines() {
     // Unique cache dir per test process to avoid cross-test contamination.
     let cache_dir = std::env::temp_dir().join(format!(
         "wasmtime-wit-cache-{}-{:?}",
@@ -445,8 +445,8 @@ fn phase3_2_cache_records_hits_across_engines() {
 
 /// Phase 3.3: `logging.log` calls end up in the process's global `log`
 /// pipeline at the level and target the guest specified.
-#[test]
-fn phase3_3_log_messages_flow_through_the_log_crate() {
+#[tokio::test]
+async fn phase3_3_log_messages_flow_through_the_log_crate() {
     use std::sync::{Mutex, OnceLock};
 
     static CAPTURED: OnceLock<Mutex<Vec<(log::Level, String, String)>>> = OnceLock::new();
@@ -499,8 +499,8 @@ fn phase3_3_log_messages_flow_through_the_log_crate() {
 /// Phase 3.4: exercise every compiler-config setter, then build an engine
 /// and compile a module against it — proves each setter was accepted by the
 /// underlying wasmtime::Config.
-#[test]
-fn phase3_4_compiler_setters_produce_a_working_engine() {
+#[tokio::test]
+async fn phase3_4_compiler_setters_produce_a_working_engine() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -525,8 +525,8 @@ fn phase3_4_compiler_setters_produce_a_working_engine() {
 
 /// Phase 3.5: the profiler-strategy setter is accepted and the config still
 /// builds an engine and compiles a module.
-#[test]
-fn phase3_5_profiling_setter_accepts_all_strategies() {
+#[tokio::test]
+async fn phase3_5_profiling_setter_accepts_all_strategies() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -555,8 +555,8 @@ fn phase3_5_profiling_setter_accepts_all_strategies() {
 /// still builds. A round-trip through the divide-by-zero trap surface should
 /// still produce a backtrace with a nonzero frame count (proving
 /// wasm-backtrace stayed enabled).
-#[test]
-fn phase3_6_debug_setters_dont_break_the_backtrace() {
+#[tokio::test]
+async fn phase3_6_debug_setters_dont_break_the_backtrace() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -576,7 +576,7 @@ fn phase3_6_debug_setters_dont_break_the_backtrace() {
     let inst = <HostState as HostInstance>::instantiate(s, b(&store), m).expect("i");
     let f = <HostState as HostInstance>::get_func(s, inst, b(&store), "bomb".into())
         .expect("no bomb");
-    let err = <HostState as HostWasmFunc>::call(s, f, store, vec![]).expect_err("bomb didn't trap");
+    let err = <HostState as HostWasmFunc>::call(s, f, store, vec![]).await.expect_err("bomb didn't trap");
     let bt = err.wasm_backtrace.as_ref().expect("backtrace missing");
     assert!(!bt.is_empty(), "no frames captured despite wasm-backtrace enabled");
 }
@@ -586,8 +586,8 @@ fn phase3_6_debug_setters_dont_break_the_backtrace() {
 /// GC config setters are real and must not break engine construction with
 /// GC + function-references + copying collector all on. Shared-memory.open
 /// returns an error.
-#[test]
-fn phase3_7_stubs_behave_as_advertised() {
+#[tokio::test]
+async fn phase3_7_stubs_behave_as_advertised() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -613,8 +613,8 @@ fn phase3_7_stubs_behave_as_advertised() {
 /// Phase 3.8: a component whose `run` function calls
 /// `wasi:random/random.get-random-u64` links and executes — proves the p2
 /// WASI ctx is wired into the component linker.
-#[test]
-fn phase3_8_component_can_import_wasi_p2_random() {
+#[tokio::test]
+async fn phase3_8_component_can_import_wasi_p2_random() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -640,15 +640,15 @@ fn phase3_8_component_can_import_wasi_p2_random() {
                 (canon lift (core func $mi "run")))
         )
     "#;
-    let c = <HostState as HostComponent>::from_wat(s, b(&engine), wat.to_string())
+    let c = <HostState as HostComponent>::from_wat(s, b(&engine), wat.to_string()).await
         .expect("component compile");
-    let linker = <HostState as HostComponentLinker>::new(s, engine);
-    let inst = <HostState as HostComponentLinker>::instantiate(s, linker, b(&store), c)
+    let linker = <HostState as HostComponentLinker>::new(s, engine).await;
+    let inst = <HostState as HostComponentLinker>::instantiate(s, linker, b(&store), c).await
         .expect("instantiate — did wasi:random get wired?");
     let run = <HostState as HostComponentInstance>::get_func(
         s, inst, b(&store), "run".into(),
-    ).expect("no run");
-    let out = <HostState as HostComponentFunc>::call(s, run, store, vec![]).expect("call");
+    ).await.expect("no run");
+    let out = <HostState as HostComponentFunc>::call(s, run, store, vec![]).await.expect("call");
     match &out[..] {
         [ComponentVal::CvU64(_)] => {} // any 64-bit value is valid
         other => panic!("expected [u64], got {other:?}"),
@@ -658,8 +658,8 @@ fn phase3_8_component_can_import_wasi_p2_random() {
 /// Phase 3.10: the default `add_to_linker` (minimum bootstrap) does NOT
 /// register wasi / cache / logging etc. Composing `caps::*` grants only
 /// the interfaces the embedder wants.
-#[test]
-fn phase3_10_minimum_bootstrap_omits_optional_caps() {
+#[tokio::test]
+async fn phase3_10_minimum_bootstrap_omits_optional_caps() {
     let engine = Engine::default();
 
     // Minimum bootstrap alone succeeds — the trait-satisfaction check.
@@ -680,8 +680,8 @@ fn phase3_10_minimum_bootstrap_omits_optional_caps() {
 /// modules) and the preview-2 ctx (used by nested components) from the same
 /// builder — so a configured guest can drive both nested-runtime shapes
 /// without doing the work twice.
-#[test]
-fn phase5_3_attach_to_wires_both_p1_and_p2_wasi() {
+#[tokio::test]
+async fn phase5_3_attach_to_wires_both_p1_and_p2_wasi() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -709,11 +709,11 @@ fn phase5_3_attach_to_wires_both_p1_and_p2_wasi() {
                 i32.load))
     "#;
     let m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), core_wat.to_string()).expect("core compile");
-    let linker = <HostState as HostLinker>::new(s, b(&engine));
-    let core_inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), m).expect("core i");
+    let linker = <HostState as HostLinker>::new(s, b(&engine)).await;
+    let core_inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), m).await.expect("core i");
     let argc = <HostState as HostInstance>::get_func(s, core_inst, b(&store), "argc".into())
         .expect("no argc");
-    let out = <HostState as HostWasmFunc>::call(s, argc, b(&store), vec![]).expect("call argc");
+    let out = <HostState as HostWasmFunc>::call(s, argc, b(&store), vec![]).await.expect("call argc");
     assert!(
         matches!(out.as_slice(), [Val::VI32(2)]),
         "p1 argc: expected [i32(2)], got {out:?}",
@@ -736,13 +736,13 @@ fn phase5_3_attach_to_wires_both_p1_and_p2_wasi() {
                 (canon lift (core func $mi "run")))
         )
     "#;
-    let c = <HostState as HostComponent>::from_wat(s, b(&engine), comp_wat.to_string()).expect("comp compile");
-    let clinker = <HostState as HostComponentLinker>::new(s, engine);
-    let cinst = <HostState as HostComponentLinker>::instantiate(s, clinker, b(&store), c)
+    let c = <HostState as HostComponent>::from_wat(s, b(&engine), comp_wat.to_string()).await.expect("comp compile");
+    let clinker = <HostState as HostComponentLinker>::new(s, engine).await;
+    let cinst = <HostState as HostComponentLinker>::instantiate(s, clinker, b(&store), c).await
         .expect("comp instantiate — did attach_to break p2?");
-    let run = <HostState as HostComponentInstance>::get_func(s, cinst, b(&store), "run".into())
+    let run = <HostState as HostComponentInstance>::get_func(s, cinst, b(&store), "run".into()).await
         .expect("no run");
-    let out = <HostState as HostComponentFunc>::call(s, run, store, vec![]).expect("call comp run");
+    let out = <HostState as HostComponentFunc>::call(s, run, store, vec![]).await.expect("call comp run");
     assert!(
         matches!(out.as_slice(), [ComponentVal::CvU64(_)]),
         "expected [u64(*)], got {out:?}",
@@ -752,8 +752,8 @@ fn phase5_3_attach_to_wires_both_p1_and_p2_wasi() {
 /// Phase 6.2: a shared-memory opened on one engine and linked into two
 /// stores lets both stores read what either wrote — writes cross the
 /// store boundary via wasmtime::SharedMemory.
-#[test]
-fn phase6_2_shared_memory_crosses_stores() {
+#[tokio::test]
+async fn phase6_2_shared_memory_crosses_stores() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -774,17 +774,17 @@ fn phase6_2_shared_memory_crosses_stores() {
     let store_a = <HostState as HostStore>::new(s, b(&engine));
     let store_b = <HostState as HostStore>::new(s, b(&engine));
 
-    let linker_a = <HostState as HostLinker>::new(s, b(&engine));
+    let linker_a = <HostState as HostLinker>::new(s, b(&engine)).await;
     <HostState as HostLinker>::define_shared_memory(
         s, b(&linker_a), b(&store_a),
         "env".into(), "shm".into(), b(&sm),
-    ).expect("define shm on linker A");
+    ).await.expect("define shm on linker A");
 
-    let linker_b = <HostState as HostLinker>::new(s, b(&engine));
+    let linker_b = <HostState as HostLinker>::new(s, b(&engine)).await;
     <HostState as HostLinker>::define_shared_memory(
         s, b(&linker_b), b(&store_b),
         "env".into(), "shm".into(), b(&sm),
-    ).expect("define shm on linker B");
+    ).await.expect("define shm on linker B");
 
     // Writer: instantiate in store A, store 0x1234 at address 0.
     let writer_wat = r#"
@@ -796,11 +796,11 @@ fn phase6_2_shared_memory_crosses_stores() {
                 i32.store))
     "#;
     let writer_m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), writer_wat.into()).expect("compile writer");
-    let writer_inst = <HostState as HostLinker>::instantiate(s, b(&linker_a), b(&store_a), writer_m)
+    let writer_inst = <HostState as HostLinker>::instantiate(s, b(&linker_a), b(&store_a), writer_m).await
         .expect("instantiate writer");
     let write = <HostState as HostInstance>::get_func(s, writer_inst, b(&store_a), "write".into())
         .expect("no write");
-    <HostState as HostWasmFunc>::call(s, write, b(&store_a), vec![Val::VI32(0), Val::VI32(0x1234)])
+    <HostState as HostWasmFunc>::call(s, write, b(&store_a), vec![Val::VI32(0), Val::VI32(0x1234)]).await
         .expect("writer.write");
 
     // Reader: instantiate in store B, load from address 0.
@@ -812,11 +812,11 @@ fn phase6_2_shared_memory_crosses_stores() {
                 i32.load))
     "#;
     let reader_m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), reader_wat.into()).expect("compile reader");
-    let reader_inst = <HostState as HostLinker>::instantiate(s, b(&linker_b), b(&store_b), reader_m)
+    let reader_inst = <HostState as HostLinker>::instantiate(s, b(&linker_b), b(&store_b), reader_m).await
         .expect("instantiate reader");
     let read = <HostState as HostInstance>::get_func(s, reader_inst, b(&store_b), "read".into())
         .expect("no read");
-    let got = <HostState as HostWasmFunc>::call(s, read, store_b, vec![Val::VI32(0)])
+    let got = <HostState as HostWasmFunc>::call(s, read, store_b, vec![Val::VI32(0)]).await
         .expect("reader.read");
     match got.as_slice() {
         [Val::VI32(v)] => assert_eq!(*v, 0x1234, "reader saw {v:#x}, expected 0x1234"),
@@ -827,8 +827,8 @@ fn phase6_2_shared_memory_crosses_stores() {
 /// Phase 7.1: module-compile (raw wasm binary + validate) and module-wat
 /// (WAT text) are separate WIT interfaces, so an embedder can grant one
 /// without the other. Both round-trip a compile through the impl.
-#[test]
-fn phase7_1_module_compile_and_module_wat_work_independently() {
+#[tokio::test]
+async fn phase7_1_module_compile_and_module_wat_work_independently() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -860,8 +860,8 @@ fn phase7_1_module_compile_and_module_wat_work_independently() {
 /// variant discriminants can be constructed. Semantic verification of the
 /// full canonical-ABI round-trip would require constructing a component
 /// whose realloc and memory are hand-authored, which is beyond a smoke test.
-#[test]
-fn phase5_4_component_val_covers_the_new_list_variants() {
+#[tokio::test]
+async fn phase5_4_component_val_covers_the_new_list_variants() {
     use wasmtime_wit_impl::host::wasmtime::component::ComponentVal as CV;
 
     let samples: Vec<CV> = vec![
@@ -891,8 +891,8 @@ fn phase5_4_component_val_covers_the_new_list_variants() {
 /// component whose sole export is an identity over a tuple<u32, string> —
 /// proves both lower (guest -> host) and lift (host -> guest) walk the
 /// arena correctly for nested containers.
-#[test]
-fn phase7_2_container_component_val_round_trip() {
+#[tokio::test]
+async fn phase7_2_container_component_val_round_trip() {
     use wasmtime_wit_impl::host::wasmtime::component::{ComponentVal as CV, RecordField, VariantNode};
 
     // Discriminant coverage of every new container case first — proves the
@@ -946,10 +946,10 @@ fn phase7_2_container_component_val_round_trip() {
             (func (export "pair") (param "x" (tuple u32 string)) (result (tuple u32 string))
                 (canon lift (core func $mi "id") (memory $memory) (realloc $realloc) string-encoding=utf8)))
     "#;
-    let c = <HostState as HostComponent>::from_wat(s, b(&engine), wat.into()).expect("compile component");
-    let linker = <HostState as HostComponentLinker>::new(s, engine);
-    let inst = <HostState as HostComponentLinker>::instantiate(s, linker, b(&store), c).expect("instantiate");
-    let pair = <HostState as HostComponentInstance>::get_func(s, inst, b(&store), "pair".into())
+    let c = <HostState as HostComponent>::from_wat(s, b(&engine), wat.into()).await.expect("compile component");
+    let linker = <HostState as HostComponentLinker>::new(s, engine).await;
+    let inst = <HostState as HostComponentLinker>::instantiate(s, linker, b(&store), c).await.expect("instantiate");
+    let pair = <HostState as HostComponentInstance>::get_func(s, inst, b(&store), "pair".into()).await
         .expect("no pair");
 
     // Build the arena:
@@ -962,7 +962,7 @@ fn phase7_2_container_component_val_round_trip() {
         CV::CvString("hi".into()),
     ];
 
-    let out = <HostState as HostComponentFunc>::call(s, pair, store, args).expect("call pair");
+    let out = <HostState as HostComponentFunc>::call(s, pair, store, args).await.expect("call pair");
 
     // Expected: cv-tuple at position 0 with 2 children pointing at the
     // scalars that follow it in the arena.
@@ -980,8 +980,8 @@ fn phase7_2_container_component_val_round_trip() {
 /// Phase 8.1: `interrupt.epoch-deadline-trap` on a store makes a spinning
 /// guest module trap on the next epoch check after
 /// `engine.increment-epoch`. Real cooperative-interrupt primitive.
-#[test]
-fn phase8_1_epoch_deadline_trap_stops_a_spinning_module() {
+#[tokio::test]
+async fn phase8_1_epoch_deadline_trap_stops_a_spinning_module() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -1013,7 +1013,7 @@ fn phase8_1_epoch_deadline_trap_stops_a_spinning_module() {
     <HostState as HostEngine>::increment_epoch(s, engine);
 
     // spin() should trap on the first epoch check inside the loop.
-    let e = <HostState as HostWasmFunc>::call(s, spin, store, vec![])
+    let e = <HostState as HostWasmFunc>::call(s, spin, store, vec![]).await
         .expect_err("spin should have trapped");
     assert_eq!(
         e.trap_code, Some(TrapCode::Interrupt),
@@ -1024,8 +1024,8 @@ fn phase8_1_epoch_deadline_trap_stops_a_spinning_module() {
 /// Phase 8.2: allocate a wasm-gc struct with two i32 fields, set one, read
 /// both. Runs entirely through the WIT surface — proves the whole gc-heap
 /// impl works end-to-end without needing any wasm module.
-#[test]
-fn phase8_2_struct_ref_alloc_get_and_set_fields() {
+#[tokio::test]
+async fn phase8_2_struct_ref_alloc_get_and_set_fields() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -1081,8 +1081,8 @@ fn phase8_2_struct_ref_alloc_get_and_set_fields() {
 
 /// Phase 9.1: allocate a wasm-gc array of i32, read length, mutate one
 /// element, read back. Same test rig as phase 8.2 but for arrays.
-#[test]
-fn phase9_1_array_ref_alloc_get_set_and_len() {
+#[tokio::test]
+async fn phase9_1_array_ref_alloc_get_set_and_len() {
     let outer_engine = Engine::default();
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
@@ -1127,8 +1127,8 @@ fn phase9_1_array_ref_alloc_get_set_and_len() {
 /// Phase 10.1: struct-ref upcast to any-ref, downcast back, verify round-trip.
 /// Proves the typed-refs plumbing works — the anyref carries a real
 /// wasmtime handle across the guest-facing boundary.
-#[test]
-fn phase10_1_struct_upcast_to_anyref_and_downcast() {
+#[tokio::test]
+async fn phase10_1_struct_upcast_to_anyref_and_downcast() {
     use w::gc_heap::{FieldStorage, FieldTypeDescriptor, HostStructRef};
 
     let outer_engine = Engine::default();
