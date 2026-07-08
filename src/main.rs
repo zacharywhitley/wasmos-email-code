@@ -26,6 +26,7 @@ use wasmtime_wit_impl::{HostState, add_all_to_linker, add_to_linker, caps};
 const KNOWN_CAPS: &[&str] = &[
     "wasi", "component", "cache", "logging", "compiler", "profiling",
     "debug", "gc", "threads", "wasi-p2", "wasi-p2-pure",
+    "module-compile",
 ];
 
 #[derive(Parser)]
@@ -42,6 +43,7 @@ const KNOWN_CAPS: &[&str] = &[
                   debug          host:wasmtime/debug\n  \
                   gc             host:wasmtime/gc (wasm-gc proposal)\n  \
                   threads        host:wasmtime/threads (stub)\n  \
+                  module-compile host:wasmtime/module-compile (raw wasm binary + validate)\n  \
                   wasi-p2        wasmtime_wasi preview-2 full (wasi:cli/*, wasi:io/*, wasi:filesystem/*, wasi:sockets/*, wasi:random/*, wasi:clocks/*)\n  \
                   wasi-p2-pure   wasmtime_wasi preview-2 without filesystem or sockets — cli + io + clocks + random only",
 )]
@@ -260,6 +262,7 @@ fn grant_cap(name: &str, linker: &mut Linker<HostState>) -> Result<()> {
         "debug"         => caps::debug(linker, id)?,
         "gc"            => caps::gc(linker, id)?,
         "threads"       => caps::threads(linker, id)?,
+        "module-compile" => caps::module_compile(linker, id)?,
         "wasi-p2"       => caps::wasi_p2(linker)?,
         "wasi-p2-pure"  => caps::wasi_p2_pure(linker)?,
         _ => bail!("unknown cap {name:?}"),
