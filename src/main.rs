@@ -10,7 +10,7 @@ use clap::Parser;
 use std::path::PathBuf;
 use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Engine, Store};
-use wasmtime_wit_impl::{HostState, add_to_linker};
+use wasmtime_wit_impl::{HostState, add_all_to_linker};
 
 #[derive(Parser)]
 #[command(
@@ -43,7 +43,10 @@ fn main() -> Result<()> {
 
     let engine = Engine::default();
     let mut linker: Linker<HostState> = Linker::new(&engine);
-    add_to_linker(&mut linker, |s| s)?;
+    // Full trust: the CLI hands the component every host:wasmtime interface.
+    // Capability-sensitive embedders should skip this and compose via
+    // wasmtime_wit_impl::{add_to_linker, caps} instead.
+    add_all_to_linker(&mut linker, |s| s)?;
 
     let component = Component::from_binary(&engine, &bytes)
         .map_err(anyhow::Error::from)
