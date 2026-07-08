@@ -170,6 +170,25 @@ use w::refs::Val;
 /// running directly in the outer store can import `wasi:cli/*`, `wasi:io/*`,
 /// etc. Used only when the embedder grants `caps::wasi_p2` — the fields exist
 /// but stay default-empty otherwise.
+///
+/// # Concurrency
+///
+/// `HostState` is `Send`. Embedders wanting to run multiple guest components
+/// concurrently on a multi-threaded tokio runtime should:
+///
+/// * Share a single `wasmtime::Engine` across all workers — `Engine` is
+///   `Clone` + internally `Arc`-backed, cheap to hand out. Compiled
+///   `Component` / `Module` / `Cache` values are similarly `Clone`.
+/// * Give **each** guest its own `Store<HostState>`, its own `Linker`, and
+///   its own `HostState`. `ResourceTable`, `WasiCtx`, and `StoreLimits` are
+///   not designed to be shared across concurrent stores.
+/// * Spawn workers with `tokio::spawn` under a `#[tokio::main(flavor =
+///   "multi_thread")]` runtime; every host method the guest can hit is
+///   `async fn` on the hot-spot interfaces (refs / component / linker /
+///   instance), so awaits inside a worker do not block the whole scheduler.
+///
+/// See `tests/phase1.rs::phase12_2_multi_thread_concurrent_stores` for a
+/// worked example.
 pub struct HostState {
     table: ResourceTable,
     linker_table: ResourceTable,

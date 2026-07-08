@@ -17,7 +17,7 @@ wat = "1.0"
 log = { version = "0.4", features = ["std"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "macros"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 
 [profile.release]
 opt-level = 3

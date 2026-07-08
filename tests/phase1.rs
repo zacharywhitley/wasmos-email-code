@@ -1169,3 +1169,63 @@ async fn phase10_1_struct_upcast_to_anyref_and_downcast() {
     }
 }
 
+/// Phase 12.2: multi-thread tokio + N stores in parallel.
+///
+/// Locks in the invariant documented in the `# Concurrency` block on
+/// `HostState`: embedders may spawn one worker per guest, share the outer
+/// `Engine`, and the workers do not step on each other. If a `!Send` field
+/// ever creeps into `HostState` this test fails to compile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn phase12_2_multi_thread_concurrent_stores() {
+    use std::sync::Arc;
+    use wasmtime::component::Component;
+
+    // One shared engine + one shared component; four concurrent stores.
+    let mut config = wasmtime::Config::new();
+    config.wasm_component_model(true);
+    config.async_support(true);
+    let engine = Arc::new(Engine::new(&config).expect("engine"));
+
+    // Trivial component with a `run` export that just returns u32.
+    let wat = r#"
+        (component
+            (core module $m
+                (func (export "answer") (result i32) i32.const 42))
+            (core instance $i (instantiate $m))
+            (func (export "run") (result u32)
+                (canon lift (core func $i "answer"))))
+    "#;
+    let comp_bytes = wat::parse_str(wat).expect("component WAT");
+    let component = Arc::new(Component::from_binary(&engine, &comp_bytes).expect("compile"));
+
+    // Spawn N workers. Each worker builds its own Linker + Store + HostState,
+    // instantiates the shared Component into it, and runs `run`. If any two
+    // workers share mutable state accidentally the tokio scheduler surfaces
+    // the race as a panic or a wrong return value.
+    let mut handles = vec![];
+    for _ in 0..8 {
+        let engine = engine.clone();
+        let component = component.clone();
+        handles.push(tokio::spawn(async move {
+            let mut linker: wasmtime::component::Linker<HostState> =
+                wasmtime::component::Linker::new(&engine);
+            add_all_to_linker(&mut linker, |s| s).expect("add_all_to_linker");
+            let mut store = wasmtime::Store::new(&engine, HostState::new());
+            let inst = linker
+                .instantiate_async(&mut store, &component)
+                .await
+                .expect("instantiate");
+            let run = inst.get_func(&mut store, "run").expect("run export");
+            let mut out = vec![wasmtime::component::Val::U32(0)];
+            run.call_async(&mut store, &[], &mut out).await.expect("call run");
+            match &out[0] {
+                wasmtime::component::Val::U32(x) => *x,
+                other => panic!("expected u32, got {other:?}"),
+            }
+        }));
+    }
+    for h in handles {
+        assert_eq!(h.await.expect("worker join"), 42);
+    }
+}
+
