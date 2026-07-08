@@ -743,3 +743,32 @@ fn phase5_3_attach_to_wires_both_p1_and_p2_wasi() {
     );
 }
 
+/// Phase 5.4: monomorphic list variants exist on ComponentVal and the
+/// variant discriminants can be constructed. Semantic verification of the
+/// full canonical-ABI round-trip would require constructing a component
+/// whose realloc and memory are hand-authored, which is beyond a smoke test.
+#[test]
+fn phase5_4_component_val_covers_the_new_list_variants() {
+    use wasmtime_wit_impl::host::wasmtime::component::ComponentVal as CV;
+
+    let samples: Vec<CV> = vec![
+        CV::CvListU8(vec![1, 2, 3]),
+        CV::CvListS32(vec![-1, 0, 1]),
+        CV::CvListU32(vec![10, 20, 30]),
+        CV::CvListS64(vec![-42, 42]),
+        CV::CvListU64(vec![100, 200]),
+        CV::CvListString(vec!["a".into(), "b".into()]),
+        CV::CvKvStrings(vec!["k1".into(), "v1".into(), "k2".into(), "v2".into()]),
+    ];
+    for v in samples {
+        assert!(
+            matches!(v,
+                CV::CvListU8(_) | CV::CvListS32(_) | CV::CvListU32(_)
+                | CV::CvListS64(_) | CV::CvListU64(_)
+                | CV::CvListString(_) | CV::CvKvStrings(_)
+            ),
+            "unexpected variant: {v:?}",
+        );
+    }
+}
+

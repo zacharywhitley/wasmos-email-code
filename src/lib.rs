@@ -1101,6 +1101,22 @@ fn wit_to_comp_val(v: ComponentVal) -> wasmtime::component::Val {
         ComponentVal::CvF64(x) => C::Float64(x),
         ComponentVal::CvChar(x) => C::Char(x),
         ComponentVal::CvString(x) => C::String(x),
+
+        ComponentVal::CvListU8(xs)     => C::List(xs.into_iter().map(C::U8).collect()),
+        ComponentVal::CvListS32(xs)    => C::List(xs.into_iter().map(C::S32).collect()),
+        ComponentVal::CvListU32(xs)    => C::List(xs.into_iter().map(C::U32).collect()),
+        ComponentVal::CvListS64(xs)    => C::List(xs.into_iter().map(C::S64).collect()),
+        ComponentVal::CvListU64(xs)    => C::List(xs.into_iter().map(C::U64).collect()),
+        ComponentVal::CvListString(xs) => C::List(xs.into_iter().map(C::String).collect()),
+
+        ComponentVal::CvKvStrings(flat) => C::List(
+            flat.chunks_exact(2)
+                .map(|kv| C::Tuple(vec![
+                    C::String(kv[0].clone()),
+                    C::String(kv[1].clone()),
+                ]))
+                .collect(),
+        ),
     }
 }
 
@@ -1120,10 +1136,55 @@ fn comp_to_wit_val(v: &wasmtime::component::Val) -> std::result::Result<Componen
         C::Float64(x) => ComponentVal::CvF64(*x),
         C::Char(x) => ComponentVal::CvChar(*x),
         C::String(x) => ComponentVal::CvString(x.clone()),
+        C::List(items) => list_to_wit(items)?,
         other => return Err(err(wasmtime::Error::msg(format!(
-            "component result type not yet supported by phase-2.4 surface: {other:?}"
+            "component result type not yet supported by phase-5.4 surface: {other:?}"
         )))),
     })
+}
+
+/// Try to fit a `List` result into one of our monomorphic `cv-list-*`
+/// variants. Falls back to an error rather than lose information — a call
+/// site can add the missing variant if it appears in real code.
+fn list_to_wit(items: &[wasmtime::component::Val]) -> std::result::Result<ComponentVal, Error> {
+    use wasmtime::component::Val as C;
+    // Empty list — arbitrarily pick CvListString, an empty vec matches
+    // whatever the guest asked for at the type level.
+    if items.is_empty() {
+        return Ok(ComponentVal::CvListString(vec![]));
+    }
+    // KV: list of tuple<string,string>
+    if items.iter().all(|it| matches!(it, C::Tuple(pair) if pair.len() == 2
+        && matches!(&pair[0], C::String(_)) && matches!(&pair[1], C::String(_))))
+    {
+        let flat = items.iter().flat_map(|it| {
+            let C::Tuple(pair) = it else { unreachable!() };
+            let (C::String(k), C::String(v)) = (&pair[0], &pair[1]) else { unreachable!() };
+            [k.clone(), v.clone()]
+        }).collect();
+        return Ok(ComponentVal::CvKvStrings(flat));
+    }
+    macro_rules! collect_copy {
+        ($case:ident, $variant:ident) => {{
+            if items.iter().all(|it| matches!(it, C::$variant(_))) {
+                let xs = items.iter().map(|it| match it { C::$variant(x) => *x, _ => unreachable!() }).collect();
+                return Ok(ComponentVal::$case(xs));
+            }
+        }};
+    }
+    collect_copy!(CvListU8,  U8);
+    collect_copy!(CvListS32, S32);
+    collect_copy!(CvListU32, U32);
+    collect_copy!(CvListS64, S64);
+    collect_copy!(CvListU64, U64);
+    if items.iter().all(|it| matches!(it, C::String(_))) {
+        let xs = items.iter().map(|it| match it { C::String(x) => x.clone(), _ => unreachable!() }).collect();
+        return Ok(ComponentVal::CvListString(xs));
+    }
+    Err(err(wasmtime::Error::msg(format!(
+        "list<{}> not covered by any cv-list-* variant",
+        std::any::type_name_of_val(&items[0])
+    ))))
 }
 
 impl w::component::HostComponent for HostState {
