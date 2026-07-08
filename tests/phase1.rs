@@ -24,6 +24,7 @@ use w::component::{
     ComponentVal, HostComponent, HostComponentFunc, HostComponentInstance, HostComponentLinker,
 };
 use w::cache::{Host as CacheHost, HostCache};
+use w::logging::{Host as LoggingHost, LogLevel};
 
 /// Borrow-copy of an owned `Resource<T>`. Safe because we drive impls
 /// directly from Rust; the resource-table only frees on explicit `drop`.
@@ -423,5 +424,54 @@ fn phase3_2_cache_records_hits_across_engines() {
     );
 
     let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+/// Phase 3.3: `logging.log` calls end up in the process's global `log`
+/// pipeline at the level and target the guest specified.
+#[test]
+fn phase3_3_log_messages_flow_through_the_log_crate() {
+    use std::sync::{Mutex, OnceLock};
+
+    static CAPTURED: OnceLock<Mutex<Vec<(log::Level, String, String)>>> = OnceLock::new();
+
+    struct CapturingLogger;
+    impl log::Log for CapturingLogger {
+        fn enabled(&self, _m: &log::Metadata) -> bool { true }
+        fn log(&self, record: &log::Record) {
+            CAPTURED
+                .get()
+                .expect("captured init")
+                .lock()
+                .unwrap()
+                .push((record.level(), record.target().into(), record.args().to_string()));
+        }
+        fn flush(&self) {}
+    }
+
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        CAPTURED.set(Mutex::new(Vec::new())).expect("captured only set once");
+        log::set_boxed_logger(Box::new(CapturingLogger)).expect("set logger");
+        log::set_max_level(log::LevelFilter::Trace);
+    });
+
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    <HostState as LoggingHost>::log(s, LogLevel::Info,  "guest.demo".into(), "started".into());
+    <HostState as LoggingHost>::log(s, LogLevel::Warn,  "guest.demo".into(), "careful".into());
+    <HostState as LoggingHost>::log(s, LogLevel::Error, "guest.demo".into(), "bad".into());
+
+    let captured = CAPTURED.get().unwrap().lock().unwrap();
+    let mine: Vec<_> = captured
+        .iter()
+        .filter(|(_, t, _)| t == "guest.demo")
+        .cloned()
+        .collect();
+    assert_eq!(mine.len(), 3, "expected 3 records, got {mine:?}");
+    assert_eq!(mine[0], (log::Level::Info,  "guest.demo".into(), "started".into()));
+    assert_eq!(mine[1], (log::Level::Warn,  "guest.demo".into(), "careful".into()));
+    assert_eq!(mine[2], (log::Level::Error, "guest.demo".into(), "bad".into()));
 }
 

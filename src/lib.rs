@@ -1060,3 +1060,20 @@ impl w::cache::Host for HostState {
         Ok(())
     }
 }
+
+// ---------------------------------------------------------------------------
+// Logging
+// ---------------------------------------------------------------------------
+
+impl w::logging::Host for HostState {
+    fn log(&mut self, level: w::logging::LogLevel, target: String, message: String) {
+        let l = match level {
+            w::logging::LogLevel::Error => log::Level::Error,
+            w::logging::LogLevel::Warn => log::Level::Warn,
+            w::logging::LogLevel::Info => log::Level::Info,
+            w::logging::LogLevel::Debug => log::Level::Debug,
+            w::logging::LogLevel::Trace => log::Level::Trace,
+        };
+        log::log!(target: &target, l, "{message}");
+    }
+}

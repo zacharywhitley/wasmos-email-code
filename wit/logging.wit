@@ -1,0 +1,18 @@
+package host:wasmtime;
+
+/// Simple structured logging: guests emit records to whatever logger is
+/// installed in the host process (the `log` crate's global logger).
+interface logging {
+    enum log-level {
+        %error,
+        warn,
+        info,
+        debug,
+        trace,
+    }
+
+    /// Emit one log record. `target` is a dot-separated categorization the
+    /// host logger can filter on (e.g. "guest.parser"); `message` is the
+    /// human-readable payload.
+    log: func(level: log-level, target: string, message: string);
+}
