@@ -15,4 +15,5 @@ world runtime-host {
     import component;
     import cache;
     import logging;
+    import compiler;
 }

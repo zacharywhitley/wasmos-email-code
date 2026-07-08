@@ -25,6 +25,7 @@ use w::component::{
 };
 use w::cache::{Host as CacheHost, HostCache};
 use w::logging::{Host as LoggingHost, LogLevel};
+use w::compiler::{Host as CompilerHost, RegallocAlgorithm};
 
 /// Borrow-copy of an owned `Resource<T>`. Safe because we drive impls
 /// directly from Rust; the resource-table only frees on explicit `drop`.
@@ -473,5 +474,36 @@ fn phase3_3_log_messages_flow_through_the_log_crate() {
     assert_eq!(mine[0], (log::Level::Info,  "guest.demo".into(), "started".into()));
     assert_eq!(mine[1], (log::Level::Warn,  "guest.demo".into(), "careful".into()));
     assert_eq!(mine[2], (log::Level::Error, "guest.demo".into(), "bad".into()));
+
+    // Bring the level back down so other tests don't drown in wasmtime's own
+    // internal debug/trace records flowing through the capturing logger.
+    log::set_max_level(log::LevelFilter::Off);
+}
+
+/// Phase 3.4: exercise every compiler-config setter, then build an engine
+/// and compile a module against it — proves each setter was accepted by the
+/// underlying wasmtime::Config.
+#[test]
+fn phase3_4_compiler_setters_produce_a_working_engine() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let cfg = <HostState as HostEngineConfig>::new(s);
+
+    <HostState as CompilerHost>::set_max_wasm_stack(s, b(&cfg), 512 * 1024);
+    <HostState as CompilerHost>::set_native_unwind_info(s, b(&cfg), true);
+    <HostState as CompilerHost>::set_parallel_compilation(s, b(&cfg), false);
+    <HostState as CompilerHost>::set_cranelift_debug_verifier(s, b(&cfg), false);
+    <HostState as CompilerHost>::set_cranelift_nan_canonicalization(s, b(&cfg), true);
+    <HostState as CompilerHost>::set_cranelift_regalloc_algorithm(s, b(&cfg), RegallocAlgorithm::Backtracking);
+
+    let engine = <HostState as HostEngine>::from_config(s, cfg).expect("from_config");
+
+    let m = <HostState as HostModule>::from_wat(
+        s, engine, r#"(module (func (export "z") (result i32) i32.const 0))"#.to_string(),
+    ).expect("compile");
+    let exports = <HostState as HostModule>::exports(s, m);
+    assert!(exports.iter().any(|e| e.name == "z"));
 }
 

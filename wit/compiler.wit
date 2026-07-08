@@ -1,0 +1,35 @@
+package host:wasmtime;
+
+/// Extra compiler / code-generation settings on an `engine-config`, beyond
+/// the wasm-feature toggles already exposed in the `config` interface.
+///
+/// These wrap the corresponding `wasmtime::Config` methods; consult its
+/// documentation for exact semantics.
+interface compiler {
+    use config.{engine-config};
+
+    /// Cranelift register-allocation algorithm.
+    enum regalloc-algorithm {
+        backtracking,
+        single-pass,
+    }
+
+    /// Maximum wasm stack size in bytes.
+    set-max-wasm-stack: func(cfg: borrow<engine-config>, size: u64);
+
+    /// Emit host-native unwind info for generated code (affects backtraces
+    /// on the host side).
+    set-native-unwind-info: func(cfg: borrow<engine-config>, enable: bool);
+
+    /// Compile modules using multiple threads.
+    set-parallel-compilation: func(cfg: borrow<engine-config>, enable: bool);
+
+    /// Cranelift IR verifier — expensive; turn on only for debugging.
+    set-cranelift-debug-verifier: func(cfg: borrow<engine-config>, enable: bool);
+
+    /// Canonicalize NaNs so equal-shaped inputs give bit-identical outputs.
+    set-cranelift-nan-canonicalization: func(cfg: borrow<engine-config>, enable: bool);
+
+    /// Cranelift register-allocation algorithm.
+    set-cranelift-regalloc-algorithm: func(cfg: borrow<engine-config>, algo: regalloc-algorithm);
+}

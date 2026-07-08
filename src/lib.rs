@@ -1077,3 +1077,36 @@ impl w::logging::Host for HostState {
         log::log!(target: &target, l, "{message}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Compiler / code-gen extras
+// ---------------------------------------------------------------------------
+
+impl w::compiler::Host for HostState {
+    fn set_max_wasm_stack(&mut self, cfg: Resource<HostEngineConfig>, size: u64) {
+        if let Ok(c) = self.table.get_mut(&cfg) { c.max_wasm_stack(size as usize); }
+    }
+    fn set_native_unwind_info(&mut self, cfg: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&cfg) { c.native_unwind_info(enable); }
+    }
+    fn set_parallel_compilation(&mut self, cfg: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&cfg) { c.parallel_compilation(enable); }
+    }
+    fn set_cranelift_debug_verifier(&mut self, cfg: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&cfg) { c.cranelift_debug_verifier(enable); }
+    }
+    fn set_cranelift_nan_canonicalization(&mut self, cfg: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&cfg) { c.cranelift_nan_canonicalization(enable); }
+    }
+    fn set_cranelift_regalloc_algorithm(
+        &mut self,
+        cfg: Resource<HostEngineConfig>,
+        algo: w::compiler::RegallocAlgorithm,
+    ) {
+        let a = match algo {
+            w::compiler::RegallocAlgorithm::Backtracking => wasmtime::RegallocAlgorithm::Backtracking,
+            w::compiler::RegallocAlgorithm::SinglePass => wasmtime::RegallocAlgorithm::SinglePass,
+        };
+        if let Ok(c) = self.table.get_mut(&cfg) { c.cranelift_regalloc_algorithm(a); }
+    }
+}
