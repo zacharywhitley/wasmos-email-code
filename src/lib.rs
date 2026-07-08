@@ -332,6 +332,73 @@ pub mod caps {
     pub fn wasi_p2(l: &mut Linker<HostState>) -> wasmtime::Result<()> {
         wasmtime_wasi::p2::add_to_linker_sync(l)
     }
+
+    /// A narrower alternative to [`wasi_p2`] for computational guests. Grants
+    /// wasi:io/*, wasi:clocks/*, wasi:random/*, and wasi:cli/{exit, stdin,
+    /// stdout, stderr, environment}. Deliberately withholds
+    /// wasi:filesystem/* and wasi:sockets/* — a guest under this cap can
+    /// read the clock, get random bytes, exit with a code, and print, but
+    /// cannot touch the host filesystem or open network connections.
+    ///
+    /// Intended for the common "run a pure-compute component that just needs
+    /// stdio and randomness" use case.
+    pub fn wasi_p2_pure(l: &mut Linker<HostState>) -> wasmtime::Result<()> {
+        use wasmtime::component::{HasData, ResourceTable};
+        use wasmtime_wasi::WasiView;
+        use wasmtime_wasi::clocks::{WasiClocksCtxView, WasiClocksView};
+        use wasmtime_wasi::cli::{WasiCliCtxView, WasiCliView};
+        use wasmtime_wasi::random::{WasiRandomCtx, WasiRandomView};
+        use wasmtime_wasi::p2::bindings::sync as p2;
+
+        // HasData markers matching the private markers upstream uses. The
+        // Data<'a> associated types must line up with what each per-interface
+        // add_to_linker expects — see wasmtime-wasi 46 p2/mod.rs
+        // `add_nonblocking_to_linker` for the reference shape.
+        struct HasIoT;
+        impl HasData for HasIoT {
+            type Data<'a> = &'a mut ResourceTable;
+        }
+        struct HasClocksT;
+        impl HasData for HasClocksT {
+            type Data<'a> = WasiClocksCtxView<'a>;
+        }
+        struct HasRandomT;
+        impl HasData for HasRandomT {
+            type Data<'a> = &'a mut WasiRandomCtx;
+        }
+        struct HasCliT;
+        impl HasData for HasCliT {
+            type Data<'a> = WasiCliCtxView<'a>;
+        }
+
+        p2::io::error::add_to_linker::<HostState, HasIoT>(l, |t| t.ctx().table)?;
+        p2::io::poll::add_to_linker::<HostState, HasIoT>(l, |t| t.ctx().table)?;
+        p2::io::streams::add_to_linker::<HostState, HasIoT>(l, |t| t.ctx().table)?;
+
+        p2::clocks::wall_clock::add_to_linker::<HostState, HasClocksT>(
+            l, <HostState as WasiClocksView>::clocks,
+        )?;
+        p2::clocks::monotonic_clock::add_to_linker::<HostState, HasClocksT>(
+            l, <HostState as WasiClocksView>::clocks,
+        )?;
+
+        p2::random::random::add_to_linker::<HostState, HasRandomT>(
+            l, <HostState as WasiRandomView>::random,
+        )?;
+        p2::random::insecure::add_to_linker::<HostState, HasRandomT>(
+            l, <HostState as WasiRandomView>::random,
+        )?;
+        p2::random::insecure_seed::add_to_linker::<HostState, HasRandomT>(
+            l, <HostState as WasiRandomView>::random,
+        )?;
+
+        p2::cli::exit::add_to_linker::<HostState, HasCliT>(l, <HostState as WasiCliView>::cli)?;
+        p2::cli::environment::add_to_linker::<HostState, HasCliT>(l, <HostState as WasiCliView>::cli)?;
+        p2::cli::stdin::add_to_linker::<HostState, HasCliT>(l, <HostState as WasiCliView>::cli)?;
+        p2::cli::stdout::add_to_linker::<HostState, HasCliT>(l, <HostState as WasiCliView>::cli)?;
+        p2::cli::stderr::add_to_linker::<HostState, HasCliT>(l, <HostState as WasiCliView>::cli)?;
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------

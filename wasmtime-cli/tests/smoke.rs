@@ -218,6 +218,45 @@ fn cli_preopen_is_accepted() {
     let _ = std::fs::remove_dir_all(&host);
 }
 
+/// `--cap wasi-p2-pure` grants clocks + random + cli + io but NOT
+/// filesystem. A component importing wasi:filesystem/preopens hits a
+/// "not found in the linker" error, while under `--cap wasi-p2` the same
+/// import is resolved (a downstream type mismatch may still occur if the
+/// signature isn't perfect, but the interface has been registered).
+#[test]
+fn cli_wasi_p2_pure_withholds_filesystem() {
+    let component = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("hello_fs.wat");
+
+    let out = Command::new(cli_path())
+        .arg("--cap").arg("wasi-p2-pure")
+        .arg(&component)
+        .output()
+        .expect("spawn cli --cap wasi-p2-pure");
+    assert!(!out.status.success(), "expected failure under wasi-p2-pure");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("wasi:filesystem") && stderr.contains("not found"),
+        "expected 'wasi:filesystem ... not found in the linker' under pure, got: {stderr}",
+    );
+
+    // Under full wasi-p2 the filesystem interface IS registered. The demo
+    // component's signature isn't a perfect match, so a type-mismatch error
+    // surfaces on top of the "not found" message — proves the linker at
+    // least reached type-checking on wasi:filesystem, which pure never did.
+    let out = Command::new(cli_path())
+        .arg("--cap").arg("wasi-p2")
+        .arg(&component)
+        .output()
+        .expect("spawn cli --cap wasi-p2");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("type mismatch") || stderr.contains("expected `own`"),
+        "wasi-p2 should have reached type-checking on wasi:filesystem, got: {stderr}",
+    );
+}
+
 /// A component that calls `wasi:cli/exit.exit-with-code(N)` exits the CLI
 /// with code N, rather than the CLI reporting the resulting trap as a call
 /// error.
