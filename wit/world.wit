@@ -13,4 +13,5 @@ world runtime-host {
     import linker;
     import wasi;
     import component;
+    import cache;
 }

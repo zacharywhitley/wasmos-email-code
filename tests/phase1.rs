@@ -23,6 +23,7 @@ use w::wasi::HostWasiCtxBuilder;
 use w::component::{
     ComponentVal, HostComponent, HostComponentFunc, HostComponentInstance, HostComponentLinker,
 };
+use w::cache::{Host as CacheHost, HostCache};
 
 /// Borrow-copy of an owned `Resource<T>`. Safe because we drive impls
 /// directly from Rust; the resource-table only frees on explicit `drop`.
@@ -373,3 +374,54 @@ fn phase3_1_store_limits_reject_memory_growth() {
     let res = <HostState as HostWasmMemory>::grow(s, mem, store, 1);
     assert!(res.is_err(), "grow past limit should have failed, got {res:?}");
 }
+
+/// Phase 3.2: attach a compilation cache to a config; a second engine built
+/// from the same cache should observe at least one hit after compiling the
+/// same module bytes.
+#[test]
+fn phase3_2_cache_records_hits_across_engines() {
+    // Unique cache dir per test process to avoid cross-test contamination.
+    let cache_dir = std::env::temp_dir().join(format!(
+        "wasmtime-wit-cache-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id(),
+    ));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("mkdir cache");
+
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let cache = <HostState as HostCache>::open(s, cache_dir.to_string_lossy().into())
+        .expect("open cache");
+
+    let wat = r#"(module (func (export "f") (result i32) i32.const 1))"#;
+
+    // First engine: install the cache, build engine, compile module.
+    let cfg1 = <HostState as HostEngineConfig>::new(s);
+    <HostState as CacheHost>::install_on_config(s, b(&cache), b(&cfg1)).expect("install 1");
+    let e1 = <HostState as HostEngine>::from_config(s, cfg1).expect("engine 1");
+    let _m1 = <HostState as HostModule>::from_wat(s, e1, wat.to_string()).expect("compile 1");
+
+    let hits_before = <HostState as HostCache>::hits(s, b(&cache));
+    let misses_before = <HostState as HostCache>::misses(s, b(&cache));
+
+    // Second engine: same cache, same module bytes.
+    let cfg2 = <HostState as HostEngineConfig>::new(s);
+    <HostState as CacheHost>::install_on_config(s, b(&cache), b(&cfg2)).expect("install 2");
+    let e2 = <HostState as HostEngine>::from_config(s, cfg2).expect("engine 2");
+    let _m2 = <HostState as HostModule>::from_wat(s, e2, wat.to_string()).expect("compile 2");
+
+    let hits_after = <HostState as HostCache>::hits(s, b(&cache));
+    let misses_after = <HostState as HostCache>::misses(s, cache);
+
+    // We expect at least one additional hit from the second compile.
+    assert!(
+        hits_after > hits_before,
+        "expected cache hit on second compile — before hits={hits_before} misses={misses_before}, after hits={hits_after} misses={misses_after}",
+    );
+
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+

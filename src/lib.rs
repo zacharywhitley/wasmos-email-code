@@ -52,6 +52,7 @@ pub type HostComponent = wasmtime::component::Component;
 pub type HostComponentLinker = wasmtime::component::Linker<GuestStoreState>;
 pub type HostComponentInstance = wasmtime::component::Instance;
 pub type HostComponentFunc = wasmtime::component::Func;
+pub type HostCache = wasmtime::Cache;
 
 wasmtime::component::bindgen!({
     path: "wit",
@@ -72,6 +73,7 @@ wasmtime::component::bindgen!({
         "host:wasmtime/component.component-linker": HostComponentLinker,
         "host:wasmtime/component.component-instance": HostComponentInstance,
         "host:wasmtime/component.component-func": HostComponentFunc,
+        "host:wasmtime/cache.cache": HostCache,
     },
 });
 
@@ -1020,3 +1022,41 @@ impl w::component::HostComponentFunc for HostState {
 }
 
 impl w::component::Host for HostState {}
+
+// ---------------------------------------------------------------------------
+// Compilation cache
+// ---------------------------------------------------------------------------
+
+impl w::cache::HostCache for HostState {
+    fn open(&mut self, directory: String) -> std::result::Result<Resource<HostCache>, Error> {
+        let mut cfg = wasmtime::CacheConfig::new();
+        cfg.with_directory(&directory);
+        let cache = wasmtime::Cache::new(cfg).map_err(err)?;
+        self.table.push(cache).map_err(err)
+    }
+
+    fn hits(&mut self, self_: Resource<HostCache>) -> u64 {
+        self.table.get(&self_).map(|c| c.cache_hits() as u64).unwrap_or(0)
+    }
+
+    fn misses(&mut self, self_: Resource<HostCache>) -> u64 {
+        self.table.get(&self_).map(|c| c.cache_misses() as u64).unwrap_or(0)
+    }
+
+    fn drop(&mut self, rep: Resource<HostCache>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::cache::Host for HostState {
+    fn install_on_config(
+        &mut self,
+        cache: Resource<HostCache>,
+        cfg: Resource<HostEngineConfig>,
+    ) -> std::result::Result<(), Error> {
+        let cache = self.table.get(&cache).map_err(err)?.clone();
+        let config = self.table.get_mut(&cfg).map_err(err)?;
+        config.cache(Some(cache));
+        Ok(())
+    }
+}

@@ -1,0 +1,24 @@
+package host:wasmtime;
+
+/// Compilation caching: reuse compiled modules across runs by materializing
+/// them under a directory on disk. Attach a `cache` to an `engine-config`
+/// before `engine.from-config` so any module the resulting engine compiles
+/// consults (and populates) the cache.
+interface cache {
+    use config.{engine-config};
+    use types.{error};
+
+    resource cache {
+        /// Open (or create) a cache backed by `directory`. Fails if the
+        /// directory can't be created or wasmtime rejects the cache config.
+        open: static func(directory: string) -> result<cache, error>;
+
+        /// Number of cache hits observed since this handle was constructed.
+        hits: func() -> u64;
+        /// Number of cache misses observed since this handle was constructed.
+        misses: func() -> u64;
+    }
+
+    /// Install `cache` on `cfg`. Applies to future `engine.from-config`.
+    install-on-config: func(cache: borrow<cache>, cfg: borrow<engine-config>) -> result<_, error>;
+}
