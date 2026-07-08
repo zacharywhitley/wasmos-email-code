@@ -56,4 +56,30 @@ interface gc-heap {
         get-field: func(store: borrow<store>, index: u32) -> result<val, error>;
         set-field: func(store: borrow<store>, index: u32, value: val) -> result<_, error>;
     }
+
+    /// Engine-scoped type descriptor for a wasm-gc array. Arrays are
+    /// variable-length sequences of a single element type.
+    resource array-type {
+        create: static func(engine: borrow<engine>, elem: field-type-descriptor) -> result<array-type, error>;
+    }
+
+    /// Store-scoped allocator for a specific array-type.
+    resource array-ref-pre {
+        create: static func(store: borrow<store>, ty: borrow<array-type>) -> result<array-ref-pre, error>;
+    }
+
+    /// An allocated array instance, held by a persistent GC root.
+    /// `alloc(len, init)` creates an array of `len` copies of `init`.
+    resource array-ref {
+        alloc: static func(
+            store: borrow<store>,
+            pre: borrow<array-ref-pre>,
+            len: u32,
+            init: val,
+        ) -> result<array-ref, error>;
+
+        len: func(store: borrow<store>) -> result<u32, error>;
+        get: func(store: borrow<store>, index: u32) -> result<val, error>;
+        set: func(store: borrow<store>, index: u32, value: val) -> result<_, error>;
+    }
 }

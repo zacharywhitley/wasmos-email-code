@@ -105,6 +105,9 @@ pub type HostSharedMemory = wasmtime::SharedMemory;
 pub type HostStructType = wasmtime::StructType;
 pub type HostStructRefPre = wasmtime::StructRefPre;
 pub type HostStructRef = wasmtime::OwnedRooted<wasmtime::StructRef>;
+pub type HostArrayType = wasmtime::ArrayType;
+pub type HostArrayRefPre = wasmtime::ArrayRefPre;
+pub type HostArrayRef = wasmtime::OwnedRooted<wasmtime::ArrayRef>;
 
 wasmtime::component::bindgen!({
     path: "wit",
@@ -130,6 +133,9 @@ wasmtime::component::bindgen!({
         "host:wasmtime/gc-heap.struct-type": HostStructType,
         "host:wasmtime/gc-heap.struct-ref-pre": HostStructRefPre,
         "host:wasmtime/gc-heap.struct-ref": HostStructRef,
+        "host:wasmtime/gc-heap.array-type": HostArrayType,
+        "host:wasmtime/gc-heap.array-ref-pre": HostArrayRefPre,
+        "host:wasmtime/gc-heap.array-ref": HostArrayRef,
     },
 });
 
@@ -1932,6 +1938,109 @@ impl w::gc_heap::HostStructRef for HostState {
     }
 
     fn drop(&mut self, rep: Resource<HostStructRef>) -> wasmtime::Result<()> {
+        self.gc_table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+// ArrayType / ArrayRefPre / ArrayRef mirror the struct-*-ref shape above.
+// Same two-table borrow-check strategy: pre-alloc + owned root live in
+// gc_table, store lives in `table`.
+
+fn wit_field_desc_to_wasmtime_field(f: &w::gc_heap::FieldTypeDescriptor) -> wasmtime::FieldType {
+    let mutability = match f.mutability {
+        Mutability::Immutable => wasmtime::Mutability::Const,
+        Mutability::Mutable   => wasmtime::Mutability::Var,
+    };
+    wasmtime::FieldType::new(mutability, wit_field_storage_to_wasmtime(&f.storage))
+}
+
+impl w::gc_heap::HostArrayType for HostState {
+    fn create(
+        &mut self,
+        engine: Resource<HostEngine>,
+        elem: w::gc_heap::FieldTypeDescriptor,
+    ) -> std::result::Result<Resource<HostArrayType>, Error> {
+        let engine = self.table.get(&engine).map_err(err)?.clone();
+        let ty = wasmtime::ArrayType::new(&engine, wit_field_desc_to_wasmtime_field(&elem));
+        self.table.push(ty).map_err(err)
+    }
+
+    fn drop(&mut self, rep: Resource<HostArrayType>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::gc_heap::HostArrayRefPre for HostState {
+    fn create(
+        &mut self,
+        store: Resource<HostStore>,
+        ty: Resource<HostArrayType>,
+    ) -> std::result::Result<Resource<HostArrayRefPre>, Error> {
+        let ty_cloned = self.table.get(&ty).map_err(err)?.clone();
+        let s = self.table.get_mut(&store).map_err(err)?;
+        let pre = wasmtime::ArrayRefPre::new(&mut *s, ty_cloned);
+        self.gc_table.push(pre).map_err(err)
+    }
+
+    fn drop(&mut self, rep: Resource<HostArrayRefPre>) -> wasmtime::Result<()> {
+        self.gc_table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::gc_heap::HostArrayRef for HostState {
+    fn alloc(
+        &mut self,
+        store: Resource<HostStore>,
+        pre: Resource<HostArrayRefPre>,
+        len: u32,
+        init: Val,
+    ) -> std::result::Result<Resource<HostArrayRef>, Error> {
+        let elem = wit_val_to_wasmtime(init);
+        let HostState { table, gc_table, .. } = self;
+        let pre_ref = gc_table.get(&pre).map_err(err)?;
+        let s = table.get_mut(&store).map_err(err)?;
+        let arr = wasmtime::ArrayRef::new(&mut *s, pre_ref, &elem, len).map_err(err)?;
+        let owned = arr.to_owned_rooted(&mut *s).map_err(err)?;
+        gc_table.push(owned).map_err(err)
+    }
+
+    fn len(&mut self, self_: Resource<HostArrayRef>, store: Resource<HostStore>) -> std::result::Result<u32, Error> {
+        let HostState { table, gc_table, .. } = self;
+        let owned = gc_table.get(&self_).map_err(err)?;
+        let s = table.get_mut(&store).map_err(err)?;
+        let ar = owned.to_rooted(&mut *s);
+        ar.len(&*s).map_err(err)
+    }
+
+    fn get(
+        &mut self,
+        self_: Resource<HostArrayRef>,
+        store: Resource<HostStore>,
+        index: u32,
+    ) -> std::result::Result<Val, Error> {
+        let HostState { table, gc_table, .. } = self;
+        let owned = gc_table.get(&self_).map_err(err)?;
+        let s = table.get_mut(&store).map_err(err)?;
+        let ar = owned.to_rooted(&mut *s);
+        let v = ar.get(&mut *s, index).map_err(err)?;
+        Ok(wasmtime_val_to_wit(&v))
+    }
+
+    fn set(
+        &mut self,
+        self_: Resource<HostArrayRef>,
+        store: Resource<HostStore>,
+        index: u32,
+        value: Val,
+    ) -> std::result::Result<(), Error> {
+        let HostState { table, gc_table, .. } = self;
+        let owned = gc_table.get(&self_).map_err(err)?;
+        let s = table.get_mut(&store).map_err(err)?;
+        let ar = owned.to_rooted(&mut *s);
+        ar.set(&mut *s, index, wit_val_to_wasmtime(value)).map_err(err)
+    }
+
+    fn drop(&mut self, rep: Resource<HostArrayRef>) -> wasmtime::Result<()> {
         self.gc_table.delete(rep).map(|_| ()).map_err(wt_err)
     }
 }

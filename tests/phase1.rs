@@ -35,6 +35,7 @@ use w::threads::HostSharedMemory;
 use w::interrupt::Host as InterruptHost;
 use w::gc_heap::{
     FieldStorage, FieldTypeDescriptor,
+    HostArrayRef, HostArrayRefPre, HostArrayType,
     HostStructRef, HostStructRefPre, HostStructType,
 };
 
@@ -1073,6 +1074,51 @@ fn phase8_2_struct_ref_alloc_get_and_set_fields() {
     match <HostState as HostStructRef>::get_field(s, inst, store, 1).expect("get f1 after set") {
         Val::VI32(x) => assert_eq!(x, 99),
         other => panic!("field 1 after set: expected i32(99), got {other:?}"),
+    }
+}
+
+/// Phase 9.1: allocate a wasm-gc array of i32, read length, mutate one
+/// element, read back. Same test rig as phase 8.2 but for arrays.
+#[test]
+fn phase9_1_array_ref_alloc_get_set_and_len() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let cfg = <HostState as HostEngineConfig>::new(s);
+    <HostState as HostEngineConfig>::set_wasm_reference_types(s, b(&cfg), true);
+    <HostState as GcHost>::set_wasm_function_references(s, b(&cfg), true);
+    <HostState as GcHost>::set_wasm_gc(s, b(&cfg), true);
+    let engine = <HostState as HostEngine>::from_config(s, cfg).expect("engine");
+    let store = <HostState as HostStore>::new(s, b(&engine));
+
+    // array<mut i32>
+    let elem = FieldTypeDescriptor {
+        mutability: Mutability::Mutable,
+        storage: FieldStorage::StValType(ValType::I32),
+    };
+    let ty = <HostState as HostArrayType>::create(s, b(&engine), elem).expect("array-type");
+    let pre = <HostState as HostArrayRefPre>::create(s, b(&store), b(&ty)).expect("pre");
+    let arr = <HostState as HostArrayRef>::alloc(s, b(&store), b(&pre), 4, Val::VI32(7))
+        .expect("alloc");
+
+    // Length is what we asked for.
+    let len = <HostState as HostArrayRef>::len(s, b(&arr), b(&store)).expect("len");
+    assert_eq!(len, 4);
+
+    // Every element starts as the fill value.
+    for i in 0..4 {
+        match <HostState as HostArrayRef>::get(s, b(&arr), b(&store), i).expect("get") {
+            Val::VI32(x) => assert_eq!(x, 7, "index {i}"),
+            other => panic!("index {i}: expected i32(7), got {other:?}"),
+        }
+    }
+
+    // Set index 2 to 100.
+    <HostState as HostArrayRef>::set(s, b(&arr), b(&store), 2, Val::VI32(100)).expect("set");
+    match <HostState as HostArrayRef>::get(s, arr, store, 2).expect("get after set") {
+        Val::VI32(x) => assert_eq!(x, 100),
+        other => panic!("index 2 after set: expected i32(100), got {other:?}"),
     }
 }
 
