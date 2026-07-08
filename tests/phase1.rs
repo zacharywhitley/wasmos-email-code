@@ -28,6 +28,9 @@ use w::logging::{Host as LoggingHost, LogLevel};
 use w::compiler::{Host as CompilerHost, RegallocAlgorithm};
 use w::profiling::{Host as ProfilingHost, ProfilingStrategy};
 use w::debug::{BacktraceDetails, Host as DebugHost};
+use w::gc::{Collector, Host as GcHost};
+use w::runtime_async::Host as RuntimeAsyncHost;
+use w::threads::HostSharedMemory;
 
 /// Borrow-copy of an owned `Resource<T>`. Safe because we drive impls
 /// directly from Rust; the resource-table only frees on explicit `drop`.
@@ -565,5 +568,37 @@ fn phase3_6_debug_setters_dont_break_the_backtrace() {
     let err = <HostState as HostWasmFunc>::call(s, f, store, vec![]).expect_err("bomb didn't trap");
     let bt = err.wasm_backtrace.as_ref().expect("backtrace missing");
     assert!(!bt.is_empty(), "no frames captured despite wasm-backtrace enabled");
+}
+
+/// Phase 3.7: gc / runtime-async / threads stubs.
+///
+/// GC config setters are real and must not break engine construction with
+/// GC + function-references + copying collector all on. Runtime-async's
+/// set-async-support is a no-op. Shared-memory.open returns an error.
+#[test]
+fn phase3_7_stubs_behave_as_advertised() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    // gc — real setters.
+    let cfg = <HostState as HostEngineConfig>::new(s);
+    <HostState as HostEngineConfig>::set_wasm_reference_types(s, b(&cfg), true);
+    <HostState as GcHost>::set_wasm_function_references(s, b(&cfg), true);
+    <HostState as GcHost>::set_wasm_gc(s, b(&cfg), true);
+    <HostState as GcHost>::set_collector(s, b(&cfg), Collector::Copying);
+
+    // runtime-async — no-op that mustn't panic.
+    <HostState as RuntimeAsyncHost>::set_async_support(s, b(&cfg), true);
+
+    let engine = <HostState as HostEngine>::from_config(s, cfg).expect("engine builds with gc+funcrefs on");
+
+    // threads — shared-memory.open unconditionally errors.
+    let res = <HostState as HostSharedMemory>::open(s, b(&engine), 1, None);
+    let e = res.expect_err("shared-memory.open should be unimplemented");
+    assert!(
+        e.message.contains("shared-memory") && e.message.contains("phase-4"),
+        "unexpected error message: {}", e.message,
+    );
 }
 

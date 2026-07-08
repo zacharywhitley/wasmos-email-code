@@ -18,4 +18,7 @@ world runtime-host {
     import compiler;
     import profiling;
     import debug;
+    import gc;
+    import threads;
+    import runtime-async;
 }

@@ -1,0 +1,31 @@
+package host:wasmtime;
+
+/// WebAssembly GC proposal configuration.
+///
+/// Phase-3.7 exposes the config toggles only; the full guest-facing GC-object
+/// API (struct/array/anyref allocation & access) is deferred until wasmtime's
+/// component-level GC support stabilizes.
+interface gc {
+    use config.{engine-config};
+
+    /// Which garbage collector the engine uses when GC is enabled.
+    enum collector {
+        /// Wasmtime picks.
+        auto,
+        /// Deferred reference counting.
+        deferred-reference-counting,
+        /// Null collector (traps on allocation exhaustion).
+        %null,
+        /// Semispace copying collector.
+        copying,
+    }
+
+    /// Enable the WebAssembly GC proposal.
+    set-wasm-gc: func(cfg: borrow<engine-config>, enable: bool);
+
+    /// Enable the typed function references proposal (prerequisite for GC).
+    set-wasm-function-references: func(cfg: borrow<engine-config>, enable: bool);
+
+    /// Choose which collector to use when GC is enabled.
+    set-collector: func(cfg: borrow<engine-config>, collector: collector);
+}

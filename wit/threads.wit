@@ -1,0 +1,19 @@
+package host:wasmtime;
+
+/// WebAssembly threads / shared-memory support.
+///
+/// Phase 3.7 declares the resource shape but only supports the config toggle.
+/// Full shared-memory instantiation across stores + wasi-threads.spawn come
+/// in a later phase.
+interface threads {
+    use engine.{engine};
+    use types.{error};
+
+    /// Placeholder resource for a cross-store shared linear memory. The
+    /// current impl of `open` returns an error; the type is here so guests
+    /// can compile against the planned API.
+    resource shared-memory {
+        open: static func(engine: borrow<engine>, min: u64, max: option<u64>) -> result<shared-memory, error>;
+        size: func() -> u64;
+    }
+}

@@ -53,6 +53,10 @@ pub type HostComponentLinker = wasmtime::component::Linker<GuestStoreState>;
 pub type HostComponentInstance = wasmtime::component::Instance;
 pub type HostComponentFunc = wasmtime::component::Func;
 pub type HostCache = wasmtime::Cache;
+/// Placeholder for the not-yet-implemented shared-memory resource. The type
+/// is empty because no `shared-memory` is ever successfully constructed at
+/// phase 3.7 — `open` unconditionally returns an error.
+pub struct HostSharedMemory;
 
 wasmtime::component::bindgen!({
     path: "wit",
@@ -74,6 +78,7 @@ wasmtime::component::bindgen!({
         "host:wasmtime/component.component-instance": HostComponentInstance,
         "host:wasmtime/component.component-func": HostComponentFunc,
         "host:wasmtime/cache.cache": HostCache,
+        "host:wasmtime/threads.shared-memory": HostSharedMemory,
     },
 });
 
@@ -1159,5 +1164,57 @@ impl w::profiling::Host for HostState {
             w::profiling::ProfilingStrategy::Pulley  => wasmtime::ProfilingStrategy::Pulley,
         };
         if let Ok(c) = self.table.get_mut(&cfg) { c.profiler(s); }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phase-3.7 stubs: gc / threads / runtime-async
+// ---------------------------------------------------------------------------
+
+impl w::gc::Host for HostState {
+    fn set_wasm_gc(&mut self, cfg: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&cfg) { c.wasm_gc(enable); }
+    }
+    fn set_wasm_function_references(&mut self, cfg: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&cfg) { c.wasm_function_references(enable); }
+    }
+    fn set_collector(&mut self, cfg: Resource<HostEngineConfig>, collector: w::gc::Collector) {
+        let col = match collector {
+            w::gc::Collector::Auto                       => wasmtime::Collector::Auto,
+            w::gc::Collector::DeferredReferenceCounting  => wasmtime::Collector::DeferredReferenceCounting,
+            w::gc::Collector::Null                       => wasmtime::Collector::Null,
+            w::gc::Collector::Copying                    => wasmtime::Collector::Copying,
+        };
+        if let Ok(c) = self.table.get_mut(&cfg) { c.collector(col); }
+    }
+}
+
+impl w::threads::HostSharedMemory for HostState {
+    fn open(
+        &mut self,
+        _engine: Resource<HostEngine>,
+        _min: u64,
+        _max: Option<u64>,
+    ) -> std::result::Result<Resource<HostSharedMemory>, Error> {
+        Err(err(wasmtime::Error::msg(
+            "shared-memory support is a phase-4 feature; not implemented yet",
+        )))
+    }
+
+    fn size(&mut self, _self_: Resource<HostSharedMemory>) -> u64 {
+        0
+    }
+
+    fn drop(&mut self, rep: Resource<HostSharedMemory>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+impl w::threads::Host for HostState {}
+
+impl w::runtime_async::Host for HostState {
+    fn set_async_support(&mut self, _cfg: Resource<HostEngineConfig>, _enable: bool) {
+        // Kept in the WIT for API stability; wasmtime::Config::async_support
+        // is deprecated as of 46 — async is always available so we no-op.
     }
 }
