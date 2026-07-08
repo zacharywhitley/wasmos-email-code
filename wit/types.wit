@@ -8,6 +8,11 @@ interface types {
     use trap.{trap-code, backtrace-frame};
 
     /// WebAssembly core value types.
+    ///
+    /// Reference types cover the wasm-gc abstract heap-type hierarchy. Any
+    /// concrete-typed reference (e.g. a specific struct type) still reports
+    /// its closest abstract supertype here — matching a concrete `struct`
+    /// type reports `structref`, matching a concrete `func` reports `funcref`.
     enum val-type {
         %i32,
         %i64,
@@ -16,6 +21,13 @@ interface types {
         %v128,
         funcref,
         externref,
+        anyref,
+        eqref,
+        i31ref,
+        structref,
+        arrayref,
+        exnref,
+        contref,
     }
 
     /// Mutability of a global.

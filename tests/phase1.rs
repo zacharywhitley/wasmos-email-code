@@ -1169,6 +1169,39 @@ async fn phase10_1_struct_upcast_to_anyref_and_downcast() {
     }
 }
 
+/// Phase 12.3: an `anyref`-typed global reports Anyref, not Externref.
+///
+/// Before this phase, every non-func ref type collapsed to `Externref`
+/// in the WIT surface (wasmtime_val_type_to_wit had a two-branch
+/// heap-type check). Now wasm-gc heap types map to specific WIT variants.
+#[tokio::test]
+async fn phase12_3_valtype_reports_specific_gc_heap_types() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let cfg = <HostState as HostEngineConfig>::new(s);
+    <HostState as HostEngineConfig>::set_wasm_reference_types(s, b(&cfg), true);
+    <HostState as GcHost>::set_wasm_function_references(s, b(&cfg), true);
+    <HostState as GcHost>::set_wasm_gc(s, b(&cfg), true);
+    let engine = <HostState as HostEngine>::from_config(s, cfg).expect("engine");
+    let store = <HostState as HostStore>::new(s, b(&engine));
+
+    // Module with an `anyref`-typed global. Its content-type should now
+    // report ValType::Anyref, not ValType::Externref.
+    let wat = r#"
+        (module
+            (global (export "g") anyref (ref.null any)))
+    "#;
+    let m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
+    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m).await.expect("instantiate");
+    let g = <HostState as HostInstance>::get_global(
+        s, b(&inst), b(&store), "g".to_string()
+    ).await.expect("no g");
+    let ty = <HostState as HostWasmGlobal>::content_type(s, g, store).await;
+    assert_eq!(ty, ValType::Anyref, "anyref-typed global should map to WIT Anyref (was Externref)");
+}
+
 /// Phase 12.2: multi-thread tokio + N stores in parallel.
 ///
 /// Locks in the invariant documented in the `# Concurrency` block on

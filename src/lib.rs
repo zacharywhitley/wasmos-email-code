@@ -488,6 +488,7 @@ pub mod caps {
 // ---------------------------------------------------------------------------
 
 fn wasmtime_val_type_to_wit(t: &wasmtime::ValType) -> ValType {
+    use wasmtime::HeapType;
     match t {
         wasmtime::ValType::I32 => ValType::I32,
         wasmtime::ValType::I64 => ValType::I64,
@@ -495,11 +496,19 @@ fn wasmtime_val_type_to_wit(t: &wasmtime::ValType) -> ValType {
         wasmtime::ValType::F64 => ValType::F64,
         wasmtime::ValType::V128 => ValType::V128,
         wasmtime::ValType::Ref(rt) => {
-            if rt.heap_type().matches(&wasmtime::HeapType::Func) {
-                ValType::Funcref
-            } else {
-                ValType::Externref
-            }
+            // Report the closest abstract supertype. Order matters: check
+            // the most-specific ones first so a struct/array reports
+            // structref/arrayref rather than the anyref supertype.
+            let h = rt.heap_type();
+            if h.matches(&HeapType::Struct)   { ValType::Structref }
+            else if h.matches(&HeapType::Array) { ValType::Arrayref }
+            else if h.matches(&HeapType::I31)   { ValType::I31ref }
+            else if h.matches(&HeapType::Eq)    { ValType::Eqref }
+            else if h.matches(&HeapType::Any)   { ValType::Anyref }
+            else if h.matches(&HeapType::Exn)   { ValType::Exnref }
+            else if h.matches(&HeapType::Cont)  { ValType::Contref }
+            else if h.matches(&HeapType::Func)  { ValType::Funcref }
+            else                                { ValType::Externref }
         }
     }
 }
@@ -579,9 +588,14 @@ fn wasmtime_val_to_wit(
             let h = gc_table.push(owned).map_err(err)?;
             Val::VAnyref(h)
         }
-        // Continuation / exception refs land in the anyref-null shape; the
-        // WIT surface doesn't yet distinguish them.
-        wasmtime::Val::ExnRef(_) | wasmtime::Val::ContRef(_) => Val::VAnyrefNull,
+        // Exception + continuation refs don't yet have host-side resource
+        // types in refs.wit — we surface a real error rather than silently
+        // degrading to anyref-null. If a guest ever needs them we'll add
+        // HostExnRef / HostContRef mirrors of HostAnyRef.
+        wasmtime::Val::ExnRef(_) =>
+            return Err(err(wasmtime::Error::msg("exnref values are not yet supported through val"))),
+        wasmtime::Val::ContRef(_) =>
+            return Err(err(wasmtime::Error::msg("contref values are not yet supported through val"))),
     })
 }
 
@@ -1941,14 +1955,23 @@ fn wit_field_storage_to_wasmtime(fs: &w::gc_heap::FieldStorage) -> wasmtime::Sto
 }
 
 fn wit_val_type_to_wasmtime(t: ValType) -> wasmtime::ValType {
+    use wasmtime::{HeapType, RefType, ValType as VT};
     match t {
-        ValType::I32 => wasmtime::ValType::I32,
-        ValType::I64 => wasmtime::ValType::I64,
-        ValType::F32 => wasmtime::ValType::F32,
-        ValType::F64 => wasmtime::ValType::F64,
-        ValType::V128 => wasmtime::ValType::V128,
-        ValType::Funcref => wasmtime::ValType::FUNCREF,
-        ValType::Externref => wasmtime::ValType::EXTERNREF,
+        ValType::I32       => VT::I32,
+        ValType::I64       => VT::I64,
+        ValType::F32       => VT::F32,
+        ValType::F64       => VT::F64,
+        ValType::V128      => VT::V128,
+        ValType::Funcref   => VT::FUNCREF,
+        ValType::Externref => VT::EXTERNREF,
+        ValType::Anyref    => VT::ANYREF,
+        ValType::Eqref     => VT::EQREF,
+        // No pub ValType constant for these — build via RefType::new.
+        ValType::I31ref    => VT::Ref(RefType::new(true, HeapType::I31)),
+        ValType::Structref => VT::Ref(RefType::new(true, HeapType::Struct)),
+        ValType::Arrayref  => VT::Ref(RefType::new(true, HeapType::Array)),
+        ValType::Exnref    => VT::Ref(RefType::new(true, HeapType::Exn)),
+        ValType::Contref   => VT::Ref(RefType::new(true, HeapType::Cont)),
     }
 }
 
