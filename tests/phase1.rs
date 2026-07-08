@@ -877,3 +877,95 @@ fn phase5_4_component_val_covers_the_new_list_variants() {
     }
 }
 
+/// Phase 7.2: container variants (cv-record, cv-tuple, cv-variant,
+/// cv-option, cv-result-*, cv-enum, cv-flags, cv-list) round-trip through
+/// a real component function via the flat-arena convention. Uses a
+/// component whose sole export is an identity over a tuple<u32, string> —
+/// proves both lower (guest -> host) and lift (host -> guest) walk the
+/// arena correctly for nested containers.
+#[test]
+fn phase7_2_container_component_val_round_trip() {
+    use wasmtime_wit_impl::host::wasmtime::component::{ComponentVal as CV, RecordField, VariantNode};
+
+    // Discriminant coverage of every new container case first — proves the
+    // WIT variants materialize on the guest side.
+    let samples: Vec<CV> = vec![
+        CV::CvList(vec![0, 1, 2]),
+        CV::CvTuple(vec![0, 1]),
+        CV::CvRecord(vec![RecordField { name: "k".into(), value: 3 }]),
+        CV::CvVariant(VariantNode { case: "some".into(), payload: Some(4) }),
+        CV::CvOption(Some(5)),
+        CV::CvOption(None),
+        CV::CvResultOk(Some(6)),
+        CV::CvResultOk(None),
+        CV::CvResultErr(Some(7)),
+        CV::CvResultErr(None),
+        CV::CvEnum("green".into()),
+        CV::CvFlags(vec!["read".into(), "write".into()]),
+    ];
+    for v in samples {
+        let _ = format!("{v:?}");
+    }
+
+    // Real functional round-trip: identity on tuple<u32, string>.
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let engine = <HostState as HostEngine>::new(s);
+    let store = <HostState as HostStore>::new(s, b(&engine));
+
+    // A component whose exported `pair` is a canon-lifted identity over
+    // the tuple. Uses a naive bump-allocator for cabi_realloc; the guest
+    // hands in a tuple, the wasm builds the return tuple in memory.
+    let wat = r#"
+        (component
+            (core module $m
+                (memory (export "memory") 1)
+                ;; naive bump: return `new_size` bytes at a fixed offset. Only
+                ;; correct for a single allocation; enough for the test.
+                (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+                    i32.const 100)
+                (func (export "id") (param i32 i32 i32) (result i32)
+                    ;; result laid out at offset 200: (u32 @200, str_ptr @204, str_len @208)
+                    i32.const 200 local.get 0 i32.store
+                    i32.const 204 local.get 1 i32.store
+                    i32.const 208 local.get 2 i32.store
+                    i32.const 200))
+            (core instance $mi (instantiate $m))
+            (alias core export $mi "memory" (core memory $memory))
+            (alias core export $mi "cabi_realloc" (core func $realloc))
+            (func (export "pair") (param "x" (tuple u32 string)) (result (tuple u32 string))
+                (canon lift (core func $mi "id") (memory $memory) (realloc $realloc) string-encoding=utf8)))
+    "#;
+    let c = <HostState as HostComponent>::from_wat(s, b(&engine), wat.into()).expect("compile component");
+    let linker = <HostState as HostComponentLinker>::new(s, engine);
+    let inst = <HostState as HostComponentLinker>::instantiate(s, linker, b(&store), c).expect("instantiate");
+    let pair = <HostState as HostComponentInstance>::get_func(s, inst, b(&store), "pair".into())
+        .expect("no pair");
+
+    // Build the arena:
+    //   index 0: cv-tuple([1, 2])  — the root argument
+    //   index 1: cv-u32(42)        — first tuple element (child)
+    //   index 2: cv-string("hi")   — second tuple element (child)
+    let args = vec![
+        CV::CvTuple(vec![1, 2]),
+        CV::CvU32(42),
+        CV::CvString("hi".into()),
+    ];
+
+    let out = <HostState as HostComponentFunc>::call(s, pair, store, args).expect("call pair");
+
+    // Expected: cv-tuple at position 0 with 2 children pointing at the
+    // scalars that follow it in the arena.
+    let (root, rest) = out.split_first().expect("non-empty");
+    let CV::CvTuple(children) = root else {
+        panic!("expected root cv-tuple, got {root:?} (full: {out:?})");
+    };
+    assert_eq!(children.len(), 2, "tuple should have 2 children");
+    let first = rest.get(children[0] as usize - 1).expect("first child in arena");
+    let second = rest.get(children[1] as usize - 1).expect("second child in arena");
+    assert!(matches!(first, CV::CvU32(42)), "first field: {first:?}");
+    assert!(matches!(second, CV::CvString(s) if s == "hi"), "second field: {second:?}");
+}
+

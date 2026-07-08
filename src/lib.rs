@@ -1189,31 +1189,44 @@ impl w::wasi::Host for HostState {}
 // Component model
 // ---------------------------------------------------------------------------
 
-use w::component::ComponentVal;
+use w::component::{ComponentVal, RecordField, VariantNode};
 
-fn wit_to_comp_val(v: ComponentVal) -> wasmtime::component::Val {
+/// Lower one arena node to a `wasmtime::component::Val`, recursing through
+/// child indices for container cases.
+fn wit_to_comp_val(
+    v: &ComponentVal,
+    arena: &[ComponentVal],
+) -> std::result::Result<wasmtime::component::Val, Error> {
     use wasmtime::component::Val as C;
-    match v {
-        ComponentVal::CvBool(x) => C::Bool(x),
-        ComponentVal::CvS8(x) => C::S8(x),
-        ComponentVal::CvS16(x) => C::S16(x),
-        ComponentVal::CvS32(x) => C::S32(x),
-        ComponentVal::CvS64(x) => C::S64(x),
-        ComponentVal::CvU8(x) => C::U8(x),
-        ComponentVal::CvU16(x) => C::U16(x),
-        ComponentVal::CvU32(x) => C::U32(x),
-        ComponentVal::CvU64(x) => C::U64(x),
-        ComponentVal::CvF32(x) => C::Float32(x),
-        ComponentVal::CvF64(x) => C::Float64(x),
-        ComponentVal::CvChar(x) => C::Char(x),
-        ComponentVal::CvString(x) => C::String(x),
+    let idx = |i: u32| -> std::result::Result<&ComponentVal, Error> {
+        arena.get(i as usize).ok_or_else(|| {
+            err(wasmtime::Error::msg(format!(
+                "component-val: arena index {i} out of range (len {})",
+                arena.len(),
+            )))
+        })
+    };
+    Ok(match v {
+        ComponentVal::CvBool(x) => C::Bool(*x),
+        ComponentVal::CvS8(x) => C::S8(*x),
+        ComponentVal::CvS16(x) => C::S16(*x),
+        ComponentVal::CvS32(x) => C::S32(*x),
+        ComponentVal::CvS64(x) => C::S64(*x),
+        ComponentVal::CvU8(x) => C::U8(*x),
+        ComponentVal::CvU16(x) => C::U16(*x),
+        ComponentVal::CvU32(x) => C::U32(*x),
+        ComponentVal::CvU64(x) => C::U64(*x),
+        ComponentVal::CvF32(x) => C::Float32(*x),
+        ComponentVal::CvF64(x) => C::Float64(*x),
+        ComponentVal::CvChar(x) => C::Char(*x),
+        ComponentVal::CvString(x) => C::String(x.clone()),
 
-        ComponentVal::CvListU8(xs)     => C::List(xs.into_iter().map(C::U8).collect()),
-        ComponentVal::CvListS32(xs)    => C::List(xs.into_iter().map(C::S32).collect()),
-        ComponentVal::CvListU32(xs)    => C::List(xs.into_iter().map(C::U32).collect()),
-        ComponentVal::CvListS64(xs)    => C::List(xs.into_iter().map(C::S64).collect()),
-        ComponentVal::CvListU64(xs)    => C::List(xs.into_iter().map(C::U64).collect()),
-        ComponentVal::CvListString(xs) => C::List(xs.into_iter().map(C::String).collect()),
+        ComponentVal::CvListU8(xs)     => C::List(xs.iter().copied().map(C::U8).collect()),
+        ComponentVal::CvListS32(xs)    => C::List(xs.iter().copied().map(C::S32).collect()),
+        ComponentVal::CvListU32(xs)    => C::List(xs.iter().copied().map(C::U32).collect()),
+        ComponentVal::CvListS64(xs)    => C::List(xs.iter().copied().map(C::S64).collect()),
+        ComponentVal::CvListU64(xs)    => C::List(xs.iter().copied().map(C::U64).collect()),
+        ComponentVal::CvListString(xs) => C::List(xs.iter().cloned().map(C::String).collect()),
 
         ComponentVal::CvKvStrings(flat) => C::List(
             flat.chunks_exact(2)
@@ -1223,43 +1236,147 @@ fn wit_to_comp_val(v: ComponentVal) -> wasmtime::component::Val {
                 ]))
                 .collect(),
         ),
-    }
-}
 
-fn comp_to_wit_val(v: &wasmtime::component::Val) -> std::result::Result<ComponentVal, Error> {
-    use wasmtime::component::Val as C;
-    Ok(match v {
-        C::Bool(x) => ComponentVal::CvBool(*x),
-        C::S8(x) => ComponentVal::CvS8(*x),
-        C::S16(x) => ComponentVal::CvS16(*x),
-        C::S32(x) => ComponentVal::CvS32(*x),
-        C::S64(x) => ComponentVal::CvS64(*x),
-        C::U8(x) => ComponentVal::CvU8(*x),
-        C::U16(x) => ComponentVal::CvU16(*x),
-        C::U32(x) => ComponentVal::CvU32(*x),
-        C::U64(x) => ComponentVal::CvU64(*x),
-        C::Float32(x) => ComponentVal::CvF32(*x),
-        C::Float64(x) => ComponentVal::CvF64(*x),
-        C::Char(x) => ComponentVal::CvChar(*x),
-        C::String(x) => ComponentVal::CvString(x.clone()),
-        C::List(items) => list_to_wit(items)?,
-        other => return Err(err(wasmtime::Error::msg(format!(
-            "component result type not yet supported by phase-5.4 surface: {other:?}"
-        )))),
+        ComponentVal::CvList(children) => {
+            let mut out = Vec::with_capacity(children.len());
+            for c in children { out.push(wit_to_comp_val(idx(*c)?, arena)?); }
+            C::List(out)
+        }
+        ComponentVal::CvTuple(children) => {
+            let mut out = Vec::with_capacity(children.len());
+            for c in children { out.push(wit_to_comp_val(idx(*c)?, arena)?); }
+            C::Tuple(out)
+        }
+        ComponentVal::CvRecord(fields) => {
+            let mut out = Vec::with_capacity(fields.len());
+            for RecordField { name, value } in fields {
+                out.push((name.clone(), wit_to_comp_val(idx(*value)?, arena)?));
+            }
+            C::Record(out)
+        }
+        ComponentVal::CvVariant(v) => {
+            let payload = match v.payload {
+                None => None,
+                Some(i) => Some(Box::new(wit_to_comp_val(idx(i)?, arena)?)),
+            };
+            C::Variant(v.case.clone(), payload)
+        }
+        ComponentVal::CvOption(o) => {
+            let inner = match o {
+                None => None,
+                Some(i) => Some(Box::new(wit_to_comp_val(idx(*i)?, arena)?)),
+            };
+            C::Option(inner)
+        }
+        ComponentVal::CvResultOk(o) => C::Result(Ok(match o {
+            None => None,
+            Some(i) => Some(Box::new(wit_to_comp_val(idx(*i)?, arena)?)),
+        })),
+        ComponentVal::CvResultErr(o) => C::Result(Err(match o {
+            None => None,
+            Some(i) => Some(Box::new(wit_to_comp_val(idx(*i)?, arena)?)),
+        })),
+        ComponentVal::CvEnum(name) => C::Enum(name.clone()),
+        ComponentVal::CvFlags(names) => C::Flags(names.clone()),
     })
 }
 
-/// Try to fit a `List` result into one of our monomorphic `cv-list-*`
-/// variants. Falls back to an error rather than lose information — a call
-/// site can add the missing variant if it appears in real code.
-fn list_to_wit(items: &[wasmtime::component::Val]) -> std::result::Result<ComponentVal, Error> {
+/// Lift a `wasmtime::component::Val` into the arena, returning the arena
+/// index where the value was placed. Recursively pushes children first for
+/// container cases; the final index of the value itself is the last push.
+fn comp_to_wit_arena(
+    v: &wasmtime::component::Val,
+    arena: &mut Vec<ComponentVal>,
+) -> std::result::Result<u32, Error> {
     use wasmtime::component::Val as C;
-    // Empty list — arbitrarily pick CvListString, an empty vec matches
-    // whatever the guest asked for at the type level.
-    if items.is_empty() {
-        return Ok(ComponentVal::CvListString(vec![]));
+    let leaf = |x: ComponentVal, arena: &mut Vec<ComponentVal>| -> u32 {
+        arena.push(x);
+        (arena.len() - 1) as u32
+    };
+    match v {
+        C::Bool(x) => Ok(leaf(ComponentVal::CvBool(*x), arena)),
+        C::S8(x) => Ok(leaf(ComponentVal::CvS8(*x), arena)),
+        C::S16(x) => Ok(leaf(ComponentVal::CvS16(*x), arena)),
+        C::S32(x) => Ok(leaf(ComponentVal::CvS32(*x), arena)),
+        C::S64(x) => Ok(leaf(ComponentVal::CvS64(*x), arena)),
+        C::U8(x) => Ok(leaf(ComponentVal::CvU8(*x), arena)),
+        C::U16(x) => Ok(leaf(ComponentVal::CvU16(*x), arena)),
+        C::U32(x) => Ok(leaf(ComponentVal::CvU32(*x), arena)),
+        C::U64(x) => Ok(leaf(ComponentVal::CvU64(*x), arena)),
+        C::Float32(x) => Ok(leaf(ComponentVal::CvF32(*x), arena)),
+        C::Float64(x) => Ok(leaf(ComponentVal::CvF64(*x), arena)),
+        C::Char(x) => Ok(leaf(ComponentVal::CvChar(*x), arena)),
+        C::String(x) => Ok(leaf(ComponentVal::CvString(x.clone()), arena)),
+
+        C::List(items) => {
+            // Fast paths for primitive lists match phase-5.4 shapes so guest
+            // code that only knows the monomorphic cases still reads results.
+            if let Some(fast) = fast_list_to_wit(items) {
+                return Ok(leaf(fast, arena));
+            }
+            let mut child_idx = Vec::with_capacity(items.len());
+            for it in items { child_idx.push(comp_to_wit_arena(it, arena)?); }
+            Ok(leaf(ComponentVal::CvList(child_idx), arena))
+        }
+        C::Tuple(items) => {
+            let mut child_idx = Vec::with_capacity(items.len());
+            for it in items { child_idx.push(comp_to_wit_arena(it, arena)?); }
+            Ok(leaf(ComponentVal::CvTuple(child_idx), arena))
+        }
+        C::Record(fields) => {
+            let mut wit_fields = Vec::with_capacity(fields.len());
+            for (name, val) in fields {
+                let v_idx = comp_to_wit_arena(val, arena)?;
+                wit_fields.push(RecordField { name: name.clone(), value: v_idx });
+            }
+            Ok(leaf(ComponentVal::CvRecord(wit_fields), arena))
+        }
+        C::Variant(case, payload) => {
+            let payload_idx = match payload {
+                None => None,
+                Some(p) => Some(comp_to_wit_arena(p, arena)?),
+            };
+            Ok(leaf(
+                ComponentVal::CvVariant(VariantNode { case: case.clone(), payload: payload_idx }),
+                arena,
+            ))
+        }
+        C::Option(o) => {
+            let inner = match o {
+                None => None,
+                Some(p) => Some(comp_to_wit_arena(p, arena)?),
+            };
+            Ok(leaf(ComponentVal::CvOption(inner), arena))
+        }
+        C::Result(Ok(o)) => {
+            let inner = match o {
+                None => None,
+                Some(p) => Some(comp_to_wit_arena(p, arena)?),
+            };
+            Ok(leaf(ComponentVal::CvResultOk(inner), arena))
+        }
+        C::Result(Err(o)) => {
+            let inner = match o {
+                None => None,
+                Some(p) => Some(comp_to_wit_arena(p, arena)?),
+            };
+            Ok(leaf(ComponentVal::CvResultErr(inner), arena))
+        }
+        C::Enum(name) => Ok(leaf(ComponentVal::CvEnum(name.clone()), arena)),
+        C::Flags(names) => Ok(leaf(ComponentVal::CvFlags(names.clone()), arena)),
+        other => Err(err(wasmtime::Error::msg(format!(
+            "component result type not yet supported by phase-7.2 surface: {other:?}"
+        )))),
     }
-    // KV: list of tuple<string,string>
+}
+
+/// If `items` is a monomorphic list of a primitive type, return the
+/// corresponding `cv-list-*` variant. Fast path so `list<u32>` results don't
+/// have to walk the arena.
+fn fast_list_to_wit(items: &[wasmtime::component::Val]) -> Option<ComponentVal> {
+    use wasmtime::component::Val as C;
+    if items.is_empty() { return Some(ComponentVal::CvListString(vec![])); }
+    // KV
     if items.iter().all(|it| matches!(it, C::Tuple(pair) if pair.len() == 2
         && matches!(&pair[0], C::String(_)) && matches!(&pair[1], C::String(_))))
     {
@@ -1268,13 +1385,13 @@ fn list_to_wit(items: &[wasmtime::component::Val]) -> std::result::Result<Compon
             let (C::String(k), C::String(v)) = (&pair[0], &pair[1]) else { unreachable!() };
             [k.clone(), v.clone()]
         }).collect();
-        return Ok(ComponentVal::CvKvStrings(flat));
+        return Some(ComponentVal::CvKvStrings(flat));
     }
     macro_rules! collect_copy {
         ($case:ident, $variant:ident) => {{
             if items.iter().all(|it| matches!(it, C::$variant(_))) {
                 let xs = items.iter().map(|it| match it { C::$variant(x) => *x, _ => unreachable!() }).collect();
-                return Ok(ComponentVal::$case(xs));
+                return Some(ComponentVal::$case(xs));
             }
         }};
     }
@@ -1285,12 +1402,9 @@ fn list_to_wit(items: &[wasmtime::component::Val]) -> std::result::Result<Compon
     collect_copy!(CvListU64, U64);
     if items.iter().all(|it| matches!(it, C::String(_))) {
         let xs = items.iter().map(|it| match it { C::String(x) => x.clone(), _ => unreachable!() }).collect();
-        return Ok(ComponentVal::CvListString(xs));
+        return Some(ComponentVal::CvListString(xs));
     }
-    Err(err(wasmtime::Error::msg(format!(
-        "list<{}> not covered by any cv-list-* variant",
-        std::any::type_name_of_val(&items[0])
-    ))))
+    None
 }
 
 impl w::component::HostComponent for HostState {
@@ -1384,15 +1498,78 @@ impl w::component::HostComponentFunc for HostState {
     ) -> std::result::Result<Vec<ComponentVal>, Error> {
         let f = *self.table.get(&self_).map_err(err)?;
         let s = self.table.get_mut(&store).map_err(err)?;
-        let result_count = f.ty(&*s).results().len();
-        let params: Vec<_> = args.into_iter().map(wit_to_comp_val).collect();
+        let ty = f.ty(&*s);
+        let param_count = ty.params().len();
+        let result_count = ty.results().len();
+
+        if args.len() < param_count {
+            return Err(err(wasmtime::Error::msg(format!(
+                "component-func.call: arena has {} nodes but function expects {} args as roots",
+                args.len(), param_count,
+            ))));
+        }
+
+        // Roots are the first `param_count` entries of the arena; container
+        // cases anywhere in the arena may reference other arena indices.
+        let mut params: Vec<wasmtime::component::Val> = Vec::with_capacity(param_count);
+        for i in 0..param_count {
+            params.push(wit_to_comp_val(&args[i], &args)?);
+        }
+
         let mut results = vec![wasmtime::component::Val::Bool(false); result_count];
         f.call(&mut *s, &params, &mut results).map_err(err)?;
-        results.iter().map(comp_to_wit_val).collect()
+
+        // Build a return arena: roots at the front (positions 0..result_count),
+        // then any sub-nodes container cases pushed while flattening.
+        //
+        // Two-pass strategy so root ordering is deterministic:
+        //   1. For each result, recursively lift into `sub` (children only),
+        //      remembering the root's own ComponentVal + its child indices.
+        //   2. Concatenate the roots (with all sub-indices offset by
+        //      result_count) followed by the sub-node arena.
+        let mut sub: Vec<ComponentVal> = Vec::new();
+        let mut roots: Vec<ComponentVal> = Vec::with_capacity(result_count);
+        for r in &results {
+            let root_idx = comp_to_wit_arena(r, &mut sub)?;
+            // The pushed root is at the top of `sub`. Pop it out into `roots`.
+            let popped = sub.pop().expect("comp_to_wit_arena pushed at least one node");
+            debug_assert_eq!(root_idx as usize, sub.len(), "popped index matches");
+            roots.push(popped);
+        }
+        // The sub-arena has result_count fewer entries than we pushed; container
+        // roots may have referenced them via their popped root_idx (which was
+        // sub.len() at push time). Offset any indices in the roots that
+        // referenced arena positions >= 0 by result_count (they now live
+        // starting at result_count in the concatenated arena).
+        offset_root_indices(&mut roots, result_count as u32);
+
+        let mut out = roots;
+        out.extend(sub);
+        Ok(out)
     }
 
     fn drop(&mut self, rep: Resource<HostComponentFunc>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+/// Shift every arena-index inside a root's container payload by `by`.
+/// Called after `comp_to_wit_arena` populates a shared sub-arena so the
+/// root positions line up in the concatenated `[roots ++ sub]` output.
+fn offset_root_indices(roots: &mut [ComponentVal], by: u32) {
+    fn bump(x: &mut u32, by: u32) { *x += by; }
+    fn bump_opt(o: &mut Option<u32>, by: u32) { if let Some(x) = o { *x += by; } }
+    for r in roots {
+        match r {
+            ComponentVal::CvList(xs)  => xs.iter_mut().for_each(|x| bump(x, by)),
+            ComponentVal::CvTuple(xs) => xs.iter_mut().for_each(|x| bump(x, by)),
+            ComponentVal::CvRecord(fs) => fs.iter_mut().for_each(|f| bump(&mut f.value, by)),
+            ComponentVal::CvVariant(v) => bump_opt(&mut v.payload, by),
+            ComponentVal::CvOption(o)
+            | ComponentVal::CvResultOk(o)
+            | ComponentVal::CvResultErr(o) => bump_opt(o, by),
+            _ => {}
+        }
     }
 }
 

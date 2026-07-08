@@ -3,20 +3,36 @@ package host:wasmtime@0.2.0;
 /// Component-model support: guests can compile and instantiate real
 /// components (not just core modules) and call typed component exports.
 ///
-/// The `component-val` variant covers primitives, char, string, and the
-/// most common monomorphic list shapes. Truly generic containers
-/// (list<record>, tuple<T, U>, variant, arbitrary option/result) need
-/// recursive types in the surface and remain future work.
+/// The `component-val` variant covers primitives, char, string, monomorphic
+/// list shapes, and — via a flat-arena encoding — arbitrary nested
+/// containers (record, variant, tuple, list, option, result, enum, flags).
+/// See the `component-func.call` docstring for the arena convention.
 interface component {
     use engine.{engine};
     use store.{store};
     use types.{error};
 
+    /// One (field-name, arena-index) entry inside a `cv-record`.
+    record record-field {
+        name: string,
+        value: u32,
+    }
+
+    /// A `variant` case name plus an optional arena-index for its payload.
+    record variant-node {
+        %case: string,
+        payload: option<u32>,
+    }
+
     /// A dynamic component-model value.
     ///
-    /// The `cv-list-*` cases are monomorphic — one per primitive element
-    /// type plus `cv-list-string`. `cv-kv-strings` is a common convenience
-    /// shape for env-var-like `list<tuple<string, string>>` returns.
+    /// Primitive cases are self-contained. `cv-list-*` and `cv-kv-strings`
+    /// carry their payloads directly (fast paths for lists of primitives).
+    /// The container cases at the bottom — `cv-list`, `cv-tuple`, `cv-record`,
+    /// `cv-variant`, `cv-option`, `cv-result-ok`, `cv-result-err`,
+    /// `cv-enum`, `cv-flags` — carry `u32` indices into a separately-passed
+    /// arena, letting recursive shapes flow without a self-referential
+    /// variant (which the component-model bindgen rejects).
     variant component-val {
         cv-bool(bool),
         cv-s8(s8),
@@ -41,17 +57,36 @@ interface component {
 
         /// A list<tuple<string, string>>. Represented as a flat sequence
         /// where index 2n is the key and 2n+1 is the value; length must
-        /// be even. Chosen over `list<tuple<string, string>>` in WIT so
-        /// bindgen produces a plain Vec<String> instead of a Vec of a
-        /// tuple newtype.
+        /// be even.
         cv-kv-strings(list<string>),
+
+        // ---- Container cases: children live at u32 indices in the arena ----
+
+        /// A list<T> where each element is at the given arena index.
+        cv-list(list<u32>),
+        /// A tuple<T0, T1, ...> where each field is at the given arena index.
+        cv-tuple(list<u32>),
+        /// A record; each field carries its name and the arena index of its value.
+        cv-record(list<record-field>),
+        /// A variant case; payload (if any) sits at the given arena index.
+        cv-variant(variant-node),
+        /// option<T>: `none` for None, `some(idx)` for Some(arena[idx]).
+        cv-option(option<u32>),
+        /// result<T, E>: this case says the outer result is Ok. `none` means
+        /// the ok arm has no payload, `some(idx)` means the payload is at that
+        /// arena index.
+        cv-result-ok(option<u32>),
+        /// Mirror of `cv-result-ok` for the Err arm.
+        cv-result-err(option<u32>),
+        /// An enum case (no payload). Carries the case name as a string.
+        cv-enum(string),
+        /// A flags value — a list of enabled flag names.
+        cv-flags(list<string>),
     }
 
     resource component {
-        /// Compile a component from a raw component binary.
         from-binary: static func(engine: borrow<engine>, bytes: list<u8>) -> result<component, error>;
 
-        /// Compile a component from WAT-of-component text.
         from-wat: static func(engine: borrow<engine>, wat: string) -> result<component, error>;
     }
 
@@ -70,6 +105,23 @@ interface component {
     }
 
     resource component-func {
+        /// Call the function.
+        ///
+        /// `args` is a **flat arena** of `component-val` nodes. The first N
+        /// entries (where N is the function's parameter count) are the roots
+        /// — the actual arguments, in order. Any additional entries are
+        /// scratch nodes referenced by container cases via their `u32`
+        /// indices. Container cases may reference any index in the arena
+        /// (including other roots), which lets guests write reverse-topo
+        /// or free-form orderings.
+        ///
+        /// The returned arena follows the same convention: the first M
+        /// entries (M = function result count) are the roots; extra entries
+        /// hold sub-nodes for container results.
+        ///
+        /// For a call whose signature is entirely primitives (no containers),
+        /// the arena has exactly N/M entries and no scratch — the phase-2.4
+        /// shape still works unchanged.
         call: func(
             store: borrow<store>,
             args: list<component-val>,
