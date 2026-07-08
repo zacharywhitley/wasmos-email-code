@@ -1,4 +1,4 @@
-package host:wasmtime@0.3.0;
+package host:wasmtime@0.4.0;
 
 /// Compile a wasm module from WAT text. Splitting this out from
 /// `module-compile` lets a paranoid embedder grant WAT compilation without

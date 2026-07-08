@@ -1,4 +1,4 @@
-package host:wasmtime@0.3.0;
+package host:wasmtime@0.4.0;
 
 /// Attach a profiler to compiled code so external tools (perf, VTune) can
 /// map addresses back to wasm functions.

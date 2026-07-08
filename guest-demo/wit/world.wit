@@ -3,14 +3,14 @@ package guest:demo;
 /// The world this demo targets. It imports just enough of host:wasmtime
 /// to compile a WAT module, instantiate it, and call its exported function.
 world compile-and-run {
-    import host:wasmtime/types@0.3.0;
-    import host:wasmtime/trap@0.3.0;
-    import host:wasmtime/config@0.3.0;
-    import host:wasmtime/engine@0.3.0;
-    import host:wasmtime/store@0.3.0;
-    import host:wasmtime/module@0.3.0;
-    import host:wasmtime/module-wat@0.3.0;
-    import host:wasmtime/instance@0.3.0;
+    import host:wasmtime/types@0.4.0;
+    import host:wasmtime/trap@0.4.0;
+    import host:wasmtime/config@0.4.0;
+    import host:wasmtime/engine@0.4.0;
+    import host:wasmtime/store@0.4.0;
+    import host:wasmtime/module@0.4.0;
+    import host:wasmtime/module-wat@0.4.0;
+    import host:wasmtime/instance@0.4.0;
 
     /// Runs the demo. Returns the value the nested wasm function computed
     /// (should be 42 for the compile-and-add-20-and-22 case).
