@@ -122,6 +122,7 @@ wasmtime::component::bindgen!({
         "host:wasmtime/refs": async,
         "host:wasmtime/component": async,
         "host:wasmtime/linker": async,
+        "host:wasmtime/instance": async,
     },
     with: {
         "host:wasmtime/engine.engine": HostEngine,
@@ -837,24 +838,24 @@ fn extern_type_to_wit(t: &wasmtime::ExternType) -> w::module::ExternType {
 }
 
 impl w::instance::HostInstance for HostState {
-    fn instantiate(
+    async fn instantiate(
         &mut self,
         store: Resource<HostStore>,
         module: Resource<HostModule>,
     ) -> std::result::Result<Resource<HostInstance>, Error> {
         let module = self.table.get(&module).map_err(err)?.clone();
         let s = self.stores.get_mut(&store).map_err(err)?;
-        let instance = wasmtime::Instance::new(s, &module, &[]).map_err(err)?;
+        let instance = wasmtime::Instance::new_async(s, &module, &[]).await.map_err(err)?;
         self.table.push(instance).map_err(err)
     }
 
-    fn export_names(&mut self, self_: Resource<HostInstance>, store: Resource<HostStore>) -> Vec<String> {
+    async fn export_names(&mut self, self_: Resource<HostInstance>, store: Resource<HostStore>) -> Vec<String> {
         let instance = match self.table.get(&self_) { Ok(i) => *i, Err(_) => return vec![] };
         let s = match self.stores.get_mut(&store) { Ok(s) => s, Err(_) => return vec![] };
         instance.exports(s).map(|e| e.name().to_string()).collect()
     }
 
-    fn get_func(
+    async fn get_func(
         &mut self,
         self_: Resource<HostInstance>,
         store: Resource<HostStore>,
@@ -866,7 +867,7 @@ impl w::instance::HostInstance for HostState {
         self.table.push(f).ok()
     }
 
-    fn get_memory(
+    async fn get_memory(
         &mut self,
         self_: Resource<HostInstance>,
         store: Resource<HostStore>,
@@ -878,7 +879,7 @@ impl w::instance::HostInstance for HostState {
         self.table.push(m).ok()
     }
 
-    fn get_table(
+    async fn get_table(
         &mut self,
         self_: Resource<HostInstance>,
         store: Resource<HostStore>,
@@ -890,7 +891,7 @@ impl w::instance::HostInstance for HostState {
         self.table.push(t).ok()
     }
 
-    fn get_global(
+    async fn get_global(
         &mut self,
         self_: Resource<HostInstance>,
         store: Resource<HostStore>,
@@ -902,7 +903,7 @@ impl w::instance::HostInstance for HostState {
         self.table.push(g).ok()
     }
 
-    fn drop(&mut self, rep: Resource<HostInstance>) -> wasmtime::Result<()> {
+    async fn drop(&mut self, rep: Resource<HostInstance>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(wt_err)
     }
 }
@@ -968,19 +969,19 @@ fn default_val_for(t: &wasmtime::ValType) -> wasmtime::Val {
 }
 
 impl w::instance::HostWasmMemory for HostState {
-    fn size(&mut self, self_: Resource<HostWasmMemory>, store: Resource<HostStore>) -> u64 {
+    async fn size(&mut self, self_: Resource<HostWasmMemory>, store: Resource<HostStore>) -> u64 {
         let mem = match self.table.get(&self_) { Ok(m) => *m, Err(_) => return 0 };
         let s = match self.stores.get_mut(&store) { Ok(s) => s, Err(_) => return 0 };
         mem.size(s)
     }
 
-    fn data_size(&mut self, self_: Resource<HostWasmMemory>, store: Resource<HostStore>) -> u64 {
+    async fn data_size(&mut self, self_: Resource<HostWasmMemory>, store: Resource<HostStore>) -> u64 {
         let mem = match self.table.get(&self_) { Ok(m) => *m, Err(_) => return 0 };
         let s = match self.stores.get_mut(&store) { Ok(s) => s, Err(_) => return 0 };
         mem.data_size(s) as u64
     }
 
-    fn grow(
+    async fn grow(
         &mut self,
         self_: Resource<HostWasmMemory>,
         store: Resource<HostStore>,
@@ -991,7 +992,7 @@ impl w::instance::HostWasmMemory for HostState {
         mem.grow(s, delta).map_err(err)
     }
 
-    fn read(
+    async fn read(
         &mut self,
         self_: Resource<HostWasmMemory>,
         store: Resource<HostStore>,
@@ -1011,7 +1012,7 @@ impl w::instance::HostWasmMemory for HostState {
         Ok(data[start..end].to_vec())
     }
 
-    fn write(
+    async fn write(
         &mut self,
         self_: Resource<HostWasmMemory>,
         store: Resource<HostStore>,
@@ -1023,13 +1024,13 @@ impl w::instance::HostWasmMemory for HostState {
         mem.write(s, offset as usize, &data).map_err(err)
     }
 
-    fn drop(&mut self, rep: Resource<HostWasmMemory>) -> wasmtime::Result<()> {
+    async fn drop(&mut self, rep: Resource<HostWasmMemory>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(wt_err)
     }
 }
 
 impl w::instance::HostWasmTable for HostState {
-    fn element_type(
+    async fn element_type(
         &mut self,
         self_: Resource<HostWasmTable>,
         store: Resource<HostStore>,
@@ -1039,19 +1040,19 @@ impl w::instance::HostWasmTable for HostState {
         wasmtime_val_type_to_wit(&t.ty(&*s).element().clone().into())
     }
 
-    fn size(&mut self, self_: Resource<HostWasmTable>, store: Resource<HostStore>) -> u64 {
+    async fn size(&mut self, self_: Resource<HostWasmTable>, store: Resource<HostStore>) -> u64 {
         let table = match self.table.get(&self_) { Ok(t) => *t, Err(_) => return 0 };
         let s = match self.stores.get_mut(&store) { Ok(s) => s, Err(_) => return 0 };
         table.size(s)
     }
 
-    fn drop(&mut self, rep: Resource<HostWasmTable>) -> wasmtime::Result<()> {
+    async fn drop(&mut self, rep: Resource<HostWasmTable>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(wt_err)
     }
 }
 
 impl w::instance::HostWasmGlobal for HostState {
-    fn content_type(
+    async fn content_type(
         &mut self,
         self_: Resource<HostWasmGlobal>,
         store: Resource<HostStore>,
@@ -1061,7 +1062,7 @@ impl w::instance::HostWasmGlobal for HostState {
         wasmtime_val_type_to_wit(g.ty(&*s).content())
     }
 
-    fn mutability(
+    async fn mutability(
         &mut self,
         self_: Resource<HostWasmGlobal>,
         store: Resource<HostStore>,
@@ -1074,7 +1075,7 @@ impl w::instance::HostWasmGlobal for HostState {
         }
     }
 
-    fn get(&mut self, self_: Resource<HostWasmGlobal>, store: Resource<HostStore>) -> Val {
+    async fn get(&mut self, self_: Resource<HostWasmGlobal>, store: Resource<HostStore>) -> Val {
         let g = match self.table.get(&self_) { Ok(g) => *g, Err(_) => return Val::VI32(0) };
         let HostState { table, gc_table, stores, .. } = self;
         let s = match stores.get_mut(&store) { Ok(s) => s, Err(_) => return Val::VI32(0) };
@@ -1082,7 +1083,7 @@ impl w::instance::HostWasmGlobal for HostState {
         wasmtime_val_to_wit(&raw, table, gc_table, &mut *s).unwrap_or(Val::VI32(0))
     }
 
-    fn set(
+    async fn set(
         &mut self,
         self_: Resource<HostWasmGlobal>,
         store: Resource<HostStore>,
@@ -1095,7 +1096,7 @@ impl w::instance::HostWasmGlobal for HostState {
         g.set(&mut *s, wt_val).map_err(err)
     }
 
-    fn drop(&mut self, rep: Resource<HostWasmGlobal>) -> wasmtime::Result<()> {
+    async fn drop(&mut self, rep: Resource<HostWasmGlobal>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(wt_err)
     }
 }
