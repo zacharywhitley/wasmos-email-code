@@ -26,6 +26,7 @@ use w::component::{
 use w::cache::{Host as CacheHost, HostCache};
 use w::logging::{Host as LoggingHost, LogLevel};
 use w::compiler::{Host as CompilerHost, RegallocAlgorithm};
+use w::profiling::{Host as ProfilingHost, ProfilingStrategy};
 
 /// Borrow-copy of an owned `Resource<T>`. Safe because we drive impls
 /// directly from Rust; the resource-table only frees on explicit `drop`.
@@ -505,5 +506,33 @@ fn phase3_4_compiler_setters_produce_a_working_engine() {
     ).expect("compile");
     let exports = <HostState as HostModule>::exports(s, m);
     assert!(exports.iter().any(|e| e.name == "z"));
+}
+
+/// Phase 3.5: the profiler-strategy setter is accepted and the config still
+/// builds an engine and compiles a module.
+#[test]
+fn phase3_5_profiling_setter_accepts_all_strategies() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    // Exercise every enum value; only `None` is guaranteed to build cleanly
+    // on every host (perf-map/VTune/JitDump depend on OS + features), so we
+    // only round-trip through Engine::new with None.
+    let cfg = <HostState as HostEngineConfig>::new(s);
+    for strat in [
+        ProfilingStrategy::None,
+        ProfilingStrategy::PerfMap,
+        ProfilingStrategy::JitDump,
+        ProfilingStrategy::VTune,
+        ProfilingStrategy::Pulley,
+        ProfilingStrategy::None,
+    ] {
+        <HostState as ProfilingHost>::set_strategy(s, b(&cfg), strat);
+    }
+    let engine = <HostState as HostEngine>::from_config(s, cfg).expect("from_config");
+    let _m = <HostState as HostModule>::from_wat(
+        s, engine, r#"(module (func (export "z")))"#.to_string(),
+    ).expect("compile");
 }
 

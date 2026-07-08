@@ -16,4 +16,5 @@ world runtime-host {
     import cache;
     import logging;
     import compiler;
+    import profiling;
 }

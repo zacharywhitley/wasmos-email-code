@@ -1110,3 +1110,20 @@ impl w::compiler::Host for HostState {
         if let Ok(c) = self.table.get_mut(&cfg) { c.cranelift_regalloc_algorithm(a); }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Profiling
+// ---------------------------------------------------------------------------
+
+impl w::profiling::Host for HostState {
+    fn set_strategy(&mut self, cfg: Resource<HostEngineConfig>, strategy: w::profiling::ProfilingStrategy) {
+        let s = match strategy {
+            w::profiling::ProfilingStrategy::None    => wasmtime::ProfilingStrategy::None,
+            w::profiling::ProfilingStrategy::PerfMap => wasmtime::ProfilingStrategy::PerfMap,
+            w::profiling::ProfilingStrategy::JitDump => wasmtime::ProfilingStrategy::JitDump,
+            w::profiling::ProfilingStrategy::VTune   => wasmtime::ProfilingStrategy::VTune,
+            w::profiling::ProfilingStrategy::Pulley  => wasmtime::ProfilingStrategy::Pulley,
+        };
+        if let Ok(c) = self.table.get_mut(&cfg) { c.profiler(s); }
+    }
+}

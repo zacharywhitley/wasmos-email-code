@@ -1,0 +1,18 @@
+package host:wasmtime;
+
+/// Attach a profiler to compiled code so external tools (perf, VTune) can
+/// map addresses back to wasm functions.
+interface profiling {
+    use config.{engine-config};
+
+    enum profiling-strategy {
+        none,
+        perf-map,
+        jit-dump,
+        v-tune,
+        pulley,
+    }
+
+    /// Set the profiler strategy on `cfg`. Applied at engine construction.
+    set-strategy: func(cfg: borrow<engine-config>, strategy: profiling-strategy);
+}
