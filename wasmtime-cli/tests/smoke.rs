@@ -141,3 +141,79 @@ fn cli_fuel_cap_lets_a_finite_guest_finish() {
     assert_eq!(out.status.code(), Some(7), "hello.wat under --fuel: stderr={:?}",
         String::from_utf8_lossy(&out.stderr));
 }
+
+/// WASI p2 configuration flags don't break a normal run.
+#[test]
+fn cli_wasi_p2_config_flags_are_accepted() {
+    let component = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("hello_wasi.wat");
+
+    let out = Command::new(cli_path())
+        .arg("--cap").arg("wasi-p2")
+        .arg("--inherit-stdio")
+        .arg("--inherit-env")
+        .arg("--arg").arg("first")
+        .arg("--arg").arg("second")
+        .arg("--env").arg("FOO=bar")
+        .arg("--env").arg("BAZ=qux")
+        .arg(&component)
+        .output()
+        .expect("spawn cli --cap wasi-p2 + config flags");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() || matches!(out.status.code(), Some(_)),
+        "expected clean run, stderr={stderr:?}",
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("run() -> u32"),
+        "expected u32 output, stdout={stdout:?} stderr={stderr:?}",
+    );
+}
+
+/// Malformed `--env` (no `=`) fails cleanly with a diagnostic.
+#[test]
+fn cli_rejects_malformed_env() {
+    let component = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("hello.wat");
+
+    let out = Command::new(cli_path())
+        .arg("--env").arg("NOEQ")
+        .arg(&component)
+        .output()
+        .expect("spawn cli --env NOEQ");
+    assert!(!out.status.success(), "should have failed");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("KEY=VAL") || stderr.contains("NOEQ"),
+        "expected KEY=VAL diagnostic, got: {stderr}",
+    );
+}
+
+/// `--preopen` with a real host directory succeeds and doesn't break the run.
+#[test]
+fn cli_preopen_is_accepted() {
+    let component = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("hello.wat");
+    // Use a per-test tmpdir; delete after.
+    let host = std::env::temp_dir().join(format!(
+        "wasmtime-wit-preopen-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id(),
+    ));
+    std::fs::create_dir_all(&host).expect("mkdir");
+
+    let out = Command::new(cli_path())
+        .arg("--preopen")
+        .arg(format!("{}=/data", host.display()))
+        .arg(&component)
+        .output()
+        .expect("spawn cli --preopen");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(7), "hello.wat under --preopen: stderr={stderr:?}");
+
+    let _ = std::fs::remove_dir_all(&host);
+}

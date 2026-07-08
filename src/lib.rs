@@ -129,10 +129,18 @@ pub struct HostState {
 
 impl HostState {
     pub fn new() -> Self {
+        Self::with_wasi(wasmtime_wasi::WasiCtxBuilder::new().build())
+    }
+
+    /// Construct with a preconfigured preview-2 WASI ctx. The embedder builds
+    /// its own `WasiCtxBuilder` (stdio inheritance, args, env, preopens,
+    /// etc.), calls `.build()`, and hands the result here. Native embedders
+    /// only — a WASM guest can't legitimately construct a `WasiCtx`.
+    pub fn with_wasi(ctx: wasmtime_wasi::WasiCtx) -> Self {
         Self {
             table: ResourceTable::new(),
             linker_table: ResourceTable::new(),
-            wasi: wasmtime_wasi::WasiCtxBuilder::new().build(),
+            wasi: ctx,
             wasi_table: ResourceTable::new(),
             outer_limits: wasmtime::StoreLimits::default(),
         }

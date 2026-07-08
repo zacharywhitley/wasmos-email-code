@@ -71,6 +71,31 @@ struct Cli {
     /// in bytes. Grows past this cap fail.
     #[arg(long, value_name = "BYTES")]
     memory_max: Option<usize>,
+
+    /// Inherit stdin / stdout / stderr from this process into the guest's
+    /// WASI ctx. Only meaningful with `--cap wasi-p2` or `--full-trust`.
+    #[arg(long)]
+    inherit_stdio: bool,
+
+    /// Inherit the process environment as-is into the guest's WASI ctx.
+    #[arg(long)]
+    inherit_env: bool,
+
+    /// Set one KEY=VALUE environment entry visible via wasi:cli/environment.
+    /// Repeat for more.
+    #[arg(long = "env", value_name = "KEY=VAL", num_args = 1)]
+    env: Vec<String>,
+
+    /// Append one argv entry visible via wasi:cli/environment.get-arguments.
+    /// Repeat for more.
+    #[arg(long = "arg", value_name = "VAL", num_args = 1)]
+    arg: Vec<String>,
+
+    /// Preopen HOST-PATH as GUEST-PATH inside the guest's WASI filesystem.
+    /// Format: `HOST=GUEST` (e.g. `--preopen /tmp/data=/data`). Repeat for more.
+    /// Native embedder decision — the CLI operator is trusted to name paths.
+    #[arg(long = "preopen", value_name = "HOST=GUEST", num_args = 1)]
+    preopen: Vec<String>,
 }
 
 fn main() -> Result<()> {
@@ -120,7 +145,8 @@ fn main() -> Result<()> {
         .map_err(anyhow::Error::from)
         .context("compiling component")?;
 
-    let mut store = Store::new(&engine, HostState::new());
+    let wasi_ctx = build_wasi_ctx(&cli)?;
+    let mut store = Store::new(&engine, HostState::with_wasi(wasi_ctx));
 
     // Apply the outer resource caps the user asked for. Fuel needs the
     // consume_fuel Config toggle set above; memory-max flows via
@@ -179,6 +205,41 @@ fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn build_wasi_ctx(cli: &Cli) -> Result<wasmtime_wasi::WasiCtx> {
+    let mut b = wasmtime_wasi::WasiCtxBuilder::new();
+
+    if cli.inherit_stdio {
+        b.inherit_stdin().inherit_stdout().inherit_stderr();
+    }
+    if cli.inherit_env {
+        b.inherit_env();
+    }
+    for kv in &cli.env {
+        let (k, v) = kv
+            .split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("--env expects KEY=VAL, got {kv:?}"))?;
+        b.env(k, v);
+    }
+    for a in &cli.arg {
+        b.arg(a);
+    }
+    for entry in &cli.preopen {
+        let (host, guest) = entry
+            .split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("--preopen expects HOST=GUEST, got {entry:?}"))?;
+        b.preopened_dir(
+            host,
+            guest,
+            wasmtime_wasi::DirPerms::all(),
+            wasmtime_wasi::FilePerms::all(),
+        )
+        .map_err(anyhow::Error::from)
+        .with_context(|| format!("preopening {host}"))?;
+    }
+
+    Ok(b.build())
 }
 
 fn grant_cap(name: &str, linker: &mut Linker<HostState>) -> Result<()> {
