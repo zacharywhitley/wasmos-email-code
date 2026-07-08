@@ -670,3 +670,76 @@ fn phase3_10_minimum_bootstrap_omits_optional_caps() {
     assert!(res.is_err(), "expected duplicate registration to error, got Ok");
 }
 
+/// Phase 5.3: `attach-to` populates both the preview-1 ctx (used by core
+/// modules) and the preview-2 ctx (used by nested components) from the same
+/// builder — so a configured guest can drive both nested-runtime shapes
+/// without doing the work twice.
+#[test]
+fn phase5_3_attach_to_wires_both_p1_and_p2_wasi() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let engine = <HostState as HostEngine>::new(s);
+    let store = <HostState as HostStore>::new(s, b(&engine));
+
+    let builder = <HostState as HostWasiCtxBuilder>::new(s);
+    <HostState as HostWasiCtxBuilder>::arg(s, b(&builder), "prog".to_string());
+    <HostState as HostWasiCtxBuilder>::arg(s, b(&builder), "arg1".to_string());
+    <HostState as HostWasiCtxBuilder>::attach_to(s, builder, b(&store)).expect("attach_to");
+
+    // p1 side: a core module reading argc — same shape as phase 2.3.
+    let core_wat = r#"
+        (module
+            (import "wasi_snapshot_preview1" "args_sizes_get"
+                (func $args_sizes_get (param i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (func (export "argc") (result i32)
+                i32.const 0
+                i32.const 4
+                call $args_sizes_get
+                drop
+                i32.const 0
+                i32.load))
+    "#;
+    let m = <HostState as HostModule>::from_wat(s, b(&engine), core_wat.to_string()).expect("core compile");
+    let linker = <HostState as HostLinker>::new(s, b(&engine));
+    let core_inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), m).expect("core i");
+    let argc = <HostState as HostInstance>::get_func(s, core_inst, b(&store), "argc".into())
+        .expect("no argc");
+    let out = <HostState as HostWasmFunc>::call(s, argc, b(&store), vec![]).expect("call argc");
+    assert!(
+        matches!(out.as_slice(), [Val::VI32(2)]),
+        "p1 argc: expected [i32(2)], got {out:?}",
+    );
+
+    // p2 side: a component using wasi:random on the same store — proves
+    // `wasi_p2` didn't get clobbered / left uninitialized by attach_to.
+    let comp_wat = r#"
+        (component
+            (import "wasi:random/random@0.2.12" (instance $r
+                (export "get-random-u64" (func (result u64)))
+            ))
+            (core func $get_lower (canon lower (func $r "get-random-u64")))
+            (core module $m
+                (import "wasi" "get-random-u64" (func $get (result i64)))
+                (func (export "run") (result i64) call $get))
+            (core instance $mi (instantiate $m
+                (with "wasi" (instance (export "get-random-u64" (func $get_lower))))))
+            (func (export "run") (result u64)
+                (canon lift (core func $mi "run")))
+        )
+    "#;
+    let c = <HostState as HostComponent>::from_wat(s, b(&engine), comp_wat.to_string()).expect("comp compile");
+    let clinker = <HostState as HostComponentLinker>::new(s, engine);
+    let cinst = <HostState as HostComponentLinker>::instantiate(s, clinker, b(&store), c)
+        .expect("comp instantiate — did attach_to break p2?");
+    let run = <HostState as HostComponentInstance>::get_func(s, cinst, b(&store), "run".into())
+        .expect("no run");
+    let out = <HostState as HostComponentFunc>::call(s, run, store, vec![]).expect("call comp run");
+    assert!(
+        matches!(out.as_slice(), [ComponentVal::CvU64(_)]),
+        "expected [u64(*)], got {out:?}",
+    );
+}
+

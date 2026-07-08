@@ -64,7 +64,38 @@ pub type HostWasmMemory = wasmtime::Memory;
 pub type HostWasmTable = wasmtime::Table;
 pub type HostWasmGlobal = wasmtime::Global;
 pub type HostLinker = wasmtime::Linker<GuestStoreState>;
-pub type HostWasiCtxBuilder = wasmtime_wasi::WasiCtxBuilder;
+/// Backing state for the WIT `wasi-ctx-builder` resource. Keeps preferences
+/// in a plain struct so a single `attach-to` call can build both a
+/// preview-1 ctx (for core-wasm modules) and a preview-2 ctx (for nested
+/// components) from the same guest-configured intent. WasiCtxBuilder's
+/// `build()` / `build_p1()` are one-shot; using a preferences struct dodges
+/// that restriction cleanly.
+#[derive(Default)]
+pub struct HostWasiCtxBuilder {
+    inherit_stdin: bool,
+    inherit_stdout: bool,
+    inherit_stderr: bool,
+    inherit_env: bool,
+    args: Vec<String>,
+    envs: Vec<(String, String)>,
+}
+
+impl HostWasiCtxBuilder {
+    fn to_wasmtime_builder(&self) -> wasmtime_wasi::WasiCtxBuilder {
+        let mut b = wasmtime_wasi::WasiCtxBuilder::new();
+        if self.inherit_stdin  { b.inherit_stdin();  }
+        if self.inherit_stdout { b.inherit_stdout(); }
+        if self.inherit_stderr { b.inherit_stderr(); }
+        if self.inherit_env    { b.inherit_env();    }
+        for a in &self.args {
+            b.arg(a);
+        }
+        for (k, v) in &self.envs {
+            b.env(k, v);
+        }
+        b
+    }
+}
 pub type HostComponent = wasmtime::component::Component;
 pub type HostComponentLinker = wasmtime::component::Linker<GuestStoreState>;
 pub type HostComponentInstance = wasmtime::component::Instance;
@@ -999,39 +1030,45 @@ impl w::linker::Host for HostState {}
 
 impl w::wasi::HostWasiCtxBuilder for HostState {
     fn new(&mut self) -> Resource<HostWasiCtxBuilder> {
-        self.table.push(wasmtime_wasi::WasiCtxBuilder::new()).expect("wasi builder push")
+        self.table.push(HostWasiCtxBuilder::default()).expect("wasi builder push")
     }
 
     fn inherit_stdin(&mut self, self_: Resource<HostWasiCtxBuilder>) {
-        if let Ok(b) = self.table.get_mut(&self_) { b.inherit_stdin(); }
+        if let Ok(b) = self.table.get_mut(&self_) { b.inherit_stdin = true; }
     }
     fn inherit_stdout(&mut self, self_: Resource<HostWasiCtxBuilder>) {
-        if let Ok(b) = self.table.get_mut(&self_) { b.inherit_stdout(); }
+        if let Ok(b) = self.table.get_mut(&self_) { b.inherit_stdout = true; }
     }
     fn inherit_stderr(&mut self, self_: Resource<HostWasiCtxBuilder>) {
-        if let Ok(b) = self.table.get_mut(&self_) { b.inherit_stderr(); }
+        if let Ok(b) = self.table.get_mut(&self_) { b.inherit_stderr = true; }
     }
     fn inherit_env(&mut self, self_: Resource<HostWasiCtxBuilder>) {
-        if let Ok(b) = self.table.get_mut(&self_) { b.inherit_env(); }
+        if let Ok(b) = self.table.get_mut(&self_) { b.inherit_env = true; }
     }
 
     fn arg(&mut self, self_: Resource<HostWasiCtxBuilder>, value: String) {
-        if let Ok(b) = self.table.get_mut(&self_) { b.arg(&value); }
+        if let Ok(b) = self.table.get_mut(&self_) { b.args.push(value); }
     }
 
     fn env(&mut self, self_: Resource<HostWasiCtxBuilder>, key: String, value: String) {
-        if let Ok(b) = self.table.get_mut(&self_) { b.env(&key, &value); }
+        if let Ok(b) = self.table.get_mut(&self_) { b.envs.push((key, value)); }
     }
 
+    /// Build both a preview-1 ctx (for nested core-wasm modules) and a
+    /// preview-2 ctx (for nested components) from the same builder state,
+    /// and install both into `store`.
     fn attach_to(
         &mut self,
         self_: Resource<HostWasiCtxBuilder>,
         store: Resource<HostStore>,
     ) -> std::result::Result<(), Error> {
-        let builder = self.table.get_mut(&self_).map_err(err)?;
-        let ctx = builder.build_p1();
+        let prefs = self.table.get(&self_).map_err(err)?;
+        let p1 = prefs.to_wasmtime_builder().build_p1();
+        let p2 = prefs.to_wasmtime_builder().build();
         let s = self.table.get_mut(&store).map_err(err)?;
-        s.data_mut().wasi = ctx;
+        let data = s.data_mut();
+        data.wasi = p1;
+        data.wasi_p2 = p2;
         Ok(())
     }
 
