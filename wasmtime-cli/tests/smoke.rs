@@ -217,3 +217,26 @@ fn cli_preopen_is_accepted() {
 
     let _ = std::fs::remove_dir_all(&host);
 }
+
+/// A component that calls `wasi:cli/exit.exit-with-code(N)` exits the CLI
+/// with code N, rather than the CLI reporting the resulting trap as a call
+/// error.
+#[test]
+fn cli_wasi_exit_with_code_propagates() {
+    let component = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("hello_exit.wat");
+
+    let out = Command::new(cli_path())
+        .arg("--cap").arg("wasi-p2")
+        .arg(&component)
+        .output()
+        .expect("spawn cli");
+    assert_eq!(
+        out.status.code(),
+        Some(42),
+        "expected exit(42), got {:?}; stderr={:?}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
