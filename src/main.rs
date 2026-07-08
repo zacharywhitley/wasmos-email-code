@@ -1,21 +1,49 @@
 //! Native runner for guest components that import `host:wasmtime`.
 //!
-//! Loads a component (binary or WAT), wires the phase-1/2 host bindings onto
-//! a component `Linker`, instantiates the component, and invokes its `run`
-//! export. Component's `run` may be either `run: func() -> u32` (returns an
-//! exit code) or `run: func()` (unit).
+//! Loads a component (binary or WAT), wires selected host:wasmtime interfaces
+//! onto the linker, instantiates the component, and invokes its `run` export.
+//! `run` may be `func() -> u32`, `func() -> s32`, or `func()`.
+//!
+//! # Capability model
+//!
+//! By default the runner registers only the *bootstrap* surface a guest needs
+//! to compile and run pure-computational core-wasm modules — types, trap,
+//! config, engine, store, module, instance, linker. Any richer capability
+//! (WASI, component-model nesting, disk cache, host logger, wasi:cli/*)
+//! must be opted in with `--cap`. Full trust is `--full-trust`.
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use std::path::PathBuf;
 use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Engine, Store};
-use wasmtime_wit_impl::{HostState, add_all_to_linker};
+use wasmtime_wit_impl::{HostState, add_all_to_linker, add_to_linker, caps};
+
+/// Individual capability names accepted by `--cap`.
+///
+/// Kept as a plain enum-like set of &'static str so users see a stable list
+/// and clap can flag typos.
+const KNOWN_CAPS: &[&str] = &[
+    "wasi", "component", "cache", "logging", "compiler", "profiling",
+    "debug", "gc", "threads", "runtime-async", "wasi-p2",
+];
 
 #[derive(Parser)]
 #[command(
     name = "wasmtime-cli",
-    about = "Run a WASM component against the host:wasmtime WIT surface"
+    about = "Run a WASM component against the host:wasmtime WIT surface",
+    after_help = "Capabilities accepted by --cap:\n  \
+                  wasi           host:wasmtime/wasi (preview-1 ctx builder)\n  \
+                  component      host:wasmtime/component (nested components)\n  \
+                  cache          host:wasmtime/cache (disk cache)\n  \
+                  logging        host:wasmtime/logging (host log crate)\n  \
+                  compiler       host:wasmtime/compiler (extra cranelift setters)\n  \
+                  profiling      host:wasmtime/profiling\n  \
+                  debug          host:wasmtime/debug\n  \
+                  gc             host:wasmtime/gc (wasm-gc proposal)\n  \
+                  threads        host:wasmtime/threads (stub)\n  \
+                  runtime-async  host:wasmtime/runtime-async (no-op)\n  \
+                  wasi-p2        wasmtime_wasi preview-2 (wasi:cli/*, wasi:io/*, wasi:filesystem/* ...)",
 )]
 struct Cli {
     /// Path to a `.wasm` component binary or a `.wat` component text file.
@@ -24,15 +52,33 @@ struct Cli {
     /// List the component's exports instead of running it.
     #[arg(long)]
     list_exports: bool,
+
+    /// Grant an individual capability (repeat for more). See end of --help.
+    #[arg(long = "cap", value_name = "NAME", num_args = 1)]
+    cap: Vec<String>,
+
+    /// Full trust — grant every capability. Equivalent to `--cap X` for every
+    /// known capability.
+    #[arg(long)]
+    full_trust: bool,
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
+    // Validate --cap values early so a typo isn't blamed on the guest.
+    for c in &cli.cap {
+        if !KNOWN_CAPS.contains(&c.as_str()) {
+            bail!(
+                "unknown --cap {c:?}. Known: {}",
+                KNOWN_CAPS.join(", "),
+            );
+        }
+    }
+
     let bytes = std::fs::read(&cli.component)
         .with_context(|| format!("reading {}", cli.component.display()))?;
 
-    // Accept both raw component binaries and WAT-of-component text.
     let bytes = if is_wasm_binary(&bytes) {
         bytes
     } else {
@@ -43,10 +89,17 @@ fn main() -> Result<()> {
 
     let engine = Engine::default();
     let mut linker: Linker<HostState> = Linker::new(&engine);
-    // Full trust: the CLI hands the component every host:wasmtime interface.
-    // Capability-sensitive embedders should skip this and compose via
-    // wasmtime_wit_impl::{add_to_linker, caps} instead.
-    add_all_to_linker(&mut linker, |s| s)?;
+
+    if cli.full_trust {
+        add_all_to_linker(&mut linker, |s| s)?;
+        caps::wasi_p2(&mut linker)?;
+    } else {
+        // Always register bootstrap.
+        add_to_linker(&mut linker, |s| s)?;
+        for c in &cli.cap {
+            grant_cap(c, &mut linker)?;
+        }
+    }
 
     let component = Component::from_binary(&engine, &bytes)
         .map_err(anyhow::Error::from)
@@ -56,7 +109,7 @@ fn main() -> Result<()> {
     let instance = linker
         .instantiate(&mut store, &component)
         .map_err(anyhow::Error::from)
-        .context("instantiating component")?;
+        .context("instantiating component (missing capability grant?)")?;
 
     if cli.list_exports {
         list_exports(&component);
@@ -96,6 +149,25 @@ fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn grant_cap(name: &str, linker: &mut Linker<HostState>) -> Result<()> {
+    fn id(s: &mut HostState) -> &mut HostState { s }
+    match name {
+        "wasi"          => caps::wasi(linker, id)?,
+        "component"     => caps::component(linker, id)?,
+        "cache"         => caps::cache(linker, id)?,
+        "logging"       => caps::logging(linker, id)?,
+        "compiler"      => caps::compiler(linker, id)?,
+        "profiling"     => caps::profiling(linker, id)?,
+        "debug"         => caps::debug(linker, id)?,
+        "gc"            => caps::gc(linker, id)?,
+        "threads"       => caps::threads(linker, id)?,
+        "runtime-async" => caps::runtime_async(linker, id)?,
+        "wasi-p2"       => caps::wasi_p2(linker)?,
+        _ => bail!("unknown cap {name:?}"),
+    }
+    Ok(())
 }
 
 fn is_wasm_binary(bytes: &[u8]) -> bool {
