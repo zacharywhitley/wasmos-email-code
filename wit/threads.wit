@@ -2,18 +2,24 @@ package host:wasmtime@0.1.0;
 
 /// WebAssembly threads / shared-memory support.
 ///
-/// Phase 3.7 declares the resource shape but only supports the config toggle.
-/// Full shared-memory instantiation across stores + wasi-threads.spawn come
-/// in a later phase.
+/// A `shared-memory` is a linear memory that can be imported by multiple
+/// core-wasm modules across multiple stores. To use it, the guest must:
+///   1. `engine-config.set-shared-memory(true)` before building the engine
+///   2. `shared-memory.open(engine, min, max)` to allocate one
+///   3. `linker.define-shared-memory(...)` to register it under a name so
+///      subsequent module instantiations can import it
+///
+/// `max` is required (wasmtime's shared-memory type demands a maximum); a
+/// `none` value or a min/max above u32::MAX is rejected. wasi-threads.spawn
+/// is not exposed yet — this interface covers only the shared-memory shape.
 interface threads {
     use engine.{engine};
     use types.{error};
 
-    /// Placeholder resource for a cross-store shared linear memory. The
-    /// current impl of `open` returns an error; the type is here so guests
-    /// can compile against the planned API.
     resource shared-memory {
         open: static func(engine: borrow<engine>, min: u64, max: option<u64>) -> result<shared-memory, error>;
+
+        /// Current size in wasm pages (64 KiB each).
         size: func() -> u64;
     }
 }

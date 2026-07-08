@@ -35,5 +35,9 @@ interface config {
         set-wasm-multi-value: func(enable: bool);
         set-wasm-multi-memory: func(enable: bool);
         set-wasm-memory64: func(enable: bool);
+
+        /// Enable use of `wasmtime::SharedMemory`. Required before an engine
+        /// built from this config can host a `shared-memory` (see threads.wit).
+        set-shared-memory: func(enable: bool);
     }
 }

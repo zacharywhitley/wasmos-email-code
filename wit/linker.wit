@@ -6,6 +6,7 @@ interface linker {
     use store.{store};
     use module.{module};
     use instance.{instance, wasm-func, wasm-memory, wasm-table, wasm-global};
+    use threads.{shared-memory};
     use types.{error};
 
     resource linker {
@@ -48,6 +49,18 @@ interface linker {
             module: string,
             name: string,
             %global: borrow<wasm-global>,
+        ) -> result<_, error>;
+
+        /// Register a `shared-memory` under `(module, name)`. Any subsequent
+        /// core-wasm module instantiated through this linker whose imports
+        /// include a shared linear memory at `(module, name)` will resolve
+        /// to the same underlying `wasmtime::SharedMemory`, meaning multiple
+        /// stores can observe each other's writes to it.
+        define-shared-memory: func(
+            store: borrow<store>,
+            module: string,
+            name: string,
+            %memory: borrow<shared-memory>,
         ) -> result<_, error>;
 
         /// Alias one (module, name) export to a new (module, name) key.

@@ -591,11 +591,11 @@ fn phase3_7_stubs_behave_as_advertised() {
 
     let engine = <HostState as HostEngine>::from_config(s, cfg).expect("engine builds with gc+funcrefs on");
 
-    // threads — shared-memory.open unconditionally errors.
+    // threads — shared-memory.open requires `max`; None is rejected up front.
     let res = <HostState as HostSharedMemory>::open(s, b(&engine), 1, None);
-    let e = res.expect_err("shared-memory.open should be unimplemented");
+    let e = res.expect_err("shared-memory.open should require `max`");
     assert!(
-        e.message.contains("shared-memory") && e.message.contains("phase-4"),
+        e.message.contains("`max` is required"),
         "unexpected error message: {}", e.message,
     );
 }
@@ -737,6 +737,81 @@ fn phase5_3_attach_to_wires_both_p1_and_p2_wasi() {
         matches!(out.as_slice(), [ComponentVal::CvU64(_)]),
         "expected [u64(*)], got {out:?}",
     );
+}
+
+/// Phase 6.2: a shared-memory opened on one engine and linked into two
+/// stores lets both stores read what either wrote — writes cross the
+/// store boundary via wasmtime::SharedMemory.
+#[test]
+fn phase6_2_shared_memory_crosses_stores() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    // Engine with shared-memory + threads on.
+    let cfg = <HostState as HostEngineConfig>::new(s);
+    <HostState as HostEngineConfig>::set_wasm_threads(s, b(&cfg), true);
+    <HostState as HostEngineConfig>::set_shared_memory(s, b(&cfg), true);
+    let engine = <HostState as HostEngine>::from_config(s, cfg).expect("engine w/ shared-memory");
+
+    // Open a shared memory (1 page min, 2 pages max).
+    let sm = <HostState as HostSharedMemory>::open(s, b(&engine), 1, Some(2))
+        .expect("open shared-memory");
+    assert_eq!(<HostState as HostSharedMemory>::size(s, b(&sm)), 1);
+
+    // Two stores under the same engine; both get their own linker with the
+    // shared memory registered as `env.shm`.
+    let store_a = <HostState as HostStore>::new(s, b(&engine));
+    let store_b = <HostState as HostStore>::new(s, b(&engine));
+
+    let linker_a = <HostState as HostLinker>::new(s, b(&engine));
+    <HostState as HostLinker>::define_shared_memory(
+        s, b(&linker_a), b(&store_a),
+        "env".into(), "shm".into(), b(&sm),
+    ).expect("define shm on linker A");
+
+    let linker_b = <HostState as HostLinker>::new(s, b(&engine));
+    <HostState as HostLinker>::define_shared_memory(
+        s, b(&linker_b), b(&store_b),
+        "env".into(), "shm".into(), b(&sm),
+    ).expect("define shm on linker B");
+
+    // Writer: instantiate in store A, store 0x1234 at address 0.
+    let writer_wat = r#"
+        (module
+            (import "env" "shm" (memory 1 2 shared))
+            (func (export "write") (param i32) (param i32)
+                local.get 0
+                local.get 1
+                i32.store))
+    "#;
+    let writer_m = <HostState as HostModule>::from_wat(s, b(&engine), writer_wat.into()).expect("compile writer");
+    let writer_inst = <HostState as HostLinker>::instantiate(s, b(&linker_a), b(&store_a), writer_m)
+        .expect("instantiate writer");
+    let write = <HostState as HostInstance>::get_func(s, writer_inst, b(&store_a), "write".into())
+        .expect("no write");
+    <HostState as HostWasmFunc>::call(s, write, b(&store_a), vec![Val::VI32(0), Val::VI32(0x1234)])
+        .expect("writer.write");
+
+    // Reader: instantiate in store B, load from address 0.
+    let reader_wat = r#"
+        (module
+            (import "env" "shm" (memory 1 2 shared))
+            (func (export "read") (param i32) (result i32)
+                local.get 0
+                i32.load))
+    "#;
+    let reader_m = <HostState as HostModule>::from_wat(s, b(&engine), reader_wat.into()).expect("compile reader");
+    let reader_inst = <HostState as HostLinker>::instantiate(s, b(&linker_b), b(&store_b), reader_m)
+        .expect("instantiate reader");
+    let read = <HostState as HostInstance>::get_func(s, reader_inst, b(&store_b), "read".into())
+        .expect("no read");
+    let got = <HostState as HostWasmFunc>::call(s, read, store_b, vec![Val::VI32(0)])
+        .expect("reader.read");
+    match got.as_slice() {
+        [Val::VI32(v)] => assert_eq!(*v, 0x1234, "reader saw {v:#x}, expected 0x1234"),
+        other => panic!("expected [i32], got {other:?}"),
+    }
 }
 
 /// Phase 5.4: monomorphic list variants exist on ComponentVal and the

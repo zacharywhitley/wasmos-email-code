@@ -101,10 +101,7 @@ pub type HostComponentLinker = wasmtime::component::Linker<GuestStoreState>;
 pub type HostComponentInstance = wasmtime::component::Instance;
 pub type HostComponentFunc = wasmtime::component::Func;
 pub type HostCache = wasmtime::Cache;
-/// Placeholder for the not-yet-implemented shared-memory resource. The type
-/// is empty because no `shared-memory` is ever successfully constructed at
-/// phase 3.7 — `open` unconditionally returns an error.
-pub struct HostSharedMemory;
+pub type HostSharedMemory = wasmtime::SharedMemory;
 
 wasmtime::component::bindgen!({
     path: "wit",
@@ -553,6 +550,9 @@ impl w::config::HostEngineConfig for HostState {
     }
     fn set_wasm_memory64(&mut self, self_: Resource<HostEngineConfig>, enable: bool) {
         if let Ok(c) = self.table.get_mut(&self_) { c.wasm_memory64(enable); }
+    }
+    fn set_shared_memory(&mut self, self_: Resource<HostEngineConfig>, enable: bool) {
+        if let Ok(c) = self.table.get_mut(&self_) { c.shared_memory(enable); }
     }
     fn drop(&mut self, rep: Resource<HostEngineConfig>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(wt_err)
@@ -1041,6 +1041,24 @@ impl w::linker::HostLinker for HostState {
         Ok(())
     }
 
+    fn define_shared_memory(
+        &mut self,
+        self_: Resource<HostLinker>,
+        store: Resource<HostStore>,
+        module: String,
+        name: String,
+        memory: Resource<HostSharedMemory>,
+    ) -> std::result::Result<(), Error> {
+        let HostState { table, linker_table, .. } = self;
+        // SharedMemory is Clone (Arc-backed), so clone from the table and hand
+        // the clone to the linker without moving the resource out.
+        let sm = table.get(&memory).map_err(err)?.clone();
+        let linker = linker_table.get_mut(&self_).map_err(err)?;
+        let s = table.get_mut(&store).map_err(err)?;
+        linker.define(&*s, &module, &name, sm).map_err(err)?;
+        Ok(())
+    }
+
     fn define_global(
         &mut self,
         self_: Resource<HostLinker>,
@@ -1519,17 +1537,32 @@ impl w::gc::Host for HostState {
 impl w::threads::HostSharedMemory for HostState {
     fn open(
         &mut self,
-        _engine: Resource<HostEngine>,
-        _min: u64,
-        _max: Option<u64>,
+        engine: Resource<HostEngine>,
+        min: u64,
+        max: Option<u64>,
     ) -> std::result::Result<Resource<HostSharedMemory>, Error> {
-        Err(err(wasmtime::Error::msg(
-            "shared-memory support is a phase-4 feature; not implemented yet",
-        )))
+        // wasmtime::SharedMemory requires: (a) shared_memory enabled on the
+        // Config used to build the engine — enforced at runtime by
+        // SharedMemory::new; (b) a non-None maximum; (c) both bounds fitting
+        // in u32 (MemoryType::shared takes u32).
+        let Some(max) = max else {
+            return Err(err(wasmtime::Error::msg(
+                "shared-memory.open: `max` is required (wasmtime demands an upper bound)",
+            )));
+        };
+        if min > u32::MAX as u64 || max > u32::MAX as u64 {
+            return Err(err(wasmtime::Error::msg(format!(
+                "shared-memory.open: min={min}, max={max} must fit in u32",
+            ))));
+        }
+        let engine = self.table.get(&engine).map_err(err)?.clone();
+        let ty = wasmtime::MemoryType::shared(min as u32, max as u32);
+        let mem = wasmtime::SharedMemory::new(&engine, ty).map_err(err)?;
+        self.table.push(mem).map_err(err)
     }
 
-    fn size(&mut self, _self_: Resource<HostSharedMemory>) -> u64 {
-        0
+    fn size(&mut self, self_: Resource<HostSharedMemory>) -> u64 {
+        self.table.get(&self_).map(|sm| sm.size()).unwrap_or(0)
     }
 
     fn drop(&mut self, rep: Resource<HostSharedMemory>) -> wasmtime::Result<()> {
