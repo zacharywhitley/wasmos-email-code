@@ -5,13 +5,15 @@ package host:wasmtime;
 /// Guest-created stores start with a default (empty) WASI ctx. Any core-wasm
 /// module the guest instantiates via a `linker` can import
 /// `wasi_snapshot_preview1.*` and will resolve against that ctx. The builder
-/// lets the guest customize the ctx before running such a module.
+/// lets the guest configure the *inheritable* aspects of that ctx (stdio,
+/// argv, env). Filesystem/network capabilities are deliberately absent — an
+/// outer embedder that wants to grant them must either preconfigure the
+/// guest store before running the guest, or expose a capability-token-based
+/// interface that hands the guest specific preapproved handles.
 interface wasi {
     use store.{store};
     use types.{error};
 
-    /// Builder for a preview-1 WASI context. Configure it, then `attach-to`
-    /// swaps the built ctx into `store` in place of its current ctx.
     resource wasi-ctx-builder {
         constructor();
 
@@ -25,9 +27,6 @@ interface wasi {
 
         /// Set one environment variable.
         env: func(key: string, value: string);
-
-        /// Preopen a host directory as `guest-path` with read+write access.
-        preopened-dir: func(host-path: string, guest-path: string) -> result<_, error>;
 
         /// Build the ctx and install it on `store`, replacing any prior ctx.
         attach-to: func(store: borrow<store>) -> result<_, error>;

@@ -60,7 +60,10 @@ interface module {
         imports: func() -> list<import-type>;
         exports: func() -> list<export-type>;
 
+        /// Serialize the compiled module for caching. Bytes can be given to
+        /// the compilation `cache` (see cache.wit) but are deliberately NOT
+        /// re-consumable by an untrusted guest: `wasmtime::Module::deserialize`
+        /// is unsafe on arbitrary bytes and is not exposed on this surface.
         serialize: func() -> result<list<u8>, error>;
-        deserialize: static func(engine: borrow<engine>, bytes: list<u8>) -> result<module, error>;
     }
 }

@@ -418,18 +418,6 @@ impl w::module::HostModule for HostState {
         module.serialize().map_err(err)
     }
 
-    fn deserialize(
-        &mut self,
-        engine: Resource<HostEngine>,
-        bytes: Vec<u8>,
-    ) -> std::result::Result<Resource<HostModule>, Error> {
-        let engine = self.table.get(&engine).map_err(err)?.clone();
-        // SAFETY: guest-supplied bytes; we assume they came from a matching engine.
-        // Callers must have obtained them via `serialize`.
-        let module = unsafe { wasmtime::Module::deserialize(&engine, &bytes) }.map_err(err)?;
-        self.table.push(module).map_err(err)
-    }
-
     fn drop(&mut self, rep: Resource<HostModule>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(wt_err)
     }
@@ -865,19 +853,6 @@ impl w::wasi::HostWasiCtxBuilder for HostState {
 
     fn env(&mut self, self_: Resource<HostWasiCtxBuilder>, key: String, value: String) {
         if let Ok(b) = self.table.get_mut(&self_) { b.env(&key, &value); }
-    }
-
-    fn preopened_dir(
-        &mut self,
-        self_: Resource<HostWasiCtxBuilder>,
-        host_path: String,
-        guest_path: String,
-    ) -> std::result::Result<(), Error> {
-        use wasmtime_wasi::{DirPerms, FilePerms};
-        let b = self.table.get_mut(&self_).map_err(err)?;
-        b.preopened_dir(&host_path, &guest_path, DirPerms::all(), FilePerms::all())
-            .map(|_| ())
-            .map_err(err)
     }
 
     fn attach_to(
