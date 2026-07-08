@@ -1,0 +1,7 @@
+# wasm32-unknown-unknown avoids the WASI-preview1 imports that
+# `wasm32-wasip1` would pull in via Rust std — those come out of
+# wit-bindgen-rt at version 0.2.3 and clash with the 0.2.12 WASI
+# wasmtime-wasi 46 provides. For this guest we don't need any WASI at
+# all; host:wasmtime alone drives the demo.
+[build]
+target = "wasm32-unknown-unknown"

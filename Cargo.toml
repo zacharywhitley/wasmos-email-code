@@ -1,5 +1,5 @@
 [workspace]
-members = ["wasmtime-cli"]
+members = ["guest-demo","wasmtime-cli"]
 
 [package]
 name = "wasmtime-wit-impl"
