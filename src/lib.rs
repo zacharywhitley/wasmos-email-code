@@ -127,12 +127,131 @@ impl HasData for HostData {
     type Data<'a> = &'a mut HostState;
 }
 
-/// Adds every phase-1 host interface to `linker`.
+/// Adds the *minimum* host-side surface a guest needs to compile and run
+/// pure-computational core-wasm modules: value types, trap classification,
+/// engine, store, module compilation & introspection, instance + its
+/// exports (func / memory / table / global), linker (safe — imports it
+/// resolves come from the guest's own instances), and engine-config.
+///
+/// Explicitly excluded (opt in via [`caps`]): wasi (I/O), component (nesting),
+/// cache (disk), logging (side channel), and every other extension. Match
+/// what the guest actually needs to do; anything beyond that is capability
+/// that should be granted deliberately.
+///
+/// For a full-trust convenience use [`add_all_to_linker`].
 pub fn add_to_linker<T: Send + 'static>(
     linker: &mut Linker<T>,
     getter: fn(&mut T) -> &mut HostState,
 ) -> wasmtime::Result<()> {
+    caps::types(linker, getter)?;
+    caps::trap(linker, getter)?;
+    caps::config(linker, getter)?;
+    caps::engine(linker, getter)?;
+    caps::store(linker, getter)?;
+    caps::module(linker, getter)?;
+    caps::instance(linker, getter)?;
+    caps::linker(linker, getter)?;
+    Ok(())
+}
+
+/// Adds every interface in the world. Equivalent to full trust — the guest
+/// gets I/O, disk cache, nested components, host logger access, and
+/// everything else. Use only when the guest is fully trusted; prefer
+/// [`add_to_linker`] plus specific [`caps`] otherwise.
+pub fn add_all_to_linker<T: Send + 'static>(
+    linker: &mut Linker<T>,
+    getter: fn(&mut T) -> &mut HostState,
+) -> wasmtime::Result<()> {
     RuntimeHost::add_to_linker::<T, HostData>(linker, getter)
+}
+
+/// One `add_*_to_linker` per interface. Compose these to grant exactly the
+/// capabilities the guest needs — nothing more.
+///
+/// ```ignore
+/// use wasmtime_wit_impl::{add_to_linker, caps, HostState};
+///
+/// add_to_linker(&mut linker, |s| s)?;
+/// caps::wasi(&mut linker, |s| s)?;      // let the guest do WASI
+/// caps::component(&mut linker, |s| s)?; // let the guest instantiate components
+/// // (deliberately not exposing cache/logging)
+/// ```
+pub mod caps {
+    use super::{host, HostData, HostState};
+    use wasmtime::component::Linker;
+
+    /// Core value types + mutability enum.
+    pub fn types<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::types::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Trap classification and backtrace-frame record.
+    pub fn trap<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::trap::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Engine-config builder + wasm-feature toggles.
+    pub fn config<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::config::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Engine construction.
+    pub fn engine<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::engine::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Store (per-instance execution context).
+    pub fn store<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::store::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Module compilation and introspection.
+    pub fn module<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::module::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Instance + wasm-func/memory/table/global.
+    pub fn instance<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::instance::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Linker for cross-module import wiring.
+    pub fn linker<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::linker::add_to_linker::<T, HostData>(l, g)
+    }
+    /// WASI preview-1 ctx builder — stdio inheritance + argv/env.
+    pub fn wasi<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::wasi::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Component-model — compile / instantiate / call components.
+    pub fn component<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::component::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Compilation cache backed by a host directory.
+    pub fn cache<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::cache::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Guest emits records to the host process's `log` logger.
+    pub fn logging<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::logging::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Extra compiler / cranelift config setters.
+    pub fn compiler<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::compiler::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Profiler-strategy setter.
+    pub fn profiling<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::profiling::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Debug-info config (address maps, backtrace details, max frames).
+    pub fn debug<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::debug::add_to_linker::<T, HostData>(l, g)
+    }
+    /// WebAssembly GC proposal toggle + collector choice.
+    pub fn gc<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::gc::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Shared-memory scaffolding (stub in this phase).
+    pub fn threads<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::threads::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Async-support config toggle (no-op in wasmtime 46+).
+    pub fn runtime_async<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::runtime_async::add_to_linker::<T, HostData>(l, g)
+    }
 }
 
 // ---------------------------------------------------------------------------

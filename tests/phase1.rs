@@ -8,7 +8,7 @@
 
 use wasmtime::component::{Linker, Resource};
 use wasmtime::{Engine, Store};
-use wasmtime_wit_impl::{add_to_linker, HostState};
+use wasmtime_wit_impl::{add_to_linker, add_all_to_linker, caps, HostState};
 
 use wasmtime_wit_impl::host::wasmtime as w;
 use w::config::HostEngineConfig;
@@ -44,8 +44,10 @@ fn b<T: 'static>(r: &Resource<T>) -> Resource<T> {
 #[test]
 fn phase1_add_to_linker_wires_up_every_interface() {
     let engine = Engine::default();
+    // `add_all_to_linker` grants every interface — sanity check that every
+    // generated Host* trait we implement matches the bindgen signatures.
     let mut linker: Linker<HostState> = Linker::new(&engine);
-    add_to_linker(&mut linker, |s| s).expect("add_to_linker");
+    add_all_to_linker(&mut linker, |s| s).expect("add_all_to_linker");
 }
 
 #[test]
@@ -645,5 +647,26 @@ fn phase3_8_component_can_import_wasi_p2_random() {
         [ComponentVal::CvU64(_)] => {} // any 64-bit value is valid
         other => panic!("expected [u64], got {other:?}"),
     }
+}
+
+/// Phase 3.10: the default `add_to_linker` (minimum bootstrap) does NOT
+/// register wasi / cache / logging etc. Composing `caps::*` grants only
+/// the interfaces the embedder wants.
+#[test]
+fn phase3_10_minimum_bootstrap_omits_optional_caps() {
+    let engine = Engine::default();
+
+    // Minimum bootstrap alone succeeds — the trait-satisfaction check.
+    let mut linker: Linker<HostState> = Linker::new(&engine);
+    add_to_linker(&mut linker, |s| s).expect("minimum add_to_linker");
+
+    // Adding an opt-in capability afterward also succeeds.
+    caps::wasi(&mut linker, |s| s).expect("caps::wasi opt-in");
+    caps::cache(&mut linker, |s| s).expect("caps::cache opt-in");
+
+    // Re-adding an already-registered interface must fail — proves each
+    // `caps::*` actually registers something with the linker (not a no-op).
+    let res = caps::engine(&mut linker, |s| s);
+    assert!(res.is_err(), "expected duplicate registration to error, got Ok");
 }
 
