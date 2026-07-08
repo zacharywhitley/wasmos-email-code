@@ -100,7 +100,15 @@ struct Cli {
     preopen: Vec<String>,
 }
 
-fn main() -> Result<()> {
+/// Async runtime: guest components run under `func.call_async` /
+/// `linker.instantiate_async` so a long-running or explicitly-yielding
+/// wasm module can suspend and resume without blocking the whole CLI.
+/// Our HostState methods themselves are still sync (they don't await
+/// anything internally), but the *wasm-side* async story works — a guest
+/// that yields via task.return / stream reads / cooperative yields gets
+/// re-driven by the tokio runtime.
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     // Validate --cap values early so a typo isn't blamed on the guest.
@@ -165,7 +173,8 @@ fn main() -> Result<()> {
     }
 
     let instance = linker
-        .instantiate(&mut store, &component)
+        .instantiate_async(&mut store, &component)
+        .await
         .map_err(anyhow::Error::from)
         .context("instantiating component (missing capability grant?)")?;
 
@@ -185,7 +194,7 @@ fn main() -> Result<()> {
 
     let n_results = ty.results().len();
     let mut results = vec![Val::Bool(false); n_results];
-    if let Err(e) = run.call(&mut store, &[], &mut results) {
+    if let Err(e) = run.call_async(&mut store, &[], &mut results).await {
         // A component calling wasi:cli/exit.exit(N) surfaces as an
         // I32Exit downcast on the returned wasmtime::Error. Treat it as
         // the guest's declared exit code, not a runtime failure.
