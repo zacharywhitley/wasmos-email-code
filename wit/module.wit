@@ -1,4 +1,4 @@
-package host:wasmtime@0.8.0;
+package host:wasmtime@0.9.0;
 
 /// A compiled wasm module and its safe introspection API. Constructors live
 /// on the sibling `module-compile` and `module-wat` interfaces so an

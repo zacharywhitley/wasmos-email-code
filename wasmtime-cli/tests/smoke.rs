@@ -279,3 +279,104 @@ fn cli_wasi_exit_with_code_propagates() {
         String::from_utf8_lossy(&out.stderr),
     );
 }
+
+/// Path to the pre-built actor demo component.
+///
+/// Tests skip themselves if it's missing rather than failing — the
+/// component is produced by `cargo component build` in `guest-demo-actor`,
+/// which isn't wired into `cargo test`. Local developers run:
+///
+///   cd guest-demo-actor && cargo component build --release
+///
+/// before running these tests.
+fn actor_demo_path() -> Option<std::path::PathBuf> {
+    let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()?
+        .join("target/wasm32-unknown-unknown/release/guest_demo_actor.wasm");
+    p.exists().then_some(p)
+}
+
+/// Phase 14: --actor drives the reference actor guest through its
+/// lifecycle. Two messages, both echoed with a call-count prefix; the
+/// process exits 0 after shutdown.
+#[test]
+fn cli_actor_delivers_messages_and_exits_clean() {
+    let Some(component) = actor_demo_path() else {
+        eprintln!("skipping — build guest-demo-actor first");
+        return;
+    };
+
+    let out = Command::new(cli_path())
+        .arg("--actor")
+        .arg("--message").arg("hello")
+        .arg("--message").arg("world")
+        .arg(&component)
+        .output()
+        .expect("spawn cli");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stdout.contains("#1: hello"), "unexpected stdout={stdout:?} stderr={stderr:?}");
+    assert!(stdout.contains("#2: world"), "unexpected stdout={stdout:?} stderr={stderr:?}");
+    assert_eq!(out.status.code(), Some(0), "exit={:?} stderr={stderr:?}", out.status.code());
+}
+
+/// Phase 14: --inspect calls every inspect endpoint and prints the
+/// results. Coverage check that name/uptime/guests/metrics all show up.
+#[test]
+fn cli_actor_inspect_reports_all_endpoints() {
+    let Some(component) = actor_demo_path() else {
+        eprintln!("skipping — build guest-demo-actor first");
+        return;
+    };
+
+    let out = Command::new(cli_path())
+        .arg("--actor")
+        .arg("--message").arg("hi")
+        .arg("--inspect")
+        .arg(&component)
+        .output()
+        .expect("spawn cli");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for expected in [
+        "inspect.name      = \"demo-actor\"",
+        "inspect.uptime",
+        "inspect.guests    = 0 live",
+        "inspect.metrics   = {\"call_count\":1}",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "missing {expected:?} in stdout={stdout:?} stderr={stderr:?}"
+        );
+    }
+    assert_eq!(out.status.code(), Some(0));
+}
+
+/// Phase 14: --artifact NAME=PATH lands in bootstrap.list-artifacts
+/// and can be fetched by name via bootstrap.get-artifact. Verifies
+/// the --artifact flag is accepted (parsed, file read) and doesn't
+/// break lifecycle.
+#[test]
+fn cli_actor_accepts_artifact_flag() {
+    let Some(component) = actor_demo_path() else {
+        eprintln!("skipping — build guest-demo-actor first");
+        return;
+    };
+    let tmp = std::env::temp_dir().join("wasmtime-wit-phase14-policy.json");
+    std::fs::write(&tmp, b"{\"mode\":\"strict\"}").unwrap();
+
+    let out = Command::new(cli_path())
+        .arg("--actor")
+        .arg("--artifact").arg(format!("policy={}", tmp.display()))
+        .arg("--artifact-role").arg("policy=policy-doc")
+        .arg(&component)
+        .output()
+        .expect("spawn cli");
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "exit={:?} stderr={stderr:?}", out.status.code());
+
+    let _ = std::fs::remove_file(&tmp);
+}

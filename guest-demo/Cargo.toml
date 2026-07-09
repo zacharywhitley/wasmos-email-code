@@ -17,3 +17,6 @@ path = "wit"
 
 [package.metadata.component.target.dependencies]
 "host:wasmtime" = { path = "../wit" }
+"host:bootstrap" = { path = "../wit/deps/bootstrap" }
+"host:caps" = { path = "../wit/deps/caps" }
+"host:control-plane" = { path = "../wit/deps/control-plane" }

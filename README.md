@@ -3,8 +3,14 @@
 A stable, capability-scoped API layer over wasmtime — usable from Rust
 today, portable to WASM control planes when you're ready.
 
-This is `host:wasmtime@0.8.0` — 22 interfaces, capability-scoped, backed
-by wasmtime 46.0.1.
+This is `host:wasmtime@0.9.0` (22 interfaces) plus three companion
+packages:
+
+- `host:bootstrap@0.1.0` — one-shot handoff (artifacts, args)
+- `host:caps@0.1.0` — cap taxonomy query (granted, has, require)
+- `host:control-plane@0.1.0` — actor-shaped export contract for long-running control planes (`lifecycle` + `inspect`)
+
+All backed by wasmtime 46.0.1.
 
 ## The pitch
 
@@ -33,6 +39,51 @@ Both are real. Form 1 is what WebMachine's `webmachine-execd` uses
 today. Form 2 is where you go when policy auditability, cross-project
 reuse, or separating "policy release" from "native binary release"
 starts to matter.
+
+## The four contracts
+
+`host:wasmtime` isn't alone. Four WIT packages, each with a different
+job and version cadence:
+
+| Package | Purpose | Direction | Lifecycle |
+|---|---|---|---|
+| `host:wasmtime` | Runtime management (compile, link, instantiate, control) | Host → Guest imports | Evolves as wasmtime does |
+| `host:bootstrap` | One-shot startup handoff (artifacts + args) | Host → Guest imports | Stable — growth here is a smell |
+| `host:caps` | Cap taxonomy query (granted / has / require) | Host → Guest imports | Slow — evolves with the cap taxonomy |
+| `host:control-plane` | Actor-style exports (lifecycle + inspect) | Guest → Host exports | Slow — the actor contract is what stays put |
+
+The split is deliberate. A change to the wasmtime runtime surface
+doesn't force a bump on the handoff contract. A new query on the cap
+interface doesn't touch the control-plane's export shape. Consumers
+pin each package independently.
+
+### Two guest shapes
+
+Guests target one of two worlds depending on their operating mode:
+
+**Batch (`world runtime-host`)** — component runs `wasi:cli/run.run`
+once and exits. No ongoing interaction with the embedder. This is the
+simple case; use it when the control plane is a one-shot processor.
+
+**Actor (`world control-plane-actor`)** — component exports
+`lifecycle` (`init` / `handle` / `shutdown`) plus optionally
+`inspect`. The embedder calls `init`, dispatches messages to
+`handle`, and can call `inspect` endpoints during the actor's
+lifetime. Same imports as batch mode; different exports.
+
+Try it:
+
+```bash
+# Batch mode — the guest-demo component computes 20+22 and exits.
+wasmtime-cli target/wasm32-unknown-unknown/release/guest_demo.wasm
+
+# Actor mode — deliver messages to the reference actor guest.
+wasmtime-cli --actor \
+  --message "hello" \
+  --message "world" \
+  --inspect \
+  target/wasm32-unknown-unknown/release/guest_demo_actor.wasm
+```
 
 ## Use cases
 
@@ -287,13 +338,17 @@ interface for a thing you already build."
 ## Layout
 
 ```
-wit/                     22 WIT interfaces + world.wit
-src/lib.rs               ~2100 LOC host implementation
-tests/phase1.rs          28 lib tests
-wasmtime-cli/            Async tokio-current-thread runner
-  src/main.rs            The reference embedder
-  tests/smoke.rs         10 CLI smoke tests
-guest-demo/              cargo-component proof-of-concept guest
+wit/                        22 host:wasmtime interfaces + world.wit
+  deps/bootstrap/           host:bootstrap package
+  deps/caps/                host:caps package
+  deps/control-plane/       host:control-plane package (lifecycle + inspect)
+src/lib.rs                  ~2100 LOC host implementation + actor bindings
+tests/phase1.rs             31 lib tests
+wasmtime-cli/               Async tokio-current-thread runner
+  src/main.rs               The reference embedder (batch + actor modes)
+  tests/smoke.rs            13 CLI smoke tests
+guest-demo/                 Batch-mode proof-of-concept guest
+guest-demo-actor/           Actor-mode reference guest (lifecycle + inspect)
 ```
 
 The library is built as both `rlib` and `dylib` — see [Linking wasmtime]
@@ -301,11 +356,12 @@ The library is built as both `rlib` and `dylib` — see [Linking wasmtime]
 
 ## Versioning
 
-The WIT package is at `host:wasmtime@0.8.0`. The middle digit tracks
-breaking changes to the WIT surface — additions to enums, resource
-signature changes, interface reorganizations. A stable 1.0 is deferred
-pending upstream wasmtime stability across a few releases and a second
-real embedder.
+The WIT package is at `host:wasmtime@0.9.0`, with three companion
+packages at their own versions (see [The four contracts](#the-four-contracts)).
+The middle digit tracks breaking changes to the WIT surface —
+additions to enums, resource signature changes, interface
+reorganizations. A stable 1.0 is deferred pending upstream wasmtime
+stability across a few releases and a second real embedder.
 
 ### Compatibility with wasmtime
 
@@ -315,7 +371,8 @@ bump; a WIT change doesn't necessarily follow a wasmtime change.
 
 | host:wasmtime | tracks wasmtime | notes |
 |---|---|---|
-| **0.8.x** (current) | 46.0.1 | Adds `runtime-info` interface. |
+| **0.9.x** (current) | 46.0.1 | Adds `runtime-host` world neighbors: `host:bootstrap`, `host:caps`, `host:control-plane` (lifecycle + inspect). New `control-plane-actor` world. |
+| 0.8.x | 46.0.1 | Adds `runtime-info` interface. |
 | 0.7.x | 46.0.1 | ValType covers full wasm-gc heap hierarchy. |
 | 0.6.x | 46.0.1 | Typed refs (val carries wasm-func/extern-ref/any-ref). |
 | 0.5.x | 46.0.1 | gc-arrays + async tokio CLI. |

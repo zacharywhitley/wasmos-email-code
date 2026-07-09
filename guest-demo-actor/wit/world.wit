@@ -1,0 +1,22 @@
+package guest:demo-actor;
+
+/// Actor-shaped control-plane demo. Exports `host:control-plane/lifecycle`
+/// and `host:control-plane/inspect`, targets the `control-plane-actor`
+/// world so the CLI can drive it with --actor.
+world demo-actor {
+    import host:wasmtime/types@0.9.0;
+    import host:wasmtime/trap@0.9.0;
+    import host:wasmtime/refs@0.9.0;
+    import host:wasmtime/runtime-info@0.9.0;
+    import host:bootstrap/bootstrap@0.1.0;
+    import host:caps/caps@0.1.0;
+    import host:wasmtime/config@0.9.0;
+    import host:wasmtime/engine@0.9.0;
+    import host:wasmtime/store@0.9.0;
+    import host:wasmtime/module@0.9.0;
+    import host:wasmtime/module-wat@0.9.0;
+    import host:wasmtime/instance@0.9.0;
+
+    export host:control-plane/lifecycle@0.1.0;
+    export host:control-plane/inspect@0.1.0;
+}

@@ -1,4 +1,4 @@
-package host:wasmtime@0.8.0;
+package host:wasmtime@0.9.0;
 
 /// Phase-1 host surface: enough for a guest to compile a wasm module,
 /// stand up a store, instantiate it, and call exported functions.
@@ -28,4 +28,49 @@ world runtime-host {
     import gc-heap;
     import threads;
     import interrupt;
+}
+
+/// Actor-shaped control-plane world.
+///
+/// Same import set as `runtime-host`, plus an export of
+/// `host:control-plane/lifecycle` — the actor lifecycle a long-running
+/// control plane implements so the embedder can send messages to it
+/// after startup. Guests choose:
+///
+/// * Target `runtime-host` (and export `wasi:cli/run`) for one-shot
+///   batch control planes.
+/// * Target `control-plane-actor` for long-running control planes
+///   that want per-message dispatch.
+///
+/// A guest can target both worlds simultaneously by declaring
+/// exports for both — batch AND actor operation.
+world control-plane-actor {
+    import types;
+    import trap;
+    import refs;
+    import runtime-info;
+    import host:bootstrap/bootstrap@0.1.0;
+    import host:caps/caps@0.1.0;
+    import config;
+    import engine;
+    import store;
+    import module;
+    import module-compile;
+    import module-wat;
+    import instance;
+    import linker;
+    import wasi;
+    import component;
+    import cache;
+    import logging;
+    import compiler;
+    import profiling;
+    import debug;
+    import gc;
+    import gc-heap;
+    import threads;
+    import interrupt;
+
+    export host:control-plane/lifecycle@0.1.0;
+    export host:control-plane/inspect@0.1.0;
 }

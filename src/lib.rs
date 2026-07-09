@@ -153,6 +153,58 @@ wasmtime::component::bindgen!({
     },
 });
 
+/// Bindings for the `control-plane-actor` world — an actor-shaped
+/// guest that exports `host:control-plane/lifecycle`. Native embedders
+/// invoke `ControlPlaneActor::instantiate_async`, then drive
+/// `init` / `handle` / `shutdown` through
+/// `bindings.host_control_plane_lifecycle().call_*()`.
+///
+/// Separate `bindgen!` call — the runtime-host world has NO exports;
+/// this world DOES. Same host imports, different Rust binding type.
+pub mod actor {
+    wasmtime::component::bindgen!({
+        path: "wit",
+        world: "control-plane-actor",
+        with: {
+            "host:wasmtime/config.engine-config": super::HostEngineConfig,
+            "host:wasmtime/engine.engine": super::HostEngine,
+            "host:wasmtime/store.store": super::HostStore,
+            "host:wasmtime/module.module": super::HostModule,
+            "host:wasmtime/instance.instance": super::HostInstance,
+            "host:wasmtime/refs.wasm-func": super::HostWasmFunc,
+            "host:wasmtime/refs.extern-ref": super::HostExternRef,
+            "host:wasmtime/refs.any-ref": super::HostAnyRef,
+            "host:wasmtime/instance.wasm-memory": super::HostWasmMemory,
+            "host:wasmtime/instance.wasm-table": super::HostWasmTable,
+            "host:wasmtime/instance.wasm-global": super::HostWasmGlobal,
+            "host:wasmtime/linker.linker": super::HostLinker,
+            "host:wasmtime/wasi.wasi-ctx-builder": super::HostWasiCtxBuilder,
+            "host:wasmtime/component.component": super::HostComponent,
+            "host:wasmtime/component.component-linker": super::HostComponentLinker,
+            "host:wasmtime/component.component-instance": super::HostComponentInstance,
+            "host:wasmtime/component.component-func": super::HostComponentFunc,
+            "host:wasmtime/cache.cache": super::HostCache,
+            "host:wasmtime/threads.shared-memory": super::HostSharedMemory,
+            "host:wasmtime/gc-heap.struct-type": super::HostStructType,
+            "host:wasmtime/gc-heap.struct-ref-pre": super::HostStructRefPre,
+            "host:wasmtime/gc-heap.struct-ref": super::HostStructRef,
+            "host:wasmtime/gc-heap.array-type": super::HostArrayType,
+            "host:wasmtime/gc-heap.array-ref-pre": super::HostArrayRefPre,
+            "host:wasmtime/gc-heap.array-ref": super::HostArrayRef,
+        },
+        imports: {
+            "host:wasmtime/refs": async,
+            "host:wasmtime/component": async,
+            "host:wasmtime/linker": async,
+            "host:wasmtime/instance": async,
+        },
+        // Guest exports are async so the CLI can `.await` init/handle/
+        // shutdown/inspect. Without this, calls return sync `Result`,
+        // which loses the whole point of running under a tokio runtime.
+        exports: { default: async },
+    });
+}
+
 use host::wasmtime as w;
 use w::trap::{BacktraceFrame, TrapCode};
 use w::types::{Error, ValType, Mutability};
@@ -732,7 +784,7 @@ const WASMTIME_VERSION: &str = "46.0.1";
 /// The `host:wasmtime` WIT surface version this crate serves.
 /// Reported by `runtime-info.wit-version`. Matches the
 /// `package host:wasmtime@X.Y.Z;` line on every WIT file.
-const WIT_VERSION: &str = "0.8.0";
+const WIT_VERSION: &str = "0.9.0";
 
 impl w::runtime_info::Host for HostState {
     fn wasmtime_version(&mut self) -> String {

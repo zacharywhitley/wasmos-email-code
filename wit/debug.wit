@@ -1,4 +1,4 @@
-package host:wasmtime@0.8.0;
+package host:wasmtime@0.9.0;
 
 /// Debug-info config knobs affecting what shows up in backtraces and how
 /// generated code maps back to wasm source.
