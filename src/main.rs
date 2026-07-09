@@ -17,7 +17,10 @@ use clap::Parser;
 use std::path::PathBuf;
 use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Engine, Store};
-use wasmtime_wit_impl::{HostState, add_all_to_linker, add_to_linker, caps};
+use wasmtime_wit_impl::{
+    BootstrapArtifact, BootstrapCtx, CapsCtx, HostState,
+    add_all_to_linker, add_to_linker, caps,
+};
 
 /// Individual capability names accepted by `--cap`.
 ///
@@ -98,6 +101,38 @@ struct Cli {
     /// Native embedder decision — the CLI operator is trusted to name paths.
     #[arg(long = "preopen", value_name = "HOST=GUEST", num_args = 1)]
     preopen: Vec<String>,
+
+    /// Hand the guest an artifact through `host:bootstrap`. Format:
+    /// `NAME=PATH` (e.g. `--artifact policy=./policy.json`). Repeat for
+    /// more. Control-plane guests fetch by name via
+    /// `bootstrap.get-artifact`.
+    #[arg(long = "artifact", value_name = "NAME=PATH", num_args = 1)]
+    artifact: Vec<String>,
+
+    /// Optional role tag for artifacts. Format: `NAME=ROLE`. Sets the
+    /// `artifact-descriptor.role` field. Default role is empty.
+    #[arg(long = "artifact-role", value_name = "NAME=ROLE", num_args = 1)]
+    artifact_role: Vec<String>,
+
+    /// Drive the guest as an actor: instantiate as
+    /// `control-plane-actor`, call `lifecycle.init`, then `handle` for
+    /// each `--message`, then `lifecycle.shutdown`. Requires the guest
+    /// to export `host:control-plane/lifecycle@0.1.0`.
+    #[arg(long)]
+    actor: bool,
+
+    /// Send a message to an actor guest. Value is passed as-is to
+    /// `lifecycle.handle`. Repeat for more messages, delivered in
+    /// order. Only meaningful with `--actor`.
+    #[arg(long = "message", value_name = "BYTES", num_args = 1)]
+    message: Vec<String>,
+
+    /// After startup (and any `--message` deliveries), call each
+    /// endpoint of `host:control-plane/inspect` and print the result.
+    /// Requires the guest to export `inspect`. Only meaningful with
+    /// `--actor`.
+    #[arg(long)]
+    inspect: bool,
 }
 
 /// Async runtime: guest components run under `func.call_async` /
@@ -156,7 +191,17 @@ async fn main() -> Result<()> {
         .context("compiling component")?;
 
     let wasi_ctx = build_wasi_ctx(&cli)?;
-    let mut store = Store::new(&engine, HostState::with_wasi(wasi_ctx));
+
+    // Populate host:bootstrap + host:caps from CLI flags. The control
+    // plane sees `granted-caps` matching what --cap / --full-trust said,
+    // and can fetch --artifact bytes by name.
+    let bootstrap = build_bootstrap_ctx(&cli)?;
+    let caps_ctx = build_caps_ctx(&cli);
+
+    let host_state = HostState::with_wasi(wasi_ctx)
+        .with_bootstrap(bootstrap)
+        .with_caps(caps_ctx);
+    let mut store = Store::new(&engine, host_state);
 
     // Apply the outer resource caps the user asked for. Fuel needs the
     // consume_fuel Config toggle set above; memory-max flows via
@@ -172,16 +217,22 @@ async fn main() -> Result<()> {
         store.limiter(|s: &mut HostState| &mut s.outer_limits);
     }
 
+    if cli.list_exports {
+        list_exports(&component);
+        return Ok(());
+    }
+
+    // Actor mode: instantiate as control-plane-actor, drive
+    // lifecycle + optionally inspect.
+    if cli.actor {
+        return run_actor(engine, store, linker, component, &cli).await;
+    }
+
     let instance = linker
         .instantiate_async(&mut store, &component)
         .await
         .map_err(anyhow::Error::from)
         .context("instantiating component (missing capability grant?)")?;
-
-    if cli.list_exports {
-        list_exports(&component);
-        return Ok(());
-    }
 
     let run = instance
         .get_func(&mut store, "run")
@@ -295,4 +346,111 @@ fn list_exports(component: &Component) {
     if !any {
         println!("  (none)");
     }
+}
+
+/// Build the `BootstrapCtx` from `--artifact NAME=PATH` (+ optional
+/// `--artifact-role NAME=ROLE`) flags. Each artifact is read from disk;
+/// bytes are cached in-memory for `bootstrap.get-artifact` calls.
+fn build_bootstrap_ctx(cli: &Cli) -> Result<BootstrapCtx> {
+    let mut ctx = BootstrapCtx::default();
+    ctx.args = cli.arg.clone();
+
+    // First pass: role tags.
+    let mut roles = std::collections::HashMap::<String, String>::new();
+    for entry in &cli.artifact_role {
+        let (name, role) = entry.split_once('=').ok_or_else(|| {
+            anyhow::anyhow!("--artifact-role expects NAME=ROLE, got {entry:?}")
+        })?;
+        roles.insert(name.to_string(), role.to_string());
+    }
+
+    // Second pass: artifact bytes.
+    for entry in &cli.artifact {
+        let (name, path) = entry.split_once('=').ok_or_else(|| {
+            anyhow::anyhow!("--artifact expects NAME=PATH, got {entry:?}")
+        })?;
+        let bytes = std::fs::read(path)
+            .with_context(|| format!("reading artifact {name} from {path}"))?;
+        let role = roles.remove(name).unwrap_or_default();
+        ctx.artifacts.insert(name.to_string(), BootstrapArtifact {
+            role,
+            digest: String::new(),  // CLI doesn't compute; embedder-provided in real deployments
+            bytes,
+        });
+    }
+    Ok(ctx)
+}
+
+/// Build the `CapsCtx` reflecting what the CLI committed to
+/// registering on the linker. Under `--full-trust` every known cap
+/// plus `wasi-p2` is granted; otherwise the explicit `--cap` set.
+fn build_caps_ctx(cli: &Cli) -> CapsCtx {
+    let mut ctx = CapsCtx::default();
+    if cli.full_trust {
+        for c in KNOWN_CAPS { ctx.granted.insert((*c).into()); }
+        ctx.granted.insert("wasi-p2".into());
+    } else {
+        for c in &cli.cap { ctx.granted.insert(c.clone()); }
+    }
+    ctx
+}
+
+/// Actor-mode dispatch: instantiate the guest as a `control-plane-actor`,
+/// call `lifecycle.init`, deliver each `--message` via `lifecycle.handle`
+/// (printing the response), optionally call every `inspect.*` endpoint,
+/// then `lifecycle.shutdown`. Guest that doesn't export lifecycle fails
+/// at ControlPlaneActor::instantiate_async with a clear error.
+async fn run_actor(
+    _engine: Engine,
+    mut store: Store<HostState>,
+    linker: Linker<HostState>,
+    component: Component,
+    cli: &Cli,
+) -> Result<()> {
+    use wasmtime_wit_impl::actor::ControlPlaneActor;
+
+    let bindings = ControlPlaneActor::instantiate_async(&mut store, &component, &linker)
+        .await
+        .map_err(anyhow::Error::from)
+        .context("instantiating as control-plane-actor (guest must export host:control-plane/lifecycle)")?;
+
+    let lifecycle = bindings.host_control_plane_lifecycle();
+
+    // 1. init
+    if let Err(e) = lifecycle.call_init(&mut store).await? {
+        bail!("lifecycle.init returned: {e}");
+    }
+
+    // 2. optional per-message dispatch
+    for msg in &cli.message {
+        let response = lifecycle.call_handle(&mut store, msg.as_bytes()).await?;
+        match response {
+            Ok(bytes) => match std::str::from_utf8(&bytes) {
+                Ok(s) => println!("handle({msg:?}) -> {s}"),
+                Err(_) => println!("handle({msg:?}) -> <{} bytes non-utf8>", bytes.len()),
+            },
+            Err(e) => println!("handle({msg:?}) -> err: {e}"),
+        }
+    }
+
+    // 3. optional inspect
+    if cli.inspect {
+        let inspect = bindings.host_control_plane_inspect();
+        let name = inspect.call_name(&mut store).await?;
+        let uptime = inspect.call_uptime_secs(&mut store).await?;
+        let count = inspect.call_guest_count(&mut store).await?;
+        let guests = inspect.call_list_guests(&mut store).await?;
+        let metrics = inspect.call_metrics(&mut store).await?;
+        println!("inspect.name      = {name:?}");
+        println!("inspect.uptime    = {uptime}s");
+        println!("inspect.guests    = {count} live");
+        for g in &guests {
+            println!("  {:?} {:?} state={:?} uptime={}s", g.id, g.name, g.state, g.uptime_secs);
+        }
+        println!("inspect.metrics   = {metrics}");
+    }
+
+    // 4. shutdown
+    lifecycle.call_shutdown(&mut store).await?;
+    Ok(())
 }
