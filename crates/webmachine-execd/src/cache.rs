@@ -21,6 +21,17 @@ impl ArtifactCache {
         self.path_for(digest).map(|p| p.exists()).unwrap_or(false)
     }
 
+    /// Absolute path of the content-addressed artifact for `digest`.
+    /// Returns `None` if the digest is malformed or the artifact isn't
+    /// in the store yet. Callers that need to hand a file path to a
+    /// consumer (wasmtime `Component::from_file`, `Module::from_file`,
+    /// mount targets) should use this rather than `read` — no double
+    /// read, no temp-file staging.
+    pub fn path(&self, digest: &str) -> Option<PathBuf> {
+        let p = self.path_for(digest)?;
+        p.exists().then_some(p)
+    }
+
     /// Read the raw wasm bytes for `digest`. Returns `None` if the
     /// digest isn't in the store yet.
     pub fn read(&self, digest: &str) -> Option<Vec<u8>> {

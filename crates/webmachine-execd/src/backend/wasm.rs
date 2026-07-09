@@ -31,38 +31,107 @@
 //! turned into linker grants. Audit that function.
 
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
+use tokio::io::AsyncWrite;
 use tokio::task::JoinHandle;
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
 use wasmtime_wasi::WasiCtx;
-use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wit_impl::{HostState, add_all_to_linker, add_to_linker, caps};
 
 use webmachine_types::execution::{ExecutionRequest, StopReason};
-use webmachine_types::machine::CapabilityProfile;
+use webmachine_types::machine::{CapabilityProfile, DiskAttachment, DiskMode};
 
 use crate::cache::ArtifactCache;
 use crate::config::ExecConfig;
 
 use super::{BackendHandle, CellBackend};
 
-/// Cap on captured stdio, per stream, to bound daemon memory. Matches
-/// wasmtime CLI's default MemoryOutputPipe capacity of 1 MiB.
+/// Cap on captured stdio, TOTAL across stdout+stderr, to bound daemon
+/// memory. Writes past this cap are dropped silently (matches WASI's
+/// "output pipe full" semantics — the guest sees a successful write but
+/// the bytes never make it into the buffer).
 const STDIO_CAPACITY: usize = 1 << 20;
 
-/// Fuel per cpu-second. Rough calibration — wasmtime documents ~1e9 wasm
-/// ops/sec on modern hardware. Cells declare cpus as fractional but we
-/// only get integer-fuel; the multiplication happens in [`apply_limits`].
-const FUEL_PER_CPU: u64 = 1_000_000_000;
+/// Interleaved stdout+stderr sink.
+///
+/// Two clones of this type share one Arc<Mutex<Vec<u8>>> — writes append
+/// in real time so arrival order is preserved. This matches the
+/// SubprocessBackend's `drain_pipe` pattern (both child pipes feed one
+/// shared buffer) instead of concatenating stdout-then-stderr after the
+/// fact.
+///
+/// Note: stdout/stderr distinction is lost in the merged buffer. That's
+/// the same tradeoff subprocess makes — the CellBackend `read_output`
+/// contract is byte-sequence, not tagged-stream.
+#[derive(Clone)]
+struct InterleavedSink {
+    buf: Arc<Mutex<Vec<u8>>>,
+    cap: usize,
+}
+
+impl InterleavedSink {
+    fn new(cap: usize) -> Self {
+        Self { buf: Arc::new(Mutex::new(Vec::new())), cap }
+    }
+    fn snapshot(&self) -> Vec<u8> {
+        self.buf.lock().clone()
+    }
+}
+
+impl AsyncWrite for InterleavedSink {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let mut b = self.buf.lock();
+        let room = self.cap.saturating_sub(b.len());
+        let take = data.len().min(room);
+        b.extend_from_slice(&data[..take]);
+        // Report the caller's whole slice as written — the guest sees a
+        // successful write even if we silently dropped the tail past
+        // the cap. Reporting a short write would loop the caller
+        // forever against a full buffer.
+        Poll::Ready(Ok(data.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl wasmtime_wasi::cli::IsTerminal for InterleavedSink {
+    fn is_terminal(&self) -> bool { false }
+}
+
+impl wasmtime_wasi::cli::StdoutStream for InterleavedSink {
+    fn async_stream(&self) -> Box<dyn AsyncWrite + Send + Sync> {
+        Box::new(self.clone())
+    }
+}
+
+/// Fuel per cpu-second, calibrated against wasmtime's approximate
+/// throughput on modern hardware. Actual budget = `cpus *
+/// cell_wall_deadline_secs * FUEL_PER_CPU_SEC` — a machine with
+/// `cpus = 1` and a 30-minute deadline gets ~1.8 × 10^12 units, plenty
+/// of headroom for any realistic workload. Fuel is a HARD ceiling
+/// against pathological hot loops; epoch interruption handles normal
+/// cooperative yielding.
+const FUEL_PER_CPU_SEC: u64 = 1_000_000_000;
 
 pub struct WasmBackend {
     engine: Engine,
     cache: Arc<ArtifactCache>,
-    #[allow(dead_code)] // Held for Stage-4 (interactive / config-driven behavior).
     config: ExecConfig,
     /// Populated in `prepare`, moved out in `start`. Wrapped in a Mutex
     /// because `Store<HostState>` is `Send` but not `Sync`, and the
@@ -70,24 +139,26 @@ pub struct WasmBackend {
     prepared: Mutex<Option<Prepared>>,
     state: Arc<Mutex<CellStateShared>>,
     run_handle: Mutex<Option<JoinHandle<()>>>,
+    /// Background task bumping the engine's epoch at `epoch_tick_ms`
+    /// cadence so a cooperative-yielding guest suspends its tokio task
+    /// on each tick instead of monopolizing CPU. Cancelled on Drop.
+    epoch_bumper: Mutex<Option<JoinHandle<()>>>,
 }
 
 struct Prepared {
     component: Component,
     linker: Linker<HostState>,
     store: Store<HostState>,
-    stdout: MemoryOutputPipe,
-    stderr: MemoryOutputPipe,
+    /// One shared sink for both stdout and stderr, in arrival order.
+    stdio: InterleavedSink,
 }
 
 #[derive(Default)]
 struct CellStateShared {
     exit_code: Option<i32>,
     stop_reason: Option<StopReason>,
-    /// Live handles to the stdio pipes — read on demand. Populated at
-    /// start so `read_output` can serve without touching the run task.
-    stdout: Option<MemoryOutputPipe>,
-    stderr: Option<MemoryOutputPipe>,
+    /// Live handle to the merged stdio sink — read on demand.
+    stdio: Option<InterleavedSink>,
 }
 
 impl WasmBackend {
@@ -98,12 +169,25 @@ impl WasmBackend {
         // `async` feature is compiled in — which our workspace-level
         // wasmtime feature set includes).
         cfg.consume_fuel(true);
-        // Epoch interruption stays off until we wire a background
-        // epoch-bumper task (Stage-4). Otherwise a store with no
-        // deadline traps its first wasm instruction with `interrupt`.
-        // `stop()` still calls increment_epoch() defensively so a
-        // future config that enables this Just Works.
+        cfg.epoch_interruption(true);
         let engine = Engine::new(&cfg)?;
+
+        // Background ticker: bump the engine's epoch counter every
+        // execution.epoch_tick_ms. Guests with
+        // `epoch_deadline_async_yield_and_update` set (which we do in
+        // start()) will suspend their tokio task on the next epoch
+        // check after each tick, giving the runtime a chance to reschedule.
+        let tick = std::time::Duration::from_millis(config.execution.epoch_tick_ms.max(1));
+        let engine_for_ticker = engine.clone();
+        let epoch_bumper = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(tick);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                engine_for_ticker.increment_epoch();
+            }
+        });
+
         Ok(Self {
             engine,
             cache,
@@ -111,6 +195,7 @@ impl WasmBackend {
             prepared: Mutex::new(None),
             state: Arc::default(),
             run_handle: Mutex::new(None),
+            epoch_bumper: Mutex::new(Some(epoch_bumper)),
         })
     }
 }
@@ -175,38 +260,104 @@ fn apply_profile(
 /// Convert the profile's `memory_bytes` + `cpus` into an outer-store fuel
 /// budget and StoreLimits cap.
 ///
-/// The synthesized values are hard limits — the guest cannot grow past
-/// them. Fuel is refilled per invocation, so a machine that runs many
-/// short calls stays under budget. Wall-clock deadlines are enforced by
-/// the CellManager, not here.
-fn apply_limits(store: &mut Store<HostState>, profile: &CapabilityProfile) -> anyhow::Result<()> {
+/// Fuel = `cpus * cell_wall_deadline_secs * FUEL_PER_CPU_SEC`. Fuel is
+/// a HARD ceiling — a guest that exhausts it traps with `all fuel
+/// consumed`. Cooperative yielding happens through epoch interruption,
+/// not fuel. Wall-clock deadlines are enforced by the CellManager.
+fn apply_limits(
+    store: &mut Store<HostState>,
+    profile: &CapabilityProfile,
+    exec: &crate::config::ExecutionConfig,
+) -> anyhow::Result<()> {
     if profile.memory_bytes > 0 {
         store.data_mut().outer_limits = wasmtime::StoreLimitsBuilder::new()
             .memory_size(profile.memory_bytes as usize)
             .build();
         store.limiter(|s: &mut HostState| &mut s.outer_limits);
     }
-    let fuel = (profile.cpus as u64).max(1) * FUEL_PER_CPU;
+    let cpus = (profile.cpus as u64).max(1);
+    let secs = exec.cell_wall_deadline_secs.max(1);
+    let fuel = cpus.saturating_mul(secs).saturating_mul(FUEL_PER_CPU_SEC);
     store.set_fuel(fuel)?;
     Ok(())
 }
 
 /// Build a preview-2 WasiCtx for the cell.
 ///
-/// Stdio is captured into MemoryOutputPipes — the daemon serves them via
-/// `read_output`. Environment variables come straight from the request.
-/// Preopens are not admitted through this path yet — Stage-4 will map
-/// `req.spec.disks` (or a filesystem-role admission entry) to
-/// `preopened_dir`.
-fn build_wasi_ctx(req: &ExecutionRequest) -> (WasiCtx, MemoryOutputPipe, MemoryOutputPipe) {
-    let stdout = MemoryOutputPipe::new(STDIO_CAPACITY);
-    let stderr = MemoryOutputPipe::new(STDIO_CAPACITY);
+/// stdout + stderr flow into a shared [`InterleavedSink`] — arrival
+/// order preserved. Environment variables come straight from the
+/// request. Preopens are wired through [`preopen_disks`] — see there
+/// for the directory-form vs disk-image distinction and error semantics.
+fn build_wasi_ctx(
+    req: &ExecutionRequest,
+    cache: &ArtifactCache,
+) -> Result<(WasiCtx, InterleavedSink), String> {
+    let stdio = InterleavedSink::new(STDIO_CAPACITY);
     let mut b = wasmtime_wasi::WasiCtxBuilder::new();
-    b.stdout(stdout.clone()).stderr(stderr.clone());
+    b.stdout(stdio.clone()).stderr(stdio.clone());
     for (k, v) in &req.environment {
         b.env(k, v);
     }
-    (b.build(), stdout, stderr)
+    preopen_disks(&mut b, &req.spec.disk_refs, cache)?;
+    Ok((b.build(), stdio))
+}
+
+/// Wire `spec.disk_refs` into `WasiCtxBuilder::preopened_dir`.
+///
+/// A disk-form artifact whose content-addressed cache entry is a plain
+/// DIRECTORY (extracted tarball, directory-materialization, etc.) gets
+/// preopened at its declared `mount_point` with permissions derived
+/// from `mode`.
+///
+/// A disk-form artifact whose cache entry is a FILE (raw ext4/squashfs
+/// image, tarball not yet extracted, single-file ROM) is an explicit
+/// "not yet" — the embedded backend doesn't own a mount stack, and
+/// silently ignoring the disk would violate the machine's intent. The
+/// admission plane or a prep step is expected to explode the image into
+/// a directory before invocation.
+///
+/// Disks without a mount_point are skipped (no target path = the guest
+/// isn't asking for filesystem visibility).
+fn preopen_disks(
+    b: &mut wasmtime_wasi::WasiCtxBuilder,
+    disks: &[DiskAttachment],
+    cache: &ArtifactCache,
+) -> Result<(), String> {
+    for d in disks {
+        let Some(mount) = d.mount_point.as_deref() else { continue };
+        let host_path = cache.path(&d.artifact.digest).ok_or_else(|| {
+            format!("disk {} artifact {} not in cache", d.name, d.artifact.digest)
+        })?;
+        let meta = std::fs::metadata(&host_path)
+            .map_err(|e| format!("stat {}: {e}", host_path.display()))?;
+        if !meta.is_dir() {
+            return Err(format!(
+                "disk {name} artifact at {path} is a file, not a directory — \
+                 the embedded backend can only preopen directory-form disks. \
+                 Extract the image before admission, or use subprocess mode.",
+                name = d.name,
+                path = host_path.display()
+            ));
+        }
+        let (dir_perms, file_perms) = wasi_perms(d.mode);
+        b.preopened_dir(&host_path, mount, dir_perms, file_perms)
+            .map_err(|e| format!("preopen {} at {}: {e}", host_path.display(), mount))?;
+    }
+    Ok(())
+}
+
+/// Map WebMachine's DiskMode to wasmtime-wasi's directory/file perm bits.
+///
+/// COW is treated as ReadWrite at the WASI boundary — WASI doesn't
+/// express COW semantics, so the guest sees a writable view. The
+/// COW-vs-RW split matters for admission (durability) and for
+/// snapshot-safety, not for what the guest can call.
+fn wasi_perms(mode: DiskMode) -> (wasmtime_wasi::DirPerms, wasmtime_wasi::FilePerms) {
+    use wasmtime_wasi::{DirPerms, FilePerms};
+    match mode {
+        DiskMode::ReadOnly => (DirPerms::READ, FilePerms::READ),
+        DiskMode::ReadWrite | DiskMode::CopyOnWrite => (DirPerms::all(), FilePerms::all()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -225,41 +376,15 @@ fn find_component_path(
 ) -> Result<PathBuf, String> {
     for role in ["component", "kernel"] {
         if let Some(a) = req.admitted_artifacts.iter().find(|a| a.role == role) {
-            return match cache_path_or_err(cache, &a.digest) {
-                Some(p) => Ok(p),
-                None => Err(format!(
-                    "artifact {} (role {}) not in cache",
-                    &a.digest, role
-                )),
-            };
+            return cache.path(&a.digest).ok_or_else(|| {
+                format!("artifact {} (role {}) not in cache", &a.digest, role)
+            });
         }
     }
     Err(format!(
         "no component/kernel artifact in admitted set (roles: {:?})",
         req.admitted_artifacts.iter().map(|a| &a.role).collect::<Vec<_>>()
     ))
-}
-
-/// Cache lookup wrapper — returns `Some(PathBuf)` if the artifact is
-/// present, `None` otherwise. Uses read+temp-write only to check
-/// existence would be wasteful; instead we probe via `has` and
-/// materialize the on-disk path via the cache's convention.
-fn cache_path_or_err(cache: &ArtifactCache, digest: &str) -> Option<PathBuf> {
-    if !cache.has(digest) {
-        return None;
-    }
-    // ArtifactCache doesn't expose path_for publicly; read the bytes and
-    // stage a scratch file. In Stage 4 the cache should expose the
-    // content-addressed path so we avoid the double read.
-    let bytes = cache.read(digest)?;
-    let mut dir = std::env::temp_dir();
-    dir.push(format!("webmachine-embedded-{}", digest));
-    std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join("component.wasm");
-    if !path.exists() {
-        std::fs::write(&path, &bytes).ok()?;
-    }
-    Some(path)
 }
 
 // ---------------------------------------------------------------------------
@@ -270,37 +395,42 @@ fn cache_path_or_err(cache: &ArtifactCache, digest: &str) -> Option<PathBuf> {
 impl CellBackend for WasmBackend {
     async fn prepare(&mut self, req: &ExecutionRequest) -> Result<(), String> {
         let path = find_component_path(req, &self.cache)?;
-        let bytes = std::fs::read(&path).map_err(|e| format!("read component: {e}"))?;
-
-        let component = Component::from_binary(&self.engine, &bytes)
+        // from_file mmaps the content-addressed artifact directly.
+        // No double read, no temp copy.
+        let component = Component::from_file(&self.engine, &path)
             .map_err(|e| format!("compile component: {e}"))?;
 
         let mut linker = Linker::new(&self.engine);
         apply_profile(&mut linker, &req.spec.capability_profile)
             .map_err(|e| format!("apply capabilities: {e}"))?;
 
-        let (wasi_ctx, stdout, stderr) = build_wasi_ctx(req);
+        let (wasi_ctx, stdio) = build_wasi_ctx(req, &self.cache)?;
         let mut store = Store::new(&self.engine, HostState::with_wasi(wasi_ctx));
-        apply_limits(&mut store, &req.spec.capability_profile)
+        apply_limits(&mut store, &req.spec.capability_profile, &self.config.execution)
             .map_err(|e| format!("apply limits: {e}"))?;
 
-        *self.prepared.lock() = Some(Prepared { component, linker, store, stdout, stderr });
+        *self.prepared.lock() = Some(Prepared { component, linker, store, stdio });
         Ok(())
     }
 
     async fn start(&mut self) -> Result<BackendHandle, String> {
-        let Prepared { component, linker, mut store, stdout, stderr } = self
+        let Prepared { component, linker, mut store, stdio } = self
             .prepared
             .lock()
             .take()
             .ok_or_else(|| "start before prepare".to_string())?;
 
-        // Publish the stdio pipes so `read_output` can drain them.
-        {
-            let mut s = self.state.lock();
-            s.stdout = Some(stdout.clone());
-            s.stderr = Some(stderr.clone());
-        }
+        // Publish the merged stdio sink so `read_output` can drain it.
+        self.state.lock().stdio = Some(stdio);
+
+        // Yield on the next epoch check after every ticker bump — the
+        // guest suspends its tokio task cleanly instead of monopolizing
+        // the runtime. Deadline = 1 means "yield on the first check
+        // after the next increment_epoch()". The store re-arms itself
+        // on each yield (that's the `_and_update` half), so this stays
+        // set for the whole run.
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_async_yield_and_update(1);
 
         let state = self.state.clone();
         let runtime_id = format!("wasm-{}", uuid::Uuid::new_v4());
@@ -388,14 +518,14 @@ impl CellBackend for WasmBackend {
     }
 
     fn read_output(&self, from: usize) -> Result<(Vec<u8>, usize), String> {
-        // Merge stdout + stderr into a single stream, matching the
-        // subprocess backend's convention. Order: stdout then stderr —
-        // the subprocess path interleaves them by arrival, which we
-        // can't recover here; correct interleaving is Stage-4.
+        // Single shared buffer — arrival-order interleaving of stdout
+        // and stderr, byte-for-byte with the SubprocessBackend's
+        // drain_pipe pattern.
         let s = self.state.lock();
-        let mut buf = Vec::new();
-        if let Some(o) = &s.stdout { buf.extend_from_slice(&o.contents()); }
-        if let Some(e) = &s.stderr { buf.extend_from_slice(&e.contents()); }
+        let buf = match &s.stdio {
+            Some(sink) => sink.snapshot(),
+            None => return Ok((Vec::new(), 0)),
+        };
         let total = buf.len();
         if from >= total {
             return Ok((Vec::new(), total));
@@ -438,6 +568,18 @@ impl CellBackend for WasmBackend {
             "backend": "wasm-embedded",
             "engine": "wasmtime@46.0.1",
             "wit_surface": "host:wasmtime@0.7.0",
+            "epoch_tick_ms": self.config.execution.epoch_tick_ms,
         })
+    }
+}
+
+impl Drop for WasmBackend {
+    fn drop(&mut self) {
+        if let Some(h) = self.epoch_bumper.lock().take() {
+            h.abort();
+        }
+        if let Some(h) = self.run_handle.lock().take() {
+            h.abort();
+        }
     }
 }
