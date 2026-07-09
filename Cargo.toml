@@ -22,14 +22,14 @@ repository = "https://github.com/zacharywhitley/v86"
 
 [workspace.dependencies]
 # Host-side wasmtime — embedded runtime for execd cells (Phase 1+ of the
-# wasmtime embedding plan). 45.0.0 chosen for wasi 0.3 draft
+# wasmtime embedding plan). 46.0.1 chosen for wasi 0.3 draft
 # rc-2026-03-15 support and empirical virtiofs test compatibility
 # (docs/virtiofs-root-coldboot-hang.md:190; docs/wasip3-migration.md:165).
 # Not consumed today — added so any future host crate (webmachine-runtime,
 # webmachine-execd Phase 1+) shares the same major.
-wasmtime           = { version = "45.0.0", default-features = false, features = ["component-model", "async", "cranelift", "cache", "parallel-compilation", "runtime"] }
-wasmtime-wasi      = { version = "45.0.0", default-features = false, features = ["p2"] }
-wasmtime-wasi-http = { version = "45.0.0", default-features = false }
+wasmtime           = { version = "46.0.1", default-features = false, features = ["component-model", "async", "cranelift", "cache", "parallel-compilation", "runtime"] }
+wasmtime-wasi      = { version = "46.0.1", default-features = false, features = ["p2"] }
+wasmtime-wasi-http = { version = "46.0.1", default-features = false }
 
 # Guest-side wit-bindgen — unified at 0.54.0 across the workspace. 0.54 is
 # required transitively by wasip3 0.5.0; codifying it here prevents drift
@@ -45,8 +45,8 @@ wasmtime-wasi-http = { version = "45.0.0", default-features = false }
 # `wit_bindgen::rt::bitflags::*`) and let each consumer alias it.
 wit-bindgen = { version = "0.54.0", default-features = false, features = ["async", "bitflags"] }
 
-# Host-side introspection — aligned with wasmtime 45's wit-parser.
-wit-component = { version = "0.244" }
+# Host-side introspection — aligned with wasmtime 46's wit-parser.
+wit-component = { version = "0.245" }
 
 # wasip3 pin explicit at the workspace level so v86-component and
 # v86-devices never diverge on the draft revision.

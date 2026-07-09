@@ -3200,7 +3200,7 @@ dependencies = [
  "blake3",
  "serde",
  "serde_json",
- "wit-component 0.244.0",
+ "wit-component 0.245.1",
 ]
 
 [[package]]
