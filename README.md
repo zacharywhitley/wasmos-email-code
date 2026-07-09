@@ -114,6 +114,9 @@ wasmtime-cli/            Async tokio-current-thread runner
 guest-demo/              cargo-component proof-of-concept guest
 ```
 
+The library is built as both `rlib` and `dylib` — see [Linking wasmtime]
+(#linking-wasmtime) below for how to choose.
+
 ## Versioning
 
 The WIT package is at `host:wasmtime@0.7.0`. The middle digit tracks
@@ -135,6 +138,51 @@ cd guest-demo && cargo component build --release
 
 Requires Rust stable. wasmtime 46.0.1 pinned; `cargo update -p wasmtime`
 will drift the surface and needs the impl to follow.
+
+## Linking wasmtime
+
+`wasmtime-wit-impl` depends on the `wasmtime` Rust crate. It does NOT
+force static linking — the link mode is a downstream build-config
+choice. Three real options, in increasing order of decoupling:
+
+**1. Static (default, simplest).** `cargo build` produces a self-
+contained binary with wasmtime linked in. Any embedder that just wants
+the WIT surface without operational overhead should pick this. Cost:
+~30-50MB binary size in release, versioning is fixed at build time.
+
+**2. Rust dylib (small binary, same-toolchain constraint).** This crate
+declares `crate-type = ["rlib", "dylib"]`. A downstream binary built
+with `RUSTFLAGS="-C prefer-dynamic"` links the dylib instead of the
+rlib. Gives you a small bootstrapper + a separately-distributed
+`libwasmtime_wit_impl.dylib`. Two constraints:
+- Rust's `dylib` uses an unstable ABI. The bootstrapper and the dylib
+  MUST be built with the same rustc version. Fine when both are
+  produced by the same release; not viable for "swap in a different
+  wasmtime version at runtime."
+- The wasmtime crate itself defaults to rlib. To get wasmtime out of
+  the dylib as well (so multiple binaries share one libwasmtime), the
+  downstream needs to override the wasmtime crate's `crate-type`
+  through `[patch.crates-io]` or a wrapper crate. Not something this
+  library ships.
+
+**3. C API + dlopen (fully version-swappable, but rewrites this impl).**
+Upstream ships `wasmtime-c-api` as a `cdylib` — a stable C ABI
+consumable via `dlopen`. A bootstrapper could find `libwasmtime.dylib`
+at runtime, load whichever version it wants, and drive it through the
+C API. That would let you truly swap wasmtime versions without
+rebuilding the bootstrapper. But `wasmtime-wit-impl` currently targets
+the Rust API of the wasmtime crate. A `wasmtime-wit-impl-c` retargeting
+the C API is real work — a possibility for consumers who need runtime
+version swap (e.g. a version-manager style bootstrapper), not
+something this repo ships.
+
+The right pick depends on the embedder:
+
+| Use case | Pick |
+|---|---|
+| Native embedder shipping one binary | Static |
+| Bootstrapper + separately-managed runtime, same toolchain | Rust dylib |
+| Version-manager style (swap runtime at runtime) | C API + dlopen (future work) |
 
 ## License
 

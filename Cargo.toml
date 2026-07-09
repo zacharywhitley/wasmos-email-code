@@ -9,6 +9,15 @@ authors = ["Wasmtime WIT Implementation"]
 description = "Host implementation of the wasmtime:runtime WIT world"
 license = "MIT OR Apache-2.0"
 
+[lib]
+# Build both rlib (default static-link path) and dylib. Downstream binaries
+# using RUSTFLAGS="-C prefer-dynamic" link the dylib; everyone else keeps
+# the rlib. Note: adding dylib here does NOT dynamically link the wasmtime
+# crate itself — see the "Linking wasmtime" section in the README for the
+# full picture. This just makes wasmtime-wit-impl one of the dynamic-link-
+# friendly crates in a downstream's dependency graph.
+crate-type = ["rlib", "dylib"]
+
 [dependencies]
 wasmtime = "46.0.1"
 wasmtime-wasi = "46.0.1"
