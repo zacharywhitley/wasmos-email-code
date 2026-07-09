@@ -1,24 +1,94 @@
 # wasmtime-wit
 
-A WIT interface that lets a WebAssembly guest drive wasmtime itself — the
-guest compiles modules, builds stores, links imports, instantiates, and
-calls exports. All from inside a sandbox.
+A stable, capability-scoped API layer over wasmtime — usable from Rust
+today, portable to WASM control planes when you're ready.
 
-This is `host:wasmtime@0.7.0` — 22 interfaces, capability-scoped, backed
+This is `host:wasmtime@0.8.0` — 22 interfaces, capability-scoped, backed
 by wasmtime 46.0.1.
 
-## Why
+## The pitch
 
-Native embedders already have wasmtime's Rust API. The point of the WIT
-surface is that the code driving the runtime is itself a WASM component
-running under wasmtime — so it inherits every guarantee wasmtime gives
-you: memory-safe, deterministic under fuel, cooperatively schedulable,
-capability-restricted.
+Every WASM-embedding product has a **control plane**: the code that
+decides which guest to load, what capabilities to grant it, when to
+interrupt it, how much memory + fuel it gets. Today that control plane
+is Rust (or C++, or Go) code linked into a native binary — bespoke per
+product, versioned with the binary, hard to audit as a policy artifact.
 
-You end up with a runtime-in-a-runtime. The outer wasmtime hosts a
-"controller" component that decides what to load, what to link, when to
-yield, when to trap. The controller cannot escape its sandbox. Its
-guests cannot escape theirs.
+`host:wasmtime` is a versioned WIT contract for that control plane. Same
+surface, two form factors:
+
+**Form 1 — Rust library.** Consumers link `wasmtime-wit-impl` and drive
+wasmtime through the same capability primitives every other consumer
+uses. Standardized `caps::wasi_p2()` / `caps::gc()` / `add_to_linker()`
+across projects; one vocabulary, one test surface, one audit target.
+This is where adoption starts and where most consumers stay.
+
+**Form 2 — WASM control plane.** The same policy code, compiled to a
+WASM component, running under a tiny native embedder. The control
+plane's identity is now `blake3(control-plane.wasm)` — a signed,
+versioned, independently deployable policy artifact. Same host:wasmtime
+imports as the Rust case; different runtime host.
+
+Both are real. Form 1 is what WebMachine's `webmachine-execd` uses
+today. Form 2 is where you go when policy auditability, cross-project
+reuse, or separating "policy release" from "native binary release"
+starts to matter.
+
+## Use cases
+
+The control-plane pattern applies anywhere a native binary embeds
+wasmtime to run untrusted or plugin-supplied WASM. Some concrete
+shapes:
+
+**Machine / cell orchestrators.** WebMachine's `webmachine-execd` is
+the reference: a daemon that reads content-addressed machine specs and
+runs each machine as a wasmtime cell with the capabilities its spec
+admitted. `apply_profile(CapabilityProfile)` maps declared caps →
+`caps::*` grants. Same shape works for K8s WASM runtime classes
+(SpinKube, wasmCloud), serverless platforms, and Firecracker-style
+sandbox alternatives.
+
+**Database extension loaders.** DuckDB / SQLite / Postgres WASM
+extension platforms (ducklink, sqlink, PGRX-lite) load user-supplied
+extension components. The extension's own contract is domain-specific
+(the `sqlite-extension` WIT, `duckdb-extension` WIT). The LOADER
+enforcing per-extension capability scopes is what host:wasmtime is
+for — one control plane, uniform policy, could serve multiple domain
+contracts.
+
+**Version-manager bootstrappers.** WVM (wasmtime version manager) and
+WSVM (wasi-sdk manager) run their own logic as WASM components under a
+dlopened wasmtime. Today they subprocess-spawn `wasmtime run app.wasm`;
+tomorrow the bootstrapper embeds `wasmtime-wit-impl` linked against a
+separately-distributed wasmtime dylib, and instantiation is
+in-process.
+
+**Coding agent sandboxes.** LLM agents generating and running code
+(Claude Code, Cursor Agent, E2B, Cline). Docker is heavy; Python
+subprocesses are unsandboxed; QuickJS is too weak. WASM with per-
+snippet fuel + memory + WASI caps gives deterministic replay (bug
+reproduction!) and single-digit-ms cold start. Agent's tool executor
+IS the control plane.
+
+**Notebook cell schedulers.** Marimo / Jupyter / Deepnote. Each cell
+gets its own capability profile ("this cell can read dataset X but
+not the network"). The scheduler enforcing that IS the control plane.
+
+**Policy engines** (OPA, Cedar, Kyverno). Policies compiled to WASM;
+each policy runs with restricted read-scope over the input. The policy
+runner is the control plane.
+
+**CI/CD step runners** (Dagger, Nixery-style pipelines). Each step is
+a WASM component with declared caps. The pipeline scheduler enforcing
+those caps IS the control plane.
+
+**Figma-style plugin platforms.** Design tool plugins as WASM
+components with typed, versioned host surfaces. The plugin host IS
+the control plane.
+
+The common shape: **the native embedder shrinks to trivial (create
+wasmtime + hand it the control plane), and everything policy-shaped
+lives in one auditable place.**
 
 ## Quick start
 
@@ -101,6 +171,118 @@ rather than blocking the whole scheduler.
 
 See `tests/phase1.rs::phase12_2_multi_thread_concurrent_stores` for the
 worked example: 8 concurrent stores on 4 workers.
+
+## Design notes
+
+Insights worth capturing for anyone evaluating whether this pattern
+fits their project.
+
+### The recursion is the point
+
+The control plane is itself a wasmtime guest. It uses `host:wasmtime`
+imports to drive **another** wasmtime instance (or the same one, at
+a different level) that runs the domain guests. Wasmtime turtles all
+the way down, at least one turtle deep:
+
+```
+[ Native embedder ]  ── loads ──▶  [ Control plane WASM ]
+                                          │
+                                          │ instantiates
+                                          ▼
+                                   [ Domain guest N ]
+                                     uses domain WIT
+```
+
+The pattern composes. The control plane component itself is running
+under `host:wasmtime` imports — so its OWN behavior can be constrained
+by an outer policy layer. "Control plane, you're allowed to compile
+modules but not create stores with >2GB memory." Capability-shrinking
+at each level, as far as you want to go.
+
+### Domain WIT ≠ control-plane WIT
+
+These are orthogonal surfaces solving different problems:
+
+- **Domain WIT** — what the domain guest imports/exports. For a SQLite
+  extension it's `sqlite-extension`; for a DuckDB extension it's
+  `duckdb-extension`; for a WASI command it's `wasi:cli/command`. The
+  domain contract describes what the guest computes.
+- **Control-plane WIT** — what the control plane uses to manage the
+  runtime. That's `host:wasmtime`. This contract describes how guests
+  are configured and constrained.
+
+A SQLite extension is a leaf component that computes a scalar value.
+It doesn't need `host:wasmtime`. Its LOADER needs `host:wasmtime` —
+different code, different job.
+
+### Fit criteria
+
+The pattern applies where all four hold:
+
+1. **Guest code is user- or plugin-supplied.** You're a policy
+   enforcer, not the guest author.
+2. **Isolation isn't optional.** There's a real reason to distrust the
+   guest — untrusted extensions, multi-tenant workload, malicious LLM
+   output, etc.
+3. **Multiple guests concurrently.** One-off tools don't need this
+   layer.
+4. **Startup latency budget < 100ms.** Rules out Docker/Firecracker;
+   makes WASM competitive.
+
+Where all four hold, the control-plane pattern is a natural fit. Where
+one is missing (usually #2 or #3), it's over-engineering — use
+wasmtime directly.
+
+### When NOT to use this
+
+- **Single-user tools that embed wasmtime.** Compilers, offline
+  interpreters, one-guest-at-a-time CLIs. The abstraction cost
+  outweighs any benefit.
+- **Projects with no plugin or user-supplied code path.** If the WASM
+  you run is always your own trusted code, capability-scoping is
+  redundant.
+- **Anything where startup latency dominates.** The control-plane
+  indirection is fast (~ms) but not free.
+- **Guest components that COMPUTE rather than ORCHESTRATE.** A SQL
+  extension implementing `sum(list<i32>) -> i64` should target its
+  domain WIT (`sqlite-extension`, `duckdb-extension`), not
+  `host:wasmtime`. host:wasmtime is for the layer above.
+
+### The Rust case matters on its own
+
+Form 1 (Rust library) isn't just "waiting to become Form 2." It buys
+real things day one:
+
+- **One capability vocabulary across projects.** WebMachine, ducklink,
+  and a hypothetical Tegmentum coding-agent sandbox all use the same
+  `caps::wasi_p2` / `caps::gc` / `add_to_linker()` primitives. Divergent
+  bespoke implementations become the same code.
+- **A versioned, semver'd contract.** Bumping the underlying wasmtime
+  crate can happen behind `host:wasmtime@X.Y` without every consumer
+  having to relearn what changed.
+- **Testable at the trait boundary.** Your control plane's tests hit
+  `HostState::whatever` methods directly — the same code paths guests
+  would hit if you later went WASM. Test scaffolding maps 1:1 to a
+  future WASM control plane; it's not throwaway.
+- **Consistent semantics.** Bug fixes and hardening propagate. Every
+  consumer gets them, uniformly.
+- **Optionality kept open.** Migration to a WASM control plane later
+  is a repackaging task, not a rewrite. The policy logic in Rust today
+  is the policy logic you'd compile to WASM tomorrow.
+
+### Why "control plane" instead of "just use wasmtime directly"?
+
+Same reason Kubernetes was a win: not "here's a novel scheduler" but
+"here's a stable API for what you were doing anyway."
+
+Every WASM-embedding product already has a runtime-management layer.
+Today it's ad-hoc Rust per project. Under this pattern it's one
+versioned contract that every consumer implements the same way,
+optionally portable to a signed WASM artifact when you need
+independent-of-native deployability.
+
+The value proposition isn't "novel capability." It's "standard
+interface for a thing you already build."
 
 ## Layout
 
@@ -199,11 +381,28 @@ Upstream ships `wasmtime-c-api` as a `cdylib` — a stable C ABI
 consumable via `dlopen`. A bootstrapper could find `libwasmtime.dylib`
 at runtime, load whichever version it wants, and drive it through the
 C API. That would let you truly swap wasmtime versions without
-rebuilding the bootstrapper. But `wasmtime-wit-impl` currently targets
-the Rust API of the wasmtime crate. A `wasmtime-wit-impl-c` retargeting
-the C API is real work — a possibility for consumers who need runtime
-version swap (e.g. a version-manager style bootstrapper), not
-something this repo ships.
+rebuilding the bootstrapper.
+
+But `wasmtime-wit-impl` currently targets the Rust API of the wasmtime
+crate. A `wasmtime-wit-impl-c` retargeting the C API is real work
+— honest sizing: weeks not days, most of it in replacing the
+`wasmtime::component::bindgen!` macro (which has no C API equivalent)
+with hand-written host-import trampolines that walk the WIT AST and
+call `wasmtime_component_linker_define_func`. Async support is a
+question mark — the C API is largely sync-oriented, so an initial
+port would probably `block_on` host imports, degrading Phase 11-12's
+async work.
+
+**When to build it:** when a real consumer needs runtime-version swap.
+Speculative construction is over-engineering.
+
+**Consider first:** for version-manager style bootstrappers
+specifically (WVM, WSVM), the simpler answer might be a targeted
+`wvm-bootstrapper-lite` that dlopens `libwasmtime` C API directly and
+runs a `wasi:cli/command` — without reproducing the whole
+`host:wasmtime` WIT surface. wvm-app doesn't need to DRIVE wasmtime;
+it just needs to be RUN. ~200 LOC of C-API FFI, not ~2100 of retargeted
+impl. Two tools for two problems.
 
 The right pick depends on the embedder:
 
