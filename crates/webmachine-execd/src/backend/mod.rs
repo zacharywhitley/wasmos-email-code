@@ -38,6 +38,7 @@ use async_trait::async_trait;
 use webmachine_types::execution::{ExecutionRequest, StopReason};
 
 pub mod subprocess;
+pub mod wasm;
 
 /// Returned by [`CellBackend::start`] — carries the identifier a
 /// human or operator uses to correlate logs. Currently `"pid-<n>"` for

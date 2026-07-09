@@ -27,5 +27,16 @@ anyhow = "1"
 parking_lot = "0.12"
 sysinfo = { version = "0.32", default-features = false, features = ["system"] }
 
+# Embedded-wasm backend (execution.mode = "embedded"). Pulls in wasmtime 46.0.1
+# transitively — matching the workspace-level pin — plus the host:wasmtime WIT
+# surface that maps CapabilityProfile → linker grants.
+wasmtime-wit-impl = { path = "../../../wasmtime-wit" }
+wasmtime = { workspace = true }
+wasmtime-wasi = { workspace = true }
+
+[dev-dependencies]
+wat = "1"
+tempfile = "3"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

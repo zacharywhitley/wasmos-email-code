@@ -16,6 +16,7 @@ use webmachine_types::execution::*;
 
 use crate::backend::CellBackend;
 use crate::backend::subprocess::SubprocessBackend;
+use crate::backend::wasm::WasmBackend;
 use crate::cache::ArtifactCache;
 use crate::config::ExecConfig;
 
@@ -128,13 +129,24 @@ impl CellManager {
         sys.process(pid).map(|p| p.memory()).unwrap_or(0)
     }
 
-    /// Build the subprocess backend and prepare it for this request.
+    /// Build the appropriate backend and prepare it for this request.
+    ///
+    /// `execution.mode = "embedded"` selects the in-process wasmtime path
+    /// backed by `host:wasmtime`. Anything else (default `"subprocess"`)
+    /// spawns `wasmtime run` / `ducklink run-tool` as before. The mode is
+    /// a daemon-wide config knob, not a per-request field — every cell
+    /// on a given execd shares its execution backend.
     async fn build_and_prepare_backend(
         &self,
         req: &ExecutionRequest,
     ) -> Result<Box<dyn CellBackend>, String> {
-        let mut b: Box<dyn CellBackend> =
-            Box::new(SubprocessBackend::new(self.config.clone()));
+        let mut b: Box<dyn CellBackend> = match self.config.execution.mode.as_str() {
+            "embedded" => Box::new(
+                WasmBackend::new(self.config.clone(), self.cache.clone())
+                    .map_err(|e| format!("build embedded wasm backend: {e:#}"))?,
+            ),
+            _ => Box::new(SubprocessBackend::new(self.config.clone())),
+        };
         b.prepare(req).await?;
         Ok(b)
     }
