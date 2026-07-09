@@ -268,6 +268,7 @@ pub fn add_to_linker<T: Send + 'static>(
 ) -> wasmtime::Result<()> {
     caps::types(linker, getter)?;
     caps::trap(linker, getter)?;
+    caps::runtime_info(linker, getter)?;
     caps::config(linker, getter)?;
     caps::engine(linker, getter)?;
     caps::store(linker, getter)?;
@@ -315,6 +316,10 @@ pub mod caps {
     /// Trap classification and backtrace-frame record.
     pub fn trap<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
         host::wasmtime::trap::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Runtime introspection — tracked wasmtime + WIT versions. Bootstrap.
+    pub fn runtime_info<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::wasmtime::runtime_info::add_to_linker::<T, HostData>(l, g)
     }
     /// Engine-config builder + wasm-feature toggles.
     pub fn config<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
@@ -648,6 +653,29 @@ fn map_frame(f: &wasmtime::FrameInfo) -> BacktraceFrame {
 // ---------------------------------------------------------------------------
 
 impl w::types::Host for HostState {}
+
+/// Native wasmtime crate version this build is linked against.
+/// Reported by `runtime-info.wasmtime-version`.
+///
+/// **Sync with Cargo.toml on every wasmtime dep bump.** The wasmtime
+/// crate doesn't expose a `pub const VERSION` we can lift, and
+/// `CARGO_PKG_VERSION` only tells us our OWN version — the wasmtime
+/// version has to be tracked by hand.
+const WASMTIME_VERSION: &str = "46.0.1";
+
+/// The `host:wasmtime` WIT surface version this crate serves.
+/// Reported by `runtime-info.wit-version`. Matches the
+/// `package host:wasmtime@X.Y.Z;` line on every WIT file.
+const WIT_VERSION: &str = "0.8.0";
+
+impl w::runtime_info::Host for HostState {
+    fn wasmtime_version(&mut self) -> String {
+        WASMTIME_VERSION.to_string()
+    }
+    fn wit_version(&mut self) -> String {
+        WIT_VERSION.to_string()
+    }
+}
 impl w::trap::Host for HostState {}
 
 impl w::config::HostEngineConfig for HostState {

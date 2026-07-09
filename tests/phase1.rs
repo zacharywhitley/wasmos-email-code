@@ -35,6 +35,7 @@ use w::debug::{BacktraceDetails, Host as DebugHost};
 use w::gc::{Collector, Host as GcHost};
 use w::threads::HostSharedMemory;
 use w::interrupt::Host as InterruptHost;
+use w::runtime_info::Host as RuntimeInfoHost;
 use w::gc_heap::{
     FieldStorage, FieldTypeDescriptor,
     HostArrayRef, HostArrayRefPre, HostArrayType,
@@ -1260,5 +1261,23 @@ async fn phase12_2_multi_thread_concurrent_stores() {
     for h in handles {
         assert_eq!(h.await.expect("worker join"), 42);
     }
+}
+
+/// Phase 13.1: runtime-info reports the tracked wasmtime + WIT versions.
+///
+/// Regression guard on the version strings — bumping either without
+/// updating both consts fails this test.
+#[tokio::test]
+async fn phase13_1_runtime_info_reports_versions() {
+    let outer_engine = Engine::default();
+    let mut outer_store = Store::new(&outer_engine, HostState::new());
+    let s = outer_store.data_mut();
+
+    let wt = <HostState as RuntimeInfoHost>::wasmtime_version(s);
+    let wit = <HostState as RuntimeInfoHost>::wit_version(s);
+    // wasmtime crate version — bumped in Cargo.toml + lib.rs together.
+    assert_eq!(wt, "46.0.1", "wasmtime version out of sync");
+    // WIT package version — bumped in wit/*.wit + lib.rs together.
+    assert_eq!(wit, "0.8.0", "WIT version out of sync");
 }
 

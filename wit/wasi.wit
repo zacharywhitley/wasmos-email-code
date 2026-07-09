@@ -1,4 +1,4 @@
-package host:wasmtime@0.7.0;
+package host:wasmtime@0.8.0;
 
 /// WASI preview 1 integration.
 ///

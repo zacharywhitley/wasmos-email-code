@@ -1,4 +1,4 @@
-package host:wasmtime@0.7.0;
+package host:wasmtime@0.8.0;
 
 /// Phase-1 host surface: enough for a guest to compile a wasm module,
 /// stand up a store, instantiate it, and call exported functions.
@@ -6,6 +6,7 @@ world runtime-host {
     import types;
     import trap;
     import refs;
+    import runtime-info;
     import config;
     import engine;
     import store;

@@ -1,0 +1,28 @@
+package host:wasmtime@0.8.0;
+
+/// Runtime introspection — what wasmtime is under this host, what
+/// `host:wasmtime` WIT surface is being served.
+///
+/// Guests use this to make a runtime decision about compatibility.
+/// A guest compiled against `host:wasmtime@0.7.x` running against a
+/// host that reports `wit-version = "0.8.x"` may want to log, fall
+/// back, or refuse — this interface gives it the information without
+/// forcing a WIT-level compatibility check to have already succeeded.
+///
+/// Registered in the bootstrap surface — no capability grant needed.
+/// Nothing here reveals sensitive host state; it's the equivalent of
+/// `wasmtime --version`.
+interface runtime-info {
+    /// Version of the native wasmtime crate the host is linked against.
+    /// Matches the crate version in `Cargo.toml` (e.g., `"46.0.1"`).
+    /// See the compatibility matrix in the README for the WIT-to-
+    /// wasmtime pairing.
+    wasmtime-version: func() -> string;
+
+    /// Version of the `host:wasmtime` WIT surface the host is serving.
+    /// Matches the `package host:wasmtime@X.Y.Z;` declaration on every
+    /// wit file. Kept in lockstep across the WIT world; a mismatch
+    /// between this and the guest's own `@X.Y.Z` import is a bug or an
+    /// intentional cross-version test.
+    wit-version: func() -> string;
+}

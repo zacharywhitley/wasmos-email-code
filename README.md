@@ -119,11 +119,40 @@ The library is built as both `rlib` and `dylib` — see [Linking wasmtime]
 
 ## Versioning
 
-The WIT package is at `host:wasmtime@0.7.0`. The middle digit tracks
+The WIT package is at `host:wasmtime@0.8.0`. The middle digit tracks
 breaking changes to the WIT surface — additions to enums, resource
 signature changes, interface reorganizations. A stable 1.0 is deferred
 pending upstream wasmtime stability across a few releases and a second
 real embedder.
+
+### Compatibility with wasmtime
+
+The WIT surface and the underlying wasmtime crate version are tracked
+independently. A wasmtime patch bump doesn't automatically become a WIT
+bump; a WIT change doesn't necessarily follow a wasmtime change.
+
+| host:wasmtime | tracks wasmtime | notes |
+|---|---|---|
+| **0.8.x** (current) | 46.0.1 | Adds `runtime-info` interface. |
+| 0.7.x | 46.0.1 | ValType covers full wasm-gc heap hierarchy. |
+| 0.6.x | 46.0.1 | Typed refs (val carries wasm-func/extern-ref/any-ref). |
+| 0.5.x | 46.0.1 | gc-arrays + async tokio CLI. |
+| 0.4.x | 46.0.1 | Cooperative interrupt + gc-struct allocation. |
+| 0.3.x | 45.0.1 | Container component-vals, module split. |
+| 0.2.x | 45.0.1 | Real wasi p2, cli caps, fuel/memory limits. |
+| 0.1.x | 45.0.1 | Initial phase-1 through phase-3 grind. |
+
+Guests that want to check at runtime — rather than trust the compile-
+time WIT version — should import `host:wasmtime/runtime-info`:
+
+```rust
+use bindings::host::wasmtime::runtime_info;
+
+let wt = runtime_info::wasmtime_version();   // "46.0.1"
+let wit = runtime_info::wit_version();       // "0.8.0"
+```
+
+Registered in the bootstrap surface — no capability grant needed.
 
 ## Building
 
