@@ -7,6 +7,8 @@ world runtime-host {
     import trap;
     import refs;
     import runtime-info;
+    import host:bootstrap/bootstrap@0.1.0;
+    import host:caps/caps@0.1.0;
     import config;
     import engine;
     import store;

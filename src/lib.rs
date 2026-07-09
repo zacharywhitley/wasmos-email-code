@@ -209,6 +209,43 @@ pub struct HostState {
     /// separate from the inner-store limits configured via WIT
     /// (`GuestStoreState.limits`).
     pub outer_limits: wasmtime::StoreLimits,
+    /// One-shot handoff state exposed via `host:bootstrap`. Populated
+    /// by the embedder before instantiation via [`HostState::with_bootstrap`]
+    /// or the setters. Default is empty (no artifacts, no args).
+    pub bootstrap: BootstrapCtx,
+    /// Caps taxonomy exposed via `host:caps`. Records the SET of cap
+    /// names the embedder committed to registering on the linker.
+    /// Populated by the embedder via [`HostState::with_caps`] or the
+    /// setters. Default is empty.
+    pub caps: CapsCtx,
+}
+
+/// State backing the `host:bootstrap` interface. Zero-value default:
+/// no artifacts, no args.
+#[derive(Default, Debug, Clone)]
+pub struct BootstrapCtx {
+    /// Artifact table — name → (role + digest + bytes).
+    pub artifacts: std::collections::BTreeMap<String, BootstrapArtifact>,
+    /// argv-analogue.
+    pub args: Vec<String>,
+}
+
+/// One entry in [`BootstrapCtx::artifacts`].
+#[derive(Debug, Clone)]
+pub struct BootstrapArtifact {
+    pub role: String,
+    pub digest: String,
+    pub bytes: Vec<u8>,
+}
+
+/// State backing the `host:caps` interface. Contains cap names —
+/// convention matches the `caps::*` module (`"wasi-p2"`, `"gc"`,
+/// `"component"`, etc.). The embedder is trusted to keep this in sync
+/// with what they actually registered on the linker; the interface
+/// only REPORTS grants, it doesn't enforce them.
+#[derive(Default, Debug, Clone)]
+pub struct CapsCtx {
+    pub granted: std::collections::BTreeSet<String>,
 }
 
 impl HostState {
@@ -229,7 +266,24 @@ impl HostState {
             wasi: ctx,
             wasi_table: ResourceTable::new(),
             outer_limits: wasmtime::StoreLimits::default(),
+            bootstrap: BootstrapCtx::default(),
+            caps: CapsCtx::default(),
         }
+    }
+
+    /// Populate the one-shot bootstrap surface with a preconfigured ctx.
+    /// The embedder builds `BootstrapCtx` from CLI flags / config / etc.
+    /// and hands it in before instantiation.
+    pub fn with_bootstrap(mut self, ctx: BootstrapCtx) -> Self {
+        self.bootstrap = ctx;
+        self
+    }
+
+    /// Populate the caps report. Embedder is trusted to keep this in
+    /// sync with what they actually registered on the linker.
+    pub fn with_caps(mut self, ctx: CapsCtx) -> Self {
+        self.caps = ctx;
+        self
     }
 }
 
@@ -269,6 +323,8 @@ pub fn add_to_linker<T: Send + 'static>(
     caps::types(linker, getter)?;
     caps::trap(linker, getter)?;
     caps::runtime_info(linker, getter)?;
+    caps::bootstrap(linker, getter)?;
+    caps::caps_query(linker, getter)?;
     caps::config(linker, getter)?;
     caps::engine(linker, getter)?;
     caps::store(linker, getter)?;
@@ -320,6 +376,16 @@ pub mod caps {
     /// Runtime introspection — tracked wasmtime + WIT versions. Bootstrap.
     pub fn runtime_info<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
         host::wasmtime::runtime_info::add_to_linker::<T, HostData>(l, g)
+    }
+    /// One-shot handoff surface (`host:bootstrap`) — artifacts + args.
+    /// Bootstrap; always registered.
+    pub fn bootstrap<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::bootstrap::bootstrap::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Cap taxonomy query surface (`host:caps`) — granted / has / require.
+    /// Bootstrap; always registered.
+    pub fn caps_query<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::caps::caps::add_to_linker::<T, HostData>(l, g)
     }
     /// Engine-config builder + wasm-feature toggles.
     pub fn config<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
@@ -674,6 +740,49 @@ impl w::runtime_info::Host for HostState {
     }
     fn wit_version(&mut self) -> String {
         WIT_VERSION.to_string()
+    }
+}
+
+impl host::bootstrap::bootstrap::Host for HostState {
+    fn list_artifacts(&mut self) -> Vec<host::bootstrap::bootstrap::ArtifactDescriptor> {
+        self.bootstrap.artifacts.iter().map(|(name, art)| {
+            host::bootstrap::bootstrap::ArtifactDescriptor {
+                name: name.clone(),
+                role: art.role.clone(),
+                digest: art.digest.clone(),
+                size: art.bytes.len() as u64,
+            }
+        }).collect()
+    }
+
+    fn get_artifact(&mut self, name: String) -> Result<Vec<u8>, String> {
+        self.bootstrap.artifacts.get(&name)
+            .map(|a| a.bytes.clone())
+            .ok_or_else(|| format!("no artifact named {name:?}"))
+    }
+
+    fn args(&mut self) -> Vec<String> {
+        self.bootstrap.args.clone()
+    }
+}
+
+impl host::caps::caps::Host for HostState {
+    fn granted(&mut self) -> Vec<String> {
+        self.caps.granted.iter().cloned().collect()
+    }
+
+    fn has(&mut self, name: String) -> bool {
+        self.caps.granted.contains(&name)
+    }
+
+    fn require(&mut self, name: String) -> Result<(), String> {
+        if self.caps.granted.contains(&name) {
+            Ok(())
+        } else {
+            Err(format!(
+                "policy requires cap {name:?} but it wasn't granted"
+            ))
+        }
     }
 }
 impl w::trap::Host for HostState {}

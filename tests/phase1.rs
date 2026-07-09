@@ -36,6 +36,9 @@ use w::gc::{Collector, Host as GcHost};
 use w::threads::HostSharedMemory;
 use w::interrupt::Host as InterruptHost;
 use w::runtime_info::Host as RuntimeInfoHost;
+use wasmtime_wit_impl::{BootstrapCtx, BootstrapArtifact, CapsCtx};
+use wasmtime_wit_impl::host::bootstrap::bootstrap::Host as BootstrapHost;
+use wasmtime_wit_impl::host::caps::caps::Host as CapsQueryHost;
 use w::gc_heap::{
     FieldStorage, FieldTypeDescriptor,
     HostArrayRef, HostArrayRefPre, HostArrayType,
@@ -1279,5 +1282,60 @@ async fn phase13_1_runtime_info_reports_versions() {
     assert_eq!(wt, "46.0.1", "wasmtime version out of sync");
     // WIT package version — bumped in wit/*.wit + lib.rs together.
     assert_eq!(wit, "0.8.0", "WIT version out of sync");
+}
+
+/// Phase 14.1: host:bootstrap surfaces artifacts + args.
+#[tokio::test]
+async fn phase14_1_bootstrap_reports_artifacts_and_args() {
+    let outer_engine = Engine::default();
+    let mut ctx = BootstrapCtx::default();
+    ctx.args = vec!["--policy=strict".into(), "--verbose".into()];
+    ctx.artifacts.insert("policy".into(), BootstrapArtifact {
+        role: "policy-doc".into(),
+        digest: "blake3:test".into(),
+        bytes: b"{\"mode\":\"strict\"}".to_vec(),
+    });
+    let state = HostState::new().with_bootstrap(ctx);
+    let mut outer_store = Store::new(&outer_engine, state);
+    let s = outer_store.data_mut();
+
+    let args = <HostState as BootstrapHost>::args(s);
+    assert_eq!(args, vec!["--policy=strict".to_string(), "--verbose".into()]);
+
+    let arts = <HostState as BootstrapHost>::list_artifacts(s);
+    assert_eq!(arts.len(), 1);
+    assert_eq!(arts[0].name, "policy");
+    assert_eq!(arts[0].role, "policy-doc");
+    assert_eq!(arts[0].size, 17);
+
+    let bytes = <HostState as BootstrapHost>::get_artifact(s, "policy".into()).expect("get");
+    assert_eq!(bytes, b"{\"mode\":\"strict\"}");
+
+    let missing = <HostState as BootstrapHost>::get_artifact(s, "nope".into());
+    assert!(missing.is_err(), "unknown artifact must error");
+}
+
+/// Phase 14.1: host:caps reports granted set + has/require semantics.
+#[tokio::test]
+async fn phase14_1_caps_report_granted_has_require() {
+    let outer_engine = Engine::default();
+    let mut caps_ctx = CapsCtx::default();
+    caps_ctx.granted.insert("wasi-p2".into());
+    caps_ctx.granted.insert("gc".into());
+    let state = HostState::new().with_caps(caps_ctx);
+    let mut outer_store = Store::new(&outer_engine, state);
+    let s = outer_store.data_mut();
+
+    let mut granted = <HostState as CapsQueryHost>::granted(s);
+    granted.sort();
+    assert_eq!(granted, vec!["gc".to_string(), "wasi-p2".into()]);
+
+    assert!(<HostState as CapsQueryHost>::has(s, "wasi-p2".into()));
+    assert!(!<HostState as CapsQueryHost>::has(s, "logging".into()));
+
+    assert!(<HostState as CapsQueryHost>::require(s, "gc".into()).is_ok());
+    let err = <HostState as CapsQueryHost>::require(s, "logging".into())
+        .expect_err("ungranted require must fail");
+    assert!(err.contains("policy requires cap"), "unexpected: {err}");
 }
 
