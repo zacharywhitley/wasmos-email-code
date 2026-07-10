@@ -70,7 +70,14 @@ impl GuestRuntime for Runtime {
 // -----------------------------------------------------------------------------
 
 pub struct ComponentRes {
-    component: hw::component::Component,
+    /// Raw component bytes. Kept as bytes rather than a compiled
+    /// `host:wasmtime::Component` because `Component` is tied to the
+    /// engine it was compiled against — and `InstanceRes` (below)
+    /// owns its own engine, so it recompiles from bytes at
+    /// instantiation time. This is not the memory-cheapest design
+    /// (multiple instantiations pay compile cost each), but it's the
+    /// only shape that avoids cross-store handles.
+    bytes: Vec<u8>,
 }
 
 impl GuestComponent for ComponentRes {
@@ -79,9 +86,13 @@ impl GuestComponent for ComponentRes {
         bytes: Vec<u8>,
     ) -> Result<export_control::Component, Error> {
         let rt: &Runtime = runtime.get();
-        let component = hw::component::Component::from_binary(&rt.engine, &bytes)
+        // Validate by compiling against the source runtime's engine.
+        // Discard the compiled artifact — we only need to know the
+        // bytes are well-formed; each instance will recompile against
+        // its own engine.
+        let _validated = hw::component::Component::from_binary(&rt.engine, &bytes)
             .map_err(map_host_err)?;
-        Ok(export_control::Component::new(ComponentRes { component }))
+        Ok(export_control::Component::new(ComponentRes { bytes }))
     }
 
     fn export_names(&self) -> Vec<String> {
@@ -98,15 +109,23 @@ impl GuestComponent for ComponentRes {
 // Instance resource
 // -----------------------------------------------------------------------------
 
+/// Fully self-contained instance: owns its own engine, store, and
+/// ComponentInstance. Solves the store-mismatch bug that the previous
+/// design hit — where the instance handle lived in the caller's
+/// runtime's store but the stashed `runtime` field pointed at a
+/// freshly-created one. Every store-taking wasmtime call in `invoke`
+/// now uses this instance's own store consistently.
+///
+/// The source `runtime: RuntimeBorrow` passed to `from_component` is
+/// used ONLY for its limits — the instance creates a fresh
+/// engine+store applying those limits. Multiple instances of the
+/// same component pay their own compile cost.
 pub struct InstanceRes {
+    // Order matters — inst must drop before store, store before engine.
     inst: hw::component::ComponentInstance,
-    /// Own a runtime handle for the instance's lifetime so `invoke`
-    /// can borrow the store. Cloning `Runtime` requires a fresh
-    /// engine+store, so we take ownership of a NEW runtime with the
-    /// same limits. Effectively "the instance has its own store."
-    /// A more elaborate design would share the runtime via reference
-    /// counting; MVP takes the memory cost.
-    runtime: export_control::Runtime,
+    store: hw::store::Store,
+    #[allow(dead_code)]
+    engine: hw::engine::Engine,
 }
 
 impl GuestInstance for InstanceRes {
@@ -118,24 +137,33 @@ impl GuestInstance for InstanceRes {
         let rt: &Runtime = runtime.get();
         let comp: &ComponentRes = component.get();
 
-        let linker = hw::component::ComponentLinker::new(&rt.engine);
-        let inst = linker
-            .instantiate(&rt.store, &comp.component)
-            .map_err(map_host_err)?;
+        // Fresh engine + store for this instance. Inherit the caller's
+        // limits so cap enforcement is preserved.
+        let engine = hw::engine::Engine::new();
+        let store = hw::store::Store::new(&engine);
+        if let Some(max) = rt.limits.max_memory_bytes {
+            store.set_limits(hw::store::StoreLimits {
+                max_memory_size: Some(max),
+                max_table_elements: None,
+                max_instances: None,
+                max_tables: None,
+                max_memories: None,
+            });
+        }
 
-        // Take ownership of an equivalent runtime — see doc on InstanceRes.
-        let owned_runtime = export_control::Runtime::new(Runtime::new(rt.limits.clone()));
-        Ok(export_control::Instance::new(InstanceRes {
-            inst,
-            runtime: owned_runtime,
-        }))
+        // Recompile the component against this instance's engine.
+        let component = hw::component::Component::from_binary(&engine, &comp.bytes)
+            .map_err(map_host_err)?;
+        let linker = hw::component::ComponentLinker::new(&engine);
+        let inst = linker.instantiate(&store, &component).map_err(map_host_err)?;
+
+        Ok(export_control::Instance::new(InstanceRes { inst, store, engine }))
     }
 
     fn invoke(&self, export_name: String, args: Vec<Value>) -> Result<Vec<Value>, Error> {
-        let rt: &Runtime = self.runtime.get();
         let func = self
             .inst
-            .get_func(&rt.store, &export_name)
+            .get_func(&self.store, &export_name)
             .ok_or_else(|| Error {
                 message: format!("no export named {export_name:?}"),
                 kind: ErrorKind::NotFound,
@@ -143,7 +171,7 @@ impl GuestInstance for InstanceRes {
 
         let wt_args: Vec<hw::component::ComponentVal> =
             args.into_iter().map(portable_val_to_component_val).collect();
-        let wt_results = func.call(&rt.store, &wt_args).map_err(map_host_err)?;
+        let wt_results = func.call(&self.store, &wt_args).map_err(map_host_err)?;
         wt_results.into_iter().map(component_val_to_portable_val).collect()
     }
 }
