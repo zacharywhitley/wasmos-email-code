@@ -1,5 +1,12 @@
 //! Rust structs mirroring `tegmentum:manifest/types` records, with
-//! serde derives so JSON is the first-implementation storage format.
+//! serde derives.
+//!
+//! This module is an **in-process implementation of the
+//! `tegmentum:manifest/codec` interface for the `application/json`
+//! media type.** It is NOT the manifest spec — that lives in
+//! `wit/deps/tegmentum-manifest/{types,codec,runner}.wit`. JSON is
+//! one codec of many; CBOR, TOML, and registry-fetched bundles are
+//! all valid alternatives that satisfy the same `codec` shape.
 //!
 //! Follows the schema in `wit/deps/tegmentum-manifest/types.wit`
 //! verbatim — field names, optionality, defaults. If the WIT changes,
