@@ -101,6 +101,13 @@ pub struct DeploymentManifest {
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "schema-version")]
     pub schema_version: Option<String>,
 
+    /// Additional components referenced by `composition` steps —
+    /// backend adapters, intermediate composers, plug/socket
+    /// inputs. Each entry maps a content digest to a filesystem
+    /// path. Not tied to a specific role.
+    #[serde(default)]
+    pub components: Vec<ComponentRef>,
+
     #[serde(default)]
     pub composition: Vec<CompositionStep>,
 
@@ -145,15 +152,15 @@ impl DeploymentManifest {
     }
 
     /// Verify a `ComponentRef`'s declared digest against the bytes on
-    /// disk. Returns an error if the file is missing, unreadable, or
-    /// the digest doesn't match.
+    /// disk. Returns Ok(()) if the digest matches OR the ref has no
+    /// path (which means the component is expected to be materialized
+    /// by a composition step — the composition machinery does its own
+    /// output-digest verification). Errors if the file is present but
+    /// hashes to a different value.
     pub fn verify_digest(component: &ComponentRef) -> anyhow::Result<()> {
-        let path = component.path.as_ref().ok_or_else(|| {
-            anyhow::anyhow!(
-                "component-ref {:?} has no path — cannot verify digest",
-                component.name.as_deref().unwrap_or(&component.digest)
-            )
-        })?;
+        let Some(path) = component.path.as_ref() else {
+            return Ok(());
+        };
         let bytes = std::fs::read(path).map_err(|e| {
             anyhow::anyhow!("reading {} for digest verification: {e}", path.display())
         })?;
@@ -175,6 +182,9 @@ fn resolve_paths(manifest: &mut DeploymentManifest, base: &Path) {
     resolve_component(&mut manifest.entry, base);
     if let Some(ac) = &mut manifest.admission_controller {
         resolve_component(ac, base);
+    }
+    for c in &mut manifest.components {
+        resolve_component(c, base);
     }
     for w in &mut manifest.workloads {
         if let Some(p) = &w.path {

@@ -579,6 +579,55 @@ fn cli_runs_portable_run_manifest() {
     assert_eq!(out.status.code(), Some(42), "stderr={stderr:?}");
 }
 
+/// Phase 19: manifest with composition steps — CLI shells to
+/// `wac plug` per step, verifies output digests, then runs the
+/// resulting entry. Same result as the pre-composed variant (s32 =
+/// 10) but composition happens inside the manifest, not out-of-band.
+#[test]
+fn cli_runs_manifest_with_composition_steps() {
+    let Some(m) = manifest_path("compose-dynlink-composed.json") else {
+        eprintln!("skipping — manifest not present");
+        return;
+    };
+    // Check that all raw components + provider exist. Composition
+    // outputs will be produced on the fly.
+    let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent().unwrap()
+        .join("target/wasm32-unknown-unknown/release/");
+    for f in &[
+        "adapter_wasmtime.wasm",
+        "compose_dynlink_adapter.wasm",
+        "guest_demo_compose_dynlink.wasm",
+        "guest_nested_endpoint_provider.wasm",
+    ] {
+        if !base.join(f).exists() {
+            eprintln!("skipping — missing {f}");
+            return;
+        }
+    }
+
+    let out = Command::new(cli_path())
+        .arg(&m)
+        .output()
+        .expect("spawn cli");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("manifest compose 0"),
+        "expected composition to be executed; stderr={stderr:?}"
+    );
+    assert!(
+        stderr.contains("manifest compose 1"),
+        "expected two composition steps; stderr={stderr:?}"
+    );
+    assert!(
+        stdout.contains("run() -> s32 = 10"),
+        "unexpected stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert_eq!(out.status.code(), Some(10), "stderr={stderr:?}");
+}
+
 /// Phase 18: same shape, 4-layer stack via manifest.
 #[test]
 fn cli_runs_compose_dynlink_manifest() {
