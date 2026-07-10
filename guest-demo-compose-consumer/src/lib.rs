@@ -1,0 +1,58 @@
+//! Portable compose-consumer demo guest.
+//!
+//! Imports `sys:compose/plan@1.0.0`, constructs a minimal `plan-v1`,
+//! calls `compute-digest`, and returns the returned digest's byte
+//! length (32 for SHA-256).
+//!
+//! This is the smallest possible touch-test that the composer is
+//! reachable through its exported sys:compose surface. `plan` is
+//! deliberately pure — no wasi:filesystem preopens required — so the
+//! guest works with a minimal capability grant.
+
+#[allow(warnings)]
+mod bindings;
+
+use bindings::sys::compose::plan;
+use bindings::sys::compose::types::{
+    Capability, CapabilityLevel, DeterminismMode, LinkageMode, Policy, ResourceLimits,
+};
+
+struct Component;
+
+impl bindings::Guest for Component {
+    fn run() -> i32 {
+        let p = plan::PlanV1 {
+            version: "1".into(),
+            root: "root".into(),
+            components: vec![plan::ComponentSpec {
+                id: "root".into(),
+                digest: vec![0u8; 32],
+                source: None,
+            }],
+            bindings: vec![],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Strict,
+                capabilities: vec![Capability {
+                    name: "wasi-p2".into(),
+                    level: CapabilityLevel::Required,
+                }],
+                tenant: None,
+                limits: ResourceLimits {
+                    cpu_ms: None,
+                    memory_bytes: None,
+                    io_ops: None,
+                },
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+
+        match plan::compute_digest(&p) {
+            Ok(digest) => digest.len() as i32,
+            Err(_) => -1,
+        }
+    }
+}
+
+bindings::export!(Component with_types_in bindings);

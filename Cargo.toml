@@ -1,5 +1,5 @@
 [workspace]
-members = ["adapter-wasmtime","compose-dynlink-adapter","guest-demo","guest-demo-actor","guest-demo-admission","guest-demo-compose-dynlink","guest-demo-portable","guest-demo-portable-run","guest-nested-endpoint-provider","wasmtime-cli"]
+members = ["adapter-wasmtime","compose-dynlink-adapter","guest-demo","guest-demo-actor","guest-demo-admission","guest-demo-compose-consumer","guest-demo-compose-dynlink","guest-demo-portable","guest-demo-portable-run","guest-nested-endpoint-provider","wasmtime-cli"]
 
 [package]
 name = "wasmtime-wit-impl"

@@ -32,6 +32,13 @@ const KNOWN_CAPS: &[&str] = &[
     "wasi", "component", "cache", "logging", "compiler", "profiling",
     "debug", "gc", "threads", "wasi-p2", "wasi-p2-pure",
     "module-compile",
+    // Meta-cap: at instantiation, any component import not satisfied by
+    // an earlier `--cap` grant is bound to a runtime trap instead of
+    // failing link. Needed when running composed artifacts that pull in
+    // host-side interfaces (e.g. `compose:host/{runner,invoker,runtime-
+    // info}`) which the CLI doesn't natively provide but the guest's
+    // hot path also doesn't touch.
+    "trap-unknown-imports",
 ];
 
 #[derive(Parser)]
@@ -334,6 +341,11 @@ fn grant_cap(name: &str, linker: &mut Linker<HostState>) -> Result<()> {
         "module-compile" => caps::module_compile(linker, id)?,
         "wasi-p2"       => caps::wasi_p2(linker)?,
         "wasi-p2-pure"  => caps::wasi_p2_pure(linker)?,
+        "trap-unknown-imports" => {
+            // Meta-cap: handled at instantiation time via
+            // `Linker::define_unknown_imports_as_traps`. No linker
+            // registration here — this is a marker consulted later.
+        }
         _ => bail!("unknown cap {name:?}"),
     }
     Ok(())
@@ -585,6 +597,19 @@ async fn run_manifest(cli: &Cli, manifest_path: &std::path::Path) -> Result<()> 
     let component = Component::from_binary(&engine, &bytes)
         .map_err(anyhow::Error::from)
         .context("compiling entry component")?;
+
+    // 5b. If `trap-unknown-imports` was granted, bind every still-
+    // unresolved component import to a runtime trap. This is what
+    // makes reactor-style hosted services (e.g. the compose
+    // orchestrator) instantiable when they import compose:host/*
+    // interfaces the CLI doesn't natively satisfy. Only the guest's
+    // hot path — the exports we actually call — has to be linkable.
+    if effective_caps.iter().any(|c| c == "trap-unknown-imports") {
+        linker
+            .define_unknown_imports_as_traps(&component)
+            .map_err(anyhow::Error::from)
+            .context("binding unknown imports as traps")?;
+    }
 
     // 6. Populate HostState.
     let wasi_ctx = build_wasi_ctx(cli)?;

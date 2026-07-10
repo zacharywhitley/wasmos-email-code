@@ -1,0 +1,27 @@
+package guest:demo-compose-consumer;
+
+/// Portable "compose service consumer" demo guest.
+///
+/// Imports `sys:compose/plan@1.0.0` from the WCO orchestrator. In
+/// phase-20 the composer sits alongside the workload — this guest is
+/// what a downstream component looks like when the composer is the
+/// first-guest service.
+///
+/// Zero references to wasmtime, tegmentum, or WCO Rust types — the
+/// only surface it sees is the standardized `sys:compose/plan`
+/// interface. Any orchestrator that exports that surface can host
+/// this guest.
+world demo-compose-consumer {
+    import sys:compose/plan@1.0.0;
+
+    /// Builds a minimal plan-v1, calls `compute-digest`, and returns
+    /// the digest length as an s32. Success => positive length (32
+    /// for SHA-256). Negative encodes which step failed:
+    ///
+    ///   -1  compute-digest returned an error
+    ///
+    /// Positive return proves the composer is reachable through
+    /// sys:compose/plan and that we round-tripped a plan record
+    /// across the component boundary.
+    export run: func() -> s32;
+}
