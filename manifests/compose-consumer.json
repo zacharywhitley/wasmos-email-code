@@ -1,13 +1,13 @@
 {
     "name": "compose-consumer-first-guest",
     "entry": {
-        "digest": "blake3:926adb9e8cdbe47209d7df118a45216f4882445021d72b2a3be672722f515a97",
+        "digest": "blake3:f55d20b6c49e910cc935dbe8fc143f7c2c1a326adceb6a157af66c87f27cb8e7",
         "name": "composed-consumer",
         "satisfies": "guest:demo-compose-consumer/run — consumer + composer plugged together"
     },
     "components": [
         {
-            "digest": "blake3:6c4877e9e6eb273ac7238dc4ec1f8f25a1fdc2139036fccf1226fb0e9c0acd62",
+            "digest": "blake3:12291e6f941ce0b1d2ff83351af1d017fd5dff0a5522ed05ec41c0bd4b76b367",
             "name": "compose-orchestrator-composed",
             "satisfies": "sys:compose/{plan,blobs,emit,trust} + compose:host/smoke (from WCO)",
             "path": "../composer/compose_orchestrator_composed.wasm"
@@ -22,9 +22,9 @@
     "composition": [
         {
             "plug": {
-                "plug-digest": "blake3:6c4877e9e6eb273ac7238dc4ec1f8f25a1fdc2139036fccf1226fb0e9c0acd62",
+                "plug-digest": "blake3:12291e6f941ce0b1d2ff83351af1d017fd5dff0a5522ed05ec41c0bd4b76b367",
                 "socket-digest": "blake3:f1f5415ef46a6230950b2f47deada9c6d559f1b3808ae3e9a134434f03e76f9a",
-                "output-digest": "blake3:926adb9e8cdbe47209d7df118a45216f4882445021d72b2a3be672722f515a97"
+                "output-digest": "blake3:f55d20b6c49e910cc935dbe8fc143f7c2c1a326adceb6a157af66c87f27cb8e7"
             }
         }
     ],

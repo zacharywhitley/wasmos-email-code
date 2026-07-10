@@ -386,7 +386,12 @@ fn stub_non_wasi_imports_as_traps<T>(
     let engine = component.engine().clone();
     let ty = component.component_type();
     for (name, extern_) in ty.imports(&engine) {
-        if name.starts_with("wasi:") {
+        // Skip namespaces the linker already handles:
+        // - `wasi:*` — wasmtime-wasi (semver-compat lookup at
+        //   instantiation).
+        // - `host:*` — wasmtime-wit-impl (bootstrap, caps, wasmtime,
+        //   control-plane).
+        if name.starts_with("wasi:") || name.starts_with("host:") {
             continue;
         }
         stub_non_wasi_extern(linker, name, &extern_.ty, &engine)?;
@@ -786,15 +791,28 @@ async fn run_manifest(cli: &Cli, manifest_path: &std::path::Path) -> Result<()> 
         .context("compiling entry component")?;
 
     // 5b. If `trap-unknown-imports` was granted, bind unresolved
-    // NON-wasi imports to runtime traps. `wasi:*` imports are LEFT
-    // ALONE so wasmtime's linker can perform its semver-compatible
-    // lookup at instantiation. This matters when a component was
-    // built against wasi:cli@0.2.9 but wasmtime-wasi provides
-    // @0.2.12: an exact-name @0.2.9 trap would fire before the
-    // semver fallback ever gets consulted.
+    // NON-{wasi,host} imports to runtime traps. Two namespaces are
+    // deliberately skipped:
+    //
+    // - `wasi:*` — wasmtime-wasi provides these via a
+    //   semver-compatible linker lookup at instantiation. An
+    //   exact-name trap installed here would win over that
+    //   fallback and fire on the older version an older component
+    //   imports (e.g. `wasi:cli@0.2.9`).
+    //
+    // - `host:*` — wasmtime-wit-impl already registers bootstrap,
+    //   caps, wasmtime, and control-plane surfaces via
+    //   `add_to_linker` / `add_all_to_linker`. Trap-stubbing them
+    //   here would double-register and hit "map entry defined
+    //   twice" at build time.
+    //
+    // Everything else — `compose:host/*`, `sys:compose/types`,
+    // `tegmentum:runtime/*` when no runtime impl is present — gets
+    // stubbed. The guest's hot path (the exports we actually call)
+    // must not touch stubbed imports.
     if effective_caps.iter().any(|c| c == "trap-unknown-imports") {
         stub_non_wasi_imports_as_traps(&mut linker, &component)
-            .context("binding unknown non-wasi imports as traps")?;
+            .context("binding unknown non-{wasi,host} imports as traps")?;
     }
 
     // 6. Populate HostState. Manifest preopens are ADDED on top of
