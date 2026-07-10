@@ -710,3 +710,107 @@ fn cli_runs_compose_consumer_with_composer_service() {
     );
     assert_eq!(out.status.code(), Some(32), "stderr={stderr:?}");
 }
+
+/// Phase 20 follow-up: manifest admission consultation — happy path.
+///
+/// Manifest declares `admission-controller` = guest-demo-admission,
+/// which allows when `metadata` contains `("policy", "allow")` and
+/// narrows the cap set (drops `wasi:network`). The workload requests
+/// wasi-p2 + wasi:network; admission returns wasi-p2 only. Entry
+/// runs, portable-run workload returns 42.
+#[test]
+fn cli_admission_allow_narrows_caps_and_runs_workload() {
+    let Some(m) = manifest_path("admission-allow.json") else {
+        eprintln!("skipping — manifest not present");
+        return;
+    };
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent().unwrap().to_path_buf();
+    for f in &[
+        "target/wasm32-unknown-unknown/release/portable_run_composed.wasm",
+        "target/wasm32-unknown-unknown/release/guest_demo_admission.wasm",
+        "guest-demo-portable-run/workload.wasm",
+    ] {
+        if !repo_root.join(f).exists() {
+            eprintln!("skipping — missing {f}");
+            return;
+        }
+    }
+
+    let out = Command::new(cli_path())
+        .arg(&m)
+        .output()
+        .expect("spawn cli");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("admission ALLOW workload"),
+        "expected verbose ALLOW log; stderr={stderr:?}"
+    );
+    assert!(
+        stderr.contains("granted caps: wasi-p2")
+            && !stderr.contains("wasi:network"),
+        "expected wasi:network to be narrowed out; stderr={stderr:?}"
+    );
+    assert!(
+        stdout.contains("run() -> s32 = 42"),
+        "expected portable-run workload's 42; stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert_eq!(out.status.code(), Some(42), "stderr={stderr:?}");
+}
+
+/// Phase 20 follow-up: manifest admission consultation — deny path.
+///
+/// Manifest metadata says policy=deny; controller returns
+/// Deny(reason). Executor logs the verbose reason to stderr,
+/// returns a terse "denied by admission controller" error to the
+/// caller, and aborts with a non-zero exit. Executor obligation #4
+/// enforced.
+#[test]
+fn cli_admission_deny_blocks_workload_and_aborts_terse() {
+    let Some(m) = manifest_path("admission-deny.json") else {
+        eprintln!("skipping — manifest not present");
+        return;
+    };
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent().unwrap().to_path_buf();
+    for f in &[
+        "target/wasm32-unknown-unknown/release/portable_run_composed.wasm",
+        "target/wasm32-unknown-unknown/release/guest_demo_admission.wasm",
+        "guest-demo-portable-run/workload.wasm",
+    ] {
+        if !repo_root.join(f).exists() {
+            eprintln!("skipping — missing {f}");
+            return;
+        }
+    }
+
+    let out = Command::new(cli_path())
+        .arg(&m)
+        .output()
+        .expect("spawn cli");
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "expected non-zero exit on denial; stderr={stderr:?}"
+    );
+    // Verbose log on stderr — full reason from controller.
+    assert!(
+        stderr.contains("admission DENY workload")
+            && stderr.contains("workload not on tenant allowlist"),
+        "expected verbose deny log; stderr={stderr:?}"
+    );
+    // Terse caller-facing message — doesn't leak the reason.
+    assert!(
+        stderr.contains("denied by admission controller"),
+        "expected terse denial in caller error; stderr={stderr:?}"
+    );
+    // Entry component MUST NOT have been executed on denial.
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !stdout.contains("run() ->"),
+        "entry should not have been executed on denial; stdout={stdout:?}"
+    );
+}

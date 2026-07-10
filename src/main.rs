@@ -12,6 +12,7 @@
 //! (WASI, component-model nesting, disk cache, host logger, wasi:cli/*)
 //! must be opted in with `--cap`. Full trust is `--full-trust`.
 
+mod admission;
 mod manifest;
 
 use anyhow::{Context, Result, bail};
@@ -541,13 +542,76 @@ async fn run_manifest(cli: &Cli, manifest_path: &std::path::Path) -> Result<()> 
         })?
     };
 
-    // 3. Admission per workload — deferred.
-    if man.admission_controller.is_some() {
-        eprintln!(
-            "manifest: admission-controller present but MVP does not yet \
-             consult it — workloads run with their requested-caps"
-        );
+    // 3. Admission per workload.
+    //
+    // For every workload-ref, if manifest.admission-controller is
+    // set, call it via `tegmentum:admission/control.admit` and act
+    // on the decision:
+    //   Allow(caps) → publish the workload; log the (already
+    //                 intersect-with-requested) cap grant.
+    //   Deny(reason) → log the deny reason VERBOSELY (executor
+    //                  obligation #4), block the workload, abort
+    //                  the manifest with a terse error to the caller.
+    //
+    // The admission controller runs in its own throwaway store —
+    // separate from the entry component's state. See
+    // `admission::consult` docs for TOCTOU + trust-model notes.
+    let mut admission_decisions: Vec<(String, Vec<manifest::Capability>)> = Vec::new();
+    if let Some(ac_ref) = &man.admission_controller {
+        manifest::DeploymentManifest::verify_digest(ac_ref)
+            .context("verifying admission-controller digest")?;
+        let ac_path = ac_ref.path.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("admission-controller has no path resolved")
+        })?;
+        for w in &man.workloads {
+            let outcome = admission::consult(
+                ac_path,
+                &w.digest,
+                &w.requested_caps,
+                &man.metadata,
+            )
+            .await
+            .with_context(|| {
+                format!("consulting admission for workload {:?}", w.artifact_name)
+            })?;
+            match outcome {
+                admission::AdmissionOutcome::Allow { caps } => {
+                    eprintln!(
+                        "manifest: admission ALLOW {} — granted caps: {}",
+                        w.artifact_name,
+                        caps.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(","),
+                    );
+                    admission_decisions.push((w.artifact_name.clone(), caps));
+                }
+                admission::AdmissionOutcome::Deny { reason } => {
+                    // Log verbosely; return terse. Executor obligation #4.
+                    eprintln!(
+                        "manifest: admission DENY {} — reason: {reason}",
+                        w.artifact_name,
+                    );
+                    bail!(
+                        "workload {:?} denied by admission controller",
+                        w.artifact_name
+                    );
+                }
+            }
+        }
+    } else {
+        // No admission controller — every workload's requested caps
+        // pass through, subject to the four-way intersection below.
+        for w in &man.workloads {
+            admission_decisions.push((w.artifact_name.clone(), w.requested_caps.clone()));
+        }
     }
+    // admission_decisions is currently informational — per-workload
+    // cap enforcement is a follow-up (would require bootstrap to key
+    // caps by workload artifact name). What's landed today:
+    //   - block-on-deny is real
+    //   - executor obligations #1 (subset) + #4 (deny logging) are
+    //     enforced in admission::consult / here
+    //   - #2 (outer bound) still comes from the manifest.caps-granted
+    //     ∩ CLI --cap intersection below
+    let _ = admission_decisions;
 
     // 4. Compute final caps. MVP intersection:
     //    manifest.caps-granted ∩ CLI --cap (if any).
