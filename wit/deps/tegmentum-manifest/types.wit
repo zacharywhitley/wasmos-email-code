@@ -84,7 +84,7 @@ interface types {
 
     /// A deployment.
     ///
-    /// ## Required fields (one)
+    /// ## Required fields (two)
     /// - `name` — human-readable label
     /// - `entry` — the component to run
     ///
@@ -92,6 +92,7 @@ interface types {
     /// | Field | Default | Meaning of default |
     /// |---|---|---|
     /// | `schema-version` | absent | Accept whatever the runner supports |
+    /// | `components` | `[]` | No additional components referenceable by composition |
     /// | `composition` | `[]` | Entry is instantiated as-is |
     /// | `workloads` | `[]` | No workloads exposed to the entry |
     /// | `caps-granted` | `[]` | Bootstrap surface only |
@@ -115,6 +116,15 @@ interface types {
         entry: component-ref,
 
         schema-version: option<string>,
+
+        /// Additional components referenced by `composition` steps.
+        /// Digests declared here (with the bytes locatable via the
+        /// storage backend the codec implicitly names) become
+        /// available as plug/socket inputs to composition. Not tied
+        /// to a specific role — a backend adapter, an intermediate
+        /// composer, and a spare plug are all just components here.
+        components: list<component-ref>,
+
         composition: list<composition-step>,
         workloads: list<workload-ref>,
         caps-granted: list<capability>,
