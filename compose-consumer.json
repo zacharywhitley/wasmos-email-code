@@ -1,7 +1,7 @@
 {
     "name": "compose-consumer-first-guest",
     "entry": {
-        "digest": "blake3:37ebdb5ba4dde28f135d9b8f8b4bf95772912db51add3fa2bc815e9085cdf19b",
+        "digest": "blake3:926adb9e8cdbe47209d7df118a45216f4882445021d72b2a3be672722f515a97",
         "name": "composed-consumer",
         "satisfies": "guest:demo-compose-consumer/run — consumer + composer plugged together"
     },
@@ -13,9 +13,9 @@
             "path": "../composer/compose_orchestrator_composed.wasm"
         },
         {
-            "digest": "blake3:0cd18c41abe58ae6ac48ac9d35c6251c1a4c915edec129cc34ce954f6daf77e4",
+            "digest": "blake3:f1f5415ef46a6230950b2f47deada9c6d559f1b3808ae3e9a134434f03e76f9a",
             "name": "guest-demo-compose-consumer",
-            "satisfies": "consumer of sys:compose/plan",
+            "satisfies": "consumer of sys:compose/{plan,emit}",
             "path": "../target/wasm32-unknown-unknown/release/guest_demo_compose_consumer.wasm"
         }
     ],
@@ -23,8 +23,8 @@
         {
             "plug": {
                 "plug-digest": "blake3:6c4877e9e6eb273ac7238dc4ec1f8f25a1fdc2139036fccf1226fb0e9c0acd62",
-                "socket-digest": "blake3:0cd18c41abe58ae6ac48ac9d35c6251c1a4c915edec129cc34ce954f6daf77e4",
-                "output-digest": "blake3:37ebdb5ba4dde28f135d9b8f8b4bf95772912db51add3fa2bc815e9085cdf19b"
+                "socket-digest": "blake3:f1f5415ef46a6230950b2f47deada9c6d559f1b3808ae3e9a134434f03e76f9a",
+                "output-digest": "blake3:926adb9e8cdbe47209d7df118a45216f4882445021d72b2a3be672722f515a97"
             }
         }
     ],
@@ -32,8 +32,13 @@
         {"name": "wasi-p2"},
         {"name": "trap-unknown-imports"}
     ],
+    "preopens": [
+        {"host-path": "../composer/state/blobs",       "guest-path": "/blobs"},
+        {"host-path": "../composer/state/emit-cache",  "guest-path": "/emit-cache"},
+        {"host-path": "../composer/state/trust",       "guest-path": "/trust"}
+    ],
     "metadata": [
         ["demo", "phase-20"],
-        ["shape", "composer loaded as first-guest service; consumer plugs into it and calls sys:compose/plan.compute-digest"]
+        ["shape", "composer loaded as first-guest service; consumer plugs in and calls sys:compose/plan + sys:compose/emit; manifest preopens establish /blobs, /emit-cache, /trust"]
     ]
 }
