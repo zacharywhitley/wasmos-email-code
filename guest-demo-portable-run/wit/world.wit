@@ -1,0 +1,17 @@
+package guest:demo-portable-run;
+
+/// Minimal portable guest. Uses ONLY tegmentum:runtime/run — the
+/// fire-and-forget invocation API. Doesn't touch control, doesn't
+/// hold runtime/component/instance resources.
+///
+/// This is the SIMPLEST possible portable control plane: hand it a
+/// component to run, get back a result.
+world demo-portable-run {
+    import tegmentum:runtime/types@0.1.0;
+    import tegmentum:runtime/run@0.1.0;
+
+    /// Returns 42 unconditionally today. A real version would decode
+    /// its target component from `host:bootstrap` and pass it to
+    /// `run.exec`; MVP just proves the import surface is reachable.
+    export run: func() -> s32;
+}

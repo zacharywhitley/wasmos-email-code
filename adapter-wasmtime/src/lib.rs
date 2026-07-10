@@ -31,6 +31,7 @@ mod bindings;
 use bindings::exports::tegmentum::runtime::control::{
     self as export_control, Guest as ControlGuest, GuestComponent, GuestInstance, GuestRuntime,
 };
+use bindings::exports::tegmentum::runtime::run::Guest as RunGuest;
 use bindings::host::wasmtime as hw;
 use bindings::exports::tegmentum::runtime::types::{
     Capability, Error, ErrorKind, ResourceLimits, Value,
@@ -157,6 +158,43 @@ impl ControlGuest for Component {
     type Runtime = Runtime;
     type Component = ComponentRes;
     type Instance = InstanceRes;
+}
+
+// -----------------------------------------------------------------------------
+// Run guest — one-shot exec.
+// -----------------------------------------------------------------------------
+
+impl RunGuest for Component {
+    fn exec(component_bytes: Vec<u8>, caps: Vec<Capability>) -> Result<Value, Error> {
+        // Fresh runtime with default limits — one-shot semantics means
+        // no state persists after return.
+        let engine = hw::engine::Engine::new();
+        let store = hw::store::Store::new(&engine);
+        let component = hw::component::Component::from_binary(&engine, &component_bytes)
+            .map_err(map_host_err)?;
+        let linker = hw::component::ComponentLinker::new(&engine);
+        let _ = caps; // MVP: cap-label translation is a control-plane concern.
+        let inst = linker.instantiate(&store, &component).map_err(map_host_err)?;
+
+        // Standard entry point lookup: try bare "run" first, then
+        // wasi:cli/run.run. This matches wasmtime-cli's own convention
+        // (see wasmtime-cli/src/main.rs).
+        let func = inst
+            .get_func(&store, "run")
+            .or_else(|| inst.get_func(&store, "wasi:cli/run@0.2.0#run"))
+            .or_else(|| inst.get_func(&store, "wasi:cli/run@0.2.6#run"))
+            .ok_or_else(|| Error {
+                message: "component has no `run` or `wasi:cli/run.run` export".into(),
+                kind: ErrorKind::NotFound,
+            })?;
+
+        let results = func.call(&store, &[]).map_err(map_host_err)?;
+        // One-shot invocation returns the first result or v-null.
+        match results.into_iter().next() {
+            Some(v) => component_val_to_portable_val(v),
+            None => Ok(Value::VNull),
+        }
+    }
 }
 
 // -----------------------------------------------------------------------------
