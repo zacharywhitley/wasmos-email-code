@@ -529,3 +529,86 @@ fn cli_runs_compose_dynlink_composed_with_round_trip() {
     );
     assert_eq!(out.status.code(), Some(10), "stderr={stderr:?}");
 }
+
+// -----------------------------------------------------------------------------
+// Manifest mode — Phase 18
+// -----------------------------------------------------------------------------
+
+fn manifest_path(name: &str) -> Option<std::path::PathBuf> {
+    let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()?
+        .join("manifests")
+        .join(name);
+    p.exists().then_some(p)
+}
+
+/// Phase 18: pass a JSON manifest as the CLI's positional arg. Auto-
+/// detected via first-byte sniff. Runs the referenced composed
+/// component with workloads and caps from the manifest.
+#[test]
+fn cli_runs_portable_run_manifest() {
+    let Some(m) = manifest_path("portable-run.json") else {
+        eprintln!("skipping — manifest not present");
+        return;
+    };
+    // Composed component and workload must exist too.
+    if !std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent().unwrap()
+        .join("target/wasm32-unknown-unknown/release/portable_run_composed.wasm")
+        .exists()
+    {
+        eprintln!("skipping — build portable_run_composed.wasm first");
+        return;
+    }
+
+    let out = Command::new(cli_path())
+        .arg(&m)
+        .output()
+        .expect("spawn cli");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("manifest: portable-run-demo"),
+        "unexpected stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert!(
+        stdout.contains("run() -> s32 = 42"),
+        "unexpected stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert_eq!(out.status.code(), Some(42), "stderr={stderr:?}");
+}
+
+/// Phase 18: same shape, 4-layer stack via manifest.
+#[test]
+fn cli_runs_compose_dynlink_manifest() {
+    let Some(m) = manifest_path("compose-dynlink.json") else {
+        eprintln!("skipping — manifest not present");
+        return;
+    };
+    if !std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent().unwrap()
+        .join("target/wasm32-unknown-unknown/release/compose_dynlink_composed.wasm")
+        .exists()
+    {
+        eprintln!("skipping — build compose_dynlink_composed.wasm first");
+        return;
+    }
+
+    let out = Command::new(cli_path())
+        .arg(&m)
+        .output()
+        .expect("spawn cli");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("manifest: compose-dynlink-demo"),
+        "unexpected stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert!(
+        stdout.contains("run() -> s32 = 10"),
+        "unexpected stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert_eq!(out.status.code(), Some(10), "stderr={stderr:?}");
+}

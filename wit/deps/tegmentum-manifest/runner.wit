@@ -1,0 +1,56 @@
+package tegmentum:manifest@0.1.0;
+
+/// Execute a manifest.
+///
+/// The runner is the enforcement point for admission decisions.
+/// Every executor obligation the `tegmentum:admission/control.wit`
+/// docstring places on "the layer above" applies HERE.
+interface runner {
+    use tegmentum:admission/types@0.1.0.{workload-request, decision};
+    use types.{deployment-manifest};
+
+    /// Execute the manifest end-to-end and return the composed guest's
+    /// exit code.
+    ///
+    /// Executor obligations:
+    ///
+    /// 1. **Verify component digests.** For every `component-ref` and
+    ///    `workload-ref`, hash the referenced bytes and compare
+    ///    against the declared digest. Fail-fast on mismatch — a
+    ///    tampered artifact is a hard error, not a warning.
+    ///
+    /// 2. **Run composition steps in order.** For each `plug-step`,
+    ///    invoke `wac plug` (or an equivalent composer) on the two
+    ///    inputs. Verify the output byte-for-byte against
+    ///    `output-digest`. This makes composition itself
+    ///    content-addressable.
+    ///
+    /// 3. **Consult admission per workload.**
+    ///    - Build `workload-request { digest, requested-caps, metadata }`
+    ///      from the workload-ref plus the manifest's `metadata`.
+    ///    - If `admission-controller` is present, call `admit(request)`.
+    ///      If absent, treat as `allow(request.requested-caps)` — the
+    ///      workload gets what it asked for, subject to remaining
+    ///      obligations.
+    ///
+    /// 4. **Compute final caps via four-way intersection.**
+    ///
+    ///        final-caps = workload.requested-caps
+    ///                   ∩ admission.allow-caps
+    ///                   ∩ manifest.caps-granted
+    ///                   ∩ executor-ambient-caps
+    ///
+    ///    Ambient caps are whatever the outer host (native embedder,
+    ///    or the layer above this runner) granted this runner. A
+    ///    controller cannot grant caps the runner doesn't hold; a
+    ///    manifest cannot authorize caps the operator didn't grant.
+    ///
+    /// 5. **Denial is terse.** On admission `deny(reason)`, log the
+    ///    reason internally but return a truncated error to the
+    ///    caller — deny messages leak policy details.
+    ///
+    /// 6. **Instantiate + invoke.** Wire the composed entry with the
+    ///    per-workload cap sets, hand it to the backend, and return
+    ///    its exit code.
+    run: func(manifest: deployment-manifest) -> result<s32, string>;
+}

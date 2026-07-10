@@ -12,6 +12,8 @@
 //! (WASI, component-model nesting, disk cache, host logger, wasi:cli/*)
 //! must be opted in with `--cap`. Full trust is `--full-trust`.
 
+mod manifest;
+
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use std::path::PathBuf;
@@ -156,13 +158,20 @@ async fn main() -> Result<()> {
         }
     }
 
-    let bytes = std::fs::read(&cli.component)
+    // Auto-detect input: JSON manifest, wasm binary, or WAT source.
+    // A leading `{` (after whitespace) is a manifest; `\0asm` is
+    // wasm binary; anything else is WAT.
+    let raw = std::fs::read(&cli.component)
         .with_context(|| format!("reading {}", cli.component.display()))?;
 
-    let bytes = if is_wasm_binary(&bytes) {
-        bytes
+    if is_json_manifest(&raw) {
+        return run_manifest(&cli, &cli.component).await;
+    }
+
+    let bytes = if is_wasm_binary(&raw) {
+        raw
     } else {
-        wat::parse_bytes(&bytes)
+        wat::parse_bytes(&raw)
             .with_context(|| format!("parsing {} as WAT", cli.component.display()))?
             .into_owned()
     };
@@ -453,4 +462,200 @@ async fn run_actor(
     // 4. shutdown
     lifecycle.call_shutdown(&mut store).await?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Manifest mode — auto-detected when the input file is JSON.
+// ---------------------------------------------------------------------------
+
+/// Cheap sniff: does the input look like a JSON manifest? First non-
+/// whitespace byte is `{`.
+fn is_json_manifest(bytes: &[u8]) -> bool {
+    bytes.iter().find(|b| !b.is_ascii_whitespace()).copied() == Some(b'{')
+}
+
+/// Execute a deployment manifest end-to-end.
+///
+/// Implements the executor obligations from
+/// `wit/deps/tegmentum-manifest/runner.wit`:
+///
+/// 1. Verify component digests.
+/// 2. Run composition steps in order (shell to `wac plug`).
+/// 3. Consult admission per workload (deferred in MVP — TODO).
+/// 4. Compute final caps via four-way intersection.
+/// 5. Instantiate + invoke entry, return its exit code.
+///
+/// CLI flags on the outer `Cli` struct (--cap, --artifact, --actor,
+/// etc.) are honored ALONGSIDE manifest fields — the CLI flags get
+/// intersected too. Explicit CLI grants can't widen; they can only
+/// re-affirm what the manifest already declared.
+async fn run_manifest(cli: &Cli, manifest_path: &std::path::Path) -> Result<()> {
+    use manifest::DeploymentManifest;
+
+    let man = DeploymentManifest::from_json_file(manifest_path)
+        .with_context(|| format!("loading manifest {}", manifest_path.display()))?;
+
+    println!("manifest: {} ({})", man.name, man.entry.digest);
+
+    // 1. Verify all declared component digests.
+    DeploymentManifest::verify_digest(&man.entry)
+        .with_context(|| format!("verifying entry digest"))?;
+    for w in &man.workloads {
+        // Reuse ComponentRef-shaped digest check by wrapping the workload path.
+        let as_component = manifest::ComponentRef {
+            digest: w.digest.clone(),
+            name: Some(w.artifact_name.clone()),
+            satisfies: None,
+            path: w.path.clone(),
+        };
+        DeploymentManifest::verify_digest(&as_component)
+            .with_context(|| format!("verifying workload {}", w.artifact_name))?;
+    }
+    if let Some(ac) = &man.admission_controller {
+        DeploymentManifest::verify_digest(ac)
+            .with_context(|| "verifying admission-controller digest")?;
+    }
+
+    // 2. Composition steps — shell to `wac plug` for each.
+    //    MVP assumes composition outputs land in a temp dir under
+    //    /tmp; a future revision could compose in-memory via
+    //    wac-graph or verify against `output-digest`.
+    if !man.composition.is_empty() {
+        eprintln!(
+            "manifest: composition steps not yet executed — assumes entry \
+             component is already the composed artifact"
+        );
+        // TODO: iterate composition, shell `wac plug`, verify output-digest.
+    }
+
+    // 3. Admission per workload — deferred.
+    if man.admission_controller.is_some() {
+        eprintln!(
+            "manifest: admission-controller present but MVP does not yet \
+             consult it — workloads run with their requested-caps"
+        );
+    }
+
+    // 4. Compute final caps. MVP intersection:
+    //    manifest.caps-granted ∩ CLI --cap (if any).
+    let manifest_cap_names: Vec<String> = man.caps_granted.iter().map(|c| c.name.clone()).collect();
+    let effective_caps: Vec<String> = if cli.cap.is_empty() {
+        manifest_cap_names.clone()
+    } else {
+        // Intersect
+        manifest_cap_names
+            .iter()
+            .filter(|c| cli.cap.iter().any(|cc| cc == *c))
+            .cloned()
+            .collect()
+    };
+    for c in &effective_caps {
+        if !KNOWN_CAPS.contains(&c.as_str()) {
+            bail!("manifest cap {c:?} not in known set: {}", KNOWN_CAPS.join(", "));
+        }
+    }
+
+    // Read entry component bytes.
+    let entry_path = man.entry.path.as_ref().ok_or_else(|| {
+        anyhow::anyhow!("entry has no path resolved — cannot instantiate")
+    })?;
+    let bytes = std::fs::read(entry_path)
+        .with_context(|| format!("reading entry component {}", entry_path.display()))?;
+
+    // Build outer engine.
+    let mut config = wasmtime::Config::new();
+    if cli.fuel.is_some() {
+        config.consume_fuel(true);
+    }
+    let engine = Engine::new(&config)?;
+    let mut linker: Linker<HostState> = Linker::new(&engine);
+
+    // 5. Register linker caps.
+    if cli.full_trust {
+        add_all_to_linker(&mut linker, |s| s)?;
+        caps::wasi_p2(&mut linker)?;
+    } else {
+        add_to_linker(&mut linker, |s| s)?;
+        for c in &effective_caps {
+            grant_cap(c, &mut linker)?;
+        }
+    }
+
+    let component = Component::from_binary(&engine, &bytes)
+        .map_err(anyhow::Error::from)
+        .context("compiling entry component")?;
+
+    // 6. Populate HostState.
+    let wasi_ctx = build_wasi_ctx(cli)?;
+    let mut bootstrap_ctx = BootstrapCtx::default();
+    bootstrap_ctx.args = cli.arg.clone();
+    for w in &man.workloads {
+        let path = w.path.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("workload {:?} has no path resolved", w.artifact_name)
+        })?;
+        let wl_bytes = std::fs::read(path)
+            .with_context(|| format!("reading workload {}", path.display()))?;
+        bootstrap_ctx.artifacts.insert(
+            w.artifact_name.clone(),
+            BootstrapArtifact {
+                role: "workload".into(),
+                digest: w.digest.clone(),
+                bytes: wl_bytes,
+            },
+        );
+    }
+    let mut caps_ctx = CapsCtx::default();
+    for c in &effective_caps {
+        caps_ctx.granted.insert(c.clone());
+    }
+    let host_state = HostState::with_wasi(wasi_ctx)
+        .with_bootstrap(bootstrap_ctx)
+        .with_caps(caps_ctx);
+    let mut store = Store::new(&engine, host_state);
+    if let Some(fuel) = cli.fuel {
+        store.set_fuel(fuel).map_err(anyhow::Error::from).context("set_fuel")?;
+    }
+    if let Some(cap) = cli.memory_max {
+        store.data_mut().outer_limits = wasmtime::StoreLimitsBuilder::new()
+            .memory_size(cap)
+            .build();
+        store.limiter(|s: &mut HostState| &mut s.outer_limits);
+    }
+
+    // Instantiate + run wasi:cli/run entry (or bare `run`).
+    let instance = linker
+        .instantiate_async(&mut store, &component)
+        .await
+        .map_err(anyhow::Error::from)
+        .context("instantiating entry component")?;
+
+    let run = instance
+        .get_func(&mut store, "run")
+        .ok_or_else(|| anyhow::anyhow!("entry component has no `run` export"))?;
+    let ty = run.ty(&store);
+    let mut results = vec![Val::Bool(false); ty.results().len()];
+    if let Err(e) = run.call_async(&mut store, &[], &mut results).await {
+        if let Some(exit) = e.downcast_ref::<wasmtime_wasi::I32Exit>() {
+            std::process::exit(exit.0);
+        }
+        return Err(anyhow::Error::from(e).context("calling entry `run`"));
+    }
+    match &results[..] {
+        [] => {
+            println!("run() -> ()");
+            Ok(())
+        }
+        [Val::U32(code)] => {
+            println!("run() -> u32 = {code}");
+            std::process::exit(*code as i32);
+        }
+        [Val::S32(code)] => {
+            println!("run() -> s32 = {code}");
+            std::process::exit(*code);
+        }
+        other => {
+            println!("run() -> {other:?}");
+            Ok(())
+        }
+    }
 }

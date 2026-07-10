@@ -1,0 +1,23 @@
+{
+    "name": "portable-run-demo",
+    "entry": {
+        "digest": "blake3:082b991655dfda956d6fac7836c449f4ca2a6d6318ecc1196eeea685e55b7479",
+        "name": "portable-run-composed",
+        "satisfies": "wasi:cli/run + tegmentum:runtime/run",
+        "path": "../target/wasm32-unknown-unknown/release/portable_run_composed.wasm"
+    },
+    "workloads": [
+        {
+            "digest": "blake3:4c9f81d2043fd479afc64902e8238dfe7abf91058bb88706da4ed4f7a6748828",
+            "artifact-name": "workload",
+            "path": "../guest-demo-portable-run/workload.wasm"
+        }
+    ],
+    "caps-granted": [
+        {"name": "component"}
+    ],
+    "metadata": [
+        ["demo", "phase-18"],
+        ["shape", "runtime-layer + workload-by-reference"]
+    ]
+}

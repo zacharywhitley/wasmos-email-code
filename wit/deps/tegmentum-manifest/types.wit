@@ -1,0 +1,125 @@
+package tegmentum:manifest@0.1.0;
+
+/// Record types describing a deployment. Storage-format-agnostic —
+/// JSON on disk is one implementation; CBOR / TOML / registry-fetched
+/// bundles are others. The runner takes the abstract shape and
+/// executes it regardless of where it came from.
+///
+/// Design principle: **sensible defaults over required decisions.**
+/// One field is required (`entry`). Everything else has a documented
+/// default that means "unopinionated / safe." A developer running an
+/// existing component types six lines of JSON and it works.
+///
+/// ## Language bindings
+///
+/// This WIT is designed to bind cleanly across languages via
+/// wit-bindgen. Consumers work in their preferred language (Rust,
+/// Python via sapera, TypeScript, Go, ...) and see language-native
+/// APIs. The Python case is a first-class target — most application
+/// developers should never see a `wac plug` command or write a WIT
+/// import by hand.
+interface types {
+    use tegmentum:runtime/types@0.1.0.{capability};
+
+    /// A content-addressed component artifact.
+    record component-ref {
+        /// Content digest — `"<algo>:<hex>"`. Typically
+        /// `"blake3:..."`. The runner verifies the referenced bytes
+        /// against this before use.
+        digest: string,
+
+        /// Optional human-readable label. Used in logs and audit; the
+        /// runner never dispatches on it.
+        name: option<string>,
+
+        /// Optional informational note about what interface this
+        /// component satisfies — `"tegmentum:runtime/control"`,
+        /// `"host:wasmtime + host:bootstrap sockets"`, etc. Purely
+        /// documentary; the runner ignores it.
+        satisfies: option<string>,
+    }
+
+    /// A workload artifact — content-addressed like `component-ref`,
+    /// plus the bootstrap-artifact name and its requested caps.
+    record workload-ref {
+        /// Content digest.
+        digest: string,
+
+        /// Name the runtime layer uses to fetch this via
+        /// `host:bootstrap.get-artifact(name)`. Convention: match the
+        /// name the workload declares in its own documentation.
+        artifact-name: string,
+
+        /// Caps this workload requests. The admission controller (if
+        /// present) and the executor narrow to the final grant set.
+        ///
+        /// Default: `[]` — workload requests nothing beyond the
+        /// runtime's ambient surface.
+        requested-caps: list<capability>,
+    }
+
+    /// One composition step. `wac plug PLUG.wasm into SOCKET.wasm ->
+    /// OUTPUT.wasm` in wac terminology.
+    record plug-step {
+        /// Digest of the "plug" component providing exports.
+        plug-digest: string,
+
+        /// Digest of the "socket" component whose imports get
+        /// satisfied.
+        socket-digest: string,
+
+        /// Digest of the resulting composed component. Deterministic
+        /// under `wac plug`; the runner verifies its output byte-for-
+        /// byte against this.
+        output-digest: string,
+    }
+
+    /// Composition step variant. `plug` is the only shape today; the
+    /// variant leaves room for `compose` (multi-input),
+    /// `transform` (source rewrites), and future ops without a
+    /// breaking schema change.
+    variant composition-step {
+        plug(plug-step),
+    }
+
+    /// A deployment.
+    ///
+    /// ## Required fields (one)
+    /// - `name` — human-readable label
+    /// - `entry` — the component to run
+    ///
+    /// ## Optional fields (with defaults)
+    /// | Field | Default | Meaning of default |
+    /// |---|---|---|
+    /// | `schema-version` | absent | Accept whatever the runner supports |
+    /// | `composition` | `[]` | Entry is instantiated as-is |
+    /// | `workloads` | `[]` | No workloads exposed to the entry |
+    /// | `caps-granted` | `[]` | Bootstrap surface only |
+    /// | `admission-controller` | absent | Allow all requested caps (subject to `caps-granted`) |
+    /// | `metadata` | `[]` | Empty deployment context |
+    /// | `manifest-digest` | absent | Manifest is unsealed / in-flight |
+    ///
+    /// ## Cap grant flow
+    ///
+    /// For each workload, the runner computes the final grant set as:
+    ///
+    ///   final-caps = workload.requested-caps
+    ///              ∩ (admission.allow-caps  if admission-controller present else workload.requested-caps)
+    ///              ∩ caps-granted
+    ///              ∩ executor-ambient-caps
+    ///
+    /// Zero-cap default is deliberate — safe by default. Every added
+    /// cap is explicit.
+    record deployment-manifest {
+        name: string,
+        entry: component-ref,
+
+        schema-version: option<string>,
+        composition: list<composition-step>,
+        workloads: list<workload-ref>,
+        caps-granted: list<capability>,
+        admission-controller: option<component-ref>,
+        metadata: list<tuple<string, string>>,
+        manifest-digest: option<string>,
+    }
+}

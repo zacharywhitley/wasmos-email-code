@@ -1,0 +1,23 @@
+{
+    "name": "compose-dynlink-demo",
+    "entry": {
+        "digest": "blake3:7353b0d52cccac464c4dc412f045d74b0403cf02214c1bd1bed6a4d078c8fd3e",
+        "name": "compose-dynlink-composed",
+        "satisfies": "wasi:cli/run + compose:dynlink/linker consumer",
+        "path": "../target/wasm32-unknown-unknown/release/compose_dynlink_composed.wasm"
+    },
+    "workloads": [
+        {
+            "digest": "blake3:3917608f07049db31b3402459705ee6b8480897fba252a9ad5e89333619d7bb0",
+            "artifact-name": "nested",
+            "path": "../target/wasm32-unknown-unknown/release/guest_nested_endpoint_provider.wasm"
+        }
+    ],
+    "caps-granted": [
+        {"name": "component"}
+    ],
+    "metadata": [
+        ["demo", "phase-18"],
+        ["shape", "4-layer stack: guest -> compose-dynlink-adapter -> wasmtime-adapter -> wasmtime"]
+    ]
+}
