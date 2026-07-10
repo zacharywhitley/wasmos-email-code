@@ -665,15 +665,19 @@ fn cli_runs_compose_dynlink_manifest() {
 /// Phase 20: compose-orchestrator-wasm (the WCO composer) loaded as a
 /// first-guest service. Manifest declares composer + consumer, plugs
 /// them together with `wac plug`, then runs the composed component.
-/// Consumer imports `sys:compose/plan@1.0.0` and calls
-/// `compute-digest` on a minimal plan-v1; success returns the 32-byte
-/// SHA-256 digest length as an s32.
 ///
-/// The composed component still imports `compose:host/runtime-info`,
-/// which the CLI doesn't natively provide — that's what the
-/// `trap-unknown-imports` cap in the manifest is for. The guest's
-/// hot path (`sys:compose/plan`) doesn't touch it, so instantiation
-/// succeeds and the export works.
+/// Consumer calls BOTH:
+/// - `sys:compose/plan.compute-digest` — pure code path
+/// - `sys:compose/emit.check-cache` — filesystem-backed; walks the
+///   manifest's `/emit-cache` preopen. Fresh preopen returns none.
+///
+/// On success, consumer returns 32 (SHA-256 digest byte length).
+///
+/// The composed component still imports `compose:host/runtime-info`
+/// (which the CLI doesn't natively provide) and `wasi:cli@0.2.9`
+/// (wasmtime-wasi provides `@0.2.12`). The `trap-unknown-imports`
+/// cap traps ONLY non-wasi imports — wasi:* falls through to
+/// wasmtime's semver-compatible lookup at instantiation.
 #[test]
 fn cli_runs_compose_consumer_with_composer_service() {
     let Some(m) = manifest_path("compose-consumer.json") else {
@@ -693,6 +697,11 @@ fn cli_runs_compose_consumer_with_composer_service() {
         return;
     }
 
+    // Force a clean state dir so we can assert the preopen create-
+    // if-missing behavior.
+    let state = repo_root.join("composer/state");
+    let _ = std::fs::remove_dir_all(&state);
+
     let out = Command::new(cli_path())
         .arg(&m)
         .output()
@@ -709,6 +718,18 @@ fn cli_runs_compose_consumer_with_composer_service() {
         "expected 32-byte digest length; stdout={stdout:?} stderr={stderr:?}"
     );
     assert_eq!(out.status.code(), Some(32), "stderr={stderr:?}");
+
+    // Manifest preopens: the runner MUST have created the three
+    // host directories declared in `preopens`, even if the guest
+    // never touched them.
+    for sub in &["blobs", "emit-cache", "trust"] {
+        let p = state.join(sub);
+        assert!(
+            p.is_dir(),
+            "manifest preopen host dir {} was not created",
+            p.display()
+        );
+    }
 }
 
 /// Phase 20 follow-up: manifest admission consultation — happy path.

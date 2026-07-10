@@ -152,7 +152,12 @@ struct Cli {
 /// anything internally), but the *wasm-side* async story works — a guest
 /// that yields via task.return / stream reads / cooperative yields gets
 /// re-driven by the tokio runtime.
-#[tokio::main(flavor = "current_thread")]
+// Multi-threaded runtime is required so wasmtime-wasi's sync-wrapping
+// paths (e.g. wasi:cli/environment.get-environment) can `block_on` a
+// worker thread without deadlocking against the current-thread
+// runtime that drives `instantiate_async`. current_thread would panic
+// with "Cannot start a runtime from within a runtime."
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
 
@@ -293,6 +298,18 @@ async fn main() -> Result<()> {
 }
 
 fn build_wasi_ctx(cli: &Cli) -> Result<wasmtime_wasi::WasiCtx> {
+    build_wasi_ctx_with_extra_preopens(cli, &[])
+}
+
+/// Same as `build_wasi_ctx`, plus preopens sourced from a manifest.
+/// Manifest preopens are ADDED to whatever `--preopen` already
+/// established; there is no override. The runner creates the host
+/// directory if it doesn't exist (best-effort — a permission error
+/// surfaces at preopened_dir).
+fn build_wasi_ctx_with_extra_preopens(
+    cli: &Cli,
+    manifest_preopens: &[manifest::Preopen],
+) -> Result<wasmtime_wasi::WasiCtx> {
     let mut b = wasmtime_wasi::WasiCtxBuilder::new();
 
     if cli.inherit_stdio {
@@ -323,8 +340,114 @@ fn build_wasi_ctx(cli: &Cli) -> Result<wasmtime_wasi::WasiCtx> {
         .map_err(anyhow::Error::from)
         .with_context(|| format!("preopening {host}"))?;
     }
+    for p in manifest_preopens {
+        // Ensure the host directory exists — a composer expecting
+        // /blobs to be a directory shouldn't fail because the
+        // operator forgot to mkdir.
+        std::fs::create_dir_all(&p.host_path).with_context(|| {
+            format!(
+                "creating manifest preopen host dir {}",
+                p.host_path.display()
+            )
+        })?;
+        b.preopened_dir(
+            &p.host_path,
+            &p.guest_path,
+            wasmtime_wasi::DirPerms::all(),
+            wasmtime_wasi::FilePerms::all(),
+        )
+        .map_err(anyhow::Error::from)
+        .with_context(|| {
+            format!(
+                "manifest preopen {} -> {}",
+                p.host_path.display(),
+                p.guest_path
+            )
+        })?;
+    }
 
     Ok(b.build())
+}
+
+/// Trap every non-wasi import of `component` — i.e., install runtime
+/// traps for anything the linker doesn't already handle EXCEPT the
+/// `wasi:*` namespace. wasi:* is deliberately left untouched so the
+/// component linker's semver-compat fallback kicks in at
+/// instantiation (which needs the more recent registered version to
+/// satisfy an older import name).
+///
+/// wasmtime's built-in `define_unknown_imports_as_traps` installs
+/// exact-name stubs that WIN over the semver fallback, which is why
+/// we can't just call it here.
+fn stub_non_wasi_imports_as_traps<T>(
+    linker: &mut Linker<T>,
+    component: &Component,
+) -> Result<()> {
+    let engine = component.engine().clone();
+    let ty = component.component_type();
+    for (name, extern_) in ty.imports(&engine) {
+        if name.starts_with("wasi:") {
+            continue;
+        }
+        stub_non_wasi_extern(linker, name, &extern_.ty, &engine)?;
+    }
+    Ok(())
+}
+
+fn stub_non_wasi_extern<T>(
+    linker: &mut Linker<T>,
+    name: &str,
+    ty: &wasmtime::component::types::ComponentItem,
+    engine: &Engine,
+) -> Result<()> {
+    use wasmtime::component::types::ComponentItem;
+
+    match ty {
+        ComponentItem::ComponentInstance(inst) => {
+            let mut inst_linker = linker.instance(name)?;
+            let parent = name.to_string();
+            for (export_name, export) in inst.exports(engine) {
+                stub_instance_export(&mut inst_linker, &parent, export_name, &export.ty)?;
+            }
+        }
+        ComponentItem::ComponentFunc(_) => {
+            let n = name.to_string();
+            linker.root().func_new(name, move |_, _, _, _| {
+                Err(wasmtime::Error::msg(format!(
+                    "unknown import: `{n}` has not been defined"
+                )))
+            })?;
+        }
+        // Types have no runtime funcs; modules are exotic and unused
+        // in the compose:host case. Skip.
+        _ => {}
+    }
+    Ok(())
+}
+
+fn stub_instance_export<T>(
+    linker: &mut wasmtime::component::LinkerInstance<T>,
+    parent: &str,
+    export_name: &str,
+    ty: &wasmtime::component::types::ComponentItem,
+) -> Result<()> {
+    use wasmtime::component::types::ComponentItem;
+    match ty {
+        ComponentItem::ComponentFunc(_) => {
+            let full = format!("{parent}#{export_name}");
+            linker.func_new(export_name, move |_, _, _, _| {
+                Err(wasmtime::Error::msg(format!(
+                    "unknown import: `{full}` has not been defined"
+                )))
+            })?;
+        }
+        ComponentItem::Resource(_) => {
+            let ty = wasmtime::component::ResourceType::host::<()>();
+            linker.resource(export_name, ty, |_, _| Ok(()))?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn grant_cap(name: &str, linker: &mut Linker<HostState>) -> Result<()> {
@@ -662,21 +785,21 @@ async fn run_manifest(cli: &Cli, manifest_path: &std::path::Path) -> Result<()> 
         .map_err(anyhow::Error::from)
         .context("compiling entry component")?;
 
-    // 5b. If `trap-unknown-imports` was granted, bind every still-
-    // unresolved component import to a runtime trap. This is what
-    // makes reactor-style hosted services (e.g. the compose
-    // orchestrator) instantiable when they import compose:host/*
-    // interfaces the CLI doesn't natively satisfy. Only the guest's
-    // hot path — the exports we actually call — has to be linkable.
+    // 5b. If `trap-unknown-imports` was granted, bind unresolved
+    // NON-wasi imports to runtime traps. `wasi:*` imports are LEFT
+    // ALONE so wasmtime's linker can perform its semver-compatible
+    // lookup at instantiation. This matters when a component was
+    // built against wasi:cli@0.2.9 but wasmtime-wasi provides
+    // @0.2.12: an exact-name @0.2.9 trap would fire before the
+    // semver fallback ever gets consulted.
     if effective_caps.iter().any(|c| c == "trap-unknown-imports") {
-        linker
-            .define_unknown_imports_as_traps(&component)
-            .map_err(anyhow::Error::from)
-            .context("binding unknown imports as traps")?;
+        stub_non_wasi_imports_as_traps(&mut linker, &component)
+            .context("binding unknown non-wasi imports as traps")?;
     }
 
-    // 6. Populate HostState.
-    let wasi_ctx = build_wasi_ctx(cli)?;
+    // 6. Populate HostState. Manifest preopens are ADDED on top of
+    // any `--preopen` the operator passed on the CLI.
+    let wasi_ctx = build_wasi_ctx_with_extra_preopens(cli, &man.preopens)?;
     let mut bootstrap_ctx = BootstrapCtx::default();
     bootstrap_ctx.args = cli.arg.clone();
     for w in &man.workloads {
