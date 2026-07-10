@@ -2,7 +2,8 @@
 
 A layered runtime-management story for WebAssembly components.
 
-- **`tegmentum:runtime@0.1.0`** — portable, backend-agnostic runtime API. Product-facing surface. Control planes target this.
+- **`tegmentum:runtime@0.1.0`** — portable, backend-agnostic runtime API. The **runtime layer** targets this (see Layer Roles below).
+- **`tegmentum:admission@0.1.0`** — guest-exported admission decision contract. The **admission controller** exports this. Pure policy; no ability to instantiate.
 - **`host:wasmtime@0.10.0`** — wasmtime-specific driver. 22 interfaces backed by wasmtime 46.0.1. The current-and-only backend.
 - **`host:bootstrap@0.1.0`** + **`host:caps@0.1.0`** — handoff + cap-taxonomy surfaces the native embedder provides.
 - **`host:control-plane@0.1.0`** — actor-shaped guest-export contract (`lifecycle` + `inspect`).
@@ -348,6 +349,77 @@ rather than blocking the whole scheduler.
 See `tests/phase1.rs::phase12_2_multi_thread_concurrent_stores` for the
 worked example: 8 concurrent stores on 4 workers.
 
+## Layer roles
+
+Three distinct roles in the composed stack. Different capability
+profiles, different trust levels, different WIT contracts. Rooted in
+the observation that a module doesn't usually see its controlling
+mechanism — moving that mechanism from native code to WASM doesn't
+change the shape.
+
+| Role | Imports | Exports | Trust |
+|---|---|---|---|
+| **Workload** | Whatever it needs to do its job | Its own domain API | Untrusted (or whatever the deployment says) |
+| **Runtime layer** | `tegmentum:runtime` | Delegated by executor | Trusted with instantiation |
+| **Admission controller** | Nothing runtime-related | `tegmentum:admission` | Trusted with policy, NOT with instantiation |
+
+**Workload**: the thing being run. Just a WASM component. Doesn't see
+the runtime primitives. Its cap set is decided upstream and enforced
+by the executor.
+
+**Runtime layer**: the thing that actually runs workloads. Has
+`tegmentum:runtime` (or equivalent). Analogue of native code that
+calls `wasmtime::*` today. When it's a WASM component (not native), it
+runs as a guest to the layer above, but plays the host role for its
+workloads. The `guest-demo-portable-run` in this repo is an example —
+its NAME is legacy; conceptually it's a runtime-layer demo, not a
+workload demo.
+
+**Admission controller**: pure policy. Receives workload requests,
+returns allow/deny decisions with cap narrowing. Cannot instantiate
+anything itself — it doesn't import `tegmentum:runtime`. This is what
+`guest-demo-admission` demonstrates.
+
+### Why admission and runtime are separate
+
+If the admission controller COULD instantiate workloads directly, it'd
+be a runtime layer. Combining the roles collapses the trust boundary:
+a compromised controller could load and run arbitrary code with any
+caps it chose.
+
+Keeping them separate:
+- Compromised admission controller can only DENY workloads or narrow
+  their caps — never widen scope, never grant capabilities to arbitrary
+  loaded code. Sandbox holds.
+- Runtime layer is a smaller, more auditable trusted surface. Its job
+  is "instantiate what admission approved." Simpler to reason about.
+
+### Executor obligations
+
+The executor (the layer that consults the admission controller AND
+instantiates workloads) enforces properties the controller cannot
+enforce on itself. See `wit/deps/tegmentum-admission/control.wit` for
+the full list — headline items:
+
+- **Cap subsetting**: `allow(caps)` returned by the controller MUST be
+  intersected with `request.requested-caps` before use. A malicious
+  controller cannot widen scope.
+- **Outer bound**: cap grants MUST also be intersected with what the
+  executor itself was granted. A controller cannot grant caps the
+  executor doesn't have.
+- **Metadata is untrusted**: `workload-request.metadata` is open-form.
+  Whoever populates it is trusted only to that extent.
+- **Deny messages leak**: log verbosely internally, return terse
+  messages to submitters.
+
+### Nesting is deferred
+
+Chained/nested admission controllers are DELIBERATELY not endorsed by
+the current WIT. See the control.wit docstring — the security
+semantics need real design (unanimous parallel, signed decisions, or
+monotone-narrowing pipeline are all candidates, each with tradeoffs).
+MVP is one controller per executor.
+
 ## Design notes
 
 Insights worth capturing for anyone evaluating whether this pattern
@@ -468,6 +540,7 @@ wit/                        22 host:wasmtime interfaces + world.wit
   deps/caps/                host:caps package
   deps/control-plane/       host:control-plane package (lifecycle + inspect)
   deps/tegmentum-runtime/   tegmentum:runtime package (portable frontend)
+  deps/tegmentum-admission/ tegmentum:admission package (guest-exported policy)
 src/lib.rs                  ~2100 LOC host implementation + actor bindings
 tests/phase1.rs             31 lib tests
 wasmtime-cli/               Async tokio-current-thread runner
@@ -476,6 +549,8 @@ wasmtime-cli/               Async tokio-current-thread runner
 guest-demo/                 Batch-mode proof-of-concept guest (imports host:wasmtime)
 guest-demo-actor/           Actor-mode reference guest (lifecycle + inspect)
 guest-demo-portable/        Portable guest (imports tegmentum:runtime ONLY)
+guest-demo-portable-run/    Portable guest using the minimal `run.exec` interface
+guest-demo-admission/       Reference admission controller (exports tegmentum:admission, no runtime imports)
 adapter-wasmtime/           Rust source → 66K WASM adapter component
 ```
 
