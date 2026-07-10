@@ -140,6 +140,48 @@ that vetoes certain cap combos, or an `audit` variant that logs every
 call. Content-addressed by `blake3(adapter.wasm)`; swappable at deploy
 time.
 
+### Why host:wasmtime stays monolithic (design note)
+
+A tempting refactor is to extract a "portable core" from `host:wasmtime`
+— the engine/store/module/instance/linker/component/gc-heap interfaces
+that LOOK backend-neutral — and move them to a shared `runtime:core`
+package that every backend imports. **Don't.**
+
+The concepts look portable at the surface but bake in wasmtime's
+ontology at the substrate:
+
+- **`engine` / `store`** — the ownership + isolation model is
+  wasmtime's specific choice. Browser Realms aren't quite Stores.
+  Actor-model runtimes don't have Stores at all.
+- **`module` / `instance`** — wasmtime's two-step compile-then-
+  instantiate. WAMR loads-and-instantiates in one call. A single-step
+  runtime forced through this shape has to fake an intermediate.
+- **`linker`** — wasmtime's import-resolution abstraction. Not
+  universal — static-linking flavors and JS Realm imports use
+  different mechanisms.
+- **`component`** — assumes component-model support. wasmi and most
+  minimal embeddings don't have it.
+- **`gc-heap`** — assumes wasm-gc. Most non-wasmtime backends don't
+  ship it yet.
+- **Value types** — even `types.val-type` bakes in a specific subset
+  of the WASM spec; a hardware WASM accelerator without floats
+  finds `f32`/`f64` awkward.
+
+If we extracted these as "core," every future backend would either
+have to fake wasmtime's shape (imposed complexity) or reject the
+"core" interface (making it not-core after all).
+
+The right abstraction is the FRONTEND (`tegmentum:runtime`), not a
+shared driver interface. Adapters translate between the portable
+frontend and each backend's ACTUAL shape. `host:wasmtime` stays
+wasmtime-shaped end-to-end; `host:wamr` will be WAMR-shaped end-to-end;
+consistency of interpretation happens at the adapter layer, not the
+driver layer.
+
+Growth within `host:wasmtime` — new wasmtime features, new
+capabilities — stays inside `host:wasmtime`. It won't get spread
+across multiple packages in the name of "future portability."
+
 ## Two guest shapes
 
 Guests target one of two worlds depending on their operating mode:
