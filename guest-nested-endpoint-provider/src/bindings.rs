@@ -3,21 +3,32 @@
 //   * runtime_path: "wit_bindgen_rt"
 #[doc(hidden)]
 #[allow(non_snake_case)]
-pub unsafe fn _export_run_cabi<T: Guest>() -> *mut u8 {
+pub unsafe fn _export_handle_cabi<T: Guest>(
+    arg0: *mut u8,
+    arg1: usize,
+    arg2: *mut u8,
+    arg3: usize,
+) -> *mut u8 {
     #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
-    let result0 = T::run();
-    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
-    let vec2 = (result0).into_boxed_slice();
-    let ptr2 = vec2.as_ptr().cast::<u8>();
-    let len2 = vec2.len();
-    ::core::mem::forget(vec2);
-    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len2;
-    *ptr1.add(0).cast::<*mut u8>() = ptr2.cast_mut();
-    ptr1
+    let len0 = arg1;
+    let bytes0 = _rt::Vec::from_raw_parts(arg0.cast(), len0, len0);
+    let len1 = arg3;
+    let result2 = T::handle(
+        _rt::string_lift(bytes0),
+        _rt::Vec::from_raw_parts(arg2.cast(), len1, len1),
+    );
+    let ptr3 = (&raw mut _RET_AREA.0).cast::<u8>();
+    let vec4 = (result2).into_boxed_slice();
+    let ptr4 = vec4.as_ptr().cast::<u8>();
+    let len4 = vec4.len();
+    ::core::mem::forget(vec4);
+    *ptr3.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len4;
+    *ptr3.add(0).cast::<*mut u8>() = ptr4.cast_mut();
+    ptr3
 }
 #[doc(hidden)]
 #[allow(non_snake_case)]
-pub unsafe fn __post_return_run<T: Guest>(arg0: *mut u8) {
+pub unsafe fn __post_return_handle<T: Guest>(arg0: *mut u8) {
     let l0 = *arg0.add(0).cast::<*mut u8>();
     let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<usize>();
     let base2 = l0;
@@ -25,16 +36,17 @@ pub unsafe fn __post_return_run<T: Guest>(arg0: *mut u8) {
     _rt::cabi_dealloc(base2, len2 * 1, 1);
 }
 pub trait Guest {
-    fn run() -> _rt::Vec<u8>;
+    fn handle(method: _rt::String, payload: _rt::Vec<u8>) -> _rt::Vec<u8>;
 }
 #[doc(hidden)]
 macro_rules! __export_world_nested_endpoint_provider_cabi {
     ($ty:ident with_types_in $($path_to_types:tt)*) => {
-        const _ : () = { #[unsafe (export_name = "run")] unsafe extern "C" fn
-        export_run() -> * mut u8 { unsafe { $($path_to_types)*:: _export_run_cabi::<$ty >
-        () } } #[unsafe (export_name = "cabi_post_run")] unsafe extern "C" fn
-        _post_return_run(arg0 : * mut u8,) { unsafe { $($path_to_types)*::
-        __post_return_run::<$ty > (arg0) } } };
+        const _ : () = { #[unsafe (export_name = "handle")] unsafe extern "C" fn
+        export_handle(arg0 : * mut u8, arg1 : usize, arg2 : * mut u8, arg3 : usize,) -> *
+        mut u8 { unsafe { $($path_to_types)*:: _export_handle_cabi::<$ty > (arg0, arg1,
+        arg2, arg3) } } #[unsafe (export_name = "cabi_post_handle")] unsafe extern "C" fn
+        _post_return_handle(arg0 : * mut u8,) { unsafe { $($path_to_types)*::
+        __post_return_handle::<$ty > (arg0) } } };
     };
 }
 #[doc(hidden)]
@@ -52,6 +64,14 @@ mod _rt {
     pub fn run_ctors_once() {
         wit_bindgen_rt::run_ctors_once();
     }
+    pub use alloc_crate::vec::Vec;
+    pub unsafe fn string_lift(bytes: Vec<u8>) -> String {
+        if cfg!(debug_assertions) {
+            String::from_utf8(bytes).unwrap()
+        } else {
+            String::from_utf8_unchecked(bytes)
+        }
+    }
     pub unsafe fn cabi_dealloc(ptr: *mut u8, size: usize, align: usize) {
         if size == 0 {
             return;
@@ -59,9 +79,9 @@ mod _rt {
         let layout = alloc::Layout::from_size_align_unchecked(size, align);
         alloc::dealloc(ptr, layout);
     }
-    pub use alloc_crate::vec::Vec;
-    pub use alloc_crate::alloc;
+    pub use alloc_crate::string::String;
     extern crate alloc as alloc_crate;
+    pub use alloc_crate::alloc;
 }
 /// Generates `#[unsafe(no_mangle)]` functions to export the specified type as
 /// the root implementation of all generated traits.
@@ -98,12 +118,12 @@ pub(crate) use __export_nested_endpoint_provider_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 224] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07R\x01A\x02\x01A\x03\x01\
-p}\x01@\0\0\0\x04\0\x03run\x01\x01\x04\07guest:nested-endpoint-provider/nested-e\
-ndpoint-provider\x04\0\x0b\x1e\x01\0\x18nested-endpoint-provider\x03\0\0\0G\x09p\
-roducers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\
-\x060.41.0";
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 244] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07f\x01A\x02\x01A\x03\x01\
+p}\x01@\x02\x06methods\x07payload\0\0\0\x04\0\x06handle\x01\x01\x04\07guest:nest\
+ed-endpoint-provider/nested-endpoint-provider\x04\0\x0b\x1e\x01\0\x18nested-endp\
+oint-provider\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x07\
+0.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

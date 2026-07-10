@@ -673,6 +673,32 @@ pub mod tegmentum {
                         .finish()
                 }
             }
+            /// Resource caps applied to a runtime. Both are optional — `none`
+            /// means "no cap." The adapter maps these to backend primitives:
+            /// wasmtime → StoreLimits + fuel; WAMR → equivalent gas API.
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            pub struct ResourceLimits {
+                /// Ceiling on total linear memory across all instances in this
+                /// runtime, in bytes.
+                pub max_memory_bytes: Option<u64>,
+                /// Abstract "cycles" the runtime spends per invocation. When
+                /// exhausted, invoke returns `resource-exhausted`. Wasmtime
+                /// maps this to fuel; other backends to their equivalent gas
+                /// mechanism.
+                pub cycle_budget: Option<u64>,
+            }
+            impl ::core::fmt::Debug for ResourceLimits {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("ResourceLimits")
+                        .field("max-memory-bytes", &self.max_memory_bytes)
+                        .field("cycle-budget", &self.cycle_budget)
+                        .finish()
+                }
+            }
             /// Portable error taxonomy. Every backend maps its native errors
             /// into these categories.
             #[repr(u8)]
@@ -762,252 +788,755 @@ pub mod tegmentum {
             }
             impl std::error::Error for Error {}
         }
-        /// Minimal one-shot invocation surface.
+        /// Product-facing runtime control surface.
         ///
-        /// The tegmentum:runtime package has two interfaces that answer
-        /// different questions:
+        /// Portable across WASM runtime backends. A control-plane component
+        /// targeting this interface can be moved between wasmtime, WAMR,
+        /// WasmEdge, browser workers, and Firecracker with only an adapter
+        /// swap on the host side — no component recompile.
         ///
-        /// * `control` — rich management API. Own the runtime, own the
-        ///   component, own the instance, invoke arbitrary exports multiple
-        ///   times, share state. Use when you're orchestrating.
+        /// This is the interface control planes SHOULD target for portability.
+        /// The lower-level `host:wasmtime` interface is available too but ties
+        /// the guest to wasmtime specifically; use it only when accessing
+        /// wasmtime-specific primitives (fuel semantics, cranelift settings,
+        /// specific interrupt shapes) that don't have portable analogues.
         ///
-        /// * `run` — this interface. One-shot execution. Bytes + caps in,
-        ///   result out. No resource ownership, no explicit lifecycle. Use
-        ///   when you just want to fire-and-forget: CI step runners, one-shot
-        ///   smoke tests, "evaluate this snippet" for a coding-agent tool.
-        ///
-        /// The split mirrors the host-side split between `host:bootstrap`
-        /// (one-shot handoff) and `host:wasmtime` (rich runtime driver).
-        /// Both flavors are legitimate; different consumers need different
-        /// shapes.
-        ///
-        /// Stability: `run` should stay at 0.1.x for a long time. Growth
-        /// here is a smell — if a consumer needs more than fire-and-forget,
-        /// they've outgrown `run` and should target `control`.
+        /// Design rule: methods here express POLICY-shaped primitives. If a
+        /// method's shape leaks a backend-specific concept (a wasmtime type,
+        /// a WAMR enum), it doesn't belong.
         #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod run {
+        pub mod control {
             #[used]
             #[doc(hidden)]
             static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
             use super::super::super::_rt;
-            pub type Capability = super::super::super::tegmentum::runtime::types::Capability;
             pub type Value = super::super::super::tegmentum::runtime::types::Value;
+            pub type Capability = super::super::super::tegmentum::runtime::types::Capability;
+            pub type ResourceLimits = super::super::super::tegmentum::runtime::types::ResourceLimits;
             pub type Error = super::super::super::tegmentum::runtime::types::Error;
-            #[allow(unused_unsafe, clippy::all)]
-            /// Execute a component with the given cap set.
+            /// A WASM runtime instance. One process may host many runtimes
+            /// with different capability profiles, resource limits, or
+            /// backend adapters.
             ///
-            /// The adapter:
-            ///   1. Creates a fresh runtime with default resource limits.
-            ///   2. Compiles the component bytes.
-            ///   3. Instantiates it with the granted caps.
-            ///   4. Invokes the standard entry point — the exports
-            ///      wasi:cli/run/run OR a top-level "run" export, in that
-            ///      order. Returns not-found if neither is present.
-            ///   5. Returns the entry-point's result (or `v-null` for a
-            ///      no-value ok).
-            ///   6. Drops runtime + component + instance on return.
-            ///
-            /// One-shot semantics on purpose. If you need to invoke a specific
-            /// non-standard export, or invoke multiple times against the same
-            /// instance, use `control`.
-            pub fn exec(
-                component_bytes: &[u8],
-                caps: &[Capability],
-            ) -> Result<Value, Error> {
-                unsafe {
-                    #[repr(align(8))]
-                    struct RetArea(
-                        [::core::mem::MaybeUninit<
-                            u8,
-                        >; 16 + 2 * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let mut ret_area = RetArea(
-                        [::core::mem::MaybeUninit::uninit(); 16
-                            + 2 * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let vec0 = component_bytes;
-                    let ptr0 = vec0.as_ptr().cast::<u8>();
-                    let len0 = vec0.len();
-                    let vec4 = caps;
-                    let len4 = vec4.len();
-                    let layout4 = _rt::alloc::Layout::from_size_align_unchecked(
-                        vec4.len() * (5 * ::core::mem::size_of::<*const u8>()),
-                        ::core::mem::size_of::<*const u8>(),
-                    );
-                    let result4 = if layout4.size() != 0 {
-                        let ptr = _rt::alloc::alloc(layout4).cast::<u8>();
-                        if ptr.is_null() {
-                            _rt::alloc::handle_alloc_error(layout4);
-                        }
-                        ptr
-                    } else {
-                        ::core::ptr::null_mut()
-                    };
-                    for (i, e) in vec4.into_iter().enumerate() {
-                        let base = result4
-                            .add(i * (5 * ::core::mem::size_of::<*const u8>()));
-                        {
-                            let super::super::super::tegmentum::runtime::types::Capability {
-                                name: name1,
-                                scope: scope1,
-                            } = e;
-                            let vec2 = name1;
-                            let ptr2 = vec2.as_ptr().cast::<u8>();
-                            let len2 = vec2.len();
-                            *base
-                                .add(::core::mem::size_of::<*const u8>())
-                                .cast::<usize>() = len2;
-                            *base.add(0).cast::<*mut u8>() = ptr2.cast_mut();
-                            match scope1 {
-                                Some(e) => {
-                                    *base
-                                        .add(2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>() = (1i32) as u8;
-                                    let vec3 = e;
-                                    let ptr3 = vec3.as_ptr().cast::<u8>();
-                                    let len3 = vec3.len();
-                                    *base
-                                        .add(4 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<usize>() = len3;
-                                    *base
-                                        .add(3 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<*mut u8>() = ptr3.cast_mut();
-                                }
-                                None => {
-                                    *base
-                                        .add(2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>() = (0i32) as u8;
-                                }
-                            };
-                        }
+            /// Runtime scope defines the isolation boundary — every component
+            /// loaded into a runtime shares its resource pool and cap set.
+            /// Cross-runtime calls are not modeled here.
+            #[derive(Debug)]
+            #[repr(transparent)]
+            pub struct Runtime {
+                handle: _rt::Resource<Runtime>,
+            }
+            impl Runtime {
+                #[doc(hidden)]
+                pub unsafe fn from_handle(handle: u32) -> Self {
+                    Self {
+                        handle: unsafe { _rt::Resource::from_handle(handle) },
                     }
-                    let ptr5 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "tegmentum:runtime/run@0.1.0")]
-                    unsafe extern "C" {
-                        #[link_name = "exec"]
-                        fn wit_import6(
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                        );
-                    }
+                }
+                #[doc(hidden)]
+                pub fn take_handle(&self) -> u32 {
+                    _rt::Resource::take_handle(&self.handle)
+                }
+                #[doc(hidden)]
+                pub fn handle(&self) -> u32 {
+                    _rt::Resource::handle(&self.handle)
+                }
+            }
+            unsafe impl _rt::WasmResource for Runtime {
+                #[inline]
+                unsafe fn drop(_handle: u32) {
                     #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import6(
-                        _: *mut u8,
-                        _: usize,
-                        _: *mut u8,
-                        _: usize,
-                        _: *mut u8,
-                    ) {
-                        unreachable!()
+                    unreachable!();
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        #[link(wasm_import_module = "tegmentum:runtime/control@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[resource-drop]runtime"]
+                            fn drop(_: u32);
+                        }
+                        unsafe { drop(_handle) };
                     }
-                    unsafe { wit_import6(ptr0.cast_mut(), len0, result4, len4, ptr5) };
-                    let l7 = i32::from(*ptr5.add(0).cast::<u8>());
-                    let result24 = match l7 {
-                        0 => {
-                            let e = {
-                                let l8 = i32::from(*ptr5.add(8).cast::<u8>());
-                                use super::super::super::tegmentum::runtime::types::Value as V19;
-                                let v19 = match l8 {
-                                    0 => {
-                                        let e19 = {
-                                            let l9 = *ptr5.add(16).cast::<i32>();
-                                            l9
-                                        };
-                                        V19::VI32(e19)
-                                    }
-                                    1 => {
-                                        let e19 = {
-                                            let l10 = *ptr5.add(16).cast::<i64>();
-                                            l10
-                                        };
-                                        V19::VI64(e19)
-                                    }
-                                    2 => {
-                                        let e19 = {
-                                            let l11 = *ptr5.add(16).cast::<f32>();
-                                            l11
-                                        };
-                                        V19::VF32(e19)
-                                    }
-                                    3 => {
-                                        let e19 = {
-                                            let l12 = *ptr5.add(16).cast::<f64>();
-                                            l12
-                                        };
-                                        V19::VF64(e19)
-                                    }
-                                    4 => {
-                                        let e19 = {
-                                            let l13 = *ptr5.add(16).cast::<*mut u8>();
-                                            let l14 = *ptr5
-                                                .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<usize>();
-                                            let len15 = l14;
-                                            let bytes15 = _rt::Vec::from_raw_parts(
-                                                l13.cast(),
-                                                len15,
-                                                len15,
-                                            );
-                                            _rt::string_lift(bytes15)
-                                        };
-                                        V19::VString(e19)
-                                    }
-                                    5 => {
-                                        let e19 = {
-                                            let l16 = *ptr5.add(16).cast::<*mut u8>();
-                                            let l17 = *ptr5
-                                                .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                                                .cast::<usize>();
-                                            let len18 = l17;
-                                            _rt::Vec::from_raw_parts(l16.cast(), len18, len18)
-                                        };
-                                        V19::VBytes(e19)
-                                    }
-                                    n => {
-                                        debug_assert_eq!(n, 6, "invalid enum discriminant");
-                                        V19::VNull
+                }
+            }
+            /// A compiled, validated component ready to instantiate. Sharing a
+            /// component across multiple instantiations amortizes compile cost.
+            #[derive(Debug)]
+            #[repr(transparent)]
+            pub struct Component {
+                handle: _rt::Resource<Component>,
+            }
+            impl Component {
+                #[doc(hidden)]
+                pub unsafe fn from_handle(handle: u32) -> Self {
+                    Self {
+                        handle: unsafe { _rt::Resource::from_handle(handle) },
+                    }
+                }
+                #[doc(hidden)]
+                pub fn take_handle(&self) -> u32 {
+                    _rt::Resource::take_handle(&self.handle)
+                }
+                #[doc(hidden)]
+                pub fn handle(&self) -> u32 {
+                    _rt::Resource::handle(&self.handle)
+                }
+            }
+            unsafe impl _rt::WasmResource for Component {
+                #[inline]
+                unsafe fn drop(_handle: u32) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unreachable!();
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        #[link(wasm_import_module = "tegmentum:runtime/control@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[resource-drop]component"]
+                            fn drop(_: u32);
+                        }
+                        unsafe { drop(_handle) };
+                    }
+                }
+            }
+            /// A live component instance. Owns its capability set for its
+            /// lifetime. Drop unroots the instance and its resources.
+            #[derive(Debug)]
+            #[repr(transparent)]
+            pub struct Instance {
+                handle: _rt::Resource<Instance>,
+            }
+            impl Instance {
+                #[doc(hidden)]
+                pub unsafe fn from_handle(handle: u32) -> Self {
+                    Self {
+                        handle: unsafe { _rt::Resource::from_handle(handle) },
+                    }
+                }
+                #[doc(hidden)]
+                pub fn take_handle(&self) -> u32 {
+                    _rt::Resource::take_handle(&self.handle)
+                }
+                #[doc(hidden)]
+                pub fn handle(&self) -> u32 {
+                    _rt::Resource::handle(&self.handle)
+                }
+            }
+            unsafe impl _rt::WasmResource for Instance {
+                #[inline]
+                unsafe fn drop(_handle: u32) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unreachable!();
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        #[link(wasm_import_module = "tegmentum:runtime/control@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[resource-drop]instance"]
+                            fn drop(_: u32);
+                        }
+                        unsafe { drop(_handle) };
+                    }
+                }
+            }
+            impl Runtime {
+                #[allow(unused_unsafe, clippy::all)]
+                /// Create a fresh runtime with the given resource caps.
+                /// Cannot fail — invalid limits are clamped or ignored by
+                /// the adapter with a note.
+                pub fn new(limits: ResourceLimits) -> Self {
+                    unsafe {
+                        let super::super::super::tegmentum::runtime::types::ResourceLimits {
+                            max_memory_bytes: max_memory_bytes0,
+                            cycle_budget: cycle_budget0,
+                        } = limits;
+                        let (result1_0, result1_1) = match max_memory_bytes0 {
+                            Some(e) => (1i32, _rt::as_i64(e)),
+                            None => (0i32, 0i64),
+                        };
+                        let (result2_0, result2_1) = match cycle_budget0 {
+                            Some(e) => (1i32, _rt::as_i64(e)),
+                            None => (0i32, 0i64),
+                        };
+                        #[cfg(target_arch = "wasm32")]
+                        #[link(wasm_import_module = "tegmentum:runtime/control@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[constructor]runtime"]
+                            fn wit_import3(_: i32, _: i64, _: i32, _: i64) -> i32;
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unsafe extern "C" fn wit_import3(
+                            _: i32,
+                            _: i64,
+                            _: i32,
+                            _: i64,
+                        ) -> i32 {
+                            unreachable!()
+                        }
+                        let ret = unsafe {
+                            wit_import3(result1_0, result1_1, result2_0, result2_1)
+                        };
+                        unsafe { Runtime::from_handle(ret as u32) }
+                    }
+                }
+            }
+            impl Component {
+                #[allow(unused_unsafe, clippy::all)]
+                /// Compile a component from its binary encoding.
+                pub fn from_bytes(
+                    runtime: &Runtime,
+                    bytes: &[u8],
+                ) -> Result<Component, Error> {
+                    unsafe {
+                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                        struct RetArea(
+                            [::core::mem::MaybeUninit<
+                                u8,
+                            >; 4 * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let mut ret_area = RetArea(
+                            [::core::mem::MaybeUninit::uninit(); 4
+                                * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let vec0 = bytes;
+                        let ptr0 = vec0.as_ptr().cast::<u8>();
+                        let len0 = vec0.len();
+                        let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                        #[cfg(target_arch = "wasm32")]
+                        #[link(wasm_import_module = "tegmentum:runtime/control@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[static]component.from-bytes"]
+                            fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unsafe extern "C" fn wit_import2(
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                        ) {
+                            unreachable!()
+                        }
+                        unsafe {
+                            wit_import2(
+                                (runtime).handle() as i32,
+                                ptr0.cast_mut(),
+                                len0,
+                                ptr1,
+                            )
+                        };
+                        let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                        let result9 = match l3 {
+                            0 => {
+                                let e = {
+                                    let l4 = *ptr1
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<i32>();
+                                    unsafe { Component::from_handle(l4 as u32) }
+                                };
+                                Ok(e)
+                            }
+                            1 => {
+                                let e = {
+                                    let l5 = *ptr1
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l6 = *ptr1
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    let len7 = l6;
+                                    let bytes7 = _rt::Vec::from_raw_parts(
+                                        l5.cast(),
+                                        len7,
+                                        len7,
+                                    );
+                                    let l8 = i32::from(
+                                        *ptr1
+                                            .add(3 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    super::super::super::tegmentum::runtime::types::Error {
+                                        message: _rt::string_lift(bytes7),
+                                        kind: super::super::super::tegmentum::runtime::types::ErrorKind::_lift(
+                                            l8 as u8,
+                                        ),
                                     }
                                 };
-                                v19
-                            };
-                            Ok(e)
-                        }
-                        1 => {
-                            let e = {
-                                let l20 = *ptr5.add(8).cast::<*mut u8>();
-                                let l21 = *ptr5
-                                    .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                                    .cast::<usize>();
-                                let len22 = l21;
-                                let bytes22 = _rt::Vec::from_raw_parts(
-                                    l20.cast(),
-                                    len22,
-                                    len22,
-                                );
-                                let l23 = i32::from(
-                                    *ptr5
-                                        .add(8 + 2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>(),
-                                );
-                                super::super::super::tegmentum::runtime::types::Error {
-                                    message: _rt::string_lift(bytes22),
-                                    kind: super::super::super::tegmentum::runtime::types::ErrorKind::_lift(
-                                        l23 as u8,
-                                    ),
-                                }
-                            };
-                            Err(e)
-                        }
-                        _ => _rt::invalid_enum_discriminant(),
-                    };
-                    if layout4.size() != 0 {
-                        _rt::alloc::dealloc(result4.cast(), layout4);
+                                Err(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        };
+                        result9
                     }
-                    result24
+                }
+            }
+            impl Component {
+                #[allow(unused_unsafe, clippy::all)]
+                /// Names of the top-level exports the component declares.
+                pub fn export_names(&self) -> _rt::Vec<_rt::String> {
+                    unsafe {
+                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                        struct RetArea(
+                            [::core::mem::MaybeUninit<
+                                u8,
+                            >; 2 * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let mut ret_area = RetArea(
+                            [::core::mem::MaybeUninit::uninit(); 2
+                                * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                        #[cfg(target_arch = "wasm32")]
+                        #[link(wasm_import_module = "tegmentum:runtime/control@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[method]component.export-names"]
+                            fn wit_import1(_: i32, _: *mut u8);
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                            unreachable!()
+                        }
+                        unsafe { wit_import1((self).handle() as i32, ptr0) };
+                        let l2 = *ptr0.add(0).cast::<*mut u8>();
+                        let l3 = *ptr0
+                            .add(::core::mem::size_of::<*const u8>())
+                            .cast::<usize>();
+                        let base7 = l2;
+                        let len7 = l3;
+                        let mut result7 = _rt::Vec::with_capacity(len7);
+                        for i in 0..len7 {
+                            let base = base7
+                                .add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                            let e7 = {
+                                let l4 = *base.add(0).cast::<*mut u8>();
+                                let l5 = *base
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len6 = l5;
+                                let bytes6 = _rt::Vec::from_raw_parts(
+                                    l4.cast(),
+                                    len6,
+                                    len6,
+                                );
+                                _rt::string_lift(bytes6)
+                            };
+                            result7.push(e7);
+                        }
+                        _rt::cabi_dealloc(
+                            base7,
+                            len7 * (2 * ::core::mem::size_of::<*const u8>()),
+                            ::core::mem::size_of::<*const u8>(),
+                        );
+                        let result8 = result7;
+                        result8
+                    }
+                }
+            }
+            impl Instance {
+                #[allow(unused_unsafe, clippy::all)]
+                /// Instantiate a compiled component with a specific cap set.
+                /// The adapter enforces that caps not in the granted set fail
+                /// at instantiate-time (not at first-use), so misconfiguration
+                /// surfaces early.
+                pub fn from_component(
+                    runtime: &Runtime,
+                    component: &Component,
+                    caps: &[Capability],
+                ) -> Result<Instance, Error> {
+                    unsafe {
+                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                        struct RetArea(
+                            [::core::mem::MaybeUninit<
+                                u8,
+                            >; 4 * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let mut ret_area = RetArea(
+                            [::core::mem::MaybeUninit::uninit(); 4
+                                * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let vec3 = caps;
+                        let len3 = vec3.len();
+                        let layout3 = _rt::alloc::Layout::from_size_align_unchecked(
+                            vec3.len() * (5 * ::core::mem::size_of::<*const u8>()),
+                            ::core::mem::size_of::<*const u8>(),
+                        );
+                        let result3 = if layout3.size() != 0 {
+                            let ptr = _rt::alloc::alloc(layout3).cast::<u8>();
+                            if ptr.is_null() {
+                                _rt::alloc::handle_alloc_error(layout3);
+                            }
+                            ptr
+                        } else {
+                            ::core::ptr::null_mut()
+                        };
+                        for (i, e) in vec3.into_iter().enumerate() {
+                            let base = result3
+                                .add(i * (5 * ::core::mem::size_of::<*const u8>()));
+                            {
+                                let super::super::super::tegmentum::runtime::types::Capability {
+                                    name: name0,
+                                    scope: scope0,
+                                } = e;
+                                let vec1 = name0;
+                                let ptr1 = vec1.as_ptr().cast::<u8>();
+                                let len1 = vec1.len();
+                                *base
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>() = len1;
+                                *base.add(0).cast::<*mut u8>() = ptr1.cast_mut();
+                                match scope0 {
+                                    Some(e) => {
+                                        *base
+                                            .add(2 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>() = (1i32) as u8;
+                                        let vec2 = e;
+                                        let ptr2 = vec2.as_ptr().cast::<u8>();
+                                        let len2 = vec2.len();
+                                        *base
+                                            .add(4 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<usize>() = len2;
+                                        *base
+                                            .add(3 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<*mut u8>() = ptr2.cast_mut();
+                                    }
+                                    None => {
+                                        *base
+                                            .add(2 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>() = (0i32) as u8;
+                                    }
+                                };
+                            }
+                        }
+                        let ptr4 = ret_area.0.as_mut_ptr().cast::<u8>();
+                        #[cfg(target_arch = "wasm32")]
+                        #[link(wasm_import_module = "tegmentum:runtime/control@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[static]instance.from-component"]
+                            fn wit_import5(
+                                _: i32,
+                                _: i32,
+                                _: *mut u8,
+                                _: usize,
+                                _: *mut u8,
+                            );
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unsafe extern "C" fn wit_import5(
+                            _: i32,
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                        ) {
+                            unreachable!()
+                        }
+                        unsafe {
+                            wit_import5(
+                                (runtime).handle() as i32,
+                                (component).handle() as i32,
+                                result3,
+                                len3,
+                                ptr4,
+                            )
+                        };
+                        let l6 = i32::from(*ptr4.add(0).cast::<u8>());
+                        let result12 = match l6 {
+                            0 => {
+                                let e = {
+                                    let l7 = *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<i32>();
+                                    unsafe { Instance::from_handle(l7 as u32) }
+                                };
+                                Ok(e)
+                            }
+                            1 => {
+                                let e = {
+                                    let l8 = *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    let len10 = l9;
+                                    let bytes10 = _rt::Vec::from_raw_parts(
+                                        l8.cast(),
+                                        len10,
+                                        len10,
+                                    );
+                                    let l11 = i32::from(
+                                        *ptr4
+                                            .add(3 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    super::super::super::tegmentum::runtime::types::Error {
+                                        message: _rt::string_lift(bytes10),
+                                        kind: super::super::super::tegmentum::runtime::types::ErrorKind::_lift(
+                                            l11 as u8,
+                                        ),
+                                    }
+                                };
+                                Err(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        };
+                        if layout3.size() != 0 {
+                            _rt::alloc::dealloc(result3.cast(), layout3);
+                        }
+                        result12
+                    }
+                }
+            }
+            impl Instance {
+                #[allow(unused_unsafe, clippy::all)]
+                /// Invoke a named export. Argument and result types are opaque
+                /// `value` — richer types are convention-encoded.
+                pub fn invoke(
+                    &self,
+                    export_name: &str,
+                    args: &[Value],
+                ) -> Result<_rt::Vec<Value>, Error> {
+                    unsafe {
+                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                        struct RetArea(
+                            [::core::mem::MaybeUninit<
+                                u8,
+                            >; 4 * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let mut ret_area = RetArea(
+                            [::core::mem::MaybeUninit::uninit(); 4
+                                * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let vec0 = export_name;
+                        let ptr0 = vec0.as_ptr().cast::<u8>();
+                        let len0 = vec0.len();
+                        let vec4 = args;
+                        let len4 = vec4.len();
+                        let layout4 = _rt::alloc::Layout::from_size_align_unchecked(
+                            vec4.len() * (8 + 2 * ::core::mem::size_of::<*const u8>()),
+                            8,
+                        );
+                        let result4 = if layout4.size() != 0 {
+                            let ptr = _rt::alloc::alloc(layout4).cast::<u8>();
+                            if ptr.is_null() {
+                                _rt::alloc::handle_alloc_error(layout4);
+                            }
+                            ptr
+                        } else {
+                            ::core::ptr::null_mut()
+                        };
+                        for (i, e) in vec4.into_iter().enumerate() {
+                            let base = result4
+                                .add(i * (8 + 2 * ::core::mem::size_of::<*const u8>()));
+                            {
+                                use super::super::super::tegmentum::runtime::types::Value as V3;
+                                match e {
+                                    V3::VI32(e) => {
+                                        *base.add(0).cast::<u8>() = (0i32) as u8;
+                                        *base.add(8).cast::<i32>() = _rt::as_i32(e);
+                                    }
+                                    V3::VI64(e) => {
+                                        *base.add(0).cast::<u8>() = (1i32) as u8;
+                                        *base.add(8).cast::<i64>() = _rt::as_i64(e);
+                                    }
+                                    V3::VF32(e) => {
+                                        *base.add(0).cast::<u8>() = (2i32) as u8;
+                                        *base.add(8).cast::<f32>() = _rt::as_f32(e);
+                                    }
+                                    V3::VF64(e) => {
+                                        *base.add(0).cast::<u8>() = (3i32) as u8;
+                                        *base.add(8).cast::<f64>() = _rt::as_f64(e);
+                                    }
+                                    V3::VString(e) => {
+                                        *base.add(0).cast::<u8>() = (4i32) as u8;
+                                        let vec1 = e;
+                                        let ptr1 = vec1.as_ptr().cast::<u8>();
+                                        let len1 = vec1.len();
+                                        *base
+                                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<usize>() = len1;
+                                        *base.add(8).cast::<*mut u8>() = ptr1.cast_mut();
+                                    }
+                                    V3::VBytes(e) => {
+                                        *base.add(0).cast::<u8>() = (5i32) as u8;
+                                        let vec2 = e;
+                                        let ptr2 = vec2.as_ptr().cast::<u8>();
+                                        let len2 = vec2.len();
+                                        *base
+                                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<usize>() = len2;
+                                        *base.add(8).cast::<*mut u8>() = ptr2.cast_mut();
+                                    }
+                                    V3::VNull => {
+                                        *base.add(0).cast::<u8>() = (6i32) as u8;
+                                    }
+                                }
+                            }
+                        }
+                        let ptr5 = ret_area.0.as_mut_ptr().cast::<u8>();
+                        #[cfg(target_arch = "wasm32")]
+                        #[link(wasm_import_module = "tegmentum:runtime/control@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[method]instance.invoke"]
+                            fn wit_import6(
+                                _: i32,
+                                _: *mut u8,
+                                _: usize,
+                                _: *mut u8,
+                                _: usize,
+                                _: *mut u8,
+                            );
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unsafe extern "C" fn wit_import6(
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                        ) {
+                            unreachable!()
+                        }
+                        unsafe {
+                            wit_import6(
+                                (self).handle() as i32,
+                                ptr0.cast_mut(),
+                                len0,
+                                result4,
+                                len4,
+                                ptr5,
+                            )
+                        };
+                        let l7 = i32::from(*ptr5.add(0).cast::<u8>());
+                        let result27 = match l7 {
+                            0 => {
+                                let e = {
+                                    let l8 = *ptr5
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *ptr5
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    let base22 = l8;
+                                    let len22 = l9;
+                                    let mut result22 = _rt::Vec::with_capacity(len22);
+                                    for i in 0..len22 {
+                                        let base = base22
+                                            .add(i * (8 + 2 * ::core::mem::size_of::<*const u8>()));
+                                        let e22 = {
+                                            let l10 = i32::from(*base.add(0).cast::<u8>());
+                                            use super::super::super::tegmentum::runtime::types::Value as V21;
+                                            let v21 = match l10 {
+                                                0 => {
+                                                    let e21 = {
+                                                        let l11 = *base.add(8).cast::<i32>();
+                                                        l11
+                                                    };
+                                                    V21::VI32(e21)
+                                                }
+                                                1 => {
+                                                    let e21 = {
+                                                        let l12 = *base.add(8).cast::<i64>();
+                                                        l12
+                                                    };
+                                                    V21::VI64(e21)
+                                                }
+                                                2 => {
+                                                    let e21 = {
+                                                        let l13 = *base.add(8).cast::<f32>();
+                                                        l13
+                                                    };
+                                                    V21::VF32(e21)
+                                                }
+                                                3 => {
+                                                    let e21 = {
+                                                        let l14 = *base.add(8).cast::<f64>();
+                                                        l14
+                                                    };
+                                                    V21::VF64(e21)
+                                                }
+                                                4 => {
+                                                    let e21 = {
+                                                        let l15 = *base.add(8).cast::<*mut u8>();
+                                                        let l16 = *base
+                                                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                                            .cast::<usize>();
+                                                        let len17 = l16;
+                                                        let bytes17 = _rt::Vec::from_raw_parts(
+                                                            l15.cast(),
+                                                            len17,
+                                                            len17,
+                                                        );
+                                                        _rt::string_lift(bytes17)
+                                                    };
+                                                    V21::VString(e21)
+                                                }
+                                                5 => {
+                                                    let e21 = {
+                                                        let l18 = *base.add(8).cast::<*mut u8>();
+                                                        let l19 = *base
+                                                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                                            .cast::<usize>();
+                                                        let len20 = l19;
+                                                        _rt::Vec::from_raw_parts(l18.cast(), len20, len20)
+                                                    };
+                                                    V21::VBytes(e21)
+                                                }
+                                                n => {
+                                                    debug_assert_eq!(n, 6, "invalid enum discriminant");
+                                                    V21::VNull
+                                                }
+                                            };
+                                            v21
+                                        };
+                                        result22.push(e22);
+                                    }
+                                    _rt::cabi_dealloc(
+                                        base22,
+                                        len22 * (8 + 2 * ::core::mem::size_of::<*const u8>()),
+                                        8,
+                                    );
+                                    result22
+                                };
+                                Ok(e)
+                            }
+                            1 => {
+                                let e = {
+                                    let l23 = *ptr5
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l24 = *ptr5
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    let len25 = l24;
+                                    let bytes25 = _rt::Vec::from_raw_parts(
+                                        l23.cast(),
+                                        len25,
+                                        len25,
+                                    );
+                                    let l26 = i32::from(
+                                        *ptr5
+                                            .add(3 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    super::super::super::tegmentum::runtime::types::Error {
+                                        message: _rt::string_lift(bytes25),
+                                        kind: super::super::super::tegmentum::runtime::types::ErrorKind::_lift(
+                                            l26 as u8,
+                                        ),
+                                    }
+                                };
+                                Err(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        };
+                        if layout4.size() != 0 {
+                            _rt::alloc::dealloc(result4.cast(), layout4);
+                        }
+                        result27
+                    }
                 }
             }
         }
@@ -2020,28 +2549,6 @@ mod _rt {
     #![allow(dead_code, clippy::all)]
     pub use alloc_crate::string::String;
     pub use alloc_crate::vec::Vec;
-    pub use alloc_crate::alloc;
-    pub unsafe fn string_lift(bytes: Vec<u8>) -> String {
-        if cfg!(debug_assertions) {
-            String::from_utf8(bytes).unwrap()
-        } else {
-            String::from_utf8_unchecked(bytes)
-        }
-    }
-    pub unsafe fn invalid_enum_discriminant<T>() -> T {
-        if cfg!(debug_assertions) {
-            panic!("invalid enum discriminant")
-        } else {
-            unsafe { core::hint::unreachable_unchecked() }
-        }
-    }
-    pub unsafe fn cabi_dealloc(ptr: *mut u8, size: usize, align: usize) {
-        if size == 0 {
-            return;
-        }
-        let layout = alloc::Layout::from_size_align_unchecked(size, align);
-        alloc::dealloc(ptr, layout);
-    }
     use core::fmt;
     use core::marker;
     use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -2116,6 +2623,144 @@ mod _rt {
             }
         }
     }
+    pub fn as_i64<T: AsI64>(t: T) -> i64 {
+        t.as_i64()
+    }
+    pub trait AsI64 {
+        fn as_i64(self) -> i64;
+    }
+    impl<'a, T: Copy + AsI64> AsI64 for &'a T {
+        fn as_i64(self) -> i64 {
+            (*self).as_i64()
+        }
+    }
+    impl AsI64 for i64 {
+        #[inline]
+        fn as_i64(self) -> i64 {
+            self as i64
+        }
+    }
+    impl AsI64 for u64 {
+        #[inline]
+        fn as_i64(self) -> i64 {
+            self as i64
+        }
+    }
+    pub unsafe fn string_lift(bytes: Vec<u8>) -> String {
+        if cfg!(debug_assertions) {
+            String::from_utf8(bytes).unwrap()
+        } else {
+            String::from_utf8_unchecked(bytes)
+        }
+    }
+    pub unsafe fn invalid_enum_discriminant<T>() -> T {
+        if cfg!(debug_assertions) {
+            panic!("invalid enum discriminant")
+        } else {
+            unsafe { core::hint::unreachable_unchecked() }
+        }
+    }
+    pub unsafe fn cabi_dealloc(ptr: *mut u8, size: usize, align: usize) {
+        if size == 0 {
+            return;
+        }
+        let layout = alloc::Layout::from_size_align_unchecked(size, align);
+        alloc::dealloc(ptr, layout);
+    }
+    pub use alloc_crate::alloc;
+    pub fn as_i32<T: AsI32>(t: T) -> i32 {
+        t.as_i32()
+    }
+    pub trait AsI32 {
+        fn as_i32(self) -> i32;
+    }
+    impl<'a, T: Copy + AsI32> AsI32 for &'a T {
+        fn as_i32(self) -> i32 {
+            (*self).as_i32()
+        }
+    }
+    impl AsI32 for i32 {
+        #[inline]
+        fn as_i32(self) -> i32 {
+            self as i32
+        }
+    }
+    impl AsI32 for u32 {
+        #[inline]
+        fn as_i32(self) -> i32 {
+            self as i32
+        }
+    }
+    impl AsI32 for i16 {
+        #[inline]
+        fn as_i32(self) -> i32 {
+            self as i32
+        }
+    }
+    impl AsI32 for u16 {
+        #[inline]
+        fn as_i32(self) -> i32 {
+            self as i32
+        }
+    }
+    impl AsI32 for i8 {
+        #[inline]
+        fn as_i32(self) -> i32 {
+            self as i32
+        }
+    }
+    impl AsI32 for u8 {
+        #[inline]
+        fn as_i32(self) -> i32 {
+            self as i32
+        }
+    }
+    impl AsI32 for char {
+        #[inline]
+        fn as_i32(self) -> i32 {
+            self as i32
+        }
+    }
+    impl AsI32 for usize {
+        #[inline]
+        fn as_i32(self) -> i32 {
+            self as i32
+        }
+    }
+    pub fn as_f32<T: AsF32>(t: T) -> f32 {
+        t.as_f32()
+    }
+    pub trait AsF32 {
+        fn as_f32(self) -> f32;
+    }
+    impl<'a, T: Copy + AsF32> AsF32 for &'a T {
+        fn as_f32(self) -> f32 {
+            (*self).as_f32()
+        }
+    }
+    impl AsF32 for f32 {
+        #[inline]
+        fn as_f32(self) -> f32 {
+            self as f32
+        }
+    }
+    pub fn as_f64<T: AsF64>(t: T) -> f64 {
+        t.as_f64()
+    }
+    pub trait AsF64 {
+        fn as_f64(self) -> f64;
+    }
+    impl<'a, T: Copy + AsF64> AsF64 for &'a T {
+        fn as_f64(self) -> f64 {
+            (*self).as_f64()
+        }
+    }
+    impl AsF64 for f64 {
+        #[inline]
+        fn as_f64(self) -> f64 {
+            self as f64
+        }
+    }
     pub use alloc_crate::boxed::Box;
     #[cfg(target_arch = "wasm32")]
     pub fn run_ctors_once() {
@@ -2159,53 +2804,61 @@ pub(crate) use __export_adapter_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2206] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xa0\x10\x01A\x02\x01\
-A\x0f\x01B\x0d\x01p}\x01q\x07\x05v-i32\x01z\0\x05v-i64\x01x\0\x05v-f32\x01v\0\x05\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2557] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xff\x12\x01A\x02\x01\
+A\x10\x01B\x0d\x01p}\x01q\x07\x05v-i32\x01z\0\x05v-i64\x01x\0\x05v-f32\x01v\0\x05\
 v-f64\x01u\0\x08v-string\x01s\0\x07v-bytes\x01\0\0\x06v-null\0\0\x04\0\x05value\x03\
 \0\x01\x01ks\x01r\x02\x04names\x05scope\x03\x04\0\x0acapability\x03\0\x04\x01kw\x01\
 r\x02\x10max-memory-bytes\x06\x0ccycle-budget\x06\x04\0\x0fresource-limits\x03\0\
 \x07\x01m\x06\x09not-found\x0ealready-exists\x11permission-denied\x12resource-ex\
 hausted\x10invalid-argument\x08internal\x04\0\x0aerror-kind\x03\0\x09\x01r\x02\x07\
 messages\x04kind\x0a\x04\0\x05error\x03\0\x0b\x03\0\x1dtegmentum:runtime/types@0\
-.1.0\x05\0\x02\x03\0\0\x0acapability\x02\x03\0\0\x05value\x02\x03\0\0\x05error\x01\
-B\x0b\x02\x03\x02\x01\x01\x04\0\x0acapability\x03\0\0\x02\x03\x02\x01\x02\x04\0\x05\
-value\x03\0\x02\x02\x03\x02\x01\x03\x04\0\x05error\x03\0\x04\x01p}\x01p\x01\x01j\
-\x01\x03\x01\x05\x01@\x02\x0fcomponent-bytes\x06\x04caps\x07\0\x08\x04\0\x04exec\
-\x01\x09\x03\0\x1btegmentum:runtime/run@0.1.0\x05\x04\x01B\x0c\x01r\x04\x04names\
-\x04roles\x06digests\x04sizew\x04\0\x13artifact-descriptor\x03\0\0\x01p\x01\x01@\
-\0\0\x02\x04\0\x0elist-artifacts\x01\x03\x01p}\x01j\x01\x04\x01s\x01@\x01\x04nam\
-es\0\x05\x04\0\x0cget-artifact\x01\x06\x01ps\x01@\0\0\x07\x04\0\x04args\x01\x08\x03\
-\0\x1ehost:bootstrap/bootstrap@0.1.0\x05\x05\x01B\x20\x01p}\x04\0\x06digest\x03\0\
-\0\x01s\x04\0\x0csecret-token\x03\0\x02\x01s\x04\0\x09tenant-id\x03\0\x04\x01s\x04\
-\0\x0ccomponent-id\x03\0\x06\x01q\x1b\x13plan-invalid-schema\0\0\x11plan-invalid\
--cbor\0\0\x12plan-missing-field\0\0\x12plan-invalid-graph\0\0\x13plan-cycle-dete\
-cted\0\0\x11emit-missing-blob\0\0\x13emit-invalid-digest\0\0\x17emit-composition\
--failed\0\0\x0femit-link-error\0\0\x09exec-trap\0\0\x0cexec-timeout\0\0\x17exec-\
-resource-exhausted\0\0\x16exec-capability-denied\0\0\x13exec-missing-export\0\0\x0e\
-blob-not-found\0\0\x14blob-digest-mismatch\0\0\x0dblob-io-error\0\0\x19trust-ver\
-ification-failed\0\0\x17trust-signature-invalid\0\0\x19trust-certificate-expired\
-\0\0\x16trust-untrusted-source\0\0\x10secret-not-found\0\0\x14secret-access-deni\
-ed\0\0\x14secret-backend-error\0\0\x0dinvalid-input\0\0\x0einternal-error\0\0\x0f\
-not-implemented\0\0\x04\0\x0aerror-code\x03\0\x08\x01ks\x01r\x03\x04code\x09\x07\
-messages\x07context\x0a\x04\0\x05error\x03\0\x0b\x01m\x04\x05trace\x04info\x04wa\
-rn\x05error\x04\0\x0bevent-level\x03\0\x0d\x01r\x04\x05level\x0e\x09timestampw\x07\
-messages\x07context\x0a\x04\0\x05event\x03\0\x0f\x01kw\x01r\x03\x06cpu-ms\x11\x0c\
-memory-bytes\x11\x06io-ops\x11\x04\0\x0fresource-limits\x03\0\x12\x01m\x02\x08re\
-quired\x08optional\x04\0\x10capability-level\x03\0\x14\x01r\x02\x04names\x05leve\
-l\x15\x04\0\x0acapability\x03\0\x16\x01m\x02\x06static\x07runtime\x04\0\x0clinka\
-ge-mode\x03\0\x18\x01m\x03\x06strict\x05audit\x07relaxed\x04\0\x10determinism-mo\
-de\x03\0\x1a\x01p\x17\x01k\x05\x01r\x04\x0bdeterminism\x1b\x0ccapabilities\x1c\x06\
-tenant\x1d\x06limits\x13\x04\0\x06policy\x03\0\x1e\x03\0\x17sys:compose/types@1.\
-0.0\x05\x06\x02\x03\0\x03\x05error\x02\x03\0\x03\x06digest\x01B\x10\x02\x03\x02\x01\
-\x07\x04\0\x05error\x03\0\0\x02\x03\x02\x01\x08\x04\0\x06digest\x03\0\x02\x04\0\x08\
-instance\x03\x01\x01h\x04\x01p}\x01j\x01\x06\x01\x01\x01@\x03\x04self\x05\x06met\
-hods\x07payload\x06\0\x07\x04\0\x17[method]instance.invoke\x01\x08\x01i\x04\x01j\
-\x01\x09\x01\x01\x01@\x01\x01d\x03\0\x0a\x04\0\x11resolve-by-digest\x01\x0b\x01@\
-\x01\x02ids\0\x0a\x04\0\x0dresolve-by-id\x01\x0c\x04\0\x1ccompose:dynlink/linker\
-@0.1.0\x05\x09\x04\0\x1fadapter:compose-dynlink/adapter\x04\0\x0b\x0d\x01\0\x07a\
-dapter\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227\
-.1\x10wit-bindgen-rust\x060.41.0";
+.1.0\x05\0\x02\x03\0\0\x05value\x02\x03\0\0\x0acapability\x02\x03\0\0\x0fresourc\
+e-limits\x02\x03\0\0\x05error\x01B\"\x02\x03\x02\x01\x01\x04\0\x05value\x03\0\0\x02\
+\x03\x02\x01\x02\x04\0\x0acapability\x03\0\x02\x02\x03\x02\x01\x03\x04\0\x0freso\
+urce-limits\x03\0\x04\x02\x03\x02\x01\x04\x04\0\x05error\x03\0\x06\x04\0\x07runt\
+ime\x03\x01\x04\0\x09component\x03\x01\x04\0\x08instance\x03\x01\x01i\x08\x01@\x01\
+\x06limits\x05\0\x0b\x04\0\x14[constructor]runtime\x01\x0c\x01h\x08\x01p}\x01i\x09\
+\x01j\x01\x0f\x01\x07\x01@\x02\x07runtime\x0d\x05bytes\x0e\0\x10\x04\0\x1c[stati\
+c]component.from-bytes\x01\x11\x01h\x09\x01ps\x01@\x01\x04self\x12\0\x13\x04\0\x1e\
+[method]component.export-names\x01\x14\x01p\x03\x01i\x0a\x01j\x01\x16\x01\x07\x01\
+@\x03\x07runtime\x0d\x09component\x12\x04caps\x15\0\x17\x04\0\x1f[static]instanc\
+e.from-component\x01\x18\x01h\x0a\x01p\x01\x01j\x01\x1a\x01\x07\x01@\x03\x04self\
+\x19\x0bexport-names\x04args\x1a\0\x1b\x04\0\x17[method]instance.invoke\x01\x1c\x03\
+\0\x1ftegmentum:runtime/control@0.1.0\x05\x05\x01B\x0c\x01r\x04\x04names\x04role\
+s\x06digests\x04sizew\x04\0\x13artifact-descriptor\x03\0\0\x01p\x01\x01@\0\0\x02\
+\x04\0\x0elist-artifacts\x01\x03\x01p}\x01j\x01\x04\x01s\x01@\x01\x04names\0\x05\
+\x04\0\x0cget-artifact\x01\x06\x01ps\x01@\0\0\x07\x04\0\x04args\x01\x08\x03\0\x1e\
+host:bootstrap/bootstrap@0.1.0\x05\x06\x01B\x20\x01p}\x04\0\x06digest\x03\0\0\x01\
+s\x04\0\x0csecret-token\x03\0\x02\x01s\x04\0\x09tenant-id\x03\0\x04\x01s\x04\0\x0c\
+component-id\x03\0\x06\x01q\x1b\x13plan-invalid-schema\0\0\x11plan-invalid-cbor\0\
+\0\x12plan-missing-field\0\0\x12plan-invalid-graph\0\0\x13plan-cycle-detected\0\0\
+\x11emit-missing-blob\0\0\x13emit-invalid-digest\0\0\x17emit-composition-failed\0\
+\0\x0femit-link-error\0\0\x09exec-trap\0\0\x0cexec-timeout\0\0\x17exec-resource-\
+exhausted\0\0\x16exec-capability-denied\0\0\x13exec-missing-export\0\0\x0eblob-n\
+ot-found\0\0\x14blob-digest-mismatch\0\0\x0dblob-io-error\0\0\x19trust-verificat\
+ion-failed\0\0\x17trust-signature-invalid\0\0\x19trust-certificate-expired\0\0\x16\
+trust-untrusted-source\0\0\x10secret-not-found\0\0\x14secret-access-denied\0\0\x14\
+secret-backend-error\0\0\x0dinvalid-input\0\0\x0einternal-error\0\0\x0fnot-imple\
+mented\0\0\x04\0\x0aerror-code\x03\0\x08\x01ks\x01r\x03\x04code\x09\x07messages\x07\
+context\x0a\x04\0\x05error\x03\0\x0b\x01m\x04\x05trace\x04info\x04warn\x05error\x04\
+\0\x0bevent-level\x03\0\x0d\x01r\x04\x05level\x0e\x09timestampw\x07messages\x07c\
+ontext\x0a\x04\0\x05event\x03\0\x0f\x01kw\x01r\x03\x06cpu-ms\x11\x0cmemory-bytes\
+\x11\x06io-ops\x11\x04\0\x0fresource-limits\x03\0\x12\x01m\x02\x08required\x08op\
+tional\x04\0\x10capability-level\x03\0\x14\x01r\x02\x04names\x05level\x15\x04\0\x0a\
+capability\x03\0\x16\x01m\x02\x06static\x07runtime\x04\0\x0clinkage-mode\x03\0\x18\
+\x01m\x03\x06strict\x05audit\x07relaxed\x04\0\x10determinism-mode\x03\0\x1a\x01p\
+\x17\x01k\x05\x01r\x04\x0bdeterminism\x1b\x0ccapabilities\x1c\x06tenant\x1d\x06l\
+imits\x13\x04\0\x06policy\x03\0\x1e\x03\0\x17sys:compose/types@1.0.0\x05\x07\x02\
+\x03\0\x03\x05error\x02\x03\0\x03\x06digest\x01B\x10\x02\x03\x02\x01\x08\x04\0\x05\
+error\x03\0\0\x02\x03\x02\x01\x09\x04\0\x06digest\x03\0\x02\x04\0\x08instance\x03\
+\x01\x01h\x04\x01p}\x01j\x01\x06\x01\x01\x01@\x03\x04self\x05\x06methods\x07payl\
+oad\x06\0\x07\x04\0\x17[method]instance.invoke\x01\x08\x01i\x04\x01j\x01\x09\x01\
+\x01\x01@\x01\x01d\x03\0\x0a\x04\0\x11resolve-by-digest\x01\x0b\x01@\x01\x02ids\0\
+\x0a\x04\0\x0dresolve-by-id\x01\x0c\x04\0\x1ccompose:dynlink/linker@0.1.0\x05\x0a\
+\x04\0\x1fadapter:compose-dynlink/adapter\x04\0\x0b\x0d\x01\0\x07adapter\x03\0\0\
+\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bind\
+gen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

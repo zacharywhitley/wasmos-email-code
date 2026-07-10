@@ -1,24 +1,18 @@
 package guest:nested-endpoint-provider;
 
-/// A minimal provider component for the compose-dynlink demo.
+/// Provider component for the compose-dynlink demo.
 ///
-/// Exports a top-level `run: func() -> list<u8>` returning a fixed
-/// byte response.
+/// Exports a top-level `handle: func(method: string, payload: list<u8>)
+/// -> list<u8>` shaped the same way as `compose:dynlink/endpoint.handle`.
+/// The provider echoes back `<method>:<payload>` bytes so the caller
+/// can verify the method + payload made it through the whole chain
+/// (control-plane guest → compose-dynlink-adapter → tegmentum:runtime/
+/// control.instance.invoke → adapter-wasmtime → wasmtime → this
+/// provider).
 ///
-/// ## Why `run` instead of `handle`
-///
-/// The natural shape would be `handle: func(method: string,
-/// payload: list<u8>) -> list<u8>` matching
-/// `compose:dynlink/endpoint.handle`. The compose-dynlink-adapter
-/// forwards through `tegmentum:runtime/run.exec` in MVP (see that
-/// crate's src/lib.rs for why the `control` path is unavailable
-/// today), which only looks up the standard `"run"` entry point
-/// and passes no arguments. So this provider carries a canned
-/// response and ignores the method/payload the linker caller sends.
-///
-/// A future revision, once the `tegmentum:runtime/control` invoke
-/// bug in `adapter-wasmtime` is fixed, would export `handle` with
-/// the full signature and echo `method:payload` bytes back.
+/// This is a REAL byte-forwarding round-trip, not a canned response.
+/// It relies on the fix to adapter-wasmtime's InstanceRes store
+/// ownership that landed after the original agent-built demo.
 world nested-endpoint-provider {
-    export run: func() -> list<u8>;
+    export handle: func(method: string, payload: list<u8>) -> list<u8>;
 }

@@ -1,14 +1,15 @@
-//! WASM adapter — implements `compose:dynlink/linker` on top of the
-//! portable `tegmentum:runtime/run` (one-shot exec) frontend + the
-//! `host:bootstrap` artifact surface.
+//! WASM adapter — implements `compose:dynlink/linker` on top of
+//! `tegmentum:runtime/control` (rich management with long-lived
+//! resources) + the `host:bootstrap` artifact surface.
 //!
 //! See wit/world.wit for the composition topology.
 //!
-//! ## Scope (MVP shape-proof)
+//! ## Scope (MVP)
 //!
 //! Enough surface to demonstrate that the portable `tegmentum:runtime`
-//! frontend can host the WCO `compose:dynlink/linker` contract. NOT
-//! enough surface to gate anything in production:
+//! frontend can host the WCO `compose:dynlink/linker` contract with
+//! full byte-forwarding round-trip. NOT enough surface to gate anything
+//! in production:
 //!
 //! - No trust / signature verification.
 //! - No registry lookup for `resolve-by-id`. MVP treats an id as a
@@ -16,40 +17,23 @@
 //! - No trust-store or policy check on the resolved component.
 //! - No memory / fuel limits.
 //!
-//! ## Why `tegmentum:runtime/run` instead of `.../control`
+//! ## Byte-forwarding pattern
 //!
-//! The portable frontend has two invocation surfaces:
+//! `compose:dynlink/linker.invoke(method, payload)` translates to
+//! `tegmentum:runtime/control.Instance::invoke("handle",
+//! [VString(method), VBytes(payload)])`. The provider's `handle` export
+//! receives the two values, does its work, and returns bytes; the
+//! adapter extracts the bytes and hands them back to the linker
+//! caller. Full round-trip, no canned responses.
 //!
-//! * `control` — long-lived runtime + component + instance resources,
-//!   with `Instance::invoke(export-name, args) -> list<value>`. The
-//!   naturally-shaped path for `compose:dynlink/linker.invoke`.
-//! * `run` — one-shot compile + instantiate + invoke-standard-entry.
-//!   Everything happens in one host call; no resources persist.
+//! The provider is expected to export a top-level `handle: func(method:
+//! string, payload: list<u8>) -> list<u8>` (or `-> result<list<u8>,
+//! ...>` — this adapter accepts either the direct list return or a
+//! v-null-on-error convention).
 //!
-//! `control` is what we'd LIKE to use — it forwards `method` and
-//! `payload` through to the provider's `handle` export. But the
-//! `adapter-wasmtime` implementation of `control.Instance` has a
-//! latent store-mismatch: `from_component` instantiates against the
-//! caller's Runtime store, then stashes a FRESH Runtime for later
-//! `invoke` calls, which then hit wasmtime's "object used with the
-//! wrong store" assertion. The compose-dynlink demo is the first
-//! caller to exercise both `from_component` and `invoke` on the same
-//! instance handle, so it's the first to hit the bug.
-//!
-//! Rather than modify `adapter-wasmtime` (out of scope), this MVP
-//! pivots to `run.exec`, which is the well-trodden path
-//! (`guest-demo-portable-run` uses it). Trade-off: `run.exec` looks
-//! up the standard entry points (`"run"`, `wasi:cli/run@0.2.x#run`)
-//! and takes no arguments — so `method` and `payload` bytes cannot
-//! reach the provider. The provider's `run` export must return a
-//! canned `Value::VBytes(...)` response.
-//!
-//! This is a WEAKER proof than the ideal — it demonstrates the
-//! full composition chain works end-to-end, but it does not yet
-//! prove the byte-in/byte-out RPC forwarding. Fixing the
-//! `adapter-wasmtime` store-mismatch would let this adapter switch
-//! back to `control.Instance.invoke("handle", [VString(method),
-//! VBytes(payload)])` and complete the proof; that's post-MVP work.
+//! The adapter uses `resource-limits::default()` for the runtime it
+//! creates per resolution. A production version would take limits from
+//! the caller's request or a policy source.
 
 #[allow(warnings)]
 mod bindings;
@@ -58,7 +42,7 @@ use bindings::exports::compose::dynlink::linker as export_linker;
 use bindings::exports::compose::dynlink::linker::{Guest as LinkerGuest, GuestInstance};
 use bindings::host::bootstrap::bootstrap as host_bootstrap;
 use bindings::sys::compose::types::{Digest, Error, ErrorCode};
-use bindings::tegmentum::runtime::run as rt_run;
+use bindings::tegmentum::runtime::control as rt_control;
 use bindings::tegmentum::runtime::types as rt_types;
 
 // -----------------------------------------------------------------------------
@@ -104,36 +88,50 @@ fn digest_to_bootstrap_name(d: &Digest) -> String {
 // Instance resource
 // -----------------------------------------------------------------------------
 
-/// A resolved provider component. Because we use `run.exec`
-/// (one-shot semantics), we don't hold a live runtime/component/
-/// instance — just the raw component bytes. Every `invoke` call
-/// re-compiles + re-instantiates via `run.exec`. Wasteful, but
-/// avoids the store-mismatch bug in `adapter-wasmtime`'s
-/// `control.Instance` path.
+/// A resolved provider component with a live tegmentum:runtime
+/// instance backing it. Constructed by resolve-by-{digest,id}; the
+/// runtime + component + instance live for the resource's lifetime.
 pub struct DynlinkInstance {
-    bytes: Vec<u8>,
+    // Order matters for drop: instance depends on component depends on
+    // runtime. Store the deepest handle at the top so it drops last.
+    #[allow(dead_code)]
+    runtime: rt_control::Runtime,
+    #[allow(dead_code)]
+    component: rt_control::Component,
+    instance: rt_control::Instance,
 }
 
 impl GuestInstance for DynlinkInstance {
     fn invoke(
         &self,
-        _method: String,
-        _payload: Vec<u8>,
+        method: String,
+        payload: Vec<u8>,
     ) -> Result<Vec<u8>, Error> {
-        // MVP: `run.exec` takes no arguments — method and payload are
-        // dropped. Provider's `run` export must self-produce whatever
-        // bytes it wants to return. See module-level doc.
-        let value = rt_run::exec(&self.bytes, &[])
-            .map_err(|e| map_tegmentum_err("run.exec on provider", e))?;
+        // Full byte-forwarding: invoke the provider's `handle` export
+        // with the method + payload the linker caller sent us.
+        let args = vec![
+            rt_types::Value::VString(method),
+            rt_types::Value::VBytes(payload),
+        ];
+        let results = self
+            .instance
+            .invoke("handle", &args)
+            .map_err(|e| map_tegmentum_err("provider.handle", e))?;
 
-        match value {
-            rt_types::Value::VBytes(bs) => Ok(bs),
-            other => Err(compose_err(
+        // Extract the single bytes result. Provider convention: return
+        // a v-bytes value directly.
+        match results.into_iter().next() {
+            Some(rt_types::Value::VBytes(bs)) => Ok(bs),
+            Some(other) => Err(compose_err(
                 ErrorCode::InvalidInput,
                 format!(
-                    "provider `run` returned non-bytes value: {}",
+                    "provider `handle` returned non-bytes value: {}",
                     describe_value(&other),
                 ),
+            )),
+            None => Err(compose_err(
+                ErrorCode::InvalidInput,
+                "provider `handle` returned no values",
             )),
         }
     }
@@ -166,13 +164,15 @@ impl LinkerGuest for Component {
     }
 
     fn resolve_by_id(id: String) -> Result<export_linker::Instance, Error> {
-        // Registry lookup is deferred. Treat id as bootstrap name.
+        // Registry lookup deferred — treat id as bootstrap artifact name.
         resolve_by_bootstrap_name(&id)
     }
 }
 
-/// Shared body: name -> bytes via host:bootstrap. We just stash the
-/// bytes; actual runtime work happens per-invoke.
+/// Shared body: bootstrap.get-artifact → compile → instantiate →
+/// stash all three handles on the DynlinkInstance resource. All the
+/// tegmentum resources live until the compose-dynlink instance is
+/// dropped.
 fn resolve_by_bootstrap_name(name: &str) -> Result<export_linker::Instance, Error> {
     let bytes = host_bootstrap::get_artifact(name).map_err(|msg| {
         compose_err(
@@ -180,7 +180,23 @@ fn resolve_by_bootstrap_name(name: &str) -> Result<export_linker::Instance, Erro
             format!("bootstrap.get-artifact({name:?}): {msg}"),
         )
     })?;
-    Ok(export_linker::Instance::new(DynlinkInstance { bytes }))
+
+    let runtime = rt_control::Runtime::new(rt_types::ResourceLimits {
+        max_memory_bytes: None,
+        cycle_budget: None,
+    });
+    let component = rt_control::Component::from_bytes(&runtime, &bytes)
+        .map_err(|e| map_tegmentum_err("Component::from_bytes", e))?;
+    // MVP: no cap translation. Real deployments would translate the
+    // compose-dynlink caller's grants into tegmentum caps here.
+    let instance = rt_control::Instance::from_component(&runtime, &component, &[])
+        .map_err(|e| map_tegmentum_err("Instance::from_component", e))?;
+
+    Ok(export_linker::Instance::new(DynlinkInstance {
+        runtime,
+        component,
+        instance,
+    }))
 }
 
 bindings::export!(Component with_types_in bindings);
