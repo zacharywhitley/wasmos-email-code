@@ -1,0 +1,58 @@
+{
+    "name": "compose-dynlink-with-composition",
+    "entry": {
+        "digest": "blake3:7353b0d52cccac464c4dc412f045d74b0403cf02214c1bd1bed6a4d078c8fd3e",
+        "name": "composed-final",
+        "satisfies": "wasi:cli/run — result of two wac plug steps"
+    },
+    "components": [
+        {
+            "digest": "blake3:650474db657c440c3fc2d65299eea3abacc9bf25ccab5642a33551509ea426ed",
+            "name": "adapter-wasmtime",
+            "satisfies": "tegmentum:runtime (from host:wasmtime)",
+            "path": "../target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm"
+        },
+        {
+            "digest": "blake3:20b708ece7d07139a4091f1caa7495d51d845693e85c2d7dc23ac0ef777a39c3",
+            "name": "compose-dynlink-adapter",
+            "satisfies": "compose:dynlink/linker (from tegmentum:runtime + host:bootstrap)",
+            "path": "../target/wasm32-unknown-unknown/release/compose_dynlink_adapter.wasm"
+        },
+        {
+            "digest": "blake3:9111ba0263ac04b778d96e940251a616a5315efe1c723eead8529564c65179ac",
+            "name": "guest-demo-compose-dynlink",
+            "satisfies": "consumer of compose:dynlink/linker",
+            "path": "../target/wasm32-unknown-unknown/release/guest_demo_compose_dynlink.wasm"
+        }
+    ],
+    "composition": [
+        {
+            "plug": {
+                "plug-digest": "blake3:20b708ece7d07139a4091f1caa7495d51d845693e85c2d7dc23ac0ef777a39c3",
+                "socket-digest": "blake3:9111ba0263ac04b778d96e940251a616a5315efe1c723eead8529564c65179ac",
+                "output-digest": "blake3:a976823c3723a74637e347b18909026f70e218847068c42687f39fcac66ad3cf"
+            }
+        },
+        {
+            "plug": {
+                "plug-digest": "blake3:650474db657c440c3fc2d65299eea3abacc9bf25ccab5642a33551509ea426ed",
+                "socket-digest": "blake3:a976823c3723a74637e347b18909026f70e218847068c42687f39fcac66ad3cf",
+                "output-digest": "blake3:7353b0d52cccac464c4dc412f045d74b0403cf02214c1bd1bed6a4d078c8fd3e"
+            }
+        }
+    ],
+    "workloads": [
+        {
+            "digest": "blake3:3917608f07049db31b3402459705ee6b8480897fba252a9ad5e89333619d7bb0",
+            "artifact-name": "nested",
+            "path": "../target/wasm32-unknown-unknown/release/guest_nested_endpoint_provider.wasm"
+        }
+    ],
+    "caps-granted": [
+        {"name": "component"}
+    ],
+    "metadata": [
+        ["demo", "phase-19"],
+        ["shape", "manifest declares raw components + composition steps; CLI runs wac plug to produce entry"]
+    ]
+}
