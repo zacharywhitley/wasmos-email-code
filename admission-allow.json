@@ -1,0 +1,34 @@
+{
+    "name": "admission-allow-demo",
+    "entry": {
+        "digest": "blake3:082b991655dfda956d6fac7836c449f4ca2a6d6318ecc1196eeea685e55b7479",
+        "name": "portable-run-composed",
+        "satisfies": "wasi:cli/run + tegmentum:runtime/run",
+        "path": "../target/wasm32-unknown-unknown/release/portable_run_composed.wasm"
+    },
+    "workloads": [
+        {
+            "digest": "blake3:4c9f81d2043fd479afc64902e8238dfe7abf91058bb88706da4ed4f7a6748828",
+            "artifact-name": "workload",
+            "requested-caps": [
+                {"name": "wasi-p2"},
+                {"name": "wasi:network"}
+            ],
+            "path": "../guest-demo-portable-run/workload.wasm"
+        }
+    ],
+    "caps-granted": [
+        {"name": "component"}
+    ],
+    "admission-controller": {
+        "digest": "blake3:3e5de7727daa7af04a9f426627ee8317b384d2690ebc9031a358c290295a62d2",
+        "name": "guest-demo-admission",
+        "satisfies": "tegmentum:admission/control",
+        "path": "../target/wasm32-unknown-unknown/release/guest_demo_admission.wasm"
+    },
+    "metadata": [
+        ["demo", "phase-20-followup"],
+        ["shape", "admission consulted; policy=allow narrows wasi:network out of granted caps"],
+        ["policy", "allow"]
+    ]
+}
