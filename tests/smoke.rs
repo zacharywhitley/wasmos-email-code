@@ -296,6 +296,21 @@ fn actor_demo_path() -> Option<std::path::PathBuf> {
     p.exists().then_some(p)
 }
 
+/// Path to the pre-composed portable demo (adapter + portable guest,
+/// composed via `wac plug`). Skips itself if missing — build steps:
+///
+///   cd adapter-wasmtime      && cargo component build --release
+///   cd guest-demo-portable   && cargo component build --release
+///   cd target/wasm32-unknown-unknown/release &&
+///     wac plug --plug adapter_wasmtime.wasm guest_demo_portable.wasm \
+///              -o portable_composed.wasm
+fn portable_composed_path() -> Option<std::path::PathBuf> {
+    let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()?
+        .join("target/wasm32-unknown-unknown/release/portable_composed.wasm");
+    p.exists().then_some(p)
+}
+
 /// Phase 14: --actor drives the reference actor guest through its
 /// lifecycle. Two messages, both echoed with a call-count prefix; the
 /// process exits 0 after shutdown.
@@ -379,4 +394,35 @@ fn cli_actor_accepts_artifact_flag() {
     assert_eq!(out.status.code(), Some(0), "exit={:?} stderr={stderr:?}", out.status.code());
 
     let _ = std::fs::remove_file(&tmp);
+}
+
+/// Phase 15: end-to-end portable composition. The portable guest
+/// imports only `tegmentum:runtime`; the wasmtime-adapter provides
+/// that surface by importing `host:wasmtime`; `wac plug` composes
+/// them. The CLI grants `--cap component` because the adapter needs
+/// nested-component compilation.
+///
+/// This is THE proof: guest-demo-portable has zero wasmtime references
+/// in its type graph. Swap wasmtime-adapter for a WAMR-adapter and the
+/// same guest runs unchanged.
+#[test]
+fn cli_runs_portable_composed_via_tegmentum_runtime() {
+    let Some(component) = portable_composed_path() else {
+        eprintln!("skipping — build adapter + portable + compose first");
+        return;
+    };
+
+    let out = Command::new(cli_path())
+        .arg("--cap").arg("component")
+        .arg(&component)
+        .output()
+        .expect("spawn cli");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("run() -> s32 = 42"),
+        "unexpected stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert_eq!(out.status.code(), Some(42), "stderr={stderr:?}");
 }
