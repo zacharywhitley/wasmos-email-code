@@ -661,3 +661,52 @@ fn cli_runs_compose_dynlink_manifest() {
     );
     assert_eq!(out.status.code(), Some(10), "stderr={stderr:?}");
 }
+
+/// Phase 20: compose-orchestrator-wasm (the WCO composer) loaded as a
+/// first-guest service. Manifest declares composer + consumer, plugs
+/// them together with `wac plug`, then runs the composed component.
+/// Consumer imports `sys:compose/plan@1.0.0` and calls
+/// `compute-digest` on a minimal plan-v1; success returns the 32-byte
+/// SHA-256 digest length as an s32.
+///
+/// The composed component still imports `compose:host/runtime-info`,
+/// which the CLI doesn't natively provide — that's what the
+/// `trap-unknown-imports` cap in the manifest is for. The guest's
+/// hot path (`sys:compose/plan`) doesn't touch it, so instantiation
+/// succeeds and the export works.
+#[test]
+fn cli_runs_compose_consumer_with_composer_service() {
+    let Some(m) = manifest_path("compose-consumer.json") else {
+        eprintln!("skipping — manifest not present");
+        return;
+    };
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent().unwrap().to_path_buf();
+    let composer = repo_root.join("composer/compose_orchestrator_composed.wasm");
+    let consumer = repo_root.join("target/wasm32-unknown-unknown/release/guest_demo_compose_consumer.wasm");
+    if !composer.exists() {
+        eprintln!("skipping — composer wasm not staged at {}", composer.display());
+        return;
+    }
+    if !consumer.exists() {
+        eprintln!("skipping — consumer wasm not built at {}", consumer.display());
+        return;
+    }
+
+    let out = Command::new(cli_path())
+        .arg(&m)
+        .output()
+        .expect("spawn cli");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("manifest compose 0"),
+        "expected composer+consumer plug step to run; stderr={stderr:?}"
+    );
+    assert!(
+        stdout.contains("run() -> s32 = 32"),
+        "expected 32-byte digest length; stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert_eq!(out.status.code(), Some(32), "stderr={stderr:?}");
+}
