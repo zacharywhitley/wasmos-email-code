@@ -13,15 +13,27 @@ package guest:demo-compose-consumer;
 /// this guest.
 world demo-compose-consumer {
     import sys:compose/plan@1.0.0;
+    import sys:compose/emit@1.0.0;
 
-    /// Builds a minimal plan-v1, calls `compute-digest`, and returns
-    /// the digest length as an s32. Success => positive length (32
-    /// for SHA-256). Negative encodes which step failed:
+    /// Round-trips through TWO composer exports.
+    ///
+    /// 1. `sys:compose/plan.compute-digest` on a minimal plan-v1 —
+    ///    pure code path, filesystem-free.
+    ///
+    /// 2. `sys:compose/emit.check-cache` on the digest from step 1
+    ///    — walks the /emit-cache preopen; an empty cache MUST
+    ///    return `option::none`. Proves the manifest's preopens
+    ///    reach the composer's filesystem-backed code path.
+    ///
+    /// Returns the digest length from step 1 on full success
+    /// (positive, 32 for SHA-256). Negative sentinels encode which
+    /// step failed first:
     ///
     ///   -1  compute-digest returned an error
+    ///   -2  check-cache returned `some(...)` — cache should be
+    ///       empty on a fresh preopen; a hit implies leaked state
     ///
-    /// Positive return proves the composer is reachable through
-    /// sys:compose/plan and that we round-tripped a plan record
-    /// across the component boundary.
+    /// Positive return proves the manifest wired the composer's
+    /// exports AND the preopens end-to-end.
     export run: func() -> s32;
 }

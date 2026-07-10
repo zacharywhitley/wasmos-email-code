@@ -535,7 +535,12 @@ pub mod caps {
     /// Grant only when the guest is trusted to have I/O + clocks + random +
     /// network access — this is a substantial capability grant.
     pub fn wasi_p2(l: &mut Linker<HostState>) -> wasmtime::Result<()> {
-        wasmtime_wasi::p2::add_to_linker_sync(l)
+        // Async linker — sync would call `Handle::block_on` inside
+        // wasi's I/O paths and panic when the outer runtime is
+        // driving `instantiate_async` on the same task. See the
+        // "Cannot start a runtime from within a runtime" panic that
+        // fired on the compose-consumer manifest before this switch.
+        wasmtime_wasi::p2::add_to_linker_async(l)
     }
 
     /// A narrower alternative to [`wasi_p2`] for computational guests. Grants

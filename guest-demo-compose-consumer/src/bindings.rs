@@ -9,15 +9,26 @@ pub unsafe fn _export_run_cabi<T: Guest>() -> i32 {
     _rt::as_i32(result0)
 }
 pub trait Guest {
-    /// Builds a minimal plan-v1, calls `compute-digest`, and returns
-    /// the digest length as an s32. Success => positive length (32
-    /// for SHA-256). Negative encodes which step failed:
+    /// Round-trips through TWO composer exports.
+    ///
+    /// 1. `sys:compose/plan.compute-digest` on a minimal plan-v1 —
+    ///    pure code path, filesystem-free.
+    ///
+    /// 2. `sys:compose/emit.check-cache` on the digest from step 1
+    ///    — walks the /emit-cache preopen; an empty cache MUST
+    ///    return `option::none`. Proves the manifest's preopens
+    ///    reach the composer's filesystem-backed code path.
+    ///
+    /// Returns the digest length from step 1 on full success
+    /// (positive, 32 for SHA-256). Negative sentinels encode which
+    /// step failed first:
     ///
     ///   -1  compute-digest returned an error
+    ///   -2  check-cache returned `some(...)` — cache should be
+    ///       empty on a fresh preopen; a hit implies leaked state
     ///
-    /// Positive return proves the composer is reachable through
-    /// sys:compose/plan and that we round-tripped a plan record
-    /// across the component boundary.
+    /// Positive return proves the manifest wired the composer's
+    /// exports AND the preopens end-to-end.
     fn run() -> i32;
 }
 #[doc(hidden)]
@@ -2590,6 +2601,740 @@ pub mod sys {
                 }
             }
         }
+        /// Emit interface - composition and artifact generation
+        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+        pub mod emit {
+            #[used]
+            #[doc(hidden)]
+            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
+            use super::super::super::_rt;
+            pub type Error = super::super::super::sys::compose::types::Error;
+            pub type Digest = super::super::super::sys::compose::types::Digest;
+            pub type PlanV1 = super::super::super::sys::compose::plan::PlanV1;
+            /// Composition result
+            #[derive(Clone)]
+            pub struct CompositionResult {
+                /// Digest of the composed artifact
+                pub digest: Digest,
+                /// Size in bytes
+                pub size: u64,
+                /// Emit cache key for reproducibility
+                pub emit_key: Digest,
+            }
+            impl ::core::fmt::Debug for CompositionResult {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("CompositionResult")
+                        .field("digest", &self.digest)
+                        .field("size", &self.size)
+                        .field("emit-key", &self.emit_key)
+                        .finish()
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Compose components according to plan and emit a single artifact
+            /// Returns the digest of the composed component
+            pub fn compose(plan: &PlanV1) -> Result<CompositionResult, Error> {
+                unsafe {
+                    #[repr(align(8))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 56 + 18 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 56
+                            + 18 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    let super::super::super::sys::compose::plan::PlanV1 {
+                        version: version1,
+                        root: root1,
+                        components: components1,
+                        bindings: bindings1,
+                        secrets: secrets1,
+                        policy: policy1,
+                        linkage: linkage1,
+                        explicit_exports: explicit_exports1,
+                    } = plan;
+                    let vec2 = version1;
+                    let ptr2 = vec2.as_ptr().cast::<u8>();
+                    let len2 = vec2.len();
+                    *ptr0.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len2;
+                    *ptr0.add(0).cast::<*mut u8>() = ptr2.cast_mut();
+                    let vec3 = root1;
+                    let ptr3 = vec3.as_ptr().cast::<u8>();
+                    let len3 = vec3.len();
+                    *ptr0.add(3 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len3;
+                    *ptr0
+                        .add(2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>() = ptr3.cast_mut();
+                    let vec8 = components1;
+                    let len8 = vec8.len();
+                    let layout8 = _rt::alloc::Layout::from_size_align_unchecked(
+                        vec8.len() * (7 * ::core::mem::size_of::<*const u8>()),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let result8 = if layout8.size() != 0 {
+                        let ptr = _rt::alloc::alloc(layout8).cast::<u8>();
+                        if ptr.is_null() {
+                            _rt::alloc::handle_alloc_error(layout8);
+                        }
+                        ptr
+                    } else {
+                        ::core::ptr::null_mut()
+                    };
+                    for (i, e) in vec8.into_iter().enumerate() {
+                        let base = result8
+                            .add(i * (7 * ::core::mem::size_of::<*const u8>()));
+                        {
+                            let super::super::super::sys::compose::plan::ComponentSpec {
+                                id: id4,
+                                digest: digest4,
+                                source: source4,
+                            } = e;
+                            let vec5 = id4;
+                            let ptr5 = vec5.as_ptr().cast::<u8>();
+                            let len5 = vec5.len();
+                            *base
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len5;
+                            *base.add(0).cast::<*mut u8>() = ptr5.cast_mut();
+                            let vec6 = digest4;
+                            let ptr6 = vec6.as_ptr().cast::<u8>();
+                            let len6 = vec6.len();
+                            *base
+                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len6;
+                            *base
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr6.cast_mut();
+                            match source4 {
+                                Some(e) => {
+                                    *base
+                                        .add(4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec7 = e;
+                                    let ptr7 = vec7.as_ptr().cast::<u8>();
+                                    let len7 = vec7.len();
+                                    *base
+                                        .add(6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len7;
+                                    *base
+                                        .add(5 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr7.cast_mut();
+                                }
+                                None => {
+                                    *base
+                                        .add(4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                        }
+                    }
+                    *ptr0.add(5 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len8;
+                    *ptr0
+                        .add(4 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>() = result8;
+                    let vec13 = bindings1;
+                    let len13 = vec13.len();
+                    let layout13 = _rt::alloc::Layout::from_size_align_unchecked(
+                        vec13.len() * (6 * ::core::mem::size_of::<*const u8>()),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let result13 = if layout13.size() != 0 {
+                        let ptr = _rt::alloc::alloc(layout13).cast::<u8>();
+                        if ptr.is_null() {
+                            _rt::alloc::handle_alloc_error(layout13);
+                        }
+                        ptr
+                    } else {
+                        ::core::ptr::null_mut()
+                    };
+                    for (i, e) in vec13.into_iter().enumerate() {
+                        let base = result13
+                            .add(i * (6 * ::core::mem::size_of::<*const u8>()));
+                        {
+                            let super::super::super::sys::compose::plan::ImportBinding {
+                                import_name: import_name9,
+                                provider_id: provider_id9,
+                                export_name: export_name9,
+                            } = e;
+                            let vec10 = import_name9;
+                            let ptr10 = vec10.as_ptr().cast::<u8>();
+                            let len10 = vec10.len();
+                            *base
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len10;
+                            *base.add(0).cast::<*mut u8>() = ptr10.cast_mut();
+                            let vec11 = provider_id9;
+                            let ptr11 = vec11.as_ptr().cast::<u8>();
+                            let len11 = vec11.len();
+                            *base
+                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len11;
+                            *base
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr11.cast_mut();
+                            let vec12 = export_name9;
+                            let ptr12 = vec12.as_ptr().cast::<u8>();
+                            let len12 = vec12.len();
+                            *base
+                                .add(5 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len12;
+                            *base
+                                .add(4 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr12.cast_mut();
+                        }
+                    }
+                    *ptr0.add(7 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len13;
+                    *ptr0
+                        .add(6 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>() = result13;
+                    let vec17 = secrets1;
+                    let len17 = vec17.len();
+                    let layout17 = _rt::alloc::Layout::from_size_align_unchecked(
+                        vec17.len() * (4 * ::core::mem::size_of::<*const u8>()),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let result17 = if layout17.size() != 0 {
+                        let ptr = _rt::alloc::alloc(layout17).cast::<u8>();
+                        if ptr.is_null() {
+                            _rt::alloc::handle_alloc_error(layout17);
+                        }
+                        ptr
+                    } else {
+                        ::core::ptr::null_mut()
+                    };
+                    for (i, e) in vec17.into_iter().enumerate() {
+                        let base = result17
+                            .add(i * (4 * ::core::mem::size_of::<*const u8>()));
+                        {
+                            let super::super::super::sys::compose::plan::SecretBinding {
+                                secret_id: secret_id14,
+                                backend_uri: backend_uri14,
+                            } = e;
+                            let vec15 = secret_id14;
+                            let ptr15 = vec15.as_ptr().cast::<u8>();
+                            let len15 = vec15.len();
+                            *base
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len15;
+                            *base.add(0).cast::<*mut u8>() = ptr15.cast_mut();
+                            let vec16 = backend_uri14;
+                            let ptr16 = vec16.as_ptr().cast::<u8>();
+                            let len16 = vec16.len();
+                            *base
+                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len16;
+                            *base
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr16.cast_mut();
+                        }
+                    }
+                    *ptr0.add(9 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len17;
+                    *ptr0
+                        .add(8 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>() = result17;
+                    let super::super::super::sys::compose::types::Policy {
+                        determinism: determinism18,
+                        capabilities: capabilities18,
+                        tenant: tenant18,
+                        limits: limits18,
+                    } = policy1;
+                    *ptr0.add(10 * ::core::mem::size_of::<*const u8>()).cast::<u8>() = (determinism18
+                        .clone() as i32) as u8;
+                    let vec21 = capabilities18;
+                    let len21 = vec21.len();
+                    let layout21 = _rt::alloc::Layout::from_size_align_unchecked(
+                        vec21.len() * (3 * ::core::mem::size_of::<*const u8>()),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let result21 = if layout21.size() != 0 {
+                        let ptr = _rt::alloc::alloc(layout21).cast::<u8>();
+                        if ptr.is_null() {
+                            _rt::alloc::handle_alloc_error(layout21);
+                        }
+                        ptr
+                    } else {
+                        ::core::ptr::null_mut()
+                    };
+                    for (i, e) in vec21.into_iter().enumerate() {
+                        let base = result21
+                            .add(i * (3 * ::core::mem::size_of::<*const u8>()));
+                        {
+                            let super::super::super::sys::compose::types::Capability {
+                                name: name19,
+                                level: level19,
+                            } = e;
+                            let vec20 = name19;
+                            let ptr20 = vec20.as_ptr().cast::<u8>();
+                            let len20 = vec20.len();
+                            *base
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len20;
+                            *base.add(0).cast::<*mut u8>() = ptr20.cast_mut();
+                            *base
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<u8>() = (level19.clone() as i32) as u8;
+                        }
+                    }
+                    *ptr0
+                        .add(12 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>() = len21;
+                    *ptr0
+                        .add(11 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>() = result21;
+                    match tenant18 {
+                        Some(e) => {
+                            *ptr0
+                                .add(13 * ::core::mem::size_of::<*const u8>())
+                                .cast::<u8>() = (1i32) as u8;
+                            let vec22 = e;
+                            let ptr22 = vec22.as_ptr().cast::<u8>();
+                            let len22 = vec22.len();
+                            *ptr0
+                                .add(15 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len22;
+                            *ptr0
+                                .add(14 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr22.cast_mut();
+                        }
+                        None => {
+                            *ptr0
+                                .add(13 * ::core::mem::size_of::<*const u8>())
+                                .cast::<u8>() = (0i32) as u8;
+                        }
+                    };
+                    let super::super::super::sys::compose::types::ResourceLimits {
+                        cpu_ms: cpu_ms23,
+                        memory_bytes: memory_bytes23,
+                        io_ops: io_ops23,
+                    } = limits18;
+                    match cpu_ms23 {
+                        Some(e) => {
+                            *ptr0
+                                .add(16 * ::core::mem::size_of::<*const u8>())
+                                .cast::<u8>() = (1i32) as u8;
+                            *ptr0
+                                .add(8 + 16 * ::core::mem::size_of::<*const u8>())
+                                .cast::<i64>() = _rt::as_i64(e);
+                        }
+                        None => {
+                            *ptr0
+                                .add(16 * ::core::mem::size_of::<*const u8>())
+                                .cast::<u8>() = (0i32) as u8;
+                        }
+                    };
+                    match memory_bytes23 {
+                        Some(e) => {
+                            *ptr0
+                                .add(16 + 16 * ::core::mem::size_of::<*const u8>())
+                                .cast::<u8>() = (1i32) as u8;
+                            *ptr0
+                                .add(24 + 16 * ::core::mem::size_of::<*const u8>())
+                                .cast::<i64>() = _rt::as_i64(e);
+                        }
+                        None => {
+                            *ptr0
+                                .add(16 + 16 * ::core::mem::size_of::<*const u8>())
+                                .cast::<u8>() = (0i32) as u8;
+                        }
+                    };
+                    match io_ops23 {
+                        Some(e) => {
+                            *ptr0
+                                .add(32 + 16 * ::core::mem::size_of::<*const u8>())
+                                .cast::<u8>() = (1i32) as u8;
+                            *ptr0
+                                .add(40 + 16 * ::core::mem::size_of::<*const u8>())
+                                .cast::<i64>() = _rt::as_i64(e);
+                        }
+                        None => {
+                            *ptr0
+                                .add(32 + 16 * ::core::mem::size_of::<*const u8>())
+                                .cast::<u8>() = (0i32) as u8;
+                        }
+                    };
+                    *ptr0
+                        .add(48 + 16 * ::core::mem::size_of::<*const u8>())
+                        .cast::<u8>() = (linkage1.clone() as i32) as u8;
+                    let vec27 = explicit_exports1;
+                    let len27 = vec27.len();
+                    let layout27 = _rt::alloc::Layout::from_size_align_unchecked(
+                        vec27.len() * (4 * ::core::mem::size_of::<*const u8>()),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let result27 = if layout27.size() != 0 {
+                        let ptr = _rt::alloc::alloc(layout27).cast::<u8>();
+                        if ptr.is_null() {
+                            _rt::alloc::handle_alloc_error(layout27);
+                        }
+                        ptr
+                    } else {
+                        ::core::ptr::null_mut()
+                    };
+                    for (i, e) in vec27.into_iter().enumerate() {
+                        let base = result27
+                            .add(i * (4 * ::core::mem::size_of::<*const u8>()));
+                        {
+                            let super::super::super::sys::compose::plan::ExplicitExport {
+                                source_instance: source_instance24,
+                                interface_name: interface_name24,
+                            } = e;
+                            let vec25 = source_instance24;
+                            let ptr25 = vec25.as_ptr().cast::<u8>();
+                            let len25 = vec25.len();
+                            *base
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len25;
+                            *base.add(0).cast::<*mut u8>() = ptr25.cast_mut();
+                            let vec26 = interface_name24;
+                            let ptr26 = vec26.as_ptr().cast::<u8>();
+                            let len26 = vec26.len();
+                            *base
+                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len26;
+                            *base
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr26.cast_mut();
+                        }
+                    }
+                    *ptr0
+                        .add(48 + 18 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>() = len27;
+                    *ptr0
+                        .add(48 + 17 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>() = result27;
+                    let ptr28 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "sys:compose/emit@1.0.0")]
+                    unsafe extern "C" {
+                        #[link_name = "compose"]
+                        fn wit_import29(_: *mut u8, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import29(_: *mut u8, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import29(ptr0, ptr28) };
+                    let l30 = i32::from(*ptr28.add(0).cast::<u8>());
+                    let result47 = match l30 {
+                        0 => {
+                            let e = {
+                                let l31 = *ptr28.add(8).cast::<*mut u8>();
+                                let l32 = *ptr28
+                                    .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len33 = l32;
+                                let l34 = *ptr28
+                                    .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i64>();
+                                let l35 = *ptr28
+                                    .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l36 = *ptr28
+                                    .add(16 + 3 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len37 = l36;
+                                CompositionResult {
+                                    digest: _rt::Vec::from_raw_parts(l31.cast(), len33, len33),
+                                    size: l34 as u64,
+                                    emit_key: _rt::Vec::from_raw_parts(l35.cast(), len37, len37),
+                                }
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l38 = i32::from(*ptr28.add(8).cast::<u8>());
+                                use super::super::super::sys::compose::types::ErrorCode as V39;
+                                let v39 = match l38 {
+                                    0 => V39::PlanInvalidSchema,
+                                    1 => V39::PlanInvalidCbor,
+                                    2 => V39::PlanMissingField,
+                                    3 => V39::PlanInvalidGraph,
+                                    4 => V39::PlanCycleDetected,
+                                    5 => V39::EmitMissingBlob,
+                                    6 => V39::EmitInvalidDigest,
+                                    7 => V39::EmitCompositionFailed,
+                                    8 => V39::EmitLinkError,
+                                    9 => V39::ExecTrap,
+                                    10 => V39::ExecTimeout,
+                                    11 => V39::ExecResourceExhausted,
+                                    12 => V39::ExecCapabilityDenied,
+                                    13 => V39::ExecMissingExport,
+                                    14 => V39::BlobNotFound,
+                                    15 => V39::BlobDigestMismatch,
+                                    16 => V39::BlobIoError,
+                                    17 => V39::TrustVerificationFailed,
+                                    18 => V39::TrustSignatureInvalid,
+                                    19 => V39::TrustCertificateExpired,
+                                    20 => V39::TrustUntrustedSource,
+                                    21 => V39::SecretNotFound,
+                                    22 => V39::SecretAccessDenied,
+                                    23 => V39::SecretBackendError,
+                                    24 => V39::InvalidInput,
+                                    25 => V39::InternalError,
+                                    n => {
+                                        debug_assert_eq!(n, 26, "invalid enum discriminant");
+                                        V39::NotImplemented
+                                    }
+                                };
+                                let l40 = *ptr28
+                                    .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l41 = *ptr28
+                                    .add(8 + 2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len42 = l41;
+                                let bytes42 = _rt::Vec::from_raw_parts(
+                                    l40.cast(),
+                                    len42,
+                                    len42,
+                                );
+                                let l43 = i32::from(
+                                    *ptr28
+                                        .add(8 + 3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>(),
+                                );
+                                super::super::super::sys::compose::types::Error {
+                                    code: v39,
+                                    message: _rt::string_lift(bytes42),
+                                    context: match l43 {
+                                        0 => None,
+                                        1 => {
+                                            let e = {
+                                                let l44 = *ptr28
+                                                    .add(8 + 4 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<*mut u8>();
+                                                let l45 = *ptr28
+                                                    .add(8 + 5 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<usize>();
+                                                let len46 = l45;
+                                                let bytes46 = _rt::Vec::from_raw_parts(
+                                                    l44.cast(),
+                                                    len46,
+                                                    len46,
+                                                );
+                                                _rt::string_lift(bytes46)
+                                            };
+                                            Some(e)
+                                        }
+                                        _ => _rt::invalid_enum_discriminant(),
+                                    },
+                                }
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    if layout8.size() != 0 {
+                        _rt::alloc::dealloc(result8.cast(), layout8);
+                    }
+                    if layout13.size() != 0 {
+                        _rt::alloc::dealloc(result13.cast(), layout13);
+                    }
+                    if layout17.size() != 0 {
+                        _rt::alloc::dealloc(result17.cast(), layout17);
+                    }
+                    if layout21.size() != 0 {
+                        _rt::alloc::dealloc(result21.cast(), layout21);
+                    }
+                    if layout27.size() != 0 {
+                        _rt::alloc::dealloc(result27.cast(), layout27);
+                    }
+                    result47
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Retrieve the composed artifact bytes by digest
+            pub fn get_artifact(digest: &[u8]) -> Result<_rt::Vec<u8>, Error> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 7 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 7
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = digest;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "sys:compose/emit@1.0.0")]
+                    unsafe extern "C" {
+                        #[link_name = "get-artifact"]
+                        fn wit_import2(_: *mut u8, _: usize, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(_: *mut u8, _: usize, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import2(ptr0.cast_mut(), len0, ptr1) };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result16 = match l3 {
+                        0 => {
+                            let e = {
+                                let l4 = *ptr1
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l5 = *ptr1
+                                    .add(2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len6 = l5;
+                                _rt::Vec::from_raw_parts(l4.cast(), len6, len6)
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l7 = i32::from(
+                                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                                );
+                                use super::super::super::sys::compose::types::ErrorCode as V8;
+                                let v8 = match l7 {
+                                    0 => V8::PlanInvalidSchema,
+                                    1 => V8::PlanInvalidCbor,
+                                    2 => V8::PlanMissingField,
+                                    3 => V8::PlanInvalidGraph,
+                                    4 => V8::PlanCycleDetected,
+                                    5 => V8::EmitMissingBlob,
+                                    6 => V8::EmitInvalidDigest,
+                                    7 => V8::EmitCompositionFailed,
+                                    8 => V8::EmitLinkError,
+                                    9 => V8::ExecTrap,
+                                    10 => V8::ExecTimeout,
+                                    11 => V8::ExecResourceExhausted,
+                                    12 => V8::ExecCapabilityDenied,
+                                    13 => V8::ExecMissingExport,
+                                    14 => V8::BlobNotFound,
+                                    15 => V8::BlobDigestMismatch,
+                                    16 => V8::BlobIoError,
+                                    17 => V8::TrustVerificationFailed,
+                                    18 => V8::TrustSignatureInvalid,
+                                    19 => V8::TrustCertificateExpired,
+                                    20 => V8::TrustUntrustedSource,
+                                    21 => V8::SecretNotFound,
+                                    22 => V8::SecretAccessDenied,
+                                    23 => V8::SecretBackendError,
+                                    24 => V8::InvalidInput,
+                                    25 => V8::InternalError,
+                                    n => {
+                                        debug_assert_eq!(n, 26, "invalid enum discriminant");
+                                        V8::NotImplemented
+                                    }
+                                };
+                                let l9 = *ptr1
+                                    .add(2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l10 = *ptr1
+                                    .add(3 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len11 = l10;
+                                let bytes11 = _rt::Vec::from_raw_parts(
+                                    l9.cast(),
+                                    len11,
+                                    len11,
+                                );
+                                let l12 = i32::from(
+                                    *ptr1
+                                        .add(4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>(),
+                                );
+                                super::super::super::sys::compose::types::Error {
+                                    code: v8,
+                                    message: _rt::string_lift(bytes11),
+                                    context: match l12 {
+                                        0 => None,
+                                        1 => {
+                                            let e = {
+                                                let l13 = *ptr1
+                                                    .add(5 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<*mut u8>();
+                                                let l14 = *ptr1
+                                                    .add(6 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<usize>();
+                                                let len15 = l14;
+                                                let bytes15 = _rt::Vec::from_raw_parts(
+                                                    l13.cast(),
+                                                    len15,
+                                                    len15,
+                                                );
+                                                _rt::string_lift(bytes15)
+                                            };
+                                            Some(e)
+                                        }
+                                        _ => _rt::invalid_enum_discriminant(),
+                                    },
+                                }
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result16
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Check if an artifact is already cached by emit-key
+            pub fn check_cache(emit_key: &[u8]) -> Option<Digest> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 3 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 3
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = emit_key;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "sys:compose/emit@1.0.0")]
+                    unsafe extern "C" {
+                        #[link_name = "check-cache"]
+                        fn wit_import2(_: *mut u8, _: usize, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(_: *mut u8, _: usize, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import2(ptr0.cast_mut(), len0, ptr1) };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result7 = match l3 {
+                        0 => None,
+                        1 => {
+                            let e = {
+                                let l4 = *ptr1
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l5 = *ptr1
+                                    .add(2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len6 = l5;
+                                _rt::Vec::from_raw_parts(l4.cast(), len6, len6)
+                            };
+                            Some(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result7
+                }
+            }
+        }
     }
 }
 #[rustfmt::skip]
@@ -2742,9 +3487,9 @@ pub(crate) use __export_demo_compose_consumer_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2003] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xc7\x0e\x01A\x02\x01\
-A\x0c\x01B\x20\x01p}\x04\0\x06digest\x03\0\0\x01s\x04\0\x0csecret-token\x03\0\x02\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2249] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xbd\x10\x01A\x02\x01\
+A\x0f\x01B\x20\x01p}\x04\0\x06digest\x03\0\0\x01s\x04\0\x0csecret-token\x03\0\x02\
 \x01s\x04\0\x09tenant-id\x03\0\x04\x01s\x04\0\x0ccomponent-id\x03\0\x06\x01q\x1b\
 \x13plan-invalid-schema\0\0\x11plan-invalid-cbor\0\0\x12plan-missing-field\0\0\x12\
 plan-invalid-graph\0\0\x13plan-cycle-detected\0\0\x11emit-missing-blob\0\0\x13em\
@@ -2780,10 +3525,17 @@ inkage\x0b\x10explicit-exports\x18\x04\0\x07plan-v1\x03\0\x19\x01p}\x01j\x01\x1b
 \x01\x01\x01@\x01\x04plan\x1a\0\x1c\x04\0\x09serialize\x01\x1d\x01j\x01\x1a\x01\x01\
 \x01@\x01\x05bytes\x1b\0\x1e\x04\0\x0bdeserialize\x01\x1f\x01j\0\x01\x01\x01@\x01\
 \x04plan\x1a\0\x20\x04\0\x08validate\x01!\x01j\x01\x03\x01\x01\x01@\x01\x04plan\x1a\
-\0\"\x04\0\x0ecompute-digest\x01#\x03\0\x16sys:compose/plan@1.0.0\x05\x07\x01@\0\
-\0z\x04\0\x03run\x01\x08\x04\01guest:demo-compose-consumer/demo-compose-consumer\
-\x04\0\x0b\x1b\x01\0\x15demo-compose-consumer\x03\0\0\0G\x09producers\x01\x0cpro\
-cessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+\0\"\x04\0\x0ecompute-digest\x01#\x03\0\x16sys:compose/plan@1.0.0\x05\x07\x02\x03\
+\0\x01\x07plan-v1\x01B\x12\x02\x03\x02\x01\x01\x04\0\x05error\x03\0\0\x02\x03\x02\
+\x01\x02\x04\0\x06digest\x03\0\x02\x02\x03\x02\x01\x08\x04\0\x07plan-v1\x03\0\x04\
+\x01r\x03\x06digest\x03\x04sizew\x08emit-key\x03\x04\0\x12composition-result\x03\
+\0\x06\x01j\x01\x07\x01\x01\x01@\x01\x04plan\x05\0\x08\x04\0\x07compose\x01\x09\x01\
+p}\x01j\x01\x0a\x01\x01\x01@\x01\x06digest\x03\0\x0b\x04\0\x0cget-artifact\x01\x0c\
+\x01k\x03\x01@\x01\x08emit-key\x03\0\x0d\x04\0\x0bcheck-cache\x01\x0e\x03\0\x16s\
+ys:compose/emit@1.0.0\x05\x09\x01@\0\0z\x04\0\x03run\x01\x0a\x04\01guest:demo-co\
+mpose-consumer/demo-compose-consumer\x04\0\x0b\x1b\x01\0\x15demo-compose-consume\
+r\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10\
+wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

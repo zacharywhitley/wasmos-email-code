@@ -12,7 +12,7 @@
 #[allow(warnings)]
 mod bindings;
 
-use bindings::sys::compose::plan;
+use bindings::sys::compose::{emit, plan};
 use bindings::sys::compose::types::{
     Capability, CapabilityLevel, DeterminismMode, LinkageMode, Policy, ResourceLimits,
 };
@@ -48,10 +48,19 @@ impl bindings::Guest for Component {
             explicit_exports: vec![],
         };
 
-        match plan::compute_digest(&p) {
-            Ok(digest) => digest.len() as i32,
-            Err(_) => -1,
+        let digest = match plan::compute_digest(&p) {
+            Ok(d) => d,
+            Err(_) => return -1,
+        };
+
+        // Filesystem-backed round-trip: check_cache walks the
+        // /emit-cache preopen. A fresh preopen must return None;
+        // a hit implies leaked state across runs.
+        if emit::check_cache(&digest).is_some() {
+            return -2;
         }
+
+        digest.len() as i32
     }
 }
 

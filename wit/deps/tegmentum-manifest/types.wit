@@ -58,6 +58,30 @@ interface types {
         requested-caps: list<capability>,
     }
 
+    /// A wasi:filesystem preopened directory. Maps a host filesystem
+    /// path to the guest path the wasi:filesystem preopens list
+    /// exposes.
+    ///
+    /// Emit / blob-store style guests (composers, caches, artifact
+    /// pipelines) expect specific well-known preopens — the
+    /// compose orchestrator, for instance, wants `/blobs` for its
+    /// content-addressed store and `/emit-cache` for cached
+    /// composition results.
+    ///
+    /// The runner is responsible for creating the host directory if
+    /// it doesn't exist (or refusing to run — implementation choice
+    /// depending on operator policy).
+    record preopen {
+        /// Host filesystem path. Absolute; relative paths are
+        /// resolved against the manifest file's directory when a
+        /// codec reads bytes from disk.
+        host-path: string,
+
+        /// Guest path the wasi:filesystem/preopens list surfaces.
+        /// Convention: absolute, unix-style, e.g. `/blobs`.
+        guest-path: string,
+    }
+
     /// One composition step. `wac plug PLUG.wasm into SOCKET.wasm ->
     /// OUTPUT.wasm` in wac terminology.
     record plug-step {
@@ -96,6 +120,7 @@ interface types {
     /// | `composition` | `[]` | Entry is instantiated as-is |
     /// | `workloads` | `[]` | No workloads exposed to the entry |
     /// | `caps-granted` | `[]` | Bootstrap surface only |
+    /// | `preopens` | `[]` | No wasi:filesystem preopens |
     /// | `admission-controller` | absent | Allow all requested caps (subject to `caps-granted`) |
     /// | `metadata` | `[]` | Empty deployment context |
     /// | `manifest-digest` | absent | Manifest is unsealed / in-flight |
@@ -128,6 +153,13 @@ interface types {
         composition: list<composition-step>,
         workloads: list<workload-ref>,
         caps-granted: list<capability>,
+
+        /// wasi:filesystem preopens the runner MUST establish before
+        /// instantiating the entry component. Empty is the safe
+        /// default; guests that need filesystem access declare their
+        /// mounts here rather than relying on operator CLI flags.
+        preopens: list<preopen>,
+
         admission-controller: option<component-ref>,
         metadata: list<tuple<string, string>>,
         manifest-digest: option<string>,

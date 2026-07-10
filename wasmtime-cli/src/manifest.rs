@@ -88,6 +88,15 @@ pub struct PlugStep {
     pub output_digest: String,
 }
 
+/// A wasi:filesystem preopen — see `tegmentum:manifest/types.preopen`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Preopen {
+    #[serde(rename = "host-path")]
+    pub host_path: PathBuf,
+    #[serde(rename = "guest-path")]
+    pub guest_path: String,
+}
+
 /// Composition step variant. `plug` is the only shape today.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -123,6 +132,11 @@ pub struct DeploymentManifest {
 
     #[serde(default, rename = "caps-granted")]
     pub caps_granted: Vec<Capability>,
+
+    /// wasi:filesystem preopens. Runner MUST establish these before
+    /// instantiating the entry. Absent → `[]` → no preopens.
+    #[serde(default)]
+    pub preopens: Vec<Preopen>,
 
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "admission-controller")]
     pub admission_controller: Option<ComponentRef>,
@@ -198,6 +212,11 @@ fn resolve_paths(manifest: &mut DeploymentManifest, base: &Path) {
             if p.is_relative() {
                 w.path = Some(base.join(p));
             }
+        }
+    }
+    for p in &mut manifest.preopens {
+        if p.host_path.is_relative() {
+            p.host_path = base.join(&p.host_path);
         }
     }
 }
