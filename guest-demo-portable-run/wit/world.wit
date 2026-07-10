@@ -1,17 +1,27 @@
 package guest:demo-portable-run;
 
-/// Minimal portable guest. Uses ONLY tegmentum:runtime/run — the
-/// fire-and-forget invocation API. Doesn't touch control, doesn't
-/// hold runtime/component/instance resources.
+/// Reference RUNTIME LAYER demo — imports tegmentum:runtime/run to
+/// invoke workloads, and host:bootstrap to fetch the workload bytes
+/// by name. This is the "executor" role in the layer taxonomy:
+/// trusted with instantiation, fetches workloads by reference, does
+/// not embed workload bytes in its own code.
 ///
-/// This is the SIMPLEST possible portable control plane: hand it a
-/// component to run, get back a result.
+/// The physical separation between the runtime layer's bytes and the
+/// workload's bytes is the point. A control-plane audit sees a small
+/// signed runtime-layer artifact (this guest) plus a separately
+/// content-addressed workload artifact (fetched from bootstrap).
+/// Neither has to trust the other's source code; the composition +
+/// admission decides what runs.
 world demo-portable-run {
     import tegmentum:runtime/types@0.1.0;
     import tegmentum:runtime/run@0.1.0;
+    import host:bootstrap/bootstrap@0.1.0;
 
-    /// Returns 42 unconditionally today. A real version would decode
-    /// its target component from `host:bootstrap` and pass it to
-    /// `run.exec`; MVP just proves the import surface is reachable.
+    /// Fetch the artifact named `"workload"` via host:bootstrap, hand
+    /// its bytes to `tegmentum:runtime/run.exec`, return the workload's
+    /// i32 result. Sentinel values on failure:
+    ///   -1 — bootstrap.get-artifact("workload") returned an error
+    ///   -2 — exec returned an error
+    ///   -3 — exec returned a non-i32 value
     export run: func() -> s32;
 }

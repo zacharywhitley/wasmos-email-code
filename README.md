@@ -371,9 +371,18 @@ by the executor.
 `tegmentum:runtime` (or equivalent). Analogue of native code that
 calls `wasmtime::*` today. When it's a WASM component (not native), it
 runs as a guest to the layer above, but plays the host role for its
-workloads. The `guest-demo-portable-run` in this repo is an example —
-its NAME is legacy; conceptually it's a runtime-layer demo, not a
-workload demo.
+workloads. `guest-demo-portable-run` in this repo is an example — it
+imports `tegmentum:runtime/run` + `host:bootstrap`, uses bootstrap to
+FETCH its workload by name, then hands the bytes to `run.exec`. The
+runtime layer never embeds workload code in its own binary.
+
+**Workload separation.** In the demo, the workload lives in
+`guest-demo-portable-run/workload.wasm` — a physically separate
+content-addressed artifact fed to the runtime layer via
+`--artifact workload=…`. The runtime layer's audit doesn't have to
+cover the workload's code; the workload's audit doesn't have to cover
+the runtime layer's. Composition wires them; admission (upstream)
+governs whether they should run together.
 
 **Admission controller**: pure policy. Receives workload requests,
 returns allow/deny decisions with cap narrowing. Cannot instantiate
@@ -549,7 +558,8 @@ wasmtime-cli/               Async tokio-current-thread runner
 guest-demo/                 Batch-mode proof-of-concept guest (imports host:wasmtime)
 guest-demo-actor/           Actor-mode reference guest (lifecycle + inspect)
 guest-demo-portable/        Portable guest (imports tegmentum:runtime ONLY)
-guest-demo-portable-run/    Portable guest using the minimal `run.exec` interface
+guest-demo-portable-run/    Runtime-layer demo: fetches workload from host:bootstrap, exec's via tegmentum:runtime/run
+  workload.wat / .wasm      The separately-content-addressed workload — fed to the layer above via --artifact
 guest-demo-admission/       Reference admission controller (exports tegmentum:admission, no runtime imports)
 adapter-wasmtime/           Rust source → 66K WASM adapter component
 ```

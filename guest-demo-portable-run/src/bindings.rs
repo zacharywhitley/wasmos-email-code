@@ -9,9 +9,12 @@ pub unsafe fn _export_run_cabi<T: Guest>() -> i32 {
     _rt::as_i32(result0)
 }
 pub trait Guest {
-    /// Returns 42 unconditionally today. A real version would decode
-    /// its target component from `host:bootstrap` and pass it to
-    /// `run.exec`; MVP just proves the import surface is reachable.
+    /// Fetch the artifact named `"workload"` via host:bootstrap, hand
+    /// its bytes to `tegmentum:runtime/run.exec`, return the workload's
+    /// i32 result. Sentinel values on failure:
+    ///   -1 — bootstrap.get-artifact("workload") returned an error
+    ///   -2 — exec returned an error
+    ///   -3 — exec returned a non-i32 value
     fn run() -> i32;
 }
 #[doc(hidden)]
@@ -24,6 +27,273 @@ macro_rules! __export_world_demo_portable_run_cabi {
 }
 #[doc(hidden)]
 pub(crate) use __export_world_demo_portable_run_cabi;
+#[rustfmt::skip]
+#[allow(dead_code, clippy::all)]
+pub mod host {
+    pub mod bootstrap {
+        /// One-shot handoff surface from the native embedder to the control
+        /// plane component. Deliberately tiny and stable — everything the
+        /// control plane needs to configure and DRIVE wasmtime comes from
+        /// `host:wasmtime`; the caps it was granted come from `host:caps`;
+        /// everything it needs to know as *initial data* is here.
+        ///
+        /// Growth here is a smell. If a proposal wants to add ongoing IPC,
+        /// message dispatch, or state introspection to bootstrap, it belongs
+        /// in `host:control-plane` instead — the handoff contract is one-shot
+        /// by design. If it wants to grow cap-taxonomy operations, it belongs
+        /// in `host:caps` — different concern, different lifecycle.
+        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+        pub mod bootstrap {
+            #[used]
+            #[doc(hidden)]
+            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
+            use super::super::super::_rt;
+            #[derive(Clone)]
+            pub struct ArtifactDescriptor {
+                /// Name the control plane uses to fetch this artifact.
+                pub name: _rt::String,
+                /// Role hint — control-plane-specific taxonomy.
+                /// Convention values: `"initial-module"`, `"policy-doc"`,
+                /// `"workload-spec"`, `"config"`. Control planes may define their own.
+                pub role: _rt::String,
+                /// Content digest (e.g., `"blake3:abc..."`). Empty string if the
+                /// embedder didn't compute one.
+                pub digest: _rt::String,
+                /// Size in bytes. Zero if unknown.
+                pub size: u64,
+            }
+            impl ::core::fmt::Debug for ArtifactDescriptor {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("ArtifactDescriptor")
+                        .field("name", &self.name)
+                        .field("role", &self.role)
+                        .field("digest", &self.digest)
+                        .field("size", &self.size)
+                        .finish()
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Embedder-provided artifacts the control plane will work with.
+            /// Content-addressed by `name`; `role` lets the control plane pick
+            /// out `"initial-module"` / `"policy-doc"` / `"workload-spec"`
+            /// without hardcoding order. Bytes are streamed on demand via
+            /// `get-artifact` — don't ship everything upfront.
+            pub fn list_artifacts() -> _rt::Vec<ArtifactDescriptor> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 2 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 2
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "host:bootstrap/bootstrap@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "list-artifacts"]
+                        fn wit_import1(_: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(ptr0) };
+                    let l2 = *ptr0.add(0).cast::<*mut u8>();
+                    let l3 = *ptr0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let base14 = l2;
+                    let len14 = l3;
+                    let mut result14 = _rt::Vec::with_capacity(len14);
+                    for i in 0..len14 {
+                        let base = base14
+                            .add(i * (8 + 6 * ::core::mem::size_of::<*const u8>()));
+                        let e14 = {
+                            let l4 = *base.add(0).cast::<*mut u8>();
+                            let l5 = *base
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let len6 = l5;
+                            let bytes6 = _rt::Vec::from_raw_parts(l4.cast(), len6, len6);
+                            let l7 = *base
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l8 = *base
+                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let len9 = l8;
+                            let bytes9 = _rt::Vec::from_raw_parts(l7.cast(), len9, len9);
+                            let l10 = *base
+                                .add(4 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l11 = *base
+                                .add(5 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let len12 = l11;
+                            let bytes12 = _rt::Vec::from_raw_parts(
+                                l10.cast(),
+                                len12,
+                                len12,
+                            );
+                            let l13 = *base
+                                .add(6 * ::core::mem::size_of::<*const u8>())
+                                .cast::<i64>();
+                            ArtifactDescriptor {
+                                name: _rt::string_lift(bytes6),
+                                role: _rt::string_lift(bytes9),
+                                digest: _rt::string_lift(bytes12),
+                                size: l13 as u64,
+                            }
+                        };
+                        result14.push(e14);
+                    }
+                    _rt::cabi_dealloc(
+                        base14,
+                        len14 * (8 + 6 * ::core::mem::size_of::<*const u8>()),
+                        8,
+                    );
+                    let result15 = result14;
+                    result15
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Fetch an artifact by name. Returns an error string if the name
+            /// isn't in `list-artifacts`.
+            pub fn get_artifact(name: &str) -> Result<_rt::Vec<u8>, _rt::String> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 3 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 3
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = name;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "host:bootstrap/bootstrap@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "get-artifact"]
+                        fn wit_import2(_: *mut u8, _: usize, _: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import2(_: *mut u8, _: usize, _: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import2(ptr0.cast_mut(), len0, ptr1) };
+                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                    let result10 = match l3 {
+                        0 => {
+                            let e = {
+                                let l4 = *ptr1
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l5 = *ptr1
+                                    .add(2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len6 = l5;
+                                _rt::Vec::from_raw_parts(l4.cast(), len6, len6)
+                            };
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l7 = *ptr1
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l8 = *ptr1
+                                    .add(2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len9 = l8;
+                                let bytes9 = _rt::Vec::from_raw_parts(
+                                    l7.cast(),
+                                    len9,
+                                    len9,
+                                );
+                                _rt::string_lift(bytes9)
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result10
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Embedder-provided argv-analogue. Control plane defines its own
+            /// semantics. Standard shape so tooling can inspect / mutate.
+            pub fn args() -> _rt::Vec<_rt::String> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 2 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 2
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "host:bootstrap/bootstrap@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "args"]
+                        fn wit_import1(_: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(ptr0) };
+                    let l2 = *ptr0.add(0).cast::<*mut u8>();
+                    let l3 = *ptr0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let base7 = l2;
+                    let len7 = l3;
+                    let mut result7 = _rt::Vec::with_capacity(len7);
+                    for i in 0..len7 {
+                        let base = base7
+                            .add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                        let e7 = {
+                            let l4 = *base.add(0).cast::<*mut u8>();
+                            let l5 = *base
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let len6 = l5;
+                            let bytes6 = _rt::Vec::from_raw_parts(l4.cast(), len6, len6);
+                            _rt::string_lift(bytes6)
+                        };
+                        result7.push(e7);
+                    }
+                    _rt::cabi_dealloc(
+                        base7,
+                        len7 * (2 * ::core::mem::size_of::<*const u8>()),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let result8 = result7;
+                    result8
+                }
+            }
+        }
+    }
+}
 #[rustfmt::skip]
 #[allow(dead_code, clippy::all)]
 pub mod tegmentum {
@@ -463,6 +733,13 @@ mod _rt {
             unsafe { core::hint::unreachable_unchecked() }
         }
     }
+    pub unsafe fn cabi_dealloc(ptr: *mut u8, size: usize, align: usize) {
+        if size == 0 {
+            return;
+        }
+        let layout = alloc::Layout::from_size_align_unchecked(size, align);
+        alloc::dealloc(ptr, layout);
+    }
     #[cfg(target_arch = "wasm32")]
     pub fn run_ctors_once() {
         wit_bindgen_rt::run_ctors_once();
@@ -563,9 +840,9 @@ pub(crate) use __export_demo_portable_run_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 725] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xcd\x04\x01A\x02\x01\
-A\x09\x01B\x0d\x01p}\x01q\x07\x05v-i32\x01z\0\x05v-i64\x01x\0\x05v-f32\x01v\0\x05\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 898] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xfa\x05\x01A\x02\x01\
+A\x0b\x01B\x0d\x01p}\x01q\x07\x05v-i32\x01z\0\x05v-i64\x01x\0\x05v-f32\x01v\0\x05\
 v-f64\x01u\0\x08v-string\x01s\0\x07v-bytes\x01\0\0\x06v-null\0\0\x04\0\x05value\x03\
 \0\x01\x01ks\x01r\x02\x04names\x05scope\x03\x04\0\x0acapability\x03\0\x04\x01kw\x01\
 r\x02\x10max-memory-bytes\x06\x0ccycle-budget\x06\x04\0\x0fresource-limits\x03\0\
@@ -576,10 +853,14 @@ messages\x04kind\x0a\x04\0\x05error\x03\0\x0b\x03\0\x1dtegmentum:runtime/types@0
 B\x0b\x02\x03\x02\x01\x01\x04\0\x0acapability\x03\0\0\x02\x03\x02\x01\x02\x04\0\x05\
 value\x03\0\x02\x02\x03\x02\x01\x03\x04\0\x05error\x03\0\x04\x01p}\x01p\x01\x01j\
 \x01\x03\x01\x05\x01@\x02\x0fcomponent-bytes\x06\x04caps\x07\0\x08\x04\0\x04exec\
-\x01\x09\x03\0\x1btegmentum:runtime/run@0.1.0\x05\x04\x01@\0\0z\x04\0\x03run\x01\
-\x05\x04\0)guest:demo-portable-run/demo-portable-run\x04\0\x0b\x17\x01\0\x11demo\
--portable-run\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x07\
-0.227.1\x10wit-bindgen-rust\x060.41.0";
+\x01\x09\x03\0\x1btegmentum:runtime/run@0.1.0\x05\x04\x01B\x0c\x01r\x04\x04names\
+\x04roles\x06digests\x04sizew\x04\0\x13artifact-descriptor\x03\0\0\x01p\x01\x01@\
+\0\0\x02\x04\0\x0elist-artifacts\x01\x03\x01p}\x01j\x01\x04\x01s\x01@\x01\x04nam\
+es\0\x05\x04\0\x0cget-artifact\x01\x06\x01ps\x01@\0\0\x07\x04\0\x04args\x01\x08\x03\
+\0\x1ehost:bootstrap/bootstrap@0.1.0\x05\x05\x01@\0\0z\x04\0\x03run\x01\x06\x04\0\
+)guest:demo-portable-run/demo-portable-run\x04\0\x0b\x17\x01\0\x11demo-portable-\
+run\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10\
+wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

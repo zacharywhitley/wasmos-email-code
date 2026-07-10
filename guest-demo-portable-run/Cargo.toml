@@ -18,3 +18,4 @@ path = "wit"
 
 [package.metadata.component.target.dependencies]
 "tegmentum:runtime" = { path = "../wit/deps/tegmentum-runtime" }
+"host:bootstrap" = { path = "../wit/deps/bootstrap" }

@@ -1,38 +1,37 @@
-//! Minimal portable guest. Uses only `tegmentum:runtime/run`.
+//! Runtime-layer demo. Uses tegmentum:runtime/run to invoke a workload
+//! that host:bootstrap hands us by name.
 //!
-//! Doesn't hold any runtime resources. To prove the composition
-//! wiring end-to-end, `run()` actually invokes `tegmentum:runtime/
-//! run::exec` on an inner nested-component blob (embedded here as
-//! bytes). If exec succeeds and returns an i32, we surface that
-//! value; anything else falls back to a sentinel.
+//! The point of loading the workload via bootstrap (rather than
+//! `include_bytes!`) is that the RUNTIME LAYER and the WORKLOAD are
+//! separate content-addressed artifacts. The runtime layer's audit
+//! doesn't have to cover the workload's code; the workload's audit
+//! doesn't have to cover the runtime layer's. Composition wires
+//! them; admission (upstream) governs whether they should run
+//! together.
 
 #[allow(warnings)]
 mod bindings;
 
+use bindings::host::bootstrap::bootstrap;
 use bindings::tegmentum::runtime::run as run_iface;
 use bindings::tegmentum::runtime::types::Value;
-
-/// A trivial nested component that exports `run: func() -> s32`
-/// returning 42. Precompiled to bytes at build time (the smallest
-/// component-model form). Embedded here so this guest is
-/// self-contained.
-///
-/// Regenerate with:
-///   wat2wasm nested.wat -o nested.wasm && xxd -i nested.wasm
-///
-/// See tests/nested.wat for the source. The MVP embeds a placeholder;
-/// swap in a real prebuilt component when you have one.
-const NESTED_COMPONENT: &[u8] = include_bytes!("../nested.wasm");
 
 struct Component;
 
 impl bindings::Guest for Component {
     fn run() -> i32 {
-        // Actually call the portable exec. No caps needed — the nested
-        // component is pure computation.
-        match run_iface::exec(NESTED_COMPONENT, &[]) {
+        // Fetch the workload from bootstrap. The embedder is expected
+        // to have supplied `--artifact workload=./path/to/workload.wasm`.
+        let bytes = match bootstrap::get_artifact("workload") {
+            Ok(b) => b,
+            Err(_) => return -1,
+        };
+
+        // Hand the workload to the portable runtime. No caps — the
+        // demo workload is pure computation.
+        match run_iface::exec(&bytes, &[]) {
             Ok(Value::VI32(n)) => n,
-            Ok(_) => -1,
+            Ok(_) => -3,
             Err(_) => -2,
         }
     }

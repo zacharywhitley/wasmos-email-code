@@ -436,22 +436,33 @@ fn cli_runs_portable_composed_via_tegmentum_runtime() {
     assert_eq!(out.status.code(), Some(42), "stderr={stderr:?}");
 }
 
-/// Phase 15.6: the minimal `run` interface end-to-end.
+/// Phase 15.6 + naming cleanup: the minimal `run` interface end-to-end
+/// with runtime layer and workload as PHYSICALLY separate artifacts.
 ///
-/// The portable-run guest embeds a nested component and calls
-/// `tegmentum:runtime/run.exec` on it. The nested component runs
-/// inside wasmtime through the adapter's translation, returns 42;
-/// the guest returns 42; the CLI reports 42. Proves the whole
-/// composed stack works with the minimal invocation shape.
+/// The runtime-layer guest fetches its workload from
+/// `host:bootstrap.get-artifact("workload")` — bytes come from
+/// `--artifact workload=path/to/workload.wasm` on the CLI, not from
+/// `include_bytes!` inside the guest. Then it calls
+/// `tegmentum:runtime/run.exec` on those bytes and returns the
+/// workload's i32 result.
 #[test]
 fn cli_runs_portable_run_composed_via_exec() {
     let Some(component) = portable_run_composed_path() else {
         eprintln!("skipping — build adapter + portable-run + compose first");
         return;
     };
+    let workload = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .join("guest-demo-portable-run/workload.wasm");
+    if !workload.exists() {
+        eprintln!("skipping — workload.wasm not present at {}", workload.display());
+        return;
+    }
 
     let out = Command::new(cli_path())
         .arg("--cap").arg("component")
+        .arg("--artifact").arg(format!("workload={}", workload.display()))
         .arg(&component)
         .output()
         .expect("spawn cli");
