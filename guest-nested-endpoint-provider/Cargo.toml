@@ -1,0 +1,17 @@
+[package]
+name = "guest-nested-endpoint-provider"
+version = "0.1.0"
+edition = "2024"
+description = "A tiny provider component — exports `handle` at top level, matching compose:dynlink/endpoint's shape"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "guest:nested-endpoint-provider"
+
+[package.metadata.component.target]
+path = "wit"

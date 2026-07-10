@@ -1,0 +1,31 @@
+package guest:demo-compose-dynlink;
+
+/// Portable "dynamic linker" demo guest.
+///
+/// Imports only `compose:dynlink/linker` from the WCO
+/// (webassembly-component-orchestration) contract. Delegates the actual
+/// wasmtime-shaped machinery to whichever adapter satisfies that
+/// import at composition time — for this repo, that's
+/// `compose-dynlink-adapter.wasm` sitting on top of the portable
+/// `tegmentum:runtime` frontend, which itself is satisfied by
+/// `adapter-wasmtime.wasm`.
+///
+/// This is the mirror image of `guest-demo-portable.wasm`: same
+/// "portable guest, adapter beneath" split, but expressed through the
+/// WCO surface (`resolve-by-digest` + `invoke`) instead of tegmentum's
+/// `runtime + component + instance` control API.
+world demo-compose-dynlink {
+    import compose:dynlink/linker@0.1.0;
+
+    /// Resolves an artifact named `"nested"` via bootstrap through the
+    /// linker, invokes its `handle("echo", <bytes>)` export, and returns
+    /// the length of the response as an s32. Negative return values
+    /// encode which step failed:
+    ///
+    ///   -1  resolve_by_id failed
+    ///   -2  invoke failed
+    ///
+    /// A positive return equals the length of `handle`'s response,
+    /// proving the byte-in/byte-out RPC round-tripped.
+    export run: func() -> s32;
+}

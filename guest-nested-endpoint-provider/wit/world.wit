@@ -1,0 +1,24 @@
+package guest:nested-endpoint-provider;
+
+/// A minimal provider component for the compose-dynlink demo.
+///
+/// Exports a top-level `run: func() -> list<u8>` returning a fixed
+/// byte response.
+///
+/// ## Why `run` instead of `handle`
+///
+/// The natural shape would be `handle: func(method: string,
+/// payload: list<u8>) -> list<u8>` matching
+/// `compose:dynlink/endpoint.handle`. The compose-dynlink-adapter
+/// forwards through `tegmentum:runtime/run.exec` in MVP (see that
+/// crate's src/lib.rs for why the `control` path is unavailable
+/// today), which only looks up the standard `"run"` entry point
+/// and passes no arguments. So this provider carries a canned
+/// response and ignores the method/payload the linker caller sends.
+///
+/// A future revision, once the `tegmentum:runtime/control` invoke
+/// bug in `adapter-wasmtime` is fixed, would export `handle` with
+/// the full signature and echo `method:payload` bytes back.
+world nested-endpoint-provider {
+    export run: func() -> list<u8>;
+}

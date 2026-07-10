@@ -1,0 +1,21 @@
+[package]
+name = "guest-demo-compose-dynlink"
+version = "0.1.0"
+edition = "2024"
+description = "Portable guest — imports compose:dynlink/linker, dynamically loads a nested provider, invokes it"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "guest:demo-compose-dynlink"
+
+[package.metadata.component.target]
+path = "wit"
+
+[package.metadata.component.target.dependencies]
+"compose:dynlink" = { path = "../wit/deps/compose-dynlink" }
+"sys:compose" = { path = "../wit/deps/sys-compose" }
