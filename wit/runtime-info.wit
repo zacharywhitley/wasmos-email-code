@@ -1,4 +1,4 @@
-package host:wasmtime@0.9.0;
+package host:wasmtime@0.10.0;
 
 /// Runtime introspection — what wasmtime is under this host, what
 /// `host:wasmtime` WIT surface is being served.

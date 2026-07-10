@@ -1,16 +1,14 @@
 # wasmtime-wit
 
-A stable, capability-scoped API layer over wasmtime — usable from Rust
-today, portable to WASM control planes when you're ready.
+A layered runtime-management story for WebAssembly components.
 
-This is `host:wasmtime@0.9.0` (22 interfaces) plus three companion
-packages:
+- **`tegmentum:runtime@0.1.0`** — portable, backend-agnostic runtime API. Product-facing surface. Control planes target this.
+- **`host:wasmtime@0.10.0`** — wasmtime-specific driver. 22 interfaces backed by wasmtime 46.0.1. The current-and-only backend.
+- **`host:bootstrap@0.1.0`** + **`host:caps@0.1.0`** — handoff + cap-taxonomy surfaces the native embedder provides.
+- **`host:control-plane@0.1.0`** — actor-shaped guest-export contract (`lifecycle` + `inspect`).
+- **`adapter-wasmtime.wasm`** — signed WASM adapter. Imports `host:wasmtime`; exports `tegmentum:runtime`. Rust source, ~66K compiled.
 
-- `host:bootstrap@0.1.0` — one-shot handoff (artifacts, args)
-- `host:caps@0.1.0` — cap taxonomy query (granted, has, require)
-- `host:control-plane@0.1.0` — actor-shaped export contract for long-running control planes (`lifecycle` + `inspect`)
-
-All backed by wasmtime 46.0.1.
+Composition works today: `wac plug adapter-wasmtime.wasm portable-control-plane.wasm -o composed.wasm`. Composed component runs on the CLI with `--cap component`.
 
 ## The pitch
 
@@ -20,8 +18,12 @@ interrupt it, how much memory + fuel it gets. Today that control plane
 is Rust (or C++, or Go) code linked into a native binary — bespoke per
 product, versioned with the binary, hard to audit as a policy artifact.
 
-`host:wasmtime` is a versioned WIT contract for that control plane. Same
-surface, two form factors:
+`tegmentum:runtime` is a portable, backend-agnostic runtime API for
+control planes. `host:wasmtime` is the backend driver interface that
+sits beneath it. Both are versioned WIT contracts. The control plane
+targets `tegmentum:runtime`; the adapter translates.
+
+Same shape, two form factors:
 
 **Form 1 — Rust library.** Consumers link `wasmtime-wit-impl` and drive
 wasmtime through the same capability primitives every other consumer
@@ -40,24 +42,105 @@ today. Form 2 is where you go when policy auditability, cross-project
 reuse, or separating "policy release" from "native binary release"
 starts to matter.
 
-## The four contracts
+## Five packages, three layers
 
-`host:wasmtime` isn't alone. Four WIT packages, each with a different
-job and version cadence:
+The full picture is FIVE WIT packages arranged in three layers. Each
+package has its own job, direction, and version cadence:
 
+**Frontend (portable):**
 | Package | Purpose | Direction | Lifecycle |
 |---|---|---|---|
-| `host:wasmtime` | Runtime management (compile, link, instantiate, control) | Host → Guest imports | Evolves as wasmtime does |
+| `tegmentum:runtime` | Portable runtime API — create runtime, load component, instantiate with caps, invoke | Adapter → Control plane | Stable — this is the product-facing contract |
+
+**Handoff + control (backend-agnostic):**
+| Package | Purpose | Direction | Lifecycle |
+|---|---|---|---|
 | `host:bootstrap` | One-shot startup handoff (artifacts + args) | Host → Guest imports | Stable — growth here is a smell |
 | `host:caps` | Cap taxonomy query (granted / has / require) | Host → Guest imports | Slow — evolves with the cap taxonomy |
 | `host:control-plane` | Actor-style exports (lifecycle + inspect) | Guest → Host exports | Slow — the actor contract is what stays put |
+
+**Backend (wasmtime-specific):**
+| Package | Purpose | Direction | Lifecycle |
+|---|---|---|---|
+| `host:wasmtime` | Runtime driver — 22 interfaces mirroring wasmtime primitives | Host → Adapter imports | Evolves as wasmtime does |
+
+Control planes should target `tegmentum:runtime`. `host:wasmtime` is
+the driver interface; consume it directly only when you need
+wasmtime-specific primitives (specific fuel semantics, cranelift
+settings) that don't have portable analogues.
 
 The split is deliberate. A change to the wasmtime runtime surface
 doesn't force a bump on the handoff contract. A new query on the cap
 interface doesn't touch the control-plane's export shape. Consumers
 pin each package independently.
 
-### Two guest shapes
+## The three-layer composition
+
+The reference stack shipped in this repo:
+
+```
+guest-demo-portable.wasm  (19K)  ← imports only tegmentum:runtime
+        │
+        │ wac plug composes with
+        ▼
+adapter-wasmtime.wasm     (66K)  ← exports tegmentum:runtime,
+        │                          imports host:wasmtime
+        │
+        │ native embedder satisfies host:wasmtime via
+        ▼
+wasmtime-wit-impl         (Rust) ← the driver library
+        │
+        ▼
+native wasmtime           (46.0.1)
+```
+
+Try it end-to-end:
+
+```bash
+# Build all three artifacts.
+cargo build --release -p wasmtime-cli
+(cd adapter-wasmtime      && cargo component build --release)
+(cd guest-demo-portable   && cargo component build --release)
+
+# Compose portable guest + wasmtime adapter.
+cd target/wasm32-unknown-unknown/release
+wac plug --plug adapter_wasmtime.wasm guest_demo_portable.wasm \
+         -o portable_composed.wasm
+
+# Run — same CLI, same host:wasmtime backend, one --cap grant.
+../../../target/debug/wasmtime-cli --cap component portable_composed.wasm
+# → run() -> s32 = 42
+```
+
+The portable guest has ZERO wasmtime references in its type graph. Swap
+`adapter_wasmtime.wasm` for a hypothetical `adapter_wamr.wasm` and the
+same guest runs unchanged.
+
+## Backends
+
+`tegmentum:runtime` is backend-neutral by design. This repo ships one
+backend today; more can plug in without touching the portable API.
+
+| Backend | Status | Import surface |
+|---|---|---|
+| **wasmtime** | Shipped in this repo | `host:wasmtime` |
+| WAMR | Future | `host:wamr` (not yet defined) |
+| WasmEdge | Future | `host:wasmedge` (not yet defined) |
+| Browser Web Worker | Future | `host:browser-worker` (not yet defined) |
+| Firecracker | Future | `host:firecracker` (not yet defined) |
+
+Each backend ships:
+1. A `host:<backend>` WIT — the driver interface for that runtime.
+2. An `adapter-<backend>.wasm` — Rust source compiled to a WASM
+   component that translates `tegmentum:runtime` calls to
+   `host:<backend>` calls.
+
+Multiple adapters per backend are legitimate — e.g., a `strict` variant
+that vetoes certain cap combos, or an `audit` variant that logs every
+call. Content-addressed by `blake3(adapter.wasm)`; swappable at deploy
+time.
+
+## Two guest shapes
 
 Guests target one of two worlds depending on their operating mode:
 
@@ -342,13 +425,16 @@ wit/                        22 host:wasmtime interfaces + world.wit
   deps/bootstrap/           host:bootstrap package
   deps/caps/                host:caps package
   deps/control-plane/       host:control-plane package (lifecycle + inspect)
+  deps/tegmentum-runtime/   tegmentum:runtime package (portable frontend)
 src/lib.rs                  ~2100 LOC host implementation + actor bindings
 tests/phase1.rs             31 lib tests
 wasmtime-cli/               Async tokio-current-thread runner
   src/main.rs               The reference embedder (batch + actor modes)
-  tests/smoke.rs            13 CLI smoke tests
-guest-demo/                 Batch-mode proof-of-concept guest
+  tests/smoke.rs            14 CLI smoke tests
+guest-demo/                 Batch-mode proof-of-concept guest (imports host:wasmtime)
 guest-demo-actor/           Actor-mode reference guest (lifecycle + inspect)
+guest-demo-portable/        Portable guest (imports tegmentum:runtime ONLY)
+adapter-wasmtime/           Rust source → 66K WASM adapter component
 ```
 
 The library is built as both `rlib` and `dylib` — see [Linking wasmtime]
@@ -356,8 +442,8 @@ The library is built as both `rlib` and `dylib` — see [Linking wasmtime]
 
 ## Versioning
 
-The WIT package is at `host:wasmtime@0.9.0`, with three companion
-packages at their own versions (see [The four contracts](#the-four-contracts)).
+The WIT package is at `host:wasmtime@0.10.0`, with three companion
+packages at their own versions (see [Five packages, three layers](#five-packages-three-layers)).
 The middle digit tracks breaking changes to the WIT surface —
 additions to enums, resource signature changes, interface
 reorganizations. A stable 1.0 is deferred pending upstream wasmtime
@@ -371,7 +457,8 @@ bump; a WIT change doesn't necessarily follow a wasmtime change.
 
 | host:wasmtime | tracks wasmtime | notes |
 |---|---|---|
-| **0.9.x** (current) | 46.0.1 | Adds `runtime-host` world neighbors: `host:bootstrap`, `host:caps`, `host:control-plane` (lifecycle + inspect). New `control-plane-actor` world. |
+| **0.10.x** (current) | 46.0.1 | New `tegmentum:runtime@0.1.0` portable frontend. `adapter-wasmtime.wasm` + `guest-demo-portable` demo the three-layer stack. |
+| 0.9.x | 46.0.1 | Adds `host:bootstrap`, `host:caps`, `host:control-plane` (lifecycle + inspect). New `control-plane-actor` world. |
 | 0.8.x | 46.0.1 | Adds `runtime-info` interface. |
 | 0.7.x | 46.0.1 | ValType covers full wasm-gc heap hierarchy. |
 | 0.6.x | 46.0.1 | Typed refs (val carries wasm-func/extern-ref/any-ref). |

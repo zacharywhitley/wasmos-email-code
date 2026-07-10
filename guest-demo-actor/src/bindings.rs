@@ -826,7 +826,7 @@ pub mod host {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "host:wasmtime/config@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/config@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]engine-config"]
                             fn drop(_: u32);
@@ -840,7 +840,7 @@ pub mod host {
                 pub fn new() -> Self {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/config@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/config@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[constructor]engine-config"]
                             fn wit_import0() -> i32;
@@ -859,7 +859,7 @@ pub mod host {
                 pub fn set_debug_info(&self, enable: bool) -> () {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/config@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/config@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]engine-config.set-debug-info"]
                             fn wit_import0(_: i32, _: i32);
@@ -885,7 +885,7 @@ pub mod host {
                 pub fn set_consume_fuel(&self, enable: bool) -> () {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/config@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/config@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]engine-config.set-consume-fuel"]
                             fn wit_import0(_: i32, _: i32);
@@ -911,7 +911,7 @@ pub mod host {
                 pub fn set_epoch_interruption(&self, enable: bool) -> () {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/config@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/config@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]engine-config.set-epoch-interruption"]
                             fn wit_import0(_: i32, _: i32);
@@ -937,7 +937,7 @@ pub mod host {
                 pub fn set_cranelift_opt_level(&self, level: OptLevel) -> () {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/config@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/config@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]engine-config.set-cranelift-opt-level"]
                             fn wit_import0(_: i32, _: i32);
@@ -957,7 +957,7 @@ pub mod host {
                 pub fn set_strategy(&self, strategy: Strategy) -> () {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/config@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/config@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]engine-config.set-strategy"]
                             fn wit_import0(_: i32, _: i32);
@@ -977,7 +977,7 @@ pub mod host {
                 pub fn set_wasm_threads(&self, enable: bool) -> () {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/config@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/config@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]engine-config.set-wasm-threads"]
                             fn wit_import0(_: i32, _: i32);
@@ -1003,7 +1003,7 @@ pub mod host {
                 pub fn set_wasm_reference_types(&self, enable: bool) -> () {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/config@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/config@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]engine-config.set-wasm-reference-types"]
                             fn wit_import0(_: i32, _: i32);
@@ -1029,7 +1029,7 @@ pub mod host {
                 pub fn set_wasm_simd(&self, enable: bool) -> () {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/config@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/config@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]engine-config.set-wasm-simd"]
                             fn wit_import0(_: i32, _: i32);
@@ -1055,7 +1055,7 @@ pub mod host {
                 pub fn set_wasm_bulk_memory(&self, enable: bool) -> () {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/config@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/config@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]engine-config.set-wasm-bulk-memory"]
                             fn wit_import0(_: i32, _: i32);
@@ -1081,7 +1081,7 @@ pub mod host {
                 pub fn set_wasm_multi_value(&self, enable: bool) -> () {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/config@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/config@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]engine-config.set-wasm-multi-value"]
                             fn wit_import0(_: i32, _: i32);
@@ -1107,7 +1107,7 @@ pub mod host {
                 pub fn set_wasm_multi_memory(&self, enable: bool) -> () {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/config@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/config@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]engine-config.set-wasm-multi-memory"]
                             fn wit_import0(_: i32, _: i32);
@@ -1133,7 +1133,7 @@ pub mod host {
                 pub fn set_wasm_memory64(&self, enable: bool) -> () {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/config@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/config@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]engine-config.set-wasm-memory64"]
                             fn wit_import0(_: i32, _: i32);
@@ -1161,7 +1161,7 @@ pub mod host {
                 pub fn set_shared_memory(&self, enable: bool) -> () {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/config@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/config@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]engine-config.set-shared-memory"]
                             fn wit_import0(_: i32, _: i32);
@@ -1220,7 +1220,7 @@ pub mod host {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "host:wasmtime/engine@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/engine@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]engine"]
                             fn drop(_: u32);
@@ -1235,7 +1235,7 @@ pub mod host {
                 pub fn new() -> Self {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/engine@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/engine@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[constructor]engine"]
                             fn wit_import0() -> i32;
@@ -1268,7 +1268,7 @@ pub mod host {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/engine@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/engine@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[static]engine.from-config"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -1453,7 +1453,7 @@ pub mod host {
                 pub fn increment_epoch(&self) -> () {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/engine@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/engine@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]engine.increment-epoch"]
                             fn wit_import0(_: i32);
@@ -1528,7 +1528,7 @@ pub mod host {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "host:wasmtime/store@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/store@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]store"]
                             fn drop(_: u32);
@@ -1542,7 +1542,7 @@ pub mod host {
                 pub fn new(engine: &Engine) -> Self {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/store@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/store@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[constructor]store"]
                             fn wit_import0(_: i32) -> i32;
@@ -1573,7 +1573,7 @@ pub mod host {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/store@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/store@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]store.set-fuel"]
                             fn wit_import1(_: i32, _: i64, _: *mut u8);
@@ -1765,7 +1765,7 @@ pub mod host {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/store@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/store@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]store.get-fuel"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -1945,7 +1945,7 @@ pub mod host {
                 pub fn set_epoch_deadline(&self, ticks: u64) -> () {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/store@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/store@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]store.set-epoch-deadline"]
                             fn wit_import0(_: i32, _: i64);
@@ -1992,7 +1992,7 @@ pub mod host {
                             None => (0i32, 0i32),
                         };
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/store@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/store@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]store.set-limits"]
                             fn wit_import6(
@@ -2091,7 +2091,7 @@ pub mod host {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "host:wasmtime/refs@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/refs@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]wasm-func"]
                             fn drop(_: u32);
@@ -2131,7 +2131,7 @@ pub mod host {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "host:wasmtime/refs@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/refs@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]extern-ref"]
                             fn drop(_: u32);
@@ -2172,7 +2172,7 @@ pub mod host {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "host:wasmtime/refs@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/refs@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]any-ref"]
                             fn drop(_: u32);
@@ -2242,7 +2242,7 @@ pub mod host {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/refs@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/refs@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]wasm-func.param-types"]
                             fn wit_import1(_: i32, _: i32, _: *mut u8);
@@ -2298,7 +2298,7 @@ pub mod host {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/refs@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/refs@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]wasm-func.result-types"]
                             fn wit_import1(_: i32, _: i32, _: *mut u8);
@@ -2428,7 +2428,7 @@ pub mod host {
                         }
                         let ptr2 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/refs@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/refs@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]wasm-func.call"]
                             fn wit_import3(
@@ -2735,7 +2735,7 @@ pub mod host {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/refs@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/refs@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[static]extern-ref.create"]
                             fn wit_import1(_: i32, _: i32, _: *mut u8);
@@ -2933,7 +2933,7 @@ pub mod host {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/refs@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/refs@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]extern-ref.tag"]
                             fn wit_import1(_: i32, _: i32, _: *mut u8);
@@ -3157,7 +3157,7 @@ pub mod host {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "host:wasmtime/runtime-info@0.9.0")]
+                    #[link(wasm_import_module = "host:wasmtime/runtime-info@0.10.0")]
                     unsafe extern "C" {
                         #[link_name = "wasmtime-version"]
                         fn wit_import1(_: *mut u8);
@@ -3198,7 +3198,7 @@ pub mod host {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "host:wasmtime/runtime-info@0.9.0")]
+                    #[link(wasm_import_module = "host:wasmtime/runtime-info@0.10.0")]
                     unsafe extern "C" {
                         #[link_name = "wit-version"]
                         fn wit_import1(_: *mut u8);
@@ -3394,7 +3394,7 @@ pub mod host {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "host:wasmtime/module@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/module@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]module"]
                             fn drop(_: u32);
@@ -3420,7 +3420,7 @@ pub mod host {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/module@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/module@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]module.imports"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -3648,7 +3648,7 @@ pub mod host {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/module@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/module@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]module.exports"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -3867,7 +3867,7 @@ pub mod host {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/module@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/module@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]module.serialize"]
                             fn wit_import1(_: i32, _: *mut u8);
@@ -4083,7 +4083,7 @@ pub mod host {
                     let len0 = vec0.len();
                     let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "host:wasmtime/module-wat@0.9.0")]
+                    #[link(wasm_import_module = "host:wasmtime/module-wat@0.10.0")]
                     unsafe extern "C" {
                         #[link_name = "from-wat"]
                         fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
@@ -4320,7 +4320,7 @@ pub mod host {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]instance"]
                             fn drop(_: u32);
@@ -4357,7 +4357,7 @@ pub mod host {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]wasm-memory"]
                             fn drop(_: u32);
@@ -4394,7 +4394,7 @@ pub mod host {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]wasm-table"]
                             fn drop(_: u32);
@@ -4431,7 +4431,7 @@ pub mod host {
                     unreachable!();
                     #[cfg(target_arch = "wasm32")]
                     {
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[resource-drop]wasm-global"]
                             fn drop(_: u32);
@@ -4463,7 +4463,7 @@ pub mod host {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[static]instance.instantiate"]
                             fn wit_import1(_: i32, _: i32, _: *mut u8);
@@ -4666,7 +4666,7 @@ pub mod host {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]instance.export-names"]
                             fn wit_import1(_: i32, _: i32, _: *mut u8);
@@ -4731,7 +4731,7 @@ pub mod host {
                         let len0 = vec0.len();
                         let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]instance.get-func"]
                             fn wit_import2(
@@ -4799,7 +4799,7 @@ pub mod host {
                         let len0 = vec0.len();
                         let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]instance.get-memory"]
                             fn wit_import2(
@@ -4859,7 +4859,7 @@ pub mod host {
                         let len0 = vec0.len();
                         let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]instance.get-table"]
                             fn wit_import2(
@@ -4923,7 +4923,7 @@ pub mod host {
                         let len0 = vec0.len();
                         let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]instance.get-global"]
                             fn wit_import2(
@@ -4975,7 +4975,7 @@ pub mod host {
                 pub fn size(&self, store: &Store) -> u64 {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]wasm-memory.size"]
                             fn wit_import0(_: i32, _: i32) -> i64;
@@ -4997,7 +4997,7 @@ pub mod host {
                 pub fn data_size(&self, store: &Store) -> u64 {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]wasm-memory.data-size"]
                             fn wit_import0(_: i32, _: i32) -> i64;
@@ -5030,7 +5030,7 @@ pub mod host {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]wasm-memory.grow"]
                             fn wit_import1(_: i32, _: i32, _: i64, _: *mut u8);
@@ -5239,7 +5239,7 @@ pub mod host {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]wasm-memory.read"]
                             fn wit_import1(_: i32, _: i32, _: i64, _: i64, _: *mut u8);
@@ -5461,7 +5461,7 @@ pub mod host {
                         let len0 = vec0.len();
                         let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]wasm-memory.write"]
                             fn wit_import2(
@@ -5663,7 +5663,7 @@ pub mod host {
                 pub fn element_type(&self, store: &Store) -> ValType {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]wasm-table.element-type"]
                             fn wit_import0(_: i32, _: i32) -> i32;
@@ -5686,7 +5686,7 @@ pub mod host {
                 pub fn size(&self, store: &Store) -> u64 {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]wasm-table.size"]
                             fn wit_import0(_: i32, _: i32) -> i64;
@@ -5707,7 +5707,7 @@ pub mod host {
                 pub fn content_type(&self, store: &Store) -> ValType {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]wasm-global.content-type"]
                             fn wit_import0(_: i32, _: i32) -> i32;
@@ -5730,7 +5730,7 @@ pub mod host {
                 pub fn mutability(&self, store: &Store) -> Mutability {
                     unsafe {
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]wasm-global.mutability"]
                             fn wit_import0(_: i32, _: i32) -> i32;
@@ -5764,7 +5764,7 @@ pub mod host {
                         );
                         let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]wasm-global.get"]
                             fn wit_import1(_: i32, _: i32, _: *mut u8);
@@ -5971,7 +5971,7 @@ pub mod host {
                         };
                         let ptr3 = ret_area.0.as_mut_ptr().cast::<u8>();
                         #[cfg(target_arch = "wasm32")]
-                        #[link(wasm_import_module = "host:wasmtime/instance@0.9.0")]
+                        #[link(wasm_import_module = "host:wasmtime/instance@0.10.0")]
                         unsafe extern "C" {
                             #[link_name = "[method]wasm-global.set"]
                             fn wit_import4(
@@ -6975,127 +6975,127 @@ pub(crate) use __export_demo_actor_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 5521] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x90*\x01A\x02\x01A'\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 5531] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x9a*\x01A\x02\x01A'\x01\
 B\x06\x01m\x0e\x0estack-overflow\x14memory-out-of-bounds\x0fheap-misaligned\x13t\
 able-out-of-bounds\x15indirect-call-to-null\x0dbad-signature\x10integer-overflow\
 \x16integer-divide-by-zero\x19bad-conversion-to-integer\x18unreachable-code-reac\
 hed\x09interrupt\x0bout-of-fuel\x1datomic-wait-non-shared-memory\x05other\x04\0\x09\
 trap-code\x03\0\0\x01ks\x01ky\x01r\x04\x0bmodule-name\x02\x0afunc-indexy\x09func\
--name\x02\x0bfunc-offset\x03\x04\0\x0fbacktrace-frame\x03\0\x04\x03\0\x18host:wa\
-smtime/trap@0.9.0\x05\0\x02\x03\0\0\x09trap-code\x02\x03\0\0\x0fbacktrace-frame\x01\
-B\x0d\x02\x03\x02\x01\x01\x04\0\x09trap-code\x03\0\0\x02\x03\x02\x01\x02\x04\0\x0f\
-backtrace-frame\x03\0\x02\x01m\x0e\x03i32\x03i64\x03f32\x03f64\x04v128\x07funcre\
-f\x09externref\x06anyref\x05eqref\x06i31ref\x09structref\x08arrayref\x06exnref\x07\
-contref\x04\0\x08val-type\x03\0\x04\x01m\x02\x09immutable\x07mutable\x04\0\x0amu\
-tability\x03\0\x06\x01k\x01\x01p\x03\x01k\x09\x01r\x03\x07messages\x09trap-code\x08\
-\x0ewasm-backtrace\x0a\x04\0\x05error\x03\0\x0b\x03\0\x19host:wasmtime/types@0.9\
-.0\x05\x03\x01B\x19\x01m\x03\x04none\x05speed\x0espeed-and-size\x04\0\x09opt-lev\
-el\x03\0\0\x01m\x02\x04auto\x09cranelift\x04\0\x08strategy\x03\0\x02\x04\0\x0den\
-gine-config\x03\x01\x01i\x04\x01@\0\0\x05\x04\0\x1a[constructor]engine-config\x01\
-\x06\x01h\x04\x01@\x02\x04self\x07\x06enable\x7f\x01\0\x04\0$[method]engine-conf\
-ig.set-debug-info\x01\x08\x04\0&[method]engine-config.set-consume-fuel\x01\x08\x04\
-\0,[method]engine-config.set-epoch-interruption\x01\x08\x01@\x02\x04self\x07\x05\
-level\x01\x01\0\x04\0-[method]engine-config.set-cranelift-opt-level\x01\x09\x01@\
-\x02\x04self\x07\x08strategy\x03\x01\0\x04\0\"[method]engine-config.set-strategy\
-\x01\x0a\x04\0&[method]engine-config.set-wasm-threads\x01\x08\x04\0.[method]engi\
-ne-config.set-wasm-reference-types\x01\x08\x04\0#[method]engine-config.set-wasm-\
-simd\x01\x08\x04\0*[method]engine-config.set-wasm-bulk-memory\x01\x08\x04\0*[met\
-hod]engine-config.set-wasm-multi-value\x01\x08\x04\0+[method]engine-config.set-w\
-asm-multi-memory\x01\x08\x04\0'[method]engine-config.set-wasm-memory64\x01\x08\x04\
-\0'[method]engine-config.set-shared-memory\x01\x08\x03\0\x1ahost:wasmtime/config\
-@0.9.0\x05\x04\x02\x03\0\x02\x0dengine-config\x02\x03\0\x01\x05error\x01B\x0f\x02\
-\x03\x02\x01\x05\x04\0\x0dengine-config\x03\0\0\x02\x03\x02\x01\x06\x04\0\x05err\
-or\x03\0\x02\x04\0\x06engine\x03\x01\x01i\x04\x01@\0\0\x05\x04\0\x13[constructor\
-]engine\x01\x06\x01i\x01\x01j\x01\x05\x01\x03\x01@\x01\x06config\x07\0\x08\x04\0\
-\x1a[static]engine.from-config\x01\x09\x01h\x04\x01@\x01\x04self\x0a\x01\0\x04\0\
-\x1e[method]engine.increment-epoch\x01\x0b\x03\0\x1ahost:wasmtime/engine@0.9.0\x05\
-\x07\x02\x03\0\x03\x06engine\x01B\x18\x02\x03\x02\x01\x08\x04\0\x06engine\x03\0\0\
-\x02\x03\x02\x01\x06\x04\0\x05error\x03\0\x02\x01kw\x01ky\x01r\x05\x0fmax-memory\
--size\x04\x12max-table-elements\x04\x0dmax-instances\x05\x0amax-tables\x05\x0cma\
-x-memories\x05\x04\0\x0cstore-limits\x03\0\x06\x04\0\x05store\x03\x01\x01h\x01\x01\
-i\x08\x01@\x01\x06engine\x09\0\x0a\x04\0\x12[constructor]store\x01\x0b\x01h\x08\x01\
-j\0\x01\x03\x01@\x02\x04self\x0c\x04fuelw\0\x0d\x04\0\x16[method]store.set-fuel\x01\
-\x0e\x01j\x01w\x01\x03\x01@\x01\x04self\x0c\0\x0f\x04\0\x16[method]store.get-fue\
-l\x01\x10\x01@\x02\x04self\x0c\x05ticksw\x01\0\x04\0\x20[method]store.set-epoch-\
-deadline\x01\x11\x01@\x02\x04self\x0c\x06limits\x07\x01\0\x04\0\x18[method]store\
-.set-limits\x01\x12\x03\0\x19host:wasmtime/store@0.9.0\x05\x09\x02\x03\0\x04\x05\
-store\x02\x03\0\x01\x08val-type\x01B\x20\x02\x03\x02\x01\x0a\x04\0\x05store\x03\0\
-\0\x02\x03\x02\x01\x0b\x04\0\x08val-type\x03\0\x02\x02\x03\x02\x01\x06\x04\0\x05\
-error\x03\0\x04\x04\0\x09wasm-func\x03\x01\x04\0\x0aextern-ref\x03\x01\x04\0\x07\
-any-ref\x03\x01\x01p}\x01i\x06\x01i\x07\x01i\x08\x01q\x0b\x05v-i32\x01z\0\x05v-i\
-64\x01x\0\x05v-f32\x01v\0\x05v-f64\x01u\0\x06v-v128\x01\x09\0\x09v-funcref\x01\x0a\
-\0\x0ev-funcref-null\0\0\x0bv-externref\x01\x0b\0\x10v-externref-null\0\0\x08v-a\
-nyref\x01\x0c\0\x0dv-anyref-null\0\0\x04\0\x03val\x03\0\x0d\x01h\x06\x01h\x01\x01\
-p\x03\x01@\x02\x04self\x0f\x05store\x10\0\x11\x04\0\x1d[method]wasm-func.param-t\
-ypes\x01\x12\x04\0\x1e[method]wasm-func.result-types\x01\x12\x01p\x0e\x01j\x01\x13\
-\x01\x05\x01@\x03\x04self\x0f\x05store\x10\x04args\x13\0\x14\x04\0\x16[method]wa\
-sm-func.call\x01\x15\x01j\x01\x0b\x01\x05\x01@\x02\x05store\x10\x03tagy\0\x16\x04\
-\0\x19[static]extern-ref.create\x01\x17\x01h\x07\x01j\x01y\x01\x05\x01@\x02\x04s\
-elf\x18\x05store\x10\0\x19\x04\0\x16[method]extern-ref.tag\x01\x1a\x03\0\x18host\
-:wasmtime/refs@0.9.0\x05\x0c\x01B\x03\x01@\0\0s\x04\0\x10wasmtime-version\x01\0\x04\
-\0\x0bwit-version\x01\0\x03\0\x20host:wasmtime/runtime-info@0.9.0\x05\x0d\x01B\x0c\
-\x01r\x04\x04names\x04roles\x06digests\x04sizew\x04\0\x13artifact-descriptor\x03\
-\0\0\x01p\x01\x01@\0\0\x02\x04\0\x0elist-artifacts\x01\x03\x01p}\x01j\x01\x04\x01\
-s\x01@\x01\x04names\0\x05\x04\0\x0cget-artifact\x01\x06\x01ps\x01@\0\0\x07\x04\0\
-\x04args\x01\x08\x03\0\x1ehost:bootstrap/bootstrap@0.1.0\x05\x0e\x01B\x08\x01ps\x01\
-@\0\0\0\x04\0\x07granted\x01\x01\x01@\x01\x04names\0\x7f\x04\0\x03has\x01\x02\x01\
-j\0\x01s\x01@\x01\x04names\0\x03\x04\0\x07require\x01\x04\x03\0\x14host:caps/cap\
-s@0.1.0\x05\x0f\x01B#\x02\x03\x02\x01\x08\x04\0\x06engine\x03\0\0\x02\x03\x02\x01\
-\x06\x04\0\x05error\x03\0\x02\x02\x03\x02\x01\x0b\x04\0\x08val-type\x03\0\x04\x01\
-p\x05\x01r\x02\x06params\x06\x07results\x06\x04\0\x09func-type\x03\0\x07\x01ky\x01\
-r\x03\x07element\x05\x03miny\x03max\x09\x04\0\x0atable-type\x03\0\x0a\x01kw\x01r\
-\x03\x03minw\x03max\x0c\x08memory64\x7f\x04\0\x0bmemory-type\x03\0\x0d\x01r\x02\x07\
-content\x05\x07mutable\x7f\x04\0\x0bglobal-type\x03\0\x0f\x01q\x04\x04func\x01\x08\
-\0\x05table\x01\x0b\0\x06memory\x01\x0e\0\x06global\x01\x10\0\x04\0\x0bextern-ty\
-pe\x03\0\x11\x01r\x03\x06modules\x04names\x02ty\x12\x04\0\x0bimport-type\x03\0\x13\
-\x01r\x02\x04names\x02ty\x12\x04\0\x0bexport-type\x03\0\x15\x04\0\x06module\x03\x01\
-\x01h\x17\x01p\x14\x01@\x01\x04self\x18\0\x19\x04\0\x16[method]module.imports\x01\
-\x1a\x01p\x16\x01@\x01\x04self\x18\0\x1b\x04\0\x16[method]module.exports\x01\x1c\
-\x01p}\x01j\x01\x1d\x01\x03\x01@\x01\x04self\x18\0\x1e\x04\0\x18[method]module.s\
-erialize\x01\x1f\x03\0\x1ahost:wasmtime/module@0.9.0\x05\x10\x02\x03\0\x09\x06mo\
-dule\x01B\x0b\x02\x03\x02\x01\x08\x04\0\x06engine\x03\0\0\x02\x03\x02\x01\x11\x04\
-\0\x06module\x03\0\x02\x02\x03\x02\x01\x06\x04\0\x05error\x03\0\x04\x01h\x01\x01\
-i\x03\x01j\x01\x07\x01\x05\x01@\x02\x06engine\x06\x03wats\0\x08\x04\0\x08from-wa\
-t\x01\x09\x03\0\x1ehost:wasmtime/module-wat@0.9.0\x05\x12\x02\x03\0\x01\x0amutab\
-ility\x02\x03\0\x05\x09wasm-func\x02\x03\0\x05\x03val\x01BH\x02\x03\x02\x01\x0a\x04\
-\0\x05store\x03\0\0\x02\x03\x02\x01\x11\x04\0\x06module\x03\0\x02\x02\x03\x02\x01\
-\x06\x04\0\x05error\x03\0\x04\x02\x03\x02\x01\x0b\x04\0\x08val-type\x03\0\x06\x02\
-\x03\x02\x01\x13\x04\0\x0amutability\x03\0\x08\x02\x03\x02\x01\x14\x04\0\x09wasm\
--func\x03\0\x0a\x02\x03\x02\x01\x15\x04\0\x03val\x03\0\x0c\x04\0\x08instance\x03\
-\x01\x04\0\x0bwasm-memory\x03\x01\x04\0\x0awasm-table\x03\x01\x04\0\x0bwasm-glob\
-al\x03\x01\x01h\x01\x01h\x03\x01i\x0e\x01j\x01\x14\x01\x05\x01@\x02\x05store\x12\
-\x06module\x13\0\x15\x04\0\x1c[static]instance.instantiate\x01\x16\x01h\x0e\x01p\
-s\x01@\x02\x04self\x17\x05store\x12\0\x18\x04\0\x1d[method]instance.export-names\
-\x01\x19\x01i\x0b\x01k\x1a\x01@\x03\x04self\x17\x05store\x12\x04names\0\x1b\x04\0\
-\x19[method]instance.get-func\x01\x1c\x01i\x0f\x01k\x1d\x01@\x03\x04self\x17\x05\
-store\x12\x04names\0\x1e\x04\0\x1b[method]instance.get-memory\x01\x1f\x01i\x10\x01\
-k\x20\x01@\x03\x04self\x17\x05store\x12\x04names\0!\x04\0\x1a[method]instance.ge\
-t-table\x01\"\x01i\x11\x01k#\x01@\x03\x04self\x17\x05store\x12\x04names\0$\x04\0\
-\x1b[method]instance.get-global\x01%\x01h\x0f\x01@\x02\x04self&\x05store\x12\0w\x04\
-\0\x18[method]wasm-memory.size\x01'\x04\0\x1d[method]wasm-memory.data-size\x01'\x01\
-j\x01w\x01\x05\x01@\x03\x04self&\x05store\x12\x05deltaw\0(\x04\0\x18[method]wasm\
--memory.grow\x01)\x01p}\x01j\x01*\x01\x05\x01@\x04\x04self&\x05store\x12\x06offs\
-etw\x06lengthw\0+\x04\0\x18[method]wasm-memory.read\x01,\x01j\0\x01\x05\x01@\x04\
-\x04self&\x05store\x12\x06offsetw\x04data*\0-\x04\0\x19[method]wasm-memory.write\
-\x01.\x01h\x10\x01@\x02\x04self/\x05store\x12\0\x07\x04\0\x1f[method]wasm-table.\
-element-type\x010\x01@\x02\x04self/\x05store\x12\0w\x04\0\x17[method]wasm-table.\
-size\x011\x01h\x11\x01@\x02\x04self2\x05store\x12\0\x07\x04\0\x20[method]wasm-gl\
-obal.content-type\x013\x01@\x02\x04self2\x05store\x12\0\x09\x04\0\x1e[method]was\
-m-global.mutability\x014\x01@\x02\x04self2\x05store\x12\0\x0d\x04\0\x17[method]w\
-asm-global.get\x015\x01@\x03\x04self2\x05store\x12\x05value\x0d\0-\x04\0\x17[met\
-hod]wasm-global.set\x016\x03\0\x1chost:wasmtime/instance@0.9.0\x05\x16\x01B\x09\x01\
-j\0\x01s\x01@\0\0\0\x04\0\x04init\x01\x01\x01p}\x01j\x01\x02\x01s\x01@\x01\x03ms\
-g\x02\0\x03\x04\0\x06handle\x01\x04\x01@\0\x01\0\x04\0\x08shutdown\x01\x05\x04\0\
-\"host:control-plane/lifecycle@0.1.0\x05\x17\x01B\x0e\x01m\x05\x08starting\x07ru\
-nning\x06paused\x07stopped\x06failed\x04\0\x0bguest-state\x03\0\0\x01r\x04\x02id\
-s\x04names\x05state\x01\x0buptime-secsw\x04\0\x0dguest-summary\x03\0\x02\x01@\0\0\
-s\x04\0\x04name\x01\x04\x01@\0\0w\x04\0\x0buptime-secs\x01\x05\x01@\0\0y\x04\0\x0b\
-guest-count\x01\x06\x01p\x03\x01@\0\0\x07\x04\0\x0blist-guests\x01\x08\x04\0\x07\
-metrics\x01\x04\x04\0\x20host:control-plane/inspect@0.1.0\x05\x18\x04\0\x1bguest\
-:demo-actor/demo-actor\x04\0\x0b\x10\x01\0\x0ademo-actor\x03\0\0\0G\x09producers\
-\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41\
-.0";
+-name\x02\x0bfunc-offset\x03\x04\0\x0fbacktrace-frame\x03\0\x04\x03\0\x19host:wa\
+smtime/trap@0.10.0\x05\0\x02\x03\0\0\x09trap-code\x02\x03\0\0\x0fbacktrace-frame\
+\x01B\x0d\x02\x03\x02\x01\x01\x04\0\x09trap-code\x03\0\0\x02\x03\x02\x01\x02\x04\
+\0\x0fbacktrace-frame\x03\0\x02\x01m\x0e\x03i32\x03i64\x03f32\x03f64\x04v128\x07\
+funcref\x09externref\x06anyref\x05eqref\x06i31ref\x09structref\x08arrayref\x06ex\
+nref\x07contref\x04\0\x08val-type\x03\0\x04\x01m\x02\x09immutable\x07mutable\x04\
+\0\x0amutability\x03\0\x06\x01k\x01\x01p\x03\x01k\x09\x01r\x03\x07messages\x09tr\
+ap-code\x08\x0ewasm-backtrace\x0a\x04\0\x05error\x03\0\x0b\x03\0\x1ahost:wasmtim\
+e/types@0.10.0\x05\x03\x01B\x19\x01m\x03\x04none\x05speed\x0espeed-and-size\x04\0\
+\x09opt-level\x03\0\0\x01m\x02\x04auto\x09cranelift\x04\0\x08strategy\x03\0\x02\x04\
+\0\x0dengine-config\x03\x01\x01i\x04\x01@\0\0\x05\x04\0\x1a[constructor]engine-c\
+onfig\x01\x06\x01h\x04\x01@\x02\x04self\x07\x06enable\x7f\x01\0\x04\0$[method]en\
+gine-config.set-debug-info\x01\x08\x04\0&[method]engine-config.set-consume-fuel\x01\
+\x08\x04\0,[method]engine-config.set-epoch-interruption\x01\x08\x01@\x02\x04self\
+\x07\x05level\x01\x01\0\x04\0-[method]engine-config.set-cranelift-opt-level\x01\x09\
+\x01@\x02\x04self\x07\x08strategy\x03\x01\0\x04\0\"[method]engine-config.set-str\
+ategy\x01\x0a\x04\0&[method]engine-config.set-wasm-threads\x01\x08\x04\0.[method\
+]engine-config.set-wasm-reference-types\x01\x08\x04\0#[method]engine-config.set-\
+wasm-simd\x01\x08\x04\0*[method]engine-config.set-wasm-bulk-memory\x01\x08\x04\0\
+*[method]engine-config.set-wasm-multi-value\x01\x08\x04\0+[method]engine-config.\
+set-wasm-multi-memory\x01\x08\x04\0'[method]engine-config.set-wasm-memory64\x01\x08\
+\x04\0'[method]engine-config.set-shared-memory\x01\x08\x03\0\x1bhost:wasmtime/co\
+nfig@0.10.0\x05\x04\x02\x03\0\x02\x0dengine-config\x02\x03\0\x01\x05error\x01B\x0f\
+\x02\x03\x02\x01\x05\x04\0\x0dengine-config\x03\0\0\x02\x03\x02\x01\x06\x04\0\x05\
+error\x03\0\x02\x04\0\x06engine\x03\x01\x01i\x04\x01@\0\0\x05\x04\0\x13[construc\
+tor]engine\x01\x06\x01i\x01\x01j\x01\x05\x01\x03\x01@\x01\x06config\x07\0\x08\x04\
+\0\x1a[static]engine.from-config\x01\x09\x01h\x04\x01@\x01\x04self\x0a\x01\0\x04\
+\0\x1e[method]engine.increment-epoch\x01\x0b\x03\0\x1bhost:wasmtime/engine@0.10.\
+0\x05\x07\x02\x03\0\x03\x06engine\x01B\x18\x02\x03\x02\x01\x08\x04\0\x06engine\x03\
+\0\0\x02\x03\x02\x01\x06\x04\0\x05error\x03\0\x02\x01kw\x01ky\x01r\x05\x0fmax-me\
+mory-size\x04\x12max-table-elements\x04\x0dmax-instances\x05\x0amax-tables\x05\x0c\
+max-memories\x05\x04\0\x0cstore-limits\x03\0\x06\x04\0\x05store\x03\x01\x01h\x01\
+\x01i\x08\x01@\x01\x06engine\x09\0\x0a\x04\0\x12[constructor]store\x01\x0b\x01h\x08\
+\x01j\0\x01\x03\x01@\x02\x04self\x0c\x04fuelw\0\x0d\x04\0\x16[method]store.set-f\
+uel\x01\x0e\x01j\x01w\x01\x03\x01@\x01\x04self\x0c\0\x0f\x04\0\x16[method]store.\
+get-fuel\x01\x10\x01@\x02\x04self\x0c\x05ticksw\x01\0\x04\0\x20[method]store.set\
+-epoch-deadline\x01\x11\x01@\x02\x04self\x0c\x06limits\x07\x01\0\x04\0\x18[metho\
+d]store.set-limits\x01\x12\x03\0\x1ahost:wasmtime/store@0.10.0\x05\x09\x02\x03\0\
+\x04\x05store\x02\x03\0\x01\x08val-type\x01B\x20\x02\x03\x02\x01\x0a\x04\0\x05st\
+ore\x03\0\0\x02\x03\x02\x01\x0b\x04\0\x08val-type\x03\0\x02\x02\x03\x02\x01\x06\x04\
+\0\x05error\x03\0\x04\x04\0\x09wasm-func\x03\x01\x04\0\x0aextern-ref\x03\x01\x04\
+\0\x07any-ref\x03\x01\x01p}\x01i\x06\x01i\x07\x01i\x08\x01q\x0b\x05v-i32\x01z\0\x05\
+v-i64\x01x\0\x05v-f32\x01v\0\x05v-f64\x01u\0\x06v-v128\x01\x09\0\x09v-funcref\x01\
+\x0a\0\x0ev-funcref-null\0\0\x0bv-externref\x01\x0b\0\x10v-externref-null\0\0\x08\
+v-anyref\x01\x0c\0\x0dv-anyref-null\0\0\x04\0\x03val\x03\0\x0d\x01h\x06\x01h\x01\
+\x01p\x03\x01@\x02\x04self\x0f\x05store\x10\0\x11\x04\0\x1d[method]wasm-func.par\
+am-types\x01\x12\x04\0\x1e[method]wasm-func.result-types\x01\x12\x01p\x0e\x01j\x01\
+\x13\x01\x05\x01@\x03\x04self\x0f\x05store\x10\x04args\x13\0\x14\x04\0\x16[metho\
+d]wasm-func.call\x01\x15\x01j\x01\x0b\x01\x05\x01@\x02\x05store\x10\x03tagy\0\x16\
+\x04\0\x19[static]extern-ref.create\x01\x17\x01h\x07\x01j\x01y\x01\x05\x01@\x02\x04\
+self\x18\x05store\x10\0\x19\x04\0\x16[method]extern-ref.tag\x01\x1a\x03\0\x19hos\
+t:wasmtime/refs@0.10.0\x05\x0c\x01B\x03\x01@\0\0s\x04\0\x10wasmtime-version\x01\0\
+\x04\0\x0bwit-version\x01\0\x03\0!host:wasmtime/runtime-info@0.10.0\x05\x0d\x01B\
+\x0c\x01r\x04\x04names\x04roles\x06digests\x04sizew\x04\0\x13artifact-descriptor\
+\x03\0\0\x01p\x01\x01@\0\0\x02\x04\0\x0elist-artifacts\x01\x03\x01p}\x01j\x01\x04\
+\x01s\x01@\x01\x04names\0\x05\x04\0\x0cget-artifact\x01\x06\x01ps\x01@\0\0\x07\x04\
+\0\x04args\x01\x08\x03\0\x1ehost:bootstrap/bootstrap@0.1.0\x05\x0e\x01B\x08\x01p\
+s\x01@\0\0\0\x04\0\x07granted\x01\x01\x01@\x01\x04names\0\x7f\x04\0\x03has\x01\x02\
+\x01j\0\x01s\x01@\x01\x04names\0\x03\x04\0\x07require\x01\x04\x03\0\x14host:caps\
+/caps@0.1.0\x05\x0f\x01B#\x02\x03\x02\x01\x08\x04\0\x06engine\x03\0\0\x02\x03\x02\
+\x01\x06\x04\0\x05error\x03\0\x02\x02\x03\x02\x01\x0b\x04\0\x08val-type\x03\0\x04\
+\x01p\x05\x01r\x02\x06params\x06\x07results\x06\x04\0\x09func-type\x03\0\x07\x01\
+ky\x01r\x03\x07element\x05\x03miny\x03max\x09\x04\0\x0atable-type\x03\0\x0a\x01k\
+w\x01r\x03\x03minw\x03max\x0c\x08memory64\x7f\x04\0\x0bmemory-type\x03\0\x0d\x01\
+r\x02\x07content\x05\x07mutable\x7f\x04\0\x0bglobal-type\x03\0\x0f\x01q\x04\x04f\
+unc\x01\x08\0\x05table\x01\x0b\0\x06memory\x01\x0e\0\x06global\x01\x10\0\x04\0\x0b\
+extern-type\x03\0\x11\x01r\x03\x06modules\x04names\x02ty\x12\x04\0\x0bimport-typ\
+e\x03\0\x13\x01r\x02\x04names\x02ty\x12\x04\0\x0bexport-type\x03\0\x15\x04\0\x06\
+module\x03\x01\x01h\x17\x01p\x14\x01@\x01\x04self\x18\0\x19\x04\0\x16[method]mod\
+ule.imports\x01\x1a\x01p\x16\x01@\x01\x04self\x18\0\x1b\x04\0\x16[method]module.\
+exports\x01\x1c\x01p}\x01j\x01\x1d\x01\x03\x01@\x01\x04self\x18\0\x1e\x04\0\x18[\
+method]module.serialize\x01\x1f\x03\0\x1bhost:wasmtime/module@0.10.0\x05\x10\x02\
+\x03\0\x09\x06module\x01B\x0b\x02\x03\x02\x01\x08\x04\0\x06engine\x03\0\0\x02\x03\
+\x02\x01\x11\x04\0\x06module\x03\0\x02\x02\x03\x02\x01\x06\x04\0\x05error\x03\0\x04\
+\x01h\x01\x01i\x03\x01j\x01\x07\x01\x05\x01@\x02\x06engine\x06\x03wats\0\x08\x04\
+\0\x08from-wat\x01\x09\x03\0\x1fhost:wasmtime/module-wat@0.10.0\x05\x12\x02\x03\0\
+\x01\x0amutability\x02\x03\0\x05\x09wasm-func\x02\x03\0\x05\x03val\x01BH\x02\x03\
+\x02\x01\x0a\x04\0\x05store\x03\0\0\x02\x03\x02\x01\x11\x04\0\x06module\x03\0\x02\
+\x02\x03\x02\x01\x06\x04\0\x05error\x03\0\x04\x02\x03\x02\x01\x0b\x04\0\x08val-t\
+ype\x03\0\x06\x02\x03\x02\x01\x13\x04\0\x0amutability\x03\0\x08\x02\x03\x02\x01\x14\
+\x04\0\x09wasm-func\x03\0\x0a\x02\x03\x02\x01\x15\x04\0\x03val\x03\0\x0c\x04\0\x08\
+instance\x03\x01\x04\0\x0bwasm-memory\x03\x01\x04\0\x0awasm-table\x03\x01\x04\0\x0b\
+wasm-global\x03\x01\x01h\x01\x01h\x03\x01i\x0e\x01j\x01\x14\x01\x05\x01@\x02\x05\
+store\x12\x06module\x13\0\x15\x04\0\x1c[static]instance.instantiate\x01\x16\x01h\
+\x0e\x01ps\x01@\x02\x04self\x17\x05store\x12\0\x18\x04\0\x1d[method]instance.exp\
+ort-names\x01\x19\x01i\x0b\x01k\x1a\x01@\x03\x04self\x17\x05store\x12\x04names\0\
+\x1b\x04\0\x19[method]instance.get-func\x01\x1c\x01i\x0f\x01k\x1d\x01@\x03\x04se\
+lf\x17\x05store\x12\x04names\0\x1e\x04\0\x1b[method]instance.get-memory\x01\x1f\x01\
+i\x10\x01k\x20\x01@\x03\x04self\x17\x05store\x12\x04names\0!\x04\0\x1a[method]in\
+stance.get-table\x01\"\x01i\x11\x01k#\x01@\x03\x04self\x17\x05store\x12\x04names\
+\0$\x04\0\x1b[method]instance.get-global\x01%\x01h\x0f\x01@\x02\x04self&\x05stor\
+e\x12\0w\x04\0\x18[method]wasm-memory.size\x01'\x04\0\x1d[method]wasm-memory.dat\
+a-size\x01'\x01j\x01w\x01\x05\x01@\x03\x04self&\x05store\x12\x05deltaw\0(\x04\0\x18\
+[method]wasm-memory.grow\x01)\x01p}\x01j\x01*\x01\x05\x01@\x04\x04self&\x05store\
+\x12\x06offsetw\x06lengthw\0+\x04\0\x18[method]wasm-memory.read\x01,\x01j\0\x01\x05\
+\x01@\x04\x04self&\x05store\x12\x06offsetw\x04data*\0-\x04\0\x19[method]wasm-mem\
+ory.write\x01.\x01h\x10\x01@\x02\x04self/\x05store\x12\0\x07\x04\0\x1f[method]wa\
+sm-table.element-type\x010\x01@\x02\x04self/\x05store\x12\0w\x04\0\x17[method]wa\
+sm-table.size\x011\x01h\x11\x01@\x02\x04self2\x05store\x12\0\x07\x04\0\x20[metho\
+d]wasm-global.content-type\x013\x01@\x02\x04self2\x05store\x12\0\x09\x04\0\x1e[m\
+ethod]wasm-global.mutability\x014\x01@\x02\x04self2\x05store\x12\0\x0d\x04\0\x17\
+[method]wasm-global.get\x015\x01@\x03\x04self2\x05store\x12\x05value\x0d\0-\x04\0\
+\x17[method]wasm-global.set\x016\x03\0\x1dhost:wasmtime/instance@0.10.0\x05\x16\x01\
+B\x09\x01j\0\x01s\x01@\0\0\0\x04\0\x04init\x01\x01\x01p}\x01j\x01\x02\x01s\x01@\x01\
+\x03msg\x02\0\x03\x04\0\x06handle\x01\x04\x01@\0\x01\0\x04\0\x08shutdown\x01\x05\
+\x04\0\"host:control-plane/lifecycle@0.1.0\x05\x17\x01B\x0e\x01m\x05\x08starting\
+\x07running\x06paused\x07stopped\x06failed\x04\0\x0bguest-state\x03\0\0\x01r\x04\
+\x02ids\x04names\x05state\x01\x0buptime-secsw\x04\0\x0dguest-summary\x03\0\x02\x01\
+@\0\0s\x04\0\x04name\x01\x04\x01@\0\0w\x04\0\x0buptime-secs\x01\x05\x01@\0\0y\x04\
+\0\x0bguest-count\x01\x06\x01p\x03\x01@\0\0\x07\x04\0\x0blist-guests\x01\x08\x04\
+\0\x07metrics\x01\x04\x04\0\x20host:control-plane/inspect@0.1.0\x05\x18\x04\0\x1b\
+guest:demo-actor/demo-actor\x04\0\x0b\x10\x01\0\x0ademo-actor\x03\0\0\0G\x09prod\
+ucers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x06\
+0.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

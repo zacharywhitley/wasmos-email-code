@@ -1281,7 +1281,7 @@ async fn phase13_1_runtime_info_reports_versions() {
     // wasmtime crate version — bumped in Cargo.toml + lib.rs together.
     assert_eq!(wt, "46.0.1", "wasmtime version out of sync");
     // WIT package version — bumped in wit/*.wit + lib.rs together.
-    assert_eq!(wit, "0.9.0", "WIT version out of sync");
+    assert_eq!(wit, "0.10.0", "WIT version out of sync");
 }
 
 /// Phase 14.1: host:bootstrap surfaces artifacts + args.

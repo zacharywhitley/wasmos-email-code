@@ -784,7 +784,7 @@ const WASMTIME_VERSION: &str = "46.0.1";
 /// The `host:wasmtime` WIT surface version this crate serves.
 /// Reported by `runtime-info.wit-version`. Matches the
 /// `package host:wasmtime@X.Y.Z;` line on every WIT file.
-const WIT_VERSION: &str = "0.9.0";
+const WIT_VERSION: &str = "0.10.0";
 
 impl w::runtime_info::Host for HostState {
     fn wasmtime_version(&mut self) -> String {

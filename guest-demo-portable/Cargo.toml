@@ -1,0 +1,20 @@
+[package]
+name = "guest-demo-portable"
+version = "0.1.0"
+edition = "2024"
+description = "Reference portable control-plane guest — imports tegmentum:runtime only"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "guest:demo-portable"
+
+[package.metadata.component.target]
+path = "wit"
+
+[package.metadata.component.target.dependencies]
+"tegmentum:runtime" = { path = "../wit/deps/tegmentum-runtime" }
