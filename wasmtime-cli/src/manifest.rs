@@ -1,16 +1,18 @@
 //! Rust structs mirroring `tegmentum:manifest/types` records, with
 //! serde derives.
 //!
-//! This module is an **in-process implementation of the
-//! `tegmentum:manifest/codec` interface for the `application/json`
-//! media type.** It is NOT the manifest spec — that lives in
-//! `wit/deps/tegmentum-manifest/{types,codec,runner}.wit`. JSON is
-//! one codec of many; CBOR, TOML, and registry-fetched bundles are
-//! all valid alternatives that satisfy the same `codec` shape.
+//! The composition description is described by
+//! `wit/deps/tegmentum-manifest/types.wit`. This module is one
+//! **source** of that description — a baked-in JSON file reader —
+//! in the sense of `tegmentum:manifest/source.wit`. YAML, XML, a
+//! database query, or a wasm component that computes the manifest
+//! at call time are all equally valid sources; the runner accepts
+//! a `deployment-manifest` record and doesn't care where it came
+//! from.
 //!
-//! Follows the schema in `wit/deps/tegmentum-manifest/types.wit`
-//! verbatim — field names, optionality, defaults. If the WIT changes,
-//! this file changes; keep them in sync.
+//! Follows the schema in `types.wit` verbatim — field names,
+//! optionality, defaults. If the WIT changes, this file changes;
+//! keep them in sync.
 //!
 //! Design principle: every non-required field has a serde default so
 //! JSON authors can omit it. Absent field → default → runner treats it
