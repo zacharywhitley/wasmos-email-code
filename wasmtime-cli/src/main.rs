@@ -516,17 +516,18 @@ async fn run_manifest(cli: &Cli, manifest_path: &std::path::Path) -> Result<()> 
             .with_context(|| "verifying admission-controller digest")?;
     }
 
-    // 2. Composition steps — shell to `wac plug` for each.
-    //    MVP assumes composition outputs land in a temp dir under
-    //    /tmp; a future revision could compose in-memory via
-    //    wac-graph or verify against `output-digest`.
-    if !man.composition.is_empty() {
-        eprintln!(
-            "manifest: composition steps not yet executed — assumes entry \
-             component is already the composed artifact"
-        );
-        // TODO: iterate composition, shell `wac plug`, verify output-digest.
-    }
+    // 2. Composition steps.
+    //    Build a digest -> path map from entry + admission-controller
+    //    + workloads + declared components. Iterate composition steps,
+    //    invoke `wac plug` per plug-step, materialize intermediate
+    //    outputs to /tmp, verify against declared output-digest.
+    let composed_entry_path = if !man.composition.is_empty() {
+        execute_composition(&man)?
+    } else {
+        man.entry.path.clone().ok_or_else(|| {
+            anyhow::anyhow!("entry has no path and no composition steps to produce one")
+        })?
+    };
 
     // 3. Admission per workload — deferred.
     if man.admission_controller.is_some() {
@@ -556,11 +557,11 @@ async fn run_manifest(cli: &Cli, manifest_path: &std::path::Path) -> Result<()> 
     }
 
     // Read entry component bytes.
-    let entry_path = man.entry.path.as_ref().ok_or_else(|| {
-        anyhow::anyhow!("entry has no path resolved — cannot instantiate")
+    // Entry component path: either the manifest.entry.path (no
+    // composition steps) or the last composition step's output.
+    let bytes = std::fs::read(&composed_entry_path).with_context(|| {
+        format!("reading entry component {}", composed_entry_path.display())
     })?;
-    let bytes = std::fs::read(entry_path)
-        .with_context(|| format!("reading entry component {}", entry_path.display()))?;
 
     // Build outer engine.
     let mut config = wasmtime::Config::new();
@@ -658,4 +659,116 @@ async fn run_manifest(cli: &Cli, manifest_path: &std::path::Path) -> Result<()> 
             Ok(())
         }
     }
+}
+
+/// Execute composition steps in a manifest.
+///
+/// Builds a digest→path table from entry + admission-controller +
+/// workloads + declared components. For each plug-step:
+///  1. Look up plug-digest and socket-digest in the table.
+///  2. Materialize a temp path for the output.
+///  3. Shell to `wac plug --plug <plug> <socket> -o <out>`.
+///  4. Verify the output's blake3 against declared `output-digest`.
+///  5. Register the output in the table so later steps can reference it.
+fn execute_composition(man: &manifest::DeploymentManifest) -> Result<PathBuf> {
+    use std::collections::HashMap;
+    use std::process::Command as SysCommand;
+
+    let mut paths: HashMap<String, PathBuf> = HashMap::new();
+    let mut record = |c: &manifest::ComponentRef| {
+        if let Some(p) = &c.path {
+            paths.insert(c.digest.clone(), p.clone());
+        }
+    };
+    record(&man.entry);
+    if let Some(ac) = &man.admission_controller {
+        record(ac);
+    }
+    for c in &man.components {
+        record(c);
+    }
+    for w in &man.workloads {
+        if let Some(p) = &w.path {
+            paths.insert(w.digest.clone(), p.clone());
+        }
+    }
+
+    let tmp_root = std::env::temp_dir().join(format!(
+        "wasmtime-cli-compose-{}-{}",
+        sanitize(&man.name),
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&tmp_root).with_context(|| {
+        format!("creating composition scratch dir {}", tmp_root.display())
+    })?;
+
+    let mut last_output: Option<PathBuf> = None;
+    for (idx, step) in man.composition.iter().enumerate() {
+        match step {
+            manifest::CompositionStep::Plug(plug) => {
+                let plug_path = paths.get(&plug.plug_digest).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "composition step {idx}: plug digest {:?} not in components table",
+                        plug.plug_digest
+                    )
+                })?;
+                let socket_path = paths.get(&plug.socket_digest).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "composition step {idx}: socket digest {:?} not in components table",
+                        plug.socket_digest
+                    )
+                })?;
+                let out_path = tmp_root.join(format!("step-{idx}.wasm"));
+
+                eprintln!(
+                    "manifest compose {idx}: {} + {} -> {}",
+                    plug_path.display(),
+                    socket_path.display(),
+                    out_path.display()
+                );
+                let status = SysCommand::new("wac")
+                    .arg("plug")
+                    .arg("--plug")
+                    .arg(plug_path)
+                    .arg(socket_path)
+                    .arg("-o")
+                    .arg(&out_path)
+                    .status()
+                    .with_context(|| "invoking `wac plug` — is it on $PATH?")?;
+                if !status.success() {
+                    bail!("wac plug (step {idx}) failed: {status}");
+                }
+
+                let out_bytes = std::fs::read(&out_path)
+                    .with_context(|| format!("reading composition output {}", out_path.display()))?;
+                let observed = manifest::blake3_of(&out_bytes);
+                if observed != plug.output_digest {
+                    bail!(
+                        "composition step {idx} digest mismatch: manifest declares {}, wac plug output hashes to {}",
+                        plug.output_digest,
+                        observed
+                    );
+                }
+                paths.insert(plug.output_digest.clone(), out_path.clone());
+                last_output = Some(out_path);
+            }
+        }
+    }
+
+    if let Some(p) = paths.get(&man.entry.digest) {
+        Ok(p.clone())
+    } else if let Some(p) = last_output {
+        Ok(p)
+    } else {
+        man.entry
+            .path
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("no composition output and no entry path"))
+    }
+}
+
+fn sanitize(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
 }
