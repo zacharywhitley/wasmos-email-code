@@ -475,3 +475,57 @@ fn cli_runs_portable_run_composed_via_exec() {
     );
     assert_eq!(out.status.code(), Some(42), "stderr={stderr:?}");
 }
+
+/// Path to the compose-dynlink composed component: adapter-wasmtime +
+/// compose-dynlink-adapter + guest-demo-compose-dynlink, wac plug'd.
+/// Skips itself if missing.
+fn compose_dynlink_composed_path() -> Option<std::path::PathBuf> {
+    let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()?
+        .join("target/wasm32-unknown-unknown/release/compose_dynlink_composed.wasm");
+    p.exists().then_some(p)
+}
+
+/// Path to the nested endpoint provider — the workload the compose-
+/// dynlink demo asks the linker to load. Handed to the composed
+/// component via `--artifact nested=…`.
+fn nested_provider_path() -> Option<std::path::PathBuf> {
+    let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()?
+        .join("target/wasm32-unknown-unknown/release/guest_nested_endpoint_provider.wasm");
+    p.exists().then_some(p)
+}
+
+/// End-to-end compose-dynlink round-trip: control-plane guest calls
+/// `linker.invoke("echo", b"hello")`, which routes through
+/// compose-dynlink-adapter's tegmentum:runtime/control.instance.invoke,
+/// which routes through adapter-wasmtime, which reaches the provider's
+/// `handle` export. Provider echoes `"echo:hello"` (10 bytes); demo
+/// guest returns 10 as its s32; CLI reports 10 and exits 10.
+///
+/// Real byte-forwarding proof — no canned responses. Depends on the
+/// adapter-wasmtime InstanceRes store-mismatch fix.
+#[test]
+fn cli_runs_compose_dynlink_composed_with_round_trip() {
+    let (Some(component), Some(provider)) =
+        (compose_dynlink_composed_path(), nested_provider_path())
+    else {
+        eprintln!("skipping — build adapter + compose-dynlink stack + provider first");
+        return;
+    };
+
+    let out = Command::new(cli_path())
+        .arg("--cap").arg("component")
+        .arg("--artifact").arg(format!("nested={}", provider.display()))
+        .arg(&component)
+        .output()
+        .expect("spawn cli");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("run() -> s32 = 10"),
+        "unexpected stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert_eq!(out.status.code(), Some(10), "stderr={stderr:?}");
+}
