@@ -311,6 +311,15 @@ fn portable_composed_path() -> Option<std::path::PathBuf> {
     p.exists().then_some(p)
 }
 
+/// Portable-run composed component: adapter + guest-demo-portable-run,
+/// composed via wac plug. Skips itself if missing.
+fn portable_run_composed_path() -> Option<std::path::PathBuf> {
+    let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()?
+        .join("target/wasm32-unknown-unknown/release/portable_run_composed.wasm");
+    p.exists().then_some(p)
+}
+
 /// Phase 14: --actor drives the reference actor guest through its
 /// lifecycle. Two messages, both echoed with a call-count prefix; the
 /// process exits 0 after shutdown.
@@ -409,6 +418,35 @@ fn cli_actor_accepts_artifact_flag() {
 fn cli_runs_portable_composed_via_tegmentum_runtime() {
     let Some(component) = portable_composed_path() else {
         eprintln!("skipping — build adapter + portable + compose first");
+        return;
+    };
+
+    let out = Command::new(cli_path())
+        .arg("--cap").arg("component")
+        .arg(&component)
+        .output()
+        .expect("spawn cli");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("run() -> s32 = 42"),
+        "unexpected stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert_eq!(out.status.code(), Some(42), "stderr={stderr:?}");
+}
+
+/// Phase 15.6: the minimal `run` interface end-to-end.
+///
+/// The portable-run guest embeds a nested component and calls
+/// `tegmentum:runtime/run.exec` on it. The nested component runs
+/// inside wasmtime through the adapter's translation, returns 42;
+/// the guest returns 42; the CLI reports 42. Proves the whole
+/// composed stack works with the minimal invocation shape.
+#[test]
+fn cli_runs_portable_run_composed_via_exec() {
+    let Some(component) = portable_run_composed_path() else {
+        eprintln!("skipping — build adapter + portable-run + compose first");
         return;
     };
 
