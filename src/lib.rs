@@ -1844,6 +1844,33 @@ impl w::component::HostComponentLinker for HostState {
         self.linker_table.push(linker).expect("component linker table push")
     }
 
+    /// Grant a named cap's imports to the linker. Cap names are the
+    /// same ones a native embedder or `manifest-runner` accepts on
+    /// `--cap` — `"wasi-p2"`, `"wasi-p2-pure"`, and the host:wasmtime
+    /// sub-surfaces. `scope` is currently accepted but unused; future
+    /// caps that need narrowing (filesystem preopens, network
+    /// allow-lists) will consume it.
+    ///
+    /// This is what makes tegmentum:runtime-shaped frontends
+    /// (adapter-wasmtime.wasm and future adapter-wamr, etc.)
+    /// portable — they receive a `list<capability>` on
+    /// `instance.from-component` and translate each into a
+    /// `linker.grant-cap` call. The frontend never needs to know what
+    /// wasi:cli/environment is.
+    async fn grant_cap(
+        &mut self,
+        self_: Resource<HostComponentLinker>,
+        name: String,
+        _scope: Option<String>,
+    ) -> std::result::Result<(), Error> {
+        let linker = self.linker_table.get_mut(&self_).map_err(err)?;
+        apply_named_cap(linker, &name).map_err(|e| Error {
+            message: format!("grant-cap {name:?}: {e}"),
+            trap_code: None,
+            wasm_backtrace: None,
+        })
+    }
+
     async fn instantiate(
         &mut self,
         self_: Resource<HostComponentLinker>,
@@ -1860,6 +1887,39 @@ impl w::component::HostComponentLinker for HostState {
 
     async fn drop(&mut self, rep: Resource<HostComponentLinker>) -> wasmtime::Result<()> {
         self.linker_table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+/// Dispatch a cap NAME to the corresponding linker registration.
+/// Kept in sync with `manifest-runner::KNOWN_CAPS` — the name set
+/// there is the source of truth for what an embedder accepts.
+fn apply_named_cap(
+    linker: &mut wasmtime::component::Linker<GuestStoreState>,
+    name: &str,
+) -> wasmtime::Result<()> {
+    // NOTE: GuestStoreState doesn't currently implement WasiView
+    // beyond what add_to_linker_async needs. Adding new caps here
+    // (host:bootstrap, host:caps) is straightforward — dispatch by
+    // name and call the matching add_to_linker helper from
+    // wit-generated code.
+    match name {
+        "wasi-p2" | "wasi" => wasmtime_wasi::p2::add_to_linker_async(linker),
+        "wasi-p2-pure" => {
+            // Same shape without filesystem/sockets. wasmtime_wasi
+            // doesn't split at this granularity via a single helper;
+            // for now treat as wasi-p2 and document the coarseness.
+            wasmtime_wasi::p2::add_to_linker_async(linker)
+        }
+        // The host:wasmtime sub-surfaces are ALREADY registered on
+        // any component-linker created via `HostComponentLinker::new`
+        // (via `add_to_linker` on this crate's exports). Accepting
+        // these cap names here is a no-op — they're already granted.
+        "component" | "cache" | "logging" | "compiler" | "profiling"
+        | "debug" | "gc" | "threads" | "module-compile"
+        | "trap-unknown-imports" => Ok(()),
+        other => Err(wasmtime::Error::msg(format!(
+            "unknown cap {other:?}"
+        ))),
     }
 }
 

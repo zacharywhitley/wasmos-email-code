@@ -132,7 +132,7 @@ impl GuestInstance for InstanceRes {
     fn from_component(
         runtime: export_control::RuntimeBorrow<'_>,
         component: export_control::ComponentBorrow<'_>,
-        _caps: Vec<Capability>,
+        caps: Vec<Capability>,
     ) -> Result<export_control::Instance, Error> {
         let rt: &Runtime = runtime.get();
         let comp: &ComponentRes = component.get();
@@ -155,6 +155,17 @@ impl GuestInstance for InstanceRes {
         let component = hw::component::Component::from_binary(&engine, &comp.bytes)
             .map_err(map_host_err)?;
         let linker = hw::component::ComponentLinker::new(&engine);
+
+        // Translate each portable capability into a concrete linker
+        // registration via the host:wasmtime primitive `grant-cap`.
+        // The adapter never needs to know what wasi:cli/environment
+        // is — the outer embedder implements the mapping.
+        for cap in &caps {
+            linker
+                .grant_cap(&cap.name, cap.scope.as_deref())
+                .map_err(map_host_err)?;
+        }
+
         let inst = linker.instantiate(&store, &component).map_err(map_host_err)?;
 
         Ok(export_control::Instance::new(InstanceRes { inst, store, engine }))

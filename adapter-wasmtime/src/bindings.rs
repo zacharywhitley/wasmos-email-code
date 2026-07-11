@@ -6205,6 +6205,250 @@ pub mod host {
             }
             impl ComponentLinker {
                 #[allow(unused_unsafe, clippy::all)]
+                /// Grant a named capability's imports to this linker. The
+                /// outer embedder maps cap names to concrete import-set
+                /// registrations — `"wasi-p2"` adds the full wasi:cli/io/
+                /// filesystem/etc surface; `"wasi-p2-pure"` a narrower slice;
+                /// `"component"` and friends add host:wasmtime sub-surfaces;
+                /// etc. Unknown names return an error.
+                ///
+                /// Portable frontends (tegmentum:runtime adapters) use this
+                /// to translate a portable `capability` list into concrete
+                /// linker registrations without the frontend knowing what
+                /// wasi:cli/environment is.
+                pub fn grant_cap(
+                    &self,
+                    name: &str,
+                    scope: Option<&str>,
+                ) -> Result<(), Error> {
+                    unsafe {
+                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                        struct RetArea(
+                            [::core::mem::MaybeUninit<
+                                u8,
+                            >; 7 * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let mut ret_area = RetArea(
+                            [::core::mem::MaybeUninit::uninit(); 7
+                                * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let vec0 = name;
+                        let ptr0 = vec0.as_ptr().cast::<u8>();
+                        let len0 = vec0.len();
+                        let (result2_0, result2_1, result2_2) = match scope {
+                            Some(e) => {
+                                let vec1 = e;
+                                let ptr1 = vec1.as_ptr().cast::<u8>();
+                                let len1 = vec1.len();
+                                (1i32, ptr1.cast_mut(), len1)
+                            }
+                            None => (0i32, ::core::ptr::null_mut(), 0usize),
+                        };
+                        let ptr3 = ret_area.0.as_mut_ptr().cast::<u8>();
+                        #[cfg(target_arch = "wasm32")]
+                        #[link(wasm_import_module = "host:wasmtime/component@0.10.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[method]component-linker.grant-cap"]
+                            fn wit_import4(
+                                _: i32,
+                                _: *mut u8,
+                                _: usize,
+                                _: i32,
+                                _: *mut u8,
+                                _: usize,
+                                _: *mut u8,
+                            );
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unsafe extern "C" fn wit_import4(
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                        ) {
+                            unreachable!()
+                        }
+                        unsafe {
+                            wit_import4(
+                                (self).handle() as i32,
+                                ptr0.cast_mut(),
+                                len0,
+                                result2_0,
+                                result2_1,
+                                result2_2,
+                                ptr3,
+                            )
+                        };
+                        let l5 = i32::from(*ptr3.add(0).cast::<u8>());
+                        let result26 = match l5 {
+                            0 => {
+                                let e = ();
+                                Ok(e)
+                            }
+                            1 => {
+                                let e = {
+                                    let l6 = *ptr3
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *ptr3
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    let len8 = l7;
+                                    let bytes8 = _rt::Vec::from_raw_parts(
+                                        l6.cast(),
+                                        len8,
+                                        len8,
+                                    );
+                                    let l9 = i32::from(
+                                        *ptr3
+                                            .add(3 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    let l11 = i32::from(
+                                        *ptr3
+                                            .add(4 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    super::super::super::host::wasmtime::types::Error {
+                                        message: _rt::string_lift(bytes8),
+                                        trap_code: match l9 {
+                                            0 => None,
+                                            1 => {
+                                                let e = {
+                                                    let l10 = i32::from(
+                                                        *ptr3
+                                                            .add(1 + 3 * ::core::mem::size_of::<*const u8>())
+                                                            .cast::<u8>(),
+                                                    );
+                                                    super::super::super::host::wasmtime::trap::TrapCode::_lift(
+                                                        l10 as u8,
+                                                    )
+                                                };
+                                                Some(e)
+                                            }
+                                            _ => _rt::invalid_enum_discriminant(),
+                                        },
+                                        wasm_backtrace: match l11 {
+                                            0 => None,
+                                            1 => {
+                                                let e = {
+                                                    let l12 = *ptr3
+                                                        .add(5 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<*mut u8>();
+                                                    let l13 = *ptr3
+                                                        .add(6 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<usize>();
+                                                    let base25 = l12;
+                                                    let len25 = l13;
+                                                    let mut result25 = _rt::Vec::with_capacity(len25);
+                                                    for i in 0..len25 {
+                                                        let base = base25
+                                                            .add(i * (8 + 7 * ::core::mem::size_of::<*const u8>()));
+                                                        let e25 = {
+                                                            let l14 = i32::from(*base.add(0).cast::<u8>());
+                                                            let l18 = *base
+                                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                                .cast::<i32>();
+                                                            let l19 = i32::from(
+                                                                *base
+                                                                    .add(4 * ::core::mem::size_of::<*const u8>())
+                                                                    .cast::<u8>(),
+                                                            );
+                                                            let l23 = i32::from(
+                                                                *base
+                                                                    .add(7 * ::core::mem::size_of::<*const u8>())
+                                                                    .cast::<u8>(),
+                                                            );
+                                                            super::super::super::host::wasmtime::trap::BacktraceFrame {
+                                                                module_name: match l14 {
+                                                                    0 => None,
+                                                                    1 => {
+                                                                        let e = {
+                                                                            let l15 = *base
+                                                                                .add(::core::mem::size_of::<*const u8>())
+                                                                                .cast::<*mut u8>();
+                                                                            let l16 = *base
+                                                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                                                .cast::<usize>();
+                                                                            let len17 = l16;
+                                                                            let bytes17 = _rt::Vec::from_raw_parts(
+                                                                                l15.cast(),
+                                                                                len17,
+                                                                                len17,
+                                                                            );
+                                                                            _rt::string_lift(bytes17)
+                                                                        };
+                                                                        Some(e)
+                                                                    }
+                                                                    _ => _rt::invalid_enum_discriminant(),
+                                                                },
+                                                                func_index: l18 as u32,
+                                                                func_name: match l19 {
+                                                                    0 => None,
+                                                                    1 => {
+                                                                        let e = {
+                                                                            let l20 = *base
+                                                                                .add(5 * ::core::mem::size_of::<*const u8>())
+                                                                                .cast::<*mut u8>();
+                                                                            let l21 = *base
+                                                                                .add(6 * ::core::mem::size_of::<*const u8>())
+                                                                                .cast::<usize>();
+                                                                            let len22 = l21;
+                                                                            let bytes22 = _rt::Vec::from_raw_parts(
+                                                                                l20.cast(),
+                                                                                len22,
+                                                                                len22,
+                                                                            );
+                                                                            _rt::string_lift(bytes22)
+                                                                        };
+                                                                        Some(e)
+                                                                    }
+                                                                    _ => _rt::invalid_enum_discriminant(),
+                                                                },
+                                                                func_offset: match l23 {
+                                                                    0 => None,
+                                                                    1 => {
+                                                                        let e = {
+                                                                            let l24 = *base
+                                                                                .add(4 + 7 * ::core::mem::size_of::<*const u8>())
+                                                                                .cast::<i32>();
+                                                                            l24 as u32
+                                                                        };
+                                                                        Some(e)
+                                                                    }
+                                                                    _ => _rt::invalid_enum_discriminant(),
+                                                                },
+                                                            }
+                                                        };
+                                                        result25.push(e25);
+                                                    }
+                                                    _rt::cabi_dealloc(
+                                                        base25,
+                                                        len25 * (8 + 7 * ::core::mem::size_of::<*const u8>()),
+                                                        ::core::mem::size_of::<*const u8>(),
+                                                    );
+                                                    result25
+                                                };
+                                                Some(e)
+                                            }
+                                            _ => _rt::invalid_enum_discriminant(),
+                                        },
+                                    }
+                                };
+                                Err(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        };
+                        result26
+                    }
+                }
+            }
+            impl ComponentLinker {
+                #[allow(unused_unsafe, clippy::all)]
                 pub fn instantiate(
                     &self,
                     store: &Store,
@@ -9511,8 +9755,8 @@ pub(crate) use __export_adapter_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 6732] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xce3\x01A\x02\x01A'\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 6803] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x954\x01A\x02\x01A'\x01\
 B\x06\x01m\x0e\x0estack-overflow\x14memory-out-of-bounds\x0fheap-misaligned\x13t\
 able-out-of-bounds\x15indirect-call-to-null\x0dbad-signature\x10integer-overflow\
 \x16integer-divide-by-zero\x19bad-conversion-to-integer\x18unreachable-code-reac\
@@ -9609,7 +9853,7 @@ store\x12\0\x07\x04\0\x20[method]wasm-global.content-type\x013\x01@\x02\x04self2
 \x05store\x12\0\x09\x04\0\x1e[method]wasm-global.mutability\x014\x01@\x02\x04sel\
 f2\x05store\x12\0\x0d\x04\0\x17[method]wasm-global.get\x015\x01@\x03\x04self2\x05\
 store\x12\x05value\x0d\0-\x04\0\x17[method]wasm-global.set\x016\x03\0\x1dhost:wa\
-smtime/instance@0.10.0\x05\x12\x01B3\x02\x03\x02\x01\x08\x04\0\x06engine\x03\0\0\
+smtime/instance@0.10.0\x05\x12\x01B7\x02\x03\x02\x01\x08\x04\0\x06engine\x03\0\0\
 \x02\x03\x02\x01\x0a\x04\0\x05store\x03\0\x02\x02\x03\x02\x01\x06\x04\0\x05error\
 \x03\0\x04\x01r\x02\x04names\x05valuey\x04\0\x0crecord-field\x03\0\x06\x01ky\x01\
 r\x02\x04cases\x07payload\x08\x04\0\x0cvariant-node\x03\0\x09\x01p}\x01pz\x01py\x01\
@@ -9626,38 +9870,39 @@ er\x03\x01\x04\0\x12component-instance\x03\x01\x04\0\x0ecomponent-func\x03\x01\x
 h\x01\x01i\x14\x01j\x01\x19\x01\x05\x01@\x02\x06engine\x18\x05bytes\x0b\0\x1a\x04\
 \0\x1d[static]component.from-binary\x01\x1b\x01@\x02\x06engine\x18\x03wats\0\x1a\
 \x04\0\x1a[static]component.from-wat\x01\x1c\x01i\x15\x01@\x01\x06engine\x18\0\x1d\
-\x04\0\x1d[constructor]component-linker\x01\x1e\x01h\x15\x01h\x03\x01h\x14\x01i\x16\
-\x01j\x01\"\x01\x05\x01@\x03\x04self\x1f\x05store\x20\x04comp!\0#\x04\0$[method]\
-component-linker.instantiate\x01$\x01h\x16\x01i\x17\x01k&\x01@\x03\x04self%\x05s\
-tore\x20\x04names\0'\x04\0#[method]component-instance.get-func\x01(\x01h\x17\x01\
-p\x13\x01j\x01*\x01\x05\x01@\x03\x04self)\x05store\x20\x04args*\0+\x04\0\x1b[met\
-hod]component-func.call\x01,\x03\0\x1ehost:wasmtime/component@0.10.0\x05\x13\x01\
-B\x0d\x01p}\x01q\x07\x05v-i32\x01z\0\x05v-i64\x01x\0\x05v-f32\x01v\0\x05v-f64\x01\
-u\0\x08v-string\x01s\0\x07v-bytes\x01\0\0\x06v-null\0\0\x04\0\x05value\x03\0\x01\
-\x01ks\x01r\x02\x04names\x05scope\x03\x04\0\x0acapability\x03\0\x04\x01kw\x01r\x02\
-\x10max-memory-bytes\x06\x0ccycle-budget\x06\x04\0\x0fresource-limits\x03\0\x07\x01\
-m\x06\x09not-found\x0ealready-exists\x11permission-denied\x12resource-exhausted\x10\
-invalid-argument\x08internal\x04\0\x0aerror-kind\x03\0\x09\x01r\x02\x07messages\x04\
-kind\x0a\x04\0\x05error\x03\0\x0b\x04\0\x1dtegmentum:runtime/types@0.1.0\x05\x14\
-\x02\x03\0\x09\x05value\x02\x03\0\x09\x0acapability\x02\x03\0\x09\x0fresource-li\
-mits\x02\x03\0\x09\x05error\x01B\"\x02\x03\x02\x01\x15\x04\0\x05value\x03\0\0\x02\
-\x03\x02\x01\x16\x04\0\x0acapability\x03\0\x02\x02\x03\x02\x01\x17\x04\0\x0freso\
-urce-limits\x03\0\x04\x02\x03\x02\x01\x18\x04\0\x05error\x03\0\x06\x04\0\x07runt\
-ime\x03\x01\x04\0\x09component\x03\x01\x04\0\x08instance\x03\x01\x01i\x08\x01@\x01\
-\x06limits\x05\0\x0b\x04\0\x14[constructor]runtime\x01\x0c\x01h\x08\x01p}\x01i\x09\
-\x01j\x01\x0f\x01\x07\x01@\x02\x07runtime\x0d\x05bytes\x0e\0\x10\x04\0\x1c[stati\
-c]component.from-bytes\x01\x11\x01h\x09\x01ps\x01@\x01\x04self\x12\0\x13\x04\0\x1e\
-[method]component.export-names\x01\x14\x01p\x03\x01i\x0a\x01j\x01\x16\x01\x07\x01\
-@\x03\x07runtime\x0d\x09component\x12\x04caps\x15\0\x17\x04\0\x1f[static]instanc\
-e.from-component\x01\x18\x01h\x0a\x01p\x01\x01j\x01\x1a\x01\x07\x01@\x03\x04self\
-\x19\x0bexport-names\x04args\x1a\0\x1b\x04\0\x17[method]instance.invoke\x01\x1c\x04\
-\0\x1ftegmentum:runtime/control@0.1.0\x05\x19\x01B\x0b\x02\x03\x02\x01\x16\x04\0\
-\x0acapability\x03\0\0\x02\x03\x02\x01\x15\x04\0\x05value\x03\0\x02\x02\x03\x02\x01\
-\x18\x04\0\x05error\x03\0\x04\x01p}\x01p\x01\x01j\x01\x03\x01\x05\x01@\x02\x0fco\
-mponent-bytes\x06\x04caps\x07\0\x08\x04\0\x04exec\x01\x09\x04\0\x1btegmentum:run\
-time/run@0.1.0\x05\x1a\x04\0\x18adapter:wasmtime/adapter\x04\0\x0b\x0d\x01\0\x07\
-adapter\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.22\
-7.1\x10wit-bindgen-rust\x060.41.0";
+\x04\0\x1d[constructor]component-linker\x01\x1e\x01h\x15\x01ks\x01j\0\x01\x05\x01\
+@\x03\x04self\x1f\x04names\x05scope\x20\0!\x04\0\"[method]component-linker.grant\
+-cap\x01\"\x01h\x03\x01h\x14\x01i\x16\x01j\x01%\x01\x05\x01@\x03\x04self\x1f\x05\
+store#\x04comp$\0&\x04\0$[method]component-linker.instantiate\x01'\x01h\x16\x01i\
+\x17\x01k)\x01@\x03\x04self(\x05store#\x04names\0*\x04\0#[method]component-insta\
+nce.get-func\x01+\x01h\x17\x01p\x13\x01j\x01-\x01\x05\x01@\x03\x04self,\x05store\
+#\x04args-\0.\x04\0\x1b[method]component-func.call\x01/\x03\0\x1ehost:wasmtime/c\
+omponent@0.10.0\x05\x13\x01B\x0d\x01p}\x01q\x07\x05v-i32\x01z\0\x05v-i64\x01x\0\x05\
+v-f32\x01v\0\x05v-f64\x01u\0\x08v-string\x01s\0\x07v-bytes\x01\0\0\x06v-null\0\0\
+\x04\0\x05value\x03\0\x01\x01ks\x01r\x02\x04names\x05scope\x03\x04\0\x0acapabili\
+ty\x03\0\x04\x01kw\x01r\x02\x10max-memory-bytes\x06\x0ccycle-budget\x06\x04\0\x0f\
+resource-limits\x03\0\x07\x01m\x06\x09not-found\x0ealready-exists\x11permission-\
+denied\x12resource-exhausted\x10invalid-argument\x08internal\x04\0\x0aerror-kind\
+\x03\0\x09\x01r\x02\x07messages\x04kind\x0a\x04\0\x05error\x03\0\x0b\x04\0\x1dte\
+gmentum:runtime/types@0.1.0\x05\x14\x02\x03\0\x09\x05value\x02\x03\0\x09\x0acapa\
+bility\x02\x03\0\x09\x0fresource-limits\x02\x03\0\x09\x05error\x01B\"\x02\x03\x02\
+\x01\x15\x04\0\x05value\x03\0\0\x02\x03\x02\x01\x16\x04\0\x0acapability\x03\0\x02\
+\x02\x03\x02\x01\x17\x04\0\x0fresource-limits\x03\0\x04\x02\x03\x02\x01\x18\x04\0\
+\x05error\x03\0\x06\x04\0\x07runtime\x03\x01\x04\0\x09component\x03\x01\x04\0\x08\
+instance\x03\x01\x01i\x08\x01@\x01\x06limits\x05\0\x0b\x04\0\x14[constructor]run\
+time\x01\x0c\x01h\x08\x01p}\x01i\x09\x01j\x01\x0f\x01\x07\x01@\x02\x07runtime\x0d\
+\x05bytes\x0e\0\x10\x04\0\x1c[static]component.from-bytes\x01\x11\x01h\x09\x01ps\
+\x01@\x01\x04self\x12\0\x13\x04\0\x1e[method]component.export-names\x01\x14\x01p\
+\x03\x01i\x0a\x01j\x01\x16\x01\x07\x01@\x03\x07runtime\x0d\x09component\x12\x04c\
+aps\x15\0\x17\x04\0\x1f[static]instance.from-component\x01\x18\x01h\x0a\x01p\x01\
+\x01j\x01\x1a\x01\x07\x01@\x03\x04self\x19\x0bexport-names\x04args\x1a\0\x1b\x04\
+\0\x17[method]instance.invoke\x01\x1c\x04\0\x1ftegmentum:runtime/control@0.1.0\x05\
+\x19\x01B\x0b\x02\x03\x02\x01\x16\x04\0\x0acapability\x03\0\0\x02\x03\x02\x01\x15\
+\x04\0\x05value\x03\0\x02\x02\x03\x02\x01\x18\x04\0\x05error\x03\0\x04\x01p}\x01\
+p\x01\x01j\x01\x03\x01\x05\x01@\x02\x0fcomponent-bytes\x06\x04caps\x07\0\x08\x04\
+\0\x04exec\x01\x09\x04\0\x1btegmentum:runtime/run@0.1.0\x05\x1a\x04\0\x18adapter\
+:wasmtime/adapter\x04\0\x0b\x0d\x01\0\x07adapter\x03\0\0\0G\x09producers\x01\x0c\
+processed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {
