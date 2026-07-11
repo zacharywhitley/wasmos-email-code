@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "adapter-wamr"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen-rt",
+]
+
+[[package]]
 name = "adapter-wasmtime"
 version = "0.1.0"
 dependencies = [

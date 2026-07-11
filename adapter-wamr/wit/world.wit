@@ -1,0 +1,40 @@
+package adapter:wamr;
+
+/// WAMR backend adapter — implements the portable `tegmentum:runtime`
+/// frontend on top of the WebAssembly Micro Runtime.
+///
+/// ## Status: stub
+///
+/// This adapter is scaffolding. A real WAMR-backed implementation
+/// requires a native host binding (Rust FFI to WAMR's C API or a
+/// `host:wamr` primitive surface analogous to `host:wasmtime`). Until
+/// that lands, the adapter honestly advertises WAMR's actual feature
+/// set via `tegmentum:runtime/info` and returns "not-implemented"
+/// errors for control-plane operations (`component.from-bytes`,
+/// `instance.from-component`, `run.exec`).
+///
+/// The purpose of shipping the stub is:
+///
+///   1. Prove the frontend/backend split — manifests can select a
+///      different adapter and get a different feature set from
+///      `info.get-info`.
+///   2. Exercise the runner's feature-gating — a manifest declaring
+///      `required-features: ["component-model"]` runs on wasmtime
+///      but is refused up front on WAMR.
+///   3. Give a real place to plug in the WAMR host binding when
+///      it exists.
+///
+/// A future revision imports `host:wamr/*` and translates
+/// tegmentum:runtime calls into WAMR primitives, mirroring how
+/// adapter-wasmtime does it for host:wasmtime.
+world adapter {
+    // === Consumed from the native embedder (when real) ===
+    // A real WAMR adapter imports `host:wamr/*`. The stub has no
+    // host imports — every backend operation returns an error.
+
+    // === Exposed to portable control planes ===
+    export tegmentum:runtime/types@0.1.0;
+    export tegmentum:runtime/info@0.1.0;
+    export tegmentum:runtime/control@0.1.0;
+    export tegmentum:runtime/run@0.1.0;
+}

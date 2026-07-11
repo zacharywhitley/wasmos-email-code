@@ -1,0 +1,20 @@
+[package]
+name = "adapter-wamr"
+version = "0.1.0"
+edition = "2024"
+description = "Stub WAMR backend adapter — implements tegmentum:runtime with honest 'not-yet' errors for component-model operations. Proves the frontend/backend split; a native WAMR host binding replaces the stub bodies later."
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "adapter:wamr"
+
+[package.metadata.component.target]
+path = "wit"
+
+[package.metadata.component.target.dependencies]
+"tegmentum:runtime" = { path = "../wit/deps/tegmentum-runtime" }
