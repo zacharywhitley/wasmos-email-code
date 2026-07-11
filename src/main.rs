@@ -12,9 +12,6 @@
 //! (WASI, component-model nesting, disk cache, host logger, wasi:cli/*)
 //! must be opted in with `--cap`. Full trust is `--full-trust`.
 
-mod admission;
-mod manifest;
-
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use std::path::PathBuf;
@@ -24,23 +21,7 @@ use wasmtime_wit_impl::{
     BootstrapArtifact, BootstrapCtx, CapsCtx, HostState,
     add_all_to_linker, add_to_linker, caps,
 };
-
-/// Individual capability names accepted by `--cap`.
-///
-/// Kept as a plain enum-like set of &'static str so users see a stable list
-/// and clap can flag typos.
-const KNOWN_CAPS: &[&str] = &[
-    "wasi", "component", "cache", "logging", "compiler", "profiling",
-    "debug", "gc", "threads", "wasi-p2", "wasi-p2-pure",
-    "module-compile",
-    // Meta-cap: at instantiation, any component import not satisfied by
-    // an earlier `--cap` grant is bound to a runtime trap instead of
-    // failing link. Needed when running composed artifacts that pull in
-    // host-side interfaces (e.g. `compose:host/{runner,invoker,runtime-
-    // info}`) which the CLI doesn't natively provide but the guest's
-    // hot path also doesn't touch.
-    "trap-unknown-imports",
-];
+use manifest_runner::KNOWN_CAPS;
 
 #[derive(Parser)]
 #[command(
@@ -145,6 +126,27 @@ struct Cli {
     inspect: bool,
 }
 
+impl Cli {
+    /// Convert CLI flags into a `manifest_runner::RunOptions`. Manifest
+    /// mode routes through the runner library; no clap types leak past
+    /// this boundary.
+    fn to_run_options(&self) -> manifest_runner::RunOptions {
+        manifest_runner::RunOptions {
+            cap: self.cap.clone(),
+            full_trust: self.full_trust,
+            arg: self.arg.clone(),
+            env: self.env.clone(),
+            inherit_stdio: self.inherit_stdio,
+            inherit_env: self.inherit_env,
+            preopen: self.preopen.clone(),
+            artifact: self.artifact.clone(),
+            artifact_role: self.artifact_role.clone(),
+            fuel: self.fuel,
+            memory_max: self.memory_max,
+        }
+    }
+}
+
 /// Async runtime: guest components run under `func.call_async` /
 /// `linker.instantiate_async` so a long-running or explicitly-yielding
 /// wasm module can suspend and resume without blocking the whole CLI.
@@ -178,7 +180,9 @@ async fn main() -> Result<()> {
         .with_context(|| format!("reading {}", cli.component.display()))?;
 
     if is_json_manifest(&raw) {
-        return run_manifest(&cli, &cli.component).await;
+        let opts = cli.to_run_options();
+        let code = manifest_runner::run(&cli.component, &opts).await?;
+        std::process::exit(code);
     }
 
     let bytes = if is_wasm_binary(&raw) {
@@ -298,18 +302,6 @@ async fn main() -> Result<()> {
 }
 
 fn build_wasi_ctx(cli: &Cli) -> Result<wasmtime_wasi::WasiCtx> {
-    build_wasi_ctx_with_extra_preopens(cli, &[])
-}
-
-/// Same as `build_wasi_ctx`, plus preopens sourced from a manifest.
-/// Manifest preopens are ADDED to whatever `--preopen` already
-/// established; there is no override. The runner creates the host
-/// directory if it doesn't exist (best-effort — a permission error
-/// surfaces at preopened_dir).
-fn build_wasi_ctx_with_extra_preopens(
-    cli: &Cli,
-    manifest_preopens: &[manifest::Preopen],
-) -> Result<wasmtime_wasi::WasiCtx> {
     let mut b = wasmtime_wasi::WasiCtxBuilder::new();
 
     if cli.inherit_stdio {
@@ -340,119 +332,7 @@ fn build_wasi_ctx_with_extra_preopens(
         .map_err(anyhow::Error::from)
         .with_context(|| format!("preopening {host}"))?;
     }
-    for p in manifest_preopens {
-        // Ensure the host directory exists — a composer expecting
-        // /blobs to be a directory shouldn't fail because the
-        // operator forgot to mkdir.
-        std::fs::create_dir_all(&p.host_path).with_context(|| {
-            format!(
-                "creating manifest preopen host dir {}",
-                p.host_path.display()
-            )
-        })?;
-        b.preopened_dir(
-            &p.host_path,
-            &p.guest_path,
-            wasmtime_wasi::DirPerms::all(),
-            wasmtime_wasi::FilePerms::all(),
-        )
-        .map_err(anyhow::Error::from)
-        .with_context(|| {
-            format!(
-                "manifest preopen {} -> {}",
-                p.host_path.display(),
-                p.guest_path
-            )
-        })?;
-    }
-
     Ok(b.build())
-}
-
-/// Trap every non-wasi import of `component` — i.e., install runtime
-/// traps for anything the linker doesn't already handle EXCEPT the
-/// `wasi:*` namespace. wasi:* is deliberately left untouched so the
-/// component linker's semver-compat fallback kicks in at
-/// instantiation (which needs the more recent registered version to
-/// satisfy an older import name).
-///
-/// wasmtime's built-in `define_unknown_imports_as_traps` installs
-/// exact-name stubs that WIN over the semver fallback, which is why
-/// we can't just call it here.
-fn stub_non_wasi_imports_as_traps<T>(
-    linker: &mut Linker<T>,
-    component: &Component,
-) -> Result<()> {
-    let engine = component.engine().clone();
-    let ty = component.component_type();
-    for (name, extern_) in ty.imports(&engine) {
-        // Skip namespaces the linker already handles:
-        // - `wasi:*` — wasmtime-wasi (semver-compat lookup at
-        //   instantiation).
-        // - `host:*` — wasmtime-wit-impl (bootstrap, caps, wasmtime,
-        //   control-plane).
-        if name.starts_with("wasi:") || name.starts_with("host:") {
-            continue;
-        }
-        stub_non_wasi_extern(linker, name, &extern_.ty, &engine)?;
-    }
-    Ok(())
-}
-
-fn stub_non_wasi_extern<T>(
-    linker: &mut Linker<T>,
-    name: &str,
-    ty: &wasmtime::component::types::ComponentItem,
-    engine: &Engine,
-) -> Result<()> {
-    use wasmtime::component::types::ComponentItem;
-
-    match ty {
-        ComponentItem::ComponentInstance(inst) => {
-            let mut inst_linker = linker.instance(name)?;
-            let parent = name.to_string();
-            for (export_name, export) in inst.exports(engine) {
-                stub_instance_export(&mut inst_linker, &parent, export_name, &export.ty)?;
-            }
-        }
-        ComponentItem::ComponentFunc(_) => {
-            let n = name.to_string();
-            linker.root().func_new(name, move |_, _, _, _| {
-                Err(wasmtime::Error::msg(format!(
-                    "unknown import: `{n}` has not been defined"
-                )))
-            })?;
-        }
-        // Types have no runtime funcs; modules are exotic and unused
-        // in the compose:host case. Skip.
-        _ => {}
-    }
-    Ok(())
-}
-
-fn stub_instance_export<T>(
-    linker: &mut wasmtime::component::LinkerInstance<T>,
-    parent: &str,
-    export_name: &str,
-    ty: &wasmtime::component::types::ComponentItem,
-) -> Result<()> {
-    use wasmtime::component::types::ComponentItem;
-    match ty {
-        ComponentItem::ComponentFunc(_) => {
-            let full = format!("{parent}#{export_name}");
-            linker.func_new(export_name, move |_, _, _, _| {
-                Err(wasmtime::Error::msg(format!(
-                    "unknown import: `{full}` has not been defined"
-                )))
-            })?;
-        }
-        ComponentItem::Resource(_) => {
-            let ty = wasmtime::component::ResourceType::host::<()>();
-            linker.resource(export_name, ty, |_, _| Ok(()))?;
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 fn grant_cap(name: &str, linker: &mut Linker<HostState>) -> Result<()> {
@@ -615,382 +495,3 @@ fn is_json_manifest(bytes: &[u8]) -> bool {
     bytes.iter().find(|b| !b.is_ascii_whitespace()).copied() == Some(b'{')
 }
 
-/// Execute a deployment manifest end-to-end.
-///
-/// Implements the executor obligations from
-/// `wit/deps/tegmentum-manifest/runner.wit`:
-///
-/// 1. Verify component digests.
-/// 2. Run composition steps in order (shell to `wac plug`).
-/// 3. Consult admission per workload (deferred in MVP — TODO).
-/// 4. Compute final caps via four-way intersection.
-/// 5. Instantiate + invoke entry, return its exit code.
-///
-/// CLI flags on the outer `Cli` struct (--cap, --artifact, --actor,
-/// etc.) are honored ALONGSIDE manifest fields — the CLI flags get
-/// intersected too. Explicit CLI grants can't widen; they can only
-/// re-affirm what the manifest already declared.
-async fn run_manifest(cli: &Cli, manifest_path: &std::path::Path) -> Result<()> {
-    use manifest::DeploymentManifest;
-
-    let man = DeploymentManifest::from_json_file(manifest_path)
-        .with_context(|| format!("loading manifest {}", manifest_path.display()))?;
-
-    println!("manifest: {} ({})", man.label(), man.target.digest);
-
-    // 1. Verify all declared component digests.
-    DeploymentManifest::verify_digest(&man.control_plane)
-        .context("verifying control-plane digest")?;
-    DeploymentManifest::verify_digest(&man.controller)
-        .context("verifying controller digest")?;
-    DeploymentManifest::verify_digest(&man.target)
-        .context("verifying target digest")?;
-    for w in &man.workloads {
-        // Reuse ComponentRef-shaped digest check by wrapping the workload path.
-        let as_component = manifest::ComponentRef {
-            digest: w.digest.clone(),
-            name: Some(w.artifact_name.clone()),
-            satisfies: None,
-            path: w.path.clone(),
-        };
-        DeploymentManifest::verify_digest(&as_component)
-            .with_context(|| format!("verifying workload {}", w.artifact_name))?;
-    }
-
-    // 2. Composition steps.
-    //    Build a digest -> path map from target + control-plane +
-    //    controller + workloads + declared components. Iterate
-    //    composition steps, invoke `wac plug` per plug-step,
-    //    materialize intermediate outputs to /tmp, verify against
-    //    declared output-digest.
-    let composed_target_path = if !man.composition.is_empty() {
-        execute_composition(&man)?
-    } else {
-        man.target.path.clone().ok_or_else(|| {
-            anyhow::anyhow!("target has no path and no composition steps to produce one")
-        })?
-    };
-
-    // 3. Consult the controller per workload.
-    //
-    // The controller is required by schema. For every workload,
-    // call `tegmentum:admission/control.admit` and act on the
-    // decision:
-    //   Allow(caps) → publish the workload; log the (already
-    //                 intersect-with-requested) cap grant.
-    //   Deny(reason) → log the deny reason VERBOSELY (executor
-    //                  obligation #4), block the workload, abort
-    //                  the manifest with a terse error to the caller.
-    //
-    // The controller runs in its own throwaway store — separate
-    // from the target component's state. See `admission::consult`
-    // docs for TOCTOU + trust-model notes.
-    let mut admission_decisions: Vec<(String, Vec<manifest::Capability>)> = Vec::new();
-    {
-        let ac_path = man.controller.path.as_ref().ok_or_else(|| {
-            anyhow::anyhow!("controller has no path resolved")
-        })?;
-        for w in &man.workloads {
-            let outcome = admission::consult(
-                ac_path,
-                &w.digest,
-                &w.requested_caps,
-                &man.metadata,
-            )
-            .await
-            .with_context(|| {
-                format!("consulting admission for workload {:?}", w.artifact_name)
-            })?;
-            match outcome {
-                admission::AdmissionOutcome::Allow { caps } => {
-                    eprintln!(
-                        "manifest: admission ALLOW {} — granted caps: {}",
-                        w.artifact_name,
-                        caps.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(","),
-                    );
-                    admission_decisions.push((w.artifact_name.clone(), caps));
-                }
-                admission::AdmissionOutcome::Deny { reason } => {
-                    // Log verbosely; return terse. Executor obligation #4.
-                    eprintln!(
-                        "manifest: admission DENY {} — reason: {reason}",
-                        w.artifact_name,
-                    );
-                    bail!(
-                        "workload {:?} denied by admission controller",
-                        w.artifact_name
-                    );
-                }
-            }
-        }
-    }
-    // admission_decisions is currently informational — per-workload
-    // cap enforcement is a follow-up (would require bootstrap to key
-    // caps by workload artifact name). What's landed today:
-    //   - block-on-deny is real
-    //   - executor obligations #1 (subset) + #4 (deny logging) are
-    //     enforced in admission::consult / here
-    //   - #2 (outer bound) still comes from the manifest.caps-granted
-    //     ∩ CLI --cap intersection below
-    let _ = admission_decisions;
-
-    // 4. Compute final caps. MVP intersection:
-    //    manifest.caps-granted ∩ CLI --cap (if any).
-    let manifest_cap_names: Vec<String> = man.caps_granted.iter().map(|c| c.name.clone()).collect();
-    let effective_caps: Vec<String> = if cli.cap.is_empty() {
-        manifest_cap_names.clone()
-    } else {
-        // Intersect
-        manifest_cap_names
-            .iter()
-            .filter(|c| cli.cap.iter().any(|cc| cc == *c))
-            .cloned()
-            .collect()
-    };
-    for c in &effective_caps {
-        if !KNOWN_CAPS.contains(&c.as_str()) {
-            bail!("manifest cap {c:?} not in known set: {}", KNOWN_CAPS.join(", "));
-        }
-    }
-
-    // Read target component bytes.
-    // Target component path: either the manifest.target.path (no
-    // composition steps) or the last composition step's output.
-    let bytes = std::fs::read(&composed_target_path).with_context(|| {
-        format!("reading target component {}", composed_target_path.display())
-    })?;
-
-    // Build outer engine.
-    let mut config = wasmtime::Config::new();
-    if cli.fuel.is_some() {
-        config.consume_fuel(true);
-    }
-    let engine = Engine::new(&config)?;
-    let mut linker: Linker<HostState> = Linker::new(&engine);
-
-    // 5. Register linker caps.
-    if cli.full_trust {
-        add_all_to_linker(&mut linker, |s| s)?;
-        caps::wasi_p2(&mut linker)?;
-    } else {
-        add_to_linker(&mut linker, |s| s)?;
-        for c in &effective_caps {
-            grant_cap(c, &mut linker)?;
-        }
-    }
-
-    let component = Component::from_binary(&engine, &bytes)
-        .map_err(anyhow::Error::from)
-        .context("compiling entry component")?;
-
-    // 5b. If `trap-unknown-imports` was granted, bind unresolved
-    // NON-{wasi,host} imports to runtime traps. Two namespaces are
-    // deliberately skipped:
-    //
-    // - `wasi:*` — wasmtime-wasi provides these via a
-    //   semver-compatible linker lookup at instantiation. An
-    //   exact-name trap installed here would win over that
-    //   fallback and fire on the older version an older component
-    //   imports (e.g. `wasi:cli@0.2.9`).
-    //
-    // - `host:*` — wasmtime-wit-impl already registers bootstrap,
-    //   caps, wasmtime, and control-plane surfaces via
-    //   `add_to_linker` / `add_all_to_linker`. Trap-stubbing them
-    //   here would double-register and hit "map entry defined
-    //   twice" at build time.
-    //
-    // Everything else — `compose:host/*`, `sys:compose/types`,
-    // `tegmentum:runtime/*` when no runtime impl is present — gets
-    // stubbed. The guest's hot path (the exports we actually call)
-    // must not touch stubbed imports.
-    if effective_caps.iter().any(|c| c == "trap-unknown-imports") {
-        stub_non_wasi_imports_as_traps(&mut linker, &component)
-            .context("binding unknown non-{wasi,host} imports as traps")?;
-    }
-
-    // 6. Populate HostState. Manifest preopens are ADDED on top of
-    // any `--preopen` the operator passed on the CLI.
-    let wasi_ctx = build_wasi_ctx_with_extra_preopens(cli, &man.preopens)?;
-    let mut bootstrap_ctx = BootstrapCtx::default();
-    bootstrap_ctx.args = cli.arg.clone();
-    for w in &man.workloads {
-        let path = w.path.as_ref().ok_or_else(|| {
-            anyhow::anyhow!("workload {:?} has no path resolved", w.artifact_name)
-        })?;
-        let wl_bytes = std::fs::read(path)
-            .with_context(|| format!("reading workload {}", path.display()))?;
-        bootstrap_ctx.artifacts.insert(
-            w.artifact_name.clone(),
-            BootstrapArtifact {
-                role: "workload".into(),
-                digest: w.digest.clone(),
-                bytes: wl_bytes,
-            },
-        );
-    }
-    let mut caps_ctx = CapsCtx::default();
-    for c in &effective_caps {
-        caps_ctx.granted.insert(c.clone());
-    }
-    let host_state = HostState::with_wasi(wasi_ctx)
-        .with_bootstrap(bootstrap_ctx)
-        .with_caps(caps_ctx);
-    let mut store = Store::new(&engine, host_state);
-    if let Some(fuel) = cli.fuel {
-        store.set_fuel(fuel).map_err(anyhow::Error::from).context("set_fuel")?;
-    }
-    if let Some(cap) = cli.memory_max {
-        store.data_mut().outer_limits = wasmtime::StoreLimitsBuilder::new()
-            .memory_size(cap)
-            .build();
-        store.limiter(|s: &mut HostState| &mut s.outer_limits);
-    }
-
-    // Instantiate + run wasi:cli/run entry (or bare `run`).
-    let instance = linker
-        .instantiate_async(&mut store, &component)
-        .await
-        .map_err(anyhow::Error::from)
-        .context("instantiating entry component")?;
-
-    let run = instance
-        .get_func(&mut store, "run")
-        .ok_or_else(|| anyhow::anyhow!("entry component has no `run` export"))?;
-    let ty = run.ty(&store);
-    let mut results = vec![Val::Bool(false); ty.results().len()];
-    if let Err(e) = run.call_async(&mut store, &[], &mut results).await {
-        if let Some(exit) = e.downcast_ref::<wasmtime_wasi::I32Exit>() {
-            std::process::exit(exit.0);
-        }
-        return Err(anyhow::Error::from(e).context("calling entry `run`"));
-    }
-    match &results[..] {
-        [] => {
-            println!("run() -> ()");
-            Ok(())
-        }
-        [Val::U32(code)] => {
-            println!("run() -> u32 = {code}");
-            std::process::exit(*code as i32);
-        }
-        [Val::S32(code)] => {
-            println!("run() -> s32 = {code}");
-            std::process::exit(*code);
-        }
-        other => {
-            println!("run() -> {other:?}");
-            Ok(())
-        }
-    }
-}
-
-/// Execute composition steps in a manifest.
-///
-/// Builds a digest→path table from entry + admission-controller +
-/// workloads + declared components. For each plug-step:
-///  1. Look up plug-digest and socket-digest in the table.
-///  2. Materialize a temp path for the output.
-///  3. Shell to `wac plug --plug <plug> <socket> -o <out>`.
-///  4. Verify the output's blake3 against declared `output-digest`.
-///  5. Register the output in the table so later steps can reference it.
-fn execute_composition(man: &manifest::DeploymentManifest) -> Result<PathBuf> {
-    use std::collections::HashMap;
-    use std::process::Command as SysCommand;
-
-    let mut paths: HashMap<String, PathBuf> = HashMap::new();
-    let mut record = |c: &manifest::ComponentRef| {
-        if let Some(p) = &c.path {
-            paths.insert(c.digest.clone(), p.clone());
-        }
-    };
-    record(&man.control_plane);
-    record(&man.controller);
-    record(&man.target);
-    for c in &man.components {
-        record(c);
-    }
-    for w in &man.workloads {
-        if let Some(p) = &w.path {
-            paths.insert(w.digest.clone(), p.clone());
-        }
-    }
-
-    let tmp_root = std::env::temp_dir().join(format!(
-        "wasmtime-cli-compose-{}-{}",
-        sanitize(man.label()),
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&tmp_root).with_context(|| {
-        format!("creating composition scratch dir {}", tmp_root.display())
-    })?;
-
-    let mut last_output: Option<PathBuf> = None;
-    for (idx, step) in man.composition.iter().enumerate() {
-        match step {
-            manifest::CompositionStep::Plug(plug) => {
-                let plug_path = paths.get(&plug.plug_digest).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "composition step {idx}: plug digest {:?} not in components table",
-                        plug.plug_digest
-                    )
-                })?;
-                let socket_path = paths.get(&plug.socket_digest).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "composition step {idx}: socket digest {:?} not in components table",
-                        plug.socket_digest
-                    )
-                })?;
-                let out_path = tmp_root.join(format!("step-{idx}.wasm"));
-
-                eprintln!(
-                    "manifest compose {idx}: {} + {} -> {}",
-                    plug_path.display(),
-                    socket_path.display(),
-                    out_path.display()
-                );
-                let status = SysCommand::new("wac")
-                    .arg("plug")
-                    .arg("--plug")
-                    .arg(plug_path)
-                    .arg(socket_path)
-                    .arg("-o")
-                    .arg(&out_path)
-                    .status()
-                    .with_context(|| "invoking `wac plug` — is it on $PATH?")?;
-                if !status.success() {
-                    bail!("wac plug (step {idx}) failed: {status}");
-                }
-
-                let out_bytes = std::fs::read(&out_path)
-                    .with_context(|| format!("reading composition output {}", out_path.display()))?;
-                let observed = manifest::blake3_of(&out_bytes);
-                if observed != plug.output_digest {
-                    bail!(
-                        "composition step {idx} digest mismatch: manifest declares {}, wac plug output hashes to {}",
-                        plug.output_digest,
-                        observed
-                    );
-                }
-                paths.insert(plug.output_digest.clone(), out_path.clone());
-                last_output = Some(out_path);
-            }
-        }
-    }
-
-    if let Some(p) = paths.get(&man.target.digest) {
-        Ok(p.clone())
-    } else if let Some(p) = last_output {
-        Ok(p)
-    } else {
-        man.target
-            .path
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("no composition output and no target path"))
-    }
-}
-
-fn sanitize(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect()
-}
