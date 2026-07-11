@@ -790,6 +790,106 @@ fn cli_hello_manifest_executes_through_control_plane() {
     );
 }
 
+/// Zero-config auto-scaffolding: `wasmtime-cli myapp.wasm` with no
+/// manifest, no flags. The CLI synthesizes a manifest with default
+/// control-plane + controller, runs through the full pipeline.
+#[test]
+fn cli_bare_wasm_auto_scaffolds_and_runs_through_control_plane() {
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent().unwrap().to_path_buf();
+    let hello = repo_root.join("manifests/artifacts/hello.wasm");
+    if !hello.exists() {
+        eprintln!("skipping — hello.wasm missing");
+        return;
+    }
+    if !repo_root
+        .join("target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm")
+        .exists()
+        || !repo_root
+            .join("target/wasm32-unknown-unknown/release/controller_allow_all.wasm")
+            .exists()
+    {
+        eprintln!("skipping — default adapter / controller not built");
+        return;
+    }
+
+    let out = Command::new(cli_path())
+        .arg(&hello)
+        .output()
+        .expect("spawn cli");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("bare-wasm-auto:hello"),
+        "expected synthesized manifest label; stdout={stdout:?}"
+    );
+    assert!(
+        stderr.contains("control-plane adapter-wasmtime loaded and probed"),
+        "expected default CP loaded; stderr={stderr:?}"
+    );
+    assert!(
+        stderr.contains("target executed through control-plane"),
+        "expected end-to-end CP execution; stderr={stderr:?}"
+    );
+    assert_eq!(out.status.code(), Some(7), "stderr={stderr:?}");
+}
+
+/// Wasm-as-seed: a component that exports
+/// `tegmentum:manifest/seed@0.1.0.describe`. The CLI detects the
+/// export, instantiates the seed, calls describe(), deserializes
+/// the returned JSON as a deployment-manifest, and runs it. The
+/// seed itself specifies the entire runtime surface — CP,
+/// controller, target, caps. Operator passes ONE wasm.
+#[test]
+fn cli_seed_wasm_describes_its_own_manifest() {
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent().unwrap().to_path_buf();
+    let seed = repo_root.join("manifests/artifacts/seed.wasm");
+    if !seed.exists() {
+        eprintln!("skipping — seed.wasm missing (build guest-demo-seed then copy)");
+        return;
+    }
+    if !repo_root.join("manifests/artifacts/hello.wasm").exists() {
+        eprintln!("skipping — hello.wasm missing");
+        return;
+    }
+    if !repo_root
+        .join("target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm")
+        .exists()
+        || !repo_root
+            .join("target/wasm32-unknown-unknown/release/controller_allow_all.wasm")
+            .exists()
+    {
+        eprintln!("skipping — default adapter / controller not built");
+        return;
+    }
+
+    let out = Command::new(cli_path())
+        .arg(&seed)
+        .output()
+        .expect("spawn cli");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // The seed's returned manifest uses `name: "seed-demo"`, distinct
+    // from the auto-scaffold label `bare-wasm-auto:*` — this asserts
+    // the CLI took the seed path, not the scaffold path.
+    assert!(
+        stdout.contains("seed-demo"),
+        "expected seed-supplied manifest name; stdout={stdout:?}"
+    );
+    assert!(
+        !stdout.contains("bare-wasm-auto"),
+        "should not have fallen through to bare-wasm scaffolding; stdout={stdout:?}"
+    );
+    assert!(
+        stderr.contains("target executed through control-plane"),
+        "expected CP-routed execution; stderr={stderr:?}"
+    );
+    assert_eq!(out.status.code(), Some(7), "stderr={stderr:?}");
+}
+
 /// Phase 20 follow-up: manifest admission consultation — happy path.
 ///
 /// Manifest declares `admission-controller` = guest-demo-admission,
