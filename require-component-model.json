@@ -1,0 +1,26 @@
+{
+    "name": "require-component-model-demo",
+    "control-plane": {
+        "digest": "blake3:4b480f7001f78fb5dc3e24cc55ac1e35aa2fcaa86ad72f236a2c8a191112dc77",
+        "name": "adapter-wamr",
+        "satisfies": "tegmentum:runtime/control (WAMR stub — no component-model)",
+        "path": "../target/wasm32-unknown-unknown/release/adapter_wamr.wasm"
+    },
+    "controller": {
+        "digest": "blake3:33daf37d73feb0b1c75858ec4d0d3dd2c94bf13a610b169a8692e6913482f74c",
+        "name": "controller-allow-all",
+        "satisfies": "tegmentum:admission/control (permissive)",
+        "path": "../target/wasm32-unknown-unknown/release/controller_allow_all.wasm"
+    },
+    "target": {
+        "digest": "blake3:be0aadc924569d0df1c635bb6d52e49278072c540b3fcfb2f57941c61da37e47",
+        "name": "hello",
+        "satisfies": "root/run — hello.wasm is a component; needs component-model",
+        "path": "artifacts/hello.wasm"
+    },
+    "required-features": ["component-model"],
+    "metadata": [
+        ["demo", "backend-mismatch"],
+        ["shape", "manifest requires component-model on a backend that doesn't advertise it; runner refuses at the feature-gating step, cleanly"]
+    ]
+}
