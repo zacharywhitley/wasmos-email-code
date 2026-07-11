@@ -1,0 +1,19 @@
+package host:wasmtime@0.11.0;
+
+/// A minimal 0.11.0 world containing only what THIS release added.
+///
+/// wasmtime-wit-impl bindgens this alongside the full 0.10.0
+/// `runtime-host` world. The two worlds coexist on the same
+/// wasmtime linker: 0.10.0-targeting adapters resolve against the
+/// LTS registration; 0.11.0-targeting adapters resolve against
+/// this.
+///
+/// A future 0.11.0 that fully mirrors 0.10.0's surface would list
+/// every interface. This starter world contains only what's
+/// meaningfully NEW at 0.11.0 (currently: an enriched
+/// runtime-info). Keeping the world small keeps the bindgen'd
+/// artifact small and makes it obvious what "moved" between
+/// versions.
+world runtime-host-latest {
+    import runtime-info;
+}

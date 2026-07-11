@@ -491,9 +491,17 @@ pub mod caps {
     pub fn trap<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
         host::wasmtime::trap::add_to_linker::<T, HostData>(l, g)
     }
-    /// Runtime introspection — tracked wasmtime + WIT versions. Bootstrap.
+    /// Runtime introspection — tracked wasmtime + WIT versions.
+    /// Registers BOTH the LTS surface (`@0.10.0`) and the latest
+    /// surface (`@0.11.0`) so adapters targeting either version
+    /// resolve against real handlers. See
+    /// `docs/host-wasmtime-versioning.md` (or the docstring on
+    /// `pub mod latest` in lib.rs) for the dual-registration
+    /// rationale.
     pub fn runtime_info<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
-        host::wasmtime::runtime_info::add_to_linker::<T, HostData>(l, g)
+        host::wasmtime::runtime_info::add_to_linker::<T, HostData>(l, g)?;
+        crate::latest::host::wasmtime::runtime_info::add_to_linker::<T, HostData>(l, g)?;
+        Ok(())
     }
     /// One-shot handoff surface (`host:bootstrap`) — artifacts + args.
     /// Bootstrap; always registered.
@@ -863,6 +871,49 @@ impl w::runtime_info::Host for HostState {
     }
     fn wit_version(&mut self) -> String {
         WIT_VERSION.to_string()
+    }
+}
+
+// -----------------------------------------------------------------------------
+// host:wasmtime@0.11.0 bindings — latest release.
+//
+// The LTS block above serves 0.10.0. The block below serves 0.11.0 —
+// a new bindgen call against `wit-latest/`, adjacent trait impls
+// dispatching on the same HostState. Same crate, one embedder,
+// simultaneous support for adapters targeting either version.
+//
+// The linker registration for both happens in `add_to_linker` and
+// `add_all_to_linker`.
+// -----------------------------------------------------------------------------
+
+pub mod latest {
+    wasmtime::component::bindgen!({
+        path: "wit-latest",
+        world: "runtime-host-latest",
+    });
+}
+
+/// The `host:wasmtime` WIT surface version served by the LATEST
+/// bindings block. `runtime-info.wit-version` reports this string
+/// when the guest imported `@0.11.0`. Stays in step with the
+/// `package host:wasmtime@X.Y.Z;` line in `wit-latest/`.
+const WIT_VERSION_LATEST: &str = "0.11.0";
+
+/// Human-readable embedder name reported by
+/// `runtime-info.embedder-name` (added at 0.11.0). Kept generic on
+/// purpose — an actual downstream would set this via a build-time
+/// env var or an explicit setter on HostState.
+const EMBEDDER_NAME: &str = concat!("wasmtime-wit-impl/", env!("CARGO_PKG_VERSION"));
+
+impl latest::host::wasmtime::runtime_info::Host for HostState {
+    fn wasmtime_version(&mut self) -> String {
+        WASMTIME_VERSION.to_string()
+    }
+    fn wit_version(&mut self) -> String {
+        WIT_VERSION_LATEST.to_string()
+    }
+    fn embedder_name(&mut self) -> String {
+        EMBEDDER_NAME.to_string()
     }
 }
 

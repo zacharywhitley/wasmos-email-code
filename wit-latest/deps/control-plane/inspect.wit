@@ -1,0 +1,60 @@
+package host:control-plane@0.1.0;
+
+/// Read-only introspection surface.
+///
+/// Contract: no side effects, no state mutation, no long-running
+/// work. Metrics collectors, debug UIs, and health checkers call these
+/// freely at whatever cadence they like. Growth in HERE is fine —
+/// adding more read-only queries doesn't break the contract.
+///
+/// Opt-in per control plane. A minimal control plane just exports
+/// `lifecycle`. A production one adds `inspect`. A dev build might
+/// add a future `debug` interface on top of both.
+interface inspect {
+    /// Human-readable identity for dashboards. Convention: the
+    /// control plane's declared name from its policy config, or
+    /// `"unnamed"` if none. Fixed for the lifetime of the instance.
+    name: func() -> string;
+
+    /// Wall-clock uptime since `lifecycle.init` returned, in seconds.
+    /// Zero before init returns (or if there's no lifecycle export).
+    uptime-secs: func() -> u64;
+
+    /// Number of live guests currently instantiated inside this
+    /// control plane. Just the count — details via `list-guests`.
+    guest-count: func() -> u32;
+
+    /// Per-guest summary. Deliberately small; products that want
+    /// richer per-guest state expose their own read-only interface
+    /// alongside this one.
+    list-guests: func() -> list<guest-summary>;
+
+    /// Control-plane-specific metrics as an opaque string blob.
+    /// Convention: JSON. Lets each product report whatever it wants
+    /// without WIT churn every time a new counter is added.
+    metrics: func() -> string;
+
+    record guest-summary {
+        /// Stable identifier the control plane uses to route messages
+        /// to this guest — cell id, extension name, request id,
+        /// whatever the product's taxonomy calls it.
+        id: string,
+        /// Human-readable name — same shape as `inspect.name` but
+        /// per-guest.
+        name: string,
+        /// Coarse lifecycle state.
+        state: guest-state,
+        /// Wall-clock uptime since this guest was instantiated.
+        uptime-secs: u64,
+    }
+
+    /// Coarse guest lifecycle state. Products with richer per-guest
+    /// state machines expose them through their own interface.
+    enum guest-state {
+        starting,
+        running,
+        paused,
+        stopped,
+        failed,
+    }
+}
