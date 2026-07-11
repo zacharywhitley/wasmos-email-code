@@ -95,13 +95,22 @@ pub struct RunOptions {
 pub async fn run(manifest_path: &Path, opts: &RunOptions) -> Result<i32> {
     let man = DeploymentManifest::from_json_file(manifest_path)
         .with_context(|| format!("loading manifest {}", manifest_path.display()))?;
+    run_manifest(&man, opts).await
+}
 
+/// Run an already-parsed deployment manifest. Same execution path as
+/// `run` — same admission consult, same CP-routed / ambient-fallback
+/// story — but starts from an in-memory record instead of a JSON file
+/// on disk. Useful for synthesized manifests (e.g. bare-wasm mode in
+/// the CLI) or for library callers that build the record from a
+/// database, from wire bytes, or from a programmatic source.
+pub async fn run_manifest(man: &DeploymentManifest, opts: &RunOptions) -> Result<i32> {
     println!("manifest: {} ({})", man.label(), man.target.digest);
 
-    verify_digests(&man)?;
+    verify_digests(man)?;
 
     let composed_target_path = if !man.composition.is_empty() {
-        execute_composition(&man)?
+        execute_composition(man)?
     } else {
         man.target.path.clone().ok_or_else(|| {
             anyhow::anyhow!("target has no path and no composition steps to produce one")
@@ -124,9 +133,9 @@ pub async fn run(manifest_path: &Path, opts: &RunOptions) -> Result<i32> {
         man.control_plane.name.as_deref().unwrap_or(&man.control_plane.digest),
     );
 
-    consult_admission(&man).await?;
+    consult_admission(man).await?;
 
-    let effective_caps = compute_effective_caps(&man, opts)?;
+    let effective_caps = compute_effective_caps(man, opts)?;
 
     let bytes = std::fs::read(&composed_target_path).with_context(|| {
         format!("reading target component {}", composed_target_path.display())
@@ -182,7 +191,7 @@ pub async fn run(manifest_path: &Path, opts: &RunOptions) -> Result<i32> {
     }
 
     let wasi_ctx = build_wasi_ctx(opts, &man.preopens)?;
-    let bootstrap_ctx = build_bootstrap_ctx(opts, &man)?;
+    let bootstrap_ctx = build_bootstrap_ctx(opts, man)?;
     let mut caps_ctx = CapsCtx::default();
     for c in &effective_caps {
         caps_ctx.granted.insert(c.clone());
