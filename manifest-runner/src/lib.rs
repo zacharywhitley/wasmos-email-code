@@ -147,15 +147,13 @@ pub async fn run_manifest(man: &DeploymentManifest, opts: &RunOptions) -> Result
         info.version,
         info.features.join(", "),
     );
-    for (k, v) in &man.metadata {
-        if k == "require-feature" {
-            if !info.supports(v) {
-                bail!(
-                    "manifest requires feature {v:?} which backend {}/{} does not advertise",
-                    info.name,
-                    info.version,
-                );
-            }
+    for feature in &man.required_features {
+        if !info.supports(feature) {
+            bail!(
+                "manifest requires feature {feature:?} which backend {}/{} does not advertise",
+                info.name,
+                info.version,
+            );
         }
     }
 

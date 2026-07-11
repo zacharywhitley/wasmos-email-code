@@ -101,6 +101,7 @@ fn convert(m: wit::DeploymentManifest) -> DeploymentManifest {
         workloads: m.workloads.into_iter().map(convert_workload).collect(),
         caps_granted: m.caps_granted.into_iter().map(convert_capability).collect(),
         preopens: m.preopens.into_iter().map(convert_preopen).collect(),
+        required_features: m.required_features,
         metadata: m.metadata,
         manifest_digest: m.manifest_digest,
     }

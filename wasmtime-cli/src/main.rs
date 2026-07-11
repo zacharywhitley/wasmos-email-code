@@ -512,6 +512,7 @@ fn synthesize_bare_wasm_manifest(
         workloads: vec![],
         caps_granted: vec![],
         preopens: vec![],
+        required_features: vec![],
         metadata: vec![("source".into(), "bare-wasm-auto".into())],
         manifest_digest: None,
     }))

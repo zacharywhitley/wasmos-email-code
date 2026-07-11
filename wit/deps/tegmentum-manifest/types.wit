@@ -135,6 +135,7 @@ interface types {
     /// | `workloads` | `[]` | No workloads exposed to the target |
     /// | `caps-granted` | `[]` | Bootstrap surface only |
     /// | `preopens` | `[]` | No wasi:filesystem preopens |
+    /// | `required-features` | `[]` | Runs against any backend |
     /// | `metadata` | `[]` | Empty deployment context |
     /// | `manifest-digest` | absent | Manifest is unsealed / in-flight |
     ///
@@ -181,6 +182,19 @@ interface types {
         /// guests that need filesystem access declare their mounts
         /// here rather than relying on operator CLI flags.
         preopens: list<preopen>,
+
+        /// Features the backend MUST advertise (via
+        /// `tegmentum:runtime/info.get-info`) for this manifest to
+        /// run. Names come from the standard-names taxonomy in
+        /// `tegmentum:runtime/info.wit` — `"component-model"`,
+        /// `"wasi:preview2"`, `"wasm:gc"`, etc.
+        ///
+        /// The runner enforces this AFTER loading the control-plane
+        /// and BEFORE consulting admission or executing the target.
+        /// If any listed feature is missing, the run aborts with a
+        /// terse error. Empty is the safe default — the manifest
+        /// runs against any backend.
+        required-features: list<string>,
 
         metadata: list<tuple<string, string>>,
         manifest-digest: option<string>,

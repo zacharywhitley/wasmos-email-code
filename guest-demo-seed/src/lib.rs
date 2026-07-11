@@ -52,6 +52,7 @@ impl Guest for Component {
             workloads: vec![],
             caps_granted: vec![],
             preopens: vec![],
+            required_features: vec![],
             metadata: vec![
                 ("demo".into(), "seed-mode".into()),
                 (
