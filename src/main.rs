@@ -77,6 +77,17 @@ struct Cli {
     #[arg(long)]
     no_scaffold: bool,
 
+    /// Runtime backend to auto-scaffold against. Picks which
+    /// `tegmentum:runtime` adapter component the synthesized
+    /// manifest points at:
+    ///   - `wasmtime` (default) → adapter-wasmtime.wasm
+    ///   - `wamr`               → adapter-wamr.wasm (stub today)
+    /// Overridable per-invocation via WASMTIME_CLI_ADAPTER env var.
+    /// Ignored when a JSON manifest is passed — the manifest picks
+    /// its own control-plane.
+    #[arg(long, value_name = "NAME", default_value = "wasmtime")]
+    backend: String,
+
     /// Inherit stdin / stdout / stderr from this process into the guest's
     /// WASI ctx. Only meaningful with `--cap wasi-p2` or `--full-trust`.
     #[arg(long)]
@@ -238,7 +249,7 @@ async fn main() -> Result<()> {
             std::process::exit(code);
         }
         // (2) Auto-scaffold.
-        if let Some(mut man) = synthesize_bare_wasm_manifest(&cli.component, &bytes)? {
+        if let Some(mut man) = synthesize_bare_wasm_manifest(&cli.component, &bytes, &cli.backend)? {
             for name in &cli.cap {
                 man.caps_granted.push(manifest_runner::Capability {
                     name: name.clone(),
@@ -434,7 +445,7 @@ fn raw_was_wat(path: &std::path::Path) -> bool {
 ///   2. Relative path from this crate's compile-time manifest dir —
 ///      `target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm`.
 /// Returns `None` if neither yields a file that exists.
-fn default_adapter_path() -> Option<PathBuf> {
+fn default_adapter_path(backend: &str) -> Option<PathBuf> {
     if let Ok(p) = std::env::var("WASMTIME_CLI_ADAPTER") {
         let p = PathBuf::from(p);
         if p.exists() { return Some(p); }
@@ -442,7 +453,16 @@ fn default_adapter_path() -> Option<PathBuf> {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()?
         .to_path_buf();
-    let p = repo.join("target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm");
+    let filename = match backend {
+        "wasmtime" => "adapter_wasmtime.wasm",
+        "wamr" => "adapter_wamr.wasm",
+        // Unknown backend name — bail out; the caller falls back to
+        // direct-.wasm mode. Erroring here would surprise operators
+        // who typo the flag; falling back gives them the ambient
+        // path plus a chance to fix.
+        _ => return None,
+    };
+    let p = repo.join(format!("target/wasm32-unknown-unknown/release/{filename}"));
     if p.exists() { Some(p) } else { None }
 }
 
@@ -466,8 +486,9 @@ fn default_controller_path() -> Option<PathBuf> {
 fn synthesize_bare_wasm_manifest(
     target_path: &std::path::Path,
     target_bytes: &[u8],
+    backend: &str,
 ) -> Result<Option<DeploymentManifest>> {
-    let Some(adapter_path) = default_adapter_path() else {
+    let Some(adapter_path) = default_adapter_path(backend) else {
         return Ok(None);
     };
     let Some(controller_path) = default_controller_path() else {
@@ -490,8 +511,10 @@ fn synthesize_bare_wasm_manifest(
         name: Some(format!("bare-wasm-auto:{target_name}")),
         control_plane: ComponentRef {
             digest: blake3_of(&adapter_bytes),
-            name: Some("adapter-wasmtime".into()),
-            satisfies: Some("tegmentum:runtime/control (default)".into()),
+            name: Some(format!("adapter-{backend}")),
+            satisfies: Some(format!(
+                "tegmentum:runtime/control (default, backend={backend})"
+            )),
             path: Some(adapter_path),
         },
         controller: ComponentRef {

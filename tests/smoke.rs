@@ -881,6 +881,99 @@ fn cli_manifest_rejects_when_required_feature_is_missing() {
     );
 }
 
+/// Backend swap: --backend wamr scaffolds against the WAMR stub
+/// adapter. Its info advertises WAMR's actual (smaller) feature
+/// set — no component-model, no wasi:preview2. hello.wasm is a
+/// component, so target execution through the WAMR stub errors;
+/// the runner falls back to ambient wasmtime and hello still runs.
+/// The point is that the WAMR identity + features surface in the
+/// log, proving the swap took effect.
+#[test]
+fn cli_backend_flag_swaps_to_wamr_stub_adapter() {
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent().unwrap().to_path_buf();
+    let hello = repo_root.join("manifests/artifacts/hello.wasm");
+    let wamr = repo_root
+        .join("target/wasm32-unknown-unknown/release/adapter_wamr.wasm");
+    if !hello.exists() || !wamr.exists() {
+        eprintln!("skipping — hello.wasm or adapter_wamr.wasm missing");
+        return;
+    }
+
+    let out = Command::new(cli_path())
+        .arg("--backend").arg("wamr")
+        .arg(&hello)
+        .output()
+        .expect("spawn cli");
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("control-plane adapter-wamr loaded and probed"),
+        "expected wamr adapter loaded; stderr={stderr:?}"
+    );
+    assert!(
+        stderr.contains("backend wamr v"),
+        "expected wamr identity log; stderr={stderr:?}"
+    );
+    // WAMR stub doesn't advertise component-model, so the CP-routed
+    // path fails at from-bytes — fallback runs hello via ambient.
+    assert!(
+        stderr.contains("adapter-wamr stub")
+            || stderr.contains("component.from-bytes"),
+        "expected WAMR stub error surface; stderr={stderr:?}"
+    );
+    assert_eq!(out.status.code(), Some(7), "stderr={stderr:?}");
+}
+
+/// Feature gating on a mismatched backend: manifest declares
+/// `required-features: ["component-model"]` and points at WAMR.
+/// The runner refuses BEFORE any target-execution attempt — clean
+/// terminal error, no fallback.
+#[test]
+fn cli_wamr_backend_refuses_manifest_requiring_component_model() {
+    let Some(m) = manifest_path("require-component-model.json") else {
+        eprintln!("skipping — manifest not present");
+        return;
+    };
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent().unwrap().to_path_buf();
+    let wamr = repo_root
+        .join("target/wasm32-unknown-unknown/release/adapter_wamr.wasm");
+    if !wamr.exists() {
+        eprintln!("skipping — adapter_wamr.wasm missing");
+        return;
+    }
+    if !repo_root.join("manifests/artifacts/hello.wasm").exists() {
+        eprintln!("skipping — hello.wasm missing");
+        return;
+    }
+
+    let out = Command::new(cli_path())
+        .arg(&m)
+        .output()
+        .expect("spawn cli");
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("backend wamr v"),
+        "expected wamr identity to surface before refusal; stderr={stderr:?}"
+    );
+    assert!(
+        !out.status.success(),
+        "expected refusal; stderr={stderr:?}"
+    );
+    assert!(
+        stderr.contains("component-model")
+            && stderr.contains("does not advertise"),
+        "expected clean feature-mismatch error; stderr={stderr:?}"
+    );
+    // No fallback happened — the run was refused before execution.
+    assert!(
+        !stderr.contains("falling back to ambient"),
+        "should not have attempted execution; stderr={stderr:?}"
+    );
+}
+
 /// Wasm-as-seed: a component that exports
 /// `tegmentum:manifest/seed@0.1.0.describe`. The CLI detects the
 /// export, instantiates the seed, calls describe(), deserializes
