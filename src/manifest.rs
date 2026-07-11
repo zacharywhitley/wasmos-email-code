@@ -155,6 +155,13 @@ pub struct DeploymentManifest {
     #[serde(default)]
     pub preopens: Vec<Preopen>,
 
+    /// Backend features required for this manifest to run. Runner
+    /// consults `tegmentum:runtime/info.get-info` after loading the
+    /// control-plane and refuses to proceed if any listed feature
+    /// is missing. Absent → `[]` → runs against any backend.
+    #[serde(default, rename = "required-features")]
+    pub required_features: Vec<String>,
+
     #[serde(default)]
     pub metadata: Vec<(String, String)>,
 
