@@ -1,7 +1,7 @@
 {
     "name": "admission-deny-demo",
     "control-plane": {
-        "digest": "blake3:650474db657c440c3fc2d65299eea3abacc9bf25ccab5642a33551509ea426ed",
+        "digest": "blake3:1881ed47a5cbe928f81c48131ee257ac1e215bcc65b11acb35110c16c2acfa80",
         "name": "adapter-wasmtime",
         "satisfies": "tegmentum:runtime/control (over host:wasmtime)",
         "path": "../target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm"
@@ -13,7 +13,7 @@
         "path": "../target/wasm32-unknown-unknown/release/guest_demo_admission.wasm"
     },
     "target": {
-        "digest": "blake3:082b991655dfda956d6fac7836c449f4ca2a6d6318ecc1196eeea685e55b7479",
+        "digest": "blake3:799229a02c4ff73c72f2e9b963a822a2b8cb08ddb189724487516051bdbad356",
         "name": "portable-run-composed",
         "satisfies": "wasi:cli/run + tegmentum:runtime/run",
         "path": "../target/wasm32-unknown-unknown/release/portable_run_composed.wasm"

@@ -1,7 +1,7 @@
 {
     "name": "compose-consumer-first-guest",
     "control-plane": {
-        "digest": "blake3:650474db657c440c3fc2d65299eea3abacc9bf25ccab5642a33551509ea426ed",
+        "digest": "blake3:1881ed47a5cbe928f81c48131ee257ac1e215bcc65b11acb35110c16c2acfa80",
         "name": "adapter-wasmtime",
         "satisfies": "tegmentum:runtime/control (over host:wasmtime)",
         "path": "../target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm"
