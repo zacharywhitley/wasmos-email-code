@@ -1202,6 +1202,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
+name = "manifest-runner"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "serde",
+ "serde_json",
+ "wasmtime",
+ "wasmtime-wasi",
+ "wasmtime-wit-impl",
+]
+
+[[package]]
 name = "maybe-owned"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2014,10 +2027,8 @@ name = "wasmtime-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "blake3",
  "clap",
- "serde",
- "serde_json",
+ "manifest-runner",
  "tokio",
  "wasmtime",
  "wasmtime-wasi",
