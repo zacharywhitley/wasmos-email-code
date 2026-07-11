@@ -1,7 +1,7 @@
 {
     "name": "require-component-model-demo",
     "control-plane": {
-        "digest": "blake3:4b480f7001f78fb5dc3e24cc55ac1e35aa2fcaa86ad72f236a2c8a191112dc77",
+        "digest": "blake3:71d3dda3dadb4d6f6110f5347a52ae457eb04653f34d728454877ed3cacc9798",
         "name": "adapter-wamr",
         "satisfies": "tegmentum:runtime/control (WAMR stub — no component-model)",
         "path": "../target/wasm32-unknown-unknown/release/adapter_wamr.wasm"

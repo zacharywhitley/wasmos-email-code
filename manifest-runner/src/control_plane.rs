@@ -77,6 +77,15 @@ pub async fn load(path: &std::path::Path) -> Result<LoadedControlPlane> {
     caps::wasi_p2(&mut linker)
         .map_err(|e| anyhow::anyhow!("adding wasi:p2 to control-plane linker: {e}"))?;
 
+    // Some control-planes import interfaces the CLI doesn't
+    // natively provide — e.g. adapter-wamr declares `host:wamr/*`
+    // (declaring intent for a future WAMR-backed embedder) but
+    // is not yet linked against a host-wamr crate here. Trap only
+    // the not-ours instances (not `wasi:*` nor `host:*` — those
+    // are already registered above and would double-define).
+    trap_non_wasi_host_imports(&mut linker, &component)
+        .context("binding non-{wasi,host} control-plane imports as traps")?;
+
     let wasi_ctx = wasmtime_wasi::WasiCtxBuilder::new().build();
     let host_state = HostState::with_wasi(wasi_ctx);
     let mut store = Store::new(&engine, host_state);
@@ -110,6 +119,57 @@ pub async fn probe(cp: &mut LoadedControlPlane) -> Result<()> {
         .call_constructor(&mut cp.store, default_limits)
         .await
         .map_err(|e| anyhow::anyhow!("runtime.new: {e}"))?;
+    Ok(())
+}
+
+/// Trap imports that aren't `wasi:*` or `host:{wasmtime,bootstrap,
+/// caps,control-plane}` — the namespaces the CLI already registers.
+/// Everything else (notably `host:wamr` on adapter-wamr, plus any
+/// future backend-primitive namespace) gets bound to a runtime trap
+/// so instantiation succeeds; the trap fires only if the guest
+/// actually calls into the un-provided surface.
+fn trap_non_wasi_host_imports<T>(
+    linker: &mut Linker<T>,
+    component: &Component,
+) -> anyhow::Result<()> {
+    use wasmtime::component::types::ComponentItem;
+    let engine = component.engine().clone();
+    let ty = component.component_type();
+    for (name, extern_) in ty.imports(&engine) {
+        // Skip namespaces we know are registered.
+        if name.starts_with("wasi:")
+            || name.starts_with("host:wasmtime/")
+            || name.starts_with("host:bootstrap/")
+            || name.starts_with("host:caps/")
+            || name.starts_with("host:control-plane/")
+        {
+            continue;
+        }
+        match &extern_.ty {
+            ComponentItem::ComponentInstance(inst) => {
+                let mut inst_linker = linker.instance(name)?;
+                let parent = name.to_string();
+                for (export_name, export) in inst.exports(&engine) {
+                    match &export.ty {
+                        ComponentItem::ComponentFunc(_) => {
+                            let full = format!("{parent}#{export_name}");
+                            inst_linker.func_new(export_name, move |_, _, _, _| {
+                                Err(wasmtime::Error::msg(format!(
+                                    "unknown import: `{full}` has not been defined"
+                                )))
+                            })?;
+                        }
+                        ComponentItem::Resource(_) => {
+                            let ty = wasmtime::component::ResourceType::host::<()>();
+                            inst_linker.resource(export_name, ty, |_, _| Ok(()))?;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     Ok(())
 }
 

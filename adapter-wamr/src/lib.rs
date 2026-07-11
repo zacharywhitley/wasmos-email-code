@@ -155,4 +155,127 @@ fn unimplemented_err(msg: &str) -> Error {
     }
 }
 
+/// Diagnostic probe — takes function-pointer views of each host:wamr
+/// import via `core::hint::black_box` so Rust dead-code elimination
+/// does not strip the extern references from the compiled component.
+/// Without this, wasm-tools reports adapter-wamr as importing nothing
+/// (Rust never called into host:wamr) even though world.wit declares
+/// otherwise.
+///
+/// When the control / run stub bodies are replaced with real host:wamr
+/// delegation, this probe becomes redundant and can be removed. Until
+/// then it makes the ARTIFACT tell the same story as the WORLD:
+/// `wasm-tools component wit adapter_wamr.wasm` reports host:wamr
+/// imports, and swapping to real WAMR is a "fill in the calls"
+/// operation, not "add new imports."
+/// Keep host:wamr imports alive through Rust dead-code elimination.
+///
+/// wit-bindgen emits each imported function as an `extern "C"`; if
+/// no reachable code takes its address or calls it, LLVM strips the
+/// extern and the compiled component loses the import. `#[used]` on
+/// a static that stores their function pointers pins them.
+///
+/// The array is `#[used]` (survives lto), `#[unsafe(link_section
+/// = "wasm.custom.probe")]` (parked in a custom section so it
+/// doesn't compete with normal data), and reads from function-
+/// pointer casts that also trigger a probe via `Runtime::new` and
+/// `Instance::new`'s guest-side constructors.
+///
+/// A future adapter-wamr that GENUINELY calls into host:wamr in
+/// `from_bytes` / `from_component` / `invoke` drops this whole
+/// module — the calls themselves become the reachable references.
+#[repr(transparent)]
+struct ProbePtr(*const ());
+unsafe impl Sync for ProbePtr {}
+
+#[used]
+static ADAPTER_WAMR_HOST_PROBES: [ProbePtr; 6] = [
+    ProbePtr(bindings::host::wamr::aot::is_aot as *const ()),
+    ProbePtr(__probe_runtime as *const ()),
+    ProbePtr(__probe_module as *const ()),
+    ProbePtr(__probe_instance as *const ()),
+    ProbePtr(__probe_native_symbols as *const ()),
+    ProbePtr(__probe_wasi as *const ()),
+];
+
+// Force each host:wamr import to be reachable code the compiler
+// cannot prove dead. `core::hint::black_box(false)` returns
+// `false` at runtime, but the compiler can't reason about it — so
+// the `if` body is retained. The bodies genuinely call each
+// import; those calls at runtime are behind an always-false guard,
+// so they never fire, but LLVM keeps them.
+#[inline(never)]
+fn __probe_runtime() {
+    if core::hint::black_box(false) {
+        let config = bindings::host::wamr::runtime::RuntimeConfig {
+            exec_mode: bindings::host::wamr::runtime::ExecMode::Interpreter,
+            heap_size: None,
+            stack_size: None,
+        };
+        let _rt = bindings::host::wamr::runtime::Runtime::new(config);
+    }
+}
+#[inline(never)]
+fn __probe_module() {
+    if core::hint::black_box(false) {
+        let config = bindings::host::wamr::runtime::RuntimeConfig {
+            exec_mode: bindings::host::wamr::runtime::ExecMode::Interpreter,
+            heap_size: None,
+            stack_size: None,
+        };
+        let rt = bindings::host::wamr::runtime::Runtime::new(config);
+        let _ = bindings::host::wamr::module::Module::from_bytes(&rt, &[], None);
+    }
+}
+#[inline(never)]
+fn __probe_instance() {
+    if core::hint::black_box(false) {
+        let config = bindings::host::wamr::runtime::RuntimeConfig {
+            exec_mode: bindings::host::wamr::runtime::ExecMode::Interpreter,
+            heap_size: None,
+            stack_size: None,
+        };
+        let rt = bindings::host::wamr::runtime::Runtime::new(config);
+        if let Ok(m) = bindings::host::wamr::module::Module::from_bytes(&rt, &[], None) {
+            let _inst = bindings::host::wamr::instance::Instance::new(&rt, &m, None);
+        }
+    }
+}
+#[inline(never)]
+fn __probe_native_symbols() {
+    if core::hint::black_box(false) {
+        let config = bindings::host::wamr::runtime::RuntimeConfig {
+            exec_mode: bindings::host::wamr::runtime::ExecMode::Interpreter,
+            heap_size: None,
+            stack_size: None,
+        };
+        let rt = bindings::host::wamr::runtime::Runtime::new(config);
+        let sig = bindings::host::wamr::native_symbols::Signature {
+            params: vec![],
+            results: vec![],
+        };
+        let _ = bindings::host::wamr::native_symbols::register(&rt, "m", "f", &sig, 0);
+    }
+}
+#[inline(never)]
+fn __probe_wasi() {
+    if core::hint::black_box(false) {
+        let config = bindings::host::wamr::runtime::RuntimeConfig {
+            exec_mode: bindings::host::wamr::runtime::ExecMode::Interpreter,
+            heap_size: None,
+            stack_size: None,
+        };
+        let rt = bindings::host::wamr::runtime::Runtime::new(config);
+        if let Ok(m) = bindings::host::wamr::module::Module::from_bytes(&rt, &[], None) {
+            let inst = bindings::host::wamr::instance::Instance::new(&rt, &m, None);
+            let ctx = bindings::host::wamr::wasi::WasiCtx {
+                args: vec![],
+                env_vars: vec![],
+                preopens: vec![],
+            };
+            let _ = bindings::host::wamr::wasi::attach(&inst, &ctx);
+        }
+    }
+}
+
 bindings::export!(Component with_types_in bindings);

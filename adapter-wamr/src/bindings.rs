@@ -3,6 +3,1529 @@
 //   * runtime_path: "wit_bindgen_rt"
 #[rustfmt::skip]
 #[allow(dead_code, clippy::all)]
+pub mod host {
+    pub mod wamr {
+        /// Value / error types that ride across every host:wamr primitive.
+        ///
+        /// Deliberately sparser than host:wasmtime/types. WAMR's value model
+        /// is core-wasm only: no component-model values, no i128, no v128
+        /// direct exposure (WAMR handles SIMD internally). Adapters that
+        /// want richer types encode-and-decode them through v-bytes.
+        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+        pub mod types {
+            #[used]
+            #[doc(hidden)]
+            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
+            use super::super::super::_rt;
+            /// A WAMR wasm value. Mirrors `wasm_val_t` in WAMR's C API.
+            #[derive(Clone, Copy)]
+            pub enum Value {
+                VI32(i32),
+                VI64(i64),
+                VF32(f32),
+                VF64(f64),
+            }
+            impl ::core::fmt::Debug for Value {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    match self {
+                        Value::VI32(e) => f.debug_tuple("Value::VI32").field(e).finish(),
+                        Value::VI64(e) => f.debug_tuple("Value::VI64").field(e).finish(),
+                        Value::VF32(e) => f.debug_tuple("Value::VF32").field(e).finish(),
+                        Value::VF64(e) => f.debug_tuple("Value::VF64").field(e).finish(),
+                    }
+                }
+            }
+            /// Error from any host:wamr primitive.
+            ///
+            /// `code` is WAMR's exception index when the source is a WAMR
+            /// runtime trap (`wasm_runtime_get_exception`); absent for
+            /// pre-execution errors (compile failures, missing exports).
+            #[derive(Clone)]
+            pub struct Error {
+                pub message: _rt::String,
+                pub code: Option<u32>,
+            }
+            impl ::core::fmt::Debug for Error {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("Error")
+                        .field("message", &self.message)
+                        .field("code", &self.code)
+                        .finish()
+                }
+            }
+            impl ::core::fmt::Display for Error {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    write!(f, "{:?}", self)
+                }
+            }
+            impl std::error::Error for Error {}
+        }
+        /// WAMR runtime lifecycle.
+        ///
+        /// Analog of `host:wasmtime/engine`. Where wasmtime treats the engine
+        /// as a compilation cache shared across stores, WAMR's runtime IS the
+        /// execution environment — modules and instances belong to a
+        /// specific runtime, and destroying the runtime tears down everything
+        /// under it.
+        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+        pub mod runtime {
+            #[used]
+            #[doc(hidden)]
+            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
+            use super::super::super::_rt;
+            /// WAMR execution mode. Chosen at runtime construction; a single
+            /// runtime commits to one mode. Different modes trade throughput
+            /// for warm-up cost:
+            ///
+            ///   - `interpreter` — classic interpreter. Smallest footprint,
+            ///     slowest execution.
+            ///   - `fast-interp` — WAMR's optimized interpreter. Default for
+            ///     embedded and short-lived workloads.
+            ///   - `aot` — ahead-of-time. Requires bytes precompiled by
+            ///     `wamrc`; fastest execution, no runtime codegen.
+            ///   - `jit` — LLVM JIT. Only available in WAMR builds with LLVM
+            ///     enabled; wamr:jit feature signals availability.
+            #[repr(u8)]
+            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+            pub enum ExecMode {
+                Interpreter,
+                FastInterp,
+                Aot,
+                Jit,
+            }
+            impl ::core::fmt::Debug for ExecMode {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    match self {
+                        ExecMode::Interpreter => {
+                            f.debug_tuple("ExecMode::Interpreter").finish()
+                        }
+                        ExecMode::FastInterp => {
+                            f.debug_tuple("ExecMode::FastInterp").finish()
+                        }
+                        ExecMode::Aot => f.debug_tuple("ExecMode::Aot").finish(),
+                        ExecMode::Jit => f.debug_tuple("ExecMode::Jit").finish(),
+                    }
+                }
+            }
+            impl ExecMode {
+                #[doc(hidden)]
+                pub unsafe fn _lift(val: u8) -> ExecMode {
+                    if !cfg!(debug_assertions) {
+                        return ::core::mem::transmute(val);
+                    }
+                    match val {
+                        0 => ExecMode::Interpreter,
+                        1 => ExecMode::FastInterp,
+                        2 => ExecMode::Aot,
+                        3 => ExecMode::Jit,
+                        _ => panic!("invalid enum discriminant"),
+                    }
+                }
+            }
+            /// Runtime construction options. Any `none` field takes WAMR's
+            /// compiled-in default.
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            pub struct RuntimeConfig {
+                pub exec_mode: ExecMode,
+                /// Global heap size in bytes. Bounds ALL wasm linear memory
+                /// allocations across every instance in this runtime. Zero
+                /// or absent → 0 → let WAMR pick.
+                pub heap_size: Option<u32>,
+                /// Default operand-stack size for instances that don't
+                /// override at `instance.new` time.
+                pub stack_size: Option<u32>,
+            }
+            impl ::core::fmt::Debug for RuntimeConfig {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("RuntimeConfig")
+                        .field("exec-mode", &self.exec_mode)
+                        .field("heap-size", &self.heap_size)
+                        .field("stack-size", &self.stack_size)
+                        .finish()
+                }
+            }
+            /// A running WAMR runtime. Destroying this releases every module
+            /// and instance under it.
+            #[derive(Debug)]
+            #[repr(transparent)]
+            pub struct Runtime {
+                handle: _rt::Resource<Runtime>,
+            }
+            impl Runtime {
+                #[doc(hidden)]
+                pub unsafe fn from_handle(handle: u32) -> Self {
+                    Self {
+                        handle: unsafe { _rt::Resource::from_handle(handle) },
+                    }
+                }
+                #[doc(hidden)]
+                pub fn take_handle(&self) -> u32 {
+                    _rt::Resource::take_handle(&self.handle)
+                }
+                #[doc(hidden)]
+                pub fn handle(&self) -> u32 {
+                    _rt::Resource::handle(&self.handle)
+                }
+            }
+            unsafe impl _rt::WasmResource for Runtime {
+                #[inline]
+                unsafe fn drop(_handle: u32) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unreachable!();
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        #[link(wasm_import_module = "host:wamr/runtime@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[resource-drop]runtime"]
+                            fn drop(_: u32);
+                        }
+                        unsafe { drop(_handle) };
+                    }
+                }
+            }
+            impl Runtime {
+                #[allow(unused_unsafe, clippy::all)]
+                pub fn new(config: RuntimeConfig) -> Self {
+                    unsafe {
+                        let RuntimeConfig {
+                            exec_mode: exec_mode0,
+                            heap_size: heap_size0,
+                            stack_size: stack_size0,
+                        } = config;
+                        let (result1_0, result1_1) = match heap_size0 {
+                            Some(e) => (1i32, _rt::as_i32(e)),
+                            None => (0i32, 0i32),
+                        };
+                        let (result2_0, result2_1) = match stack_size0 {
+                            Some(e) => (1i32, _rt::as_i32(e)),
+                            None => (0i32, 0i32),
+                        };
+                        #[cfg(target_arch = "wasm32")]
+                        #[link(wasm_import_module = "host:wamr/runtime@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[constructor]runtime"]
+                            fn wit_import3(
+                                _: i32,
+                                _: i32,
+                                _: i32,
+                                _: i32,
+                                _: i32,
+                            ) -> i32;
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unsafe extern "C" fn wit_import3(
+                            _: i32,
+                            _: i32,
+                            _: i32,
+                            _: i32,
+                            _: i32,
+                        ) -> i32 {
+                            unreachable!()
+                        }
+                        let ret = unsafe {
+                            wit_import3(
+                                exec_mode0.clone() as i32,
+                                result1_0,
+                                result1_1,
+                                result2_0,
+                                result2_1,
+                            )
+                        };
+                        unsafe { Runtime::from_handle(ret as u32) }
+                    }
+                }
+            }
+        }
+        /// Wasm module compilation.
+        ///
+        /// Analog of `host:wasmtime/module` for core-wasm. WAMR is
+        /// core-wasm-only today (no component model), so there is no
+        /// `component` interface parallel to host:wasmtime/component.
+        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+        pub mod module {
+            #[used]
+            #[doc(hidden)]
+            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
+            use super::super::super::_rt;
+            pub type Error = super::super::super::host::wamr::types::Error;
+            pub type Runtime = super::super::super::host::wamr::runtime::Runtime;
+            /// A compiled wasm module. In interpreter / fast-interp modes
+            /// this is WAMR's internal parsed representation; in AoT mode
+            /// it's the linked AoT image; in JIT mode it's LLVM's compiled
+            /// module. The caller doesn't see these details.
+            #[derive(Debug)]
+            #[repr(transparent)]
+            pub struct Module {
+                handle: _rt::Resource<Module>,
+            }
+            impl Module {
+                #[doc(hidden)]
+                pub unsafe fn from_handle(handle: u32) -> Self {
+                    Self {
+                        handle: unsafe { _rt::Resource::from_handle(handle) },
+                    }
+                }
+                #[doc(hidden)]
+                pub fn take_handle(&self) -> u32 {
+                    _rt::Resource::take_handle(&self.handle)
+                }
+                #[doc(hidden)]
+                pub fn handle(&self) -> u32 {
+                    _rt::Resource::handle(&self.handle)
+                }
+            }
+            unsafe impl _rt::WasmResource for Module {
+                #[inline]
+                unsafe fn drop(_handle: u32) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unreachable!();
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        #[link(wasm_import_module = "host:wamr/module@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[resource-drop]module"]
+                            fn drop(_: u32);
+                        }
+                        unsafe { drop(_handle) };
+                    }
+                }
+            }
+            impl Module {
+                #[allow(unused_unsafe, clippy::all)]
+                /// Load a module from raw bytes.
+                ///
+                /// `bytes` may be either standard `.wasm` (magic `\0asm`) or
+                /// WAMR AoT format (magic `AoT` header) — WAMR detects
+                /// automatically. `name` is used by WAMR for diagnostics and
+                /// as the module-import key when multiple modules cross-
+                /// reference each other.
+                pub fn from_bytes(
+                    runtime: &Runtime,
+                    bytes: &[u8],
+                    name: Option<&str>,
+                ) -> Result<Module, Error> {
+                    unsafe {
+                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                        struct RetArea(
+                            [::core::mem::MaybeUninit<
+                                u8,
+                            >; 8 + 3 * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let mut ret_area = RetArea(
+                            [::core::mem::MaybeUninit::uninit(); 8
+                                + 3 * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let vec0 = bytes;
+                        let ptr0 = vec0.as_ptr().cast::<u8>();
+                        let len0 = vec0.len();
+                        let (result2_0, result2_1, result2_2) = match name {
+                            Some(e) => {
+                                let vec1 = e;
+                                let ptr1 = vec1.as_ptr().cast::<u8>();
+                                let len1 = vec1.len();
+                                (1i32, ptr1.cast_mut(), len1)
+                            }
+                            None => (0i32, ::core::ptr::null_mut(), 0usize),
+                        };
+                        let ptr3 = ret_area.0.as_mut_ptr().cast::<u8>();
+                        #[cfg(target_arch = "wasm32")]
+                        #[link(wasm_import_module = "host:wamr/module@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[static]module.from-bytes"]
+                            fn wit_import4(
+                                _: i32,
+                                _: *mut u8,
+                                _: usize,
+                                _: i32,
+                                _: *mut u8,
+                                _: usize,
+                                _: *mut u8,
+                            );
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unsafe extern "C" fn wit_import4(
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                        ) {
+                            unreachable!()
+                        }
+                        unsafe {
+                            wit_import4(
+                                (runtime).handle() as i32,
+                                ptr0.cast_mut(),
+                                len0,
+                                result2_0,
+                                result2_1,
+                                result2_2,
+                                ptr3,
+                            )
+                        };
+                        let l5 = i32::from(*ptr3.add(0).cast::<u8>());
+                        let result12 = match l5 {
+                            0 => {
+                                let e = {
+                                    let l6 = *ptr3
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<i32>();
+                                    unsafe { Module::from_handle(l6 as u32) }
+                                };
+                                Ok(e)
+                            }
+                            1 => {
+                                let e = {
+                                    let l7 = *ptr3
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l8 = *ptr3
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    let len9 = l8;
+                                    let bytes9 = _rt::Vec::from_raw_parts(
+                                        l7.cast(),
+                                        len9,
+                                        len9,
+                                    );
+                                    let l10 = i32::from(
+                                        *ptr3
+                                            .add(3 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    super::super::super::host::wamr::types::Error {
+                                        message: _rt::string_lift(bytes9),
+                                        code: match l10 {
+                                            0 => None,
+                                            1 => {
+                                                let e = {
+                                                    let l11 = *ptr3
+                                                        .add(4 + 3 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<i32>();
+                                                    l11 as u32
+                                                };
+                                                Some(e)
+                                            }
+                                            _ => _rt::invalid_enum_discriminant(),
+                                        },
+                                    }
+                                };
+                                Err(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        };
+                        result12
+                    }
+                }
+            }
+            impl Module {
+                #[allow(unused_unsafe, clippy::all)]
+                /// Names of exported functions. Callers instantiate the
+                /// module and use `instance.find-export` to get callable
+                /// handles; export-names is for discovery / diagnostics.
+                pub fn export_names(&self) -> _rt::Vec<_rt::String> {
+                    unsafe {
+                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                        struct RetArea(
+                            [::core::mem::MaybeUninit<
+                                u8,
+                            >; 2 * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let mut ret_area = RetArea(
+                            [::core::mem::MaybeUninit::uninit(); 2
+                                * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                        #[cfg(target_arch = "wasm32")]
+                        #[link(wasm_import_module = "host:wamr/module@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[method]module.export-names"]
+                            fn wit_import1(_: i32, _: *mut u8);
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                            unreachable!()
+                        }
+                        unsafe { wit_import1((self).handle() as i32, ptr0) };
+                        let l2 = *ptr0.add(0).cast::<*mut u8>();
+                        let l3 = *ptr0
+                            .add(::core::mem::size_of::<*const u8>())
+                            .cast::<usize>();
+                        let base7 = l2;
+                        let len7 = l3;
+                        let mut result7 = _rt::Vec::with_capacity(len7);
+                        for i in 0..len7 {
+                            let base = base7
+                                .add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                            let e7 = {
+                                let l4 = *base.add(0).cast::<*mut u8>();
+                                let l5 = *base
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len6 = l5;
+                                let bytes6 = _rt::Vec::from_raw_parts(
+                                    l4.cast(),
+                                    len6,
+                                    len6,
+                                );
+                                _rt::string_lift(bytes6)
+                            };
+                            result7.push(e7);
+                        }
+                        _rt::cabi_dealloc(
+                            base7,
+                            len7 * (2 * ::core::mem::size_of::<*const u8>()),
+                            ::core::mem::size_of::<*const u8>(),
+                        );
+                        let result8 = result7;
+                        result8
+                    }
+                }
+            }
+            impl Module {
+                #[allow(unused_unsafe, clippy::all)]
+                /// Names of imported functions, in `(module, name)` form
+                /// joined by `::`. E.g. `wasi_snapshot_preview1::fd_write`.
+                /// Adapters use this list to figure out what host bindings
+                /// need registering before instantiation.
+                pub fn import_names(&self) -> _rt::Vec<_rt::String> {
+                    unsafe {
+                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                        struct RetArea(
+                            [::core::mem::MaybeUninit<
+                                u8,
+                            >; 2 * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let mut ret_area = RetArea(
+                            [::core::mem::MaybeUninit::uninit(); 2
+                                * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                        #[cfg(target_arch = "wasm32")]
+                        #[link(wasm_import_module = "host:wamr/module@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[method]module.import-names"]
+                            fn wit_import1(_: i32, _: *mut u8);
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unsafe extern "C" fn wit_import1(_: i32, _: *mut u8) {
+                            unreachable!()
+                        }
+                        unsafe { wit_import1((self).handle() as i32, ptr0) };
+                        let l2 = *ptr0.add(0).cast::<*mut u8>();
+                        let l3 = *ptr0
+                            .add(::core::mem::size_of::<*const u8>())
+                            .cast::<usize>();
+                        let base7 = l2;
+                        let len7 = l3;
+                        let mut result7 = _rt::Vec::with_capacity(len7);
+                        for i in 0..len7 {
+                            let base = base7
+                                .add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                            let e7 = {
+                                let l4 = *base.add(0).cast::<*mut u8>();
+                                let l5 = *base
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len6 = l5;
+                                let bytes6 = _rt::Vec::from_raw_parts(
+                                    l4.cast(),
+                                    len6,
+                                    len6,
+                                );
+                                _rt::string_lift(bytes6)
+                            };
+                            result7.push(e7);
+                        }
+                        _rt::cabi_dealloc(
+                            base7,
+                            len7 * (2 * ::core::mem::size_of::<*const u8>()),
+                            ::core::mem::size_of::<*const u8>(),
+                        );
+                        let result8 = result7;
+                        result8
+                    }
+                }
+            }
+        }
+        /// Wasm module instantiation and invocation.
+        ///
+        /// Where wasmtime's model separates Store from Instance and lets a
+        /// store host many instances that share fuel/limits, WAMR's model
+        /// is simpler: an instance owns its own execution env directly.
+        /// There's no `store` resource here.
+        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+        pub mod instance {
+            #[used]
+            #[doc(hidden)]
+            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
+            use super::super::super::_rt;
+            pub type Value = super::super::super::host::wamr::types::Value;
+            pub type Error = super::super::super::host::wamr::types::Error;
+            pub type Runtime = super::super::super::host::wamr::runtime::Runtime;
+            pub type Module = super::super::super::host::wamr::module::Module;
+            /// A live wasm instance. Drop releases the instance's linear
+            /// memory, tables, and globals; the module and runtime survive.
+            #[derive(Debug)]
+            #[repr(transparent)]
+            pub struct Instance {
+                handle: _rt::Resource<Instance>,
+            }
+            impl Instance {
+                #[doc(hidden)]
+                pub unsafe fn from_handle(handle: u32) -> Self {
+                    Self {
+                        handle: unsafe { _rt::Resource::from_handle(handle) },
+                    }
+                }
+                #[doc(hidden)]
+                pub fn take_handle(&self) -> u32 {
+                    _rt::Resource::take_handle(&self.handle)
+                }
+                #[doc(hidden)]
+                pub fn handle(&self) -> u32 {
+                    _rt::Resource::handle(&self.handle)
+                }
+            }
+            unsafe impl _rt::WasmResource for Instance {
+                #[inline]
+                unsafe fn drop(_handle: u32) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unreachable!();
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        #[link(wasm_import_module = "host:wamr/instance@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[resource-drop]instance"]
+                            fn drop(_: u32);
+                        }
+                        unsafe { drop(_handle) };
+                    }
+                }
+            }
+            /// A resolved function reference. Cheap to hold; the actual
+            /// callable is a pointer into the instance.
+            #[derive(Debug)]
+            #[repr(transparent)]
+            pub struct Function {
+                handle: _rt::Resource<Function>,
+            }
+            impl Function {
+                #[doc(hidden)]
+                pub unsafe fn from_handle(handle: u32) -> Self {
+                    Self {
+                        handle: unsafe { _rt::Resource::from_handle(handle) },
+                    }
+                }
+                #[doc(hidden)]
+                pub fn take_handle(&self) -> u32 {
+                    _rt::Resource::take_handle(&self.handle)
+                }
+                #[doc(hidden)]
+                pub fn handle(&self) -> u32 {
+                    _rt::Resource::handle(&self.handle)
+                }
+            }
+            unsafe impl _rt::WasmResource for Function {
+                #[inline]
+                unsafe fn drop(_handle: u32) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unreachable!();
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        #[link(wasm_import_module = "host:wamr/instance@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[resource-drop]function"]
+                            fn drop(_: u32);
+                        }
+                        unsafe { drop(_handle) };
+                    }
+                }
+            }
+            impl Instance {
+                #[allow(unused_unsafe, clippy::all)]
+                /// Instantiate a module. `stack-size` (in bytes) overrides
+                /// the runtime's default. Zero → use the runtime default.
+                ///
+                /// Imports must ALREADY be registered on the runtime as
+                /// native symbols (see host:wamr/native-symbols) before
+                /// instantiation — WAMR resolves imports at instantiate
+                /// time, not lazily on call like wasmtime.
+                pub fn new(
+                    runtime: &Runtime,
+                    module: &Module,
+                    stack_size: Option<u32>,
+                ) -> Self {
+                    unsafe {
+                        let (result0_0, result0_1) = match stack_size {
+                            Some(e) => (1i32, _rt::as_i32(e)),
+                            None => (0i32, 0i32),
+                        };
+                        #[cfg(target_arch = "wasm32")]
+                        #[link(wasm_import_module = "host:wamr/instance@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[constructor]instance"]
+                            fn wit_import1(_: i32, _: i32, _: i32, _: i32) -> i32;
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unsafe extern "C" fn wit_import1(
+                            _: i32,
+                            _: i32,
+                            _: i32,
+                            _: i32,
+                        ) -> i32 {
+                            unreachable!()
+                        }
+                        let ret = unsafe {
+                            wit_import1(
+                                (runtime).handle() as i32,
+                                (module).handle() as i32,
+                                result0_0,
+                                result0_1,
+                            )
+                        };
+                        unsafe { Instance::from_handle(ret as u32) }
+                    }
+                }
+            }
+            impl Instance {
+                #[allow(unused_unsafe, clippy::all)]
+                /// Look up an exported function by name.
+                pub fn find_export(&self, name: &str) -> Option<Function> {
+                    unsafe {
+                        #[repr(align(4))]
+                        struct RetArea([::core::mem::MaybeUninit<u8>; 8]);
+                        let mut ret_area = RetArea(
+                            [::core::mem::MaybeUninit::uninit(); 8],
+                        );
+                        let vec0 = name;
+                        let ptr0 = vec0.as_ptr().cast::<u8>();
+                        let len0 = vec0.len();
+                        let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
+                        #[cfg(target_arch = "wasm32")]
+                        #[link(wasm_import_module = "host:wamr/instance@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[method]instance.find-export"]
+                            fn wit_import2(_: i32, _: *mut u8, _: usize, _: *mut u8);
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unsafe extern "C" fn wit_import2(
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                        ) {
+                            unreachable!()
+                        }
+                        unsafe {
+                            wit_import2(
+                                (self).handle() as i32,
+                                ptr0.cast_mut(),
+                                len0,
+                                ptr1,
+                            )
+                        };
+                        let l3 = i32::from(*ptr1.add(0).cast::<u8>());
+                        let result5 = match l3 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let l4 = *ptr1.add(4).cast::<i32>();
+                                    unsafe { Function::from_handle(l4 as u32) }
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        };
+                        result5
+                    }
+                }
+            }
+            impl Function {
+                #[allow(unused_unsafe, clippy::all)]
+                /// Invoke the function. Argument types MUST match the wasm
+                /// signature or WAMR traps.
+                pub fn call(&self, args: &[Value]) -> Result<_rt::Vec<Value>, Error> {
+                    unsafe {
+                        #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                        #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                        struct RetArea(
+                            [::core::mem::MaybeUninit<
+                                u8,
+                            >; 8 + 3 * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let mut ret_area = RetArea(
+                            [::core::mem::MaybeUninit::uninit(); 8
+                                + 3 * ::core::mem::size_of::<*const u8>()],
+                        );
+                        let vec1 = args;
+                        let len1 = vec1.len();
+                        let layout1 = _rt::alloc::Layout::from_size_align_unchecked(
+                            vec1.len() * 16,
+                            8,
+                        );
+                        let result1 = if layout1.size() != 0 {
+                            let ptr = _rt::alloc::alloc(layout1).cast::<u8>();
+                            if ptr.is_null() {
+                                _rt::alloc::handle_alloc_error(layout1);
+                            }
+                            ptr
+                        } else {
+                            ::core::ptr::null_mut()
+                        };
+                        for (i, e) in vec1.into_iter().enumerate() {
+                            let base = result1.add(i * 16);
+                            {
+                                use super::super::super::host::wamr::types::Value as V0;
+                                match e {
+                                    V0::VI32(e) => {
+                                        *base.add(0).cast::<u8>() = (0i32) as u8;
+                                        *base.add(8).cast::<i32>() = _rt::as_i32(e);
+                                    }
+                                    V0::VI64(e) => {
+                                        *base.add(0).cast::<u8>() = (1i32) as u8;
+                                        *base.add(8).cast::<i64>() = _rt::as_i64(e);
+                                    }
+                                    V0::VF32(e) => {
+                                        *base.add(0).cast::<u8>() = (2i32) as u8;
+                                        *base.add(8).cast::<f32>() = _rt::as_f32(e);
+                                    }
+                                    V0::VF64(e) => {
+                                        *base.add(0).cast::<u8>() = (3i32) as u8;
+                                        *base.add(8).cast::<f64>() = _rt::as_f64(e);
+                                    }
+                                }
+                            }
+                        }
+                        let ptr2 = ret_area.0.as_mut_ptr().cast::<u8>();
+                        #[cfg(target_arch = "wasm32")]
+                        #[link(wasm_import_module = "host:wamr/instance@0.1.0")]
+                        unsafe extern "C" {
+                            #[link_name = "[method]function.call"]
+                            fn wit_import3(_: i32, _: *mut u8, _: usize, _: *mut u8);
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unsafe extern "C" fn wit_import3(
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                        ) {
+                            unreachable!()
+                        }
+                        unsafe {
+                            wit_import3((self).handle() as i32, result1, len1, ptr2)
+                        };
+                        let l4 = i32::from(*ptr2.add(0).cast::<u8>());
+                        let result19 = match l4 {
+                            0 => {
+                                let e = {
+                                    let l5 = *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l6 = *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    let base13 = l5;
+                                    let len13 = l6;
+                                    let mut result13 = _rt::Vec::with_capacity(len13);
+                                    for i in 0..len13 {
+                                        let base = base13.add(i * 16);
+                                        let e13 = {
+                                            let l7 = i32::from(*base.add(0).cast::<u8>());
+                                            use super::super::super::host::wamr::types::Value as V12;
+                                            let v12 = match l7 {
+                                                0 => {
+                                                    let e12 = {
+                                                        let l8 = *base.add(8).cast::<i32>();
+                                                        l8
+                                                    };
+                                                    V12::VI32(e12)
+                                                }
+                                                1 => {
+                                                    let e12 = {
+                                                        let l9 = *base.add(8).cast::<i64>();
+                                                        l9
+                                                    };
+                                                    V12::VI64(e12)
+                                                }
+                                                2 => {
+                                                    let e12 = {
+                                                        let l10 = *base.add(8).cast::<f32>();
+                                                        l10
+                                                    };
+                                                    V12::VF32(e12)
+                                                }
+                                                n => {
+                                                    debug_assert_eq!(n, 3, "invalid enum discriminant");
+                                                    let e12 = {
+                                                        let l11 = *base.add(8).cast::<f64>();
+                                                        l11
+                                                    };
+                                                    V12::VF64(e12)
+                                                }
+                                            };
+                                            v12
+                                        };
+                                        result13.push(e13);
+                                    }
+                                    _rt::cabi_dealloc(base13, len13 * 16, 8);
+                                    result13
+                                };
+                                Ok(e)
+                            }
+                            1 => {
+                                let e = {
+                                    let l14 = *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l15 = *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    let len16 = l15;
+                                    let bytes16 = _rt::Vec::from_raw_parts(
+                                        l14.cast(),
+                                        len16,
+                                        len16,
+                                    );
+                                    let l17 = i32::from(
+                                        *ptr2
+                                            .add(3 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    super::super::super::host::wamr::types::Error {
+                                        message: _rt::string_lift(bytes16),
+                                        code: match l17 {
+                                            0 => None,
+                                            1 => {
+                                                let e = {
+                                                    let l18 = *ptr2
+                                                        .add(4 + 3 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<i32>();
+                                                    l18 as u32
+                                                };
+                                                Some(e)
+                                            }
+                                            _ => _rt::invalid_enum_discriminant(),
+                                        },
+                                    }
+                                };
+                                Err(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        };
+                        if layout1.size() != 0 {
+                            _rt::alloc::dealloc(result1.cast(), layout1);
+                        }
+                        result19
+                    }
+                }
+            }
+        }
+        /// Register host functions that wasm modules can import.
+        ///
+        /// WAMR's linking model is different from wasmtime's Linker:
+        /// instead of holding a shared registry consulted at instantiation,
+        /// WAMR uses "native symbols" registered against the runtime BEFORE
+        /// any module referencing them is loaded. Once registered, every
+        /// module in that runtime sees them.
+        ///
+        /// This interface is deliberately minimal — the adapter typically
+        /// only needs to plumb through wasi:preview1 (via a helper on the
+        /// `wasi` interface). Fine-grained per-function registration exists
+        /// for adapters that want to expose custom host callbacks without
+        /// wrapping WAMR's native-symbol machinery.
+        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+        pub mod native_symbols {
+            #[used]
+            #[doc(hidden)]
+            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
+            use super::super::super::_rt;
+            pub type Error = super::super::super::host::wamr::types::Error;
+            pub type Runtime = super::super::super::host::wamr::runtime::Runtime;
+            /// A wasm value type — used to describe imported-function
+            /// signatures at registration time.
+            #[repr(u8)]
+            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+            pub enum ValType {
+                I32,
+                I64,
+                F32,
+                F64,
+            }
+            impl ::core::fmt::Debug for ValType {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    match self {
+                        ValType::I32 => f.debug_tuple("ValType::I32").finish(),
+                        ValType::I64 => f.debug_tuple("ValType::I64").finish(),
+                        ValType::F32 => f.debug_tuple("ValType::F32").finish(),
+                        ValType::F64 => f.debug_tuple("ValType::F64").finish(),
+                    }
+                }
+            }
+            impl ValType {
+                #[doc(hidden)]
+                pub unsafe fn _lift(val: u8) -> ValType {
+                    if !cfg!(debug_assertions) {
+                        return ::core::mem::transmute(val);
+                    }
+                    match val {
+                        0 => ValType::I32,
+                        1 => ValType::I64,
+                        2 => ValType::F32,
+                        3 => ValType::F64,
+                        _ => panic!("invalid enum discriminant"),
+                    }
+                }
+            }
+            /// Describes a host function's signature so WAMR can validate
+            /// import bindings before instantiation.
+            #[derive(Clone)]
+            pub struct Signature {
+                pub params: _rt::Vec<ValType>,
+                pub results: _rt::Vec<ValType>,
+            }
+            impl ::core::fmt::Debug for Signature {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("Signature")
+                        .field("params", &self.params)
+                        .field("results", &self.results)
+                        .finish()
+                }
+            }
+            /// Handle for a native function registered with WAMR. The host-
+            /// side dispatch is bound by convention (see host-wamr crate
+            /// docs); a real embedder wires each id to a specific host
+            /// function pointer or closure.
+            pub type CallbackId = u32;
+            #[allow(unused_unsafe, clippy::all)]
+            /// Register a native symbol under `(module-name, function-name)`.
+            /// Any module imported into this runtime that references
+            /// `import "module-name" "function-name"` resolves to the
+            /// registered callback.
+            ///
+            /// Registration MUST happen before any module using the import
+            /// is instantiated. Later registrations are silently ignored by
+            /// WAMR — instantiation fails at import resolution instead.
+            pub fn register(
+                runtime: &Runtime,
+                module_name: &str,
+                function_name: &str,
+                signature: &Signature,
+                callback: CallbackId,
+            ) -> Result<(), Error> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 8 + 3 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 8
+                            + 3 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let vec0 = module_name;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    let vec1 = function_name;
+                    let ptr1 = vec1.as_ptr().cast::<u8>();
+                    let len1 = vec1.len();
+                    let Signature { params: params2, results: results2 } = signature;
+                    let vec3 = params2;
+                    let len3 = vec3.len();
+                    let layout3 = _rt::alloc::Layout::from_size_align_unchecked(
+                        vec3.len() * 1,
+                        1,
+                    );
+                    let result3 = if layout3.size() != 0 {
+                        let ptr = _rt::alloc::alloc(layout3).cast::<u8>();
+                        if ptr.is_null() {
+                            _rt::alloc::handle_alloc_error(layout3);
+                        }
+                        ptr
+                    } else {
+                        ::core::ptr::null_mut()
+                    };
+                    for (i, e) in vec3.into_iter().enumerate() {
+                        let base = result3.add(i * 1);
+                        {
+                            *base.add(0).cast::<u8>() = (e.clone() as i32) as u8;
+                        }
+                    }
+                    let vec4 = results2;
+                    let len4 = vec4.len();
+                    let layout4 = _rt::alloc::Layout::from_size_align_unchecked(
+                        vec4.len() * 1,
+                        1,
+                    );
+                    let result4 = if layout4.size() != 0 {
+                        let ptr = _rt::alloc::alloc(layout4).cast::<u8>();
+                        if ptr.is_null() {
+                            _rt::alloc::handle_alloc_error(layout4);
+                        }
+                        ptr
+                    } else {
+                        ::core::ptr::null_mut()
+                    };
+                    for (i, e) in vec4.into_iter().enumerate() {
+                        let base = result4.add(i * 1);
+                        {
+                            *base.add(0).cast::<u8>() = (e.clone() as i32) as u8;
+                        }
+                    }
+                    let ptr5 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "host:wamr/native-symbols@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "register"]
+                        fn wit_import6(
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                            _: usize,
+                            _: i32,
+                            _: *mut u8,
+                        );
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import6(
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                        _: usize,
+                        _: i32,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import6(
+                            (runtime).handle() as i32,
+                            ptr0.cast_mut(),
+                            len0,
+                            ptr1.cast_mut(),
+                            len1,
+                            result3,
+                            len3,
+                            result4,
+                            len4,
+                            _rt::as_i32(callback),
+                            ptr5,
+                        )
+                    };
+                    let l7 = i32::from(*ptr5.add(0).cast::<u8>());
+                    let result13 = match l7 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l8 = *ptr5
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l9 = *ptr5
+                                    .add(2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len10 = l9;
+                                let bytes10 = _rt::Vec::from_raw_parts(
+                                    l8.cast(),
+                                    len10,
+                                    len10,
+                                );
+                                let l11 = i32::from(
+                                    *ptr5
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>(),
+                                );
+                                super::super::super::host::wamr::types::Error {
+                                    message: _rt::string_lift(bytes10),
+                                    code: match l11 {
+                                        0 => None,
+                                        1 => {
+                                            let e = {
+                                                let l12 = *ptr5
+                                                    .add(4 + 3 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<i32>();
+                                                l12 as u32
+                                            };
+                                            Some(e)
+                                        }
+                                        _ => _rt::invalid_enum_discriminant(),
+                                    },
+                                }
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    if layout3.size() != 0 {
+                        _rt::alloc::dealloc(result3.cast(), layout3);
+                    }
+                    if layout4.size() != 0 {
+                        _rt::alloc::dealloc(result4.cast(), layout4);
+                    }
+                    result13
+                }
+            }
+        }
+        /// WASI Preview 1 context for WAMR instances.
+        ///
+        /// WAMR ships its own WASI Preview 1 implementation via
+        /// `wasm-micro-runtime/core/iwasm/libraries/libc-uvwasi`. Adapters
+        /// don't need to register wasi functions as native symbols
+        /// individually — they attach a `wasi-ctx` to the instance and WAMR
+        /// takes care of the rest.
+        ///
+        /// WASI Preview 2 is not available on WAMR today. See
+        /// `tegmentum:runtime/info` — the WAMR adapter advertises
+        /// `wasi:preview1` only.
+        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+        pub mod wasi {
+            #[used]
+            #[doc(hidden)]
+            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
+            use super::super::super::_rt;
+            pub type Error = super::super::super::host::wamr::types::Error;
+            pub type Instance = super::super::super::host::wamr::instance::Instance;
+            /// Configuration for the instance's WASI ctx.
+            #[derive(Clone)]
+            pub struct WasiCtx {
+                /// argv passed to the guest via wasi_snapshot_preview1.args_*
+                pub args: _rt::Vec<_rt::String>,
+                /// Environment variables (KEY, VAL) pairs.
+                pub env_vars: _rt::Vec<(_rt::String, _rt::String)>,
+                /// Host directories preopened as guest paths. Each entry is
+                /// `(host-path, guest-path)`. WAMR maps them into the
+                /// instance's WASI fd table.
+                pub preopens: _rt::Vec<(_rt::String, _rt::String)>,
+            }
+            impl ::core::fmt::Debug for WasiCtx {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("WasiCtx")
+                        .field("args", &self.args)
+                        .field("env-vars", &self.env_vars)
+                        .field("preopens", &self.preopens)
+                        .finish()
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Attach a WASI ctx to `instance`. MUST be called before the
+            /// instance's `_start` or any function that touches WASI. WAMR
+            /// takes ownership of the ctx; dropping the instance releases
+            /// it.
+            pub fn attach(instance: &Instance, ctx: &WasiCtx) -> Result<(), Error> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 8 + 3 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 8
+                            + 3 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let WasiCtx {
+                        args: args0,
+                        env_vars: env_vars0,
+                        preopens: preopens0,
+                    } = ctx;
+                    let vec2 = args0;
+                    let len2 = vec2.len();
+                    let layout2 = _rt::alloc::Layout::from_size_align_unchecked(
+                        vec2.len() * (2 * ::core::mem::size_of::<*const u8>()),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let result2 = if layout2.size() != 0 {
+                        let ptr = _rt::alloc::alloc(layout2).cast::<u8>();
+                        if ptr.is_null() {
+                            _rt::alloc::handle_alloc_error(layout2);
+                        }
+                        ptr
+                    } else {
+                        ::core::ptr::null_mut()
+                    };
+                    for (i, e) in vec2.into_iter().enumerate() {
+                        let base = result2
+                            .add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                        {
+                            let vec1 = e;
+                            let ptr1 = vec1.as_ptr().cast::<u8>();
+                            let len1 = vec1.len();
+                            *base
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len1;
+                            *base.add(0).cast::<*mut u8>() = ptr1.cast_mut();
+                        }
+                    }
+                    let vec6 = env_vars0;
+                    let len6 = vec6.len();
+                    let layout6 = _rt::alloc::Layout::from_size_align_unchecked(
+                        vec6.len() * (4 * ::core::mem::size_of::<*const u8>()),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let result6 = if layout6.size() != 0 {
+                        let ptr = _rt::alloc::alloc(layout6).cast::<u8>();
+                        if ptr.is_null() {
+                            _rt::alloc::handle_alloc_error(layout6);
+                        }
+                        ptr
+                    } else {
+                        ::core::ptr::null_mut()
+                    };
+                    for (i, e) in vec6.into_iter().enumerate() {
+                        let base = result6
+                            .add(i * (4 * ::core::mem::size_of::<*const u8>()));
+                        {
+                            let (t3_0, t3_1) = e;
+                            let vec4 = t3_0;
+                            let ptr4 = vec4.as_ptr().cast::<u8>();
+                            let len4 = vec4.len();
+                            *base
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len4;
+                            *base.add(0).cast::<*mut u8>() = ptr4.cast_mut();
+                            let vec5 = t3_1;
+                            let ptr5 = vec5.as_ptr().cast::<u8>();
+                            let len5 = vec5.len();
+                            *base
+                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len5;
+                            *base
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr5.cast_mut();
+                        }
+                    }
+                    let vec10 = preopens0;
+                    let len10 = vec10.len();
+                    let layout10 = _rt::alloc::Layout::from_size_align_unchecked(
+                        vec10.len() * (4 * ::core::mem::size_of::<*const u8>()),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let result10 = if layout10.size() != 0 {
+                        let ptr = _rt::alloc::alloc(layout10).cast::<u8>();
+                        if ptr.is_null() {
+                            _rt::alloc::handle_alloc_error(layout10);
+                        }
+                        ptr
+                    } else {
+                        ::core::ptr::null_mut()
+                    };
+                    for (i, e) in vec10.into_iter().enumerate() {
+                        let base = result10
+                            .add(i * (4 * ::core::mem::size_of::<*const u8>()));
+                        {
+                            let (t7_0, t7_1) = e;
+                            let vec8 = t7_0;
+                            let ptr8 = vec8.as_ptr().cast::<u8>();
+                            let len8 = vec8.len();
+                            *base
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len8;
+                            *base.add(0).cast::<*mut u8>() = ptr8.cast_mut();
+                            let vec9 = t7_1;
+                            let ptr9 = vec9.as_ptr().cast::<u8>();
+                            let len9 = vec9.len();
+                            *base
+                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len9;
+                            *base
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr9.cast_mut();
+                        }
+                    }
+                    let ptr11 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "host:wamr/wasi@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "attach"]
+                        fn wit_import12(
+                            _: i32,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                            _: usize,
+                            _: *mut u8,
+                        );
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import12(
+                        _: i32,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                        _: usize,
+                        _: *mut u8,
+                    ) {
+                        unreachable!()
+                    }
+                    unsafe {
+                        wit_import12(
+                            (instance).handle() as i32,
+                            result2,
+                            len2,
+                            result6,
+                            len6,
+                            result10,
+                            len10,
+                            ptr11,
+                        )
+                    };
+                    let l13 = i32::from(*ptr11.add(0).cast::<u8>());
+                    let result19 = match l13 {
+                        0 => {
+                            let e = ();
+                            Ok(e)
+                        }
+                        1 => {
+                            let e = {
+                                let l14 = *ptr11
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l15 = *ptr11
+                                    .add(2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len16 = l15;
+                                let bytes16 = _rt::Vec::from_raw_parts(
+                                    l14.cast(),
+                                    len16,
+                                    len16,
+                                );
+                                let l17 = i32::from(
+                                    *ptr11
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>(),
+                                );
+                                super::super::super::host::wamr::types::Error {
+                                    message: _rt::string_lift(bytes16),
+                                    code: match l17 {
+                                        0 => None,
+                                        1 => {
+                                            let e = {
+                                                let l18 = *ptr11
+                                                    .add(4 + 3 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<i32>();
+                                                l18 as u32
+                                            };
+                                            Some(e)
+                                        }
+                                        _ => _rt::invalid_enum_discriminant(),
+                                    },
+                                }
+                            };
+                            Err(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    if layout2.size() != 0 {
+                        _rt::alloc::dealloc(result2.cast(), layout2);
+                    }
+                    if layout6.size() != 0 {
+                        _rt::alloc::dealloc(result6.cast(), layout6);
+                    }
+                    if layout10.size() != 0 {
+                        _rt::alloc::dealloc(result10.cast(), layout10);
+                    }
+                    result19
+                }
+            }
+        }
+        /// AoT (ahead-of-time) compilation utilities.
+        ///
+        /// WAMR's AoT format is produced by the `wamrc` command-line tool
+        /// from a wasm binary. Loading a pre-compiled AoT artifact skips
+        /// runtime parsing and codegen, which is the main reason to run
+        /// WAMR in the first place.
+        ///
+        /// This interface is optional — an adapter that only ever runs in
+        /// interpreter / fast-interp mode can ignore it. A WAMR build
+        /// without AoT support returns `false` from `is-aot` regardless of
+        /// the input; feature discovery via
+        /// `tegmentum:runtime/info.supports("wamr:aot")` tells the caller
+        /// whether the current runtime honors AoT bytes.
+        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+        pub mod aot {
+            #[used]
+            #[doc(hidden)]
+            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
+            use super::super::super::_rt;
+            #[allow(unused_unsafe, clippy::all)]
+            /// Sniff bytes to detect the AoT format. Returns `false` for
+            /// `.wasm` and every other input. Adapters use this to decide
+            /// whether to hand bytes to `module.from-bytes` unchanged or
+            /// invoke a pre-compilation step first.
+            pub fn is_aot(bytes: &[u8]) -> bool {
+                unsafe {
+                    let vec0 = bytes;
+                    let ptr0 = vec0.as_ptr().cast::<u8>();
+                    let len0 = vec0.len();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "host:wamr/aot@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "is-aot"]
+                        fn wit_import1(_: *mut u8, _: usize) -> i32;
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: *mut u8, _: usize) -> i32 {
+                        unreachable!()
+                    }
+                    let ret = unsafe { wit_import1(ptr0.cast_mut(), len0) };
+                    _rt::bool_lift(ret as u8)
+                }
+            }
+        }
+    }
+}
+#[rustfmt::skip]
+#[allow(dead_code, clippy::all)]
 pub mod exports {
     pub mod tegmentum {
         pub mod runtime {
@@ -1923,26 +3446,6 @@ pub mod exports {
 mod _rt {
     #![allow(dead_code, clippy::all)]
     pub use alloc_crate::string::String;
-    pub use alloc_crate::vec::Vec;
-    #[cfg(target_arch = "wasm32")]
-    pub fn run_ctors_once() {
-        wit_bindgen_rt::run_ctors_once();
-    }
-    pub use alloc_crate::alloc;
-    pub unsafe fn cabi_dealloc(ptr: *mut u8, size: usize, align: usize) {
-        if size == 0 {
-            return;
-        }
-        let layout = alloc::Layout::from_size_align_unchecked(size, align);
-        alloc::dealloc(ptr, layout);
-    }
-    pub unsafe fn string_lift(bytes: Vec<u8>) -> String {
-        if cfg!(debug_assertions) {
-            String::from_utf8(bytes).unwrap()
-        } else {
-            String::from_utf8_unchecked(bytes)
-        }
-    }
     use core::fmt;
     use core::marker;
     use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -2017,14 +3520,6 @@ mod _rt {
             }
         }
     }
-    pub use alloc_crate::boxed::Box;
-    pub unsafe fn invalid_enum_discriminant<T>() -> T {
-        if cfg!(debug_assertions) {
-            panic!("invalid enum discriminant")
-        } else {
-            unsafe { core::hint::unreachable_unchecked() }
-        }
-    }
     pub fn as_i32<T: AsI32>(t: T) -> i32 {
         t.as_i32()
     }
@@ -2084,6 +3579,28 @@ mod _rt {
             self as i32
         }
     }
+    pub use alloc_crate::vec::Vec;
+    pub unsafe fn string_lift(bytes: Vec<u8>) -> String {
+        if cfg!(debug_assertions) {
+            String::from_utf8(bytes).unwrap()
+        } else {
+            String::from_utf8_unchecked(bytes)
+        }
+    }
+    pub unsafe fn invalid_enum_discriminant<T>() -> T {
+        if cfg!(debug_assertions) {
+            panic!("invalid enum discriminant")
+        } else {
+            unsafe { core::hint::unreachable_unchecked() }
+        }
+    }
+    pub unsafe fn cabi_dealloc(ptr: *mut u8, size: usize, align: usize) {
+        if size == 0 {
+            return;
+        }
+        let layout = alloc::Layout::from_size_align_unchecked(size, align);
+        alloc::dealloc(ptr, layout);
+    }
     pub fn as_i64<T: AsI64>(t: T) -> i64 {
         t.as_i64()
     }
@@ -2141,6 +3658,23 @@ mod _rt {
             self as f64
         }
     }
+    pub use alloc_crate::alloc;
+    pub unsafe fn bool_lift(val: u8) -> bool {
+        if cfg!(debug_assertions) {
+            match val {
+                0 => false,
+                1 => true,
+                _ => panic!("invalid bool discriminant"),
+            }
+        } else {
+            val != 0
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub fn run_ctors_once() {
+        wit_bindgen_rt::run_ctors_once();
+    }
+    pub use alloc_crate::boxed::Box;
     extern crate alloc as alloc_crate;
 }
 /// Generates `#[unsafe(no_mangle)]` functions to export the specified type as
@@ -2188,37 +3722,70 @@ pub(crate) use __export_adapter_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 1299] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x95\x09\x01A\x02\x01\
-A\x0c\x01B\x0d\x01p}\x01q\x07\x05v-i32\x01z\0\x05v-i64\x01x\0\x05v-f32\x01v\0\x05\
-v-f64\x01u\0\x08v-string\x01s\0\x07v-bytes\x01\0\0\x06v-null\0\0\x04\0\x05value\x03\
-\0\x01\x01ks\x01r\x02\x04names\x05scope\x03\x04\0\x0acapability\x03\0\x04\x01kw\x01\
-r\x02\x10max-memory-bytes\x06\x0ccycle-budget\x06\x04\0\x0fresource-limits\x03\0\
-\x07\x01m\x06\x09not-found\x0ealready-exists\x11permission-denied\x12resource-ex\
-hausted\x10invalid-argument\x08internal\x04\0\x0aerror-kind\x03\0\x09\x01r\x02\x07\
-messages\x04kind\x0a\x04\0\x05error\x03\0\x0b\x04\0\x1dtegmentum:runtime/types@0\
-.1.0\x05\0\x01B\x07\x01ps\x01r\x03\x04names\x07versions\x08features\0\x04\0\x0cr\
-untime-info\x03\0\x01\x01@\0\0\x02\x04\0\x08get-info\x01\x03\x01@\x01\x07feature\
-s\0\x7f\x04\0\x08supports\x01\x04\x04\0\x1ctegmentum:runtime/info@0.1.0\x05\x01\x02\
-\x03\0\0\x05value\x02\x03\0\0\x0acapability\x02\x03\0\0\x0fresource-limits\x02\x03\
-\0\0\x05error\x01B\"\x02\x03\x02\x01\x02\x04\0\x05value\x03\0\0\x02\x03\x02\x01\x03\
-\x04\0\x0acapability\x03\0\x02\x02\x03\x02\x01\x04\x04\0\x0fresource-limits\x03\0\
-\x04\x02\x03\x02\x01\x05\x04\0\x05error\x03\0\x06\x04\0\x07runtime\x03\x01\x04\0\
-\x09component\x03\x01\x04\0\x08instance\x03\x01\x01i\x08\x01@\x01\x06limits\x05\0\
-\x0b\x04\0\x14[constructor]runtime\x01\x0c\x01h\x08\x01p}\x01i\x09\x01j\x01\x0f\x01\
-\x07\x01@\x02\x07runtime\x0d\x05bytes\x0e\0\x10\x04\0\x1c[static]component.from-\
-bytes\x01\x11\x01h\x09\x01ps\x01@\x01\x04self\x12\0\x13\x04\0\x1e[method]compone\
-nt.export-names\x01\x14\x01p\x03\x01i\x0a\x01j\x01\x16\x01\x07\x01@\x03\x07runti\
-me\x0d\x09component\x12\x04caps\x15\0\x17\x04\0\x1f[static]instance.from-compone\
-nt\x01\x18\x01h\x0a\x01p\x01\x01j\x01\x1a\x01\x07\x01@\x03\x04self\x19\x0bexport\
--names\x04args\x1a\0\x1b\x04\0\x17[method]instance.invoke\x01\x1c\x04\0\x1ftegme\
-ntum:runtime/control@0.1.0\x05\x06\x01B\x0b\x02\x03\x02\x01\x03\x04\0\x0acapabil\
-ity\x03\0\0\x02\x03\x02\x01\x02\x04\0\x05value\x03\0\x02\x02\x03\x02\x01\x05\x04\
-\0\x05error\x03\0\x04\x01p}\x01p\x01\x01j\x01\x03\x01\x05\x01@\x02\x0fcomponent-\
-bytes\x06\x04caps\x07\0\x08\x04\0\x04exec\x01\x09\x04\0\x1btegmentum:runtime/run\
-@0.1.0\x05\x07\x04\0\x14adapter:wamr/adapter\x04\0\x0b\x0d\x01\0\x07adapter\x03\0\
-\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bi\
-ndgen-rust\x060.41.0";
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2673] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xf3\x13\x01A\x02\x01\
+A\x1f\x01B\x05\x01q\x04\x05v-i32\x01z\0\x05v-i64\x01x\0\x05v-f32\x01v\0\x05v-f64\
+\x01u\0\x04\0\x05value\x03\0\0\x01ky\x01r\x02\x07messages\x04code\x02\x04\0\x05e\
+rror\x03\0\x03\x03\0\x15host:wamr/types@0.1.0\x05\0\x02\x03\0\0\x05error\x01B\x0b\
+\x02\x03\x02\x01\x01\x04\0\x05error\x03\0\0\x01m\x04\x0binterpreter\x0bfast-inte\
+rp\x03aot\x03jit\x04\0\x09exec-mode\x03\0\x02\x01ky\x01r\x03\x09exec-mode\x03\x09\
+heap-size\x04\x0astack-size\x04\x04\0\x0eruntime-config\x03\0\x05\x04\0\x07runti\
+me\x03\x01\x01i\x07\x01@\x01\x06config\x06\0\x08\x04\0\x14[constructor]runtime\x01\
+\x09\x03\0\x17host:wamr/runtime@0.1.0\x05\x02\x02\x03\0\x01\x07runtime\x01B\x11\x02\
+\x03\x02\x01\x01\x04\0\x05error\x03\0\0\x02\x03\x02\x01\x03\x04\0\x07runtime\x03\
+\0\x02\x04\0\x06module\x03\x01\x01h\x03\x01p}\x01ks\x01i\x04\x01j\x01\x08\x01\x01\
+\x01@\x03\x07runtime\x05\x05bytes\x06\x04name\x07\0\x09\x04\0\x19[static]module.\
+from-bytes\x01\x0a\x01h\x04\x01ps\x01@\x01\x04self\x0b\0\x0c\x04\0\x1b[method]mo\
+dule.export-names\x01\x0d\x04\0\x1b[method]module.import-names\x01\x0d\x03\0\x16\
+host:wamr/module@0.1.0\x05\x04\x02\x03\0\0\x05value\x02\x03\0\x02\x06module\x01B\
+\x1a\x02\x03\x02\x01\x05\x04\0\x05value\x03\0\0\x02\x03\x02\x01\x01\x04\0\x05err\
+or\x03\0\x02\x02\x03\x02\x01\x03\x04\0\x07runtime\x03\0\x04\x02\x03\x02\x01\x06\x04\
+\0\x06module\x03\0\x06\x04\0\x08instance\x03\x01\x04\0\x08function\x03\x01\x01h\x05\
+\x01h\x07\x01ky\x01i\x08\x01@\x03\x07runtime\x0a\x06module\x0b\x0astack-size\x0c\
+\0\x0d\x04\0\x15[constructor]instance\x01\x0e\x01h\x08\x01i\x09\x01k\x10\x01@\x02\
+\x04self\x0f\x04names\0\x11\x04\0\x1c[method]instance.find-export\x01\x12\x01h\x09\
+\x01p\x01\x01j\x01\x14\x01\x03\x01@\x02\x04self\x13\x04args\x14\0\x15\x04\0\x15[\
+method]function.call\x01\x16\x03\0\x18host:wamr/instance@0.1.0\x05\x07\x01B\x0f\x02\
+\x03\x02\x01\x01\x04\0\x05error\x03\0\0\x02\x03\x02\x01\x03\x04\0\x07runtime\x03\
+\0\x02\x01m\x04\x03i32\x03i64\x03f32\x03f64\x04\0\x08val-type\x03\0\x04\x01p\x05\
+\x01r\x02\x06params\x06\x07results\x06\x04\0\x09signature\x03\0\x07\x01y\x04\0\x0b\
+callback-id\x03\0\x09\x01h\x03\x01j\0\x01\x01\x01@\x05\x07runtime\x0b\x0bmodule-\
+names\x0dfunction-names\x09signature\x08\x08callback\x0a\0\x0c\x04\0\x08register\
+\x01\x0d\x03\0\x1ehost:wamr/native-symbols@0.1.0\x05\x08\x02\x03\0\x03\x08instan\
+ce\x01B\x0d\x02\x03\x02\x01\x01\x04\0\x05error\x03\0\0\x02\x03\x02\x01\x09\x04\0\
+\x08instance\x03\0\x02\x01ps\x01o\x02ss\x01p\x05\x01r\x03\x04args\x04\x08env-var\
+s\x06\x08preopens\x06\x04\0\x08wasi-ctx\x03\0\x07\x01h\x03\x01j\0\x01\x01\x01@\x02\
+\x08instance\x09\x03ctx\x08\0\x0a\x04\0\x06attach\x01\x0b\x03\0\x14host:wamr/was\
+i@0.1.0\x05\x0a\x01B\x03\x01p}\x01@\x01\x05bytes\0\0\x7f\x04\0\x06is-aot\x01\x01\
+\x03\0\x13host:wamr/aot@0.1.0\x05\x0b\x01B\x0d\x01p}\x01q\x07\x05v-i32\x01z\0\x05\
+v-i64\x01x\0\x05v-f32\x01v\0\x05v-f64\x01u\0\x08v-string\x01s\0\x07v-bytes\x01\0\
+\0\x06v-null\0\0\x04\0\x05value\x03\0\x01\x01ks\x01r\x02\x04names\x05scope\x03\x04\
+\0\x0acapability\x03\0\x04\x01kw\x01r\x02\x10max-memory-bytes\x06\x0ccycle-budge\
+t\x06\x04\0\x0fresource-limits\x03\0\x07\x01m\x06\x09not-found\x0ealready-exists\
+\x11permission-denied\x12resource-exhausted\x10invalid-argument\x08internal\x04\0\
+\x0aerror-kind\x03\0\x09\x01r\x02\x07messages\x04kind\x0a\x04\0\x05error\x03\0\x0b\
+\x04\0\x1dtegmentum:runtime/types@0.1.0\x05\x0c\x01B\x07\x01ps\x01r\x03\x04names\
+\x07versions\x08features\0\x04\0\x0cruntime-info\x03\0\x01\x01@\0\0\x02\x04\0\x08\
+get-info\x01\x03\x01@\x01\x07features\0\x7f\x04\0\x08supports\x01\x04\x04\0\x1ct\
+egmentum:runtime/info@0.1.0\x05\x0d\x02\x03\0\x07\x05value\x02\x03\0\x07\x0acapa\
+bility\x02\x03\0\x07\x0fresource-limits\x02\x03\0\x07\x05error\x01B\"\x02\x03\x02\
+\x01\x0e\x04\0\x05value\x03\0\0\x02\x03\x02\x01\x0f\x04\0\x0acapability\x03\0\x02\
+\x02\x03\x02\x01\x10\x04\0\x0fresource-limits\x03\0\x04\x02\x03\x02\x01\x11\x04\0\
+\x05error\x03\0\x06\x04\0\x07runtime\x03\x01\x04\0\x09component\x03\x01\x04\0\x08\
+instance\x03\x01\x01i\x08\x01@\x01\x06limits\x05\0\x0b\x04\0\x14[constructor]run\
+time\x01\x0c\x01h\x08\x01p}\x01i\x09\x01j\x01\x0f\x01\x07\x01@\x02\x07runtime\x0d\
+\x05bytes\x0e\0\x10\x04\0\x1c[static]component.from-bytes\x01\x11\x01h\x09\x01ps\
+\x01@\x01\x04self\x12\0\x13\x04\0\x1e[method]component.export-names\x01\x14\x01p\
+\x03\x01i\x0a\x01j\x01\x16\x01\x07\x01@\x03\x07runtime\x0d\x09component\x12\x04c\
+aps\x15\0\x17\x04\0\x1f[static]instance.from-component\x01\x18\x01h\x0a\x01p\x01\
+\x01j\x01\x1a\x01\x07\x01@\x03\x04self\x19\x0bexport-names\x04args\x1a\0\x1b\x04\
+\0\x17[method]instance.invoke\x01\x1c\x04\0\x1ftegmentum:runtime/control@0.1.0\x05\
+\x12\x01B\x0b\x02\x03\x02\x01\x0f\x04\0\x0acapability\x03\0\0\x02\x03\x02\x01\x0e\
+\x04\0\x05value\x03\0\x02\x02\x03\x02\x01\x11\x04\0\x05error\x03\0\x04\x01p}\x01\
+p\x01\x01j\x01\x03\x01\x05\x01@\x02\x0fcomponent-bytes\x06\x04caps\x07\0\x08\x04\
+\0\x04exec\x01\x09\x04\0\x1btegmentum:runtime/run@0.1.0\x05\x13\x04\0\x14adapter\
+:wamr/adapter\x04\0\x0b\x0d\x01\0\x07adapter\x03\0\0\0G\x09producers\x01\x0cproc\
+essed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

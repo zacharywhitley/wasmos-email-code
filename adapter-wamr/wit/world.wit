@@ -28,9 +28,22 @@ package adapter:wamr;
 /// tegmentum:runtime calls into WAMR primitives, mirroring how
 /// adapter-wasmtime does it for host:wasmtime.
 world adapter {
-    // === Consumed from the native embedder (when real) ===
-    // A real WAMR adapter imports `host:wamr/*`. The stub has no
-    // host imports — every backend operation returns an error.
+    // === Consumed from the native embedder ===
+    //
+    // These declare the WAMR primitive surface. Today the adapter's
+    // Rust body only holds function-pointer probes to keep the
+    // imports alive through DCE — the control/run bodies still
+    // return "not-implemented" errors. When the host-wamr crate
+    // fills in its `todo!()` bodies AND the CLI links host-wamr,
+    // adapter-wamr can be rewired to genuinely delegate to WAMR
+    // through these imports.
+    import host:wamr/types@0.1.0;
+    import host:wamr/runtime@0.1.0;
+    import host:wamr/module@0.1.0;
+    import host:wamr/instance@0.1.0;
+    import host:wamr/native-symbols@0.1.0;
+    import host:wamr/wasi@0.1.0;
+    import host:wamr/aot@0.1.0;
 
     // === Exposed to portable control planes ===
     export tegmentum:runtime/types@0.1.0;
