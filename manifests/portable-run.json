@@ -1,7 +1,7 @@
 {
     "name": "portable-run-demo",
     "control-plane": {
-        "digest": "blake3:c7ac83773b71634df124d9bfa8b337bf5441deec927eabb5eea69003a8f8ed50",
+        "digest": "blake3:16b4a7c37c3e56c9f6e9f9a191bcca4ac4a8a8f7404ccb4fe6199adef84ad7cf",
         "name": "adapter-wasmtime",
         "satisfies": "tegmentum:runtime/control (over host:wasmtime)",
         "path": "../target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm"
@@ -13,7 +13,7 @@
         "path": "../target/wasm32-unknown-unknown/release/controller_allow_all.wasm"
     },
     "target": {
-        "digest": "blake3:668b653e57c2cedd321178e10e327882198e1ac5237a3ae1d8671858159f8dd8",
+        "digest": "blake3:a18961a2705a2017639ad1be8c16e8f19fea3f1d64416ad0cf1100b774dfd874",
         "name": "portable-run-composed",
         "satisfies": "wasi:cli/run + tegmentum:runtime/run",
         "path": "../target/wasm32-unknown-unknown/release/portable_run_composed.wasm"

@@ -26,6 +26,7 @@ world adapter {
 
     // === Exposed to portable control planes ===
     export tegmentum:runtime/types@0.1.0;
+    export tegmentum:runtime/info@0.1.0;
     export tegmentum:runtime/control@0.1.0;
     export tegmentum:runtime/run@0.1.0;
 }

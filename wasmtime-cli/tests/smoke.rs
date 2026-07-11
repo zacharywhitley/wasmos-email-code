@@ -835,6 +835,52 @@ fn cli_bare_wasm_auto_scaffolds_and_runs_through_control_plane() {
     assert_eq!(out.status.code(), Some(7), "stderr={stderr:?}");
 }
 
+/// Runtime feature advertisement: every backend implements
+/// `tegmentum:runtime/info.get-info`. The runner queries it after
+/// loading the control-plane and logs the identity + features.
+/// Manifests declare `("require-feature", "<name>")` in metadata;
+/// the runner refuses to proceed if the backend doesn't advertise
+/// the required feature.
+#[test]
+fn cli_manifest_rejects_when_required_feature_is_missing() {
+    let Some(m) = manifest_path("require-missing-feature.json") else {
+        eprintln!("skipping — manifest not present");
+        return;
+    };
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent().unwrap().to_path_buf();
+    if !repo_root.join("manifests/artifacts/hello.wasm").exists()
+        || !repo_root
+            .join("target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm")
+            .exists()
+    {
+        eprintln!("skipping — dependencies not built");
+        return;
+    }
+
+    let out = Command::new(cli_path())
+        .arg(&m)
+        .output()
+        .expect("spawn cli");
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // Backend identity + features are logged even when the run is
+    // rejected — operators see what backend they got.
+    assert!(
+        stderr.contains("backend wasmtime v"),
+        "expected backend identity log; stderr={stderr:?}"
+    );
+    assert!(
+        !out.status.success(),
+        "expected feature check to reject; stderr={stderr:?}"
+    );
+    assert!(
+        stderr.contains("wasm:gc")
+            && stderr.contains("does not advertise"),
+        "expected feature-missing error; stderr={stderr:?}"
+    );
+}
+
 /// Wasm-as-seed: a component that exports
 /// `tegmentum:manifest/seed@0.1.0.describe`. The CLI detects the
 /// export, instantiates the seed, calls describe(), deserializes

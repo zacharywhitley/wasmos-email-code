@@ -31,6 +31,7 @@ mod bindings;
 use bindings::exports::tegmentum::runtime::control::{
     self as export_control, Guest as ControlGuest, GuestComponent, GuestInstance, GuestRuntime,
 };
+use bindings::exports::tegmentum::runtime::info::{Guest as InfoGuest, RuntimeInfo};
 use bindings::exports::tegmentum::runtime::run::Guest as RunGuest;
 use bindings::host::wasmtime as hw;
 use bindings::exports::tegmentum::runtime::types::{
@@ -197,6 +198,58 @@ impl ControlGuest for Component {
     type Runtime = Runtime;
     type Component = ComponentRes;
     type Instance = InstanceRes;
+}
+
+// -----------------------------------------------------------------------------
+// Info guest — advertised backend identity + feature set.
+// -----------------------------------------------------------------------------
+
+/// Features THIS adapter (adapter-wasmtime.wasm on wasmtime) supports.
+///
+/// The list is a static snapshot of what the code below actually
+/// implements — NOT what wasmtime-the-engine can theoretically do.
+/// If a caller relies on a name here, adapter-wasmtime commits to
+/// making that path work. Removing a name is a breaking change.
+///
+/// The `wasmtime:*` vendor namespace is deliberately included so
+/// portable frontends can opt into backend-specific niceties (fuel
+/// semantics) when they know they're on wasmtime, without breaking
+/// on backends that don't have them (WAMR, WasmEdge).
+const FEATURES: &[&str] = &[
+    // Component surface — adapter-wasmtime uses host:wasmtime's
+    // component-linker path, which is full component-model.
+    "component-model",
+    "component-model:resources",
+    // WASI — host:wasmtime's component-linker pre-registers wasi:p2
+    // via HostComponentLinker::new; grant-cap "wasi-p2" adds the
+    // async variant on top.
+    "wasi:preview2",
+    // Resource limits — Runtime::new stores the limits, and
+    // InstanceRes::from_component applies max-memory-bytes to the
+    // inner store via StoreLimits.
+    "resource-limits:memory",
+    // Vendor namespace — fuel is available on wasmtime via
+    // host:wasmtime/store.set-limits; this adapter doesn't wire it
+    // through cycle-budget yet, so `resource-limits:cycle-budget`
+    // is NOT advertised, but the underlying mechanism is present.
+    "wasmtime:fuel",
+];
+
+impl InfoGuest for Component {
+    fn get_info() -> RuntimeInfo {
+        RuntimeInfo {
+            name: "wasmtime".into(),
+            // Track the crate version wasmtime-wit-impl depends on.
+            // Bumping wasmtime in the workspace Cargo.toml is the
+            // ONE place this string flows from.
+            version: "46.0.1".into(),
+            features: FEATURES.iter().map(|s| (*s).into()).collect(),
+        }
+    }
+
+    fn supports(feature: String) -> bool {
+        FEATURES.contains(&feature.as_str())
+    }
 }
 
 // -----------------------------------------------------------------------------

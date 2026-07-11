@@ -22,7 +22,7 @@ impl Guest for Component {
         Ok(DeploymentManifest {
             name: Some("seed-demo".into()),
             control_plane: ComponentRef {
-                digest: "blake3:c7ac83773b71634df124d9bfa8b337bf5441deec927eabb5eea69003a8f8ed50".into(),
+                digest: "blake3:16b4a7c37c3e56c9f6e9f9a191bcca4ac4a8a8f7404ccb4fe6199adef84ad7cf".into(),
                 name: Some("adapter-wasmtime".into()),
                 satisfies: Some(
                     "tegmentum:runtime/control; \

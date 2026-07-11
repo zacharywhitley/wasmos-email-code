@@ -8011,6 +8011,253 @@ pub mod exports {
                 #[doc(hidden)]
                 pub(crate) use __export_tegmentum_runtime_types_0_1_0_cabi;
             }
+            /// Runtime identity and capability advertisement.
+            ///
+            /// Every `tegmentum:runtime` adapter exports this interface. The
+            /// frontend queries it BEFORE relying on features that not every
+            /// backend supports — component model, WASI Preview 2, threads, GC,
+            /// resource limits. If the backend doesn't advertise a required
+            /// feature, the frontend can fall back, error early, or route the
+            /// workload to a different adapter.
+            ///
+            /// This is what makes the frontend genuinely portable: the same
+            /// portable component asks the SAME question of every backend and
+            /// gets an honest answer.
+            ///
+            /// ## Naming
+            ///
+            /// Feature names are lowercase, colon-separated for grouping.
+            ///
+            /// Standard names (a backend claims support by including in
+            /// `features`):
+            ///
+            ///   Component surface
+            ///     - `component-model`                Wasm Component Model
+            ///     - `component-model:resources`      Component resources
+            ///     - `component-model:async`          Async lowering of exports
+            ///
+            ///   WASI
+            ///     - `wasi:preview1`                  wasi_snapshot_preview1
+            ///     - `wasi:preview2`                  WASI 0.2 (cli/io/fs/...)
+            ///     - `wasi:preview3`                  WASI 0.3 (when ratified)
+            ///     - `wasi:http`                      wasi:http/*
+            ///     - `wasi:sockets`                   wasi:sockets/*
+            ///     - `wasi:filesystem`                wasi:filesystem/*
+            ///
+            ///   Wasm proposals
+            ///     - `wasm:threads`                   Threads proposal
+            ///     - `wasm:simd`                      SIMD
+            ///     - `wasm:relaxed-simd`              Relaxed SIMD
+            ///     - `wasm:gc`                        GC (structs, arrays, i31)
+            ///     - `wasm:tail-call`                 Tail-call proposal
+            ///     - `wasm:function-references`       Typed function references
+            ///     - `wasm:multi-memory`              Multiple linear memories
+            ///     - `wasm:memory64`                  64-bit memory indices
+            ///     - `wasm:exception-handling`        Exception handling
+            ///     - `wasm:stack-switching`           Stack switching / effects
+            ///
+            ///   Resource limits (tegmentum:runtime/types.resource-limits fields
+            ///   the backend actually respects):
+            ///     - `resource-limits:memory`         `max-memory-bytes` is enforced
+            ///     - `resource-limits:cycle-budget`   `cycle-budget` is enforced
+            ///
+            ///   Vendor-specific extensions use a vendor prefix:
+            ///     - `wasmtime:fuel`                  fuel semantics
+            ///     - `wasmtime:cranelift`             Cranelift codegen selectable
+            ///     - `wamr:aot`                       AoT compilation available
+            ///     - `wamr:interp-fast`               Fast interpreter mode
+            ///
+            /// A frontend querying an unknown name gets `false` — silence is
+            /// "no." Backends that add new feature names must add them to this
+            /// docstring for discoverability.
+            #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+            pub mod info {
+                #[used]
+                #[doc(hidden)]
+                static __FORCE_SECTION_REF: fn() = super::super::super::super::__link_custom_section_describing_imports;
+                use super::super::super::super::_rt;
+                /// Identity and capability snapshot of the running backend.
+                #[derive(Clone)]
+                pub struct RuntimeInfo {
+                    /// Backend implementation name — `"wasmtime"`, `"wamr"`,
+                    /// `"wasmedge"`, `"browser"`, `"jvm"`.
+                    pub name: _rt::String,
+                    /// Backend implementation version. Free-form, but
+                    /// implementations SHOULD use semver.
+                    pub version: _rt::String,
+                    /// Every feature this backend supports. Names match the
+                    /// standard-names table in this interface's docstring.
+                    pub features: _rt::Vec<_rt::String>,
+                }
+                impl ::core::fmt::Debug for RuntimeInfo {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("RuntimeInfo")
+                            .field("name", &self.name)
+                            .field("version", &self.version)
+                            .field("features", &self.features)
+                            .finish()
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_get_info_cabi<T: Guest>() -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::get_info();
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    let RuntimeInfo {
+                        name: name2,
+                        version: version2,
+                        features: features2,
+                    } = result0;
+                    let vec3 = (name2.into_bytes()).into_boxed_slice();
+                    let ptr3 = vec3.as_ptr().cast::<u8>();
+                    let len3 = vec3.len();
+                    ::core::mem::forget(vec3);
+                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len3;
+                    *ptr1.add(0).cast::<*mut u8>() = ptr3.cast_mut();
+                    let vec4 = (version2.into_bytes()).into_boxed_slice();
+                    let ptr4 = vec4.as_ptr().cast::<u8>();
+                    let len4 = vec4.len();
+                    ::core::mem::forget(vec4);
+                    *ptr1.add(3 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len4;
+                    *ptr1
+                        .add(2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>() = ptr4.cast_mut();
+                    let vec6 = features2;
+                    let len6 = vec6.len();
+                    let layout6 = _rt::alloc::Layout::from_size_align_unchecked(
+                        vec6.len() * (2 * ::core::mem::size_of::<*const u8>()),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let result6 = if layout6.size() != 0 {
+                        let ptr = _rt::alloc::alloc(layout6).cast::<u8>();
+                        if ptr.is_null() {
+                            _rt::alloc::handle_alloc_error(layout6);
+                        }
+                        ptr
+                    } else {
+                        ::core::ptr::null_mut()
+                    };
+                    for (i, e) in vec6.into_iter().enumerate() {
+                        let base = result6
+                            .add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                        {
+                            let vec5 = (e.into_bytes()).into_boxed_slice();
+                            let ptr5 = vec5.as_ptr().cast::<u8>();
+                            let len5 = vec5.len();
+                            ::core::mem::forget(vec5);
+                            *base
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len5;
+                            *base.add(0).cast::<*mut u8>() = ptr5.cast_mut();
+                        }
+                    }
+                    *ptr1.add(5 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len6;
+                    *ptr1
+                        .add(4 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>() = result6;
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_get_info<T: Guest>(arg0: *mut u8) {
+                    let l0 = *arg0.add(0).cast::<*mut u8>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    _rt::cabi_dealloc(l0, l1, 1);
+                    let l2 = *arg0
+                        .add(2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l3 = *arg0
+                        .add(3 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    _rt::cabi_dealloc(l2, l3, 1);
+                    let l4 = *arg0
+                        .add(4 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l5 = *arg0
+                        .add(5 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let base8 = l4;
+                    let len8 = l5;
+                    for i in 0..len8 {
+                        let base = base8
+                            .add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                        {
+                            let l6 = *base.add(0).cast::<*mut u8>();
+                            let l7 = *base
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            _rt::cabi_dealloc(l6, l7, 1);
+                        }
+                    }
+                    _rt::cabi_dealloc(
+                        base8,
+                        len8 * (2 * ::core::mem::size_of::<*const u8>()),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_supports_cabi<T: Guest>(
+                    arg0: *mut u8,
+                    arg1: usize,
+                ) -> i32 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let len0 = arg1;
+                    let bytes0 = _rt::Vec::from_raw_parts(arg0.cast(), len0, len0);
+                    let result1 = T::supports(_rt::string_lift(bytes0));
+                    match result1 {
+                        true => 1,
+                        false => 0,
+                    }
+                }
+                pub trait Guest {
+                    /// Return the backend's identity + advertised features.
+                    ///
+                    /// Callers typically call this once at load time and cache the
+                    /// result. Backends MUST return the same value across calls
+                    /// within a single process lifetime.
+                    fn get_info() -> RuntimeInfo;
+                    /// Fast lookup for a single feature. Equivalent to
+                    /// `get-info().features.contains(feature)` but avoids the
+                    /// round-trip cost when the caller only cares about one flag.
+                    fn supports(feature: _rt::String) -> bool;
+                }
+                #[doc(hidden)]
+                macro_rules! __export_tegmentum_runtime_info_0_1_0_cabi {
+                    ($ty:ident with_types_in $($path_to_types:tt)*) => {
+                        const _ : () = { #[unsafe (export_name =
+                        "tegmentum:runtime/info@0.1.0#get-info")] unsafe extern "C" fn
+                        export_get_info() -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_get_info_cabi::<$ty > () } } #[unsafe (export_name =
+                        "cabi_post_tegmentum:runtime/info@0.1.0#get-info")] unsafe extern
+                        "C" fn _post_return_get_info(arg0 : * mut u8,) { unsafe {
+                        $($path_to_types)*:: __post_return_get_info::<$ty > (arg0) } }
+                        #[unsafe (export_name = "tegmentum:runtime/info@0.1.0#supports")]
+                        unsafe extern "C" fn export_supports(arg0 : * mut u8, arg1 :
+                        usize,) -> i32 { unsafe { $($path_to_types)*::
+                        _export_supports_cabi::<$ty > (arg0, arg1) } } };
+                    };
+                }
+                #[doc(hidden)]
+                pub(crate) use __export_tegmentum_runtime_info_0_1_0_cabi;
+                #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                struct _RetArea(
+                    [::core::mem::MaybeUninit<
+                        u8,
+                    >; 6 * ::core::mem::size_of::<*const u8>()],
+                );
+                static mut _RET_AREA: _RetArea = _RetArea(
+                    [::core::mem::MaybeUninit::uninit(); 6
+                        * ::core::mem::size_of::<*const u8>()],
+                );
+            }
             /// Product-facing runtime control surface.
             ///
             /// Portable across WASM runtime backends. A control-plane component
@@ -9706,11 +9953,11 @@ mod _rt {
             core::char::from_u32_unchecked(val)
         }
     }
-    pub use alloc_crate::boxed::Box;
     #[cfg(target_arch = "wasm32")]
     pub fn run_ctors_once() {
         wit_bindgen_rt::run_ctors_once();
     }
+    pub use alloc_crate::boxed::Box;
     extern crate alloc as alloc_crate;
 }
 /// Generates `#[unsafe(no_mangle)]` functions to export the specified type as
@@ -9740,6 +9987,9 @@ macro_rules! __export_adapter_impl {
         exports::tegmentum::runtime::types::__export_tegmentum_runtime_types_0_1_0_cabi!($ty
         with_types_in $($path_to_types_root)*:: exports::tegmentum::runtime::types);
         $($path_to_types_root)*::
+        exports::tegmentum::runtime::info::__export_tegmentum_runtime_info_0_1_0_cabi!($ty
+        with_types_in $($path_to_types_root)*:: exports::tegmentum::runtime::info);
+        $($path_to_types_root)*::
         exports::tegmentum::runtime::control::__export_tegmentum_runtime_control_0_1_0_cabi!($ty
         with_types_in $($path_to_types_root)*:: exports::tegmentum::runtime::control);
         $($path_to_types_root)*::
@@ -9755,8 +10005,8 @@ pub(crate) use __export_adapter_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 6803] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x954\x01A\x02\x01A'\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 6933] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x975\x01A\x02\x01A)\x01\
 B\x06\x01m\x0e\x0estack-overflow\x14memory-out-of-bounds\x0fheap-misaligned\x13t\
 able-out-of-bounds\x15indirect-call-to-null\x0dbad-signature\x10integer-overflow\
 \x16integer-divide-by-zero\x19bad-conversion-to-integer\x18unreachable-code-reac\
@@ -9884,25 +10134,28 @@ ty\x03\0\x04\x01kw\x01r\x02\x10max-memory-bytes\x06\x0ccycle-budget\x06\x04\0\x0
 resource-limits\x03\0\x07\x01m\x06\x09not-found\x0ealready-exists\x11permission-\
 denied\x12resource-exhausted\x10invalid-argument\x08internal\x04\0\x0aerror-kind\
 \x03\0\x09\x01r\x02\x07messages\x04kind\x0a\x04\0\x05error\x03\0\x0b\x04\0\x1dte\
-gmentum:runtime/types@0.1.0\x05\x14\x02\x03\0\x09\x05value\x02\x03\0\x09\x0acapa\
-bility\x02\x03\0\x09\x0fresource-limits\x02\x03\0\x09\x05error\x01B\"\x02\x03\x02\
-\x01\x15\x04\0\x05value\x03\0\0\x02\x03\x02\x01\x16\x04\0\x0acapability\x03\0\x02\
-\x02\x03\x02\x01\x17\x04\0\x0fresource-limits\x03\0\x04\x02\x03\x02\x01\x18\x04\0\
-\x05error\x03\0\x06\x04\0\x07runtime\x03\x01\x04\0\x09component\x03\x01\x04\0\x08\
-instance\x03\x01\x01i\x08\x01@\x01\x06limits\x05\0\x0b\x04\0\x14[constructor]run\
-time\x01\x0c\x01h\x08\x01p}\x01i\x09\x01j\x01\x0f\x01\x07\x01@\x02\x07runtime\x0d\
-\x05bytes\x0e\0\x10\x04\0\x1c[static]component.from-bytes\x01\x11\x01h\x09\x01ps\
-\x01@\x01\x04self\x12\0\x13\x04\0\x1e[method]component.export-names\x01\x14\x01p\
-\x03\x01i\x0a\x01j\x01\x16\x01\x07\x01@\x03\x07runtime\x0d\x09component\x12\x04c\
-aps\x15\0\x17\x04\0\x1f[static]instance.from-component\x01\x18\x01h\x0a\x01p\x01\
-\x01j\x01\x1a\x01\x07\x01@\x03\x04self\x19\x0bexport-names\x04args\x1a\0\x1b\x04\
-\0\x17[method]instance.invoke\x01\x1c\x04\0\x1ftegmentum:runtime/control@0.1.0\x05\
-\x19\x01B\x0b\x02\x03\x02\x01\x16\x04\0\x0acapability\x03\0\0\x02\x03\x02\x01\x15\
-\x04\0\x05value\x03\0\x02\x02\x03\x02\x01\x18\x04\0\x05error\x03\0\x04\x01p}\x01\
-p\x01\x01j\x01\x03\x01\x05\x01@\x02\x0fcomponent-bytes\x06\x04caps\x07\0\x08\x04\
-\0\x04exec\x01\x09\x04\0\x1btegmentum:runtime/run@0.1.0\x05\x1a\x04\0\x18adapter\
-:wasmtime/adapter\x04\0\x0b\x0d\x01\0\x07adapter\x03\0\0\0G\x09producers\x01\x0c\
-processed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+gmentum:runtime/types@0.1.0\x05\x14\x01B\x07\x01ps\x01r\x03\x04names\x07versions\
+\x08features\0\x04\0\x0cruntime-info\x03\0\x01\x01@\0\0\x02\x04\0\x08get-info\x01\
+\x03\x01@\x01\x07features\0\x7f\x04\0\x08supports\x01\x04\x04\0\x1ctegmentum:run\
+time/info@0.1.0\x05\x15\x02\x03\0\x09\x05value\x02\x03\0\x09\x0acapability\x02\x03\
+\0\x09\x0fresource-limits\x02\x03\0\x09\x05error\x01B\"\x02\x03\x02\x01\x16\x04\0\
+\x05value\x03\0\0\x02\x03\x02\x01\x17\x04\0\x0acapability\x03\0\x02\x02\x03\x02\x01\
+\x18\x04\0\x0fresource-limits\x03\0\x04\x02\x03\x02\x01\x19\x04\0\x05error\x03\0\
+\x06\x04\0\x07runtime\x03\x01\x04\0\x09component\x03\x01\x04\0\x08instance\x03\x01\
+\x01i\x08\x01@\x01\x06limits\x05\0\x0b\x04\0\x14[constructor]runtime\x01\x0c\x01\
+h\x08\x01p}\x01i\x09\x01j\x01\x0f\x01\x07\x01@\x02\x07runtime\x0d\x05bytes\x0e\0\
+\x10\x04\0\x1c[static]component.from-bytes\x01\x11\x01h\x09\x01ps\x01@\x01\x04se\
+lf\x12\0\x13\x04\0\x1e[method]component.export-names\x01\x14\x01p\x03\x01i\x0a\x01\
+j\x01\x16\x01\x07\x01@\x03\x07runtime\x0d\x09component\x12\x04caps\x15\0\x17\x04\
+\0\x1f[static]instance.from-component\x01\x18\x01h\x0a\x01p\x01\x01j\x01\x1a\x01\
+\x07\x01@\x03\x04self\x19\x0bexport-names\x04args\x1a\0\x1b\x04\0\x17[method]ins\
+tance.invoke\x01\x1c\x04\0\x1ftegmentum:runtime/control@0.1.0\x05\x1a\x01B\x0b\x02\
+\x03\x02\x01\x17\x04\0\x0acapability\x03\0\0\x02\x03\x02\x01\x16\x04\0\x05value\x03\
+\0\x02\x02\x03\x02\x01\x19\x04\0\x05error\x03\0\x04\x01p}\x01p\x01\x01j\x01\x03\x01\
+\x05\x01@\x02\x0fcomponent-bytes\x06\x04caps\x07\0\x08\x04\0\x04exec\x01\x09\x04\
+\0\x1btegmentum:runtime/run@0.1.0\x05\x1b\x04\0\x18adapter:wasmtime/adapter\x04\0\
+\x0b\x0d\x01\0\x07adapter\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit\
+-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {
