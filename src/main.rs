@@ -21,7 +21,7 @@ use wasmtime_wit_impl::{
     BootstrapArtifact, BootstrapCtx, CapsCtx, HostState,
     add_all_to_linker, add_to_linker, caps,
 };
-use manifest_runner::KNOWN_CAPS;
+use manifest_runner::{ComponentRef, DeploymentManifest, KNOWN_CAPS, manifest::blake3_of};
 
 #[derive(Parser)]
 #[command(
@@ -67,6 +67,15 @@ struct Cli {
     /// in bytes. Grows past this cap fail.
     #[arg(long, value_name = "BYTES")]
     memory_max: Option<usize>,
+
+    /// Skip auto-scaffolding a bare `.wasm` input. Without this flag,
+    /// passing a bare wasm binary (no JSON manifest, no --actor,
+    /// no --list-exports) synthesizes a minimal deployment-manifest
+    /// with default control-plane + controller components and routes
+    /// through the manifest runner. `--no-scaffold` forces the older
+    /// direct-.wasm code path.
+    #[arg(long)]
+    no_scaffold: bool,
 
     /// Inherit stdin / stdout / stderr from this process into the guest's
     /// WASI ctx. Only meaningful with `--cap wasi-p2` or `--full-trust`.
@@ -192,6 +201,41 @@ async fn main() -> Result<()> {
             .with_context(|| format!("parsing {} as WAT", cli.component.display()))?
             .into_owned()
     };
+
+    // Zero-config scaffolding: a bare `.wasm` binary that isn't
+    // being probed via --list-exports / --actor is treated as a
+    // target. The CLI synthesizes a minimal `deployment-manifest`
+    // with default control-plane + controller components (adapter-
+    // wasmtime.wasm + controller-allow-all.wasm) and hands it to
+    // the runner. No JSON author required.
+    //
+    // Skipped when: --list-exports, --actor, --no-scaffold, or when
+    // the input is WAT (the path won't match the parsed-bytes digest
+    // for verify_digest — WAT keeps the older direct-.wasm mode).
+    let is_bare_wasm = is_wasm_binary(&bytes) && !raw_was_wat(&cli.component);
+    let skip_scaffold =
+        cli.list_exports || cli.actor || cli.no_scaffold;
+    if is_bare_wasm && !skip_scaffold {
+        if let Some(mut man) = synthesize_bare_wasm_manifest(&cli.component, &bytes)? {
+            // Pre-populate the synthesized manifest with caps the
+            // operator asked for via `--cap`. Otherwise the
+            // intersection at run_manifest time (`opts.cap ∩
+            // manifest.caps-granted`) is empty and the target runs
+            // with nothing.
+            for name in &cli.cap {
+                man.caps_granted.push(manifest_runner::Capability {
+                    name: name.clone(),
+                    scope: None,
+                });
+            }
+            // `--full-trust` on scaffolded runs implies the same
+            // wide grant as on other manifest runs — the runner
+            // reads opts.full_trust and adds every cap it knows.
+            let opts = cli.to_run_options();
+            let code = manifest_runner::run_manifest(&man, &opts).await?;
+            std::process::exit(code);
+        }
+    }
 
     // Build the outer engine — if the user set --fuel we have to enable
     // consume_fuel on the config, otherwise store.set_fuel would error.
@@ -358,6 +402,105 @@ fn grant_cap(name: &str, linker: &mut Linker<HostState>) -> Result<()> {
         _ => bail!("unknown cap {name:?}"),
     }
     Ok(())
+}
+
+/// True when the input on disk was WAT (parsed to bytes via
+/// `wat::parse_bytes` earlier in main). Used by scaffolding
+/// eligibility — a `.wat` source is a legitimate scaffold target too.
+fn raw_was_wat(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.eq_ignore_ascii_case("wat"))
+        .unwrap_or(false)
+}
+
+/// Locate the default adapter-wasmtime.wasm — the reference
+/// control-plane. Precedence:
+///   1. `WASMTIME_CLI_ADAPTER` env var.
+///   2. Relative path from this crate's compile-time manifest dir —
+///      `target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm`.
+/// Returns `None` if neither yields a file that exists.
+fn default_adapter_path() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("WASMTIME_CLI_ADAPTER") {
+        let p = PathBuf::from(p);
+        if p.exists() { return Some(p); }
+    }
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()?
+        .to_path_buf();
+    let p = repo.join("target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm");
+    if p.exists() { Some(p) } else { None }
+}
+
+/// Locate the default controller-allow-all.wasm — the permissive
+/// admission controller used when no policy is specified.
+fn default_controller_path() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("WASMTIME_CLI_CONTROLLER") {
+        let p = PathBuf::from(p);
+        if p.exists() { return Some(p); }
+    }
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()?
+        .to_path_buf();
+    let p = repo.join("target/wasm32-unknown-unknown/release/controller_allow_all.wasm");
+    if p.exists() { Some(p) } else { None }
+}
+
+/// Synthesize a minimal `deployment-manifest` for a bare-wasm target.
+/// Returns `Ok(None)` when the required default components aren't
+/// present — the caller falls back to direct-.wasm mode.
+fn synthesize_bare_wasm_manifest(
+    target_path: &std::path::Path,
+    target_bytes: &[u8],
+) -> Result<Option<DeploymentManifest>> {
+    let Some(adapter_path) = default_adapter_path() else {
+        return Ok(None);
+    };
+    let Some(controller_path) = default_controller_path() else {
+        return Ok(None);
+    };
+
+    let adapter_bytes = std::fs::read(&adapter_path).with_context(|| {
+        format!("reading default adapter {}", adapter_path.display())
+    })?;
+    let controller_bytes = std::fs::read(&controller_path).with_context(|| {
+        format!("reading default controller {}", controller_path.display())
+    })?;
+
+    let target_name = target_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("target");
+
+    Ok(Some(DeploymentManifest {
+        name: Some(format!("bare-wasm-auto:{target_name}")),
+        control_plane: ComponentRef {
+            digest: blake3_of(&adapter_bytes),
+            name: Some("adapter-wasmtime".into()),
+            satisfies: Some("tegmentum:runtime/control (default)".into()),
+            path: Some(adapter_path),
+        },
+        controller: ComponentRef {
+            digest: blake3_of(&controller_bytes),
+            name: Some("controller-allow-all".into()),
+            satisfies: Some("tegmentum:admission/control (permissive default)".into()),
+            path: Some(controller_path),
+        },
+        target: ComponentRef {
+            digest: blake3_of(target_bytes),
+            name: Some(target_name.into()),
+            satisfies: None,
+            path: Some(target_path.to_path_buf()),
+        },
+        schema_version: None,
+        components: vec![],
+        composition: vec![],
+        workloads: vec![],
+        caps_granted: vec![],
+        preopens: vec![],
+        metadata: vec![("source".into(), "bare-wasm-auto".into())],
+        manifest_digest: None,
+    }))
 }
 
 fn is_wasm_binary(bytes: &[u8]) -> bool {
