@@ -21,6 +21,7 @@
 pub mod admission;
 pub mod control_plane;
 pub mod manifest;
+pub mod seed;
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
