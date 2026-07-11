@@ -1,17 +1,23 @@
 {
     "name": "compose-dynlink-with-composition",
-    "entry": {
+    "control-plane": {
+        "digest": "blake3:650474db657c440c3fc2d65299eea3abacc9bf25ccab5642a33551509ea426ed",
+        "name": "adapter-wasmtime",
+        "satisfies": "tegmentum:runtime/control (over host:wasmtime)",
+        "path": "../target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm"
+    },
+    "controller": {
+        "digest": "blake3:33daf37d73feb0b1c75858ec4d0d3dd2c94bf13a610b169a8692e6913482f74c",
+        "name": "controller-allow-all",
+        "satisfies": "tegmentum:admission/control (permissive)",
+        "path": "../target/wasm32-unknown-unknown/release/controller_allow_all.wasm"
+    },
+    "target": {
         "digest": "blake3:7353b0d52cccac464c4dc412f045d74b0403cf02214c1bd1bed6a4d078c8fd3e",
         "name": "composed-final",
         "satisfies": "wasi:cli/run — result of two wac plug steps"
     },
     "components": [
-        {
-            "digest": "blake3:650474db657c440c3fc2d65299eea3abacc9bf25ccab5642a33551509ea426ed",
-            "name": "adapter-wasmtime",
-            "satisfies": "tegmentum:runtime (from host:wasmtime)",
-            "path": "../target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm"
-        },
         {
             "digest": "blake3:20b708ece7d07139a4091f1caa7495d51d845693e85c2d7dc23ac0ef777a39c3",
             "name": "compose-dynlink-adapter",
@@ -53,6 +59,6 @@
     ],
     "metadata": [
         ["demo", "phase-19"],
-        ["shape", "manifest declares raw components + composition steps; CLI runs wac plug to produce entry"]
+        ["shape", "manifest declares raw components + composition steps; CLI runs wac plug to produce target"]
     ]
 }

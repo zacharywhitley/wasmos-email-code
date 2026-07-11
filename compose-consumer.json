@@ -1,6 +1,18 @@
 {
     "name": "compose-consumer-first-guest",
-    "entry": {
+    "control-plane": {
+        "digest": "blake3:650474db657c440c3fc2d65299eea3abacc9bf25ccab5642a33551509ea426ed",
+        "name": "adapter-wasmtime",
+        "satisfies": "tegmentum:runtime/control (over host:wasmtime)",
+        "path": "../target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm"
+    },
+    "controller": {
+        "digest": "blake3:33daf37d73feb0b1c75858ec4d0d3dd2c94bf13a610b169a8692e6913482f74c",
+        "name": "controller-allow-all",
+        "satisfies": "tegmentum:admission/control (permissive)",
+        "path": "../target/wasm32-unknown-unknown/release/controller_allow_all.wasm"
+    },
+    "target": {
         "digest": "blake3:f55d20b6c49e910cc935dbe8fc143f7c2c1a326adceb6a157af66c87f27cb8e7",
         "name": "composed-consumer",
         "satisfies": "guest:demo-compose-consumer/run — consumer + composer plugged together"
