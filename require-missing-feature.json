@@ -18,9 +18,9 @@
         "satisfies": "root/run — pure computation, no imports",
         "path": "artifacts/hello.wasm"
     },
+    "required-features": ["wasm:gc"],
     "metadata": [
         ["demo", "feature-gating"],
-        ["shape", "require-feature metadata blocks the run when the backend doesn't advertise the feature"],
-        ["require-feature", "wasm:gc"]
+        ["shape", "required-features is a typed WIT field, not a magic metadata key; the runner refuses when the backend doesn't advertise the feature"]
     ]
 }
