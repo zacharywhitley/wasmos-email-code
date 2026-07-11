@@ -883,15 +883,15 @@ fn cli_manifest_rejects_when_required_feature_is_missing() {
 
 /// host:wasmtime dual-versioning. This consumer imports
 /// `host:wasmtime/runtime-info@0.11.0` and calls `embedder-name`
-/// — a function that only exists at 0.11.0 (not 0.10.0). Adapter-
-/// wasmtime targets 0.10.0 so the CP-routed path fails, and the
-/// ambient fallback runs — outer linker registers BOTH versions.
+/// — a function that only exists at 0.11.0 (not 0.10.0). Both
+/// versions are registered on the inner linker (via
+/// HostComponentLinker::new) AND the outer linker (via
+/// caps::runtime_info), so the CP-routed path succeeds end-to-end.
 ///
-/// Success (a non-negative return equal to the embedder-name
-/// string length) proves the 0.11.0 registration was actually
-/// wired. Existing 0.10.0-targeting adapters (adapter-wasmtime,
-/// everything else) continue to work — they're the coverage on
-/// the other 27 tests.
+/// Success — exit code = length of the embedder-name string —
+/// proves the 0.11.0 registration is wired AND reachable through
+/// the control-plane. Existing 0.10.0-targeting adapters continue
+/// to work; that's the coverage on the other 27 tests.
 #[test]
 fn cli_embedder_info_guest_uses_host_wasmtime_0_11_0() {
     let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -911,21 +911,15 @@ fn cli_embedder_info_guest_uses_host_wasmtime_0_11_0() {
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    // Ambient path succeeds — embedder_name returns a non-empty
-    // string. Exit code = string length. Anything > 0 proves the
-    // 0.11.0 registration exists AND fires.
+    assert!(
+        stderr.contains("target executed through control-plane"),
+        "expected CP-routed execution; stderr={stderr:?}"
+    );
+    // Exit code = length of embedder-name string. Anything > 0
+    // proves the 0.11.0 registration exists AND fires.
     assert!(
         out.status.code().unwrap_or(-1) > 0,
         "expected non-zero success from embedder-name; stdout={stdout:?} stderr={stderr:?}"
-    );
-    // The specific error surface proves the LTS path also existed
-    // (adapter-wasmtime imported the 0.10.0 surface) — CP path
-    // fails because the INNER linker doesn't have 0.11.0, not
-    // because 0.10.0 broke.
-    assert!(
-        stderr.contains("runtime-info@0.11.0")
-            && stderr.contains("embedder-name"),
-        "expected inner-linker complaint about the 0.11.0 function; stderr={stderr:?}"
     );
 }
 

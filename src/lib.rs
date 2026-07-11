@@ -29,6 +29,17 @@ pub struct GuestStoreState {
     /// memories/tables or instantiate more modules than allowed. Rebuilt on
     /// each `store.set-limits` call by the guest.
     limits: wasmtime::StoreLimits,
+    /// Bootstrap ctx COPIED from the outer HostState at store creation.
+    /// Lets a nested target (loaded via adapter-wasmtime's inner linker)
+    /// call `host:bootstrap.get-artifact` and see the SAME artifacts the
+    /// outer CLI populated. Without this, CP-routed execution of targets
+    /// that import host:bootstrap fell through to the ambient wasmtime
+    /// path — see manifest-runner's fallback log.
+    pub bootstrap: BootstrapCtx,
+    /// Cap ctx COPIED from the outer HostState at store creation. Same
+    /// story as `bootstrap` — the nested target's `host:caps.granted`
+    /// query sees what the outer embedder registered.
+    pub caps: CapsCtx,
 }
 
 impl GuestStoreState {
@@ -38,6 +49,23 @@ impl GuestStoreState {
             wasi_p2: wasmtime_wasi::WasiCtxBuilder::new().build(),
             wasi_p2_table: wasmtime::component::ResourceTable::new(),
             limits: wasmtime::StoreLimits::default(),
+            bootstrap: BootstrapCtx::default(),
+            caps: CapsCtx::default(),
+        }
+    }
+
+    /// Build a GuestStoreState that inherits the outer host's bootstrap
+    /// and caps context. Called from `HostStore::new` so every store the
+    /// guest creates via `host:wasmtime/store` sees what the CLI (or any
+    /// outer embedder) populated.
+    pub fn with_outer_ctx(bootstrap: BootstrapCtx, caps: CapsCtx) -> Self {
+        Self {
+            wasi: wasmtime_wasi::WasiCtxBuilder::new().build_p1(),
+            wasi_p2: wasmtime_wasi::WasiCtxBuilder::new().build(),
+            wasi_p2_table: wasmtime::component::ResourceTable::new(),
+            limits: wasmtime::StoreLimits::default(),
+            bootstrap,
+            caps,
         }
     }
 }
@@ -420,6 +448,19 @@ pub struct HostData;
 
 impl HasData for HostData {
     type Data<'a> = &'a mut HostState;
+}
+
+/// HasData variant for INNER stores whose state type is
+/// `GuestStoreState`. Used to register host:bootstrap / host:caps /
+/// host:wasmtime/runtime-info handlers on the ComponentLinker that
+/// adapter-wasmtime creates for target instantiation — so a target
+/// loaded through the control-plane can call those host surfaces
+/// against the inner GuestStoreState (which inherits the outer
+/// HostState's bootstrap + caps at store creation).
+pub struct GuestData;
+
+impl HasData for GuestData {
+    type Data<'a> = &'a mut GuestStoreState;
 }
 
 /// Adds the *minimum* host-side surface a guest needs to compile and run
@@ -959,6 +1000,80 @@ impl host::caps::caps::Host for HostState {
         }
     }
 }
+
+// -----------------------------------------------------------------------------
+// Host trait impls on GuestStoreState — inner-store surfaces.
+//
+// Same bodies as the HostState impls above, reading from the inner
+// store's own bootstrap / caps ctx (populated by `with_outer_ctx` at
+// store creation). Lets a target loaded via adapter-wasmtime's inner
+// ComponentLinker call host:bootstrap.get-artifact / host:caps.has /
+// host:wasmtime/runtime-info without the CP-routed path falling back.
+// -----------------------------------------------------------------------------
+
+impl host::bootstrap::bootstrap::Host for GuestStoreState {
+    fn list_artifacts(&mut self) -> Vec<host::bootstrap::bootstrap::ArtifactDescriptor> {
+        self.bootstrap.artifacts.iter().map(|(name, art)| {
+            host::bootstrap::bootstrap::ArtifactDescriptor {
+                name: name.clone(),
+                role: art.role.clone(),
+                digest: art.digest.clone(),
+                size: art.bytes.len() as u64,
+            }
+        }).collect()
+    }
+
+    fn get_artifact(&mut self, name: String) -> Result<Vec<u8>, String> {
+        self.bootstrap.artifacts.get(&name)
+            .map(|a| a.bytes.clone())
+            .ok_or_else(|| format!("no artifact named {name:?}"))
+    }
+
+    fn args(&mut self) -> Vec<String> {
+        self.bootstrap.args.clone()
+    }
+}
+
+impl host::caps::caps::Host for GuestStoreState {
+    fn granted(&mut self) -> Vec<String> {
+        self.caps.granted.iter().cloned().collect()
+    }
+
+    fn has(&mut self, name: String) -> bool {
+        self.caps.granted.contains(&name)
+    }
+
+    fn require(&mut self, name: String) -> Result<(), String> {
+        if self.caps.granted.contains(&name) {
+            Ok(())
+        } else {
+            Err(format!(
+                "policy requires cap {name:?} but it wasn't granted"
+            ))
+        }
+    }
+}
+
+impl w::runtime_info::Host for GuestStoreState {
+    fn wasmtime_version(&mut self) -> String {
+        WASMTIME_VERSION.to_string()
+    }
+    fn wit_version(&mut self) -> String {
+        WIT_VERSION.to_string()
+    }
+}
+
+impl latest::host::wasmtime::runtime_info::Host for GuestStoreState {
+    fn wasmtime_version(&mut self) -> String {
+        WASMTIME_VERSION.to_string()
+    }
+    fn wit_version(&mut self) -> String {
+        WIT_VERSION_LATEST.to_string()
+    }
+    fn embedder_name(&mut self) -> String {
+        EMBEDDER_NAME.to_string()
+    }
+}
 impl w::trap::Host for HostState {}
 
 impl w::config::HostEngineConfig for HostState {
@@ -1050,7 +1165,16 @@ impl w::engine::Host for HostState {}
 impl w::store::HostStore for HostState {
     fn new(&mut self, engine: Resource<HostEngine>) -> Resource<HostStore> {
         let engine = self.table.get(&engine).expect("engine lookup").clone();
-        let mut store = wasmtime::Store::new(&engine, GuestStoreState::new());
+        // Inherit the outer host's bootstrap + caps context so a nested
+        // target (loaded by adapter-wasmtime through this store) can call
+        // `host:bootstrap.get-artifact` and see the CLI-populated
+        // artifacts. Without this the CP-routed path bailed on any
+        // target that imported host:bootstrap.
+        let state = GuestStoreState::with_outer_ctx(
+            self.bootstrap.clone(),
+            self.caps.clone(),
+        );
+        let mut store = wasmtime::Store::new(&engine, state);
         // Route resource-growth checks through this store's own limits field.
         store.limiter(|s| &mut s.limits);
         self.stores.push(store).expect("store table push")
@@ -1898,10 +2022,40 @@ impl w::component::HostComponentLinker for HostState {
             wasmtime::component::Linker::new(&engine);
         // Pre-register wasi:cli/*, wasi:io/*, wasi:filesystem/*, wasi:sockets/*
         // etc. so a component built with cargo-component (or any wit-bindgen)
-        // can import them and link against this linker. Swallow errors so
-        // components that don't use WASI still work if the wasi feature set
-        // isn't buildable in this environment.
-        let _ = wasmtime_wasi::p2::add_to_linker_sync(&mut linker);
+        // can import them and link against this linker. Async variant — the
+        // linker is driven from the outer async runtime, and the sync
+        // variant would `Handle::block_on` inside wasi I/O paths and
+        // deadlock. Also grant-cap "wasi-p2" is a no-op in apply_named_cap
+        // to avoid double-registering the same instance.
+        let _ = wasmtime_wasi::p2::add_to_linker_async(&mut linker);
+        // Also pre-register the "bootstrap" surface — host:bootstrap,
+        // host:caps, and host:wasmtime/runtime-info (both LTS 0.10.0
+        // and latest 0.11.0). Any target instantiated through this
+        // linker gets those imports satisfied against the inner
+        // GuestStoreState, which inherits the outer HostState's ctx
+        // at store creation.
+        //
+        // Without this a target that imported host:bootstrap (like
+        // portable-run-composed or compose-consumer) failed the
+        // CP-routed path and fell back to the ambient wasmtime
+        // linker. That "fell back" log was noise; this fixes the
+        // underlying gap.
+        //
+        // Swallow errors here for the same reason as the wasi call
+        // above — if a downstream stripped a feature we still want
+        // the linker to be usable.
+        let _ = host::bootstrap::bootstrap::add_to_linker::<GuestStoreState, GuestData>(
+            &mut linker, |s| s,
+        );
+        let _ = host::caps::caps::add_to_linker::<GuestStoreState, GuestData>(
+            &mut linker, |s| s,
+        );
+        let _ = host::wasmtime::runtime_info::add_to_linker::<GuestStoreState, GuestData>(
+            &mut linker, |s| s,
+        );
+        let _ = crate::latest::host::wasmtime::runtime_info::add_to_linker::<GuestStoreState, GuestData>(
+            &mut linker, |s| s,
+        );
         // A component linker gets its own table entry — reuse `linker_table`
         // for the same reason as the core linker: prevents borrow conflicts
         // between linker and store on instantiate.
@@ -1967,17 +2121,13 @@ fn apply_named_cap(
     // name and call the matching add_to_linker helper from
     // wit-generated code.
     match name {
-        "wasi-p2" | "wasi" => wasmtime_wasi::p2::add_to_linker_async(linker),
-        "wasi-p2-pure" => {
-            // Same shape without filesystem/sockets. wasmtime_wasi
-            // doesn't split at this granularity via a single helper;
-            // for now treat as wasi-p2 and document the coarseness.
-            wasmtime_wasi::p2::add_to_linker_async(linker)
-        }
-        // The host:wasmtime sub-surfaces are ALREADY registered on
-        // any component-linker created via `HostComponentLinker::new`
-        // (via `add_to_linker` on this crate's exports). Accepting
-        // these cap names here is a no-op — they're already granted.
+        // wasi:p2 and the host:wasmtime bootstrap surface are already
+        // pre-registered on any linker built via
+        // `HostComponentLinker::new`. Accepting the cap names here as
+        // no-ops keeps `grant_cap` idempotent — a caller who says
+        // "wasi-p2" again after HostComponentLinker::new does the
+        // right thing (silently) rather than double-registering.
+        "wasi-p2" | "wasi" | "wasi-p2-pure" => Ok(()),
         "component" | "cache" | "logging" | "compiler" | "profiling"
         | "debug" | "gc" | "threads" | "module-compile"
         | "trap-unknown-imports" => Ok(()),
