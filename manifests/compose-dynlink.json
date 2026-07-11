@@ -1,7 +1,7 @@
 {
     "name": "compose-dynlink-demo",
     "control-plane": {
-        "digest": "blake3:1881ed47a5cbe928f81c48131ee257ac1e215bcc65b11acb35110c16c2acfa80",
+        "digest": "blake3:c7ac83773b71634df124d9bfa8b337bf5441deec927eabb5eea69003a8f8ed50",
         "name": "adapter-wasmtime",
         "satisfies": "tegmentum:runtime/control (over host:wasmtime)",
         "path": "../target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm"
@@ -13,7 +13,7 @@
         "path": "../target/wasm32-unknown-unknown/release/controller_allow_all.wasm"
     },
     "target": {
-        "digest": "blake3:db8589c7d5739f033116b16ad86c0f8e84ca7217763ed7cb0e12f1afb7492885",
+        "digest": "blake3:888c845b30aff4a51d65378fdbf3918e202963d8065183432ec5b62880df4651",
         "name": "compose-dynlink-composed",
         "satisfies": "wasi:cli/run + compose:dynlink/linker consumer",
         "path": "../target/wasm32-unknown-unknown/release/compose_dynlink_composed.wasm"

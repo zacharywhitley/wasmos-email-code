@@ -15,6 +15,7 @@
 !wasmtime-cli/examples/*.wat
 !guest-demo-portable-run/workload.wat
 !guest-demo-portable-run/workload.wasm
+!manifests/artifacts/*.wasm
 
 # Composer wasi:filesystem preopens (created at runtime by manifests
 # that declare /blobs, /emit-cache, /trust). Runtime-only state,

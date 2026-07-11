@@ -1,0 +1,25 @@
+{
+    "name": "hello-through-control-plane",
+    "control-plane": {
+        "digest": "blake3:c7ac83773b71634df124d9bfa8b337bf5441deec927eabb5eea69003a8f8ed50",
+        "name": "adapter-wasmtime",
+        "satisfies": "tegmentum:runtime/control (over host:wasmtime)",
+        "path": "../target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm"
+    },
+    "controller": {
+        "digest": "blake3:33daf37d73feb0b1c75858ec4d0d3dd2c94bf13a610b169a8692e6913482f74c",
+        "name": "controller-allow-all",
+        "satisfies": "tegmentum:admission/control (permissive)",
+        "path": "../target/wasm32-unknown-unknown/release/controller_allow_all.wasm"
+    },
+    "target": {
+        "digest": "blake3:be0aadc924569d0df1c635bb6d52e49278072c540b3fcfb2f57941c61da37e47",
+        "name": "hello",
+        "satisfies": "root/run — pure computation, no imports",
+        "path": "artifacts/hello.wasm"
+    },
+    "metadata": [
+        ["demo", "phase-20-cp-routed"],
+        ["shape", "target has zero imports; adapter-wasmtime runs it end-to-end; no fallback"]
+    ]
+}

@@ -36,7 +36,11 @@
 use anyhow::{Context, Result};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
-use wasmtime_wit_impl::{HostState, add_all_to_linker, caps, frontend::ControlPlaneFrontend};
+use wasmtime_wit_impl::{
+    HostState, add_all_to_linker, caps,
+    frontend::ControlPlaneFrontend,
+    frontend::exports::tegmentum::runtime::types::{Capability, ResourceLimits, Value},
+};
 
 /// A loaded, instantiated control-plane.
 ///
@@ -96,7 +100,6 @@ pub async fn load(path: &std::path::Path) -> Result<LoadedControlPlane> {
 /// its constructor doesn't trap on default limits — cheaper than
 /// discovering the same failure later during actual target execution.
 pub async fn probe(cp: &mut LoadedControlPlane) -> Result<()> {
-    use wasmtime_wit_impl::frontend::exports::tegmentum::runtime::types::ResourceLimits;
     let control = cp.frontend.tegmentum_runtime_control();
     let default_limits = ResourceLimits {
         max_memory_bytes: None,
@@ -108,4 +111,75 @@ pub async fn probe(cp: &mut LoadedControlPlane) -> Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("runtime.new: {e}"))?;
     Ok(())
+}
+
+/// Route target execution through the loaded control-plane.
+///
+/// Compiles the target into the control-plane's runtime, instantiates
+/// it with the given caps, calls `run`, and returns the s32 exit
+/// code. The runner still owns the outer wasmtime; the control-plane
+/// component owns the target's engine, store, and instance.
+///
+/// ## Caveat: what targets this handles
+///
+/// The target's imports must be satisfiable by the caps list — the
+/// adapter's `instance.from-component` calls `grant-cap` per cap on
+/// the inner linker, but the granted set is limited to what
+/// `wasmtime_wit_impl::apply_named_cap` knows how to map. Targets
+/// that import interfaces outside that set (e.g. `host:bootstrap`,
+/// `sys:compose/*`) can't yet route through this path.
+///
+/// Callers should catch errors from this function and fall back to
+/// ambient wasmtime for such targets.
+pub async fn run_target(
+    cp: &mut LoadedControlPlane,
+    target_bytes: Vec<u8>,
+    caps: &[String],
+) -> Result<i32> {
+    let control = cp.frontend.tegmentum_runtime_control();
+    let limits = ResourceLimits {
+        max_memory_bytes: None,
+        cycle_budget: None,
+    };
+    let runtime = control
+        .runtime()
+        .call_constructor(&mut cp.store, limits)
+        .await
+        .map_err(|e| anyhow::anyhow!("runtime.new: {e}"))?;
+
+    let component_res = control
+        .component()
+        .call_from_bytes(&mut cp.store, runtime, &target_bytes)
+        .await
+        .map_err(|e| anyhow::anyhow!("component.from-bytes call: {e}"))?
+        .map_err(|e| anyhow::anyhow!("component.from-bytes: {}", e.message))?;
+
+    let cap_list: Vec<Capability> = caps
+        .iter()
+        .map(|name| Capability {
+            name: name.clone(),
+            scope: None,
+        })
+        .collect();
+    let instance = control
+        .instance()
+        .call_from_component(&mut cp.store, runtime, component_res, &cap_list)
+        .await
+        .map_err(|e| anyhow::anyhow!("instance.from-component call: {e}"))?
+        .map_err(|e| anyhow::anyhow!("instance.from-component: {}", e.message))?;
+
+    let results = control
+        .instance()
+        .call_invoke(&mut cp.store, instance, &"run".to_string(), &[])
+        .await
+        .map_err(|e| anyhow::anyhow!("instance.invoke call: {e}"))?
+        .map_err(|e| anyhow::anyhow!("instance.invoke: {}", e.message))?;
+
+    match results.first() {
+        Some(Value::VI32(n)) => Ok(*n),
+        Some(Value::VNull) | None => Ok(0),
+        Some(other) => Err(anyhow::anyhow!(
+            "target `run` returned unexpected value: {other:?}"
+        )),
+    }
 }

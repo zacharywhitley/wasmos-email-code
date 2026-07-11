@@ -261,8 +261,22 @@ fn portable_val_to_component_val(v: Value) -> hw::component::ComponentVal {
 
 fn component_val_to_portable_val(v: hw::component::ComponentVal) -> Result<Value, Error> {
     Ok(match v {
+        // Widen the 8/16-bit signed cases into V-I32 — the portable
+        // `Value` variant doesn't split by width, and cast-to-i32 is
+        // lossless for these.
+        hw::component::ComponentVal::CvS8(x) => Value::VI32(x as i32),
+        hw::component::ComponentVal::CvS16(x) => Value::VI32(x as i32),
         hw::component::ComponentVal::CvS32(x) => Value::VI32(x),
         hw::component::ComponentVal::CvS64(x) => Value::VI64(x),
+        // Unsigned widths bit-cast into their signed peers — exit
+        // codes and small counters round-trip; large u32/u64 values
+        // will wrap negative on the portable side. The API is
+        // documented as opaque `value` — richer numeric types belong
+        // to convention-encoded v-bytes / v-string.
+        hw::component::ComponentVal::CvU8(x) => Value::VI32(x as i32),
+        hw::component::ComponentVal::CvU16(x) => Value::VI32(x as i32),
+        hw::component::ComponentVal::CvU32(x) => Value::VI32(x as i32),
+        hw::component::ComponentVal::CvU64(x) => Value::VI64(x as i64),
         hw::component::ComponentVal::CvF32(x) => Value::VF32(x),
         hw::component::ComponentVal::CvF64(x) => Value::VF64(x),
         hw::component::ComponentVal::CvString(s) => Value::VString(s),

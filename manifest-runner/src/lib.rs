@@ -108,20 +108,10 @@ pub async fn run(manifest_path: &Path, opts: &RunOptions) -> Result<i32> {
         })?
     };
 
-    // Load + probe the control-plane. This is the "de-leak" step —
-    // the manifest DECLARED a control-plane; the runner now
-    // actually loads it, instantiates it in wasmtime, and calls
-    // `tegmentum:runtime/control.runtime.new` to prove the
-    // interface is reachable. If the declared control-plane doesn't
-    // export tegmentum:runtime, or its constructor traps, this is
-    // where it surfaces — early, before target execution.
-    //
-    // What this does NOT yet do: route target execution through
-    // the probed control-plane. See `control_plane.rs` module docs
-    // for why (adapter-wasmtime's `instance.from-component` uses a
-    // fresh linker with no imports registered, so targets with any
-    // imports can't yet be instantiated through it). Target
-    // execution continues via the ambient wasmtime path below.
+    // Load + probe the control-plane. If the declared control-plane
+    // doesn't export tegmentum:runtime or its constructor traps,
+    // this surfaces early — before admission consult or target
+    // execution.
     let cp_path = man.control_plane.path.as_ref().ok_or_else(|| {
         anyhow::anyhow!("control-plane has no path resolved")
     })?;
@@ -133,7 +123,6 @@ pub async fn run(manifest_path: &Path, opts: &RunOptions) -> Result<i32> {
         "manifest: control-plane {} loaded and probed",
         man.control_plane.name.as_deref().unwrap_or(&man.control_plane.digest),
     );
-    drop(cp);
 
     consult_admission(&man).await?;
 
@@ -142,6 +131,28 @@ pub async fn run(manifest_path: &Path, opts: &RunOptions) -> Result<i32> {
     let bytes = std::fs::read(&composed_target_path).with_context(|| {
         format!("reading target component {}", composed_target_path.display())
     })?;
+
+    // Try routing target execution through the loaded control-plane.
+    // The adapter's `instance.from-component` calls grant-cap per
+    // cap on its inner linker, so caps that map to concrete import
+    // registrations (wasi-p2, the host:wasmtime sub-surfaces) are
+    // satisfied. Caps that DON'T map — currently anything outside
+    // apply_named_cap's set — result in grant-cap errors, at which
+    // point we fall back to the ambient wasmtime path below. That
+    // fallback is a documented scope note, not a permanent design.
+    match control_plane::run_target(&mut cp, bytes.clone(), &effective_caps).await {
+        Ok(code) => {
+            eprintln!("manifest: target executed through control-plane");
+            return Ok(code);
+        }
+        Err(e) => {
+            eprintln!(
+                "manifest: control-plane target execution failed ({e}); \
+                 falling back to ambient wasmtime"
+            );
+        }
+    }
+    drop(cp);
 
     // Build outer engine.
     let mut config = wasmtime::Config::new();

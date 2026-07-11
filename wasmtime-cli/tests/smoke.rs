@@ -740,6 +740,56 @@ fn cli_runs_compose_consumer_with_composer_service() {
     }
 }
 
+/// Phase-20 full-swap: target execution actually routed through the
+/// loaded control-plane, not ambient wasmtime. The hello manifest's
+/// target has zero imports — adapter-wasmtime can compile,
+/// instantiate, and invoke it without any cap plumbing. Success
+/// prints `target executed through control-plane` — no fallback.
+#[test]
+fn cli_hello_manifest_executes_through_control_plane() {
+    let Some(m) = manifest_path("hello.json") else {
+        eprintln!("skipping — manifest not present");
+        return;
+    };
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent().unwrap().to_path_buf();
+    if !repo_root
+        .join("target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm")
+        .exists()
+    {
+        eprintln!("skipping — adapter-wasmtime.wasm not built");
+        return;
+    }
+    if !repo_root.join("manifests/artifacts/hello.wasm").exists() {
+        eprintln!("skipping — manifests/artifacts/hello.wasm missing");
+        return;
+    }
+
+    let out = Command::new(cli_path())
+        .arg(&m)
+        .output()
+        .expect("spawn cli");
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("control-plane adapter-wasmtime loaded and probed"),
+        "expected control-plane load-and-probe; stderr={stderr:?}"
+    );
+    assert!(
+        stderr.contains("target executed through control-plane"),
+        "expected end-to-end CP execution; stderr={stderr:?}"
+    );
+    assert!(
+        !stderr.contains("falling back to ambient"),
+        "no fallback expected; stderr={stderr:?}"
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(7),
+        "expected hello's u32=7 to propagate; stderr={stderr:?}"
+    );
+}
+
 /// Phase 20 follow-up: manifest admission consultation — happy path.
 ///
 /// Manifest declares `admission-controller` = guest-demo-admission,
