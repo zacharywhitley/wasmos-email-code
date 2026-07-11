@@ -1,5 +1,5 @@
 [workspace]
-members = ["adapter-wamr","adapter-wasmtime","compose-dynlink-adapter","controller-allow-all","guest-demo","guest-demo-actor","guest-demo-admission","guest-demo-compose-consumer","guest-demo-compose-dynlink","guest-demo-portable","guest-demo-portable-run","guest-demo-seed","guest-nested-endpoint-provider","manifest-runner","wasmtime-cli"]
+members = ["adapter-wamr","adapter-wasmtime","compose-dynlink-adapter","controller-allow-all","guest-demo","guest-demo-actor","guest-demo-admission","guest-demo-compose-consumer","guest-demo-compose-dynlink","guest-demo-portable","guest-demo-portable-run","guest-demo-seed","guest-nested-endpoint-provider","host-wamr","manifest-runner","wasmtime-cli"]
 
 [package]
 name = "wasmtime-wit-impl"

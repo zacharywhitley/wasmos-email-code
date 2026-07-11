@@ -1,0 +1,38 @@
+package host:wamr@0.1.0;
+
+/// WASI Preview 1 context for WAMR instances.
+///
+/// WAMR ships its own WASI Preview 1 implementation via
+/// `wasm-micro-runtime/core/iwasm/libraries/libc-uvwasi`. Adapters
+/// don't need to register wasi functions as native symbols
+/// individually — they attach a `wasi-ctx` to the instance and WAMR
+/// takes care of the rest.
+///
+/// WASI Preview 2 is not available on WAMR today. See
+/// `tegmentum:runtime/info` — the WAMR adapter advertises
+/// `wasi:preview1` only.
+interface wasi {
+    use types.{error};
+    use instance.{instance};
+
+    /// Configuration for the instance's WASI ctx.
+    record wasi-ctx {
+        /// argv passed to the guest via wasi_snapshot_preview1.args_*
+        args: list<string>,
+        /// Environment variables (KEY, VAL) pairs.
+        env-vars: list<tuple<string, string>>,
+        /// Host directories preopened as guest paths. Each entry is
+        /// `(host-path, guest-path)`. WAMR maps them into the
+        /// instance's WASI fd table.
+        preopens: list<tuple<string, string>>,
+    }
+
+    /// Attach a WASI ctx to `instance`. MUST be called before the
+    /// instance's `_start` or any function that touches WASI. WAMR
+    /// takes ownership of the ctx; dropping the instance releases
+    /// it.
+    attach: func(
+        instance: borrow<instance>,
+        ctx: wasi-ctx,
+    ) -> result<_, error>;
+}
