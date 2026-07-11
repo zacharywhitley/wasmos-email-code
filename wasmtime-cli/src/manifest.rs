@@ -106,23 +106,38 @@ pub enum CompositionStep {
     Plug(PlugStep),
 }
 
-/// The full manifest.
+/// The full manifest — mirrors `tegmentum:manifest/types.deployment-manifest`.
+///
+/// Three required fields (control-plane, controller, target).
+/// Everything else defaults to a safe empty/absent value.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeploymentManifest {
-    /// Human-readable name. Required.
-    pub name: String,
+    /// The component that runs the target. Exports
+    /// `tegmentum:runtime/control`. Required.
+    #[serde(rename = "control-plane")]
+    pub control_plane: ComponentRef,
+
+    /// The admission gate. Exports `tegmentum:admission/control`.
+    /// A trivial allow-all controller is a valid choice — policy
+    /// is never absent, just sometimes permissive. Required.
+    pub controller: ComponentRef,
 
     /// The component to run. Required.
-    pub entry: ComponentRef,
+    pub target: ComponentRef,
 
     // --- Optional ---
+    /// Human-readable label. Absent → runner falls back to
+    /// `target.digest` in logs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "schema-version")]
     pub schema_version: Option<String>,
 
     /// Additional components referenced by `composition` steps —
-    /// backend adapters, intermediate composers, plug/socket
-    /// inputs. Each entry maps a content digest to a filesystem
-    /// path. Not tied to a specific role.
+    /// intermediate composers, plug/socket inputs. Each entry maps
+    /// a content digest to a filesystem path. Not tied to a
+    /// specific role.
     #[serde(default)]
     pub components: Vec<ComponentRef>,
 
@@ -136,18 +151,23 @@ pub struct DeploymentManifest {
     pub caps_granted: Vec<Capability>,
 
     /// wasi:filesystem preopens. Runner MUST establish these before
-    /// instantiating the entry. Absent → `[]` → no preopens.
+    /// instantiating the target. Absent → `[]` → no preopens.
     #[serde(default)]
     pub preopens: Vec<Preopen>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "admission-controller")]
-    pub admission_controller: Option<ComponentRef>,
 
     #[serde(default)]
     pub metadata: Vec<(String, String)>,
 
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "manifest-digest")]
     pub manifest_digest: Option<String>,
+}
+
+impl DeploymentManifest {
+    /// Best-effort human-readable label — the manifest's `name` if
+    /// present, else the target's digest.
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.target.digest)
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -202,10 +222,9 @@ impl DeploymentManifest {
 }
 
 fn resolve_paths(manifest: &mut DeploymentManifest, base: &Path) {
-    resolve_component(&mut manifest.entry, base);
-    if let Some(ac) = &mut manifest.admission_controller {
-        resolve_component(ac, base);
-    }
+    resolve_component(&mut manifest.control_plane, base);
+    resolve_component(&mut manifest.controller, base);
+    resolve_component(&mut manifest.target, base);
     for c in &mut manifest.components {
         resolve_component(c, base);
     }
@@ -244,23 +263,56 @@ mod tests {
     #[test]
     fn minimal_manifest_parses() {
         let json = r#"{
-            "name": "minimal",
-            "entry": { "digest": "blake3:abc" }
+            "control-plane": { "digest": "blake3:cp" },
+            "controller":    { "digest": "blake3:ac" },
+            "target":        { "digest": "blake3:t" }
         }"#;
         let m: DeploymentManifest = serde_json::from_str(json).unwrap();
-        assert_eq!(m.name, "minimal");
-        assert_eq!(m.entry.digest, "blake3:abc");
+        assert_eq!(m.control_plane.digest, "blake3:cp");
+        assert_eq!(m.controller.digest, "blake3:ac");
+        assert_eq!(m.target.digest, "blake3:t");
+        assert!(m.name.is_none());
         assert!(m.composition.is_empty());
         assert!(m.workloads.is_empty());
         assert!(m.caps_granted.is_empty());
-        assert!(m.admission_controller.is_none());
+    }
+
+    #[test]
+    fn minimal_missing_control_plane_fails() {
+        let json = r#"{ "controller": {"digest":"blake3:ac"}, "target": {"digest":"blake3:t"} }"#;
+        assert!(serde_json::from_str::<DeploymentManifest>(json).is_err());
+    }
+
+    #[test]
+    fn minimal_missing_controller_fails() {
+        let json = r#"{ "control-plane": {"digest":"blake3:cp"}, "target": {"digest":"blake3:t"} }"#;
+        assert!(serde_json::from_str::<DeploymentManifest>(json).is_err());
+    }
+
+    #[test]
+    fn minimal_missing_target_fails() {
+        let json = r#"{ "control-plane": {"digest":"blake3:cp"}, "controller": {"digest":"blake3:ac"} }"#;
+        assert!(serde_json::from_str::<DeploymentManifest>(json).is_err());
+    }
+
+    #[test]
+    fn label_falls_back_to_target_digest() {
+        let json = r#"{
+            "control-plane": {"digest":"blake3:cp"},
+            "controller":    {"digest":"blake3:ac"},
+            "target":        {"digest":"blake3:t"}
+        }"#;
+        let m: DeploymentManifest = serde_json::from_str(json).unwrap();
+        assert_eq!(m.label(), "blake3:t");
     }
 
     #[test]
     fn full_manifest_parses() {
         let json = r#"{
+            "control-plane": { "digest": "blake3:cp" },
+            "controller":    { "digest": "blake3:ac" },
+            "target":        { "digest": "blake3:t", "name": "target" },
             "name": "full",
-            "entry": { "digest": "blake3:e", "name": "entry" },
             "schema-version": "0.1.0",
             "composition": [
                 { "plug": { "plug-digest": "blake3:p", "socket-digest": "blake3:s", "output-digest": "blake3:o" } }
@@ -272,11 +324,13 @@ mod tests {
             "metadata": [["tenant", "acme"], ["env", "prod"]]
         }"#;
         let m: DeploymentManifest = serde_json::from_str(json).unwrap();
+        assert_eq!(m.name.as_deref(), Some("full"));
         assert_eq!(m.composition.len(), 1);
         assert_eq!(m.workloads.len(), 1);
         assert_eq!(m.workloads[0].requested_caps.len(), 1);
         assert_eq!(m.caps_granted.len(), 2);
         assert_eq!(m.caps_granted[1].scope.as_deref(), Some("/data"));
         assert_eq!(m.metadata.len(), 2);
+        assert_eq!(m.label(), "full");
     }
 }

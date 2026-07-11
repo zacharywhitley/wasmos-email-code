@@ -108,20 +108,33 @@ interface types {
 
     /// A deployment.
     ///
-    /// ## Required fields (two)
-    /// - `name` — human-readable label
-    /// - `entry` — the component to run
+    /// ## Required fields (three)
+    /// - `control-plane` — the component that runs the target.
+    ///   Exports `tegmentum:runtime/control`. Today the reference
+    ///   implementation is `adapter-wasmtime.wasm`; a WAMR or
+    ///   WasmEdge adapter that exports the same interface is
+    ///   substitutable without changing the manifest shape.
+    /// - `controller` — the admission gate. Exports
+    ///   `tegmentum:admission/control`. Every workload the target
+    ///   wants to run passes through here first. Deploying a
+    ///   trivial allow-all controller is fine, but SOME controller
+    ///   is always present — policy is never absent, it's just
+    ///   sometimes permissive.
+    /// - `target` — the component to run. Handed by the runner to
+    ///   the control-plane; the control-plane instantiates it and
+    ///   invokes its entry surface (today: bare `run` export or
+    ///   `wasi:cli/run`).
     ///
     /// ## Optional fields (with defaults)
     /// | Field | Default | Meaning of default |
     /// |---|---|---|
+    /// | `name` | absent | Runner derives a label from `target.digest` |
     /// | `schema-version` | absent | Accept whatever the runner supports |
     /// | `components` | `[]` | No additional components referenceable by composition |
-    /// | `composition` | `[]` | Entry is instantiated as-is |
-    /// | `workloads` | `[]` | No workloads exposed to the entry |
+    /// | `composition` | `[]` | Target is instantiated as-is |
+    /// | `workloads` | `[]` | No workloads exposed to the target |
     /// | `caps-granted` | `[]` | Bootstrap surface only |
     /// | `preopens` | `[]` | No wasi:filesystem preopens |
-    /// | `admission-controller` | absent | Allow all requested caps (subject to `caps-granted`) |
     /// | `metadata` | `[]` | Empty deployment context |
     /// | `manifest-digest` | absent | Manifest is unsealed / in-flight |
     ///
@@ -130,24 +143,33 @@ interface types {
     /// For each workload, the runner computes the final grant set as:
     ///
     ///   final-caps = workload.requested-caps
-    ///              ∩ (admission.allow-caps  if admission-controller present else workload.requested-caps)
+    ///              ∩ controller.allow-caps
     ///              ∩ caps-granted
     ///              ∩ executor-ambient-caps
     ///
     /// Zero-cap default is deliberate — safe by default. Every added
     /// cap is explicit.
     record deployment-manifest {
-        name: string,
-        entry: component-ref,
+        /// Runtime frontend. See required-fields note above.
+        control-plane: component-ref,
+
+        /// Admission gate. See required-fields note above.
+        controller: component-ref,
+
+        /// The component to run. See required-fields note above.
+        target: component-ref,
+
+        /// Optional human-readable label. When absent the runner
+        /// prints the target's digest in logs.
+        name: option<string>,
 
         schema-version: option<string>,
 
         /// Additional components referenced by `composition` steps.
-        /// Digests declared here (with the bytes locatable via the
-        /// storage backend the codec implicitly names) become
-        /// available as plug/socket inputs to composition. Not tied
-        /// to a specific role — a backend adapter, an intermediate
-        /// composer, and a spare plug are all just components here.
+        /// Digests declared here become available as plug/socket
+        /// inputs to composition. Not tied to a specific role — a
+        /// backend adapter, an intermediate composer, and a spare
+        /// plug are all just components here.
         components: list<component-ref>,
 
         composition: list<composition-step>,
@@ -155,12 +177,11 @@ interface types {
         caps-granted: list<capability>,
 
         /// wasi:filesystem preopens the runner MUST establish before
-        /// instantiating the entry component. Empty is the safe
-        /// default; guests that need filesystem access declare their
-        /// mounts here rather than relying on operator CLI flags.
+        /// instantiating the target. Empty is the safe default;
+        /// guests that need filesystem access declare their mounts
+        /// here rather than relying on operator CLI flags.
         preopens: list<preopen>,
 
-        admission-controller: option<component-ref>,
         metadata: list<tuple<string, string>>,
         manifest-digest: option<string>,
     }

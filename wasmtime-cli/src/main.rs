@@ -636,11 +636,15 @@ async fn run_manifest(cli: &Cli, manifest_path: &std::path::Path) -> Result<()> 
     let man = DeploymentManifest::from_json_file(manifest_path)
         .with_context(|| format!("loading manifest {}", manifest_path.display()))?;
 
-    println!("manifest: {} ({})", man.name, man.entry.digest);
+    println!("manifest: {} ({})", man.label(), man.target.digest);
 
     // 1. Verify all declared component digests.
-    DeploymentManifest::verify_digest(&man.entry)
-        .with_context(|| format!("verifying entry digest"))?;
+    DeploymentManifest::verify_digest(&man.control_plane)
+        .context("verifying control-plane digest")?;
+    DeploymentManifest::verify_digest(&man.controller)
+        .context("verifying controller digest")?;
+    DeploymentManifest::verify_digest(&man.target)
+        .context("verifying target digest")?;
     for w in &man.workloads {
         // Reuse ComponentRef-shaped digest check by wrapping the workload path.
         let as_component = manifest::ComponentRef {
@@ -652,44 +656,39 @@ async fn run_manifest(cli: &Cli, manifest_path: &std::path::Path) -> Result<()> 
         DeploymentManifest::verify_digest(&as_component)
             .with_context(|| format!("verifying workload {}", w.artifact_name))?;
     }
-    if let Some(ac) = &man.admission_controller {
-        DeploymentManifest::verify_digest(ac)
-            .with_context(|| "verifying admission-controller digest")?;
-    }
 
     // 2. Composition steps.
-    //    Build a digest -> path map from entry + admission-controller
-    //    + workloads + declared components. Iterate composition steps,
-    //    invoke `wac plug` per plug-step, materialize intermediate
-    //    outputs to /tmp, verify against declared output-digest.
-    let composed_entry_path = if !man.composition.is_empty() {
+    //    Build a digest -> path map from target + control-plane +
+    //    controller + workloads + declared components. Iterate
+    //    composition steps, invoke `wac plug` per plug-step,
+    //    materialize intermediate outputs to /tmp, verify against
+    //    declared output-digest.
+    let composed_target_path = if !man.composition.is_empty() {
         execute_composition(&man)?
     } else {
-        man.entry.path.clone().ok_or_else(|| {
-            anyhow::anyhow!("entry has no path and no composition steps to produce one")
+        man.target.path.clone().ok_or_else(|| {
+            anyhow::anyhow!("target has no path and no composition steps to produce one")
         })?
     };
 
-    // 3. Admission per workload.
+    // 3. Consult the controller per workload.
     //
-    // For every workload-ref, if manifest.admission-controller is
-    // set, call it via `tegmentum:admission/control.admit` and act
-    // on the decision:
+    // The controller is required by schema. For every workload,
+    // call `tegmentum:admission/control.admit` and act on the
+    // decision:
     //   Allow(caps) → publish the workload; log the (already
     //                 intersect-with-requested) cap grant.
     //   Deny(reason) → log the deny reason VERBOSELY (executor
     //                  obligation #4), block the workload, abort
     //                  the manifest with a terse error to the caller.
     //
-    // The admission controller runs in its own throwaway store —
-    // separate from the entry component's state. See
-    // `admission::consult` docs for TOCTOU + trust-model notes.
+    // The controller runs in its own throwaway store — separate
+    // from the target component's state. See `admission::consult`
+    // docs for TOCTOU + trust-model notes.
     let mut admission_decisions: Vec<(String, Vec<manifest::Capability>)> = Vec::new();
-    if let Some(ac_ref) = &man.admission_controller {
-        manifest::DeploymentManifest::verify_digest(ac_ref)
-            .context("verifying admission-controller digest")?;
-        let ac_path = ac_ref.path.as_ref().ok_or_else(|| {
-            anyhow::anyhow!("admission-controller has no path resolved")
+    {
+        let ac_path = man.controller.path.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("controller has no path resolved")
         })?;
         for w in &man.workloads {
             let outcome = admission::consult(
@@ -724,12 +723,6 @@ async fn run_manifest(cli: &Cli, manifest_path: &std::path::Path) -> Result<()> 
                 }
             }
         }
-    } else {
-        // No admission controller — every workload's requested caps
-        // pass through, subject to the four-way intersection below.
-        for w in &man.workloads {
-            admission_decisions.push((w.artifact_name.clone(), w.requested_caps.clone()));
-        }
     }
     // admission_decisions is currently informational — per-workload
     // cap enforcement is a follow-up (would require bootstrap to key
@@ -760,11 +753,11 @@ async fn run_manifest(cli: &Cli, manifest_path: &std::path::Path) -> Result<()> 
         }
     }
 
-    // Read entry component bytes.
-    // Entry component path: either the manifest.entry.path (no
+    // Read target component bytes.
+    // Target component path: either the manifest.target.path (no
     // composition steps) or the last composition step's output.
-    let bytes = std::fs::read(&composed_entry_path).with_context(|| {
-        format!("reading entry component {}", composed_entry_path.display())
+    let bytes = std::fs::read(&composed_target_path).with_context(|| {
+        format!("reading target component {}", composed_target_path.display())
     })?;
 
     // Build outer engine.
@@ -910,10 +903,9 @@ fn execute_composition(man: &manifest::DeploymentManifest) -> Result<PathBuf> {
             paths.insert(c.digest.clone(), p.clone());
         }
     };
-    record(&man.entry);
-    if let Some(ac) = &man.admission_controller {
-        record(ac);
-    }
+    record(&man.control_plane);
+    record(&man.controller);
+    record(&man.target);
     for c in &man.components {
         record(c);
     }
@@ -925,7 +917,7 @@ fn execute_composition(man: &manifest::DeploymentManifest) -> Result<PathBuf> {
 
     let tmp_root = std::env::temp_dir().join(format!(
         "wasmtime-cli-compose-{}-{}",
-        sanitize(&man.name),
+        sanitize(man.label()),
         std::process::id()
     ));
     std::fs::create_dir_all(&tmp_root).with_context(|| {
@@ -985,15 +977,15 @@ fn execute_composition(man: &manifest::DeploymentManifest) -> Result<PathBuf> {
         }
     }
 
-    if let Some(p) = paths.get(&man.entry.digest) {
+    if let Some(p) = paths.get(&man.target.digest) {
         Ok(p.clone())
     } else if let Some(p) = last_output {
         Ok(p)
     } else {
-        man.entry
+        man.target
             .path
             .clone()
-            .ok_or_else(|| anyhow::anyhow!("no composition output and no entry path"))
+            .ok_or_else(|| anyhow::anyhow!("no composition output and no target path"))
     }
 }
 
