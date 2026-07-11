@@ -4,17 +4,21 @@ version = "0.1.0"
 edition = "2021"
 description = "Native crate implementing host:wamr on top of WAMR's Rust SDK. Native embedders link this and can then host adapter-wamr.wasm the same way wasmtime-wit-impl hosts adapter-wasmtime.wasm."
 
-# NOTE: `wamr-rust-sdk` is a real crate on crates.io that binds to
-# the WebAssembly Micro Runtime C library. It requires the WAMR
-# C source to be built at compile time (WAMR_BUILD_DIR env or
-# the SDK's build.rs). Uncomment when building against a real
-# WAMR install:
-#
-#   wamr-rust-sdk = "0.4"
-#
-# Without it, this crate compiles as skeleton only: type-correct
-# stubs whose bodies are `todo!("WAMR: …")`. That's enough to prove
-# the interface shape without pulling a C dependency into CI.
+[features]
+# Default: skeleton only. Every SDK-touching function body is
+# `todo!()`; the crate compiles anywhere Rust does without needing
+# WAMR's C sources or an off-crates.io git dependency.
+default = []
+
+# Turn on the real WAMR bodies. The dep is NOT declared here because
+# wamr-rust-sdk isn't currently on crates.io — a real integration
+# adds it as a `[dependencies] wamr-rust-sdk = { git = ".." }` line
+# under `#[cfg(feature = "wamr")]` and rebuilds. The bodies below
+# use the API shape as of wamr-rust-sdk 0.4; when the crate lands
+# on crates.io (or the git URL stabilizes), it can be moved back
+# into a proper `optional = true` dependency here.
+wamr = []
+
 [dependencies]
 wasmtime = "46.0.1"
 anyhow = "1.0"

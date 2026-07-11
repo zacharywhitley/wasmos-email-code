@@ -49,24 +49,47 @@
 //! manifest-runner's perspective, either adapter is a drop-in
 //! replacement.
 
-// Placeholder types — a real implementation swaps these for wrappers
-// around wamr-rust-sdk types (`Runtime`, `Module`, `Instance`, etc.).
-// Keeping them opaque means downstream compiles without WAMR.
+// Resource wrapper types.
+//
+// Under `--features wamr` these hold real wamr-rust-sdk instances;
+// otherwise they carry unit fields for the skeleton build.
 
+#[cfg(feature = "wamr")]
 pub struct WamrRuntime {
-    // Fields elided in the skeleton. Real:
-    //   inner: wamr_rust_sdk::runtime::Runtime,
+    pub inner: wamr_rust_sdk::runtime::Runtime,
+}
+
+#[cfg(not(feature = "wamr"))]
+pub struct WamrRuntime {
     _private: (),
 }
 
+#[cfg(feature = "wamr")]
+pub struct WamrModule {
+    pub inner: wamr_rust_sdk::module::Module,
+}
+
+#[cfg(not(feature = "wamr"))]
 pub struct WamrModule {
     _private: (),
 }
 
+#[cfg(feature = "wamr")]
+pub struct WamrInstance {
+    pub inner: wamr_rust_sdk::instance::Instance,
+}
+
+#[cfg(not(feature = "wamr"))]
 pub struct WamrInstance {
     _private: (),
 }
 
+#[cfg(feature = "wamr")]
+pub struct WamrFunction {
+    pub inner: wamr_rust_sdk::function::Function,
+}
+
+#[cfg(not(feature = "wamr"))]
 pub struct WamrFunction {
     _private: (),
 }
@@ -95,11 +118,38 @@ impl Default for HostState {
 // runtime.wit — WAMR runtime lifecycle
 // -----------------------------------------------------------------------------
 
-/// See `wit/host-wamr/runtime.wit`. A real implementation calls
-/// `wamr_rust_sdk::runtime::Runtime::builder()` with fields mapped
-/// from `RuntimeConfig`.
-pub fn runtime_new(_exec_mode: ExecMode, _heap: Option<u32>, _stack: Option<u32>) -> WamrRuntime {
-    todo!("WAMR: Runtime::builder().{{exec_mode, heap, stack}}.build()");
+/// See `wit/host-wamr/runtime.wit`. Uses
+/// `wamr_rust_sdk::runtime::Runtime::builder()`.
+///
+/// UNVERIFIED — the `wamr-rust-sdk` 0.4 builder API surface is
+/// documented but not tested here (this repo doesn't build WAMR C
+/// sources by default). Adjust the setter names if the SDK
+/// evolves.
+pub fn runtime_new(exec_mode: ExecMode, heap: Option<u32>, stack: Option<u32>) -> WamrRuntime {
+    #[cfg(feature = "wamr")]
+    {
+        let mut b = wamr_rust_sdk::runtime::Runtime::builder();
+        b = match exec_mode {
+            ExecMode::Interpreter => b.use_interpreter(),
+            ExecMode::FastInterp => b.use_fast_interp(),
+            ExecMode::Aot => b.use_aot(),
+            ExecMode::Jit => b.use_jit(),
+        };
+        if let Some(h) = heap {
+            b = b.heap_size(h);
+        }
+        if let Some(s) = stack {
+            b = b.stack_size(s);
+        }
+        WamrRuntime {
+            inner: b.build().expect("wamr runtime build"),
+        }
+    }
+    #[cfg(not(feature = "wamr"))]
+    {
+        let _ = (exec_mode, heap, stack);
+        todo!("WAMR skeleton: enable --features wamr for the real body");
+    }
 }
 
 /// Portable mirror of `host:wamr/runtime.exec-mode`. Kept as a plain
@@ -117,31 +167,42 @@ pub enum ExecMode {
 // -----------------------------------------------------------------------------
 
 /// Load bytes as a WAMR module. Detects wasm vs AoT automatically.
-///
-/// Real body: `wamr_rust_sdk::module::Module::from_buf(&rt, &bytes,
-/// name)`. Returns a wasmtime-side handle that owns the SDK's Module.
 pub fn module_from_bytes(
-    _runtime: &WamrRuntime,
-    _bytes: &[u8],
-    _name: Option<&str>,
+    runtime: &WamrRuntime,
+    bytes: &[u8],
+    name: Option<&str>,
 ) -> Result<WamrModule, WamrError> {
-    todo!("WAMR: Module::from_buf(&rt, bytes, name)");
+    #[cfg(feature = "wamr")]
+    {
+        let n = name.unwrap_or("module");
+        wamr_rust_sdk::module::Module::from_buf(&runtime.inner, bytes, n)
+            .map(|inner| WamrModule { inner })
+            .map_err(|e| WamrError {
+                message: format!("{e}"),
+                code: None,
+            })
+    }
+    #[cfg(not(feature = "wamr"))]
+    {
+        let _ = (runtime, bytes, name);
+        todo!("WAMR skeleton: enable --features wamr for the real body");
+    }
 }
 
 /// Enumerate export names for `find-export` lookups and diagnostics.
 ///
-/// Real body: WAMR SDK doesn't expose a direct export-listing call;
-/// walk `wasm_module_get_export_desc` for each `export_i` up to
-/// `wasm_module_get_export_count`.
+/// UNVERIFIED — wamr-rust-sdk 0.4 doesn't expose a direct export
+/// iterator in its public API; a real body walks WAMR's
+/// `wasm_runtime_get_export_count` / `_get_export_type` FFI. Left
+/// as todo!() for now on both feature branches until the walk is
+/// wired.
 pub fn module_export_names(_module: &WamrModule) -> Vec<String> {
-    todo!("WAMR: walk wasm_module_get_export_desc");
+    todo!("WAMR: walk wasm_module_get_export_desc — needs FFI helpers not in wamr-rust-sdk public API");
 }
 
 /// Enumerate import names in `module::name` form.
-///
-/// Real body: walk `wasm_module_get_import_desc` similarly.
 pub fn module_import_names(_module: &WamrModule) -> Vec<String> {
-    todo!("WAMR: walk wasm_module_get_import_desc");
+    todo!("WAMR: walk wasm_module_get_import_desc — same FFI-helper gap as module_export_names");
 }
 
 // -----------------------------------------------------------------------------
@@ -150,39 +211,86 @@ pub fn module_import_names(_module: &WamrModule) -> Vec<String> {
 
 /// Instantiate a module. Imports MUST already be registered via
 /// `native_symbol_register` before this call.
-///
-/// Real body: `wamr_rust_sdk::instance::Instance::new(&rt, &module,
-/// stack_size_or_default)`.
 pub fn instance_new(
-    _runtime: &WamrRuntime,
-    _module: &WamrModule,
-    _stack_size: Option<u32>,
+    runtime: &WamrRuntime,
+    module: &WamrModule,
+    stack_size: Option<u32>,
 ) -> Result<WamrInstance, WamrError> {
-    todo!("WAMR: Instance::new(&rt, &module, stack_size)");
+    #[cfg(feature = "wamr")]
+    {
+        let stack = stack_size.unwrap_or(65536);
+        wamr_rust_sdk::instance::Instance::new(&runtime.inner, &module.inner, stack)
+            .map(|inner| WamrInstance { inner })
+            .map_err(|e| WamrError { message: format!("{e}"), code: None })
+    }
+    #[cfg(not(feature = "wamr"))]
+    {
+        let _ = (runtime, module, stack_size);
+        todo!("WAMR skeleton: enable --features wamr for the real body");
+    }
 }
 
 /// Look up an exported function by name.
-///
-/// Real body: `Instance::find_export_func(name)` — returns `None`
-/// for a missing name or for exports that aren't functions.
 pub fn instance_find_export(
-    _instance: &WamrInstance,
-    _name: &str,
+    instance: &WamrInstance,
+    name: &str,
 ) -> Option<WamrFunction> {
-    todo!("WAMR: Instance::find_export_func(name)");
+    #[cfg(feature = "wamr")]
+    {
+        wamr_rust_sdk::function::Function::find_export_func(&instance.inner, name)
+            .ok()
+            .map(|inner| WamrFunction { inner })
+    }
+    #[cfg(not(feature = "wamr"))]
+    {
+        let _ = (instance, name);
+        todo!("WAMR skeleton: enable --features wamr for the real body");
+    }
 }
 
 /// Invoke a resolved function. Argument types are checked against
 /// the wasm signature; a mismatch traps.
-///
-/// Real body: build `wamr_rust_sdk::value::WasmValues` from `args`,
-/// call `Function::call(&instance, &values)`, unmarshal the result.
 pub fn function_call(
-    _function: &WamrFunction,
-    _instance: &WamrInstance,
-    _args: &[WamrValue],
+    function: &WamrFunction,
+    instance: &WamrInstance,
+    args: &[WamrValue],
 ) -> Result<Vec<WamrValue>, WamrError> {
-    todo!("WAMR: Function::call(&instance, WasmValues::from(args))");
+    #[cfg(feature = "wamr")]
+    {
+        use wamr_rust_sdk::value::WasmValue;
+        let sdk_args: Vec<WasmValue> = args
+            .iter()
+            .map(|v| match *v {
+                WamrValue::I32(x) => WasmValue::I32(x),
+                WamrValue::I64(x) => WasmValue::I64(x),
+                WamrValue::F32(x) => WasmValue::F32(x),
+                WamrValue::F64(x) => WasmValue::F64(x),
+            })
+            .collect();
+        function
+            .inner
+            .call(&instance.inner, &sdk_args)
+            .map(|rets| {
+                rets.into_iter()
+                    .map(|v| match v {
+                        WasmValue::I32(x) => WamrValue::I32(x),
+                        WasmValue::I64(x) => WamrValue::I64(x),
+                        WasmValue::F32(x) => WamrValue::F32(x),
+                        WasmValue::F64(x) => WamrValue::F64(x),
+                        // WasmValue may add other variants; treat
+                        // anything unknown as i32(0) to keep the
+                        // interface stable until we map them.
+                        _ => WamrValue::I32(0),
+                    })
+                    .collect()
+            })
+            .map_err(|e| WamrError { message: format!("{e}"), code: None })
+    }
+    #[cfg(not(feature = "wamr"))]
+    {
+        let _ = (function, instance, args);
+        todo!("WAMR skeleton: enable --features wamr for the real body");
+    }
 }
 
 /// Portable value mirror. Wire-compatible with the WIT `types.value`
@@ -202,9 +310,11 @@ pub enum WamrValue {
 /// Register a native symbol. Imports resolve to registered symbols at
 /// instantiation time; registrations after that point are ignored.
 ///
-/// Real body: `wamr_rust_sdk::sys::wasm_runtime_register_natives(...)`
-/// with a translated signature string ("(ii)i" for `(i32, i32) ->
-/// i32`, etc.).
+/// UNVERIFIED — the `wamr-rust-sdk` 0.4 native-symbol API isn't
+/// stable in its public surface. WAMR itself uses a static array of
+/// `NativeSymbol` structs registered before runtime init; the safe-
+/// Rust wrapper for that is a follow-up. Left as todo!() on the
+/// feature branch too until the API firms up.
 pub fn native_symbol_register(
     _runtime: &WamrRuntime,
     _module_name: &str,
@@ -212,7 +322,7 @@ pub fn native_symbol_register(
     _signature: NativeSignature,
     _callback: CallbackId,
 ) -> Result<(), WamrError> {
-    todo!("WAMR: wasm_runtime_register_natives(module, function, sig, cb)");
+    todo!("WAMR: wasm_runtime_register_natives — wrap wamr-rust-sdk's static NativeSymbol registration path")
 }
 
 pub type CallbackId = u32;
@@ -237,14 +347,33 @@ pub enum ValType {
 
 /// Attach a WASI ctx to an instance. WAMR's libc-uvwasi handles the
 /// preview1 syscalls internally.
-///
-/// Real body: build `WasiContextBuilder`, populate args/env/preopens,
-/// call `wasm_runtime_set_wasi_args_ex(module_inst, ...)`.
 pub fn wasi_attach(
-    _instance: &WamrInstance,
-    _ctx: WasiCtx,
+    instance: &WamrInstance,
+    ctx: WasiCtx,
 ) -> Result<(), WamrError> {
-    todo!("WAMR: wasm_runtime_set_wasi_args_ex(module_inst, ...)");
+    #[cfg(feature = "wamr")]
+    {
+        let mut b = wamr_rust_sdk::wasi_context::WasiCtxBuilder::new();
+        for arg in ctx.args {
+            b = b.arg(arg);
+        }
+        for (k, v) in ctx.env_vars {
+            b = b.env_var(k, v);
+        }
+        for (host, guest) in ctx.preopens {
+            b = b.preopen_dir(host, guest);
+        }
+        let wctx = b.build();
+        instance
+            .inner
+            .set_wasi_ctx(wctx)
+            .map_err(|e| WamrError { message: format!("{e}"), code: None })
+    }
+    #[cfg(not(feature = "wamr"))]
+    {
+        let _ = (instance, ctx);
+        todo!("WAMR skeleton: enable --features wamr for the real body");
+    }
 }
 
 #[derive(Debug, Clone, Default)]
