@@ -205,6 +205,59 @@ pub mod actor {
     });
 }
 
+/// Bindings for the `control-plane-frontend` world — a guest
+/// component that EXPORTS `tegmentum:runtime/{types,control,run}`
+/// and imports `host:wasmtime` on the host side.
+///
+/// Native embedders (e.g. `manifest-runner`) invoke
+/// `ControlPlaneFrontend::instantiate_async` and drive the target
+/// through `bindings.tegmentum_runtime_control().{runtime,component,
+/// instance}_*()` — the portable runtime frontend, not host:wasmtime
+/// directly.
+pub mod frontend {
+    wasmtime::component::bindgen!({
+        path: "wit",
+        world: "control-plane-frontend",
+        with: {
+            "host:wasmtime/config.engine-config": super::HostEngineConfig,
+            "host:wasmtime/engine.engine": super::HostEngine,
+            "host:wasmtime/store.store": super::HostStore,
+            "host:wasmtime/module.module": super::HostModule,
+            "host:wasmtime/instance.instance": super::HostInstance,
+            "host:wasmtime/refs.wasm-func": super::HostWasmFunc,
+            "host:wasmtime/refs.extern-ref": super::HostExternRef,
+            "host:wasmtime/refs.any-ref": super::HostAnyRef,
+            "host:wasmtime/instance.wasm-memory": super::HostWasmMemory,
+            "host:wasmtime/instance.wasm-table": super::HostWasmTable,
+            "host:wasmtime/instance.wasm-global": super::HostWasmGlobal,
+            "host:wasmtime/linker.linker": super::HostLinker,
+            "host:wasmtime/wasi.wasi-ctx-builder": super::HostWasiCtxBuilder,
+            "host:wasmtime/component.component": super::HostComponent,
+            "host:wasmtime/component.component-linker": super::HostComponentLinker,
+            "host:wasmtime/component.component-instance": super::HostComponentInstance,
+            "host:wasmtime/component.component-func": super::HostComponentFunc,
+            "host:wasmtime/cache.cache": super::HostCache,
+            "host:wasmtime/threads.shared-memory": super::HostSharedMemory,
+            "host:wasmtime/gc-heap.struct-type": super::HostStructType,
+            "host:wasmtime/gc-heap.struct-ref-pre": super::HostStructRefPre,
+            "host:wasmtime/gc-heap.struct-ref": super::HostStructRef,
+            "host:wasmtime/gc-heap.array-type": super::HostArrayType,
+            "host:wasmtime/gc-heap.array-ref-pre": super::HostArrayRefPre,
+            "host:wasmtime/gc-heap.array-ref": super::HostArrayRef,
+        },
+        imports: {
+            "host:wasmtime/refs": async,
+            "host:wasmtime/component": async,
+            "host:wasmtime/linker": async,
+            "host:wasmtime/instance": async,
+        },
+        // Guest exports are async so callers can `.await` runtime.new
+        // → component.from-bytes → instance.from-component →
+        // instance.invoke without blocking the tokio runtime.
+        exports: { default: async },
+    });
+}
+
 use host::wasmtime as w;
 use w::trap::{BacktraceFrame, TrapCode};
 use w::types::{Error, ValType, Mutability};

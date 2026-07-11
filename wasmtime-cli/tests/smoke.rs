@@ -572,6 +572,14 @@ fn cli_runs_portable_run_manifest() {
         stdout.contains("manifest: portable-run-demo"),
         "unexpected stdout={stdout:?} stderr={stderr:?}"
     );
+    // Control-plane load-and-probe from phase-20: the manifest's
+    // declared control-plane is loaded, instantiated, and its
+    // tegmentum:runtime/control.runtime constructor is called.
+    // Not just documentary anymore.
+    assert!(
+        stderr.contains("control-plane adapter-wasmtime loaded and probed"),
+        "expected control-plane load-and-probe line; stderr={stderr:?}"
+    );
     assert!(
         stdout.contains("run() -> s32 = 42"),
         "unexpected stdout={stdout:?} stderr={stderr:?}"

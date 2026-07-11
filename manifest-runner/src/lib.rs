@@ -19,6 +19,7 @@
 //! follow-up. See `run_manifest` docs.
 
 pub mod admission;
+pub mod control_plane;
 pub mod manifest;
 
 use anyhow::{Context, Result, bail};
@@ -106,6 +107,33 @@ pub async fn run(manifest_path: &Path, opts: &RunOptions) -> Result<i32> {
             anyhow::anyhow!("target has no path and no composition steps to produce one")
         })?
     };
+
+    // Load + probe the control-plane. This is the "de-leak" step —
+    // the manifest DECLARED a control-plane; the runner now
+    // actually loads it, instantiates it in wasmtime, and calls
+    // `tegmentum:runtime/control.runtime.new` to prove the
+    // interface is reachable. If the declared control-plane doesn't
+    // export tegmentum:runtime, or its constructor traps, this is
+    // where it surfaces — early, before target execution.
+    //
+    // What this does NOT yet do: route target execution through
+    // the probed control-plane. See `control_plane.rs` module docs
+    // for why (adapter-wasmtime's `instance.from-component` uses a
+    // fresh linker with no imports registered, so targets with any
+    // imports can't yet be instantiated through it). Target
+    // execution continues via the ambient wasmtime path below.
+    let cp_path = man.control_plane.path.as_ref().ok_or_else(|| {
+        anyhow::anyhow!("control-plane has no path resolved")
+    })?;
+    let mut cp = control_plane::load(cp_path).await
+        .context("loading control-plane")?;
+    control_plane::probe(&mut cp).await
+        .context("probing control-plane's tegmentum:runtime/control")?;
+    eprintln!(
+        "manifest: control-plane {} loaded and probed",
+        man.control_plane.name.as_deref().unwrap_or(&man.control_plane.digest),
+    );
+    drop(cp);
 
     consult_admission(&man).await?;
 
