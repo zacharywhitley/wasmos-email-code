@@ -202,35 +202,49 @@ async fn main() -> Result<()> {
             .into_owned()
     };
 
-    // Zero-config scaffolding: a bare `.wasm` binary that isn't
-    // being probed via --list-exports / --actor is treated as a
-    // target. The CLI synthesizes a minimal `deployment-manifest`
-    // with default control-plane + controller components (adapter-
-    // wasmtime.wasm + controller-allow-all.wasm) and hands it to
-    // the runner. No JSON author required.
+    // Zero-config paths: seed → auto-scaffold → direct.
     //
-    // Skipped when: --list-exports, --actor, --no-scaffold, or when
-    // the input is WAT (the path won't match the parsed-bytes digest
-    // for verify_digest — WAT keeps the older direct-.wasm mode).
+    // 1. Seed mode. If the input is a wasm binary that exports
+    //    `tegmentum:manifest/seed@0.1.0.describe`, treat it as a
+    //    programmatic manifest source: instantiate the seed, call
+    //    describe(), deserialize the returned JSON, run the
+    //    resulting manifest. The seed specifies the entire runtime
+    //    surface — control-plane, controller, target, caps,
+    //    workloads.
+    //
+    // 2. Auto-scaffold. If the input is a bare wasm binary (not a
+    //    seed), synthesize a minimal manifest with default control-
+    //    plane + controller and the input as the target. Same
+    //    executor path.
+    //
+    // 3. Direct mode. `--list-exports`, `--actor`, `--no-scaffold`,
+    //    or WAT input falls through to the code below (unchanged).
     let is_bare_wasm = is_wasm_binary(&bytes) && !raw_was_wat(&cli.component);
     let skip_scaffold =
         cli.list_exports || cli.actor || cli.no_scaffold;
     if is_bare_wasm && !skip_scaffold {
-        if let Some(mut man) = synthesize_bare_wasm_manifest(&cli.component, &bytes)? {
-            // Pre-populate the synthesized manifest with caps the
-            // operator asked for via `--cap`. Otherwise the
-            // intersection at run_manifest time (`opts.cap ∩
-            // manifest.caps-granted`) is empty and the target runs
-            // with nothing.
+        // (1) Seed mode.
+        if manifest_runner::seed::is_seed(&bytes) {
+            let mut man = manifest_runner::seed::describe(&cli.component).await
+                .context("describing seed manifest")?;
             for name in &cli.cap {
                 man.caps_granted.push(manifest_runner::Capability {
                     name: name.clone(),
                     scope: None,
                 });
             }
-            // `--full-trust` on scaffolded runs implies the same
-            // wide grant as on other manifest runs — the runner
-            // reads opts.full_trust and adds every cap it knows.
+            let opts = cli.to_run_options();
+            let code = manifest_runner::run_manifest(&man, &opts).await?;
+            std::process::exit(code);
+        }
+        // (2) Auto-scaffold.
+        if let Some(mut man) = synthesize_bare_wasm_manifest(&cli.component, &bytes)? {
+            for name in &cli.cap {
+                man.caps_granted.push(manifest_runner::Capability {
+                    name: name.clone(),
+                    scope: None,
+                });
+            }
             let opts = cli.to_run_options();
             let code = manifest_runner::run_manifest(&man, &opts).await?;
             std::process::exit(code);

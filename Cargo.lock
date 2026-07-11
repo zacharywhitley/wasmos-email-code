@@ -886,6 +886,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest-demo-seed"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen-rt",
+]
+
+[[package]]
 name = "guest-nested-endpoint-provider"
 version = "0.1.0"
 dependencies = [

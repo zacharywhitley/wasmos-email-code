@@ -1,0 +1,51 @@
+package tegmentum:manifest@0.1.0;
+
+/// A "seed" — a wasm component that programmatically specifies its
+/// own runtime scaffolding by returning a JSON-encoded
+/// deployment-manifest.
+///
+/// The pragmatic counterpart of `source.wit`. Where `source.describe`
+/// returns the typed `deployment-manifest` record — which requires
+/// full type-marshaling across the component boundary — a seed
+/// returns JSON bytes. Any language that can serialize JSON can
+/// implement this without generating bindings for the whole record
+/// hierarchy.
+///
+/// ## The user story
+///
+/// A developer writes `myapp.wasm` — a small Rust (or Python, or any
+/// language) component that exports `describe`. The describe body
+/// constructs a `DeploymentManifest` (via serde / any JSON builder)
+/// and returns its serialized bytes. Pass `myapp.wasm` to the CLI:
+///
+///     wasmtime-cli myapp.wasm
+///
+/// The CLI detects the `seed` export, instantiates the component,
+/// calls describe(), deserializes the JSON, and runs the manifest.
+/// No JSON file on disk, no operator configuration. The seed itself
+/// says what the runtime looks like.
+///
+/// ## Distinct from source.wit
+///
+/// - `source.describe` returns the typed record. Best for hosts that
+///   want strong typing and can afford record-marshaling glue.
+/// - `seed.describe` returns JSON bytes. Best for a
+///   language-agnostic "any component that can serialize JSON is a
+///   seed" contract. Simpler to implement across languages.
+///
+/// Both are valid `sources` in the abstract sense. Neither is a
+/// codec — both PRODUCE a manifest at call time; they don't
+/// encode/decode.
+interface seed {
+    /// Return the deployment-manifest as JSON bytes.
+    ///
+    /// The runner deserializes with the same JSON parser it uses
+    /// for a manifest file on disk, so the shape is exactly the
+    /// `tegmentum:manifest/types.deployment-manifest` record.
+    describe: func() -> result<list<u8>, string>;
+}
+
+/// The world a seed component implements. One export, one function.
+world manifest-seed {
+    export seed;
+}
