@@ -17,6 +17,264 @@ pub mod tegmentum {
             static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
         }
     }
+    pub mod manifest {
+        /// Record types describing a deployment. Storage-format-agnostic —
+        /// JSON on disk is one implementation; CBOR / TOML / registry-fetched
+        /// bundles are others. The runner takes the abstract shape and
+        /// executes it regardless of where it came from.
+        ///
+        /// Design principle: **sensible defaults over required decisions.**
+        /// One field is required (`entry`). Everything else has a documented
+        /// default that means "unopinionated / safe." A developer running an
+        /// existing component types six lines of JSON and it works.
+        ///
+        /// ## Language bindings
+        ///
+        /// This WIT is designed to bind cleanly across languages via
+        /// wit-bindgen. Consumers work in their preferred language (Rust,
+        /// Python via sapera, TypeScript, Go, ...) and see language-native
+        /// APIs. The Python case is a first-class target — most application
+        /// developers should never see a `wac plug` command or write a WIT
+        /// import by hand.
+        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+        pub mod types {
+            #[used]
+            #[doc(hidden)]
+            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
+            use super::super::super::_rt;
+            pub type Capability = super::super::super::tegmentum::runtime::types::Capability;
+            /// A content-addressed component artifact.
+            #[derive(Clone)]
+            pub struct ComponentRef {
+                /// Content digest — `"<algo>:<hex>"`. Typically
+                /// `"blake3:..."`. The runner verifies the referenced bytes
+                /// against this before use.
+                pub digest: _rt::String,
+                /// Optional human-readable label. Used in logs and audit; the
+                /// runner never dispatches on it.
+                pub name: Option<_rt::String>,
+                /// Optional informational note about what interface this
+                /// component satisfies — `"tegmentum:runtime/control"`,
+                /// `"host:wasmtime + host:bootstrap sockets"`, etc. Purely
+                /// documentary; the runner ignores it.
+                pub satisfies: Option<_rt::String>,
+            }
+            impl ::core::fmt::Debug for ComponentRef {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("ComponentRef")
+                        .field("digest", &self.digest)
+                        .field("name", &self.name)
+                        .field("satisfies", &self.satisfies)
+                        .finish()
+                }
+            }
+            /// A workload artifact — content-addressed like `component-ref`,
+            /// plus the bootstrap-artifact name and its requested caps.
+            #[derive(Clone)]
+            pub struct WorkloadRef {
+                /// Content digest.
+                pub digest: _rt::String,
+                /// Name the runtime layer uses to fetch this via
+                /// `host:bootstrap.get-artifact(name)`. Convention: match the
+                /// name the workload declares in its own documentation.
+                pub artifact_name: _rt::String,
+                /// Caps this workload requests. The admission controller (if
+                /// present) and the executor narrow to the final grant set.
+                ///
+                /// Default: `[]` — workload requests nothing beyond the
+                /// runtime's ambient surface.
+                pub requested_caps: _rt::Vec<Capability>,
+            }
+            impl ::core::fmt::Debug for WorkloadRef {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("WorkloadRef")
+                        .field("digest", &self.digest)
+                        .field("artifact-name", &self.artifact_name)
+                        .field("requested-caps", &self.requested_caps)
+                        .finish()
+                }
+            }
+            /// A wasi:filesystem preopened directory. Maps a host filesystem
+            /// path to the guest path the wasi:filesystem preopens list
+            /// exposes.
+            ///
+            /// Emit / blob-store style guests (composers, caches, artifact
+            /// pipelines) expect specific well-known preopens — the
+            /// compose orchestrator, for instance, wants `/blobs` for its
+            /// content-addressed store and `/emit-cache` for cached
+            /// composition results.
+            ///
+            /// The runner is responsible for creating the host directory if
+            /// it doesn't exist (or refusing to run — implementation choice
+            /// depending on operator policy).
+            #[derive(Clone)]
+            pub struct Preopen {
+                /// Host filesystem path. Absolute; relative paths are
+                /// resolved against the manifest file's directory when a
+                /// codec reads bytes from disk.
+                pub host_path: _rt::String,
+                /// Guest path the wasi:filesystem/preopens list surfaces.
+                /// Convention: absolute, unix-style, e.g. `/blobs`.
+                pub guest_path: _rt::String,
+            }
+            impl ::core::fmt::Debug for Preopen {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("Preopen")
+                        .field("host-path", &self.host_path)
+                        .field("guest-path", &self.guest_path)
+                        .finish()
+                }
+            }
+            /// One composition step. `wac plug PLUG.wasm into SOCKET.wasm ->
+            /// OUTPUT.wasm` in wac terminology.
+            #[derive(Clone)]
+            pub struct PlugStep {
+                /// Digest of the "plug" component providing exports.
+                pub plug_digest: _rt::String,
+                /// Digest of the "socket" component whose imports get
+                /// satisfied.
+                pub socket_digest: _rt::String,
+                /// Digest of the resulting composed component. Deterministic
+                /// under `wac plug`; the runner verifies its output byte-for-
+                /// byte against this.
+                pub output_digest: _rt::String,
+            }
+            impl ::core::fmt::Debug for PlugStep {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("PlugStep")
+                        .field("plug-digest", &self.plug_digest)
+                        .field("socket-digest", &self.socket_digest)
+                        .field("output-digest", &self.output_digest)
+                        .finish()
+                }
+            }
+            /// Composition step variant. `plug` is the only shape today; the
+            /// variant leaves room for `compose` (multi-input),
+            /// `transform` (source rewrites), and future ops without a
+            /// breaking schema change.
+            #[derive(Clone)]
+            pub enum CompositionStep {
+                Plug(PlugStep),
+            }
+            impl ::core::fmt::Debug for CompositionStep {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    match self {
+                        CompositionStep::Plug(e) => {
+                            f.debug_tuple("CompositionStep::Plug").field(e).finish()
+                        }
+                    }
+                }
+            }
+            /// A deployment.
+            ///
+            /// ## Required fields (three)
+            /// - `control-plane` — the component that runs the target.
+            ///   Exports `tegmentum:runtime/control`. Today the reference
+            ///   implementation is `adapter-wasmtime.wasm`; a WAMR or
+            ///   WasmEdge adapter that exports the same interface is
+            ///   substitutable without changing the manifest shape.
+            /// - `controller` — the admission gate. Exports
+            ///   `tegmentum:admission/control`. Every workload the target
+            ///   wants to run passes through here first. Deploying a
+            ///   trivial allow-all controller is fine, but SOME controller
+            ///   is always present — policy is never absent, it's just
+            ///   sometimes permissive.
+            /// - `target` — the component to run. Handed by the runner to
+            ///   the control-plane; the control-plane instantiates it and
+            ///   invokes its entry surface (today: bare `run` export or
+            ///   `wasi:cli/run`).
+            ///
+            /// ## Optional fields (with defaults)
+            /// | Field | Default | Meaning of default |
+            /// |---|---|---|
+            /// | `name` | absent | Runner derives a label from `target.digest` |
+            /// | `schema-version` | absent | Accept whatever the runner supports |
+            /// | `components` | `[]` | No additional components referenceable by composition |
+            /// | `composition` | `[]` | Target is instantiated as-is |
+            /// | `workloads` | `[]` | No workloads exposed to the target |
+            /// | `caps-granted` | `[]` | Bootstrap surface only |
+            /// | `preopens` | `[]` | No wasi:filesystem preopens |
+            /// | `metadata` | `[]` | Empty deployment context |
+            /// | `manifest-digest` | absent | Manifest is unsealed / in-flight |
+            ///
+            /// ## Cap grant flow
+            ///
+            /// For each workload, the runner computes the final grant set as:
+            ///
+            ///   final-caps = workload.requested-caps
+            ///              ∩ controller.allow-caps
+            ///              ∩ caps-granted
+            ///              ∩ executor-ambient-caps
+            ///
+            /// Zero-cap default is deliberate — safe by default. Every added
+            /// cap is explicit.
+            #[derive(Clone)]
+            pub struct DeploymentManifest {
+                /// Runtime frontend. See required-fields note above.
+                pub control_plane: ComponentRef,
+                /// Admission gate. See required-fields note above.
+                pub controller: ComponentRef,
+                /// The component to run. See required-fields note above.
+                pub target: ComponentRef,
+                /// Optional human-readable label. When absent the runner
+                /// prints the target's digest in logs.
+                pub name: Option<_rt::String>,
+                pub schema_version: Option<_rt::String>,
+                /// Additional components referenced by `composition` steps.
+                /// Digests declared here become available as plug/socket
+                /// inputs to composition. Not tied to a specific role — a
+                /// backend adapter, an intermediate composer, and a spare
+                /// plug are all just components here.
+                pub components: _rt::Vec<ComponentRef>,
+                pub composition: _rt::Vec<CompositionStep>,
+                pub workloads: _rt::Vec<WorkloadRef>,
+                pub caps_granted: _rt::Vec<Capability>,
+                /// wasi:filesystem preopens the runner MUST establish before
+                /// instantiating the target. Empty is the safe default;
+                /// guests that need filesystem access declare their mounts
+                /// here rather than relying on operator CLI flags.
+                pub preopens: _rt::Vec<Preopen>,
+                pub metadata: _rt::Vec<(_rt::String, _rt::String)>,
+                pub manifest_digest: Option<_rt::String>,
+            }
+            impl ::core::fmt::Debug for DeploymentManifest {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("DeploymentManifest")
+                        .field("control-plane", &self.control_plane)
+                        .field("controller", &self.controller)
+                        .field("target", &self.target)
+                        .field("name", &self.name)
+                        .field("schema-version", &self.schema_version)
+                        .field("components", &self.components)
+                        .field("composition", &self.composition)
+                        .field("workloads", &self.workloads)
+                        .field("caps-granted", &self.caps_granted)
+                        .field("preopens", &self.preopens)
+                        .field("metadata", &self.metadata)
+                        .field("manifest-digest", &self.manifest_digest)
+                        .finish()
+                }
+            }
+        }
+    }
     pub mod runtime {
         /// Portable value / capability / error types for the tegmentum runtime
         /// API. Deliberately runtime-agnostic — nothing here leaks wasmtime,
@@ -128,47 +386,39 @@ pub mod exports {
     pub mod tegmentum {
         pub mod manifest {
             /// A "seed" — a wasm component that programmatically specifies its
-            /// own runtime scaffolding by returning a JSON-encoded
-            /// deployment-manifest.
-            ///
-            /// The pragmatic counterpart of `source.wit`. Where `source.describe`
-            /// returns the typed `deployment-manifest` record — which requires
-            /// full type-marshaling across the component boundary — a seed
-            /// returns JSON bytes. Any language that can serialize JSON can
-            /// implement this without generating bindings for the whole record
-            /// hierarchy.
+            /// own runtime scaffolding by returning a `deployment-manifest`
+            /// record.
             ///
             /// ## The user story
             ///
-            /// A developer writes `myapp.wasm` — a small Rust (or Python, or any
-            /// language) component that exports `describe`. The describe body
-            /// constructs a `DeploymentManifest` (via serde / any JSON builder)
-            /// and returns its serialized bytes. Pass `myapp.wasm` to the CLI:
+            /// A developer writes `myapp.wasm` — a small component (Rust,
+            /// Python via sapera, any language with wit-bindgen support) that
+            /// exports `describe`. The describe body constructs a
+            /// `deployment-manifest` value and returns it. Pass `myapp.wasm`
+            /// to the CLI:
             ///
             ///     wasmtime-cli myapp.wasm
             ///
             /// The CLI detects the `seed` export, instantiates the component,
-            /// calls describe(), deserializes the JSON, and runs the manifest.
-            /// No JSON file on disk, no operator configuration. The seed itself
-            /// says what the runtime looks like.
+            /// calls describe(), and runs the returned manifest. No JSON file
+            /// on disk, no operator configuration. The seed itself says what
+            /// the runtime looks like.
             ///
-            /// ## Distinct from source.wit
+            /// ## Serialization is an implementation detail
             ///
-            /// - `source.describe` returns the typed record. Best for hosts that
-            ///   want strong typing and can afford record-marshaling glue.
-            /// - `seed.describe` returns JSON bytes. Best for a
-            ///   language-agnostic "any component that can serialize JSON is a
-            ///   seed" contract. Simpler to implement across languages.
-            ///
-            /// Both are valid `sources` in the abstract sense. Neither is a
-            /// codec — both PRODUCE a manifest at call time; they don't
-            /// encode/decode.
+            /// The interface returns the TYPED record — the WIT contract.
+            /// How a particular seed produces that value internally is its own
+            /// affair: a Rust seed might build the fields directly; a Python
+            /// seed might parse a config file at describe() time; a
+            /// registry-backed seed might fetch and validate. None of those
+            /// choices leak into the interface.
             #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
             pub mod seed {
                 #[used]
                 #[doc(hidden)]
                 static __FORCE_SECTION_REF: fn() = super::super::super::super::__link_custom_section_describing_imports;
                 use super::super::super::super::_rt;
+                pub type DeploymentManifest = super::super::super::super::tegmentum::manifest::types::DeploymentManifest;
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
                 pub unsafe fn _export_describe_cabi<T: Guest>() -> *mut u8 {
@@ -178,29 +428,698 @@ pub mod exports {
                     match result0 {
                         Ok(e) => {
                             *ptr1.add(0).cast::<u8>() = (0i32) as u8;
-                            let vec2 = (e).into_boxed_slice();
-                            let ptr2 = vec2.as_ptr().cast::<u8>();
-                            let len2 = vec2.len();
-                            ::core::mem::forget(vec2);
+                            let super::super::super::super::tegmentum::manifest::types::DeploymentManifest {
+                                control_plane: control_plane2,
+                                controller: controller2,
+                                target: target2,
+                                name: name2,
+                                schema_version: schema_version2,
+                                components: components2,
+                                composition: composition2,
+                                workloads: workloads2,
+                                caps_granted: caps_granted2,
+                                preopens: preopens2,
+                                metadata: metadata2,
+                                manifest_digest: manifest_digest2,
+                            } = e;
+                            let super::super::super::super::tegmentum::manifest::types::ComponentRef {
+                                digest: digest3,
+                                name: name3,
+                                satisfies: satisfies3,
+                            } = control_plane2;
+                            let vec4 = (digest3.into_bytes()).into_boxed_slice();
+                            let ptr4 = vec4.as_ptr().cast::<u8>();
+                            let len4 = vec4.len();
+                            ::core::mem::forget(vec4);
                             *ptr1
                                 .add(2 * ::core::mem::size_of::<*const u8>())
-                                .cast::<usize>() = len2;
+                                .cast::<usize>() = len4;
                             *ptr1
                                 .add(::core::mem::size_of::<*const u8>())
-                                .cast::<*mut u8>() = ptr2.cast_mut();
+                                .cast::<*mut u8>() = ptr4.cast_mut();
+                            match name3 {
+                                Some(e) => {
+                                    *ptr1
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec5 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr5 = vec5.as_ptr().cast::<u8>();
+                                    let len5 = vec5.len();
+                                    ::core::mem::forget(vec5);
+                                    *ptr1
+                                        .add(5 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len5;
+                                    *ptr1
+                                        .add(4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr5.cast_mut();
+                                }
+                                None => {
+                                    *ptr1
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            match satisfies3 {
+                                Some(e) => {
+                                    *ptr1
+                                        .add(6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec6 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr6 = vec6.as_ptr().cast::<u8>();
+                                    let len6 = vec6.len();
+                                    ::core::mem::forget(vec6);
+                                    *ptr1
+                                        .add(8 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len6;
+                                    *ptr1
+                                        .add(7 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr6.cast_mut();
+                                }
+                                None => {
+                                    *ptr1
+                                        .add(6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            let super::super::super::super::tegmentum::manifest::types::ComponentRef {
+                                digest: digest7,
+                                name: name7,
+                                satisfies: satisfies7,
+                            } = controller2;
+                            let vec8 = (digest7.into_bytes()).into_boxed_slice();
+                            let ptr8 = vec8.as_ptr().cast::<u8>();
+                            let len8 = vec8.len();
+                            ::core::mem::forget(vec8);
+                            *ptr1
+                                .add(10 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len8;
+                            *ptr1
+                                .add(9 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr8.cast_mut();
+                            match name7 {
+                                Some(e) => {
+                                    *ptr1
+                                        .add(11 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec9 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr9 = vec9.as_ptr().cast::<u8>();
+                                    let len9 = vec9.len();
+                                    ::core::mem::forget(vec9);
+                                    *ptr1
+                                        .add(13 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len9;
+                                    *ptr1
+                                        .add(12 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr9.cast_mut();
+                                }
+                                None => {
+                                    *ptr1
+                                        .add(11 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            match satisfies7 {
+                                Some(e) => {
+                                    *ptr1
+                                        .add(14 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec10 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr10 = vec10.as_ptr().cast::<u8>();
+                                    let len10 = vec10.len();
+                                    ::core::mem::forget(vec10);
+                                    *ptr1
+                                        .add(16 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len10;
+                                    *ptr1
+                                        .add(15 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr10.cast_mut();
+                                }
+                                None => {
+                                    *ptr1
+                                        .add(14 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            let super::super::super::super::tegmentum::manifest::types::ComponentRef {
+                                digest: digest11,
+                                name: name11,
+                                satisfies: satisfies11,
+                            } = target2;
+                            let vec12 = (digest11.into_bytes()).into_boxed_slice();
+                            let ptr12 = vec12.as_ptr().cast::<u8>();
+                            let len12 = vec12.len();
+                            ::core::mem::forget(vec12);
+                            *ptr1
+                                .add(18 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len12;
+                            *ptr1
+                                .add(17 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr12.cast_mut();
+                            match name11 {
+                                Some(e) => {
+                                    *ptr1
+                                        .add(19 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec13 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr13 = vec13.as_ptr().cast::<u8>();
+                                    let len13 = vec13.len();
+                                    ::core::mem::forget(vec13);
+                                    *ptr1
+                                        .add(21 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len13;
+                                    *ptr1
+                                        .add(20 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr13.cast_mut();
+                                }
+                                None => {
+                                    *ptr1
+                                        .add(19 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            match satisfies11 {
+                                Some(e) => {
+                                    *ptr1
+                                        .add(22 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec14 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr14 = vec14.as_ptr().cast::<u8>();
+                                    let len14 = vec14.len();
+                                    ::core::mem::forget(vec14);
+                                    *ptr1
+                                        .add(24 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len14;
+                                    *ptr1
+                                        .add(23 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr14.cast_mut();
+                                }
+                                None => {
+                                    *ptr1
+                                        .add(22 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            match name2 {
+                                Some(e) => {
+                                    *ptr1
+                                        .add(25 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec15 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr15 = vec15.as_ptr().cast::<u8>();
+                                    let len15 = vec15.len();
+                                    ::core::mem::forget(vec15);
+                                    *ptr1
+                                        .add(27 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len15;
+                                    *ptr1
+                                        .add(26 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr15.cast_mut();
+                                }
+                                None => {
+                                    *ptr1
+                                        .add(25 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            match schema_version2 {
+                                Some(e) => {
+                                    *ptr1
+                                        .add(28 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec16 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr16 = vec16.as_ptr().cast::<u8>();
+                                    let len16 = vec16.len();
+                                    ::core::mem::forget(vec16);
+                                    *ptr1
+                                        .add(30 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len16;
+                                    *ptr1
+                                        .add(29 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr16.cast_mut();
+                                }
+                                None => {
+                                    *ptr1
+                                        .add(28 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            let vec21 = components2;
+                            let len21 = vec21.len();
+                            let layout21 = _rt::alloc::Layout::from_size_align_unchecked(
+                                vec21.len() * (8 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                            let result21 = if layout21.size() != 0 {
+                                let ptr = _rt::alloc::alloc(layout21).cast::<u8>();
+                                if ptr.is_null() {
+                                    _rt::alloc::handle_alloc_error(layout21);
+                                }
+                                ptr
+                            } else {
+                                ::core::ptr::null_mut()
+                            };
+                            for (i, e) in vec21.into_iter().enumerate() {
+                                let base = result21
+                                    .add(i * (8 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let super::super::super::super::tegmentum::manifest::types::ComponentRef {
+                                        digest: digest17,
+                                        name: name17,
+                                        satisfies: satisfies17,
+                                    } = e;
+                                    let vec18 = (digest17.into_bytes()).into_boxed_slice();
+                                    let ptr18 = vec18.as_ptr().cast::<u8>();
+                                    let len18 = vec18.len();
+                                    ::core::mem::forget(vec18);
+                                    *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len18;
+                                    *base.add(0).cast::<*mut u8>() = ptr18.cast_mut();
+                                    match name17 {
+                                        Some(e) => {
+                                            *base
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (1i32) as u8;
+                                            let vec19 = (e.into_bytes()).into_boxed_slice();
+                                            let ptr19 = vec19.as_ptr().cast::<u8>();
+                                            let len19 = vec19.len();
+                                            ::core::mem::forget(vec19);
+                                            *base
+                                                .add(4 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>() = len19;
+                                            *base
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>() = ptr19.cast_mut();
+                                        }
+                                        None => {
+                                            *base
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (0i32) as u8;
+                                        }
+                                    };
+                                    match satisfies17 {
+                                        Some(e) => {
+                                            *base
+                                                .add(5 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (1i32) as u8;
+                                            let vec20 = (e.into_bytes()).into_boxed_slice();
+                                            let ptr20 = vec20.as_ptr().cast::<u8>();
+                                            let len20 = vec20.len();
+                                            ::core::mem::forget(vec20);
+                                            *base
+                                                .add(7 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>() = len20;
+                                            *base
+                                                .add(6 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>() = ptr20.cast_mut();
+                                        }
+                                        None => {
+                                            *base
+                                                .add(5 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (0i32) as u8;
+                                        }
+                                    };
+                                }
+                            }
+                            *ptr1
+                                .add(32 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len21;
+                            *ptr1
+                                .add(31 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = result21;
+                            let vec27 = composition2;
+                            let len27 = vec27.len();
+                            let layout27 = _rt::alloc::Layout::from_size_align_unchecked(
+                                vec27.len() * (7 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                            let result27 = if layout27.size() != 0 {
+                                let ptr = _rt::alloc::alloc(layout27).cast::<u8>();
+                                if ptr.is_null() {
+                                    _rt::alloc::handle_alloc_error(layout27);
+                                }
+                                ptr
+                            } else {
+                                ::core::ptr::null_mut()
+                            };
+                            for (i, e) in vec27.into_iter().enumerate() {
+                                let base = result27
+                                    .add(i * (7 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    use super::super::super::super::tegmentum::manifest::types::CompositionStep as V26;
+                                    match e {
+                                        V26::Plug(e) => {
+                                            *base.add(0).cast::<u8>() = (0i32) as u8;
+                                            let super::super::super::super::tegmentum::manifest::types::PlugStep {
+                                                plug_digest: plug_digest22,
+                                                socket_digest: socket_digest22,
+                                                output_digest: output_digest22,
+                                            } = e;
+                                            let vec23 = (plug_digest22.into_bytes()).into_boxed_slice();
+                                            let ptr23 = vec23.as_ptr().cast::<u8>();
+                                            let len23 = vec23.len();
+                                            ::core::mem::forget(vec23);
+                                            *base
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>() = len23;
+                                            *base
+                                                .add(::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>() = ptr23.cast_mut();
+                                            let vec24 = (socket_digest22.into_bytes())
+                                                .into_boxed_slice();
+                                            let ptr24 = vec24.as_ptr().cast::<u8>();
+                                            let len24 = vec24.len();
+                                            ::core::mem::forget(vec24);
+                                            *base
+                                                .add(4 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>() = len24;
+                                            *base
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>() = ptr24.cast_mut();
+                                            let vec25 = (output_digest22.into_bytes())
+                                                .into_boxed_slice();
+                                            let ptr25 = vec25.as_ptr().cast::<u8>();
+                                            let len25 = vec25.len();
+                                            ::core::mem::forget(vec25);
+                                            *base
+                                                .add(6 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>() = len25;
+                                            *base
+                                                .add(5 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>() = ptr25.cast_mut();
+                                        }
+                                    }
+                                }
+                            }
+                            *ptr1
+                                .add(34 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len27;
+                            *ptr1
+                                .add(33 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = result27;
+                            let vec35 = workloads2;
+                            let len35 = vec35.len();
+                            let layout35 = _rt::alloc::Layout::from_size_align_unchecked(
+                                vec35.len() * (6 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                            let result35 = if layout35.size() != 0 {
+                                let ptr = _rt::alloc::alloc(layout35).cast::<u8>();
+                                if ptr.is_null() {
+                                    _rt::alloc::handle_alloc_error(layout35);
+                                }
+                                ptr
+                            } else {
+                                ::core::ptr::null_mut()
+                            };
+                            for (i, e) in vec35.into_iter().enumerate() {
+                                let base = result35
+                                    .add(i * (6 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let super::super::super::super::tegmentum::manifest::types::WorkloadRef {
+                                        digest: digest28,
+                                        artifact_name: artifact_name28,
+                                        requested_caps: requested_caps28,
+                                    } = e;
+                                    let vec29 = (digest28.into_bytes()).into_boxed_slice();
+                                    let ptr29 = vec29.as_ptr().cast::<u8>();
+                                    let len29 = vec29.len();
+                                    ::core::mem::forget(vec29);
+                                    *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len29;
+                                    *base.add(0).cast::<*mut u8>() = ptr29.cast_mut();
+                                    let vec30 = (artifact_name28.into_bytes())
+                                        .into_boxed_slice();
+                                    let ptr30 = vec30.as_ptr().cast::<u8>();
+                                    let len30 = vec30.len();
+                                    ::core::mem::forget(vec30);
+                                    *base
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len30;
+                                    *base
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr30.cast_mut();
+                                    let vec34 = requested_caps28;
+                                    let len34 = vec34.len();
+                                    let layout34 = _rt::alloc::Layout::from_size_align_unchecked(
+                                        vec34.len() * (5 * ::core::mem::size_of::<*const u8>()),
+                                        ::core::mem::size_of::<*const u8>(),
+                                    );
+                                    let result34 = if layout34.size() != 0 {
+                                        let ptr = _rt::alloc::alloc(layout34).cast::<u8>();
+                                        if ptr.is_null() {
+                                            _rt::alloc::handle_alloc_error(layout34);
+                                        }
+                                        ptr
+                                    } else {
+                                        ::core::ptr::null_mut()
+                                    };
+                                    for (i, e) in vec34.into_iter().enumerate() {
+                                        let base = result34
+                                            .add(i * (5 * ::core::mem::size_of::<*const u8>()));
+                                        {
+                                            let super::super::super::super::tegmentum::runtime::types::Capability {
+                                                name: name31,
+                                                scope: scope31,
+                                            } = e;
+                                            let vec32 = (name31.into_bytes()).into_boxed_slice();
+                                            let ptr32 = vec32.as_ptr().cast::<u8>();
+                                            let len32 = vec32.len();
+                                            ::core::mem::forget(vec32);
+                                            *base
+                                                .add(::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>() = len32;
+                                            *base.add(0).cast::<*mut u8>() = ptr32.cast_mut();
+                                            match scope31 {
+                                                Some(e) => {
+                                                    *base
+                                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<u8>() = (1i32) as u8;
+                                                    let vec33 = (e.into_bytes()).into_boxed_slice();
+                                                    let ptr33 = vec33.as_ptr().cast::<u8>();
+                                                    let len33 = vec33.len();
+                                                    ::core::mem::forget(vec33);
+                                                    *base
+                                                        .add(4 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<usize>() = len33;
+                                                    *base
+                                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<*mut u8>() = ptr33.cast_mut();
+                                                }
+                                                None => {
+                                                    *base
+                                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<u8>() = (0i32) as u8;
+                                                }
+                                            };
+                                        }
+                                    }
+                                    *base
+                                        .add(5 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len34;
+                                    *base
+                                        .add(4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = result34;
+                                }
+                            }
+                            *ptr1
+                                .add(36 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len35;
+                            *ptr1
+                                .add(35 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = result35;
+                            let vec39 = caps_granted2;
+                            let len39 = vec39.len();
+                            let layout39 = _rt::alloc::Layout::from_size_align_unchecked(
+                                vec39.len() * (5 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                            let result39 = if layout39.size() != 0 {
+                                let ptr = _rt::alloc::alloc(layout39).cast::<u8>();
+                                if ptr.is_null() {
+                                    _rt::alloc::handle_alloc_error(layout39);
+                                }
+                                ptr
+                            } else {
+                                ::core::ptr::null_mut()
+                            };
+                            for (i, e) in vec39.into_iter().enumerate() {
+                                let base = result39
+                                    .add(i * (5 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let super::super::super::super::tegmentum::runtime::types::Capability {
+                                        name: name36,
+                                        scope: scope36,
+                                    } = e;
+                                    let vec37 = (name36.into_bytes()).into_boxed_slice();
+                                    let ptr37 = vec37.as_ptr().cast::<u8>();
+                                    let len37 = vec37.len();
+                                    ::core::mem::forget(vec37);
+                                    *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len37;
+                                    *base.add(0).cast::<*mut u8>() = ptr37.cast_mut();
+                                    match scope36 {
+                                        Some(e) => {
+                                            *base
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (1i32) as u8;
+                                            let vec38 = (e.into_bytes()).into_boxed_slice();
+                                            let ptr38 = vec38.as_ptr().cast::<u8>();
+                                            let len38 = vec38.len();
+                                            ::core::mem::forget(vec38);
+                                            *base
+                                                .add(4 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>() = len38;
+                                            *base
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>() = ptr38.cast_mut();
+                                        }
+                                        None => {
+                                            *base
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (0i32) as u8;
+                                        }
+                                    };
+                                }
+                            }
+                            *ptr1
+                                .add(38 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len39;
+                            *ptr1
+                                .add(37 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = result39;
+                            let vec43 = preopens2;
+                            let len43 = vec43.len();
+                            let layout43 = _rt::alloc::Layout::from_size_align_unchecked(
+                                vec43.len() * (4 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                            let result43 = if layout43.size() != 0 {
+                                let ptr = _rt::alloc::alloc(layout43).cast::<u8>();
+                                if ptr.is_null() {
+                                    _rt::alloc::handle_alloc_error(layout43);
+                                }
+                                ptr
+                            } else {
+                                ::core::ptr::null_mut()
+                            };
+                            for (i, e) in vec43.into_iter().enumerate() {
+                                let base = result43
+                                    .add(i * (4 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let super::super::super::super::tegmentum::manifest::types::Preopen {
+                                        host_path: host_path40,
+                                        guest_path: guest_path40,
+                                    } = e;
+                                    let vec41 = (host_path40.into_bytes()).into_boxed_slice();
+                                    let ptr41 = vec41.as_ptr().cast::<u8>();
+                                    let len41 = vec41.len();
+                                    ::core::mem::forget(vec41);
+                                    *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len41;
+                                    *base.add(0).cast::<*mut u8>() = ptr41.cast_mut();
+                                    let vec42 = (guest_path40.into_bytes()).into_boxed_slice();
+                                    let ptr42 = vec42.as_ptr().cast::<u8>();
+                                    let len42 = vec42.len();
+                                    ::core::mem::forget(vec42);
+                                    *base
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len42;
+                                    *base
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr42.cast_mut();
+                                }
+                            }
+                            *ptr1
+                                .add(40 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len43;
+                            *ptr1
+                                .add(39 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = result43;
+                            let vec47 = metadata2;
+                            let len47 = vec47.len();
+                            let layout47 = _rt::alloc::Layout::from_size_align_unchecked(
+                                vec47.len() * (4 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                            let result47 = if layout47.size() != 0 {
+                                let ptr = _rt::alloc::alloc(layout47).cast::<u8>();
+                                if ptr.is_null() {
+                                    _rt::alloc::handle_alloc_error(layout47);
+                                }
+                                ptr
+                            } else {
+                                ::core::ptr::null_mut()
+                            };
+                            for (i, e) in vec47.into_iter().enumerate() {
+                                let base = result47
+                                    .add(i * (4 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let (t44_0, t44_1) = e;
+                                    let vec45 = (t44_0.into_bytes()).into_boxed_slice();
+                                    let ptr45 = vec45.as_ptr().cast::<u8>();
+                                    let len45 = vec45.len();
+                                    ::core::mem::forget(vec45);
+                                    *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len45;
+                                    *base.add(0).cast::<*mut u8>() = ptr45.cast_mut();
+                                    let vec46 = (t44_1.into_bytes()).into_boxed_slice();
+                                    let ptr46 = vec46.as_ptr().cast::<u8>();
+                                    let len46 = vec46.len();
+                                    ::core::mem::forget(vec46);
+                                    *base
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len46;
+                                    *base
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr46.cast_mut();
+                                }
+                            }
+                            *ptr1
+                                .add(42 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len47;
+                            *ptr1
+                                .add(41 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = result47;
+                            match manifest_digest2 {
+                                Some(e) => {
+                                    *ptr1
+                                        .add(43 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec48 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr48 = vec48.as_ptr().cast::<u8>();
+                                    let len48 = vec48.len();
+                                    ::core::mem::forget(vec48);
+                                    *ptr1
+                                        .add(45 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len48;
+                                    *ptr1
+                                        .add(44 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr48.cast_mut();
+                                }
+                                None => {
+                                    *ptr1
+                                        .add(43 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
                         }
                         Err(e) => {
                             *ptr1.add(0).cast::<u8>() = (1i32) as u8;
-                            let vec3 = (e.into_bytes()).into_boxed_slice();
-                            let ptr3 = vec3.as_ptr().cast::<u8>();
-                            let len3 = vec3.len();
-                            ::core::mem::forget(vec3);
+                            let vec49 = (e.into_bytes()).into_boxed_slice();
+                            let ptr49 = vec49.as_ptr().cast::<u8>();
+                            let len49 = vec49.len();
+                            ::core::mem::forget(vec49);
                             *ptr1
                                 .add(2 * ::core::mem::size_of::<*const u8>())
-                                .cast::<usize>() = len3;
+                                .cast::<usize>() = len49;
                             *ptr1
                                 .add(::core::mem::size_of::<*const u8>())
-                                .cast::<*mut u8>() = ptr3.cast_mut();
+                                .cast::<*mut u8>() = ptr49.cast_mut();
                         }
                     };
                     ptr1
@@ -217,28 +1136,467 @@ pub mod exports {
                             let l2 = *arg0
                                 .add(2 * ::core::mem::size_of::<*const u8>())
                                 .cast::<usize>();
-                            let base3 = l1;
-                            let len3 = l2;
-                            _rt::cabi_dealloc(base3, len3 * 1, 1);
+                            _rt::cabi_dealloc(l1, l2, 1);
+                            let l3 = i32::from(
+                                *arg0
+                                    .add(3 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<u8>(),
+                            );
+                            match l3 {
+                                0 => {}
+                                _ => {
+                                    let l4 = *arg0
+                                        .add(4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(5 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                            }
+                            let l6 = i32::from(
+                                *arg0
+                                    .add(6 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<u8>(),
+                            );
+                            match l6 {
+                                0 => {}
+                                _ => {
+                                    let l7 = *arg0
+                                        .add(7 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l8 = *arg0
+                                        .add(8 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l7, l8, 1);
+                                }
+                            }
+                            let l9 = *arg0
+                                .add(9 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l10 = *arg0
+                                .add(10 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            _rt::cabi_dealloc(l9, l10, 1);
+                            let l11 = i32::from(
+                                *arg0
+                                    .add(11 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<u8>(),
+                            );
+                            match l11 {
+                                0 => {}
+                                _ => {
+                                    let l12 = *arg0
+                                        .add(12 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l13 = *arg0
+                                        .add(13 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l12, l13, 1);
+                                }
+                            }
+                            let l14 = i32::from(
+                                *arg0
+                                    .add(14 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<u8>(),
+                            );
+                            match l14 {
+                                0 => {}
+                                _ => {
+                                    let l15 = *arg0
+                                        .add(15 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l16 = *arg0
+                                        .add(16 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l15, l16, 1);
+                                }
+                            }
+                            let l17 = *arg0
+                                .add(17 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l18 = *arg0
+                                .add(18 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            _rt::cabi_dealloc(l17, l18, 1);
+                            let l19 = i32::from(
+                                *arg0
+                                    .add(19 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<u8>(),
+                            );
+                            match l19 {
+                                0 => {}
+                                _ => {
+                                    let l20 = *arg0
+                                        .add(20 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l21 = *arg0
+                                        .add(21 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l20, l21, 1);
+                                }
+                            }
+                            let l22 = i32::from(
+                                *arg0
+                                    .add(22 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<u8>(),
+                            );
+                            match l22 {
+                                0 => {}
+                                _ => {
+                                    let l23 = *arg0
+                                        .add(23 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l24 = *arg0
+                                        .add(24 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l23, l24, 1);
+                                }
+                            }
+                            let l25 = i32::from(
+                                *arg0
+                                    .add(25 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<u8>(),
+                            );
+                            match l25 {
+                                0 => {}
+                                _ => {
+                                    let l26 = *arg0
+                                        .add(26 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l27 = *arg0
+                                        .add(27 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l26, l27, 1);
+                                }
+                            }
+                            let l28 = i32::from(
+                                *arg0
+                                    .add(28 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<u8>(),
+                            );
+                            match l28 {
+                                0 => {}
+                                _ => {
+                                    let l29 = *arg0
+                                        .add(29 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l30 = *arg0
+                                        .add(30 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l29, l30, 1);
+                                }
+                            }
+                            let l31 = *arg0
+                                .add(31 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l32 = *arg0
+                                .add(32 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let base41 = l31;
+                            let len41 = l32;
+                            for i in 0..len41 {
+                                let base = base41
+                                    .add(i * (8 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let l33 = *base.add(0).cast::<*mut u8>();
+                                    let l34 = *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l33, l34, 1);
+                                    let l35 = i32::from(
+                                        *base
+                                            .add(2 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    match l35 {
+                                        0 => {}
+                                        _ => {
+                                            let l36 = *base
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l37 = *base
+                                                .add(4 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            _rt::cabi_dealloc(l36, l37, 1);
+                                        }
+                                    }
+                                    let l38 = i32::from(
+                                        *base
+                                            .add(5 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    match l38 {
+                                        0 => {}
+                                        _ => {
+                                            let l39 = *base
+                                                .add(6 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l40 = *base
+                                                .add(7 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            _rt::cabi_dealloc(l39, l40, 1);
+                                        }
+                                    }
+                                }
+                            }
+                            _rt::cabi_dealloc(
+                                base41,
+                                len41 * (8 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                            let l42 = *arg0
+                                .add(33 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l43 = *arg0
+                                .add(34 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let base51 = l42;
+                            let len51 = l43;
+                            for i in 0..len51 {
+                                let base = base51
+                                    .add(i * (7 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let l44 = i32::from(*base.add(0).cast::<u8>());
+                                    match l44 {
+                                        _ => {
+                                            let l45 = *base
+                                                .add(::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l46 = *base
+                                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            _rt::cabi_dealloc(l45, l46, 1);
+                                            let l47 = *base
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l48 = *base
+                                                .add(4 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            _rt::cabi_dealloc(l47, l48, 1);
+                                            let l49 = *base
+                                                .add(5 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l50 = *base
+                                                .add(6 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            _rt::cabi_dealloc(l49, l50, 1);
+                                        }
+                                    }
+                                }
+                            }
+                            _rt::cabi_dealloc(
+                                base51,
+                                len51 * (7 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                            let l52 = *arg0
+                                .add(35 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l53 = *arg0
+                                .add(36 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let base66 = l52;
+                            let len66 = l53;
+                            for i in 0..len66 {
+                                let base = base66
+                                    .add(i * (6 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let l54 = *base.add(0).cast::<*mut u8>();
+                                    let l55 = *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l54, l55, 1);
+                                    let l56 = *base
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l57 = *base
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l56, l57, 1);
+                                    let l58 = *base
+                                        .add(4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l59 = *base
+                                        .add(5 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    let base65 = l58;
+                                    let len65 = l59;
+                                    for i in 0..len65 {
+                                        let base = base65
+                                            .add(i * (5 * ::core::mem::size_of::<*const u8>()));
+                                        {
+                                            let l60 = *base.add(0).cast::<*mut u8>();
+                                            let l61 = *base
+                                                .add(::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            _rt::cabi_dealloc(l60, l61, 1);
+                                            let l62 = i32::from(
+                                                *base
+                                                    .add(2 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<u8>(),
+                                            );
+                                            match l62 {
+                                                0 => {}
+                                                _ => {
+                                                    let l63 = *base
+                                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<*mut u8>();
+                                                    let l64 = *base
+                                                        .add(4 * ::core::mem::size_of::<*const u8>())
+                                                        .cast::<usize>();
+                                                    _rt::cabi_dealloc(l63, l64, 1);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    _rt::cabi_dealloc(
+                                        base65,
+                                        len65 * (5 * ::core::mem::size_of::<*const u8>()),
+                                        ::core::mem::size_of::<*const u8>(),
+                                    );
+                                }
+                            }
+                            _rt::cabi_dealloc(
+                                base66,
+                                len66 * (6 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                            let l67 = *arg0
+                                .add(37 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l68 = *arg0
+                                .add(38 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let base74 = l67;
+                            let len74 = l68;
+                            for i in 0..len74 {
+                                let base = base74
+                                    .add(i * (5 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let l69 = *base.add(0).cast::<*mut u8>();
+                                    let l70 = *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l69, l70, 1);
+                                    let l71 = i32::from(
+                                        *base
+                                            .add(2 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    match l71 {
+                                        0 => {}
+                                        _ => {
+                                            let l72 = *base
+                                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l73 = *base
+                                                .add(4 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            _rt::cabi_dealloc(l72, l73, 1);
+                                        }
+                                    }
+                                }
+                            }
+                            _rt::cabi_dealloc(
+                                base74,
+                                len74 * (5 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                            let l75 = *arg0
+                                .add(39 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l76 = *arg0
+                                .add(40 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let base81 = l75;
+                            let len81 = l76;
+                            for i in 0..len81 {
+                                let base = base81
+                                    .add(i * (4 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let l77 = *base.add(0).cast::<*mut u8>();
+                                    let l78 = *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l77, l78, 1);
+                                    let l79 = *base
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l80 = *base
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l79, l80, 1);
+                                }
+                            }
+                            _rt::cabi_dealloc(
+                                base81,
+                                len81 * (4 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                            let l82 = *arg0
+                                .add(41 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l83 = *arg0
+                                .add(42 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let base88 = l82;
+                            let len88 = l83;
+                            for i in 0..len88 {
+                                let base = base88
+                                    .add(i * (4 * ::core::mem::size_of::<*const u8>()));
+                                {
+                                    let l84 = *base.add(0).cast::<*mut u8>();
+                                    let l85 = *base
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l84, l85, 1);
+                                    let l86 = *base
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l87 = *base
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l86, l87, 1);
+                                }
+                            }
+                            _rt::cabi_dealloc(
+                                base88,
+                                len88 * (4 * ::core::mem::size_of::<*const u8>()),
+                                ::core::mem::size_of::<*const u8>(),
+                            );
+                            let l89 = i32::from(
+                                *arg0
+                                    .add(43 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<u8>(),
+                            );
+                            match l89 {
+                                0 => {}
+                                _ => {
+                                    let l90 = *arg0
+                                        .add(44 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l91 = *arg0
+                                        .add(45 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l90, l91, 1);
+                                }
+                            }
                         }
                         _ => {
-                            let l4 = *arg0
+                            let l92 = *arg0
                                 .add(::core::mem::size_of::<*const u8>())
                                 .cast::<*mut u8>();
-                            let l5 = *arg0
+                            let l93 = *arg0
                                 .add(2 * ::core::mem::size_of::<*const u8>())
                                 .cast::<usize>();
-                            _rt::cabi_dealloc(l4, l5, 1);
+                            _rt::cabi_dealloc(l92, l93, 1);
                         }
                     }
                 }
                 pub trait Guest {
-                    /// Return the deployment-manifest as JSON bytes.
-                    ///
-                    /// The runner deserializes with the same JSON parser it uses
-                    /// for a manifest file on disk, so the shape is exactly the
-                    /// `tegmentum:manifest/types.deployment-manifest` record.
-                    fn describe() -> Result<_rt::Vec<u8>, _rt::String>;
+                    /// Return the deployment-manifest.
+                    fn describe() -> Result<DeploymentManifest, _rt::String>;
                 }
                 #[doc(hidden)]
                 macro_rules! __export_tegmentum_manifest_seed_0_1_0_cabi {
@@ -259,10 +1617,10 @@ pub mod exports {
                 struct _RetArea(
                     [::core::mem::MaybeUninit<
                         u8,
-                    >; 3 * ::core::mem::size_of::<*const u8>()],
+                    >; 46 * ::core::mem::size_of::<*const u8>()],
                 );
                 static mut _RET_AREA: _RetArea = _RetArea(
-                    [::core::mem::MaybeUninit::uninit(); 3
+                    [::core::mem::MaybeUninit::uninit(); 46
                         * ::core::mem::size_of::<*const u8>()],
                 );
             }
@@ -273,10 +1631,12 @@ pub mod exports {
 mod _rt {
     #![allow(dead_code, clippy::all)]
     pub use alloc_crate::string::String;
+    pub use alloc_crate::vec::Vec;
     #[cfg(target_arch = "wasm32")]
     pub fn run_ctors_once() {
         wit_bindgen_rt::run_ctors_once();
     }
+    pub use alloc_crate::alloc;
     pub unsafe fn cabi_dealloc(ptr: *mut u8, size: usize, align: usize) {
         if size == 0 {
             return;
@@ -284,9 +1644,7 @@ mod _rt {
         let layout = alloc::Layout::from_size_align_unchecked(size, align);
         alloc::dealloc(ptr, layout);
     }
-    pub use alloc_crate::vec::Vec;
     extern crate alloc as alloc_crate;
-    pub use alloc_crate::alloc;
 }
 /// Generates `#[unsafe(no_mangle)]` functions to export the specified type as
 /// the root implementation of all generated traits.
@@ -324,9 +1682,9 @@ pub(crate) use __export_demo_seed_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 759] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xf7\x04\x01A\x02\x01\
-A\x07\x01B\x0d\x01p}\x01q\x07\x05v-i32\x01z\0\x05v-i64\x01x\0\x05v-f32\x01v\0\x05\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 1307] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x9b\x09\x01A\x02\x01\
+A\x0a\x01B\x0d\x01p}\x01q\x07\x05v-i32\x01z\0\x05v-i64\x01x\0\x05v-f32\x01v\0\x05\
 v-f64\x01u\0\x08v-string\x01s\0\x07v-bytes\x01\0\0\x06v-null\0\0\x04\0\x05value\x03\
 \0\x01\x01ks\x01r\x02\x04names\x05scope\x03\x04\0\x0acapability\x03\0\x04\x01kw\x01\
 r\x02\x10max-memory-bytes\x06\x0ccycle-budget\x06\x04\0\x0fresource-limits\x03\0\
@@ -337,10 +1695,22 @@ messages\x04kind\x0a\x04\0\x05error\x03\0\x0b\x03\0\x1dtegmentum:runtime/types@0
 ility\x03\0\0\x01p\x01\x01o\x02ss\x01p\x03\x01r\x03\x06digests\x0erequested-caps\
 \x02\x08metadata\x04\x04\0\x10workload-request\x03\0\x05\x01q\x02\x05allow\x01\x02\
 \0\x04deny\x01s\0\x04\0\x08decision\x03\0\x07\x03\0\x1ftegmentum:admission/types\
-@0.1.0\x05\x02\x01B\x04\x01p}\x01j\x01\0\x01s\x01@\0\0\x01\x04\0\x08describe\x01\
-\x02\x04\0\x1dtegmentum:manifest/seed@0.1.0\x05\x03\x04\0\x19guest:demo-seed/dem\
-o-seed\x04\0\x0b\x0f\x01\0\x09demo-seed\x03\0\0\0G\x09producers\x01\x0cprocessed\
--by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+@0.1.0\x05\x02\x01B\x16\x02\x03\x02\x01\x01\x04\0\x0acapability\x03\0\0\x01ks\x01\
+r\x03\x06digests\x04name\x02\x09satisfies\x02\x04\0\x0dcomponent-ref\x03\0\x03\x01\
+p\x01\x01r\x03\x06digests\x0dartifact-names\x0erequested-caps\x05\x04\0\x0cworkl\
+oad-ref\x03\0\x06\x01r\x02\x09host-paths\x0aguest-paths\x04\0\x07preopen\x03\0\x08\
+\x01r\x03\x0bplug-digests\x0dsocket-digests\x0doutput-digests\x04\0\x09plug-step\
+\x03\0\x0a\x01q\x01\x04plug\x01\x0b\0\x04\0\x10composition-step\x03\0\x0c\x01p\x04\
+\x01p\x0d\x01p\x07\x01p\x09\x01o\x02ss\x01p\x12\x01r\x0c\x0dcontrol-plane\x04\x0a\
+controller\x04\x06target\x04\x04name\x02\x0eschema-version\x02\x0acomponents\x0e\
+\x0bcomposition\x0f\x09workloads\x10\x0ccaps-granted\x05\x08preopens\x11\x08meta\
+data\x13\x0fmanifest-digest\x02\x04\0\x13deployment-manifest\x03\0\x14\x03\0\x1e\
+tegmentum:manifest/types@0.1.0\x05\x03\x02\x03\0\x02\x13deployment-manifest\x01B\
+\x05\x02\x03\x02\x01\x04\x04\0\x13deployment-manifest\x03\0\0\x01j\x01\x01\x01s\x01\
+@\0\0\x02\x04\0\x08describe\x01\x03\x04\0\x1dtegmentum:manifest/seed@0.1.0\x05\x05\
+\x04\0\x19guest:demo-seed/demo-seed\x04\0\x0b\x0f\x01\0\x09demo-seed\x03\0\0\0G\x09\
+producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rus\
+t\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

@@ -258,6 +258,19 @@ pub mod frontend {
     });
 }
 
+/// Bindings for the `manifest-seed` world — a guest component that
+/// EXPORTS `tegmentum:manifest/seed.describe` and returns the typed
+/// `deployment-manifest` record. Native embedders (e.g.
+/// `manifest-runner`) use this to detect a seed, instantiate it,
+/// and unmarshal the record without touching JSON.
+pub mod seed {
+    wasmtime::component::bindgen!({
+        path: "wit",
+        world: "tegmentum:manifest/manifest-seed",
+        exports: { default: async },
+    });
+}
+
 use host::wasmtime as w;
 use w::trap::{BacktraceFrame, TrapCode};
 use w::types::{Error, ValType, Mutability};

@@ -1,31 +1,33 @@
 //! Wasm-as-seed manifest description.
 //!
 //! A "seed" component exports `tegmentum:manifest/seed.describe`
-//! and returns a JSON-encoded `deployment-manifest`. The CLI (or any
-//! embedder) detects the export, instantiates the seed, calls
+//! and returns the typed `deployment-manifest` record. The CLI (or
+//! any embedder) detects the export, instantiates the seed, calls
 //! describe(), and runs the returned manifest.
 //!
-//! The counterpart to `source.wit` — same intent (a programmatic
-//! manifest producer), simpler contract (JSON bytes vs the typed
-//! record). See `wit/deps/tegmentum-manifest/seed.wit` for the
-//! contract.
+//! Serialization is an implementation detail of the seed component —
+//! the WIT contract carries the typed record. This module uses the
+//! bindgen'd host-side accessors in `wasmtime_wit_impl::seed` to
+//! unmarshal the record without touching JSON.
 
 use anyhow::{Context, Result};
-use std::path::Path;
-use wasmtime::component::{Component, Linker, Val};
+use std::path::{Path, PathBuf};
+use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
+use wasmtime_wit_impl::seed::ManifestSeed;
+use wasmtime_wit_impl::seed::exports::tegmentum::manifest::seed::Guest;
+use wasmtime_wit_impl::seed::tegmentum::manifest::types as wit;
 
-use crate::manifest::DeploymentManifest;
+use crate::manifest::{
+    Capability, ComponentRef, CompositionStep, DeploymentManifest, PlugStep, Preopen,
+    WorkloadRef,
+};
 
 /// Fully-qualified name of the export a seed must implement.
 const SEED_INTERFACE: &str = "tegmentum:manifest/seed@0.1.0";
 
 /// Sniff a component's exports for the seed interface. Returns true
-/// if the component exports `tegmentum:manifest/seed@0.1.0.describe`.
-///
-/// This is a cheap in-memory check — compile the component, walk its
-/// exports, discard. Callers use it to decide whether to route input
-/// as a seed or as a bare-wasm target.
+/// if the component exports `tegmentum:manifest/seed@0.1.0`.
 pub fn is_seed(component_bytes: &[u8]) -> bool {
     let engine = Engine::default();
     let Ok(component) = Component::from_binary(&engine, component_bytes) else {
@@ -33,7 +35,7 @@ pub fn is_seed(component_bytes: &[u8]) -> bool {
     };
     let ty = component.component_type();
     let mut found = false;
-    for (name, _) in ty.imports(&engine).chain(ty.exports(&engine)) {
+    for (name, _) in ty.exports(&engine) {
         if name == SEED_INTERFACE {
             found = true;
             break;
@@ -42,18 +44,10 @@ pub fn is_seed(component_bytes: &[u8]) -> bool {
     found
 }
 
-/// Instantiate a seed component, call `describe()`, deserialize the
-/// returned JSON, and return the `DeploymentManifest`.
-///
-/// The runner then uses the returned manifest exactly as if it had
-/// been read from a JSON file — same executor obligations, same
-/// CP-routed / ambient-fallback path.
-///
-/// The seed's paths are interpreted relative to the seed FILE's
-/// directory. A seed that hard-codes absolute paths gets what it
-/// asked for; a seed that emits relative paths gets them anchored
-/// at its own on-disk location — natural for a seed that bundles
-/// its dependencies next to itself.
+/// Instantiate a seed component, call `describe()`, and return the
+/// resulting `DeploymentManifest`. Paths in the returned record are
+/// resolved relative to the seed file's directory — natural for a
+/// seed that bundles its dependencies alongside itself.
 pub async fn describe(seed_path: &Path) -> Result<DeploymentManifest> {
     let bytes = std::fs::read(seed_path)
         .with_context(|| format!("reading seed {}", seed_path.display()))?;
@@ -62,83 +56,131 @@ pub async fn describe(seed_path: &Path) -> Result<DeploymentManifest> {
     let component = Component::from_binary(&engine, &bytes)
         .map_err(anyhow::Error::from)
         .context("compiling seed component")?;
+    // Empty linker — the seed world has no host imports beyond
+    // types-only WIT (nothing to register).
     let linker: Linker<()> = Linker::new(&engine);
     let mut store = Store::new(&engine, ());
 
-    let instance = linker
-        .instantiate_async(&mut store, &component)
+    let seed = ManifestSeed::instantiate_async(&mut store, &component, &linker)
         .await
         .map_err(anyhow::Error::from)
         .context("instantiating seed")?;
 
-    // Resolve `tegmentum:manifest/seed@0.1.0.describe`.
-    let (_kind, seed_idx) = instance
-        .get_export(&mut store, None, SEED_INTERFACE)
-        .ok_or_else(|| anyhow::anyhow!("seed does not export {SEED_INTERFACE}"))?;
-    let (_kind, describe_idx) = instance
-        .get_export(&mut store, Some(&seed_idx), "describe")
-        .ok_or_else(|| anyhow::anyhow!("seed missing describe() export"))?;
-    let describe = instance
-        .get_func(&mut store, describe_idx)
-        .ok_or_else(|| anyhow::anyhow!("seed describe is not a function"))?;
-
-    let mut results = vec![Val::Bool(false); 1];
-    describe
-        .call_async(&mut store, &[], &mut results)
+    let wit_manifest = seed
+        .tegmentum_manifest_seed()
+        .call_describe(&mut store)
         .await
         .map_err(anyhow::Error::from)
-        .context("calling seed describe()")?;
+        .context("calling seed describe()")?
+        .map_err(|e| anyhow::anyhow!("seed describe returned error: {e}"))?;
 
-    // Result is `result<list<u8>, string>`. Val::Result carries an
-    // Ok/Err discriminant and an optional payload.
-    let json_bytes = match &results[0] {
-        Val::Result(Ok(Some(payload))) => match payload.as_ref() {
-            Val::List(items) => items
-                .iter()
-                .map(|v| match v {
-                    Val::U8(b) => Ok(*b),
-                    other => Err(anyhow::anyhow!(
-                        "seed describe returned non-u8 element: {other:?}"
-                    )),
-                })
-                .collect::<Result<Vec<u8>>>()?,
-            other => anyhow::bail!("seed describe ok payload was not a list: {other:?}"),
-        },
-        Val::Result(Ok(None)) => {
-            anyhow::bail!("seed describe ok arm has no payload")
-        }
-        Val::Result(Err(Some(err))) => {
-            let msg = match err.as_ref() {
-                Val::String(s) => s.clone(),
-                other => format!("{other:?}"),
-            };
-            anyhow::bail!("seed describe returned err: {msg}");
-        }
-        Val::Result(Err(None)) => {
-            anyhow::bail!("seed describe err arm has no payload")
-        }
-        other => anyhow::bail!("seed describe returned non-result: {other:?}"),
-    };
+    // Convert bindgen's typed record → the manifest-runner's internal
+    // record. Same shape; the boundary is because the bindgen'd
+    // structs are generated code without our serde derives.
+    let mut manifest = convert(wit_manifest);
 
-    // Deserialize.
-    let mut manifest: DeploymentManifest = serde_json::from_slice(&json_bytes)
-        .map_err(|e| anyhow::anyhow!("parsing seed's JSON output: {e}"))?;
-
-    // Resolve relative paths in the returned manifest against the
-    // seed file's directory. Same convention as `from_json_file` —
-    // the seed's location on disk is the anchor.
     if let Some(base) = seed_path.parent() {
         resolve_paths(&mut manifest, base);
     }
-
     Ok(manifest)
 }
 
-/// Same path-resolution logic as `manifest::from_json_file`, applied
-/// to a seed's returned record. Kept in step with the JSON path
-/// resolver in `manifest.rs`.
+fn convert(m: wit::DeploymentManifest) -> DeploymentManifest {
+    DeploymentManifest {
+        name: m.name,
+        control_plane: convert_component(m.control_plane),
+        controller: convert_component(m.controller),
+        target: convert_component(m.target),
+        schema_version: m.schema_version,
+        components: m.components.into_iter().map(convert_component).collect(),
+        composition: m
+            .composition
+            .into_iter()
+            .map(convert_composition_step)
+            .collect(),
+        workloads: m.workloads.into_iter().map(convert_workload).collect(),
+        caps_granted: m.caps_granted.into_iter().map(convert_capability).collect(),
+        preopens: m.preopens.into_iter().map(convert_preopen).collect(),
+        metadata: m.metadata,
+        manifest_digest: m.manifest_digest,
+    }
+}
+
+fn convert_component(c: wit::ComponentRef) -> ComponentRef {
+    let path = extract_path_hint(c.satisfies.as_deref());
+    ComponentRef {
+        digest: c.digest,
+        name: c.name,
+        satisfies: c.satisfies,
+        // The WIT record has no `path` field — that's a
+        // manifest-runner-side convenience for on-disk lookups. A
+        // seed that wants to point at a specific file adds it via
+        // the record's satisfies note; a real system uses digest
+        // resolution against a blob store. For MVP, seeds encode
+        // paths via a `path=…` prefix on `satisfies`. If that's
+        // absent, the runner will error at digest verification
+        // when it tries to read bytes.
+        path,
+    }
+}
+
+fn convert_workload(w: wit::WorkloadRef) -> WorkloadRef {
+    WorkloadRef {
+        digest: w.digest,
+        artifact_name: w.artifact_name,
+        requested_caps: w.requested_caps.into_iter().map(convert_capability).collect(),
+        // Same story as ComponentRef — no path in WIT.
+        path: None,
+    }
+}
+
+fn convert_capability(c: wit::Capability) -> Capability {
+    Capability {
+        name: c.name,
+        scope: c.scope,
+    }
+}
+
+fn convert_preopen(p: wit::Preopen) -> Preopen {
+    Preopen {
+        host_path: PathBuf::from(p.host_path),
+        guest_path: p.guest_path,
+    }
+}
+
+fn convert_composition_step(s: wit::CompositionStep) -> CompositionStep {
+    match s {
+        wit::CompositionStep::Plug(p) => CompositionStep::Plug(PlugStep {
+            plug_digest: p.plug_digest,
+            socket_digest: p.socket_digest,
+            output_digest: p.output_digest,
+        }),
+    }
+}
+
+/// The WIT record intentionally doesn't carry filesystem paths — a
+/// production manifest is content-addressed and paths are resolved
+/// by the runner from a blob store keyed on digest. For MVP demos,
+/// seeds encode a hint in the `satisfies` string of the form
+/// `"path=<relative-or-absolute>"` (as ONE part of a semicolon-
+/// separated list; other parts describe the component). This helper
+/// extracts that hint when present.
+///
+/// A future release replaces this with real content-addressed lookup
+/// against a wasi:filesystem preopen or an OCI-registry resolver;
+/// the seed WIT stays the same.
+fn extract_path_hint(satisfies: Option<&str>) -> Option<PathBuf> {
+    let s = satisfies?;
+    for part in s.split(';').map(str::trim) {
+        if let Some(rest) = part.strip_prefix("path=") {
+            return Some(PathBuf::from(rest));
+        }
+    }
+    None
+}
+
 fn resolve_paths(manifest: &mut DeploymentManifest, base: &Path) {
-    let resolve = |c: &mut crate::manifest::ComponentRef| {
+    let resolve = |c: &mut ComponentRef| {
         if let Some(p) = &c.path {
             if p.is_relative() {
                 c.path = Some(base.join(p));
@@ -164,3 +206,7 @@ fn resolve_paths(manifest: &mut DeploymentManifest, base: &Path) {
         }
     }
 }
+
+// Silence unused-import warnings when only the type paths are used.
+#[allow(dead_code)]
+type _Ensure = Guest;
