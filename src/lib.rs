@@ -134,6 +134,31 @@ pub async fn run_manifest(man: &DeploymentManifest, opts: &RunOptions) -> Result
         man.control_plane.name.as_deref().unwrap_or(&man.control_plane.digest),
     );
 
+    // Query and log the backend's identity + features. Manifests
+    // that need specific features declare them in metadata under
+    // `require-feature`; the runner refuses if the backend doesn't
+    // advertise them. Manifests without such declarations run
+    // regardless — the operator opts into strictness.
+    let info = control_plane::get_info(&mut cp).await
+        .context("querying control-plane info")?;
+    eprintln!(
+        "manifest: backend {} v{} features [{}]",
+        info.name,
+        info.version,
+        info.features.join(", "),
+    );
+    for (k, v) in &man.metadata {
+        if k == "require-feature" {
+            if !info.supports(v) {
+                bail!(
+                    "manifest requires feature {v:?} which backend {}/{} does not advertise",
+                    info.name,
+                    info.version,
+                );
+            }
+        }
+    }
+
     consult_admission(man).await?;
 
     let effective_caps = compute_effective_caps(man, opts)?;

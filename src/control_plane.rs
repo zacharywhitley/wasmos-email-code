@@ -113,6 +113,44 @@ pub async fn probe(cp: &mut LoadedControlPlane) -> Result<()> {
     Ok(())
 }
 
+/// A backend's advertised identity + feature set. Mirrors the WIT
+/// `tegmentum:runtime/info.runtime-info` record but flattened into
+/// plain strings for consumers that don't want to depend on the
+/// bindgen'd types.
+#[derive(Debug, Clone)]
+pub struct RuntimeInfo {
+    pub name: String,
+    pub version: String,
+    pub features: Vec<String>,
+}
+
+impl RuntimeInfo {
+    /// True if the backend advertises `feature`. Feature names are
+    /// case-sensitive; see `wit/deps/tegmentum-runtime/info.wit` for
+    /// the standard-names table.
+    pub fn supports(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
+    }
+}
+
+/// Fetch the control-plane's identity + feature set. Called once
+/// after `load()` + `probe()` so the runner can log what backend
+/// it's actually running against and refuse manifests that need
+/// features this backend doesn't advertise.
+pub async fn get_info(cp: &mut LoadedControlPlane) -> Result<RuntimeInfo> {
+    let info = cp
+        .frontend
+        .tegmentum_runtime_info()
+        .call_get_info(&mut cp.store)
+        .await
+        .map_err(|e| anyhow::anyhow!("info.get-info: {e}"))?;
+    Ok(RuntimeInfo {
+        name: info.name,
+        version: info.version,
+        features: info.features,
+    })
+}
+
 /// Route target execution through the loaded control-plane.
 ///
 /// Compiles the target into the control-plane's runtime, instantiates
