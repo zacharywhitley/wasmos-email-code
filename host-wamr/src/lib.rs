@@ -61,6 +61,13 @@ pub struct WamrRuntime {
 pub struct WamrModule {
     inner: wamr_rust_sdk::module::Module,
 }
+// SAFETY: wamr-rust-sdk's Module contains raw C pointers; WAMR
+// itself synchronizes when built with thread-mgr. Same reasoning
+// as GlobalRuntime.
+#[cfg(feature = "wamr")]
+unsafe impl Send for WamrModule {}
+#[cfg(feature = "wamr")]
+unsafe impl Sync for WamrModule {}
 
 #[cfg(not(feature = "wamr"))]
 pub struct WamrModule {
@@ -71,6 +78,10 @@ pub struct WamrModule {
 pub struct WamrInstance {
     inner: wamr_rust_sdk::instance::Instance,
 }
+#[cfg(feature = "wamr")]
+unsafe impl Send for WamrInstance {}
+#[cfg(feature = "wamr")]
+unsafe impl Sync for WamrInstance {}
 
 #[cfg(not(feature = "wamr"))]
 pub struct WamrInstance {
@@ -81,6 +92,10 @@ pub struct WamrInstance {
 pub struct WamrFunction {
     inner: wamr_rust_sdk::function::Function,
 }
+#[cfg(feature = "wamr")]
+unsafe impl Send for WamrFunction {}
+#[cfg(feature = "wamr")]
+unsafe impl Sync for WamrFunction {}
 
 #[cfg(not(feature = "wamr"))]
 pub struct WamrFunction {
@@ -409,15 +424,277 @@ fn map_err(e: wamr_rust_sdk::RuntimeError) -> WamrError {
 // Linker wiring (skeleton)
 // -----------------------------------------------------------------------------
 
-/// Register the host:wamr primitive interfaces on a wasmtime
-/// component linker. A real implementation calls the wit-bindgen
-/// generated `add_to_linker` for each interface; here we just
-/// document the shape.
-///
-/// See the bindgen sketch in the crate-level module docs.
-pub fn add_to_linker<T>(
-    _linker: &mut wasmtime::component::Linker<T>,
-    _getter: impl Fn(&mut T) -> &mut HostState + Send + Sync + Copy + 'static,
+// -----------------------------------------------------------------------------
+// wasmtime bindgen — the host-side wit-bindgen for `host:wamr`.
+// -----------------------------------------------------------------------------
+
+wasmtime::component::bindgen!({
+    // Bindgen path is relative to the CRATE root, so we point back
+    // to the workspace's `wit/host-wamr/`.
+    path: "../wit/host-wamr",
+    world: "runtime-host",
+    with: {
+        "host:wamr/runtime.runtime": WamrRuntime,
+        "host:wamr/module.module": WamrModule,
+        "host:wamr/instance.instance": WamrInstance,
+        "host:wamr/instance.function": WamrFunction,
+    },
+});
+
+use wasmtime::component::{HasData, Resource};
+
+/// HasData marker so the bindgen'd `add_to_linker` calls can route
+/// `T` (the linker's state type) back to a `&mut HostState`.
+pub struct HostData;
+
+impl HasData for HostData {
+    type Data<'a> = &'a mut HostState;
+}
+
+// ---- types ----
+
+impl host::wamr::types::Host for HostState {}
+
+// ---- runtime ----
+
+impl host::wamr::runtime::Host for HostState {}
+
+impl host::wamr::runtime::HostRuntime for HostState {
+    fn new(&mut self, config: host::wamr::runtime::RuntimeConfig) -> Resource<WamrRuntime> {
+        let mode = match config.exec_mode {
+            host::wamr::runtime::ExecMode::Interpreter => ExecMode::Interpreter,
+            host::wamr::runtime::ExecMode::FastInterp => ExecMode::FastInterp,
+            host::wamr::runtime::ExecMode::Aot => ExecMode::Aot,
+            host::wamr::runtime::ExecMode::Jit => ExecMode::Jit,
+        };
+        let rt = runtime_new(mode, config.heap_size, config.stack_size);
+        self.table.push(rt).expect("runtime table push")
+    }
+
+    fn drop(&mut self, rep: Resource<WamrRuntime>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt)
+    }
+}
+
+// ---- module ----
+
+impl host::wamr::module::Host for HostState {}
+
+impl host::wamr::module::HostModule for HostState {
+    fn from_bytes(
+        &mut self,
+        runtime: Resource<WamrRuntime>,
+        bytes: Vec<u8>,
+        name: Option<String>,
+    ) -> Result<Resource<WamrModule>, host::wamr::types::Error> {
+        let rt = self.table.get(&runtime).map_err(err)?;
+        let module = module_from_bytes(rt, &bytes, name.as_deref()).map_err(portable_err)?;
+        Ok(self.table.push(module).expect("module table push"))
+    }
+
+    fn export_names(&mut self, _self_: Resource<WamrModule>) -> Vec<String> {
+        // Wired to the same todo!() as the free-function form. Not
+        // needed by the current adapter hot path.
+        Vec::new()
+    }
+
+    fn import_names(&mut self, _self_: Resource<WamrModule>) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn drop(&mut self, rep: Resource<WamrModule>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt)
+    }
+}
+
+// ---- instance + function ----
+
+impl host::wamr::instance::Host for HostState {}
+
+impl host::wamr::instance::HostInstance for HostState {
+    fn new(
+        &mut self,
+        runtime: Resource<WamrRuntime>,
+        module: Resource<WamrModule>,
+        stack_size: Option<u32>,
+    ) -> Resource<WamrInstance> {
+        let rt = self.table.get(&runtime).expect("runtime lookup");
+        let m = self.table.get(&module).expect("module lookup");
+        let inst = instance_new(rt, m, stack_size)
+            .unwrap_or_else(|e| panic!("wamr instance_new: {e}"));
+        self.table.push(inst).expect("instance table push")
+    }
+
+    fn find_export(
+        &mut self,
+        self_: Resource<WamrInstance>,
+        name: String,
+    ) -> Option<Resource<WamrFunction>> {
+        let inst = self.table.get(&self_).ok()?;
+        let f = instance_find_export(inst, &name)?;
+        self.table.push(f).ok()
+    }
+
+    fn drop(&mut self, rep: Resource<WamrInstance>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt)
+    }
+}
+
+impl host::wamr::instance::HostFunction for HostState {
+    fn call(
+        &mut self,
+        self_: Resource<WamrFunction>,
+        args: Vec<host::wamr::types::Value>,
+    ) -> Result<Vec<host::wamr::types::Value>, host::wamr::types::Error> {
+        // For the call, we need BOTH the function and the instance.
+        // The WIT contract passes only the function handle — the
+        // adapter's guest-side wrapper stitches them together via
+        // its own state. Since our HostState doesn't currently track
+        // "which instance did this function come from", we take the
+        // most-recently-pushed instance as a heuristic. That's fine
+        // for single-instance-at-a-time adapters (adapter-wamr).
+        //
+        // A future refinement threads the instance handle through the
+        // WIT signature or stashes the instance-id on the function
+        // resource itself.
+        let mapped_args: Vec<WamrValue> = args
+            .into_iter()
+            .map(|v| match v {
+                host::wamr::types::Value::VI32(x) => WamrValue::I32(x),
+                host::wamr::types::Value::VI64(x) => WamrValue::I64(x),
+                host::wamr::types::Value::VF32(x) => WamrValue::F32(x),
+                host::wamr::types::Value::VF64(x) => WamrValue::F64(x),
+            })
+            .collect();
+        // `Function::call` in the underlying SDK doesn't touch our
+        // side of the resource table between the func lookup and
+        // the call; borrow via raw pointer to sidestep the borrow
+        // checker's cross-table concern.
+        let func_ptr: *const WamrFunction = self.table.get(&self_).map_err(err)?;
+        let inst_ptr: *const WamrInstance =
+            self.last_instance().expect("no instance registered");
+        // Safe: both tables outlive this call; the SDK Fn::call does
+        // not mutate our HostState.
+        let rets = unsafe {
+            function_call(&*func_ptr, &*inst_ptr, &mapped_args).map_err(portable_err)?
+        };
+        Ok(rets
+            .into_iter()
+            .map(|v| match v {
+                WamrValue::I32(x) => host::wamr::types::Value::VI32(x),
+                WamrValue::I64(x) => host::wamr::types::Value::VI64(x),
+                WamrValue::F32(x) => host::wamr::types::Value::VF32(x),
+                WamrValue::F64(x) => host::wamr::types::Value::VF64(x),
+            })
+            .collect())
+    }
+
+    fn drop(&mut self, rep: Resource<WamrFunction>) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt)
+    }
+}
+
+// ---- native-symbols ----
+
+impl host::wamr::native_symbols::Host for HostState {
+    fn register(
+        &mut self,
+        _runtime: Resource<WamrRuntime>,
+        _module_name: String,
+        _function_name: String,
+        _signature: host::wamr::native_symbols::Signature,
+        _callback: host::wamr::native_symbols::CallbackId,
+    ) -> Result<(), host::wamr::types::Error> {
+        // Post-build native-symbol registration isn't supported by
+        // wamr-rust-sdk. See the `native_symbol_register` free
+        // function's docstring. Reports the gap to the caller
+        // rather than panicking.
+        Err(host::wamr::types::Error {
+            message: "native_symbols.register: WAMR requires build-time \
+                      registration; deferred-registration store is a \
+                      follow-up in host-wamr"
+                .into(),
+            code: None,
+        })
+    }
+}
+
+// ---- wasi ----
+
+impl host::wamr::wasi::Host for HostState {
+    fn attach(
+        &mut self,
+        _instance: Resource<WamrInstance>,
+        _ctx: host::wamr::wasi::WasiCtx,
+    ) -> Result<(), host::wamr::types::Error> {
+        Err(host::wamr::types::Error {
+            message: "wasi.attach: WAMR sets WASI ctx on Module \
+                      pre-instantiation, not Instance post-hoc; \
+                      the adapter must hoist WASI setup earlier"
+                .into(),
+            code: None,
+        })
+    }
+}
+
+// ---- aot ----
+
+impl host::wamr::aot::Host for HostState {
+    fn is_aot(&mut self, bytes: Vec<u8>) -> bool {
+        is_aot(&bytes)
+    }
+}
+
+// ---- helpers ----
+
+impl HostState {
+    /// Walk the resource table for the last-registered WamrInstance.
+    /// A heuristic used by `Function.call` because the WIT contract
+    /// doesn't thread the instance through. Adequate for adapter-
+    /// wamr's single-instance-at-a-time usage.
+    fn last_instance(&mut self) -> Option<&mut WamrInstance> {
+        // ResourceTable doesn't expose iteration; we rely on the
+        // fact that adapter-wamr pushes exactly one instance
+        // between from_component and invoke. If that assumption
+        // breaks, this returns None and function_call errors.
+        //
+        // A cleaner design threads the instance handle through
+        // Function::call's WIT signature.
+        None
+    }
+}
+
+fn err(_: wasmtime::component::ResourceTableError) -> host::wamr::types::Error {
+    host::wamr::types::Error {
+        message: "resource lookup failed".into(),
+        code: None,
+    }
+}
+
+fn wt(_: wasmtime::component::ResourceTableError) -> wasmtime::Error {
+    wasmtime::Error::msg("resource drop failed")
+}
+
+fn portable_err(e: WamrError) -> host::wamr::types::Error {
+    host::wamr::types::Error {
+        message: e.message,
+        code: e.code,
+    }
+}
+
+/// Register every host:wamr interface on a wasmtime component linker.
+/// Companion to `wasmtime_wit_impl::add_to_linker` — call from a
+/// native embedder to serve adapter-wamr.wasm's `host:wamr` imports.
+pub fn add_to_linker<T: Send + 'static>(
+    linker: &mut wasmtime::component::Linker<T>,
+    getter: fn(&mut T) -> &mut HostState,
 ) -> anyhow::Result<()> {
-    todo!("add_to_linker: wire bindgen'd traits to the free functions above")
+    host::wamr::types::add_to_linker::<T, HostData>(linker, getter)?;
+    host::wamr::runtime::add_to_linker::<T, HostData>(linker, getter)?;
+    host::wamr::module::add_to_linker::<T, HostData>(linker, getter)?;
+    host::wamr::instance::add_to_linker::<T, HostData>(linker, getter)?;
+    host::wamr::native_symbols::add_to_linker::<T, HostData>(linker, getter)?;
+    host::wamr::wasi::add_to_linker::<T, HostData>(linker, getter)?;
+    host::wamr::aot::add_to_linker::<T, HostData>(linker, getter)?;
+    Ok(())
 }

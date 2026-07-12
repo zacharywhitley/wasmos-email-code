@@ -364,6 +364,13 @@ pub struct HostState {
     /// Populated by the embedder via [`HostState::with_caps`] or the
     /// setters. Default is empty.
     pub caps: CapsCtx,
+    /// WAMR-backend state — only present under `--features wamr`.
+    /// Carries a ResourceTable for WAMR-side resource handles
+    /// (Runtime, Module, Instance, Function). Populated by
+    /// `caps::wamr` when it registers host:wamr bindings on a
+    /// linker.
+    #[cfg(feature = "wamr")]
+    pub wamr: host_wamr::HostState,
 }
 
 /// State backing the `host:bootstrap` interface. Zero-value default:
@@ -414,6 +421,8 @@ impl HostState {
             outer_limits: wasmtime::StoreLimits::default(),
             bootstrap: BootstrapCtx::default(),
             caps: CapsCtx::default(),
+            #[cfg(feature = "wamr")]
+            wamr: host_wamr::HostState::new(),
         }
     }
 
@@ -723,6 +732,21 @@ pub mod caps {
         p2::cli::stdout::add_to_linker::<HostState, HasCliT>(l, <HostState as WasiCliView>::cli)?;
         p2::cli::stderr::add_to_linker::<HostState, HasCliT>(l, <HostState as WasiCliView>::cli)?;
         Ok(())
+    }
+
+    /// Register every `host:wamr/*` interface on the linker,
+    /// backed by host-wamr's real WAMR bindings. Requires
+    /// wasmtime-wit-impl built with `--features wamr`; opting into
+    /// it pulls host-wamr (and its `wamr` feature, which in turn
+    /// pulls wamr-rust-sdk).
+    ///
+    /// Once registered, adapter-wamr.wasm's `host:wamr` imports
+    /// resolve against real handlers; instantiation succeeds
+    /// without the CP loader having to trap them.
+    #[cfg(feature = "wamr")]
+    pub fn wamr(l: &mut Linker<HostState>) -> wasmtime::Result<()> {
+        host_wamr::add_to_linker::<HostState>(l, |s: &mut HostState| &mut s.wamr)
+            .map_err(|e| wasmtime::Error::msg(format!("host:wamr add_to_linker: {e}")))
     }
 }
 

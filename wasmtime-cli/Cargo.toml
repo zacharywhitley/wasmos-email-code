@@ -4,6 +4,13 @@ version = "0.1.0"
 edition = "2021"
 description = "Native runner for guest components that drive wasmtime through host:wasmtime WIT"
 
+[features]
+default = []
+# Bring in the WAMR-backed runtime. Turns on the same feature on
+# wasmtime-wit-impl and manifest-runner, which in turn pull host-wamr
+# and wamr-rust-sdk. Requires a working WAMR build (see host-wamr).
+wamr = ["wasmtime-wit-impl/wamr", "manifest-runner/wamr"]
+
 [[bin]]
 name = "wasmtime-cli"
 path = "src/main.rs"

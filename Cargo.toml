@@ -18,12 +18,20 @@ license = "MIT OR Apache-2.0"
 # friendly crates in a downstream's dependency graph.
 crate-type = ["rlib", "dylib"]
 
+[features]
+default = []
+# Embed host-wamr's state on HostState and register its Host trait
+# impls on the outer HostState via `caps::wamr`. Requires host-wamr
+# built with its own `wamr` feature (which pulls wamr-rust-sdk).
+wamr = ["dep:host-wamr", "host-wamr/wamr"]
+
 [dependencies]
 wasmtime = "46.0.1"
 wasmtime-wasi = "46.0.1"
 anyhow = "1.0"
 wat = "1.0"
 log = { version = "0.4", features = ["std"] }
+host-wamr = { path = "host-wamr", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
