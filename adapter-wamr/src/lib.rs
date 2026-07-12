@@ -95,13 +95,27 @@ impl GuestInstance for InstanceRes {
     fn from_component(
         runtime: export_control::RuntimeBorrow<'_>,
         component: export_control::ComponentBorrow<'_>,
-        _caps: Vec<Capability>,
+        caps: Vec<Capability>,
     ) -> Result<export_control::Instance, Error> {
         let rt: &Runtime = runtime.get();
         let comp: &ComponentRes = component.get();
-        // caps ignored today — WAMR native-symbol registration is a
-        // build-time affair (host-wamr's native_symbol_register is
-        // still todo!()).
+        // WASI: adapter maps a `wasi:preview1` capability to a WAMR
+        // WASI ctx and hands it to the MODULE before instantiation.
+        // scope is unused today (a rich mapping — argv encoded in
+        // scope, preopens in a follow-up cap — is deferred). Callers
+        // that need argv / env / preopens today set them via CLI
+        // flags that adapter-wamr will thread in a later revision.
+        if caps.iter().any(|c| c.name == "wasi:preview1") {
+            let ctx = bindings::host::wamr::module::WasiCtx {
+                args: Vec::new(),
+                env_vars: Vec::new(),
+                preopens: Vec::new(),
+            };
+            comp.module.set_wasi_ctx(&ctx).map_err(map_host_wamr_err)?;
+        }
+        // Native-symbol caps beyond wasi:preview1 are ignored —
+        // WAMR native-symbol registration is a build-time affair
+        // (host-wamr's native_symbol_register still todo!()).
         let instance = bindings::host::wamr::instance::Instance::new(
             rt.get_or_init_inner(),
             &comp.module,

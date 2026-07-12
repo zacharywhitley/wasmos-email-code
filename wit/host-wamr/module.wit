@@ -8,6 +8,7 @@ package host:wamr@0.1.0;
 interface module {
     use types.{error};
     use runtime.{runtime};
+    use wasi.{wasi-ctx};
 
     /// A compiled wasm module. In interpreter / fast-interp modes
     /// this is WAMR's internal parsed representation; in AoT mode
@@ -37,5 +38,14 @@ interface module {
         /// Adapters use this list to figure out what host bindings
         /// need registering before instantiation.
         import-names: func() -> list<string>;
+
+        /// Attach a WASI Preview 1 context to this module. Must be
+        /// called BEFORE any instance is created from it — WAMR's
+        /// libc-uvwasi backend reads the ctx at instantiation time.
+        /// Calling this after an instance exists has no effect.
+        ///
+        /// Superseded the deprecated `wasi.attach(instance, ctx)` —
+        /// see wasi.wit.
+        set-wasi-ctx: func(ctx: wasi-ctx) -> result<_, error>;
     }
 }

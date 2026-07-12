@@ -505,19 +505,50 @@ pub enum ValType {
 // wasi.wit — attach WASI Preview 1 context
 // -----------------------------------------------------------------------------
 
-/// Attach a WASI ctx to an instance. wamr-rust-sdk 1.0 sets the
-/// WASI ctx on the MODULE before instantiation (not on the
-/// instance) — the SDK's ownership model doesn't allow post-
-/// instantiation attach.
-///
-/// Since our WIT signature receives the instance, we can't call
-/// SDK's `Module::set_wasi_ctx` here (module already consumed by
-/// Instance::new). Practical adapter callers should pass WASI args
-/// as bootstrap-time metadata and have adapter-wamr apply them
-/// BEFORE from_component. Left todo!() with a clear pointer to
-/// the design gap.
+/// DEPRECATED — WAMR sets WASI ctx on the MODULE before
+/// instantiation, not on the instance. Kept as a stub for
+/// consumers still on the old signature; new callers should use
+/// [`module_set_wasi_ctx`] before [`instance_new`].
 pub fn wasi_attach(_instance: &WamrInstance, _ctx: WasiCtx) -> Result<(), WamrError> {
-    todo!("WAMR: WASI ctx must be set on Module pre-instantiation, not Instance post-hoc")
+    Err(WamrError {
+        message: "wasi_attach: use module_set_wasi_ctx pre-instantiation instead".into(),
+        code: None,
+    })
+}
+
+/// Attach a WASI ctx to a module. MUST be called before
+/// [`instance_new`] is invoked on the same module — WAMR's
+/// libc-uvwasi backend reads the ctx at instantiation time and
+/// snapshots argv/env/preopens.
+pub fn module_set_wasi_ctx(module: &mut WamrModule, ctx: WasiCtx) -> Result<(), WamrError> {
+    #[cfg(feature = "wamr")]
+    {
+        ensure_thread_env();
+        let mut b = wamr_rust_sdk::wasi_context::WasiCtxBuilder::new();
+        if !ctx.args.is_empty() {
+            let refs: Vec<&str> = ctx.args.iter().map(|s| s.as_str()).collect();
+            b = b.set_arguments(refs);
+        }
+        if !ctx.env_vars.is_empty() {
+            let joined: Vec<String> =
+                ctx.env_vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            let refs: Vec<&str> = joined.iter().map(|s| s.as_str()).collect();
+            b = b.set_env_vars(refs);
+        }
+        if !ctx.preopens.is_empty() {
+            let hosts: Vec<&str> = ctx.preopens.iter().map(|(h, _)| h.as_str()).collect();
+            let guests: Vec<&str> = ctx.preopens.iter().map(|(_, g)| g.as_str()).collect();
+            b = b.set_pre_open_path(hosts, guests);
+        }
+        let wc = b.build();
+        module.inner.set_wasi_context(wc);
+        Ok(())
+    }
+    #[cfg(not(feature = "wamr"))]
+    {
+        let _ = (module, ctx);
+        todo!("WAMR skeleton: enable --features wamr for the real body")
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -646,6 +677,20 @@ impl host::wamr::module::HostModule for HostState {
 
     fn import_names(&mut self, _self_: Resource<WamrModule>) -> Vec<String> {
         Vec::new()
+    }
+
+    fn set_wasi_ctx(
+        &mut self,
+        self_: Resource<WamrModule>,
+        ctx: host::wamr::module::WasiCtx,
+    ) -> Result<(), host::wamr::types::Error> {
+        let portable = WasiCtx {
+            args: ctx.args,
+            env_vars: ctx.env_vars,
+            preopens: ctx.preopens,
+        };
+        let m = self.table.get_mut(&self_).map_err(err)?;
+        module_set_wasi_ctx(m, portable).map_err(portable_err)
     }
 
     fn drop(&mut self, rep: Resource<WamrModule>) -> wasmtime::Result<()> {
@@ -781,21 +826,7 @@ impl host::wamr::native_symbols::Host for HostState {
 
 // ---- wasi ----
 
-impl host::wamr::wasi::Host for HostState {
-    fn attach(
-        &mut self,
-        _instance: Resource<WamrInstance>,
-        _ctx: host::wamr::wasi::WasiCtx,
-    ) -> Result<(), host::wamr::types::Error> {
-        Err(host::wamr::types::Error {
-            message: "wasi.attach: WAMR sets WASI ctx on Module \
-                      pre-instantiation, not Instance post-hoc; \
-                      the adapter must hoist WASI setup earlier"
-                .into(),
-            code: None,
-        })
-    }
-}
+impl host::wamr::wasi::Host for HostState {}
 
 // ---- aot ----
 
