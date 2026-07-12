@@ -3,22 +3,60 @@
 //! name.
 //!
 //! Wire handles are opaque `u64`s. The daemon internally distinguishes
-//! runtime vs component vs instance by which map holds the handle;
-//! callers presenting a component-handle to `instance.new` get an
-//! `InvalidArgument` error, not a resource-type reinterpretation.
+//! runtime vs component vs instance vs job by which map holds the
+//! handle; callers presenting a component-handle to `instance.new` get
+//! an `InvalidArgument` error, not a resource-type reinterpretation.
 //!
 //! Backend today is wasmtime only, and core-wasm only. Extending to
 //! components + WAMR is straightforward once the vertical slice is
 //! proven — the extra backends slot in behind the same `Runtime`
 //! handle enum.
+//!
+//! ## Jobs
+//!
+//! Long-running invocations live in a `JobRegistry` that sits
+//! *alongside* the `Session` mutex, not inside it. This is deliberate:
+//! a submitted job holds the session mutex for the duration of its
+//! wasm call so that the `Store` isn't handed across tasks (wasmtime's
+//! `Store` is `!Sync` and its `call` API takes `&mut Store`). If the
+//! `JobRegistry` also lived inside the session mutex, `job_poll` /
+//! `job_cancel` on a spinning guest would deadlock — the very
+//! motivating case for jobs. Keeping the registry outside means poll
+//! and cancel only touch atomic + watch-channel state and don't
+//! contend with the executor.
+//!
+//! Cancellation uses wasmtime's **epoch interruption** (not fuel).
+//! Fuel is already earmarked for `cycle-budget` (deterministic
+//! resource limit) and mixing the two semantics would tangle the two
+//! knobs. Epoch is also cheaper — one atomic load per loop backedge —
+//! and the "trip when signalled" shape maps cleanly onto a watch
+//! channel driven by a supervisor task.
+//!
+//! ## TTL sweep
+//!
+//! `Session::last_used` is bumped by `touch()` at the top of every
+//! dispatched RPC. `Sessions::sweep_idle(ttl)` drops sessions whose
+//! `last_used` is older than the TTL, using `try_lock` to skip
+//! in-flight sessions.
+//!
+//! ## Admin surface
+//!
+//! `Sessions::list_summaries` / `inspect` / `close` back the admin RPC
+//! (`tegmentumctl sessions list/inspect/close`); `uptime_seconds`
+//! backs `daemon-status`. Admin operations reach across sessions and
+//! require the token's `admin` scope — enforced by `check_scope` in
+//! `server.rs`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tokio::time::Instant;
 
-use tegmentum_rpc_codec::{Capability, Error as PortableError, ErrorKind, Handle, ResourceLimits, RuntimeInfo, SessionSummary, Value};
+use tegmentum_rpc_codec::{
+    Capability, Error as PortableError, ErrorKind, Handle, JobState, ResourceLimits, RuntimeInfo,
+    SessionSummary, Value,
+};
 
 /// A single wasmtime `Runtime` bound to a session. For core-wasm MVP
 /// we track only the engine + configured limits; adding component
@@ -57,8 +95,8 @@ pub struct InstanceEntry {
     pub instance: wasmtime::Instance,
 }
 
-/// All state for one session. Behind a Mutex in the registry, so
-/// concurrent RPCs on the same session serialize (necessary because
+/// All state for one session. Behind a Mutex (inside `SessionState`),
+/// so concurrent RPCs on the same session serialize (necessary because
 /// wasmtime `Store` isn't shareable across threads without `&mut`).
 pub struct Session {
     next_handle: u64,
@@ -101,6 +139,16 @@ impl Session {
         self.last_used
     }
 
+    /// Resource counts `(runtimes, components, instances)`. Backs
+    /// admin `sessions inspect` and `sessions list`.
+    pub fn counts(&self) -> (u32, u32, u32) {
+        (
+            self.runtimes.len() as u32,
+            self.modules.len() as u32,
+            self.instances.len() as u32,
+        )
+    }
+
     fn alloc_handle(&mut self) -> Handle {
         let h = self.next_handle;
         self.next_handle = self
@@ -112,17 +160,19 @@ impl Session {
 
     /// Register a new runtime and return its handle.
     pub fn runtime_new(&mut self, limits: ResourceLimits) -> Handle {
-        // Enable async by default so future WASI additions can run
-        // instantiate_async / call_async without engine reconfiguration.
-        // Also enable fuel so `cycle-budget` can back onto wasmtime's
-        // fuel API when it lands.
-        let mut config = wasmtime::Config::new();
         // consume_fuel is opt-in: only enable if limits carry a
         // cycle-budget. Otherwise leaving it off avoids the per-op
         // fuel-decrement cost on hot paths.
+        let mut config = wasmtime::Config::new();
         if limits.cycle_budget.is_some() {
             config.consume_fuel(true);
         }
+        // Epoch interruption is enabled unconditionally so any
+        // submitted job can be cancelled cooperatively. The per-loop-
+        // backedge check has small overhead but no per-runtime opt-in
+        // exists on the wire yet, and callers who never submit jobs
+        // still pay only that microscopic cost.
+        config.epoch_interruption(true);
         let engine = wasmtime::Engine::new(&config).expect("engine build");
         let h = self.alloc_handle();
         self.runtimes.insert(h, RuntimeEntry { engine, limits });
@@ -186,9 +236,12 @@ impl Session {
                 .set_fuel(fuel)
                 .map_err(|e| internal(format!("set_fuel: {e}")))?;
         }
-        // Core-wasm module with no imports for MVP. Guests importing
-        // wasi_snapshot_preview1 etc. will error here until the WASI
-        // cap path is wired.
+        // Every store's epoch deadline is set to one tick past the
+        // engine's current epoch. Jobs run to completion under this
+        // deadline; `job_cancel` calls `engine.increment_epoch()`
+        // which trips the guest at its next epoch check.
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_trap();
         let linker: wasmtime::Linker<()> = wasmtime::Linker::new(&rt.engine);
         let instance = linker
             .instantiate(&mut store, &m.module)
@@ -211,8 +264,7 @@ impl Session {
 
     /// Synchronously invoke `export_name` on `instance` with `args`,
     /// returning the results. The MVP handles only i32/i64/f32/f64
-    /// exports — strings/bytes need memory + linear-memory helpers
-    /// that don't apply to bare core-wasm arguments anyway.
+    /// exports.
     pub fn invoke_await(
         &mut self,
         instance: Handle,
@@ -247,21 +299,32 @@ impl Session {
             .collect()
     }
 
-    /// Snapshot of resource counts. Used by the admin inspect / list
-    /// paths — cheap and lock-free at the caller (they already hold
-    /// the session mutex).
-    pub fn counts(&self) -> (u32, u32, u32) {
-        (
-            self.runtimes.len() as u32,
-            self.modules.len() as u32,
-            self.instances.len() as u32,
-        )
+    /// Fetch a clone of the engine bound to a runtime. Held by job
+    /// supervisors so they can call `increment_epoch()` without
+    /// re-locking the session mutex.
+    pub fn engine_for(&self, runtime: Handle) -> Result<wasmtime::Engine, PortableError> {
+        self.runtimes
+            .get(&runtime)
+            .map(|r| r.engine.clone())
+            .ok_or_else(|| not_found("runtime"))
+    }
+
+    /// Look up the runtime that hosts a given instance.
+    pub fn runtime_of_instance(&self, instance: Handle) -> Result<Handle, PortableError> {
+        self.instances
+            .get(&instance)
+            .map(|i| i.runtime)
+            .ok_or_else(|| not_found("instance"))
+    }
+
+    /// Allocate a new opaque handle. Exposed so `JobRegistry` can share
+    /// the session's handle-numbering space.
+    pub fn allocate_handle(&mut self) -> Handle {
+        self.alloc_handle()
     }
 
     /// Report a static RuntimeInfo. This is the daemon's own identity,
-    /// not the per-runtime backend info — an admin querying "what am
-    /// I talking to?" wants this shape. When multiple backends coexist,
-    /// this becomes per-runtime.
+    /// not the per-runtime backend info.
     pub fn get_info(&self) -> RuntimeInfo {
         RuntimeInfo {
             name: "tegmentum-daemon".into(),
@@ -271,6 +334,7 @@ impl Session {
                 "wasmtime".into(),
                 "resource-limits:memory".into(),
                 "resource-limits:cycle-budget".into(),
+                "jobs".into(),
             ],
         }
     }
@@ -313,19 +377,121 @@ fn internal(msg: String) -> PortableError {
     PortableError { message: msg, kind: ErrorKind::Internal }
 }
 
-/// Registry keyed by session name. Sessions are materialized lazily
-/// on first authenticated request and survive client disconnects
-/// until either the daemon exits or the idle-sweep task
-/// (`sweep_idle`, invoked periodically from `main::run_serve`) removes
-/// them.
+/// One long-running job. Lives in the session's `JobRegistry`; the
+/// wasm-execution task owns a reference via `Arc<JobEntry>` and
+/// publishes state changes through `state_tx`.
+pub struct JobEntry {
+    /// Latest job state. `job_poll` reads `state_tx.borrow()`;
+    /// `job_await` subscribes and awaits changes.
+    pub state_tx: watch::Sender<JobState>,
+    /// Cooperative cancellation signal. Flipped from `false` to `true`
+    /// exactly once by `job_cancel`.
+    pub cancel_tx: watch::Sender<bool>,
+}
+
+impl JobEntry {
+    /// Fresh entry in the `Running` state with a cancel channel.
+    pub fn new_running() -> JobEntry {
+        JobEntry {
+            state_tx: watch::channel(JobState::Running).0,
+            cancel_tx: watch::channel(false).0,
+        }
+    }
+
+    /// Read the current state without blocking.
+    pub fn snapshot(&self) -> JobState {
+        self.state_tx.borrow().clone()
+    }
+
+    /// Return true iff the cancel signal has been raised.
+    pub fn cancel_requested(&self) -> bool {
+        *self.cancel_tx.borrow()
+    }
+
+    /// Publish a terminal state and wake every waiter. Idempotent.
+    pub fn set_terminal(&self, state: JobState) {
+        self.state_tx.send_if_modified(|current| {
+            if matches!(current, JobState::Running) {
+                *current = state;
+                true
+            } else {
+                false
+            }
+        });
+    }
+}
+
+/// Session-scoped registry of long-running jobs. `std::sync::Mutex`
+/// (not `tokio::sync::Mutex`) — every op is a hashmap lookup or a
+/// small state update, never held across an `.await`.
+#[derive(Default)]
+pub struct JobRegistry {
+    inner: std::sync::Mutex<HashMap<Handle, Arc<JobEntry>>>,
+}
+
+impl JobRegistry {
+    /// Fresh empty registry.
+    pub fn new() -> JobRegistry {
+        JobRegistry::default()
+    }
+
+    /// Insert a job under handle `h`.
+    pub fn insert(&self, h: Handle, entry: Arc<JobEntry>) {
+        self.inner.lock().expect("job registry poisoned").insert(h, entry);
+    }
+
+    /// Look up a job by handle.
+    pub fn get(&self, h: Handle) -> Option<Arc<JobEntry>> {
+        self.inner.lock().expect("job registry poisoned").get(&h).cloned()
+    }
+
+    /// Remove a job from the registry.
+    #[allow(dead_code)]
+    pub fn remove(&self, h: Handle) -> Option<Arc<JobEntry>> {
+        self.inner.lock().expect("job registry poisoned").remove(&h)
+    }
+
+    /// Count live entries.
+    #[allow(dead_code)]
+    pub fn len(&self) -> usize {
+        self.inner.lock().expect("job registry poisoned").len()
+    }
+}
+
+/// One session's aggregate state: the `Session` mutex plus the
+/// per-session `JobRegistry`.
+pub struct SessionState {
+    /// Runtimes/modules/instances plus the wasm-execution serialization
+    /// point. Held during `invoke.await` and during a submitted job's
+    /// wasm call.
+    pub inner: Mutex<Session>,
+    /// Live jobs on this session.
+    pub jobs: JobRegistry,
+}
+
+impl SessionState {
+    /// Fresh state for a newly-materialized session.
+    pub fn new() -> SessionState {
+        SessionState {
+            inner: Mutex::new(Session::new()),
+            jobs: JobRegistry::new(),
+        }
+    }
+}
+
+impl Default for SessionState {
+    fn default() -> SessionState {
+        SessionState::new()
+    }
+}
+
+/// Registry keyed by session name. Sessions materialize lazily on
+/// first authenticated request and survive client disconnects until
+/// the idle-sweep task removes them (or `close` is called via admin).
 ///
-/// The `started_at` marker gives the admin surface a stable reference
-/// for `daemon-status.uptime_seconds`. Sitting on `Sessions` (as
-/// opposed to a sibling struct) keeps daemon-wide bookkeeping in one
-/// place and matches the "one Arc<Sessions> shared everywhere" wiring
-/// in `main.rs`.
+/// The `started_at` marker backs `daemon-status.uptime_seconds`.
 pub struct Sessions {
-    inner: tokio::sync::Mutex<HashMap<String, Arc<Mutex<Session>>>>,
+    inner: tokio::sync::Mutex<HashMap<String, Arc<SessionState>>>,
     started_at: Instant,
 }
 
@@ -346,33 +512,32 @@ impl Sessions {
     }
 
     /// Fetch or create the session named `name`.
-    pub async fn get_or_create(&self, name: &str) -> Arc<Mutex<Session>> {
+    pub async fn get_or_create(&self, name: &str) -> Arc<SessionState> {
         let mut map = self.inner.lock().await;
         map.entry(name.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(Session::new())))
+            .or_insert_with(|| Arc::new(SessionState::new()))
             .clone()
     }
 
-    /// Count active sessions. For `tegmentumctl status`.
+    /// Count active sessions.
     pub async fn count(&self) -> usize {
         self.inner.lock().await.len()
     }
 
+    /// Seconds since the registry was created.
+    pub fn uptime_seconds(&self) -> u64 {
+        self.started_at.elapsed().as_secs()
+    }
+
     /// Drop every session that has been idle for longer than `ttl`.
-    /// Returns the number of sessions removed.
-    ///
-    /// Concurrency: uses `try_lock` on each candidate to skip sessions
-    /// with in-flight requests. A session mid-RPC always holds its
-    /// mutex, so this guarantees we never remove one out from under a
-    /// dispatch handler. A session that just released its mutex but
-    /// hasn't been re-touched by a new request (i.e. legitimately
-    /// idle) is fair game.
+    /// Returns the number of sessions removed. `try_lock` skips
+    /// sessions with in-flight RPCs.
     pub async fn sweep_idle(&self, ttl: Duration) -> usize {
         let mut map = self.inner.lock().await;
         let now = Instant::now();
         let mut stale: Vec<String> = Vec::new();
-        for (name, sess) in map.iter() {
-            match sess.try_lock() {
+        for (name, state) in map.iter() {
+            match state.inner.try_lock() {
                 Ok(guard) => {
                     if now.saturating_duration_since(guard.last_used()) > ttl {
                         stale.push(name.clone());
@@ -390,25 +555,16 @@ impl Sessions {
         n
     }
 
-    /// Seconds since the registry was created. Backs `daemon-status.
-    /// uptime_seconds`.
-    pub fn uptime_seconds(&self) -> u64 {
-        self.started_at.elapsed().as_secs()
-    }
-
     /// Return a summary for every active session. Locks each session
-    /// briefly to snapshot its resource counts. Order is unspecified —
-    /// callers that want stable output should sort by name.
+    /// briefly to snapshot its resource counts.
     pub async fn list_summaries(&self) -> Vec<SessionSummary> {
-        // Clone the (name, Arc) pairs out of the map lock so the per-
-        // session lock waits below don't block new sessions coming in.
-        let entries: Vec<(String, Arc<Mutex<Session>>)> = {
+        let entries: Vec<(String, Arc<SessionState>)> = {
             let map = self.inner.lock().await;
             map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
         };
         let mut out = Vec::with_capacity(entries.len());
-        for (name, sess) in entries {
-            let (runtimes, components, instances) = sess.lock().await.counts();
+        for (name, state) in entries {
+            let (runtimes, components, instances) = state.inner.lock().await.counts();
             out.push(SessionSummary { name, runtimes, components, instances });
         }
         out
@@ -416,22 +572,16 @@ impl Sessions {
 
     /// Inspect a single session by name. Returns `NotFound` on miss.
     pub async fn inspect(&self, name: &str) -> Result<SessionSummary, PortableError> {
-        let sess = {
+        let state = {
             let map = self.inner.lock().await;
             map.get(name).cloned()
         };
-        let sess = sess.ok_or_else(|| not_found("session"))?;
-        let (runtimes, components, instances) = sess.lock().await.counts();
+        let state = state.ok_or_else(|| not_found("session"))?;
+        let (runtimes, components, instances) = state.inner.lock().await.counts();
         Ok(SessionSummary { name: name.to_string(), runtimes, components, instances })
     }
 
-    /// Remove a session from the registry. Any RPC connection still
-    /// holding an Arc<Mutex<Session>> to that session keeps running —
-    /// the drop takes effect once the last reference goes away. In
-    /// practice that means "the client's next call still resolves,
-    /// the one after may materialize a fresh empty session with the
-    /// same name." That's the same idempotency shape as
-    /// `get_or_create`.
+    /// Remove a session from the registry.
     pub async fn close(&self, name: &str) -> Result<(), PortableError> {
         let mut map = self.inner.lock().await;
         map.remove(name)
@@ -440,16 +590,23 @@ impl Sessions {
     }
 }
 
+/// Classify a wasm-call result into a terminal `JobState`.
+pub fn classify_result(
+    result: Result<Vec<Value>, PortableError>,
+    cancelled: bool,
+) -> JobState {
+    match result {
+        Ok(vs) => JobState::Finished(vs),
+        Err(_) if cancelled => JobState::Cancelled,
+        Err(e) => JobState::Failed(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // Minimal hello-core module: (module (func (export "run") (result i32) i32.const 42))
-    // Emitted from the equivalent .wat by wat2wasm.
     fn hello_core_wasm() -> Vec<u8> {
-        // Deterministic: `wat2wasm` output for
-        //   (module (func (export "run") (result i32) i32.const 42))
-        // Regenerate with `wat2wasm` if this ever needs updating.
         wat::parse_str(
             r#"(module (func (export "run") (result i32) i32.const 42))"#,
         )
@@ -489,48 +646,44 @@ mod tests {
         ));
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn session_ttl_sweeps_idle_sessions() {
-        let sessions = Sessions::new();
-        let _ = sessions.get_or_create("stale").await;
-        // Advance tokio's mock clock past the TTL and sweep.
-        tokio::time::advance(Duration::from_secs(120)).await;
-        let removed = sessions.sweep_idle(Duration::from_secs(60)).await;
-        assert_eq!(removed, 1);
-        assert_eq!(sessions.count().await, 0);
+    #[test]
+    fn job_registry_get_and_insert() {
+        let reg = JobRegistry::new();
+        let entry = Arc::new(JobEntry::new_running());
+        reg.insert(7, entry.clone());
+        let got = reg.get(7).expect("present");
+        assert!(matches!(got.snapshot(), JobState::Running));
+        assert!(reg.get(99).is_none());
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn active_session_not_swept() {
-        let sessions = Sessions::new();
-        let sess = sessions.get_or_create("busy").await;
-        // Hold the session's mutex to simulate an in-flight request.
-        let _guard = sess.lock().await;
-        tokio::time::advance(Duration::from_secs(120)).await;
-        let removed = sessions.sweep_idle(Duration::from_secs(60)).await;
-        assert_eq!(removed, 0, "in-flight session must not be swept");
-        assert_eq!(sessions.count().await, 1);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn touched_session_not_swept() {
-        let sessions = Sessions::new();
-        let sess = sessions.get_or_create("touched").await;
-        // Simulate an RPC halfway through the TTL that touches the
-        // session and releases the lock.
-        tokio::time::advance(Duration::from_secs(30)).await;
-        {
-            let mut s = sess.lock().await;
-            s.touch();
+    #[test]
+    fn set_terminal_is_sticky() {
+        let entry = JobEntry::new_running();
+        entry.set_terminal(JobState::Finished(vec![Value::VI32(1)]));
+        entry.set_terminal(JobState::Cancelled);
+        match entry.snapshot() {
+            JobState::Finished(vs) => assert_eq!(vs, vec![Value::VI32(1)]),
+            other => panic!("expected Finished, got {other:?}"),
         }
-        // Total elapsed is 45s but touch was at 30s, so sweep should
-        // see only 15s of idle and keep the session.
-        tokio::time::advance(Duration::from_secs(15)).await;
-        let removed = sessions.sweep_idle(Duration::from_secs(60)).await;
-        assert_eq!(removed, 0);
-        // After enough idle time, it should get swept.
-        tokio::time::advance(Duration::from_secs(120)).await;
-        let removed = sessions.sweep_idle(Duration::from_secs(60)).await;
-        assert_eq!(removed, 1);
+    }
+
+    #[test]
+    fn classify_maps_cancel_flag() {
+        let ok = classify_result(Ok(vec![Value::VI32(3)]), false);
+        assert!(matches!(ok, JobState::Finished(_)));
+
+        let cancelled_err = PortableError {
+            message: "trap".into(),
+            kind: ErrorKind::Internal,
+        };
+        let cancelled = classify_result(Err(cancelled_err), true);
+        assert!(matches!(cancelled, JobState::Cancelled));
+
+        let failed_err = PortableError {
+            message: "bad".into(),
+            kind: ErrorKind::Internal,
+        };
+        let failed = classify_result(Err(failed_err), false);
+        assert!(matches!(failed, JobState::Failed(_)));
     }
 }

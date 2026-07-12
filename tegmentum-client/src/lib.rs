@@ -25,10 +25,11 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::{Mutex, oneshot};
 
 use tegmentum_rpc_codec::{
-    Capability, DaemonStatus, Error as RpcError, ErrorKind, HEADER_LEN, Handle, Header, MethodTag,
-    MsgType, Reader, ResourceLimits, RuntimeInfo, SessionSummary, Value, Writer,
-    frame, read_daemon_status, read_error, read_runtime_info, read_session_summary, read_value,
-    request as request_bytes, write_capability, write_resource_limits, write_value,
+    Capability, DaemonStatus, Error as RpcError, ErrorKind, HEADER_LEN, Handle, Header, JobState,
+    MethodTag, MsgType, Reader, ResourceLimits, RuntimeInfo, SessionSummary, Value, Writer,
+    frame, read_daemon_status, read_error, read_job_state, read_runtime_info,
+    read_session_summary, read_value, request as request_bytes, write_capability,
+    write_resource_limits, write_value,
 };
 
 /// 128 MiB — matches the daemon's ceiling.
@@ -248,6 +249,82 @@ impl Client {
         Ok(out)
     }
 
+    /// Start a background invocation. Returns a `JobHandle` that the
+    /// client can poll, await, cancel, or detach. The wire shape is
+    /// identical to `invoke_await` — same arg encoding — so `client.
+    /// submit_invoke(...)` is a drop-in for callers who want the guest
+    /// to keep running after they walk away.
+    pub async fn submit_invoke(
+        &self,
+        instance: InstanceHandle,
+        export_name: &str,
+        args: &[Value],
+    ) -> Result<JobHandle, Error> {
+        let corr = self.next_corr().await;
+        let mut req = request_bytes(corr, MethodTag::InvokeSubmit);
+        req.u64(instance.0);
+        req.string(export_name);
+        req.list(args, |w, v| write_value(w, v));
+        let body = self.unary(corr, req, MethodTag::InvokeSubmit).await?;
+        let mut r = Reader::new(&body);
+        let h = r.u64().map_err(codec_transport)?;
+        Ok(JobHandle(h))
+    }
+
+    /// Non-blocking peek at a job's current state.
+    pub async fn job_poll(&self, job: JobHandle) -> Result<JobState, Error> {
+        let corr = self.next_corr().await;
+        let mut req = request_bytes(corr, MethodTag::JobPoll);
+        req.u64(job.0);
+        let body = self.unary(corr, req, MethodTag::JobPoll).await?;
+        let mut r = Reader::new(&body);
+        read_job_state(&mut r).map_err(codec_transport)
+    }
+
+    /// Block until the job reaches a terminal state, then return the
+    /// results (or propagate the failure / cancellation as a client-
+    /// side `Error`). This is the "finish what submit started" call.
+    pub async fn job_await(&self, job: JobHandle) -> Result<Vec<Value>, Error> {
+        let corr = self.next_corr().await;
+        let mut req = request_bytes(corr, MethodTag::JobAwait);
+        req.u64(job.0);
+        let body = self.unary(corr, req, MethodTag::JobAwait).await?;
+        let mut r = Reader::new(&body);
+        match read_job_state(&mut r).map_err(codec_transport)? {
+            JobState::Finished(vs) => Ok(vs),
+            JobState::Failed(e) => Err(Error::Rpc(e)),
+            JobState::Cancelled => Err(Error::Rpc(RpcError {
+                message: "job cancelled".into(),
+                kind: ErrorKind::PermissionDenied,
+            })),
+            JobState::Running => Err(Error::Transport(
+                "job_await returned Running — daemon bug".into(),
+            )),
+        }
+    }
+
+    /// Signal cooperative cancellation. Returns as soon as the request
+    /// is acked; the daemon flips the cancel bit and bumps the engine
+    /// epoch, which trips the guest at its next epoch check.
+    pub async fn job_cancel(&self, job: JobHandle) -> Result<(), Error> {
+        let corr = self.next_corr().await;
+        let mut req = request_bytes(corr, MethodTag::JobCancel);
+        req.u64(job.0);
+        self.unary(corr, req, MethodTag::JobCancel).await?;
+        Ok(())
+    }
+
+    /// Tell the daemon this client is walking away. The job keeps
+    /// running and its result is held until a subsequent `job_await`
+    /// consumes it — from any client sharing the session token.
+    pub async fn job_detach(&self, job: JobHandle) -> Result<(), Error> {
+        let corr = self.next_corr().await;
+        let mut req = request_bytes(corr, MethodTag::JobDetach);
+        req.u64(job.0);
+        self.unary(corr, req, MethodTag::JobDetach).await?;
+        Ok(())
+    }
+
     /// Fetch the daemon's `RuntimeInfo`.
     pub async fn get_info(&self) -> Result<RuntimeInfo, Error> {
         let corr = self.next_corr().await;
@@ -355,6 +432,20 @@ pub struct ComponentHandle(Handle);
 /// Typed handle for a daemon-side instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InstanceHandle(Handle);
+
+/// Typed handle for a daemon-side background job. Distinct from
+/// `InstanceHandle` so the compiler catches "polled a runtime instead
+/// of a job" mixups at the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobHandle(pub Handle);
+
+impl JobHandle {
+    /// The raw wire handle. Exposed for admin tooling that needs to
+    /// stringify a job id (the client's own API doesn't need this).
+    pub fn raw(self) -> Handle {
+        self.0
+    }
+}
 
 fn codec_transport(e: tegmentum_rpc_codec::CodecError) -> Error {
     Error::Transport(format!("decode: {e}"))
