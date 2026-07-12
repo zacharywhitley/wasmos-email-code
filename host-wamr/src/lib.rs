@@ -362,9 +362,71 @@ pub fn function_call(
             };
             return Err(WamrError { message: msg, code: None });
         }
-        // MVP: decode first slot as i32. Correct for hello-core.
-        // Proper impl uses wasm_func_get_result_types to know width.
-        Ok(vec![WamrValue::I32(argv[0] as i32)])
+        // Decode results per WAMR's result-type reflection. Each
+        // result claims 1 or 2 argv u32 slots depending on width:
+        //   - I32 / F32 → 1 slot
+        //   - I64 / F64 → 2 slots (low, high)
+        // The argv buffer was populated in-place by
+        // wasm_runtime_call_wasm — args and returns share it. Slots
+        // are consumed sequentially from index 0.
+        let result_count = unsafe {
+            wamr_sys::wasm_func_get_result_count(
+                function.inner_raw(),
+                function.inst_ptr as _,
+            )
+        };
+        if result_count == 0 {
+            return Ok(Vec::new());
+        }
+        // Widen argv if needed for wide returns (u64/f64 need 2 slots).
+        // A conservative upper bound is 2 slots per result.
+        while argv.len() < result_count as usize * 2 {
+            argv.push(0);
+        }
+        let mut types: Vec<wamr_sys::wasm_valkind_t> = vec![0; result_count as usize];
+        unsafe {
+            wamr_sys::wasm_func_get_result_types(
+                function.inner_raw(),
+                function.inst_ptr as _,
+                types.as_mut_ptr(),
+            );
+        }
+        let mut out = Vec::with_capacity(result_count as usize);
+        let mut slot = 0usize;
+        for t in &types {
+            let v = match *t as u32 {
+                wamr_sys::wasm_valkind_enum_WASM_I32 => {
+                    let x = argv[slot] as i32;
+                    slot += 1;
+                    WamrValue::I32(x)
+                }
+                wamr_sys::wasm_valkind_enum_WASM_F32 => {
+                    let x = f32::from_bits(argv[slot]);
+                    slot += 1;
+                    WamrValue::F32(x)
+                }
+                wamr_sys::wasm_valkind_enum_WASM_I64 => {
+                    let lo = argv[slot] as u64;
+                    let hi = argv[slot + 1] as u64;
+                    slot += 2;
+                    WamrValue::I64(((hi << 32) | lo) as i64)
+                }
+                wamr_sys::wasm_valkind_enum_WASM_F64 => {
+                    let lo = argv[slot] as u64;
+                    let hi = argv[slot + 1] as u64;
+                    slot += 2;
+                    WamrValue::F64(f64::from_bits((hi << 32) | lo))
+                }
+                other => {
+                    return Err(WamrError {
+                        message: format!("unsupported WAMR result valkind: {other}"),
+                        code: None,
+                    });
+                }
+            };
+            out.push(v);
+        }
+        Ok(out)
     }
     #[cfg(not(feature = "wamr"))]
     {
