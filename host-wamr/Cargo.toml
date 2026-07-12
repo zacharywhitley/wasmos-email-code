@@ -6,19 +6,17 @@ description = "Native crate implementing host:wamr on top of WAMR's Rust SDK. Na
 
 [features]
 # Default: skeleton only. Every SDK-touching function body is
-# `todo!()`; the crate compiles anywhere Rust does without needing
-# WAMR's C sources or an off-crates.io git dependency.
+# `todo!()`; the crate compiles without needing WAMR's C sources.
 default = []
 
-# Turn on the real WAMR bodies. The dep is NOT declared here because
-# wamr-rust-sdk isn't currently on crates.io — a real integration
-# adds it as a `[dependencies] wamr-rust-sdk = { git = ".." }` line
-# under `#[cfg(feature = "wamr")]` and rebuilds. The bodies below
-# use the API shape as of wamr-rust-sdk 0.4; when the crate lands
-# on crates.io (or the git URL stabilizes), it can be moved back
-# into a proper `optional = true` dependency here.
-wamr = []
+# Turn on the real WAMR bodies. Pulls wamr-rust-sdk from GitHub —
+# not on crates.io as of this writing. The SDK vendors WAMR C
+# sources at `crates/wamr-sys/wasm-micro-runtime` and builds them
+# via cmake in its build.rs, so no wrvm / system install is
+# involved; you just need cmake + a C toolchain (Xcode CLT on Mac).
+wamr = ["dep:wamr-rust-sdk"]
 
 [dependencies]
 wasmtime = "46.0.1"
 anyhow = "1.0"
+wamr-rust-sdk = { git = "https://github.com/bytecodealliance/wamr-rust-sdk", tag = "v1.0.0", optional = true }
