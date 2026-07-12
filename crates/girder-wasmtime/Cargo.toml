@@ -1,10 +1,10 @@
-# girder-wasmtime: Wasmtime 45 integration — Config (epochs, pooling, CoW,
+# girder-wasmtime: Wasmtime 46 integration — Config (epochs, pooling, CoW,
 # shared-mem/multi-mem, memory_may_move(false)), instantiation, the actor
 # flavors (turn / loop / SIR / tvm / raw-tvm / imported-tvm / turn-wasi),
 # custom async host imports (DESIGN.md §10, §16).
 [package]
 name = "girder-wasmtime"
-description = "Wasmtime 45 integration layer for Girder — engine config and actor flavors."
+description = "Wasmtime 46 integration layer for Girder — engine config and actor flavors."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
