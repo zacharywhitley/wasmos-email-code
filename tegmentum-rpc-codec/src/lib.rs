@@ -614,6 +614,11 @@ pub fn read_runtime_info(r: &mut Reader<'_>) -> Result<RuntimeInfo, CodecError> 
 // Frame header helpers.
 // -----------------------------------------------------------------------------
 
+/// Byte size of a header on the wire. Kept as a const so readers
+/// that peel off the body without holding a live `Reader` (like the
+/// client's demux loop) don't hardcode a magic number.
+pub const HEADER_LEN: usize = 6;
+
 /// Header bytes at the start of every payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {

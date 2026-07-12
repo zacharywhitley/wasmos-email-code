@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 description = "RPC daemon that owns wasmtime/WAMR runtimes and serves tegmentum:runtime over a Unix socket. Isolates the wasm runtime from a host application that doesn't trust it."
 
+[lib]
+name = "tegmentum_daemon"
+path = "src/lib.rs"
+
 [[bin]]
 name = "tegmentum-daemon"
 path = "src/main.rs"

@@ -15,10 +15,7 @@
 //! `issue-token` prints a printable token to stdout. Store it in
 //! `$TEGMENTUM_TOKEN` for clients to pick up.
 
-mod paths;
-mod server;
-mod session;
-mod token;
+use tegmentum_daemon::{paths, server, session, token};
 
 use std::path::PathBuf;
 use std::sync::Arc;
