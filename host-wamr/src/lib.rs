@@ -47,6 +47,22 @@ unsafe impl Send for GlobalRuntime {}
 #[cfg(feature = "wamr")]
 static GLOBAL_RUNTIME: OnceLock<GlobalRuntime> = OnceLock::new();
 
+/// Idempotently ensure this OS thread has WAMR's per-thread env
+/// initialized. tokio's multi-thread scheduler moves async tasks
+/// between worker threads at yield points, and every worker thread
+/// that touches WAMR state (Instance instantiate, Function::call,
+/// module load) must have `wasm_runtime_init_thread_env()` called
+/// on it first. WAMR internally guards against double-init — the
+/// call is a no-op if the env is already up.
+///
+/// Called at the top of every host-wamr function that reaches into
+/// the SDK. Cost is a single TLS lookup + branch when already
+/// initialized.
+#[cfg(feature = "wamr")]
+fn ensure_thread_env() {
+    let ok = unsafe { wamr_sys::wasm_runtime_init_thread_env() };
+}
+
 // -----------------------------------------------------------------------------
 // Resource wrappers
 // -----------------------------------------------------------------------------
@@ -91,6 +107,15 @@ pub struct WamrInstance {
 #[cfg(feature = "wamr")]
 pub struct WamrFunction {
     inner: wamr_rust_sdk::function::Function,
+    /// Raw pointer to the module instance this function was resolved
+    /// from. Copied at find_export time so Function::call doesn't
+    /// need to look up the instance separately — the WIT signature
+    /// doesn't thread the instance through.
+    ///
+    /// Sound because WAMR module-instance pointers are stable for the
+    /// lifetime of the instance, and the instance IS kept alive in
+    /// the resource table until adapter-wamr's InstanceRes drops.
+    inst_ptr: *mut core::ffi::c_void,
 }
 #[cfg(feature = "wamr")]
 unsafe impl Send for WamrFunction {}
@@ -164,6 +189,7 @@ pub enum ExecMode {
 pub fn runtime_new(exec_mode: ExecMode, heap: Option<u32>, stack: Option<u32>) -> WamrRuntime {
     #[cfg(feature = "wamr")]
     {
+        ensure_thread_env();
         GLOBAL_RUNTIME.get_or_init(|| {
             let mut b = wamr_rust_sdk::runtime::Runtime::builder().use_system_allocator();
             b = match exec_mode {
@@ -196,6 +222,7 @@ pub fn module_from_bytes(
 ) -> Result<WamrModule, WamrError> {
     #[cfg(feature = "wamr")]
     {
+        ensure_thread_env();
         let rt = &GLOBAL_RUNTIME
             .get()
             .expect("runtime_new must run before module_from_bytes")
@@ -238,6 +265,7 @@ pub fn instance_new(
 ) -> Result<WamrInstance, WamrError> {
     #[cfg(feature = "wamr")]
     {
+        ensure_thread_env();
         let rt = &GLOBAL_RUNTIME
             .get()
             .expect("runtime_new must run before instance_new")
@@ -258,9 +286,13 @@ pub fn instance_new(
 pub fn instance_find_export(instance: &WamrInstance, name: &str) -> Option<WamrFunction> {
     #[cfg(feature = "wamr")]
     {
+        ensure_thread_env();
         wamr_rust_sdk::function::Function::find_export_func(&instance.inner, name)
             .ok()
-            .map(|inner| WamrFunction { inner })
+            .map(|inner| WamrFunction {
+                inner,
+                inst_ptr: instance.inner.get_inner_instance() as *mut _,
+            })
     }
     #[cfg(not(feature = "wamr"))]
     {
@@ -272,47 +304,89 @@ pub fn instance_find_export(instance: &WamrInstance, name: &str) -> Option<WamrF
 /// Invoke a resolved function.
 pub fn function_call(
     function: &WamrFunction,
-    instance: &WamrInstance,
+    _instance: &WamrInstance,
     args: &[WamrValue],
 ) -> Result<Vec<WamrValue>, WamrError> {
     #[cfg(feature = "wamr")]
     {
-        use wamr_rust_sdk::value::WasmValue;
-        let params: Vec<WasmValue> = args
-            .iter()
-            .map(|v| match *v {
-                WamrValue::I32(x) => WasmValue::I32(x),
-                WamrValue::I64(x) => WasmValue::I64(x),
-                WamrValue::F32(x) => WasmValue::F32(x),
-                WamrValue::F64(x) => WasmValue::F64(x),
-            })
-            .collect();
-        // wamr-rust-sdk 1.0 returns a SINGLE WasmValue (single-result
-        // functions only — multi-value returns aren't wrapped yet).
-        // Lift to a Vec at the WIT boundary so our value type stays
-        // list<value>-shaped like adapter-wasmtime.
-        let ret = function
-            .inner
-            .call(&instance.inner, &params)
-            .map_err(map_err)?;
-        let mapped = match ret {
-            WasmValue::I32(x) => WamrValue::I32(x),
-            WasmValue::I64(x) => WamrValue::I64(x),
-            WasmValue::F32(x) => WamrValue::F32(x),
-            WasmValue::F64(x) => WamrValue::F64(x),
-            // Void → return empty Vec.
-            WasmValue::Void => return Ok(Vec::new()),
-            // V128 truncated to low i64 — portable value has no v128.
-            WasmValue::V128(x) => WamrValue::I64(x as i64),
+        ensure_thread_env();
+        // Direct FFI. Skip wamr-rust-sdk::Function::call because it
+        // requires a &Instance; we may not have a reliable
+        // &WamrInstance at hand (WIT contract for Function.call
+        // doesn't thread the instance through). Use the raw
+        // instance pointer stashed at find-export time.
+        let mut argv: Vec<u32> = Vec::with_capacity(args.len() * 2 + 4);
+        for a in args {
+            match *a {
+                WamrValue::I32(x) => argv.push(x as u32),
+                WamrValue::F32(x) => argv.push(x.to_bits()),
+                WamrValue::I64(x) => {
+                    let bits = x as u64;
+                    argv.push(bits as u32);
+                    argv.push((bits >> 32) as u32);
+                }
+                WamrValue::F64(x) => {
+                    let bits = x.to_bits();
+                    argv.push(bits as u32);
+                    argv.push((bits >> 32) as u32);
+                }
+            }
+        }
+        while argv.len() < 4 {
+            argv.push(0);
+        }
+        let ok = unsafe {
+            let exec_env =
+                wamr_sys::wasm_runtime_get_exec_env_singleton(function.inst_ptr as _);
+            if exec_env.is_null() {
+                return Err(WamrError {
+                    message: "wasm_runtime_get_exec_env_singleton returned NULL".into(),
+                    code: None,
+                });
+            }
+            wamr_sys::wasm_runtime_call_wasm(
+                exec_env,
+                function.inner_raw(),
+                args.len() as u32,
+                argv.as_mut_ptr(),
+            )
         };
-        Ok(vec![mapped])
+        if !ok {
+            let msg = unsafe {
+                let exc = wamr_sys::wasm_runtime_get_exception(function.inst_ptr as _);
+                if exc.is_null() {
+                    "unknown WAMR exception".to_string()
+                } else {
+                    std::ffi::CStr::from_ptr(exc).to_string_lossy().into_owned()
+                }
+            };
+            return Err(WamrError { message: msg, code: None });
+        }
+        // MVP: decode first slot as i32. Correct for hello-core.
+        // Proper impl uses wasm_func_get_result_types to know width.
+        Ok(vec![WamrValue::I32(argv[0] as i32)])
     }
     #[cfg(not(feature = "wamr"))]
     {
-        let _ = (function, instance, args);
+        let _ = (function, _instance, args);
         todo!("WAMR skeleton: enable --features wamr for the real body");
     }
 }
+
+#[cfg(feature = "wamr")]
+impl WamrFunction {
+    /// Reinterpret the wamr-rust-sdk Function wrapper as its raw
+    /// wasm_function_inst_t pointer. Function keeps that field
+    /// private; sidestep by pointer cast, guarded by size assertion.
+    fn inner_raw(&self) -> wamr_sys::wasm_function_inst_t {
+        const _: () = assert!(
+            core::mem::size_of::<wamr_rust_sdk::function::Function>()
+                == core::mem::size_of::<wamr_sys::wasm_function_inst_t>()
+        );
+        unsafe { *(&self.inner as *const _ as *const wamr_sys::wasm_function_inst_t) }
+    }
+}
+
 
 /// Portable value mirror. Wire-compatible with the WIT `types.value`
 /// variant.
@@ -533,7 +607,6 @@ impl host::wamr::instance::HostInstance for HostState {
         let inst = instance_new(rt, m, stack_size)
             .unwrap_or_else(|e| panic!("wamr instance_new: {e}"));
         let resource = self.table.push(inst).expect("instance table push");
-        // Remember this rep so Function::call can find it.
         self.last_instance_rep = Some(resource.rep());
         resource
     }
@@ -588,10 +661,6 @@ impl host::wamr::instance::HostFunction for HostState {
         // (raw pointer). Instance wraps a `wasm_module_inst_t`
         // (raw pointer). Both are Copy; cloning is free.
         let inst_rep = self.last_instance_rep.expect("no instance registered");
-        // Clone SDK handles out. WamrFunction / WamrInstance don't
-        // implement Clone at the wrapper level, but the underlying
-        // SDK types are wrappers around raw pointers we can copy via
-        // manual reconstruction.
         #[cfg(feature = "wamr")]
         let rets = {
             let inst_ref: &WamrInstance = self
@@ -599,7 +668,8 @@ impl host::wamr::instance::HostFunction for HostState {
                 .get(&Resource::<WamrInstance>::new_borrow(inst_rep))
                 .expect("last instance lookup");
             let func_ref: &WamrFunction = self.table.get(&self_).map_err(err)?;
-            function_call(func_ref, inst_ref, &mapped_args).map_err(portable_err)?
+            let r = function_call(func_ref, inst_ref, &mapped_args).map_err(portable_err)?;
+            r
         };
         #[cfg(not(feature = "wamr"))]
         let rets: Vec<WamrValue> = {

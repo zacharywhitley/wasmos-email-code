@@ -14,9 +14,15 @@ default = []
 # sources at `crates/wamr-sys/wasm-micro-runtime` and builds them
 # via cmake in its build.rs, so no wrvm / system install is
 # involved; you just need cmake + a C toolchain (Xcode CLT on Mac).
-wamr = ["dep:wamr-rust-sdk"]
+wamr = ["dep:wamr-rust-sdk", "dep:wamr-sys"]
 
 [dependencies]
 wasmtime = "46.0.1"
 anyhow = "1.0"
 wamr-rust-sdk = { git = "https://github.com/bytecodealliance/wamr-rust-sdk", tag = "v1.0.0", optional = true }
+# wamr-sys is a workspace member of wamr-rust-sdk; take it from the
+# same git rev so both crates reference the SAME WAMR C sources.
+# Needed for direct access to `wasm_runtime_init_thread_env` so
+# host-wamr can init the per-thread env before every SDK call — the
+# fix for tokio worker-thread migration.
+wamr-sys = { git = "https://github.com/bytecodealliance/wamr-rust-sdk", tag = "v1.0.0", optional = true }
