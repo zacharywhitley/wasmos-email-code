@@ -213,6 +213,16 @@ async fn main() -> Result<()> {
             .into_owned()
     };
 
+    // `--backend rpc`: route target execution through tegmentum-daemon
+    // over a Unix socket. Skips the entire manifest + adapter path —
+    // the daemon owns the wasm runtime, this process is a thin client
+    // that just ships bytes over.
+    if cli.backend == "rpc" {
+        let code = run_via_daemon(&bytes).await
+            .context("routing target through tegmentum-daemon")?;
+        std::process::exit(code);
+    }
+
     // Zero-config paths: seed → auto-scaffold → direct.
     //
     // 1. Seed mode. If the input is a wasm binary that exports
@@ -437,6 +447,87 @@ fn raw_was_wat(path: &std::path::Path) -> bool {
         .and_then(|s| s.to_str())
         .map(|s| s.eq_ignore_ascii_case("wat"))
         .unwrap_or(false)
+}
+
+/// Route target execution through tegmentum-daemon.
+///
+/// Reads the daemon socket path from `$TEGMENTUM_DAEMON_SOCKET` (falling
+/// back to `$XDG_RUNTIME_DIR/tegmentum.sock` / `$TMPDIR/tegmentum-<uid>.
+/// sock`) and the bearer token from `$TEGMENTUM_TOKEN`. Runs a minimal
+/// tegmentum:runtime sequence:
+///
+///   runtime.new → component.from-bytes → instance.from-component →
+///   invoke("run" then "_start" as fallback)
+///
+/// Returns the first VI32 result as the process exit code, matching
+/// the surface every other backend already presents.
+async fn run_via_daemon(bytes: &[u8]) -> anyhow::Result<i32> {
+    let token = std::env::var("TEGMENTUM_TOKEN")
+        .map_err(|_| anyhow::anyhow!(
+            "TEGMENTUM_TOKEN not set — issue one with `tegmentum-daemon issue-token \
+             --session <name>` and export it"
+        ))?;
+    let socket = match std::env::var("TEGMENTUM_DAEMON_SOCKET") {
+        Ok(s) => PathBuf::from(s),
+        Err(_) => default_daemon_socket(),
+    };
+
+    let client = tegmentum_client::Client::connect(&socket, &token)
+        .await
+        .with_context(|| format!("connect to daemon at {}", socket.display()))?;
+
+    let rt = client
+        .runtime_new(tegmentum_rpc_codec::ResourceLimits::default())
+        .await
+        .context("runtime.new")?;
+    let comp = client
+        .component_from_bytes(rt, bytes)
+        .await
+        .context("component.from-bytes")?;
+    let inst = client
+        .instance_from_component(rt, comp, &[])
+        .await
+        .context("instance.from-component")?;
+
+    let results = match client.invoke_await(inst, "run", &[]).await {
+        Ok(r) => r,
+        Err(tegmentum_client::Error::Rpc(e))
+            if e.kind == tegmentum_rpc_codec::ErrorKind::NotFound =>
+        {
+            // No `run`? Try WASI's `_start` — mirrors how adapter-wamr's
+            // run.exec picks up either.
+            client.invoke_await(inst, "_start", &[]).await
+                .context("invoke _start after run not found")?
+        }
+        Err(e) => return Err(anyhow::anyhow!("invoke: {e}")),
+    };
+
+    let code = match results.first() {
+        Some(tegmentum_rpc_codec::Value::VI32(n)) => *n,
+        Some(tegmentum_rpc_codec::Value::VNull) | None => 0,
+        Some(other) => {
+            eprintln!("wasmtime-cli --backend rpc: run() -> {other:?} (defaulting to 0)");
+            0
+        }
+    };
+    Ok(code)
+}
+
+/// Same default-socket resolution as tegmentum-daemon: honor
+/// `$XDG_RUNTIME_DIR/tegmentum.sock`, else `$TMPDIR/tegmentum-<uid>.
+/// sock`. Kept inline instead of depending on tegmentum-daemon so the
+/// CLI doesn't drag daemon-only deps (clap-subcommands, hmac, ...) in.
+fn default_daemon_socket() -> PathBuf {
+    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+        return PathBuf::from(dir).join("tegmentum.sock");
+    }
+    let uid = unsafe {
+        extern "C" {
+            fn getuid() -> u32;
+        }
+        getuid()
+    };
+    std::env::temp_dir().join(format!("tegmentum-{uid}.sock"))
 }
 
 /// Locate the default adapter-wasmtime.wasm — the reference
