@@ -2269,12 +2269,15 @@ dependencies = [
  "clap",
  "getrandom 0.2.17",
  "hmac",
+ "serde",
+ "serde_json",
  "sha2",
  "subtle",
  "tegmentum-rpc-codec",
  "tempfile",
  "tokio",
  "wasmtime",
+ "wasmtime-wasi",
  "wat",
 ]
 
