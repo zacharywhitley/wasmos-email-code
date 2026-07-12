@@ -25,10 +25,10 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::{Mutex, oneshot};
 
 use tegmentum_rpc_codec::{
-    Capability, Error as RpcError, ErrorKind, HEADER_LEN, Handle, Header, MethodTag, MsgType,
-    Reader, ResourceLimits, RuntimeInfo, Value, Writer,
-    frame, read_error, read_runtime_info, read_value, request as request_bytes,
-    write_capability, write_resource_limits, write_value,
+    Capability, DaemonStatus, Error as RpcError, ErrorKind, HEADER_LEN, Handle, Header, MethodTag,
+    MsgType, Reader, ResourceLimits, RuntimeInfo, SessionSummary, Value, Writer,
+    frame, read_daemon_status, read_error, read_runtime_info, read_session_summary, read_value,
+    request as request_bytes, write_capability, write_resource_limits, write_value,
 };
 
 /// 128 MiB — matches the daemon's ceiling.
@@ -283,6 +283,49 @@ impl Client {
         req.u64(h.0);
         self.unary(corr, req, MethodTag::InstanceDrop).await?;
         Ok(())
+    }
+
+    /// Admin: list every active session on the daemon.
+    ///
+    /// Requires the token to carry the `admin` scope; without it the
+    /// daemon responds with `PermissionDenied` and this call returns
+    /// `Error::Rpc` with the matching kind.
+    pub async fn admin_list_sessions(&self) -> Result<Vec<SessionSummary>, Error> {
+        let corr = self.next_corr().await;
+        let req = request_bytes(corr, MethodTag::ListSessions);
+        let body = self.unary(corr, req, MethodTag::ListSessions).await?;
+        let mut r = Reader::new(&body);
+        let out = r.list(read_session_summary).map_err(codec_transport)?;
+        Ok(out)
+    }
+
+    /// Admin: fetch a single session's resource-count summary.
+    pub async fn admin_session_inspect(&self, name: &str) -> Result<SessionSummary, Error> {
+        let corr = self.next_corr().await;
+        let mut req = request_bytes(corr, MethodTag::SessionInspect);
+        req.string(name);
+        let body = self.unary(corr, req, MethodTag::SessionInspect).await?;
+        let mut r = Reader::new(&body);
+        read_session_summary(&mut r).map_err(codec_transport)
+    }
+
+    /// Admin: drop a session from the registry.
+    pub async fn admin_session_close(&self, name: &str) -> Result<(), Error> {
+        let corr = self.next_corr().await;
+        let mut req = request_bytes(corr, MethodTag::SessionClose);
+        req.string(name);
+        self.unary(corr, req, MethodTag::SessionClose).await?;
+        Ok(())
+    }
+
+    /// Admin: daemon health probe. Cheap; safe to poll for status
+    /// panels.
+    pub async fn admin_daemon_status(&self) -> Result<DaemonStatus, Error> {
+        let corr = self.next_corr().await;
+        let req = request_bytes(corr, MethodTag::DaemonStatus);
+        let body = self.unary(corr, req, MethodTag::DaemonStatus).await?;
+        let mut r = Reader::new(&body);
+        read_daemon_status(&mut r).map_err(codec_transport)
     }
 
     async fn unary(

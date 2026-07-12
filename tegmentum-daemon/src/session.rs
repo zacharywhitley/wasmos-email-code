@@ -18,7 +18,7 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-use tegmentum_rpc_codec::{Capability, Error as PortableError, ErrorKind, Handle, ResourceLimits, RuntimeInfo, Value};
+use tegmentum_rpc_codec::{Capability, Error as PortableError, ErrorKind, Handle, ResourceLimits, RuntimeInfo, SessionSummary, Value};
 
 /// A single wasmtime `Runtime` bound to a session. For core-wasm MVP
 /// we track only the engine + configured limits; adding component
@@ -247,6 +247,17 @@ impl Session {
             .collect()
     }
 
+    /// Snapshot of resource counts. Used by the admin inspect / list
+    /// paths — cheap and lock-free at the caller (they already hold
+    /// the session mutex).
+    pub fn counts(&self) -> (u32, u32, u32) {
+        (
+            self.runtimes.len() as u32,
+            self.modules.len() as u32,
+            self.instances.len() as u32,
+        )
+    }
+
     /// Report a static RuntimeInfo. This is the daemon's own identity,
     /// not the per-runtime backend info — an admin querying "what am
     /// I talking to?" wants this shape. When multiple backends coexist,
@@ -307,13 +318,29 @@ fn internal(msg: String) -> PortableError {
 /// until either the daemon exits or the idle-sweep task
 /// (`sweep_idle`, invoked periodically from `main::run_serve`) removes
 /// them.
-#[derive(Default)]
+///
+/// The `started_at` marker gives the admin surface a stable reference
+/// for `daemon-status.uptime_seconds`. Sitting on `Sessions` (as
+/// opposed to a sibling struct) keeps daemon-wide bookkeeping in one
+/// place and matches the "one Arc<Sessions> shared everywhere" wiring
+/// in `main.rs`.
 pub struct Sessions {
     inner: tokio::sync::Mutex<HashMap<String, Arc<Mutex<Session>>>>,
+    started_at: Instant,
+}
+
+impl Default for Sessions {
+    fn default() -> Sessions {
+        Sessions {
+            inner: tokio::sync::Mutex::new(HashMap::new()),
+            started_at: Instant::now(),
+        }
+    }
 }
 
 impl Sessions {
-    /// Fresh empty registry.
+    /// Fresh empty registry. Records `Instant::now()` as the daemon
+    /// start-time for `daemon-status` uptime reporting.
     pub fn new() -> Sessions {
         Sessions::default()
     }
@@ -326,8 +353,7 @@ impl Sessions {
             .clone()
     }
 
-    /// Count active sessions. For future `tegmentumctl status`.
-    #[allow(dead_code)]
+    /// Count active sessions. For `tegmentumctl status`.
     pub async fn count(&self) -> usize {
         self.inner.lock().await.len()
     }
@@ -348,7 +374,7 @@ impl Sessions {
         for (name, sess) in map.iter() {
             match sess.try_lock() {
                 Ok(guard) => {
-                    if now.saturating_duration_since(guard.last_used) > ttl {
+                    if now.saturating_duration_since(guard.last_used()) > ttl {
                         stale.push(name.clone());
                     }
                 }
@@ -362,6 +388,55 @@ impl Sessions {
             map.remove(&name);
         }
         n
+    }
+
+    /// Seconds since the registry was created. Backs `daemon-status.
+    /// uptime_seconds`.
+    pub fn uptime_seconds(&self) -> u64 {
+        self.started_at.elapsed().as_secs()
+    }
+
+    /// Return a summary for every active session. Locks each session
+    /// briefly to snapshot its resource counts. Order is unspecified —
+    /// callers that want stable output should sort by name.
+    pub async fn list_summaries(&self) -> Vec<SessionSummary> {
+        // Clone the (name, Arc) pairs out of the map lock so the per-
+        // session lock waits below don't block new sessions coming in.
+        let entries: Vec<(String, Arc<Mutex<Session>>)> = {
+            let map = self.inner.lock().await;
+            map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        };
+        let mut out = Vec::with_capacity(entries.len());
+        for (name, sess) in entries {
+            let (runtimes, components, instances) = sess.lock().await.counts();
+            out.push(SessionSummary { name, runtimes, components, instances });
+        }
+        out
+    }
+
+    /// Inspect a single session by name. Returns `NotFound` on miss.
+    pub async fn inspect(&self, name: &str) -> Result<SessionSummary, PortableError> {
+        let sess = {
+            let map = self.inner.lock().await;
+            map.get(name).cloned()
+        };
+        let sess = sess.ok_or_else(|| not_found("session"))?;
+        let (runtimes, components, instances) = sess.lock().await.counts();
+        Ok(SessionSummary { name: name.to_string(), runtimes, components, instances })
+    }
+
+    /// Remove a session from the registry. Any RPC connection still
+    /// holding an Arc<Mutex<Session>> to that session keeps running —
+    /// the drop takes effect once the last reference goes away. In
+    /// practice that means "the client's next call still resolves,
+    /// the one after may materialize a fresh empty session with the
+    /// same name." That's the same idempotency shape as
+    /// `get_or_create`.
+    pub async fn close(&self, name: &str) -> Result<(), PortableError> {
+        let mut map = self.inner.lock().await;
+        map.remove(name)
+            .map(|_| ())
+            .ok_or_else(|| not_found("session"))
     }
 }
 

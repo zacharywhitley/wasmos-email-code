@@ -17,9 +17,10 @@ use tokio::net::UnixStream;
 use tokio::sync::Mutex;
 
 use tegmentum_rpc_codec::{
-    Error as PortableError, ErrorKind, Header, MethodTag, MsgType, Reader, Writer,
+    DaemonStatus, Error as PortableError, ErrorKind, Header, MethodTag, MsgType, Reader, Writer,
     error as error_msg, frame, read_capability, read_resource_limits, read_value,
-    response as response_bytes, write_runtime_info, write_value,
+    response as response_bytes, write_daemon_status, write_runtime_info, write_session_summary,
+    write_value,
 };
 
 use crate::session::{Session, Sessions};
@@ -38,7 +39,7 @@ const SCOPE_ALL: &str = "all";
 /// Map a `MethodTag` to the scope required to invoke it. `None` means
 /// the method is part of the handshake surface (no scope required).
 ///
-/// Admin methods (`0x80..=0xFF`) are all pre-mapped to `"admin"`. Non-
+/// Admin methods (`0x80..=0xFF`) are all mapped to `"admin"`. Non-
 /// admin methods carry their per-resource scope.
 pub fn required_scope(tag: MethodTag) -> Option<&'static str> {
     match tag {
@@ -48,7 +49,11 @@ pub fn required_scope(tag: MethodTag) -> Option<&'static str> {
         MethodTag::InstanceFromComponent | MethodTag::InstanceDrop => Some("instance"),
         MethodTag::InvokeAwait => Some("invoke"),
         MethodTag::GetInfo => Some("info"),
-        MethodTag::TokenRevoke => Some("admin"),
+        MethodTag::ListSessions
+        | MethodTag::SessionInspect
+        | MethodTag::SessionClose
+        | MethodTag::DaemonStatus
+        | MethodTag::TokenRevoke => Some("admin"),
     }
 }
 
@@ -71,12 +76,16 @@ fn check_scope(tag: MethodTag, scopes: &[String]) -> Result<(), PortableError> {
     })
 }
 
-/// Per-connection identity resolved from the authenticated token. Held
-/// for the life of the connection so every RPC on it can consult the
-/// scope set without re-verifying.
-struct AuthContext {
-    /// Registry entry for the session named in the token claims.
+/// Per-connection state carried through the dispatch loop. Bundles the
+/// per-session handle, the registry (needed for cross-session admin
+/// methods), and the verified scope set.
+struct ConnState {
+    /// This connection's session (from the token's `session` claim).
     session: Arc<Mutex<Session>>,
+    /// The whole session registry — admin methods reach across
+    /// sessions, so they need this. Non-admin methods stay in
+    /// `session`.
+    sessions: Arc<Sessions>,
     /// Scopes granted by the token. Consulted per-method via
     /// `check_scope` before body decode.
     scopes: Vec<String>,
@@ -95,7 +104,7 @@ pub async fn serve_connection(
     let mut r = BufReader::new(r);
     let mut w = BufWriter::new(w);
 
-    let auth = do_authenticate(&mut r, &mut w, &secret, &sessions, &revocation).await?;
+    let conn = do_authenticate(&mut r, &mut w, &secret, &sessions, &revocation).await?;
 
     loop {
         let payload = match frame::read_frame(&mut r, MAX_FRAME).await {
@@ -103,7 +112,7 @@ pub async fn serve_connection(
             Ok(None) => break, // clean client disconnect
             Err(e) => return Err(anyhow::anyhow!("read frame: {e}")),
         };
-        let out = dispatch(&payload, &auth, &revocation).await;
+        let out = dispatch(&payload, &conn, &revocation).await;
         frame::write_frame(&mut w, &out)
             .await
             .map_err(|e| anyhow::anyhow!("write frame: {e}"))?;
@@ -112,15 +121,19 @@ pub async fn serve_connection(
     Ok(())
 }
 
-/// Consume the Authenticate handshake and return a fully-populated
-/// `AuthContext`. Sends its own response frame before returning.
+/// Consume the Authenticate handshake and return the per-connection
+/// state. Sends its own response frame before returning.
+///
+/// Scopes from the verified claims travel with the returned
+/// `ConnState` — dispatch reads them (never the raw token) when
+/// deciding whether a method may proceed.
 async fn do_authenticate<R, W>(
     r: &mut R,
     w: &mut W,
     secret: &[u8; 32],
-    sessions: &Sessions,
+    sessions: &Arc<Sessions>,
     revocation: &RevocationList,
-) -> anyhow::Result<AuthContext>
+) -> anyhow::Result<ConnState>
 where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
@@ -171,8 +184,9 @@ where
     let mut ack = response_bytes(hdr.corr_id, MethodTag::Authenticate);
     ack.string(&verified.claims.session);
     write_response(w, &ack.into_bytes()).await?;
-    Ok(AuthContext {
+    Ok(ConnState {
         session,
+        sessions: sessions.clone(),
         scopes: verified.claims.scopes,
     })
 }
@@ -192,7 +206,7 @@ where
 /// (already including header). Errors are always turned into an
 /// on-wire `Error` message rather than propagated — a bad request
 /// doesn't kill the connection.
-async fn dispatch(payload: &[u8], auth: &AuthContext, revocation: &RevocationList) -> Vec<u8> {
+async fn dispatch(payload: &[u8], conn: &ConnState, revocation: &RevocationList) -> Vec<u8> {
     let mut r = Reader::new(payload);
     let hdr = match Header::read(&mut r) {
         Ok(h) => h,
@@ -219,10 +233,10 @@ async fn dispatch(payload: &[u8], auth: &AuthContext, revocation: &RevocationLis
     // Scope check runs before any body decode so a token missing a
     // scope can't wastefully deserialize a big component payload
     // before hitting the wall.
-    if let Err(err) = check_scope(tag, &auth.scopes) {
+    if let Err(err) = check_scope(tag, &conn.scopes) {
         return error_msg(corr, tag, &err);
     }
-    match handle_request(tag, &mut r, auth, revocation).await {
+    match handle_request(tag, &mut r, conn, revocation).await {
         Ok(body) => {
             let mut out = response_bytes(corr, tag);
             out.extend_from_slice(&body.into_bytes());
@@ -238,10 +252,10 @@ async fn dispatch(payload: &[u8], auth: &AuthContext, revocation: &RevocationLis
 async fn handle_request(
     tag: MethodTag,
     r: &mut Reader<'_>,
-    auth: &AuthContext,
+    conn: &ConnState,
     revocation: &RevocationList,
 ) -> Result<Writer, PortableError> {
-    let session = &auth.session;
+    let session = &conn.session;
     match tag {
         MethodTag::Authenticate | MethodTag::Bye => Err(PortableError {
             message: "handshake methods invalid on established stream".into(),
@@ -320,9 +334,6 @@ async fn handle_request(
             Ok(w)
         }
         MethodTag::TokenRevoke => {
-            // Admin RPC (0x85). Scope check already ran in `dispatch`
-            // — required_scope maps this to "admin", so we only reach
-            // here with an admin-scope token.
             let mut jti = [0u8; 16];
             for b in &mut jti {
                 *b = r.u8().map_err(codec_err)?;
@@ -335,6 +346,34 @@ async fn handle_request(
                 kind: ErrorKind::Internal,
             })?;
             Ok(Writer::new())
+        }
+        MethodTag::ListSessions => {
+            let summaries = conn.sessions.list_summaries().await;
+            let mut w = Writer::new();
+            w.list(&summaries, |w, s| write_session_summary(w, s));
+            Ok(w)
+        }
+        MethodTag::SessionInspect => {
+            let name = r.string().map_err(codec_err)?;
+            let summary = conn.sessions.inspect(&name).await?;
+            let mut w = Writer::new();
+            write_session_summary(&mut w, &summary);
+            Ok(w)
+        }
+        MethodTag::SessionClose => {
+            let name = r.string().map_err(codec_err)?;
+            conn.sessions.close(&name).await?;
+            Ok(Writer::new())
+        }
+        MethodTag::DaemonStatus => {
+            let status = DaemonStatus {
+                daemon_version: env!("CARGO_PKG_VERSION").into(),
+                session_count: conn.sessions.count().await as u32,
+                uptime_seconds: conn.sessions.uptime_seconds(),
+            };
+            let mut w = Writer::new();
+            write_daemon_status(&mut w, &status);
+            Ok(w)
         }
     }
 }

@@ -172,10 +172,14 @@ pub enum MethodTag {
     GetInfo = 0x50,
     // Reserved: Supports=0x51.
 
-    // Admin (0x80..=0xFF) — cross-session methods that require the
-    // `admin` scope on the caller's token.
-    // ListSessions=0x80, ListJobs=0x81, JobInspect=0x82,
-    // JobCancelAdmin=0x83, SessionClose=0x84 are reserved.
+    // Admin (0x80..=0xFF). Every admin method requires the token to
+    // carry the `admin` scope — the server checks before dispatch.
+    ListSessions = 0x80,
+    SessionInspect = 0x81,
+    SessionClose = 0x82,
+    DaemonStatus = 0x83,
+    // Reserved for later admin methods: ListJobs=0x84, JobInspect,
+    // JobCancelAdmin.
     /// Revoke a token by its `jti` (16 raw bytes on the wire).
     /// Persists to the daemon's revocation denylist. Requires `admin`.
     TokenRevoke = 0x85,
@@ -198,6 +202,10 @@ impl MethodTag {
             0x31 => Ok(MethodTag::InstanceDrop),
             0x40 => Ok(MethodTag::InvokeAwait),
             0x50 => Ok(MethodTag::GetInfo),
+            0x80 => Ok(MethodTag::ListSessions),
+            0x81 => Ok(MethodTag::SessionInspect),
+            0x82 => Ok(MethodTag::SessionClose),
+            0x83 => Ok(MethodTag::DaemonStatus),
             0x85 => Ok(MethodTag::TokenRevoke),
             other => Err(CodecError::UnknownTag(other)),
         }
@@ -300,6 +308,30 @@ pub struct RuntimeInfo {
     pub name: String,
     pub version: String,
     pub features: Vec<String>,
+}
+
+/// One row of `tegmentumctl sessions list`. Carries enough for a
+/// human-readable table without leaking any interior handle values —
+/// admins care about the shape of a session, not its handle-space
+/// layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct SessionSummary {
+    pub name: String,
+    pub runtimes: u32,
+    pub components: u32,
+    pub instances: u32,
+}
+
+/// Response body for `DaemonStatus`. Kept intentionally small — this
+/// call is expected to be cheap and unauthenticated-in-spirit (a health
+/// probe), so no per-session iteration goes into it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct DaemonStatus {
+    pub daemon_version: String,
+    pub session_count: u32,
+    pub uptime_seconds: u64,
 }
 
 /// Opaque handle to a daemon-side resource. Type is enforced by the
@@ -615,6 +647,38 @@ pub fn read_runtime_info(r: &mut Reader<'_>) -> Result<RuntimeInfo, CodecError> 
     Ok(RuntimeInfo { name, version, features })
 }
 
+/// Encode a `SessionSummary`.
+pub fn write_session_summary(w: &mut Writer, s: &SessionSummary) {
+    w.string(&s.name);
+    w.u32(s.runtimes);
+    w.u32(s.components);
+    w.u32(s.instances);
+}
+
+/// Decode a `SessionSummary`.
+pub fn read_session_summary(r: &mut Reader<'_>) -> Result<SessionSummary, CodecError> {
+    let name = r.string()?;
+    let runtimes = r.u32()?;
+    let components = r.u32()?;
+    let instances = r.u32()?;
+    Ok(SessionSummary { name, runtimes, components, instances })
+}
+
+/// Encode a `DaemonStatus`.
+pub fn write_daemon_status(w: &mut Writer, s: &DaemonStatus) {
+    w.string(&s.daemon_version);
+    w.u32(s.session_count);
+    w.u64(s.uptime_seconds);
+}
+
+/// Decode a `DaemonStatus`.
+pub fn read_daemon_status(r: &mut Reader<'_>) -> Result<DaemonStatus, CodecError> {
+    let daemon_version = r.string()?;
+    let session_count = r.u32()?;
+    let uptime_seconds = r.u64()?;
+    Ok(DaemonStatus { daemon_version, session_count, uptime_seconds })
+}
+
 // -----------------------------------------------------------------------------
 // Frame header helpers.
 // -----------------------------------------------------------------------------
@@ -768,6 +832,47 @@ mod tests {
         write_runtime_info(&mut w, &i);
         let got = read_runtime_info(&mut Reader::new(&w.into_bytes())).unwrap();
         assert_eq!(i, got);
+    }
+
+    #[test]
+    fn session_summary_roundtrip() {
+        let s = SessionSummary {
+            name: "alice".into(),
+            runtimes: 2,
+            components: 5,
+            instances: 3,
+        };
+        let mut w = Writer::new();
+        write_session_summary(&mut w, &s);
+        let got = read_session_summary(&mut Reader::new(&w.into_bytes())).unwrap();
+        assert_eq!(s, got);
+    }
+
+    #[test]
+    fn daemon_status_roundtrip() {
+        let s = DaemonStatus {
+            daemon_version: "0.1.0".into(),
+            session_count: 4,
+            uptime_seconds: 12345,
+        };
+        let mut w = Writer::new();
+        write_daemon_status(&mut w, &s);
+        let got = read_daemon_status(&mut Reader::new(&w.into_bytes())).unwrap();
+        assert_eq!(s, got);
+    }
+
+    #[test]
+    fn admin_method_tags_roundtrip() {
+        for tag in [
+            MethodTag::ListSessions,
+            MethodTag::SessionInspect,
+            MethodTag::SessionClose,
+            MethodTag::DaemonStatus,
+        ] {
+            let byte = tag as u8;
+            assert_eq!(MethodTag::from_u8(byte).unwrap(), tag);
+            assert!((0x80..=0xFF).contains(&byte), "admin tag out of range: {byte:#x}");
+        }
     }
 
     #[test]
