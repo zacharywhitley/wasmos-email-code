@@ -1,0 +1,5 @@
+[package]
+name = "tegmentum-client"
+version = "0.1.0"
+edition = "2021"
+description = "Native Rust client for tegmentum-daemon. Exposes Client / Session / Runtime / Component / Instance mirroring the tegmentum:runtime WIT surface, backed by RPC over Unix socket."

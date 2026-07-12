@@ -1,0 +1,11 @@
+[package]
+name = "tegmentum-rpc-codec"
+version = "0.1.0"
+edition = "2021"
+description = "Wire format for tegmentum-daemon <-> tegmentum-client RPC. Length-prefixed frames plus a tag-and-payload codec that mirrors the tegmentum:runtime WIT so RPC and in-process paths stay bit-identical."
+
+[dependencies]
+tokio = { version = "1", default-features = false, features = ["io-util"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "io-util"] }
