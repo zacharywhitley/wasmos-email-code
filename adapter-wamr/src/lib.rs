@@ -23,55 +23,122 @@ use bindings::exports::tegmentum::runtime::types::{
     Capability, Error, ErrorKind, ResourceLimits, Value,
 };
 
-/// Stub runtime — carries the requested limits so info about them is
-/// preserved, but doesn't actually enforce anything.
+/// tegmentum:runtime handle. The companion host:wamr Runtime is
+/// constructed LAZILY — the first from-bytes / from-component /
+/// invoke call materializes it. This lets the CP-probe step
+/// (constructor + drop) succeed against embedders that haven't
+/// provided host:wamr yet; the trap fires only when a caller tries
+/// to actually load or run a module.
 pub struct Runtime {
-    _limits: ResourceLimits,
+    limits: ResourceLimits,
+    inner: core::cell::OnceCell<bindings::host::wamr::runtime::Runtime>,
+}
+
+impl Runtime {
+    fn get_or_init_inner(&self) -> &bindings::host::wamr::runtime::Runtime {
+        self.inner.get_or_init(|| {
+            let hw_config = bindings::host::wamr::runtime::RuntimeConfig {
+                exec_mode: bindings::host::wamr::runtime::ExecMode::Interpreter,
+                heap_size: None,
+                stack_size: self.limits.max_memory_bytes.map(|b| (b / 1024) as u32),
+            };
+            bindings::host::wamr::runtime::Runtime::new(hw_config)
+        })
+    }
 }
 
 impl GuestRuntime for Runtime {
     fn new(limits: ResourceLimits) -> Self {
-        Runtime { _limits: limits }
+        Runtime {
+            limits,
+            inner: core::cell::OnceCell::new(),
+        }
     }
 }
 
-/// Placeholder component resource — never actually constructed
-/// because `from_bytes` returns an error before it can be.
-pub struct ComponentRes;
+/// Real WAMR module. Constructed by control.component.from-bytes;
+/// consumed by instance.from-component.
+pub struct ComponentRes {
+    module: bindings::host::wamr::module::Module,
+}
 
 impl GuestComponent for ComponentRes {
     fn from_bytes(
-        _runtime: export_control::RuntimeBorrow<'_>,
-        _bytes: Vec<u8>,
+        runtime: export_control::RuntimeBorrow<'_>,
+        bytes: Vec<u8>,
     ) -> Result<export_control::Component, Error> {
-        Err(unimplemented_err(
-            "component.from-bytes — WAMR adapter is a stub; no native WAMR binding yet",
-        ))
+        let rt: &Runtime = runtime.get();
+        let module = bindings::host::wamr::module::Module::from_bytes(
+            rt.get_or_init_inner(),
+            &bytes,
+            None,
+        )
+        .map_err(map_host_wamr_err)?;
+        Ok(export_control::Component::new(ComponentRes { module }))
     }
 
     fn export_names(&self) -> Vec<String> {
+        // host-wamr's module_export_names is still todo!(). Return
+        // empty so consumers that call this get a graceful no-info
+        // result; a proper impl walks WAMR's FFI in host-wamr.
         Vec::new()
     }
 }
 
-/// Placeholder instance resource — never constructed.
-pub struct InstanceRes;
+/// Real WAMR instance. Constructed by instance.from-component;
+/// invoked via instance.invoke.
+pub struct InstanceRes {
+    instance: bindings::host::wamr::instance::Instance,
+}
 
 impl GuestInstance for InstanceRes {
     fn from_component(
-        _runtime: export_control::RuntimeBorrow<'_>,
-        _component: export_control::ComponentBorrow<'_>,
+        runtime: export_control::RuntimeBorrow<'_>,
+        component: export_control::ComponentBorrow<'_>,
         _caps: Vec<Capability>,
     ) -> Result<export_control::Instance, Error> {
-        Err(unimplemented_err(
-            "instance.from-component — WAMR adapter is a stub",
-        ))
+        let rt: &Runtime = runtime.get();
+        let comp: &ComponentRes = component.get();
+        // caps ignored today — WAMR native-symbol registration is a
+        // build-time affair (host-wamr's native_symbol_register is
+        // still todo!()).
+        let instance = bindings::host::wamr::instance::Instance::new(
+            rt.get_or_init_inner(),
+            &comp.module,
+            None,
+        );
+        Ok(export_control::Instance::new(InstanceRes { instance }))
     }
 
-    fn invoke(&self, _export_name: String, _args: Vec<Value>) -> Result<Vec<Value>, Error> {
-        // Unreachable: to call invoke you'd need an Instance handle
-        // which from_component refused to make.
-        Err(unimplemented_err("instance.invoke — unreachable in stub"))
+    fn invoke(&self, export_name: String, args: Vec<Value>) -> Result<Vec<Value>, Error> {
+        let f = self.instance.find_export(&export_name).ok_or_else(|| Error {
+            message: format!("no export named {export_name:?}"),
+            kind: ErrorKind::NotFound,
+        })?;
+        let hw_args: Vec<bindings::host::wamr::types::Value> = args
+            .into_iter()
+            .map(portable_to_host_wamr_value)
+            .collect();
+        let rets = f.call(&hw_args).map_err(map_host_wamr_err)?;
+        Ok(rets
+            .into_iter()
+            .map(host_wamr_value_to_portable)
+            .collect())
+    }
+}
+
+fn portable_to_host_wamr_value(v: Value) -> bindings::host::wamr::types::Value {
+    use bindings::host::wamr::types::Value as HW;
+    match v {
+        Value::VI32(x) => HW::VI32(x),
+        Value::VI64(x) => HW::VI64(x),
+        Value::VF32(x) => HW::VF32(x),
+        Value::VF64(x) => HW::VF64(x),
+        // Portable value has variants (VString, VBytes, VNull) that
+        // don't map to WAMR core-wasm values. Collapse to i32(0);
+        // adapter callers passing these to WAMR paths have a shape
+        // mismatch anyway.
+        _ => HW::VI32(0),
     }
 }
 
@@ -88,10 +155,57 @@ impl ControlGuest for Component {
 }
 
 impl RunGuest for Component {
-    fn exec(_component_bytes: Vec<u8>, _caps: Vec<Capability>) -> Result<Value, Error> {
-        Err(unimplemented_err(
-            "run.exec — WAMR adapter is a stub; no native WAMR binding yet",
-        ))
+    /// Load `component_bytes` as a CORE-WASM module (WAMR does not
+    /// implement the component model), instantiate, and invoke the
+    /// well-known entry point `run` or `_start`. Return its first
+    /// result as a portable `value`.
+    ///
+    /// This is a real end-to-end delegation to host:wamr — the
+    /// stub error path is gone. `caps` is ignored at this level;
+    /// WAMR native symbols would map from caps, but WAMR requires
+    /// build-time symbol registration which host-wamr doesn't yet
+    /// wire (documented as a `todo!()` in host-wamr::native_symbol_
+    /// register).
+    fn exec(component_bytes: Vec<u8>, _caps: Vec<Capability>) -> Result<Value, Error> {
+        use bindings::host::wamr::{instance, module, runtime};
+
+        let rt = runtime::Runtime::new(runtime::RuntimeConfig {
+            exec_mode: runtime::ExecMode::Interpreter,
+            heap_size: None,
+            stack_size: None,
+        });
+        let m = module::Module::from_bytes(&rt, &component_bytes, None).map_err(map_host_wamr_err)?;
+        let inst = instance::Instance::new(&rt, &m, None);
+        let f = inst
+            .find_export("run")
+            .or_else(|| inst.find_export("_start"))
+            .ok_or_else(|| Error {
+                message: "no `run` or `_start` export".into(),
+                kind: ErrorKind::NotFound,
+            })?;
+        let rets = f.call(&[]).map_err(map_host_wamr_err)?;
+        Ok(rets
+            .into_iter()
+            .next()
+            .map(host_wamr_value_to_portable)
+            .unwrap_or(Value::VNull))
+    }
+}
+
+fn map_host_wamr_err(e: bindings::host::wamr::types::Error) -> Error {
+    Error {
+        message: format!("host:wamr: {}", e.message),
+        kind: ErrorKind::Internal,
+    }
+}
+
+fn host_wamr_value_to_portable(v: bindings::host::wamr::types::Value) -> Value {
+    use bindings::host::wamr::types::Value as HW;
+    match v {
+        HW::VI32(x) => Value::VI32(x),
+        HW::VI64(x) => Value::VI64(x),
+        HW::VF32(x) => Value::VF32(x),
+        HW::VF64(x) => Value::VF64(x),
     }
 }
 
@@ -152,129 +266,6 @@ fn unimplemented_err(msg: &str) -> Error {
     Error {
         message: format!("adapter-wamr stub: {msg}"),
         kind: ErrorKind::Internal,
-    }
-}
-
-/// Diagnostic probe — takes function-pointer views of each host:wamr
-/// import via `core::hint::black_box` so Rust dead-code elimination
-/// does not strip the extern references from the compiled component.
-/// Without this, wasm-tools reports adapter-wamr as importing nothing
-/// (Rust never called into host:wamr) even though world.wit declares
-/// otherwise.
-///
-/// When the control / run stub bodies are replaced with real host:wamr
-/// delegation, this probe becomes redundant and can be removed. Until
-/// then it makes the ARTIFACT tell the same story as the WORLD:
-/// `wasm-tools component wit adapter_wamr.wasm` reports host:wamr
-/// imports, and swapping to real WAMR is a "fill in the calls"
-/// operation, not "add new imports."
-/// Keep host:wamr imports alive through Rust dead-code elimination.
-///
-/// wit-bindgen emits each imported function as an `extern "C"`; if
-/// no reachable code takes its address or calls it, LLVM strips the
-/// extern and the compiled component loses the import. `#[used]` on
-/// a static that stores their function pointers pins them.
-///
-/// The array is `#[used]` (survives lto), `#[unsafe(link_section
-/// = "wasm.custom.probe")]` (parked in a custom section so it
-/// doesn't compete with normal data), and reads from function-
-/// pointer casts that also trigger a probe via `Runtime::new` and
-/// `Instance::new`'s guest-side constructors.
-///
-/// A future adapter-wamr that GENUINELY calls into host:wamr in
-/// `from_bytes` / `from_component` / `invoke` drops this whole
-/// module — the calls themselves become the reachable references.
-#[repr(transparent)]
-struct ProbePtr(*const ());
-unsafe impl Sync for ProbePtr {}
-
-#[used]
-static ADAPTER_WAMR_HOST_PROBES: [ProbePtr; 6] = [
-    ProbePtr(bindings::host::wamr::aot::is_aot as *const ()),
-    ProbePtr(__probe_runtime as *const ()),
-    ProbePtr(__probe_module as *const ()),
-    ProbePtr(__probe_instance as *const ()),
-    ProbePtr(__probe_native_symbols as *const ()),
-    ProbePtr(__probe_wasi as *const ()),
-];
-
-// Force each host:wamr import to be reachable code the compiler
-// cannot prove dead. `core::hint::black_box(false)` returns
-// `false` at runtime, but the compiler can't reason about it — so
-// the `if` body is retained. The bodies genuinely call each
-// import; those calls at runtime are behind an always-false guard,
-// so they never fire, but LLVM keeps them.
-#[inline(never)]
-fn __probe_runtime() {
-    if core::hint::black_box(false) {
-        let config = bindings::host::wamr::runtime::RuntimeConfig {
-            exec_mode: bindings::host::wamr::runtime::ExecMode::Interpreter,
-            heap_size: None,
-            stack_size: None,
-        };
-        let _rt = bindings::host::wamr::runtime::Runtime::new(config);
-    }
-}
-#[inline(never)]
-fn __probe_module() {
-    if core::hint::black_box(false) {
-        let config = bindings::host::wamr::runtime::RuntimeConfig {
-            exec_mode: bindings::host::wamr::runtime::ExecMode::Interpreter,
-            heap_size: None,
-            stack_size: None,
-        };
-        let rt = bindings::host::wamr::runtime::Runtime::new(config);
-        let _ = bindings::host::wamr::module::Module::from_bytes(&rt, &[], None);
-    }
-}
-#[inline(never)]
-fn __probe_instance() {
-    if core::hint::black_box(false) {
-        let config = bindings::host::wamr::runtime::RuntimeConfig {
-            exec_mode: bindings::host::wamr::runtime::ExecMode::Interpreter,
-            heap_size: None,
-            stack_size: None,
-        };
-        let rt = bindings::host::wamr::runtime::Runtime::new(config);
-        if let Ok(m) = bindings::host::wamr::module::Module::from_bytes(&rt, &[], None) {
-            let _inst = bindings::host::wamr::instance::Instance::new(&rt, &m, None);
-        }
-    }
-}
-#[inline(never)]
-fn __probe_native_symbols() {
-    if core::hint::black_box(false) {
-        let config = bindings::host::wamr::runtime::RuntimeConfig {
-            exec_mode: bindings::host::wamr::runtime::ExecMode::Interpreter,
-            heap_size: None,
-            stack_size: None,
-        };
-        let rt = bindings::host::wamr::runtime::Runtime::new(config);
-        let sig = bindings::host::wamr::native_symbols::Signature {
-            params: vec![],
-            results: vec![],
-        };
-        let _ = bindings::host::wamr::native_symbols::register(&rt, "m", "f", &sig, 0);
-    }
-}
-#[inline(never)]
-fn __probe_wasi() {
-    if core::hint::black_box(false) {
-        let config = bindings::host::wamr::runtime::RuntimeConfig {
-            exec_mode: bindings::host::wamr::runtime::ExecMode::Interpreter,
-            heap_size: None,
-            stack_size: None,
-        };
-        let rt = bindings::host::wamr::runtime::Runtime::new(config);
-        if let Ok(m) = bindings::host::wamr::module::Module::from_bytes(&rt, &[], None) {
-            let inst = bindings::host::wamr::instance::Instance::new(&rt, &m, None);
-            let ctx = bindings::host::wamr::wasi::WasiCtx {
-                args: vec![],
-                env_vars: vec![],
-                preopens: vec![],
-            };
-            let _ = bindings::host::wamr::wasi::attach(&inst, &ctx);
-        }
     }
 }
 

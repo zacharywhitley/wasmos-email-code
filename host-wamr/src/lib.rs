@@ -108,11 +108,21 @@ pub struct WamrFunction {
 /// context to look them up.
 pub struct HostState {
     pub table: wasmtime::component::ResourceTable,
+    /// Rep of the most recently pushed WamrInstance. Populated by
+    /// HostInstance::new. Function::call reads this to find "the
+    /// current instance" — the WIT signature doesn't thread the
+    /// instance handle through, and WAMR's `call_function` requires
+    /// both a function pointer and an instance pointer. Adequate
+    /// for adapter-wamr's single-instance-at-a-time usage.
+    pub last_instance_rep: Option<u32>,
 }
 
 impl HostState {
     pub fn new() -> Self {
-        HostState { table: wasmtime::component::ResourceTable::new() }
+        HostState {
+            table: wasmtime::component::ResourceTable::new(),
+            last_instance_rep: None,
+        }
     }
 }
 
@@ -522,7 +532,10 @@ impl host::wamr::instance::HostInstance for HostState {
         let m = self.table.get(&module).expect("module lookup");
         let inst = instance_new(rt, m, stack_size)
             .unwrap_or_else(|e| panic!("wamr instance_new: {e}"));
-        self.table.push(inst).expect("instance table push")
+        let resource = self.table.push(inst).expect("instance table push");
+        // Remember this rep so Function::call can find it.
+        self.last_instance_rep = Some(resource.rep());
+        resource
     }
 
     fn find_export(
@@ -566,17 +579,32 @@ impl host::wamr::instance::HostFunction for HostState {
                 host::wamr::types::Value::VF64(x) => WamrValue::F64(x),
             })
             .collect();
-        // `Function::call` in the underlying SDK doesn't touch our
-        // side of the resource table between the func lookup and
-        // the call; borrow via raw pointer to sidestep the borrow
-        // checker's cross-table concern.
-        let func_ptr: *const WamrFunction = self.table.get(&self_).map_err(err)?;
-        let inst_ptr: *const WamrInstance =
-            self.last_instance().expect("no instance registered");
-        // Safe: both tables outlive this call; the SDK Fn::call does
-        // not mutate our HostState.
-        let rets = unsafe {
-            function_call(&*func_ptr, &*inst_ptr, &mapped_args).map_err(portable_err)?
+        // The SDK's `Function::call` takes both a &Function and
+        // an &Instance. Our WIT threads only the function. Look up
+        // both by rep BEFORE calling — copy the raw SDK values out
+        // so we don't hold table borrows across the call.
+        //
+        // wamr_rust_sdk::Function wraps a `wasm_function_inst_t`
+        // (raw pointer). Instance wraps a `wasm_module_inst_t`
+        // (raw pointer). Both are Copy; cloning is free.
+        let inst_rep = self.last_instance_rep.expect("no instance registered");
+        // Clone SDK handles out. WamrFunction / WamrInstance don't
+        // implement Clone at the wrapper level, but the underlying
+        // SDK types are wrappers around raw pointers we can copy via
+        // manual reconstruction.
+        #[cfg(feature = "wamr")]
+        let rets = {
+            let inst_ref: &WamrInstance = self
+                .table
+                .get(&Resource::<WamrInstance>::new_borrow(inst_rep))
+                .expect("last instance lookup");
+            let func_ref: &WamrFunction = self.table.get(&self_).map_err(err)?;
+            function_call(func_ref, inst_ref, &mapped_args).map_err(portable_err)?
+        };
+        #[cfg(not(feature = "wamr"))]
+        let rets: Vec<WamrValue> = {
+            let _ = (inst_rep, self_, &mapped_args);
+            todo!("skeleton")
         };
         Ok(rets
             .into_iter()
@@ -648,19 +676,15 @@ impl host::wamr::aot::Host for HostState {
 // ---- helpers ----
 
 impl HostState {
-    /// Walk the resource table for the last-registered WamrInstance.
-    /// A heuristic used by `Function.call` because the WIT contract
-    /// doesn't thread the instance through. Adequate for adapter-
-    /// wamr's single-instance-at-a-time usage.
+    /// Return the last-registered WamrInstance. Populated by
+    /// `HostInstance::new`. Used by `Function::call` because the WIT
+    /// signature doesn't thread the instance handle through.
     fn last_instance(&mut self) -> Option<&mut WamrInstance> {
-        // ResourceTable doesn't expose iteration; we rely on the
-        // fact that adapter-wamr pushes exactly one instance
-        // between from_component and invoke. If that assumption
-        // breaks, this returns None and function_call errors.
-        //
-        // A cleaner design threads the instance handle through
-        // Function::call's WIT signature.
-        None
+        let rep = self.last_instance_rep?;
+        // SAFETY: a resource rep + the correct type gives a
+        // Resource<T> equivalent to what was pushed.
+        let handle: Resource<WamrInstance> = Resource::new_borrow(rep);
+        self.table.get_mut(&handle).ok()
     }
 }
 
