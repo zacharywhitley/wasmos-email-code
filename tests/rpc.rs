@@ -32,7 +32,17 @@ async fn spawn_daemon(session_name: &str) -> (std::path::PathBuf, String) {
     let secret = [0x33u8; 32];
     let claims = token::Claims {
         session: session_name.into(),
-        scopes: vec!["runtime".into(), "invoke".into()],
+        // Full MVP scope set — the CLI drives runtime_new,
+        // component_from_bytes, instance_from_component, and
+        // invoke_await, so `component` and `instance` are required
+        // now that per-method scope enforcement is on.
+        scopes: vec![
+            "runtime".into(),
+            "component".into(),
+            "instance".into(),
+            "invoke".into(),
+            "info".into(),
+        ],
         exp: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
