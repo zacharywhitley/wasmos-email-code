@@ -76,13 +76,19 @@ pub async fn load(path: &std::path::Path) -> Result<LoadedControlPlane> {
         .map_err(|e| anyhow::anyhow!("adding host:wasmtime to control-plane linker: {e}"))?;
     caps::wasi_p2(&mut linker)
         .map_err(|e| anyhow::anyhow!("adding wasi:p2 to control-plane linker: {e}"))?;
+    // Under `--features wamr`, register host:wamr on the CP linker
+    // too. adapter-wamr.wasm imports host:wamr; without this
+    // registration those imports get trapped by the next call and
+    // adapter-wamr's control/run bodies (once rewritten to delegate)
+    // would fault on first invocation.
+    #[cfg(feature = "wamr")]
+    caps::wamr(&mut linker)
+        .map_err(|e| anyhow::anyhow!("adding host:wamr to control-plane linker: {e}"))?;
 
     // Some control-planes import interfaces the CLI doesn't
-    // natively provide — e.g. adapter-wamr declares `host:wamr/*`
-    // (declaring intent for a future WAMR-backed embedder) but
-    // is not yet linked against a host-wamr crate here. Trap only
-    // the not-ours instances (not `wasi:*` nor `host:*` — those
-    // are already registered above and would double-define).
+    // natively provide. Trap only the not-ours instances (not
+    // `wasi:*` nor `host:*` — those are registered above and would
+    // double-define).
     trap_non_wasi_host_imports(&mut linker, &component)
         .context("binding non-{wasi,host} control-plane imports as traps")?;
 
@@ -143,6 +149,13 @@ fn trap_non_wasi_host_imports<T>(
             || name.starts_with("host:caps/")
             || name.starts_with("host:control-plane/")
         {
+            continue;
+        }
+        // host:wamr is registered when `--features wamr` is on; if
+        // that feature is off, we DO want to trap so instantiation
+        // succeeds. Compile-time cfg picks the right behavior.
+        #[cfg(feature = "wamr")]
+        if name.starts_with("host:wamr/") {
             continue;
         }
         match &extern_.ty {

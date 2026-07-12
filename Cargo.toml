@@ -4,8 +4,16 @@ version = "0.1.0"
 edition = "2021"
 description = "Implementation of the tegmentum:manifest/runner interface — parses a deployment-manifest, consults the admission controller, runs the target. Reusable outside a CLI."
 
+[features]
+default = []
+# When on: link host-wamr into the manifest runner's control-plane
+# loader, so adapter-wamr.wasm's `host:wamr` imports resolve against
+# real WAMR SDK calls rather than being trapped.
+wamr = ["dep:host-wamr", "host-wamr/wamr"]
+
 [dependencies]
 wasmtime-wit-impl = { path = ".." }
+host-wamr = { path = "../host-wamr", optional = true }
 wasmtime = "46.0.1"
 wasmtime-wasi = "46.0.1"
 anyhow = "1.0"
