@@ -4,7 +4,11 @@ use std::sync::Arc;
 
 use tegmentum_client::Client;
 use tegmentum_daemon::{server, session, token};
-use tegmentum_rpc_codec::{ResourceLimits, Value};
+use tegmentum_rpc_codec::{
+    Header, MethodTag, MsgType, Reader, ResourceLimits, Value, frame, read_error,
+    request as request_bytes,
+};
+use tokio::io::AsyncWriteExt;
 
 fn hello_core_wasm() -> Vec<u8> {
     wat::parse_str(r#"(module (func (export "run") (result i32) i32.const 42))"#)
@@ -40,8 +44,18 @@ fn make_token(secret: &[u8; 32], session_name: &str) -> String {
 /// is spawned onto the ambient tokio runtime and runs until the test
 /// process ends.
 async fn spawn_daemon() -> (std::path::PathBuf, String, [u8; 32]) {
+    let (path, tok, secret, _) = spawn_daemon_with_revocation().await;
+    (path, tok, secret)
+}
+
+/// Same as `spawn_daemon` but also returns the shared `RevocationList`
+/// so tests can inspect / mutate it and verify the daemon's persistence
+/// path is wired end-to-end.
+async fn spawn_daemon_with_revocation()
+-> (std::path::PathBuf, String, [u8; 32], Arc<token::RevocationList>) {
     let dir = tempfile::tempdir().expect("tmp");
     let socket_path = dir.path().join("d.sock");
+    let revocation_path = dir.path().join("revoked.jti");
     // Keep the tempdir alive across the test's lifetime by leaking —
     // cleanup at process exit is best-effort anyway.
     let socket_path_owned = socket_path.clone();
@@ -51,6 +65,9 @@ async fn spawn_daemon() -> (std::path::PathBuf, String, [u8; 32]) {
     let token_str = make_token(&secret, "alice");
     let secret_arc = Arc::new(secret);
     let sessions = Arc::new(session::Sessions::new());
+    let revocation =
+        Arc::new(token::RevocationList::load(revocation_path).expect("load revocation"));
+    let revocation_for_tests = revocation.clone();
 
     let listener = tokio::net::UnixListener::bind(&socket_path).expect("bind");
     tokio::spawn(async move {
@@ -58,12 +75,13 @@ async fn spawn_daemon() -> (std::path::PathBuf, String, [u8; 32]) {
             let Ok((sock, _)) = listener.accept().await else { break };
             let secret = secret_arc.clone();
             let sessions = sessions.clone();
+            let revocation = revocation.clone();
             tokio::spawn(async move {
-                let _ = server::serve_connection(sock, secret, sessions).await;
+                let _ = server::serve_connection(sock, secret, sessions, revocation).await;
             });
         }
     });
-    (socket_path_owned, token_str, secret)
+    (socket_path_owned, token_str, secret, revocation_for_tests)
 }
 
 #[tokio::test]
@@ -158,4 +176,89 @@ async fn cross_session_isolation() {
         .component_from_bytes(rt_a, &hello_core_wasm())
         .await
         .unwrap();
+}
+
+/// Send one raw request frame and read one raw reply. The tegmentum-
+/// client crate doesn't expose a `token_revoke` helper yet — the
+/// scope-enforcement work owns that surface — so this test drives
+/// the socket directly to prove the server handler is wired.
+async fn raw_rpc_roundtrip(
+    socket: &std::path::Path,
+    token: &str,
+    tag: MethodTag,
+    body: Vec<u8>,
+) -> (MsgType, MethodTag, Vec<u8>) {
+    let sock = tokio::net::UnixStream::connect(socket)
+        .await
+        .expect("connect");
+    let (r, mut w) = sock.into_split();
+    let mut r = tokio::io::BufReader::new(r);
+
+    // Authenticate frame.
+    let mut auth = request_bytes(1, MethodTag::Authenticate);
+    auth.string(token);
+    frame::write_frame(&mut w, &auth.into_bytes()).await.unwrap();
+    w.flush().await.unwrap();
+    // Consume the auth ack.
+    let _ = frame::read_frame(&mut r, 128 * 1024).await.unwrap().unwrap();
+
+    // The real request.
+    let mut req = request_bytes(2, tag);
+    req.extend_from_slice(&body);
+    frame::write_frame(&mut w, &req.into_bytes()).await.unwrap();
+    w.flush().await.unwrap();
+
+    let payload = frame::read_frame(&mut r, 128 * 1024)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut rd = Reader::new(&payload);
+    let hdr = Header::read(&mut rd).unwrap();
+    let rest = payload[6..].to_vec();
+    (hdr.msg_type, hdr.method_tag, rest)
+}
+
+#[tokio::test]
+async fn token_revoke_rpc_requires_admin_scope() {
+    let (socket, alice_token, _) = spawn_daemon().await;
+    // Alice's token was minted with scopes: {runtime, invoke} — no
+    // admin. Sending TokenRevoke should surface PermissionDenied.
+    let body = vec![0u8; 16];
+    let (msg_type, tag, rest) =
+        raw_rpc_roundtrip(&socket, &alice_token, MethodTag::TokenRevoke, body).await;
+    assert_eq!(msg_type, MsgType::Error);
+    assert_eq!(tag, MethodTag::TokenRevoke);
+    let err = read_error(&mut Reader::new(&rest)).unwrap();
+    assert_eq!(err.kind, tegmentum_rpc_codec::ErrorKind::PermissionDenied);
+}
+
+#[tokio::test]
+async fn token_revoke_rpc_persists_via_admin_token() {
+    let (socket, _alice_token, secret, revocation) = spawn_daemon_with_revocation().await;
+
+    // Mint an admin token bound to a fresh session.
+    let admin_claims = token::Claims {
+        session: "root".into(),
+        scopes: vec!["admin".into()],
+        exp: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 3600,
+        jti: [0x77; 16],
+    };
+    let admin_token = token::sign(&admin_claims, &secret);
+
+    let target_jti: [u8; 16] = [0xDE; 16];
+    let body: Vec<u8> = target_jti.to_vec();
+
+    let (msg_type, tag, _rest) =
+        raw_rpc_roundtrip(&socket, &admin_token, MethodTag::TokenRevoke, body).await;
+    assert_eq!(msg_type, MsgType::Response, "admin should get Response");
+    assert_eq!(tag, MethodTag::TokenRevoke);
+
+    // Denylist should now contain the target jti — persistence is a
+    // side effect of the RPC, and this proves the whole pipeline
+    // (decode -> scope check -> revoke -> ack) succeeded.
+    assert!(revocation.is_revoked(&target_jti));
 }

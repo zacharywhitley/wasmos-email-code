@@ -27,3 +27,7 @@ base64 = "0.22"
 [dev-dependencies]
 wat = "1"
 tempfile = "3"
+# `test-util` unlocks `tokio::time::pause` + `advance`, which the
+# session-TTL sweep tests rely on to run in mock time instead of
+# sleeping through real wall-clock seconds.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal", "test-util"] }

@@ -14,7 +14,9 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 use tegmentum_rpc_codec::{Capability, Error as PortableError, ErrorKind, Handle, ResourceLimits, RuntimeInfo, Value};
 
@@ -63,6 +65,13 @@ pub struct Session {
     runtimes: HashMap<Handle, RuntimeEntry>,
     modules: HashMap<Handle, ModuleEntry>,
     instances: HashMap<Handle, InstanceEntry>,
+    /// Monotonic timestamp of the most recent activity — bumped by
+    /// `touch` at the top of every dispatched RPC. The idle-sweep task
+    /// compares `Instant::now() - last_used` against the daemon's TTL
+    /// to decide whether to drop this session. Uses `tokio::time::
+    /// Instant` (not `std::time`) so tests can pin the clock via
+    /// `tokio::time::pause` + `advance` without real-time flakiness.
+    last_used: Instant,
 }
 
 impl Session {
@@ -75,7 +84,21 @@ impl Session {
             runtimes: HashMap::new(),
             modules: HashMap::new(),
             instances: HashMap::new(),
+            last_used: Instant::now(),
         }
+    }
+
+    /// Record activity on this session. Called by the server's dispatch
+    /// loop at the top of every RPC so idle sessions can be swept and
+    /// active ones can't. Cheap — one `Instant::now()`.
+    pub fn touch(&mut self) {
+        self.last_used = Instant::now();
+    }
+
+    /// Read the last-used timestamp. Exposed for the sweep task and
+    /// for testing; production callers should prefer `touch`.
+    pub fn last_used(&self) -> Instant {
+        self.last_used
     }
 
     fn alloc_handle(&mut self) -> Handle {
@@ -281,8 +304,9 @@ fn internal(msg: String) -> PortableError {
 
 /// Registry keyed by session name. Sessions are materialized lazily
 /// on first authenticated request and survive client disconnects
-/// until a session TTL sweep removes them (not implemented in MVP —
-/// sessions live for the daemon's lifetime).
+/// until either the daemon exits or the idle-sweep task
+/// (`sweep_idle`, invoked periodically from `main::run_serve`) removes
+/// them.
 #[derive(Default)]
 pub struct Sessions {
     inner: tokio::sync::Mutex<HashMap<String, Arc<Mutex<Session>>>>,
@@ -306,6 +330,38 @@ impl Sessions {
     #[allow(dead_code)]
     pub async fn count(&self) -> usize {
         self.inner.lock().await.len()
+    }
+
+    /// Drop every session that has been idle for longer than `ttl`.
+    /// Returns the number of sessions removed.
+    ///
+    /// Concurrency: uses `try_lock` on each candidate to skip sessions
+    /// with in-flight requests. A session mid-RPC always holds its
+    /// mutex, so this guarantees we never remove one out from under a
+    /// dispatch handler. A session that just released its mutex but
+    /// hasn't been re-touched by a new request (i.e. legitimately
+    /// idle) is fair game.
+    pub async fn sweep_idle(&self, ttl: Duration) -> usize {
+        let mut map = self.inner.lock().await;
+        let now = Instant::now();
+        let mut stale: Vec<String> = Vec::new();
+        for (name, sess) in map.iter() {
+            match sess.try_lock() {
+                Ok(guard) => {
+                    if now.saturating_duration_since(guard.last_used) > ttl {
+                        stale.push(name.clone());
+                    }
+                }
+                Err(_) => {
+                    // In-flight RPC — leave alone, revisit next tick.
+                }
+            }
+        }
+        let n = stale.len();
+        for name in stale {
+            map.remove(&name);
+        }
+        n
     }
 }
 
@@ -356,5 +412,50 @@ mod tests {
             s.invoke_await(inst, "run", &[]).unwrap_err().kind,
             ErrorKind::NotFound,
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn session_ttl_sweeps_idle_sessions() {
+        let sessions = Sessions::new();
+        let _ = sessions.get_or_create("stale").await;
+        // Advance tokio's mock clock past the TTL and sweep.
+        tokio::time::advance(Duration::from_secs(120)).await;
+        let removed = sessions.sweep_idle(Duration::from_secs(60)).await;
+        assert_eq!(removed, 1);
+        assert_eq!(sessions.count().await, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn active_session_not_swept() {
+        let sessions = Sessions::new();
+        let sess = sessions.get_or_create("busy").await;
+        // Hold the session's mutex to simulate an in-flight request.
+        let _guard = sess.lock().await;
+        tokio::time::advance(Duration::from_secs(120)).await;
+        let removed = sessions.sweep_idle(Duration::from_secs(60)).await;
+        assert_eq!(removed, 0, "in-flight session must not be swept");
+        assert_eq!(sessions.count().await, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn touched_session_not_swept() {
+        let sessions = Sessions::new();
+        let sess = sessions.get_or_create("touched").await;
+        // Simulate an RPC halfway through the TTL that touches the
+        // session and releases the lock.
+        tokio::time::advance(Duration::from_secs(30)).await;
+        {
+            let mut s = sess.lock().await;
+            s.touch();
+        }
+        // Total elapsed is 45s but touch was at 30s, so sweep should
+        // see only 15s of idle and keep the session.
+        tokio::time::advance(Duration::from_secs(15)).await;
+        let removed = sessions.sweep_idle(Duration::from_secs(60)).await;
+        assert_eq!(removed, 0);
+        // After enough idle time, it should get swept.
+        tokio::time::advance(Duration::from_secs(120)).await;
+        let removed = sessions.sweep_idle(Duration::from_secs(60)).await;
+        assert_eq!(removed, 1);
     }
 }

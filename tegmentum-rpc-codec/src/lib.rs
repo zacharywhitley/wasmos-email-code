@@ -172,9 +172,13 @@ pub enum MethodTag {
     GetInfo = 0x50,
     // Reserved: Supports=0x51.
 
-    // Admin (0x80..=0xFF) — reserved, not implemented in MVP.
+    // Admin (0x80..=0xFF) — cross-session methods that require the
+    // `admin` scope on the caller's token.
     // ListSessions=0x80, ListJobs=0x81, JobInspect=0x82,
-    // JobCancelAdmin=0x83, SessionClose=0x84, TokenRevoke=0x85.
+    // JobCancelAdmin=0x83, SessionClose=0x84 are reserved.
+    /// Revoke a token by its `jti` (16 raw bytes on the wire).
+    /// Persists to the daemon's revocation denylist. Requires `admin`.
+    TokenRevoke = 0x85,
 }
 
 impl MethodTag {
@@ -194,6 +198,7 @@ impl MethodTag {
             0x31 => Ok(MethodTag::InstanceDrop),
             0x40 => Ok(MethodTag::InvokeAwait),
             0x50 => Ok(MethodTag::GetInfo),
+            0x85 => Ok(MethodTag::TokenRevoke),
             other => Err(CodecError::UnknownTag(other)),
         }
     }

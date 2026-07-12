@@ -11,6 +11,13 @@ pub fn default_secret_path() -> PathBuf {
     state_home().join("tegmentum").join("daemon.key")
 }
 
+/// Default location of the token-revocation denylist. One hex-encoded
+/// 16-byte jti per line. Missing file = empty denylist. Same state-home
+/// convention as `default_secret_path`.
+pub fn default_revocation_path() -> PathBuf {
+    state_home().join("tegmentum").join("revoked.jti")
+}
+
 /// Default socket path. `$XDG_RUNTIME_DIR/tegmentum.sock` on freedesktop
 /// systems (auto-cleaned on logout); `$TMPDIR/tegmentum-<uid>.sock`
 /// otherwise. The daemon removes any stale socket on startup.
