@@ -360,6 +360,21 @@ pub fn function_call(
                     std::ffi::CStr::from_ptr(exc).to_string_lossy().into_owned()
                 }
             };
+            // WASI proc_exit path: WAMR raises "Exception: wasi proc
+            // exit" and stashes the exit code on the wasi_ctx. Clear
+            // the exception and return the code as an i32 — the CLI's
+            // run.exec surface expects an exit code back from run /
+            // _start anyway, and this preserves the guest's chosen
+            // status instead of dropping it into an internal error.
+            if msg.contains("wasi proc exit") {
+                let code = unsafe {
+                    wamr_sys::wasm_runtime_get_wasi_exit_code(function.inst_ptr as _)
+                };
+                unsafe {
+                    wamr_sys::wasm_runtime_clear_exception(function.inst_ptr as _);
+                }
+                return Ok(vec![WamrValue::I32(code as i32)]);
+            }
             return Err(WamrError { message: msg, code: None });
         }
         // Decode results per WAMR's result-type reflection. Each

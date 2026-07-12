@@ -99,13 +99,22 @@ impl GuestInstance for InstanceRes {
     ) -> Result<export_control::Instance, Error> {
         let rt: &Runtime = runtime.get();
         let comp: &ComponentRes = component.get();
-        // WASI: adapter maps a `wasi:preview1` capability to a WAMR
+        // WASI: adapter maps any WASI-flavored capability to a WAMR
         // WASI ctx and hands it to the MODULE before instantiation.
         // scope is unused today (a rich mapping — argv encoded in
         // scope, preopens in a follow-up cap — is deferred). Callers
         // that need argv / env / preopens today set them via CLI
         // flags that adapter-wamr will thread in a later revision.
-        if caps.iter().any(|c| c.name == "wasi:preview1") {
+        //
+        // Match names generously so callers passing `--cap wasi`,
+        // `--cap wasi:preview1`, `--cap wasi-p2`, etc all map to the
+        // same underlying WAMR wasi-p1 backend — that is all WAMR
+        // has today. Portable frontends have no reason to distinguish
+        // when adapter-wamr's info advertises only wasi:preview1.
+        if caps
+            .iter()
+            .any(|c| c.name == "wasi" || c.name.starts_with("wasi:") || c.name.starts_with("wasi-"))
+        {
             let ctx = bindings::host::wamr::module::WasiCtx {
                 args: Vec::new(),
                 env_vars: Vec::new(),
