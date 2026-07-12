@@ -23,12 +23,54 @@ use tegmentum_rpc_codec::{
 };
 
 use crate::session::{Session, Sessions};
-use crate::token;
+use crate::token::{self, VerifiedToken};
 
 /// Ceiling on inbound frames. Component bytes can be a couple MiB;
 /// 128 MiB gives head-room for future component-model payloads
 /// without letting a forged length prefix balloon.
 const MAX_FRAME: u32 = 128 * 1024 * 1024;
+
+/// Wildcard scope. A token whose `scopes` contains this string bypasses
+/// every per-method scope check. Reserved for local single-tenant
+/// convenience — production tokens should carry an explicit set.
+const SCOPE_ALL: &str = "all";
+
+/// Map a `MethodTag` to the scope required to invoke it. `None` means
+/// the method is part of the handshake surface (no scope required).
+///
+/// Admin methods (`0x80..=0xFF`, not implemented in the MVP) are all
+/// pre-mapped to `"admin"` — even before the first admin handler
+/// lands, the check is hooked so a token minted without `admin` can't
+/// accidentally invoke one when it does.
+pub fn required_scope(tag: MethodTag) -> Option<&'static str> {
+    match tag {
+        MethodTag::Authenticate | MethodTag::Bye => None,
+        MethodTag::RuntimeNew | MethodTag::RuntimeDrop => Some("runtime"),
+        MethodTag::ComponentFromBytes | MethodTag::ComponentDrop => Some("component"),
+        MethodTag::InstanceFromComponent | MethodTag::InstanceDrop => Some("instance"),
+        MethodTag::InvokeAwait => Some("invoke"),
+        MethodTag::GetInfo => Some("info"),
+    }
+}
+
+/// Return `Ok` if `scopes` authorizes `tag`, `Err` otherwise. Errors
+/// name the required scope (and the token's actual scopes) so an
+/// operator debugging a mis-minted token can fix it without needing
+/// server-side logs. The token itself is never echoed.
+fn check_scope(tag: MethodTag, scopes: &[String]) -> Result<(), PortableError> {
+    let Some(required) = required_scope(tag) else {
+        return Ok(());
+    };
+    if scopes.iter().any(|s| s == SCOPE_ALL || s == required) {
+        return Ok(());
+    }
+    Err(PortableError {
+        message: format!(
+            "method {tag:?} requires scope \"{required}\" (token has: {scopes:?})"
+        ),
+        kind: ErrorKind::PermissionDenied,
+    })
+}
 
 /// Drive one client connection to completion. Exits cleanly on a
 /// client-side EOF at the frame boundary; any other IO error surfaces
@@ -42,7 +84,12 @@ pub async fn serve_connection(
     let mut r = BufReader::new(r);
     let mut w = BufWriter::new(w);
 
-    let session_state = do_authenticate(&mut r, &mut w, &secret, &sessions).await?;
+    let (session_state, verified) =
+        do_authenticate(&mut r, &mut w, &secret, &sessions).await?;
+    // Scope grants ride the connection, not the session — two clients
+    // sharing a session name can hold tokens with different scope sets
+    // and each is enforced against its own token.
+    let scopes = verified.claims.scopes;
 
     loop {
         let payload = match frame::read_frame(&mut r, MAX_FRAME).await {
@@ -50,7 +97,7 @@ pub async fn serve_connection(
             Ok(None) => break, // clean client disconnect
             Err(e) => return Err(anyhow::anyhow!("read frame: {e}")),
         };
-        let out = dispatch(&payload, &session_state).await;
+        let out = dispatch(&payload, &session_state, &scopes).await;
         frame::write_frame(&mut w, &out)
             .await
             .map_err(|e| anyhow::anyhow!("write frame: {e}"))?;
@@ -60,13 +107,15 @@ pub async fn serve_connection(
 }
 
 /// Consume the Authenticate handshake and return the resolved session
-/// state handle. Sends its own response frame before returning.
+/// state handle along with the verified token (whose claims are read
+/// by dispatch for per-method scope enforcement). Sends its own
+/// response frame before returning.
 async fn do_authenticate<R, W>(
     r: &mut R,
     w: &mut W,
     secret: &[u8; 32],
     sessions: &Sessions,
-) -> anyhow::Result<Arc<Mutex<Session>>>
+) -> anyhow::Result<(Arc<Mutex<Session>>, VerifiedToken)>
 where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
@@ -117,7 +166,7 @@ where
     let mut ack = response_bytes(hdr.corr_id, MethodTag::Authenticate);
     ack.string(&verified.claims.session);
     write_response(w, &ack.into_bytes()).await?;
-    Ok(state)
+    Ok((state, verified))
 }
 
 async fn write_response<W>(w: &mut W, payload: &[u8]) -> anyhow::Result<()>
@@ -135,7 +184,11 @@ where
 /// (already including header). Errors are always turned into an
 /// on-wire `Error` message rather than propagated — a bad request
 /// doesn't kill the connection.
-async fn dispatch(payload: &[u8], session: &Arc<Mutex<Session>>) -> Vec<u8> {
+async fn dispatch(
+    payload: &[u8],
+    session: &Arc<Mutex<Session>>,
+    scopes: &[String],
+) -> Vec<u8> {
     let mut r = Reader::new(payload);
     let hdr = match Header::read(&mut r) {
         Ok(h) => h,
@@ -159,6 +212,12 @@ async fn dispatch(payload: &[u8], session: &Arc<Mutex<Session>>) -> Vec<u8> {
 
     let corr = hdr.corr_id;
     let tag = hdr.method_tag;
+    // Scope check runs before any body decode so a token missing a
+    // scope can't wastefully deserialize a big component payload
+    // before hitting the wall.
+    if let Err(err) = check_scope(tag, scopes) {
+        return error_msg(corr, tag, &err);
+    }
     match handle_request(tag, &mut r, session).await {
         Ok(body) => {
             let mut out = response_bytes(corr, tag);

@@ -51,10 +51,18 @@ enum Cmd {
         #[arg(long)]
         session: String,
         /// Scopes granted by this token. Repeat the flag to grant
-        /// several. The daemon rejects methods whose required scope
-        /// isn't present. Not used in MVP (no method checks scope
-        /// yet); reserved so tokens minted today keep working when
-        /// scope enforcement lands.
+        /// several. Recognized scope names:
+        ///   - `runtime`   — RuntimeNew / RuntimeDrop
+        ///   - `component` — ComponentFromBytes / ComponentDrop
+        ///   - `instance`  — InstanceFromComponent / InstanceDrop
+        ///   - `invoke`    — InvokeAwait
+        ///   - `info`      — GetInfo
+        ///   - `admin`     — reserved for cross-session (0x80+)
+        ///                   methods
+        ///   - `all`       — wildcard that bypasses every check;
+        ///                   reserved for local single-tenant use.
+        /// Omit `--scope` entirely to default to the MVP set:
+        /// `["runtime", "component", "instance", "invoke", "info"]`.
         #[arg(long = "scope")]
         scopes: Vec<String>,
         /// Time-to-live in seconds. Defaults to one day.
@@ -158,6 +166,21 @@ fn run_issue_token(
     let secret_path = secret.unwrap_or_else(paths::default_secret_path);
     let secret = token::read_or_create_secret(&secret_path)
         .map_err(|e| anyhow::anyhow!("load secret {}: {e}", secret_path.display()))?;
+
+    // Explicit default: exactly the scopes the MVP surface needs.
+    // Not `["all"]` — that would be a foot-gun for anyone piping the
+    // command through a script.
+    let scopes = if scopes.is_empty() {
+        vec![
+            "runtime".into(),
+            "component".into(),
+            "instance".into(),
+            "invoke".into(),
+            "info".into(),
+        ]
+    } else {
+        scopes
+    };
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
