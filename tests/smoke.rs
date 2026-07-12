@@ -967,6 +967,58 @@ fn cli_backend_flag_swaps_to_wamr_stub_adapter() {
     assert_eq!(out.status.code(), Some(7), "stderr={stderr:?}");
 }
 
+/// End-to-end WASI on WAMR: a core-wasm module that calls
+/// `wasi_snapshot_preview1.proc_exit(42)` runs through the WAMR
+/// adapter's control-plane path, host-wamr catches the WAMR
+/// "wasi proc exit" exception, extracts the exit code via
+/// `wasm_runtime_get_wasi_exit_code`, and the CLI exits with 42
+/// — no fallback to ambient wasmtime.
+#[test]
+fn cli_wamr_backend_propagates_wasi_proc_exit_code() {
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent().unwrap().to_path_buf();
+    let wamr = repo_root
+        .join("target/wasm32-unknown-unknown/release/adapter_wamr.wasm");
+    if !wamr.exists() {
+        eprintln!("skipping — adapter_wamr.wasm missing");
+        return;
+    }
+
+    // The CLI's bare-wasm auto-scaffold path (the one that routes
+    // through --backend wamr) requires binary wasm input — WAT
+    // filenames short-circuit to direct-mode. Compile the WAT to
+    // .wasm in a temp file first.
+    let wat = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("hello_wasi_exit_core.wat");
+    let wat_bytes = std::fs::read(&wat).expect("read wat");
+    let wasm_bytes = wat::parse_bytes(&wat_bytes).expect("parse wat").into_owned();
+    let tmp = std::env::temp_dir().join(format!(
+        "cli_wamr_wasi_exit-{}.wasm",
+        std::process::id()
+    ));
+    std::fs::write(&tmp, &wasm_bytes).expect("write tmp wasm");
+
+    let out = Command::new(cli_path())
+        .arg("--backend").arg("wamr")
+        .arg("--cap").arg("wasi")
+        .arg(&tmp)
+        .output()
+        .expect("spawn cli");
+    let _ = std::fs::remove_file(&tmp);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("target executed through control-plane"),
+        "expected CP-routed execution (no fallback); stderr={stderr:?}"
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(42),
+        "expected exit(42) from proc_exit; stderr={stderr:?}"
+    );
+}
+
 /// Feature gating on a mismatched backend: manifest declares
 /// `required-features: ["component-model"]` and points at WAMR.
 /// The runner refuses BEFORE any target-execution attempt — clean
