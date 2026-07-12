@@ -499,6 +499,12 @@ impl Writer {
     pub fn as_slice(&self) -> &[u8] {
         &self.buf
     }
+
+    /// Append raw bytes (no length prefix). Used when stitching a
+    /// header writer onto a body writer.
+    pub fn extend_from_slice(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
 }
 
 // -----------------------------------------------------------------------------

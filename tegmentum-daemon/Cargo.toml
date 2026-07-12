@@ -7,3 +7,19 @@ description = "RPC daemon that owns wasmtime/WAMR runtimes and serves tegmentum:
 [[bin]]
 name = "tegmentum-daemon"
 path = "src/main.rs"
+
+[dependencies]
+tegmentum-rpc-codec = { path = "../tegmentum-rpc-codec" }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+wasmtime = "46.0.1"
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2"
+getrandom = "0.2"
+base64 = "0.22"
+
+[dev-dependencies]
+wat = "1"
+tempfile = "3"
