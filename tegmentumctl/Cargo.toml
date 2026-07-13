@@ -1,0 +1,26 @@
+[package]
+name = "tegmentumctl"
+version = "0.1.0"
+edition = "2021"
+description = "Admin CLI for tegmentum-daemon. Talks to the daemon over its Unix socket using the same RPC codec as the runtime client, gated on the token's `admin` scope."
+
+[[bin]]
+name = "tegmentumctl"
+path = "src/main.rs"
+
+[lib]
+name = "tegmentumctl"
+path = "src/lib.rs"
+
+[dependencies]
+tegmentum-client = { path = "../tegmentum-client" }
+tegmentum-daemon = { path = "../tegmentum-daemon" }
+tegmentum-rpc-codec = { path = "../tegmentum-rpc-codec" }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "sync"] }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+base64 = "0.22"
+
+[dev-dependencies]
+tempfile = "3"
+wat = "1"

@@ -185,6 +185,22 @@ pub fn verify(
     Ok(VerifiedToken { claims })
 }
 
+/// Decode a token's claims **without** verifying the signature. Used
+/// by `tegmentumctl whoami` — the client typically has no access to
+/// the daemon's secret file, so the best it can do is display what the
+/// token *claims* about itself. Never trust the returned claims for an
+/// authorization decision.
+pub fn decode_claims_unverified(token: &str) -> Result<Claims, TokenError> {
+    let (claims_b64, _mac_b64) = token.split_once('.').ok_or(TokenError::Malformed)?;
+    let claims_bytes = B64.decode(claims_b64).map_err(|_| TokenError::Base64)?;
+    let mut r = Reader::new(&claims_bytes);
+    let claims = read_claims(&mut r)?;
+    if !r.is_at_end() {
+        return Err(TokenError::Codec(CodecError::LengthOverflow));
+    }
+    Ok(claims)
+}
+
 /// Read (or on first run, generate) the 32-byte daemon secret. The
 /// file is chmod 0600 on create; callers should refuse if the mode
 /// widens later (not enforced here — surfaced by
@@ -455,6 +471,29 @@ mod tests {
                 &RevocationList::empty(),
             )
             .unwrap_err(),
+            TokenError::Malformed,
+        ));
+    }
+
+    #[test]
+    fn decode_claims_unverified_reads_without_secret() {
+        // Sign under one secret, decode with none — verifies the
+        // whoami path doesn't accidentally require the signing key.
+        let claims = Claims {
+            session: "carol".into(),
+            scopes: vec!["admin".into()],
+            exp: 4_000_000_000,
+            jti: [7; 16],
+        };
+        let token = sign(&claims, &[0x77u8; 32]);
+        let decoded = decode_claims_unverified(&token).unwrap();
+        assert_eq!(decoded, claims);
+    }
+
+    #[test]
+    fn decode_claims_unverified_rejects_malformed() {
+        assert!(matches!(
+            decode_claims_unverified("no-dot").unwrap_err(),
             TokenError::Malformed,
         ));
     }
