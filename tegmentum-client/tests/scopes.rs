@@ -43,6 +43,7 @@ async fn spawn_daemon() -> (std::path::PathBuf, [u8; 32]) {
     let secret = [0x22u8; 32];
     let secret_arc = Arc::new(secret);
     let sessions = Arc::new(session::Sessions::new());
+    let revocation = Arc::new(token::RevocationList::empty());
 
     let listener = tokio::net::UnixListener::bind(&socket_path).expect("bind");
     tokio::spawn(async move {
@@ -50,8 +51,9 @@ async fn spawn_daemon() -> (std::path::PathBuf, [u8; 32]) {
             let Ok((sock, _)) = listener.accept().await else { break };
             let secret = secret_arc.clone();
             let sessions = sessions.clone();
+            let revocation = revocation.clone();
             tokio::spawn(async move {
-                let _ = server::serve_connection(sock, secret, sessions).await;
+                let _ = server::serve_connection(sock, secret, sessions, revocation).await;
             });
         }
     });
