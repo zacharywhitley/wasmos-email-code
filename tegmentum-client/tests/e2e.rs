@@ -14,7 +14,17 @@ fn hello_core_wasm() -> Vec<u8> {
 fn make_token(secret: &[u8; 32], session_name: &str) -> String {
     let claims = token::Claims {
         session: session_name.into(),
-        scopes: vec!["runtime".into(), "invoke".into()],
+        // Full MVP scope set — component and instance are required
+        // now that per-method scope enforcement is on. `info` covers
+        // `get_info`; without it `get_info_reports_daemon_identity`
+        // would trip PermissionDenied.
+        scopes: vec![
+            "runtime".into(),
+            "component".into(),
+            "instance".into(),
+            "invoke".into(),
+            "info".into(),
+        ],
         exp: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
