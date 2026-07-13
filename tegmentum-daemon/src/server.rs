@@ -273,9 +273,11 @@ async fn handle_request(
             let rt = r.u64().map_err(codec_err)?;
             let cm = r.u64().map_err(codec_err)?;
             let caps = r.list(read_capability).map_err(codec_err)?;
-            let mut s = session.inner.lock().await;
-            s.touch();
-            let h = s.instance_from_module(rt, cm, &caps)?;
+            let h = {
+                let mut s = session.inner.lock().await;
+                s.touch();
+                s.instance_from_module(rt, cm, &caps).await?
+            };
             let mut w = Writer::new();
             w.u64(h);
             Ok(w)
@@ -296,7 +298,7 @@ async fn handle_request(
             let out = {
                 let mut s = session.inner.lock().await;
                 s.touch();
-                s.invoke_await(inst, &name, &args)?
+                s.invoke_await(inst, &name, &args).await?
             };
             let mut w = Writer::new();
             w.list(&out, |w, v| write_value(w, v));
@@ -437,10 +439,14 @@ fn spawn_worker(
     entry: std::sync::Arc<JobEntry>,
 ) {
     tokio::spawn(async move {
+        // `invoke_await` is now async (component-model uses
+        // `call_async`), so we drop `block_in_place` — the runtime
+        // handles suspension correctly. The session mutex is still
+        // held across the call, matching the jobs design.
         let result = {
             let mut s = session.inner.lock().await;
             s.touch();
-            tokio::task::block_in_place(|| s.invoke_await(instance, &name, &args))
+            s.invoke_await(instance, &name, &args).await
         };
         let cancelled = entry.cancel_requested();
         entry.set_terminal(classify_result(result, cancelled));

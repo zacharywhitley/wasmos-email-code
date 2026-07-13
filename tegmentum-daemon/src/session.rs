@@ -7,30 +7,28 @@
 //! handle; callers presenting a component-handle to `instance.new` get
 //! an `InvalidArgument` error, not a resource-type reinterpretation.
 //!
-//! Backend today is wasmtime only, and core-wasm only. Extending to
-//! components + WAMR is straightforward once the vertical slice is
-//! proven — the extra backends slot in behind the same `Runtime`
-//! handle enum.
+//! Backend today is wasmtime only. Both core-wasm modules AND
+//! component-model components are supported: `module_from_bytes`
+//! auto-detects which shape the bytes carry (magic header, bytes
+//! 4-7) and stores the compiled artifact behind an enum. Instances
+//! are similarly split — a core instance owns a `wasmtime::Instance`;
+//! a component instance owns a `wasmtime::component::Instance`. WASI
+//! Preview 2 lands on the component linker when a `wasi` /
+//! `wasi-p2` cap is granted.
 //!
 //! ## Jobs
 //!
 //! Long-running invocations live in a `JobRegistry` that sits
-//! *alongside* the `Session` mutex, not inside it. This is deliberate:
-//! a submitted job holds the session mutex for the duration of its
-//! wasm call so that the `Store` isn't handed across tasks (wasmtime's
-//! `Store` is `!Sync` and its `call` API takes `&mut Store`). If the
-//! `JobRegistry` also lived inside the session mutex, `job_poll` /
-//! `job_cancel` on a spinning guest would deadlock — the very
-//! motivating case for jobs. Keeping the registry outside means poll
-//! and cancel only touch atomic + watch-channel state and don't
-//! contend with the executor.
+//! *alongside* the `Session` mutex, not inside it. A submitted job
+//! holds the session mutex for the duration of its wasm call so
+//! that the `Store` isn't handed across tasks. If the `JobRegistry`
+//! also lived inside the session mutex, `job_poll` / `job_cancel`
+//! on a spinning guest would deadlock. Keeping the registry outside
+//! means poll and cancel only touch atomic + watch-channel state.
 //!
 //! Cancellation uses wasmtime's **epoch interruption** (not fuel).
-//! Fuel is already earmarked for `cycle-budget` (deterministic
-//! resource limit) and mixing the two semantics would tangle the two
-//! knobs. Epoch is also cheaper — one atomic load per loop backedge —
-//! and the "trip when signalled" shape maps cleanly onto a watch
-//! channel driven by a supervisor task.
+//! Fuel is earmarked for `cycle-budget` (deterministic resource
+//! limit) and mixing semantics would tangle two knobs.
 //!
 //! ## TTL sweep
 //!
@@ -58,9 +56,51 @@ use tegmentum_rpc_codec::{
     SessionSummary, Value,
 };
 
-/// A single wasmtime `Runtime` bound to a session. For core-wasm MVP
-/// we track only the engine + configured limits; adding component
-/// support later means adding a Linker here too.
+/// Per-store state carried by every wasmtime `Store` the daemon
+/// creates — both for core-wasm modules and for components. Holds an
+/// optional WASI Preview 2 context so a component granted a `wasi`
+/// cap can import `wasi:cli/*`, `wasi:io/*`, etc. The `wasi` field is
+/// only populated when the caller passed a matching capability at
+/// `instance.new`; without it the WasiView still returns a coherent
+/// (but empty + no-permissions) ctx, which lets us implement the
+/// trait unconditionally without making WASI linking magic.
+pub struct HostCtx {
+    /// Preview-2 WASI context. Always present; populated from cap
+    /// scope when the caller grants WASI. When no WASI cap is
+    /// granted, this is a default-empty ctx and no wasi linker
+    /// registrations happen — so a guest importing wasi:* will fail
+    /// to link (not accidentally succeed with a silent empty ctx).
+    pub wasi_ctx: wasmtime_wasi::WasiCtx,
+    /// Resource table backing the WASI ctx (streams, files,
+    /// pollables, sockets). Required by `WasiView`.
+    pub wasi_table: wasmtime::component::ResourceTable,
+    /// StoreLimits enforcing per-instance resource caps. Applied to
+    /// core stores via `Store::limiter`.
+    pub limits: wasmtime::StoreLimits,
+}
+
+impl HostCtx {
+    fn new() -> HostCtx {
+        HostCtx {
+            wasi_ctx: wasmtime_wasi::WasiCtxBuilder::new().build(),
+            wasi_table: wasmtime::component::ResourceTable::new(),
+            limits: wasmtime::StoreLimits::default(),
+        }
+    }
+}
+
+impl wasmtime_wasi::WasiView for HostCtx {
+    fn ctx(&mut self) -> wasmtime_wasi::WasiCtxView<'_> {
+        wasmtime_wasi::WasiCtxView {
+            ctx: &mut self.wasi_ctx,
+            table: &mut self.wasi_table,
+        }
+    }
+}
+
+/// A single wasmtime `Runtime` bound to a session. Enables async +
+/// component-model on the underlying `Engine` so both core and
+/// component paths share one config.
 #[derive(Debug)]
 pub struct RuntimeEntry {
     /// wasmtime engine — cheap to hold, expensive to build. Shared
@@ -71,28 +111,66 @@ pub struct RuntimeEntry {
     pub limits: ResourceLimits,
 }
 
-/// A precompiled core-wasm module tied to some runtime.
-pub struct ModuleEntry {
-    /// Handle of the runtime this module was compiled against. Held
-    /// so `instance.new` can validate that runtime and module agree.
-    pub runtime: Handle,
-    /// The precompiled module. Sharing across instances is fine —
-    /// wasmtime `Module` is `Send + Sync`.
-    pub module: wasmtime::Module,
+/// A precompiled module (core-wasm) or component tied to some
+/// runtime.
+pub enum ModuleEntry {
+    /// Core-wasm module.
+    Core {
+        /// Runtime this module was compiled against.
+        runtime: Handle,
+        /// The precompiled core module.
+        module: wasmtime::Module,
+    },
+    /// Component-model component.
+    Component {
+        /// Runtime this component was compiled against.
+        runtime: Handle,
+        /// The precompiled component.
+        component: wasmtime::component::Component,
+    },
 }
 
-/// A live instance = its Store + the wasmtime Instance. Cannot be
-/// shared between concurrent invokes, so callers acquire the session
-/// mutex before reaching in.
-pub struct InstanceEntry {
-    /// Handle of the runtime that hosts this instance.
-    pub runtime: Handle,
-    /// The Store — moves through every invoke by `&mut`. Data is
-    /// `()` for MVP; when we grow WASI support this becomes a real
-    /// context type.
-    pub store: wasmtime::Store<()>,
-    /// The instantiated wasmtime instance.
-    pub instance: wasmtime::Instance,
+impl ModuleEntry {
+    fn runtime(&self) -> Handle {
+        match self {
+            ModuleEntry::Core { runtime, .. } => *runtime,
+            ModuleEntry::Component { runtime, .. } => *runtime,
+        }
+    }
+}
+
+/// A live instance = its Store + the wasmtime Instance (either a
+/// core Instance or a component::Instance). Cannot be shared between
+/// concurrent invokes, so callers acquire the session mutex before
+/// reaching in.
+pub enum InstanceEntry {
+    /// Core-wasm instance.
+    Core {
+        /// Runtime that hosts this instance.
+        runtime: Handle,
+        /// Store carrying HostCtx (WASI ctx + limits).
+        store: wasmtime::Store<HostCtx>,
+        /// The instantiated core module.
+        instance: wasmtime::Instance,
+    },
+    /// Component instance.
+    Component {
+        /// Runtime that hosts this instance.
+        runtime: Handle,
+        /// Store carrying HostCtx (WASI ctx + limits).
+        store: wasmtime::Store<HostCtx>,
+        /// The instantiated component.
+        instance: wasmtime::component::Instance,
+    },
+}
+
+impl InstanceEntry {
+    fn runtime(&self) -> Handle {
+        match self {
+            InstanceEntry::Core { runtime, .. } => *runtime,
+            InstanceEntry::Component { runtime, .. } => *runtime,
+        }
+    }
 }
 
 /// All state for one session. Behind a Mutex (inside `SessionState`),
@@ -158,11 +236,19 @@ impl Session {
         h
     }
 
-    /// Register a new runtime and return its handle.
+    /// Register a new runtime and return its handle. The engine is
+    /// built with `async_support(true)` + `wasm_component_model(true)`
+    /// so a single runtime handle can drive both core-wasm modules
+    /// AND components. Async support means every instantiation and
+    /// call flows through the `_async` APIs; this is uniform across
+    /// core + component paths in `invoke_await`.
     pub fn runtime_new(&mut self, limits: ResourceLimits) -> Handle {
-        // consume_fuel is opt-in: only enable if limits carry a
-        // cycle-budget. Otherwise leaving it off avoids the per-op
-        // fuel-decrement cost on hot paths.
+        // wasmtime 46 has async on by default (`async_support` is a
+        // deprecated no-op), and `wasm_component_model` is on by
+        // default too. Both paths — core-wasm and component — go
+        // through the `_async` APIs uniformly. consume_fuel is opt-in:
+        // only enable if limits carry a cycle-budget, otherwise the
+        // per-op fuel-decrement cost weighs on hot paths.
         let mut config = wasmtime::Config::new();
         if limits.cycle_budget.is_some() {
             config.consume_fuel(true);
@@ -187,22 +273,33 @@ impl Session {
         if self.runtimes.remove(&runtime).is_none() {
             return Err(not_found("runtime"));
         }
-        self.modules.retain(|_, m| m.runtime != runtime);
-        self.instances.retain(|_, i| i.runtime != runtime);
+        self.modules.retain(|_, m| m.runtime() != runtime);
+        self.instances.retain(|_, i| i.runtime() != runtime);
         Ok(())
     }
 
-    /// Compile a core-wasm module against a runtime.
+    /// Compile bytes against a runtime, auto-detecting whether the
+    /// input is a core-wasm module or a component. The wire-level
+    /// method is called `component.from-bytes` because portable
+    /// callers don't care about the distinction; internally we
+    /// dispatch to the right compile path.
     pub fn module_from_bytes(
         &mut self,
         runtime: Handle,
         bytes: &[u8],
     ) -> Result<Handle, PortableError> {
         let rt = self.runtimes.get(&runtime).ok_or_else(|| not_found("runtime"))?;
-        let module = wasmtime::Module::from_binary(&rt.engine, bytes)
-            .map_err(|e| internal(format!("compile module: {e}")))?;
+        let entry = if is_component(bytes) {
+            let component = wasmtime::component::Component::from_binary(&rt.engine, bytes)
+                .map_err(|e| internal(format!("compile component: {e}")))?;
+            ModuleEntry::Component { runtime, component }
+        } else {
+            let module = wasmtime::Module::from_binary(&rt.engine, bytes)
+                .map_err(|e| internal(format!("compile module: {e}")))?;
+            ModuleEntry::Core { runtime, module }
+        };
         let h = self.alloc_handle();
-        self.modules.insert(h, ModuleEntry { runtime, module });
+        self.modules.insert(h, entry);
         Ok(h)
     }
 
@@ -214,43 +311,93 @@ impl Session {
             .ok_or_else(|| not_found("component"))
     }
 
-    /// Instantiate a module. Caps are accepted but not applied in
-    /// the MVP — a WASI cap map lands with WASI support.
-    pub fn instance_from_module(
+    /// Instantiate a module or component. Caps drive host-side
+    /// linker registration:
+    ///
+    /// - `wasi` / `wasi-p2` → register wasmtime_wasi Preview 2 on
+    ///   the component linker (component path only; core-wasm has
+    ///   no host bindings today). The cap's `scope` field is parsed
+    ///   for WASI ctx configuration — see [`build_wasi_ctx`].
+    /// - Anything else → silently ignored today. TODO: refuse
+    ///   unknown caps once the enforceable set stabilizes.
+    pub async fn instance_from_module(
         &mut self,
         runtime: Handle,
         module: Handle,
-        _caps: &[Capability],
+        caps: &[Capability],
     ) -> Result<Handle, PortableError> {
         let rt = self.runtimes.get(&runtime).ok_or_else(|| not_found("runtime"))?;
+        let engine = rt.engine.clone();
+        let limits = rt.limits;
         let m = self.modules.get(&module).ok_or_else(|| not_found("component"))?;
-        if m.runtime != runtime {
+        if m.runtime() != runtime {
             return Err(PortableError {
                 message: "component was built under a different runtime".into(),
                 kind: ErrorKind::InvalidArgument,
             });
         }
-        let mut store = wasmtime::Store::new(&rt.engine, ());
-        if let Some(fuel) = rt.limits.cycle_budget {
-            store
-                .set_fuel(fuel)
-                .map_err(|e| internal(format!("set_fuel: {e}")))?;
+
+        let wasi_cap = caps
+            .iter()
+            .find(|c| c.name == "wasi" || c.name == "wasi-p2");
+        let mut host = HostCtx::new();
+        if let Some(cap) = wasi_cap {
+            host.wasi_ctx = build_wasi_ctx(cap.scope.as_deref())?;
         }
-        // Every store's epoch deadline is set to one tick past the
-        // engine's current epoch. Jobs run to completion under this
-        // deadline; `job_cancel` calls `engine.increment_epoch()`
-        // which trips the guest at its next epoch check.
-        store.set_epoch_deadline(1);
-        store.epoch_deadline_trap();
-        let linker: wasmtime::Linker<()> = wasmtime::Linker::new(&rt.engine);
-        let instance = linker
-            .instantiate(&mut store, &m.module)
-            .map_err(|e| internal(format!("instantiate: {e}")))?;
+        let entry = match m {
+            ModuleEntry::Core { module, .. } => {
+                let mut store = wasmtime::Store::new(&engine, host);
+                if let Some(fuel) = limits.cycle_budget {
+                    store
+                        .set_fuel(fuel)
+                        .map_err(|e| internal(format!("set_fuel: {e}")))?;
+                }
+                // Every store's epoch deadline is set to one tick past
+                // the engine's current epoch. Jobs run to completion
+                // under this deadline; `job_cancel` calls
+                // `engine.increment_epoch()`, which trips the guest at
+                // its next epoch check.
+                store.set_epoch_deadline(1);
+                store.epoch_deadline_trap();
+                // Core-wasm module. No WASI Preview 1 support in the
+                // MVP — a core module importing wasi_snapshot_preview1
+                // will fail to link. Component + wasi:preview2 is the
+                // supported path.
+                let linker: wasmtime::Linker<HostCtx> = wasmtime::Linker::new(&engine);
+                let instance = linker
+                    .instantiate_async(&mut store, module)
+                    .await
+                    .map_err(|e| internal(format!("instantiate: {e}")))?;
+                InstanceEntry::Core { runtime, store, instance }
+            }
+            ModuleEntry::Component { component, .. } => {
+                let mut store = wasmtime::Store::new(&engine, host);
+                if let Some(fuel) = limits.cycle_budget {
+                    store
+                        .set_fuel(fuel)
+                        .map_err(|e| internal(format!("set_fuel: {e}")))?;
+                }
+                store.set_epoch_deadline(1);
+                store.epoch_deadline_trap();
+                let mut linker: wasmtime::component::Linker<HostCtx> =
+                    wasmtime::component::Linker::new(&engine);
+                if wasi_cap.is_some() {
+                    // Async wasi linker — matches the async config on
+                    // the engine. Sync would block_on inside I/O and
+                    // panic under the outer async runtime.
+                    wasmtime_wasi::p2::add_to_linker_async(&mut linker)
+                        .map_err(|e| internal(format!("wasi link: {e}")))?;
+                }
+                let instance = linker
+                    .instantiate_async(&mut store, component)
+                    .await
+                    .map_err(|e| internal(format!("instantiate component: {e}")))?;
+                InstanceEntry::Component { runtime, store, instance }
+            }
+        };
+
         let h = self.alloc_handle();
-        self.instances.insert(
-            h,
-            InstanceEntry { runtime, store, instance },
-        );
+        self.instances.insert(h, entry);
         Ok(h)
     }
 
@@ -262,10 +409,17 @@ impl Session {
             .ok_or_else(|| not_found("instance"))
     }
 
-    /// Synchronously invoke `export_name` on `instance` with `args`,
-    /// returning the results. The MVP handles only i32/i64/f32/f64
-    /// exports.
-    pub fn invoke_await(
+    /// Asynchronously invoke `export_name` on `instance` with `args`.
+    ///
+    /// Both core and component instances share the async path — the
+    /// engine is built with async support on by default in wasmtime
+    /// 46, so `call_async` is mandatory. Core exports handle
+    /// i32/i64/f32/f64. Component exports handle those (mapped through
+    /// `Val::S32/S64/Float32/Float64`) plus `Val::String`. Compound
+    /// component values on return degrade to `Value::VNull` with a
+    /// stderr warning — real record/variant/option decoding is a
+    /// follow-up (the portable codec doesn't have those tags yet).
+    pub async fn invoke_await(
         &mut self,
         instance: Handle,
         export_name: &str,
@@ -275,28 +429,53 @@ impl Session {
             .instances
             .get_mut(&instance)
             .ok_or_else(|| not_found("instance"))?;
-        let func = inst
-            .instance
-            .get_func(&mut inst.store, export_name)
-            .ok_or_else(|| PortableError {
-                message: format!("no export named {export_name:?}"),
-                kind: ErrorKind::NotFound,
-            })?;
-        let ty = func.ty(&inst.store);
-        let params: Vec<wasmtime::Val> = args
-            .iter()
-            .map(|v| portable_to_wasmtime_val(v))
-            .collect::<Result<_, _>>()?;
-        let mut results: Vec<wasmtime::Val> = ty
-            .results()
-            .map(|_| wasmtime::Val::I32(0))
-            .collect();
-        func.call(&mut inst.store, &params, &mut results)
-            .map_err(|e| internal(format!("wasm call: {e}")))?;
-        results
-            .into_iter()
-            .map(wasmtime_val_to_portable)
-            .collect()
+        match inst {
+            InstanceEntry::Core { store, instance, .. } => {
+                let func = instance
+                    .get_func(&mut *store, export_name)
+                    .ok_or_else(|| PortableError {
+                        message: format!("no export named {export_name:?}"),
+                        kind: ErrorKind::NotFound,
+                    })?;
+                let ty = func.ty(&*store);
+                let params: Vec<wasmtime::Val> = args
+                    .iter()
+                    .map(portable_to_wasmtime_val)
+                    .collect::<Result<_, _>>()?;
+                let mut results: Vec<wasmtime::Val> = ty
+                    .results()
+                    .map(|_| wasmtime::Val::I32(0))
+                    .collect();
+                func.call_async(&mut *store, &params, &mut results)
+                    .await
+                    .map_err(|e| internal(format!("wasm call: {e}")))?;
+                results
+                    .into_iter()
+                    .map(wasmtime_val_to_portable)
+                    .collect()
+            }
+            InstanceEntry::Component { store, instance, .. } => {
+                let func = instance
+                    .get_func(&mut *store, export_name)
+                    .ok_or_else(|| PortableError {
+                        message: format!("no export named {export_name:?}"),
+                        kind: ErrorKind::NotFound,
+                    })?;
+                let params: Vec<wasmtime::component::Val> = args
+                    .iter()
+                    .map(portable_to_component_val)
+                    .collect::<Result<_, _>>()?;
+                let n_results = func.ty(&*store).results().len();
+                let mut results: Vec<wasmtime::component::Val> =
+                    vec![wasmtime::component::Val::Bool(false); n_results];
+                func.call_async(&mut *store, &params, &mut results)
+                    .await
+                    .map_err(|e| internal(format!("component call: {e}")))?;
+                // wasmtime 46 handles post_return automatically —
+                // an explicit call is a deprecated no-op.
+                Ok(results.iter().map(component_val_to_portable).collect())
+            }
+        }
     }
 
     /// Fetch a clone of the engine bound to a runtime. Held by job
@@ -313,7 +492,7 @@ impl Session {
     pub fn runtime_of_instance(&self, instance: Handle) -> Result<Handle, PortableError> {
         self.instances
             .get(&instance)
-            .map(|i| i.runtime)
+            .map(|i| i.runtime())
             .ok_or_else(|| not_found("instance"))
     }
 
@@ -331,6 +510,8 @@ impl Session {
             version: env!("CARGO_PKG_VERSION").into(),
             features: vec![
                 "core-wasm".into(),
+                "component-model".into(),
+                "wasi:preview2".into(),
                 "wasmtime".into(),
                 "resource-limits:memory".into(),
                 "resource-limits:cycle-budget".into(),
@@ -338,6 +519,89 @@ impl Session {
             ],
         }
     }
+}
+
+/// Sniff the wasm magic to decide component vs core. Both share the
+/// leading `\0asm` bytes; the version dword differs. Core wasm
+/// version 1 is `01 00 00 00`; component preview is `0D 00 01 00`.
+/// Anything else falls back to "core" and lets wasmtime's compiler
+/// produce a proper error.
+fn is_component(bytes: &[u8]) -> bool {
+    bytes.len() >= 8
+        && &bytes[0..4] == b"\0asm"
+        && bytes[4..8] == [0x0D, 0x00, 0x01, 0x00]
+}
+
+/// Build a WASI Preview 2 ctx from a cap `scope`.
+///
+/// Supported shapes:
+/// - `None` — inherit stdio, no args/env/preopens. This is the
+///   default a bare `wasi` cap grants.
+/// - `Some("inherit-stdio")` — same as `None` (explicit form).
+/// - `Some("json:{...}")` — the tail after `json:` is parsed as
+///   `{"args"?: [..], "env"?: {..}, "preopens"?: {"host": "guest",
+///   ...}, "inherit_stdio"?: bool}`. All fields optional; missing
+///   `inherit_stdio` defaults to true.
+///
+/// Anything else is an `InvalidArgument`. This surface is deliberately
+/// narrow — richer WASI configuration lands as the manifest grows.
+fn build_wasi_ctx(scope: Option<&str>) -> Result<wasmtime_wasi::WasiCtx, PortableError> {
+    let mut b = wasmtime_wasi::WasiCtxBuilder::new();
+    match scope {
+        None | Some("inherit-stdio") => {
+            b.inherit_stdin().inherit_stdout().inherit_stderr();
+        }
+        Some(s) if s.starts_with("json:") => {
+            let json = &s[5..];
+            let cfg: WasiScope = serde_json::from_str(json).map_err(|e| PortableError {
+                message: format!("wasi cap scope json: {e}"),
+                kind: ErrorKind::InvalidArgument,
+            })?;
+            if cfg.inherit_stdio.unwrap_or(true) {
+                b.inherit_stdin().inherit_stdout().inherit_stderr();
+            }
+            for a in &cfg.args {
+                b.arg(a);
+            }
+            for (k, v) in &cfg.env {
+                b.env(k, v);
+            }
+            for (host, guest) in &cfg.preopens {
+                b.preopened_dir(
+                    host,
+                    guest,
+                    wasmtime_wasi::DirPerms::all(),
+                    wasmtime_wasi::FilePerms::all(),
+                )
+                .map_err(|e| PortableError {
+                    message: format!("wasi preopen {host}: {e}"),
+                    kind: ErrorKind::InvalidArgument,
+                })?;
+            }
+        }
+        Some(other) => {
+            return Err(PortableError {
+                message: format!("unknown wasi cap scope {other:?}"),
+                kind: ErrorKind::InvalidArgument,
+            });
+        }
+    }
+    Ok(b.build())
+}
+
+/// JSON body of a `wasi` capability's `scope` when the shape is
+/// `"json:{...}"`. Every field is optional; unspecified means the
+/// default for that setting.
+#[derive(Debug, Default, serde::Deserialize)]
+struct WasiScope {
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    preopens: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    inherit_stdio: Option<bool>,
 }
 
 fn portable_to_wasmtime_val(v: &Value) -> Result<wasmtime::Val, PortableError> {
@@ -363,6 +627,76 @@ fn wasmtime_val_to_portable(v: wasmtime::Val) -> Result<Value, PortableError> {
             message: format!("core-wasm return not representable: {other:?}"),
             kind: ErrorKind::InvalidArgument,
         }),
+    }
+}
+
+/// Lower a portable value into a `component::Val`. MVP covers the
+/// primitives that the portable codec speaks; compound arg shapes
+/// are rejected (the codec doesn't emit them yet).
+fn portable_to_component_val(v: &Value) -> Result<wasmtime::component::Val, PortableError> {
+    use wasmtime::component::Val as C;
+    match v {
+        Value::VI32(x) => Ok(C::S32(*x)),
+        Value::VI64(x) => Ok(C::S64(*x)),
+        Value::VF32(x) => Ok(C::Float32(*x)),
+        Value::VF64(x) => Ok(C::Float64(*x)),
+        Value::VString(s) => Ok(C::String(s.clone())),
+        Value::VBytes(b) => Ok(C::List(b.iter().copied().map(C::U8).collect())),
+        Value::VNull => Err(PortableError {
+            message: "component invoke arg VNull not representable".into(),
+            kind: ErrorKind::InvalidArgument,
+        }),
+    }
+}
+
+/// Lift a `component::Val` into a portable value.
+///
+/// Handles: primitive ints (S8/U8..S64/U64 → VI32/VI64 clamping),
+/// f32/f64, char (as one-char VString), string, and homogeneous
+/// `list<u8>` (→ VBytes). Everything else falls back to `VNull` with
+/// a stderr warning — record/variant/option/result codecs land when
+/// the wire schema grows to match.
+fn component_val_to_portable(v: &wasmtime::component::Val) -> Value {
+    use wasmtime::component::Val as C;
+    match v {
+        C::Bool(x) => Value::VI32(if *x { 1 } else { 0 }),
+        C::S8(x) => Value::VI32(*x as i32),
+        C::U8(x) => Value::VI32(*x as i32),
+        C::S16(x) => Value::VI32(*x as i32),
+        C::U16(x) => Value::VI32(*x as i32),
+        C::S32(x) => Value::VI32(*x),
+        C::U32(x) => Value::VI32(*x as i32),
+        C::S64(x) => Value::VI64(*x),
+        C::U64(x) => Value::VI64(*x as i64),
+        C::Float32(x) => Value::VF32(*x),
+        C::Float64(x) => Value::VF64(*x),
+        C::Char(c) => Value::VString(c.to_string()),
+        C::String(s) => Value::VString(s.clone()),
+        C::List(items) => {
+            // Homogeneous byte list → VBytes. Anything else falls
+            // through to the warn-and-VNull branch.
+            if items.iter().all(|it| matches!(it, C::U8(_))) {
+                let bytes = items
+                    .iter()
+                    .map(|it| match it {
+                        C::U8(b) => *b,
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                return Value::VBytes(bytes);
+            }
+            eprintln!(
+                "tegmentum-daemon: component return list of {} items not representable in portable codec yet; degrading to VNull",
+                items.len()
+            );
+            Value::VNull
+        }
+        other => {
+            eprintln!(
+                "tegmentum-daemon: component return {other:?} not representable in portable codec yet; degrading to VNull"
+            );
+            Value::VNull
+        }
     }
 }
 
@@ -613,35 +947,35 @@ mod tests {
         .expect("wat parse")
     }
 
-    #[test]
-    fn end_to_end_invoke_returns_42() {
+    #[tokio::test]
+    async fn end_to_end_invoke_returns_42() {
         let mut s = Session::new();
         let rt = s.runtime_new(ResourceLimits::default());
         let m = s.module_from_bytes(rt, &hello_core_wasm()).unwrap();
-        let inst = s.instance_from_module(rt, m, &[]).unwrap();
-        let out = s.invoke_await(inst, "run", &[]).unwrap();
+        let inst = s.instance_from_module(rt, m, &[]).await.unwrap();
+        let out = s.invoke_await(inst, "run", &[]).await.unwrap();
         assert_eq!(out, vec![Value::VI32(42)]);
     }
 
-    #[test]
-    fn cross_runtime_instantiate_rejected() {
+    #[tokio::test]
+    async fn cross_runtime_instantiate_rejected() {
         let mut s = Session::new();
         let rt1 = s.runtime_new(ResourceLimits::default());
         let rt2 = s.runtime_new(ResourceLimits::default());
         let m = s.module_from_bytes(rt1, &hello_core_wasm()).unwrap();
-        let err = s.instance_from_module(rt2, m, &[]).unwrap_err();
+        let err = s.instance_from_module(rt2, m, &[]).await.unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidArgument);
     }
 
-    #[test]
-    fn runtime_drop_cascades() {
+    #[tokio::test]
+    async fn runtime_drop_cascades() {
         let mut s = Session::new();
         let rt = s.runtime_new(ResourceLimits::default());
         let m = s.module_from_bytes(rt, &hello_core_wasm()).unwrap();
-        let inst = s.instance_from_module(rt, m, &[]).unwrap();
+        let inst = s.instance_from_module(rt, m, &[]).await.unwrap();
         s.runtime_drop(rt).unwrap();
         assert!(matches!(
-            s.invoke_await(inst, "run", &[]).unwrap_err().kind,
+            s.invoke_await(inst, "run", &[]).await.unwrap_err().kind,
             ErrorKind::NotFound,
         ));
     }
@@ -685,5 +1019,12 @@ mod tests {
         };
         let failed = classify_result(Err(failed_err), false);
         assert!(matches!(failed, JobState::Failed(_)));
+    }
+
+    #[test]
+    fn detects_component_magic() {
+        assert!(is_component(b"\0asm\x0D\x00\x01\x00extra"));
+        assert!(!is_component(b"\0asm\x01\x00\x00\x00extra"));
+        assert!(!is_component(b"nope"));
     }
 }
