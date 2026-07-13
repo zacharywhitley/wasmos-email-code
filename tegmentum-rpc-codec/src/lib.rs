@@ -166,8 +166,22 @@ pub enum MethodTag {
     InstanceDrop = 0x31,
 
     InvokeAwait = 0x40,
-    // Reserved for later: InvokeSubmit=0x41, JobPoll=0x42, JobAwait=
-    // 0x43, JobCancel=0x44, JobDetach=0x45.
+    /// Start a background invocation. Returns a job handle right away;
+    /// the guest keeps running on the daemon while the client detaches,
+    /// polls, awaits, or cancels via the tags below.
+    InvokeSubmit = 0x41,
+    /// Non-blocking peek at a job's current `JobState`.
+    JobPoll = 0x42,
+    /// Block until the job reaches a terminal state, then return that
+    /// state.
+    JobAwait = 0x43,
+    /// Cooperatively interrupt a running job. Signals cancellation via
+    /// engine epoch bump; the guest traps at its next epoch check.
+    JobCancel = 0x44,
+    /// Tell the daemon the client is walking away from the job — the
+    /// daemon keeps the job running and holds the result until it's
+    /// awaited by any client on the same session.
+    JobDetach = 0x45,
 
     GetInfo = 0x50,
     // Reserved: Supports=0x51.
@@ -201,6 +215,11 @@ impl MethodTag {
             0x30 => Ok(MethodTag::InstanceFromComponent),
             0x31 => Ok(MethodTag::InstanceDrop),
             0x40 => Ok(MethodTag::InvokeAwait),
+            0x41 => Ok(MethodTag::InvokeSubmit),
+            0x42 => Ok(MethodTag::JobPoll),
+            0x43 => Ok(MethodTag::JobAwait),
+            0x44 => Ok(MethodTag::JobCancel),
+            0x45 => Ok(MethodTag::JobDetach),
             0x50 => Ok(MethodTag::GetInfo),
             0x80 => Ok(MethodTag::ListSessions),
             0x81 => Ok(MethodTag::SessionInspect),
@@ -332,6 +351,56 @@ pub struct DaemonStatus {
     pub daemon_version: String,
     pub session_count: u32,
     pub uptime_seconds: u64,
+}
+
+/// Wire tags for `JobState`. Reserved values slot into the same
+/// pattern used elsewhere (unknown → protocol error).
+#[allow(missing_docs)]
+pub mod job_state_tag {
+    pub const RUNNING: u8 = 0x00;
+    pub const FINISHED: u8 = 0x01;
+    pub const FAILED: u8 = 0x02;
+    pub const CANCELLED: u8 = 0x03;
+}
+
+/// State of a submitted job. Mirrors the daemon-side job state
+/// machine: a job starts as `Running` and reaches exactly one terminal
+/// state (`Finished`, `Failed`, or `Cancelled`) from which it never
+/// leaves.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(missing_docs)]
+pub enum JobState {
+    Running,
+    Finished(Vec<Value>),
+    Failed(Error),
+    Cancelled,
+}
+
+/// Encode a `JobState`.
+pub fn write_job_state(w: &mut Writer, s: &JobState) {
+    match s {
+        JobState::Running => w.u8(job_state_tag::RUNNING),
+        JobState::Finished(vs) => {
+            w.u8(job_state_tag::FINISHED);
+            w.list(vs, |w, v| write_value(w, v));
+        }
+        JobState::Failed(e) => {
+            w.u8(job_state_tag::FAILED);
+            write_error(w, e);
+        }
+        JobState::Cancelled => w.u8(job_state_tag::CANCELLED),
+    }
+}
+
+/// Decode a `JobState`.
+pub fn read_job_state(r: &mut Reader<'_>) -> Result<JobState, CodecError> {
+    match r.u8()? {
+        job_state_tag::RUNNING => Ok(JobState::Running),
+        job_state_tag::FINISHED => Ok(JobState::Finished(r.list(read_value)?)),
+        job_state_tag::FAILED => Ok(JobState::Failed(read_error(r)?)),
+        job_state_tag::CANCELLED => Ok(JobState::Cancelled),
+        other => Err(CodecError::UnknownTag(other)),
+    }
 }
 
 /// Opaque handle to a daemon-side resource. Type is enforced by the
@@ -912,6 +981,49 @@ mod tests {
             read_value(&mut Reader::new(&[value_tag::V_I32, 0x01])).unwrap_err(),
             CodecError::UnexpectedEof,
         );
+    }
+
+    #[test]
+    fn job_state_roundtrip() {
+        for s in [
+            JobState::Running,
+            JobState::Finished(vec![Value::VI32(42), Value::VString("ok".into())]),
+            JobState::Failed(Error {
+                message: "boom".into(),
+                kind: ErrorKind::Internal,
+            }),
+            JobState::Cancelled,
+        ] {
+            let mut w = Writer::new();
+            write_job_state(&mut w, &s);
+            let bytes = w.into_bytes();
+            let mut r = Reader::new(&bytes);
+            let got = read_job_state(&mut r).expect("decode");
+            assert_eq!(s, got);
+            assert!(r.is_at_end(), "trailing bytes for {s:?}");
+        }
+    }
+
+    #[test]
+    fn job_state_rejects_unknown_tag() {
+        let bytes = [0x99u8];
+        assert_eq!(
+            read_job_state(&mut Reader::new(&bytes)).unwrap_err(),
+            CodecError::UnknownTag(0x99),
+        );
+    }
+
+    #[test]
+    fn job_method_tags_decode() {
+        for (byte, expect) in [
+            (0x41u8, MethodTag::InvokeSubmit),
+            (0x42, MethodTag::JobPoll),
+            (0x43, MethodTag::JobAwait),
+            (0x44, MethodTag::JobCancel),
+            (0x45, MethodTag::JobDetach),
+        ] {
+            assert_eq!(MethodTag::from_u8(byte).unwrap(), expect);
+        }
     }
 
     #[test]
