@@ -69,7 +69,7 @@ The kernel-like layer sits under the operational shell.
 | root of trust | optional `tegmentum:tpm` binding (real TPM device, or `vtpm-wasm` virtual TPM) — see § Optional trust anchors |
 | secret / key store | optional `tegmentum:pkcs11` binding (HSM, smart card, or software provider) — see § Optional trust anchors |
 | durable filesystem | optional `wasi:filesystem` provider backed by `zerofs-wasm` (S3 object store) — see § Optional storage substrate |
-| copy-on-write / overlay | optional wasmachine COW binding under a workload's mounts — see § Optional storage substrate |
+| copy-on-write / overlay | optional standalone COW decorator over any `wasi:filesystem` — see § Optional storage substrate |
 
 Two wasmOS traits deliberately absent (see § Divergences):
 
@@ -254,13 +254,39 @@ each daemon's zerofs at it via a `SECURE_LOG_RPC_URL`-shaped env
 override. Same shape as our own `secure-log-store-remote`
 composition.
 
-### Content-addressed machines + COW overlays — wasmachine (`v86`)
+### Copy-on-write / overlay — standalone
 
-Repo: [`v86` / WebMachine](../../v86). Not just a wasm workload
-manager — a broader machine-spec system with content-addressed
-identity (`digest(spec)`), capability profiles, admission before
-launch, and — importantly for storage — a first-class overlay /
-COW model. From [`v86/docs/s1.0-storage-model.md`](../../v86/docs/s1.0-storage-model.md):
+The overlay layer sits on its own, not inside any of the other
+projects. Conceptually it's a `wasi:filesystem` **decorator**:
+imports one filesystem (the read-only base), imports another
+(the writable overlay), exports a merged `wasi:filesystem` where
+reads fall through to the base until a write shadows them into
+the overlay.
+
+Keeping COW independent buys three things:
+
+- **Base swappability.** The base can be zerofs (durable, S3),
+  a bare host preopen, an in-wasm read-only image, or another
+  COW output — nothing about the overlay logic cares.
+- **Overlay swappability.** The overlay can be `tmpfs` (per-
+  session, discarded on end), a second zerofs mount (durable but
+  isolated), or a local scratch dir.
+- **Reuse outside wasmachine.** A tegmentum session that doesn't
+  want the whole machine-spec / admission story can still ask
+  for `ro base + cow scratch` and get it.
+
+No component in the repo group implements this today; it's the
+missing piece the design calls for. When it lands the natural
+shape is a `wasi:filesystem-overlay` component with a config
+record — {`base: filesystem`, `overlay: filesystem`, `overlay-
+persistence: ephemeral | durable`} — matching the three attach
+modes wasmachine already documents.
+
+### Content-addressed machines — wasmachine (`v86`)
+
+Repo: [`v86` / WebMachine](../../v86). Machine-spec system with
+content-addressed identity (`digest(spec)`), capability profiles,
+admission before launch, and a first-class attach-mode model:
 
 | Attach mode | Semantics | Reset behavior |
 | --- | --- | --- |
@@ -268,54 +294,70 @@ COW model. From [`v86/docs/s1.0-storage-model.md`](../../v86/docs/s1.0-storage-m
 | `rw` | Read-write, exclusive | Persists across reset |
 | `cow` | Copy-on-write overlay | Overlay discarded on reset, base untouched |
 
-When wasmachine is the composition layer above the daemon, a guest
-can be attached to a `ro` base image + `cow` scratch overlay,
-resembling docker's layered FS but content-addressed and admitted
-by capability profile rather than pulled by tag. Overlay lifetime
-is per-session — matches tegmentum's own session abstraction one-
-to-one.
+Wasmachine's `cow` mode is one **consumer** of the standalone
+overlay layer above — the attach model names the intent, the
+overlay component implements it. Splitting the two lets a
+tegmentum session ask for COW without buying into content-
+addressed machine identity or admission flow, and lets wasmachine
+consume the overlay without owning it.
+
+The content-addressed side (digest identity, admission before
+launch, bundle transport) is what wasmachine uniquely brings.
+Overlay lifetime maps cleanly to tegmentum's own session concept
+— a session dies, its overlay dies with it.
 
 ### Composition
 
-The three plug together cleanly:
+Four layers, each independently opt-in and replaceable:
 
 ```text
                     guest workload (component)
                          │
                 imports  ▼  wasi:filesystem
               ┌──────────────────────────────┐
-              │  wasmachine / v86            │
-              │  ro base + cow overlay       │  (per-session)
-              │  content-addressed manifests │
-              └───────────────┬──────────────┘
-                              │  wasi:filesystem
-                              ▼
-                       ┌───────────────┐
-                       │  zerofs-wasm  │
-                       │  fs-core      │
-                       └──────┬────────┘
-                              │  object-store
-                              ▼
-                       ┌───────────────┐
-                       │  rustfs-wasm  │
-                       │  proxy (S3)   │
-                       └──────┬────────┘
-                              │  wasi:http (native or looped-back)
-                              ▼
-                       durable erasure-coded storage
+              │  overlay decorator            │  (per-session lifetime)
+              │  base + overlay → merged fs   │
+              └────────┬──────────────┬───────┘
+                       │              │
+             base fs  ▼              ▼  overlay fs
+     ┌───────────────────┐    ┌──────────────────┐
+     │  zerofs (S3-backed) │  │  zerofs / tmpfs / │
+     │  OR host preopen    │  │  scratch preopen  │
+     │  OR wasmachine's    │  └──────────────────┘
+     │  content-addressed  │
+     │  rootfs artifact    │
+     └────────┬───────────┘
+              │  object-store  (only for zerofs)
+              ▼
+       ┌───────────────┐
+       │  rustfs-wasm  │
+       │  proxy (S3)   │
+       └──────┬────────┘
+              │  wasi:http (native or looped-back)
+              ▼
+       durable erasure-coded storage
 ```
 
-Each layer is opt-in and each replaceable independently:
+Wasmachine, when it's in the picture, sits _beside_ this stack:
+it names the base image (by digest), declares the overlay mode
+(`ro` / `rw` / `cow`), and hands the concrete `wasi:filesystem`
+handles to the overlay decorator. The daemon session bounds the
+overlay's lifetime.
 
-- No storage subsystem: WASI preopens on host FS — the default.
-- ZeroFS only, no wasmachine, no rustfs: durable S3 via a real
-  external object store (MinIO, AWS S3). No layering.
-- Full stack: content-addressed images with COW, durable via
-  erasure-coded rustfs — no external S3 dependency, all wasm.
+Configurations the design supports:
+
+- **No storage subsystem.** WASI preopens on host FS — the default.
+- **ZeroFS only.** Durable via external S3 (MinIO, AWS). No layering.
+- **Overlay only.** Host-preopen base + tmpfs overlay. Cheap
+  per-session scratch without any of the S3 machinery.
+- **Full stack.** Content-addressed rootfs (via wasmachine or a
+  digest-addressed zerofs mount), COW overlay, durable via
+  in-wasm rustfs — no external S3 dependency, all wasm.
 
 Feature strings surface in `RuntimeInfo`:
-`"wasi:filesystem:zerofs"`, `"storage:cow"`, `"storage:s3-native"`.
-Manifests `require-feature` the pieces they need.
+`"wasi:filesystem:zerofs"`, `"storage:overlay"`, `"storage:s3-native"`,
+`"machine:content-addressed"`. Manifests `require-feature` the
+pieces they need.
 
 ## Growth forks
 
