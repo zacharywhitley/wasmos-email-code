@@ -1,0 +1,6 @@
+target/
+Cargo.lock
+*.wasm
+!/crates/**/*.wit
+!/**/deps/**/*.wit
+.DS_Store

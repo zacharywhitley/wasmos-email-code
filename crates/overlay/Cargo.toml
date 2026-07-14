@@ -1,0 +1,26 @@
+[package]
+name = "overlay"
+description = "WASI Preview 2 filesystem decorator: union view over a read-only base + a writable overlay, with whiteout-based deletion."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen-rt.workspace = true
+
+[package.metadata.component]
+package = "overlay-fs:overlay"
+
+[package.metadata.component.target]
+path = "wit"
+world = "overlay"
+
+[package.metadata.component.target.dependencies]
+"overlay-fs:backing" = { path = "wit/deps/overlay-fs-backing" }
+"wasi:filesystem" = { path = "wit/deps/wasi-filesystem" }
+"wasi:io" = { path = "wit/deps/wasi-io" }
+"wasi:clocks" = { path = "wit/deps/wasi-clocks" }
