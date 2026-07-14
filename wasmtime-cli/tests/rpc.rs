@@ -9,7 +9,7 @@
 use std::process::Command;
 use std::sync::Arc;
 
-use tegmentum_daemon::{server, session, token};
+use tegmentum_daemon::{audit, server, session, token};
 
 fn cli_path() -> std::path::PathBuf {
     env!("CARGO_BIN_EXE_wasmtime-cli").into()
@@ -54,6 +54,7 @@ async fn spawn_daemon(session_name: &str) -> (std::path::PathBuf, String) {
     let secret_arc = Arc::new(secret);
     let sessions = Arc::new(session::Sessions::new());
     let revocation = Arc::new(token::RevocationList::empty());
+    let audit = audit::AuditLog::open_in_memory().expect("in-memory audit");
 
     let listener = tokio::net::UnixListener::bind(&socket_path).expect("bind");
     tokio::spawn(async move {
@@ -62,8 +63,9 @@ async fn spawn_daemon(session_name: &str) -> (std::path::PathBuf, String) {
             let secret = secret_arc.clone();
             let sessions = sessions.clone();
             let revocation = revocation.clone();
+            let audit = audit.clone();
             tokio::spawn(async move {
-                let _ = server::serve_connection(sock, secret, sessions, revocation).await;
+                let _ = server::serve_connection(sock, secret, sessions, revocation, audit).await;
             });
         }
     });

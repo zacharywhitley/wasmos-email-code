@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use tegmentum_client::Client;
-use tegmentum_daemon::{server, session, token};
+use tegmentum_daemon::{audit, server, session, token};
 use tegmentum_rpc_codec::{
     Header, MethodTag, MsgType, Reader, ResourceLimits, Value, frame, read_error,
     request as request_bytes,
@@ -68,6 +68,7 @@ async fn spawn_daemon_with_revocation()
     let revocation =
         Arc::new(token::RevocationList::load(revocation_path).expect("load revocation"));
     let revocation_for_tests = revocation.clone();
+    let audit = audit::AuditLog::open_in_memory().expect("in-memory audit");
 
     let listener = tokio::net::UnixListener::bind(&socket_path).expect("bind");
     tokio::spawn(async move {
@@ -76,8 +77,9 @@ async fn spawn_daemon_with_revocation()
             let secret = secret_arc.clone();
             let sessions = sessions.clone();
             let revocation = revocation.clone();
+            let audit = audit.clone();
             tokio::spawn(async move {
-                let _ = server::serve_connection(sock, secret, sessions, revocation).await;
+                let _ = server::serve_connection(sock, secret, sessions, revocation, audit).await;
             });
         }
     });

@@ -29,7 +29,7 @@ pub fn default_socket_path() -> PathBuf {
     std::env::temp_dir().join(format!("tegmentum-{uid}.sock"))
 }
 
-fn state_home() -> PathBuf {
+pub(crate) fn state_home() -> PathBuf {
     if let Ok(dir) = std::env::var("XDG_STATE_HOME") {
         return PathBuf::from(dir);
     }

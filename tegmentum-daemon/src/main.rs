@@ -24,7 +24,7 @@
 //! won't pick up the new entry until it reboots — for live revocation
 //! use the `TokenRevoke` RPC (0x85) instead.
 
-use tegmentum_daemon::{paths, server, session, token};
+use tegmentum_daemon::{audit, paths, server, session, token};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -62,6 +62,12 @@ enum Cmd {
         /// = empty list.
         #[arg(long)]
         revocation: Option<PathBuf>,
+        /// Path to the tamper-evident audit SQLite database. Defaults
+        /// to `$XDG_STATE_HOME/tegmentum/audit.db`. Created on first
+        /// run. Failure to open aborts startup — security-conscious
+        /// embedders would rather refuse to serve than log silently.
+        #[arg(long)]
+        audit: Option<PathBuf>,
     },
     /// Mint a signed bearer token bound to a session name.
     IssueToken {
@@ -113,7 +119,8 @@ async fn main() -> anyhow::Result<()> {
             secret,
             session_ttl,
             revocation,
-        } => run_serve(socket, secret, session_ttl, revocation).await,
+            audit,
+        } => run_serve(socket, secret, session_ttl, revocation, audit).await,
         Cmd::IssueToken { session, scopes, ttl, secret } => {
             run_issue_token(session, scopes, ttl, secret)
         }
@@ -126,10 +133,12 @@ async fn run_serve(
     secret: Option<PathBuf>,
     session_ttl: u64,
     revocation: Option<PathBuf>,
+    audit: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     let socket_path = socket.unwrap_or_else(paths::default_socket_path);
     let secret_path = secret.unwrap_or_else(paths::default_secret_path);
     let revocation_path = revocation.unwrap_or_else(paths::default_revocation_path);
+    let audit_path = audit.unwrap_or_else(audit::default_audit_path);
 
     let secret = token::read_or_create_secret(&secret_path)
         .map_err(|e| anyhow::anyhow!("load secret {}: {e}", secret_path.display()))?;
@@ -138,6 +147,9 @@ async fn run_serve(
     let revocation = token::RevocationList::load(revocation_path.clone())
         .map_err(|e| anyhow::anyhow!("load revocation {}: {e}", revocation_path.display()))?;
     let revocation = Arc::new(revocation);
+
+    let audit = audit::AuditLog::open(&audit_path)
+        .map_err(|e| anyhow::anyhow!("open audit log {}: {e}", audit_path.display()))?;
 
     // A stale socket from a previous crash would block bind. If a
     // living daemon is on the other end, connecting to it (below)
@@ -171,11 +183,12 @@ async fn run_serve(
     }
 
     eprintln!(
-        "tegmentum-daemon listening on {} (secret {}, session-ttl {}s, revocation {})",
+        "tegmentum-daemon listening on {} (secret {}, session-ttl {}s, revocation {}, audit {})",
         socket_path.display(),
         secret_path.display(),
         session_ttl,
         revocation_path.display(),
+        audit_path.display(),
     );
 
     let sessions = Arc::new(session::Sessions::new());
@@ -213,9 +226,10 @@ async fn run_serve(
                 let secret = secret.clone();
                 let sessions = sessions.clone();
                 let revocation = revocation.clone();
+                let audit = audit.clone();
                 tokio::spawn(async move {
                     if let Err(e) =
-                        server::serve_connection(sock, secret, sessions, revocation).await
+                        server::serve_connection(sock, secret, sessions, revocation, audit).await
                     {
                         eprintln!("connection error: {e:#}");
                     }

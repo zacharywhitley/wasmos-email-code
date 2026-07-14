@@ -27,6 +27,7 @@ use tegmentum_rpc_codec::{
     write_session_summary, write_value,
 };
 
+use crate::audit::{AuditEvent, AuditLog};
 use crate::session::{JobEntry, JobRegistry, SessionState, Sessions, classify_result};
 use crate::token::{self, RevocationList};
 
@@ -82,11 +83,18 @@ fn check_scope(tag: MethodTag, scopes: &[String]) -> Result<(), PortableError> {
 
 /// Per-connection state: the session's aggregate state (session mutex
 /// + job registry), the shared registry for admin cross-session
-/// methods, and the token's scope set.
+/// methods, the token's scope set, and the daemon-wide audit log for
+/// security-relevant events.
 struct ConnState {
     session: Arc<SessionState>,
     sessions: Arc<Sessions>,
     scopes: Vec<String>,
+    /// Session name from the authenticated token. Held explicitly so
+    /// audit events can attribute actions without re-reading the
+    /// claims.
+    session_name: String,
+    /// Handle to the tamper-evident audit log. Clone-cheap.
+    audit: AuditLog,
 }
 
 /// Drive one client connection to completion.
@@ -95,12 +103,13 @@ pub async fn serve_connection(
     secret: Arc<[u8; 32]>,
     sessions: Arc<Sessions>,
     revocation: Arc<RevocationList>,
+    audit: AuditLog,
 ) -> anyhow::Result<()> {
     let (r, w) = sock.into_split();
     let mut r = BufReader::new(r);
     let mut w = BufWriter::new(w);
 
-    let conn = do_authenticate(&mut r, &mut w, &secret, &sessions, &revocation).await?;
+    let conn = do_authenticate(&mut r, &mut w, &secret, &sessions, &revocation, &audit).await?;
 
     loop {
         let payload = match frame::read_frame(&mut r, MAX_FRAME).await {
@@ -123,6 +132,7 @@ async fn do_authenticate<R, W>(
     secret: &[u8; 32],
     sessions: &Arc<Sessions>,
     revocation: &RevocationList,
+    audit: &AuditLog,
 ) -> anyhow::Result<ConnState>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -146,6 +156,12 @@ where
                 kind: ErrorKind::InvalidArgument,
             };
             write_response(w, &error_msg(hdr.corr_id, MethodTag::Authenticate, &err)).await?;
+            record_audit(
+                audit,
+                AuditEvent::AuthFail {
+                    reason: format!("malformed authenticate frame: {e}"),
+                },
+            );
             anyhow::bail!("client sent malformed authenticate");
         }
     };
@@ -162,20 +178,48 @@ where
                 kind: ErrorKind::PermissionDenied,
             };
             write_response(w, &error_msg(hdr.corr_id, MethodTag::Authenticate, &err)).await?;
+            record_audit(
+                audit,
+                AuditEvent::AuthFail {
+                    reason: e.to_string(),
+                },
+            );
             anyhow::bail!("authenticate failed: {e}");
         }
     };
 
-    let session = sessions.get_or_create(&verified.claims.session).await;
+    let session_name = verified.claims.session.clone();
+    let jti_hex = token::jti_to_hex(&verified.claims.jti);
+    let session = sessions.get_or_create(&session_name).await;
 
     let mut ack = response_bytes(hdr.corr_id, MethodTag::Authenticate);
-    ack.string(&verified.claims.session);
+    ack.string(&session_name);
     write_response(w, &ack.into_bytes()).await?;
+    record_audit(
+        audit,
+        AuditEvent::AuthSuccess {
+            session: session_name.clone(),
+            jti_hex,
+        },
+    );
     Ok(ConnState {
         session,
         sessions: sessions.clone(),
         scopes: verified.claims.scopes,
+        session_name,
+        audit: audit.clone(),
     })
+}
+
+/// Best-effort audit append. A backend failure logs to stderr but
+/// doesn't derail the RPC path — refusing a client because the audit
+/// DB is misbehaving would be a bigger operational hazard than the
+/// short gap in the tamper-evident stream. Deployments that treat
+/// audit gaps as fatal can wire a monitor on `AuditLog::verify`.
+fn record_audit(audit: &AuditLog, event: AuditEvent) {
+    if let Err(e) = audit.record(event) {
+        eprintln!("tegmentum-daemon: audit append failed: {e}");
+    }
 }
 
 async fn write_response<W>(w: &mut W, payload: &[u8]) -> anyhow::Result<()>
@@ -212,6 +256,14 @@ async fn dispatch(payload: &[u8], conn: &ConnState, revocation: &RevocationList)
     let corr = hdr.corr_id;
     let tag = hdr.method_tag;
     if let Err(err) = check_scope(tag, &conn.scopes) {
+        record_audit(
+            &conn.audit,
+            AuditEvent::PermissionDenied {
+                session: conn.session_name.clone(),
+                method: format!("{tag:?}"),
+                required: required_scope(tag).unwrap_or("").to_string(),
+            },
+        );
         return error_msg(corr, tag, &err);
     }
     match handle_request(tag, &mut r, conn, revocation).await {
@@ -357,6 +409,13 @@ async fn handle_request(
                 message: format!("persist revocation: {e}"),
                 kind: ErrorKind::Internal,
             })?;
+            record_audit(
+                &conn.audit,
+                AuditEvent::TokenRevoke {
+                    by_session: conn.session_name.clone(),
+                    revoked_jti_hex: token::jti_to_hex(&jti),
+                },
+            );
             Ok(Writer::new())
         }
         MethodTag::ListSessions => {
@@ -375,6 +434,13 @@ async fn handle_request(
         MethodTag::SessionClose => {
             let name = r.string().map_err(codec_err)?;
             conn.sessions.close(&name).await?;
+            record_audit(
+                &conn.audit,
+                AuditEvent::SessionClose {
+                    by_session: conn.session_name.clone(),
+                    closed: name,
+                },
+            );
             Ok(Writer::new())
         }
         MethodTag::DaemonStatus => {

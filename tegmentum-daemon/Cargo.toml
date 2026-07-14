@@ -26,9 +26,12 @@ sha2 = "0.10"
 subtle = "2"
 getrandom = "0.2"
 base64 = "0.22"
+secure-log = { path = "../../secure-log/crates/secure-log" }
+secure-log-sqlite = { path = "../../secure-log/crates/secure-log-sqlite" }
 
 [dev-dependencies]
 wat = "1"
+tegmentum-client = { path = "../tegmentum-client" }
 tempfile = "3"
 # `test-util` unlocks `tokio::time::pause` + `advance`, which the
 # session-TTL sweep tests rely on to run in mock time instead of

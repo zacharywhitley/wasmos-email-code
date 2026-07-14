@@ -4,6 +4,7 @@
 //! harnesses, `tegmentumctl`) need — token minting, session registry,
 //! per-connection server loop — live here.
 
+pub mod audit;
 pub mod paths;
 pub mod server;
 pub mod session;
