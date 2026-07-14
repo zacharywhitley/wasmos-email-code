@@ -44,8 +44,11 @@ Two docker traits deliberately absent (see § Divergences):
 
 - No image format. Callers ship raw `wasm` bytes; distribution is out
   of scope.
-- No layered filesystem or overlay. WASI preopens do the equivalent
-  thin work.
+- No layered filesystem or overlay in the daemon itself. WASI
+  preopens do the equivalent thin work when the guest only needs
+  a scratch view. Real content-addressed layering + COW + durable
+  object-store backing is available as a composed subsystem — see
+  § Optional storage substrate.
 
 ## WasmOS-mapped elements
 
@@ -65,6 +68,8 @@ The kernel-like layer sits under the operational shell.
 | pluggable exec engine | pick backend per invocation: `--backend {wasmtime,wamr,rpc}` |
 | root of trust | optional `tegmentum:tpm` binding (real TPM device, or `vtpm-wasm` virtual TPM) — see § Optional trust anchors |
 | secret / key store | optional `tegmentum:pkcs11` binding (HSM, smart card, or software provider) — see § Optional trust anchors |
+| durable filesystem | optional `wasi:filesystem` provider backed by `zerofs-wasm` (S3 object store) — see § Optional storage substrate |
+| copy-on-write / overlay | optional wasmachine COW binding under a workload's mounts — see § Optional storage substrate |
 
 Two wasmOS traits deliberately absent (see § Divergences):
 
@@ -212,6 +217,106 @@ in `RuntimeInfo.features` (e.g. `"tpm:2.0"`, `"pkcs11:v2.40"`) so
 manifests can `require-feature` accordingly, matching how
 `component-model` / `wasi:preview2` gate today.
 
+## Optional storage substrate
+
+Same pluggable pattern as trust anchors, but for durable data. WASI
+preopens are the cheap default: the daemon hands the guest a subtree
+of the host filesystem, and lifetime is the guest's problem.
+Deployments that want content-addressed images, copy-on-write
+overlays, or object-store-backed durability get there by composing
+three neighboring projects into the caps map.
+
+### `wasi:filesystem` provider — `zerofs-wasm`
+
+Repo: [`zerofs-wasm`](../../zerofs-wasm). A ZeroFS component
+(compiled to `wasm32-wasip2`) that _exports_ `wasi:filesystem` and
+_imports_ an `object-store` interface. Any wasip2 program that does
+ordinary file I/O — including a Rust `std::fs` program — can be
+composed onto it and its writes land in a real object store,
+durably, across process restarts. POSIX `fsync` semantics.
+
+For the daemon this is a drop-in `wasi` cap backend: instead of
+building the guest's `WasiCtxBuilder` from host preopens, hand it
+the ZeroFS component's exported `wasi:filesystem` handle.
+
+### S3 endpoint — `rustfs-wasm`
+
+Repo: [`rustfs-wasm`](../../rustfs-wasm). An S3-compatible object
+server (erasure-coded, single-node, versioned, bitrot-healing) as
+two wasm components: a CLI (`wasi:cli/command`) and an HTTP proxy
+(`wasi:http/proxy`). Wire the ZeroFS component's `object-store`
+import at the S3 endpoint that `rustfs-wasm-proxy` serves and the
+entire durable filesystem lives in-wasm — no external S3 dependency.
+
+The two components meet at HTTP so they can also be split across a
+machine boundary: run `rustfs-wasm-proxy` on shared infra, point
+each daemon's zerofs at it via a `SECURE_LOG_RPC_URL`-shaped env
+override. Same shape as our own `secure-log-store-remote`
+composition.
+
+### Content-addressed machines + COW overlays — wasmachine (`v86`)
+
+Repo: [`v86` / WebMachine](../../v86). Not just a wasm workload
+manager — a broader machine-spec system with content-addressed
+identity (`digest(spec)`), capability profiles, admission before
+launch, and — importantly for storage — a first-class overlay /
+COW model. From [`v86/docs/s1.0-storage-model.md`](../../v86/docs/s1.0-storage-model.md):
+
+| Attach mode | Semantics | Reset behavior |
+| --- | --- | --- |
+| `ro` | Read-only, shared | No change needed |
+| `rw` | Read-write, exclusive | Persists across reset |
+| `cow` | Copy-on-write overlay | Overlay discarded on reset, base untouched |
+
+When wasmachine is the composition layer above the daemon, a guest
+can be attached to a `ro` base image + `cow` scratch overlay,
+resembling docker's layered FS but content-addressed and admitted
+by capability profile rather than pulled by tag. Overlay lifetime
+is per-session — matches tegmentum's own session abstraction one-
+to-one.
+
+### Composition
+
+The three plug together cleanly:
+
+```text
+                    guest workload (component)
+                         │
+                imports  ▼  wasi:filesystem
+              ┌──────────────────────────────┐
+              │  wasmachine / v86            │
+              │  ro base + cow overlay       │  (per-session)
+              │  content-addressed manifests │
+              └───────────────┬──────────────┘
+                              │  wasi:filesystem
+                              ▼
+                       ┌───────────────┐
+                       │  zerofs-wasm  │
+                       │  fs-core      │
+                       └──────┬────────┘
+                              │  object-store
+                              ▼
+                       ┌───────────────┐
+                       │  rustfs-wasm  │
+                       │  proxy (S3)   │
+                       └──────┬────────┘
+                              │  wasi:http (native or looped-back)
+                              ▼
+                       durable erasure-coded storage
+```
+
+Each layer is opt-in and each replaceable independently:
+
+- No storage subsystem: WASI preopens on host FS — the default.
+- ZeroFS only, no wasmachine, no rustfs: durable S3 via a real
+  external object store (MinIO, AWS S3). No layering.
+- Full stack: content-addressed images with COW, durable via
+  erasure-coded rustfs — no external S3 dependency, all wasm.
+
+Feature strings surface in `RuntimeInfo`:
+`"wasi:filesystem:zerofs"`, `"storage:cow"`, `"storage:s3-native"`.
+Manifests `require-feature` the pieces they need.
+
 ## Growth forks
 
 Not commitments — just the coherent extensions the current
@@ -261,6 +366,13 @@ Design questions to answer before shipping:
 Container images are OCI-shaped; we could layer on that (each layer
 = one component, `wac plug`-composed) or use a flat single-file
 archive. Flat is simpler; OCI gets distribution for free.
+
+If wasmachine (§ Optional storage substrate) is in the picture, its
+content-addressed `MachineSpec` is already this shape — kernel /
+rootfs / tools / capabilities, all digest-verified, admission before
+launch. The docker-ward fork may reduce to "adopt wasmachine's
+manifest as the tegmentum image format" rather than inventing a new
+one.
 
 **Registry protocol.** Optional. If the archive format ends up flat
 and content-addressed, the existing RPC gains:
