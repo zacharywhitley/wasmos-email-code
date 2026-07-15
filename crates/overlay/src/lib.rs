@@ -16,9 +16,12 @@
 //! Essentials implemented: `stat`, `stat-at`, `open-at`, `read`,
 //! `write`, `read-directory` (merged, whiteout-aware),
 //! `create-directory-at`, `unlink-file-at` (with whiteout),
-//! `remove-directory-at`, `sync`, `get-type`. Streams and the more
-//! exotic descriptor methods (`link-at`, `symlink-at`, `set-times`,
-//! `metadata-hash`) return `unsupported` for now.
+//! `remove-directory-at`, `sync`, `get-type`, `set-size` (with
+//! copy-up), `rename-at` (same-root), `metadata-hash{,-at}`.
+//! Streams are handled in a sibling task. `link-at`, `symlink-at`,
+//! `readlink-at`, and `set-times{,-at}` return `unsupported` — the
+//! backing interface deliberately lacks the primitives each one
+//! would need; see the per-method comments.
 
 #[allow(warnings)]
 mod bindings;
@@ -154,10 +157,18 @@ impl wt::GuestDescriptor for OverlayDescriptor {
         }
     }
 
-    fn set_size(&self, _size: wt::Filesize) -> Result<(), wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+    fn set_size(&self, size: wt::Filesize) -> Result<(), wt::ErrorCode> {
+        if self.kind == DescriptorKind::Directory {
+            return Err(wt::ErrorCode::IsDirectory);
+        }
+        backing::truncate_merged(&self.path, size).map_err(map_backing_err)
     }
 
+    /// `set-times` is unsupported because the overlay's backing
+    /// interface (`overlay-fs:backing/{base-store,overlay-store}`)
+    /// deliberately exposes no set-times primitive — extending it is
+    /// a wire change that also affects the sibling adapter shims,
+    /// left for a follow-up.
     fn set_times(
         &self,
         _data_access_timestamp: wt::NewTimestamp,
@@ -250,6 +261,8 @@ impl wt::GuestDescriptor for OverlayDescriptor {
         Ok(stat_to_wt(&r.stat.expect("resolve invariant: some")))
     }
 
+    /// See `set_times` — no backing primitive for setting times, so
+    /// the path-based variant is unsupported for the same reason.
     fn set_times_at(
         &self,
         _path_flags: wt::PathFlags,
@@ -260,6 +273,9 @@ impl wt::GuestDescriptor for OverlayDescriptor {
         Err(wt::ErrorCode::Unsupported)
     }
 
+    /// Hard links are unsupported: the backing interface exposes no
+    /// `link` primitive and the overlay can't fake one without an
+    /// inode-level notion of identity, which the merged view lacks.
     fn link_at(
         &self,
         _old_path_flags: wt::PathFlags,
@@ -328,6 +344,10 @@ impl wt::GuestDescriptor for OverlayDescriptor {
         }))
     }
 
+    /// Reading a symlink target requires a backing primitive for
+    /// symlinks (`read-link`) that we haven't wired. `EntryKind` has
+    /// a `SymbolicLink` variant but neither `base-store` nor
+    /// `overlay-store` can produce or consume the target string.
     fn readlink_at(&self, _path: String) -> Result<String, wt::ErrorCode> {
         Err(wt::ErrorCode::Unsupported)
     }
@@ -339,13 +359,28 @@ impl wt::GuestDescriptor for OverlayDescriptor {
 
     fn rename_at(
         &self,
-        _old_path: String,
-        _new_descriptor: wt::DescriptorBorrow<'_>,
-        _new_path: String,
+        old_path: String,
+        new_descriptor: wt::DescriptorBorrow<'_>,
+        new_path: String,
     ) -> Result<(), wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+        // Both endpoints live in the same merged view — resolve each
+        // to an absolute-in-root path and hand off. Cross-mount
+        // renames (a hypothetical multi-overlay world) would need a
+        // handshake to prove the two descriptors share a root; we
+        // haven't shipped a mount abstraction, so every descriptor
+        // is by construction in the same view. TODO: revisit when /
+        // if multiple mounted overlays land.
+        let src = self.resolve(&old_path)?;
+        let new_desc = new_descriptor.get::<OverlayDescriptor>();
+        let dest = new_desc.resolve(&new_path)?;
+        backing::rename_merged(&src, &dest).map_err(map_backing_err)
     }
 
+    /// Symlinks are unsupported: creating one needs a backing
+    /// primitive (`symlink`) that neither store exposes. The
+    /// `EntryKind::SymbolicLink` variant is passive — we surface it
+    /// in stat results when a backing produces it but can't write
+    /// one back through the interface.
     fn symlink_at(&self, _old_path: String, _new_path: String) -> Result<(), wt::ErrorCode> {
         Err(wt::ErrorCode::Unsupported)
     }
@@ -360,16 +395,54 @@ impl wt::GuestDescriptor for OverlayDescriptor {
     }
 
     fn metadata_hash(&self) -> Result<wt::MetadataHashValue, wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+        let r = backing::resolve(&self.path);
+        if r.whited_out || r.location == backing::Location::Missing {
+            return Err(wt::ErrorCode::NoEntry);
+        }
+        Ok(metadata_hash_of(&self.path, r.stat.as_ref().expect("resolve invariant")))
     }
 
     fn metadata_hash_at(
         &self,
         _path_flags: wt::PathFlags,
-        _path: String,
+        path_arg: String,
     ) -> Result<wt::MetadataHashValue, wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+        let path = self.resolve(&path_arg)?;
+        let r = backing::resolve(&path);
+        if r.whited_out || r.location == backing::Location::Missing {
+            return Err(wt::ErrorCode::NoEntry);
+        }
+        Ok(metadata_hash_of(&path, r.stat.as_ref().expect("resolve invariant")))
     }
+}
+
+/// Hash of the merged-view identity of an entry: normalized path,
+/// kind, size, and mtime. Blake3 (pure-Rust build) is deterministic
+/// across runs so two `stat`s of the same entry yield the same
+/// value, and modifying either the bytes (which changes `size`) or
+/// the file (which the backing surfaces as a new `mtime_ns`) shifts
+/// the hash. wasi:filesystem asks for 128 bits — we truncate blake3's
+/// 256-bit output.
+fn metadata_hash_of(path: &str, stat: &bt::EntryStat) -> wt::MetadataHashValue {
+    let kind_tag: u8 = match stat.kind {
+        bt::EntryKind::RegularFile => 1,
+        bt::EntryKind::Directory => 2,
+        bt::EntryKind::SymbolicLink => 3,
+        bt::EntryKind::Unknown => 0,
+    };
+    let mut hasher = blake3::Hasher::new();
+    // Length-prefix the path so `"a" + "bc"` and `"ab" + "c"` don't
+    // collide on the concatenated input.
+    hasher.update(&(path.len() as u64).to_le_bytes());
+    hasher.update(path.as_bytes());
+    hasher.update(&[kind_tag]);
+    hasher.update(&stat.size.to_le_bytes());
+    hasher.update(&stat.mtime_ns.to_le_bytes());
+    let digest = hasher.finalize();
+    let bytes = digest.as_bytes();
+    let lower = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
+    let upper = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
+    wt::MetadataHashValue { lower, upper }
 }
 
 /// A snapshot of a directory's merged entries, drained one entry
