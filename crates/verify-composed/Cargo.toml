@@ -1,0 +1,21 @@
+[package]
+name = "verify-composed"
+description = "End-to-end smoke test for the composed overlay: wac-plugs adapter-base + adapter-overlay onto the overlay decorator, backs each adapter with a real wasi:filesystem preopen (a tempdir), and drives the composed component through the same union-mount scenarios verify uses."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "verify-composed"
+path = "src/main.rs"
+
+[dependencies]
+wasmtime = "46.0"
+wasmtime-wasi = "46.0"
+tempfile = "3"
+# cap-std pinned to 3.x to match wasmtime-wasi 46's internal version —
+# `wasmtime_wasi::filesystem::Dir::new` takes a `cap_std::fs::Dir` from
+# the SAME crate version wasmtime-wasi links against.
+cap-std = "3"
+anyhow.workspace = true
