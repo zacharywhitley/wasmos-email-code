@@ -346,6 +346,11 @@ fn main() -> Result<()> {
             "metadata_hash_stable_for_same_bytes",
             scenario_metadata_hash_stable_for_same_bytes,
         ),
+        ("remove_dir_hides_base_dir", scenario_remove_dir_hides_base_dir),
+        (
+            "mkdir_over_removed_dir_starts_empty",
+            scenario_mkdir_over_removed_dir_starts_empty,
+        ),
     ];
     for (name, f) in scenarios {
         match f(&bindings, &mut store) {
@@ -549,6 +554,144 @@ fn scenario_whiteout_hides_base(
         .contains_key("data/one");
     if !base_still {
         bail!("base file was deleted (should be untouched)");
+    }
+    Ok(())
+}
+
+/// Design-A directory removal: base has `data/{one,two}`. After the
+/// prior scenarios `data/one` is already whited out; we unlink the
+/// remaining `data/two` so the merged view of `data` is empty, then
+/// `remove_directory_at("data")`. The overlay decorator must
+/// (a) leave a `.wh..wh.opq` inside the overlay's `data/` so future
+/// readdirs of `data` don't leak base entries, (b) write a
+/// parent-side `.wh.data` so `stat_at("data")` reports NoEntry, and
+/// (c) leave the base tempdir alone.
+fn scenario_remove_dir_hides_base_dir(
+    bindings: &Overlay,
+    store: &mut Store<HostState>,
+) -> Result<()> {
+    let d = bindings.wasi_filesystem_types().descriptor();
+    // Empty the merged view of `data/` — one is already whited out
+    // by `whiteout_hides_base`, so only two remains.
+    let r = root(bindings, store)?;
+    d.call_unlink_file_at(&mut *store, r, "data/two")?
+        .map_err(|e| anyhow!("unlink data/two: {:?}", e))?;
+
+    // Now remove the directory itself via the merged view.
+    let r2 = root(bindings, store)?;
+    d.call_remove_directory_at(&mut *store, r2, "data")?
+        .map_err(|e| anyhow!("remove-directory-at data: {:?}", e))?;
+
+    // stat_at should report the directory as gone.
+    let r3 = root(bindings, store)?;
+    match d.call_stat_at(&mut *store, r3, PathFlags::empty(), "data")? {
+        Err(ErrorCode::NoEntry) => {}
+        Ok(_) => bail!("stat-at still sees `data`"),
+        Err(other) => bail!("stat-at wrong error: {:?}", other),
+    }
+
+    // Opaque marker inside the overlay's `data/`.
+    let overlay = store.data().overlay.lock().unwrap();
+    if !overlay.files.contains_key("data/.wh..wh.opq") {
+        bail!(
+            "opaque marker `data/.wh..wh.opq` not written; overlay files: {:?}",
+            overlay.files.keys().collect::<Vec<_>>()
+        );
+    }
+    // Parent-side whiteout for `data` itself.
+    if !overlay.files.contains_key(".wh.data") {
+        bail!(
+            "parent-side whiteout `.wh.data` not written; overlay files: {:?}",
+            overlay.files.keys().collect::<Vec<_>>()
+        );
+    }
+    // Prior child-whiteouts should have been stripped.
+    for stale in [".wh.one", ".wh.two"] {
+        let key = format!("data/{stale}");
+        if overlay.files.contains_key(&key) {
+            bail!("stale child whiteout {key} survived the strip");
+        }
+    }
+    drop(overlay);
+
+    // Base directory untouched.
+    let base = store.data().base.lock().unwrap();
+    if !base.dirs.contains("data") {
+        bail!("base `data/` directory was removed");
+    }
+    if !base.files.contains_key("data/one") || !base.files.contains_key("data/two") {
+        bail!("base child files were removed");
+    }
+    Ok(())
+}
+
+/// After the Design-A removal above, `create_directory_at("data")`
+/// must succeed and yield an empty directory in the merged view. The
+/// parent-side whiteout is lifted so `stat_at` resolves again, but
+/// the opaque marker inside `data/` stays so the base's `one` +
+/// `two` remain invisible — the caller asked for a fresh directory,
+/// not a resurrection of the base's contents.
+fn scenario_mkdir_over_removed_dir_starts_empty(
+    bindings: &Overlay,
+    store: &mut Store<HostState>,
+) -> Result<()> {
+    let d = bindings.wasi_filesystem_types().descriptor();
+    let r = root(bindings, store)?;
+    d.call_create_directory_at(&mut *store, r, "data")?
+        .map_err(|e| anyhow!("create-directory-at data: {:?}", e))?;
+
+    // The parent-side whiteout is gone; stat_at resolves the dir.
+    let r2 = root(bindings, store)?;
+    let stat = d
+        .call_stat_at(&mut *store, r2, PathFlags::empty(), "data")?
+        .map_err(|e| anyhow!("stat-at data: {:?}", e))?;
+    use crate::exports::wasi::filesystem::types::DescriptorType;
+    if stat.type_ != DescriptorType::Directory {
+        bail!("expected directory, got {:?}", stat.type_);
+    }
+
+    // The opaque marker survived — otherwise base's `one`/`two` would
+    // reappear here.
+    let overlay = store.data().overlay.lock().unwrap();
+    if !overlay.files.contains_key("data/.wh..wh.opq") {
+        bail!("opaque marker was dropped during recreate");
+    }
+    if overlay.files.contains_key(".wh.data") {
+        bail!("parent-side whiteout `.wh.data` was not lifted");
+    }
+    drop(overlay);
+
+    // Readdir of the recreated `data/` sees nothing.
+    let r3 = root(bindings, store)?;
+    let data_fh = d
+        .call_open_at(
+            &mut *store,
+            r3,
+            PathFlags::empty(),
+            "data",
+            OpenFlags::DIRECTORY,
+            DescriptorFlags::READ,
+        )?
+        .map_err(|e| anyhow!("open data/: {:?}", e))?;
+    let stream = d
+        .call_read_directory(&mut *store, data_fh)?
+        .map_err(|e| anyhow!("read-directory: {:?}", e))?;
+    let stream_iface = bindings.wasi_filesystem_types().directory_entry_stream();
+    let mut names = Vec::new();
+    loop {
+        match stream_iface
+            .call_read_directory_entry(&mut *store, stream)?
+            .map_err(|e| anyhow!("read-entry: {:?}", e))?
+        {
+            Some(entry) => names.push(entry.name),
+            None => break,
+        }
+    }
+    if !names.is_empty() {
+        bail!(
+            "recreated `data/` should be empty, got {:?} (opaque marker not honoured?)",
+            names
+        );
     }
     Ok(())
 }

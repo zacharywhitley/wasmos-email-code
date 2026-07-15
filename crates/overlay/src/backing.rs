@@ -292,16 +292,51 @@ pub fn write_whiteout(path: &str) -> Result<(), bt::Error> {
 
 /// Write the opaque-directory marker inside `dir_path`. Called when
 /// a directory is removed via the merged view but still exists in
-/// the base — future readdirs mustn't leak base entries. Not yet
-/// wired: today's `remove_dir_merged` handles the collapse via a
-/// parent-side whiteout instead, which is simpler. Kept public for
-/// future use and to make the opaque contract explicit.
-#[allow(dead_code)]
+/// the base — future readdirs mustn't leak base entries even if the
+/// overlay directory is later recreated. Materializes the overlay
+/// directory first (via `copy_up_dir`) so the marker has somewhere
+/// to live; idempotent — re-writing the marker is a no-op.
 pub fn write_opaque(dir_path: &str) -> Result<(), bt::Error> {
     // The directory must exist in overlay to hold the marker.
     copy_up_dir(dir_path)?;
     let marker = join(dir_path, OPAQUE_MARKER);
     os::write(&marker, 0, &[]).map(|_| ())
+}
+
+/// Recursively drop everything the overlay holds under `path`:
+/// regular files, symlinks, whiteout markers, opaque markers, and
+/// subdirectories (depth-first so parents are emptied before we try
+/// to `remove_dir` them). Safe to call when `path` doesn't exist in
+/// the overlay — it's a no-op. Leaves `path` itself in place; the
+/// caller decides whether to `remove_dir(path)` or write a fresh
+/// opaque marker inside it.
+///
+/// Used by `remove_dir_merged`'s Design-A path: strip first, then
+/// write `.wh..wh.opq` so future readdirs of `path` see nothing
+/// (neither leftover overlay state nor base entries).
+pub fn strip_overlay_recursive(path: &str) -> Result<(), bt::Error> {
+    if os::stat(path).is_err() {
+        return Ok(());
+    }
+    // Enumerate children then act — mutating a directory mid-listing
+    // is not something the backing interface promises to handle.
+    let entries = os::list_dir(path).unwrap_or_default();
+    for e in entries {
+        let child = join(path, &e.name);
+        match e.kind {
+            bt::EntryKind::Directory => {
+                strip_overlay_recursive(&child)?;
+                os::remove_dir(&child)?;
+            }
+            _ => {
+                // Regular files, symlinks, whiteout markers, opaque
+                // markers — all unlink. Ignore missing (a race with
+                // another writer would be surprising, but not fatal).
+                let _ = os::unlink(&child);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Read `len` bytes from `path` at `offset` through the merged view.
@@ -382,12 +417,29 @@ pub fn unlink_merged(path: &str) -> Result<(), bt::Error> {
     }
 }
 
-/// Merged directory-remove. Base directory becomes opaque so its
-/// children stop leaking through; overlay directory (if any) gets
-/// removed after its own children are cleared.
+/// Merged directory-remove. Two shapes, both OverlayFS-style:
+///
+/// - **Base-backed** (dir exists in base): strip the overlay's copy
+///   recursively, write `.wh..wh.opq` inside the overlay dir so
+///   base entries stay hidden even if someone later `mkdir`s over
+///   the same path, and write `.wh.<leaf>` at parent level so
+///   `stat_at(path)` reports `NoEntry`. This is the "opaque + parent
+///   whiteout" combo (Design A extended with a parent whiteout so the
+///   merged view sees the directory as gone, not merely empty).
+///
+/// - **Overlay-only** (base doesn't have the dir): strip overlay
+///   contents and remove the overlay dir. No opaque marker or parent
+///   whiteout needed — nothing to hide.
+///
+/// In both shapes the directory must appear empty from the merged
+/// view before we do anything; otherwise this is `not-empty` and the
+/// caller has to unlink children first.
 pub fn remove_dir_merged(path: &str) -> Result<(), bt::Error> {
     let resolved = resolve(path);
     if resolved.whited_out {
+        return Err(bt::Error::NotFound);
+    }
+    if resolved.location == Location::Missing {
         return Err(bt::Error::NotFound);
     }
     // The directory must appear empty from the merged view.
@@ -396,50 +448,64 @@ pub fn remove_dir_merged(path: &str) -> Result<(), bt::Error> {
         return Err(bt::Error::Other("directory not empty".to_string()));
     }
 
-    match resolved.location {
-        Location::Missing => Err(bt::Error::NotFound),
-        Location::Overlay => {
-            // If base also has this directory, we need an opaque
-            // marker (well, actually we need a whiteout on the
-            // directory name in the parent — same rule as
-            // regular files).
-            let base_has = bs::stat(path).is_ok();
-            // Clear the overlay contents: whiteouts, opaque
-            // markers, empty dirs. All internal — the merged view
-            // was already empty.
-            for e in os::list_dir(path).unwrap_or_default() {
-                let child = join(path, &e.name);
-                match e.kind {
-                    bt::EntryKind::Directory => {
-                        // Recursively clean (should be trivially
-                        // empty since merged view was empty).
-                        let _ = os::remove_dir(&child);
-                    }
-                    _ => {
-                        let _ = os::unlink(&child);
-                    }
-                }
-            }
-            os::remove_dir(path)?;
-            if base_has {
-                write_whiteout(path)?;
-            }
-            Ok(())
-        }
-        Location::Base => {
-            // Not in overlay — mark the base dir invisible via a
-            // whiteout at the parent level.
-            write_whiteout(path)
-        }
+    let base_has = bs::stat(path).is_ok();
+
+    if base_has {
+        // Design A: opaque marker inside `path` + parent-side
+        // whiteout. Strip overlay first so `path` is fresh before
+        // the marker lands.
+        strip_overlay_recursive(path)?;
+        // `write_opaque` will `copy_up_dir(path)` if the overlay
+        // doesn't hold the directory yet (Location::Base case).
+        write_opaque(path)?;
+        // Parent-side whiteout so `stat_at(path)` returns NoEntry.
+        // Order matters: opaque marker first, so if the whiteout
+        // is later lifted (by a `create_dir_merged` recreate), the
+        // opaque marker is already in place hiding base entries.
+        write_whiteout(path)?;
+        Ok(())
+    } else {
+        // Overlay-only: nothing to hide from base. Just strip and
+        // drop the overlay directory.
+        strip_overlay_recursive(path)?;
+        os::remove_dir(path)
     }
 }
 
 /// Create a directory in the overlay. If the parent chain doesn't
 /// exist in the overlay yet, it's materialized (copied up).
+///
+/// Recreate-over-removed-dir case: a prior `remove_dir_merged` on a
+/// base-backed directory left the overlay with an opaque'd copy of
+/// `path` plus a parent-side whiteout `.wh.<leaf>`. Recreating means
+/// lifting the whiteout so `stat_at(path)` starts resolving to the
+/// overlay dir again — the opaque marker inside stays put so base
+/// entries remain hidden. The user gets a fresh empty directory, not
+/// a resurrection of the base's contents.
 pub fn create_dir_merged(path: &str) -> Result<(), bt::Error> {
-    if let Some((parent, _)) = split_leaf(path) {
+    if let Some((parent, leaf)) = split_leaf(path) {
+        // Check for a parent-side whiteout first — if present, the
+        // merged view considers `path` gone, so `create` is legal
+        // even if the overlay still holds the (opaque'd) dir.
         if !parent.is_empty() {
             copy_up_dir(parent)?;
+        }
+        let marker = join(parent, &whiteout_for(leaf));
+        if os::stat(&marker).is_ok() {
+            // Lift the whiteout; the underlying overlay dir (with
+            // its opaque marker) becomes visible again as an empty
+            // directory in the merged view.
+            os::unlink(&marker)?;
+            // If the overlay somehow lost the directory between the
+            // remove and the recreate, materialize it now. The
+            // opaque marker (if it was there) survives via `write`
+            // idempotency; if it was gone, base entries would leak,
+            // but we don't try to divine intent — the caller asked
+            // for a fresh dir, they get one.
+            if os::stat(path).is_err() {
+                return os::create_dir(path, false);
+            }
+            return Ok(());
         }
     }
     os::create_dir(path, false)
