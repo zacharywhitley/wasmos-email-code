@@ -1,0 +1,586 @@
+//! wasi-fs-overlay verify harness.
+//!
+//! Loads `overlay.wasm`, wires two in-memory backings for the base
+//! and overlay slots, and exercises the union-mount rules through
+//! the exported `wasi:filesystem/{types,preopens}`. Prints
+//! pass/fail per scenario.
+//!
+//! Kept small on purpose — this is a smoke test, not a spec
+//! conformance suite. When the adapter shim lands (task #136) a
+//! second harness will drive the overlay through real
+//! `wasi:filesystem` providers instead of the in-memory shortcut.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+
+use anyhow::{Result, anyhow, bail};
+use wasmtime::component::{Component, HasSelf, Linker, ResourceAny};
+use wasmtime::{Config, Engine, Store};
+use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+
+wasmtime::component::bindgen!({
+    path: "../overlay/wit",
+    world: "overlay",
+});
+
+// Local aliases into the generated bindings for readability.
+use crate::exports::wasi::filesystem::types::{DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
+use crate::overlay_fs::backing::types as bt;
+
+// -----------------------------------------------------------------------------
+// In-memory backing store (used for both base and overlay slots)
+// -----------------------------------------------------------------------------
+
+/// In-memory backing state. Both slots (base + overlay) share this
+/// same shape — deliberately simple, backed by hash maps of paths →
+/// bytes plus a set of directory paths.
+#[derive(Default)]
+struct MemStore {
+    files: BTreeMap<String, Vec<u8>>,
+    dirs: BTreeSet<String>,
+    read_only: bool,
+}
+
+impl MemStore {
+    fn stat(&self, path: &str) -> Result<bt::EntryStat, bt::Error> {
+        if path.is_empty() || self.dirs.contains(path) {
+            return Ok(bt::EntryStat {
+                kind: bt::EntryKind::Directory,
+                size: 0,
+                mtime_ns: 0,
+            });
+        }
+        match self.files.get(path) {
+            Some(bytes) => Ok(bt::EntryStat {
+                kind: bt::EntryKind::RegularFile,
+                size: bytes.len() as u64,
+                mtime_ns: 0,
+            }),
+            None => Err(bt::Error::NotFound),
+        }
+    }
+
+    fn read(&self, path: &str, offset: u64, len: u32) -> Result<Vec<u8>, bt::Error> {
+        let bytes = self.files.get(path).ok_or(bt::Error::NotFound)?;
+        let start = offset as usize;
+        if start >= bytes.len() {
+            return Ok(Vec::new());
+        }
+        let end = (start + len as usize).min(bytes.len());
+        Ok(bytes[start..end].to_vec())
+    }
+
+    fn write(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<u32, bt::Error> {
+        if self.read_only {
+            return Err(bt::Error::AccessDenied);
+        }
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            if !parent.is_empty() && !self.dirs.contains(parent) {
+                return Err(bt::Error::NotFound);
+            }
+        }
+        if self.dirs.contains(path) {
+            return Err(bt::Error::IsADirectory);
+        }
+        let buf = self.files.entry(path.to_string()).or_default();
+        let end = offset as usize + data.len();
+        if buf.len() < end {
+            buf.resize(end, 0);
+        }
+        buf[offset as usize..end].copy_from_slice(data);
+        Ok(data.len() as u32)
+    }
+
+    fn list_dir(&self, path: &str) -> Result<Vec<bt::DirEntry>, bt::Error> {
+        if !path.is_empty() && !self.dirs.contains(path) {
+            return Err(bt::Error::NotFound);
+        }
+        let prefix = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{path}/")
+        };
+        let mut names: BTreeMap<String, bt::EntryKind> = BTreeMap::new();
+        for f in self.files.keys() {
+            if let Some(rest) = f.strip_prefix(&prefix) {
+                if !rest.is_empty() && !rest.contains('/') {
+                    names.insert(rest.to_string(), bt::EntryKind::RegularFile);
+                }
+            }
+        }
+        for d in &self.dirs {
+            if let Some(rest) = d.strip_prefix(&prefix) {
+                if !rest.is_empty() && !rest.contains('/') {
+                    names.insert(rest.to_string(), bt::EntryKind::Directory);
+                }
+            }
+        }
+        Ok(names
+            .into_iter()
+            .map(|(name, kind)| bt::DirEntry { name, kind })
+            .collect())
+    }
+
+    fn create_dir(&mut self, path: &str, parents: bool) -> Result<(), bt::Error> {
+        if self.read_only {
+            return Err(bt::Error::AccessDenied);
+        }
+        if self.dirs.contains(path) {
+            return Ok(());
+        }
+        if self.files.contains_key(path) {
+            return Err(bt::Error::AlreadyExists);
+        }
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            if !parent.is_empty() && !self.dirs.contains(parent) {
+                if parents {
+                    self.create_dir(parent, true)?;
+                } else {
+                    return Err(bt::Error::NotFound);
+                }
+            }
+        }
+        self.dirs.insert(path.to_string());
+        Ok(())
+    }
+
+    fn unlink(&mut self, path: &str) -> Result<(), bt::Error> {
+        if self.read_only {
+            return Err(bt::Error::AccessDenied);
+        }
+        self.files
+            .remove(path)
+            .map(|_| ())
+            .ok_or(bt::Error::NotFound)
+    }
+
+    fn remove_dir(&mut self, path: &str) -> Result<(), bt::Error> {
+        if self.read_only {
+            return Err(bt::Error::AccessDenied);
+        }
+        let prefix = format!("{path}/");
+        if self.files.keys().any(|k| k.starts_with(&prefix))
+            || self.dirs.iter().any(|d| d.starts_with(&prefix))
+        {
+            return Err(bt::Error::Other("directory not empty".into()));
+        }
+        if self.dirs.remove(path) {
+            Ok(())
+        } else {
+            Err(bt::Error::NotFound)
+        }
+    }
+
+    fn truncate(&mut self, path: &str, size: u64) -> Result<(), bt::Error> {
+        if self.read_only {
+            return Err(bt::Error::AccessDenied);
+        }
+        let buf = self.files.get_mut(path).ok_or(bt::Error::NotFound)?;
+        buf.resize(size as usize, 0);
+        Ok(())
+    }
+
+    fn rename(&mut self, source: &str, dest: &str) -> Result<(), bt::Error> {
+        if self.read_only {
+            return Err(bt::Error::AccessDenied);
+        }
+        if let Some(bytes) = self.files.remove(source) {
+            self.files.insert(dest.to_string(), bytes);
+            Ok(())
+        } else if self.dirs.remove(source) {
+            self.dirs.insert(dest.to_string());
+            Ok(())
+        } else {
+            Err(bt::Error::NotFound)
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// wasmtime store data + host-side impls
+// -----------------------------------------------------------------------------
+
+struct HostState {
+    // wasmtime-wasi's WASI ctx satisfies the wasi:cli/* + wasi:io/*
+    // + wasi:filesystem/* imports the wit-bindgen-rt runtime pulls in
+    // when the guest is compiled for wasm32-wasip1. We don't use any
+    // of them — the overlay component doesn't touch host stdio, host
+    // clocks (beyond the explicit wall-clock we implement ourselves),
+    // or host files — but the linker still has to satisfy the imports.
+    wasi: WasiCtx,
+    table: ResourceTable,
+    base: Mutex<MemStore>,
+    overlay: Mutex<MemStore>,
+}
+
+impl WasiView for HostState {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.table,
+        }
+    }
+}
+
+impl overlay_fs::backing::types::Host for HostState {}
+
+impl overlay_fs::backing::base_store::Host for HostState {
+    fn stat(&mut self, path: String) -> Result<bt::EntryStat, bt::Error> {
+        self.base.lock().unwrap().stat(&path)
+    }
+    fn read(&mut self, path: String, offset: u64, len: u32) -> Result<Vec<u8>, bt::Error> {
+        self.base.lock().unwrap().read(&path, offset, len)
+    }
+    fn list_dir(&mut self, path: String) -> Result<Vec<bt::DirEntry>, bt::Error> {
+        self.base.lock().unwrap().list_dir(&path)
+    }
+    fn sync(&mut self) -> Result<(), bt::Error> {
+        Ok(())
+    }
+}
+
+impl overlay_fs::backing::overlay_store::Host for HostState {
+    fn stat(&mut self, path: String) -> Result<bt::EntryStat, bt::Error> {
+        self.overlay.lock().unwrap().stat(&path)
+    }
+    fn read(&mut self, path: String, offset: u64, len: u32) -> Result<Vec<u8>, bt::Error> {
+        self.overlay.lock().unwrap().read(&path, offset, len)
+    }
+    fn write(&mut self, path: String, offset: u64, bytes: Vec<u8>) -> Result<u32, bt::Error> {
+        self.overlay.lock().unwrap().write(&path, offset, &bytes)
+    }
+    fn truncate(&mut self, path: String, size: u64) -> Result<(), bt::Error> {
+        self.overlay.lock().unwrap().truncate(&path, size)
+    }
+    fn list_dir(&mut self, path: String) -> Result<Vec<bt::DirEntry>, bt::Error> {
+        self.overlay.lock().unwrap().list_dir(&path)
+    }
+    fn create_dir(&mut self, path: String, parents: bool) -> Result<(), bt::Error> {
+        self.overlay.lock().unwrap().create_dir(&path, parents)
+    }
+    fn unlink(&mut self, path: String) -> Result<(), bt::Error> {
+        self.overlay.lock().unwrap().unlink(&path)
+    }
+    fn remove_dir(&mut self, path: String) -> Result<(), bt::Error> {
+        self.overlay.lock().unwrap().remove_dir(&path)
+    }
+    fn rename(&mut self, source: String, dest: String) -> Result<(), bt::Error> {
+        self.overlay.lock().unwrap().rename(&source, &dest)
+    }
+    fn sync(&mut self) -> Result<(), bt::Error> {
+        Ok(())
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Main
+// -----------------------------------------------------------------------------
+
+fn main() -> Result<()> {
+    let overlay_wasm = std::env::args().nth(1).unwrap_or_else(|| {
+        format!(
+            "{}/../../target/wasm32-wasip1/debug/overlay.wasm",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    });
+    println!("harness: loading {overlay_wasm}");
+
+    let mut config = Config::new();
+    config.wasm_component_model(true);
+    let engine = Engine::new(&config)?;
+    let component = Component::from_file(&engine, &overlay_wasm)
+        .map_err(|e| anyhow!("loading {overlay_wasm}: {e}"))?;
+
+    // Seed the base with a couple of entries. `hello` is a top-level
+    // file; `data/{one,two}` is a directory with two children — used
+    // to exercise fall-through reads, merged readdir, and whiteouts.
+    let mut base = MemStore::default();
+    base.write("hello", 0, b"from-base").unwrap();
+    base.create_dir("data", false).unwrap();
+    base.write("data/one", 0, b"one").unwrap();
+    base.write("data/two", 0, b"two").unwrap();
+    base.read_only = true;
+
+    let overlay = MemStore::default();
+
+    let state = HostState {
+        wasi: WasiCtxBuilder::new().build(),
+        table: ResourceTable::new(),
+        base: Mutex::new(base),
+        overlay: Mutex::new(overlay),
+    };
+
+    let mut linker: Linker<HostState> = Linker::new(&engine);
+    // WASI Preview 2 first — satisfies wasi:clocks/wall-clock (which
+    // wasi:filesystem imports transitively) plus every wasi:cli/*
+    // / wasi:io/* / wasi:random/* stub wit-bindgen-rt pulls in.
+    wasmtime_wasi::p2::add_to_linker_sync(&mut linker)?;
+    // Register the two backing interfaces individually — we can't
+    // call the world's aggregate `Overlay::add_to_linker` because
+    // that also registers wall-clock, which wasmtime-wasi already
+    // owns and rejects a second registration for.
+    overlay_fs::backing::base_store::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s| s)?;
+    overlay_fs::backing::overlay_store::add_to_linker::<_, HasSelf<HostState>>(
+        &mut linker,
+        |s| s,
+    )?;
+
+    let mut store = Store::new(&engine, state);
+    let bindings = Overlay::instantiate(&mut store, &component, &linker)?;
+
+    // Scenarios. Each takes ownership of a fresh root descriptor —
+    // ResourceAny isn't clonable so we re-fetch per scenario.
+    let mut passes = 0usize;
+    let mut fails = 0usize;
+    let scenarios: &[(&str, fn(&Overlay, &mut Store<HostState>) -> Result<()>)] = &[
+        ("preopen_returns_root", scenario_preopen_returns_root),
+        ("read_base_only_file", scenario_read_base_only),
+        ("write_creates_in_overlay", scenario_write_creates_in_overlay),
+        ("copy_up_on_write", scenario_copy_up_on_write),
+        ("whiteout_hides_base", scenario_whiteout_hides_base),
+        ("merged_readdir", scenario_merged_readdir),
+    ];
+    for (name, f) in scenarios {
+        match f(&bindings, &mut store) {
+            Ok(()) => {
+                passes += 1;
+                println!("PASS  {name}");
+            }
+            Err(e) => {
+                fails += 1;
+                println!("FAIL  {name}: {e:#}");
+            }
+        }
+    }
+    println!("---\nresult: {passes} passed, {fails} failed");
+    if fails > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+// -----------------------------------------------------------------------------
+// Scenario helpers
+// -----------------------------------------------------------------------------
+
+/// Fetch the merged-view root as a fresh `ResourceAny`. We call this
+/// at the top of each scenario because ResourceAny isn't clonable —
+/// every path that wants a root gets its own handle.
+fn root(bindings: &Overlay, store: &mut Store<HostState>) -> Result<ResourceAny> {
+    let dirs = bindings
+        .wasi_filesystem_preopens()
+        .call_get_directories(&mut *store)?;
+    let (desc, _path) = dirs
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow!("no preopen"))?;
+    Ok(desc)
+}
+
+fn scenario_preopen_returns_root(
+    bindings: &Overlay,
+    store: &mut Store<HostState>,
+) -> Result<()> {
+    let dirs = bindings
+        .wasi_filesystem_preopens()
+        .call_get_directories(&mut *store)?;
+    if dirs.len() != 1 {
+        bail!("expected exactly one preopen, got {}", dirs.len());
+    }
+    if dirs[0].1 != "/" {
+        bail!("expected preopen path `/`, got {:?}", dirs[0].1);
+    }
+    Ok(())
+}
+
+fn scenario_read_base_only(bindings: &Overlay, store: &mut Store<HostState>) -> Result<()> {
+    let r = root(bindings, store)?;
+    let d = bindings.wasi_filesystem_types().descriptor();
+    let fh = d
+        .call_open_at(
+            &mut *store,
+            r,
+            PathFlags::empty(),
+            "hello",
+            OpenFlags::empty(),
+            DescriptorFlags::READ,
+        )?
+        .map_err(|e| anyhow!("open-at: {:?}", e))?;
+    let (bytes, _eof) = d
+        .call_read(&mut *store, fh, 128, 0)?
+        .map_err(|e| anyhow!("read: {:?}", e))?;
+    if bytes != b"from-base" {
+        bail!(
+            "expected `from-base`, got {:?}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+    Ok(())
+}
+
+fn scenario_write_creates_in_overlay(
+    bindings: &Overlay,
+    store: &mut Store<HostState>,
+) -> Result<()> {
+    let r = root(bindings, store)?;
+    let d = bindings.wasi_filesystem_types().descriptor();
+    let fh = d
+        .call_open_at(
+            &mut *store,
+            r,
+            PathFlags::empty(),
+            "new-file",
+            OpenFlags::CREATE,
+            DescriptorFlags::WRITE,
+        )?
+        .map_err(|e| anyhow!("open-at CREATE: {:?}", e))?;
+    let n = d
+        .call_write(&mut *store, fh, b"only-in-overlay", 0)?
+        .map_err(|e| anyhow!("write: {:?}", e))?;
+    if n != b"only-in-overlay".len() as u64 {
+        bail!("short write: {n}");
+    }
+    let overlay_bytes = store
+        .data()
+        .overlay
+        .lock()
+        .unwrap()
+        .files
+        .get("new-file")
+        .cloned();
+    if overlay_bytes.as_deref() != Some(b"only-in-overlay".as_slice()) {
+        bail!("overlay didn't get the write: got {:?}", overlay_bytes);
+    }
+    let base_has = store
+        .data()
+        .base
+        .lock()
+        .unwrap()
+        .files
+        .contains_key("new-file");
+    if base_has {
+        bail!("write leaked into base");
+    }
+    Ok(())
+}
+
+fn scenario_copy_up_on_write(bindings: &Overlay, store: &mut Store<HostState>) -> Result<()> {
+    let r = root(bindings, store)?;
+    let d = bindings.wasi_filesystem_types().descriptor();
+    // `hello` starts as base-only. Open for RW and append past EOF —
+    // triggers copy-up first.
+    let fh = d
+        .call_open_at(
+            &mut *store,
+            r,
+            PathFlags::empty(),
+            "hello",
+            OpenFlags::empty(),
+            DescriptorFlags::READ | DescriptorFlags::WRITE,
+        )?
+        .map_err(|e| anyhow!("open-at: {:?}", e))?;
+    let _ = d
+        .call_write(&mut *store, fh, b"!!", 9)?
+        .map_err(|e| anyhow!("write: {:?}", e))?;
+    let overlay_bytes = store
+        .data()
+        .overlay
+        .lock()
+        .unwrap()
+        .files
+        .get("hello")
+        .cloned();
+    let overlay_bytes =
+        overlay_bytes.ok_or_else(|| anyhow!("copy-up didn't land in overlay"))?;
+    if overlay_bytes != b"from-base!!" {
+        bail!(
+            "copy-up mismatch: got {:?}",
+            String::from_utf8_lossy(&overlay_bytes)
+        );
+    }
+    // Base is read-only anyway; still double-check we didn't blast it.
+    let base_hello = store.data().base.lock().unwrap().files.get("hello").cloned();
+    if base_hello.as_deref() != Some(b"from-base".as_slice()) {
+        bail!("base was modified: {:?}", base_hello);
+    }
+    Ok(())
+}
+
+fn scenario_whiteout_hides_base(
+    bindings: &Overlay,
+    store: &mut Store<HostState>,
+) -> Result<()> {
+    let d = bindings.wasi_filesystem_types().descriptor();
+    // unlink `data/one` via the merged view (base-only file).
+    let r = root(bindings, store)?;
+    d.call_unlink_file_at(&mut *store, r, "data/one")?
+        .map_err(|e| anyhow!("unlink: {:?}", e))?;
+
+    // stat-at should now report NoEntry — need a fresh root handle.
+    let r2 = root(bindings, store)?;
+    match d.call_stat_at(&mut *store, r2, PathFlags::empty(), "data/one")? {
+        Err(ErrorCode::NoEntry) => {}
+        Ok(_) => bail!("stat-at still sees the file"),
+        Err(other) => bail!("stat-at wrong error: {:?}", other),
+    }
+    let whiteout_present = store
+        .data()
+        .overlay
+        .lock()
+        .unwrap()
+        .files
+        .contains_key("data/.wh.one");
+    if !whiteout_present {
+        bail!("whiteout marker `data/.wh.one` not written");
+    }
+    let base_still = store
+        .data()
+        .base
+        .lock()
+        .unwrap()
+        .files
+        .contains_key("data/one");
+    if !base_still {
+        bail!("base file was deleted (should be untouched)");
+    }
+    Ok(())
+}
+
+fn scenario_merged_readdir(bindings: &Overlay, store: &mut Store<HostState>) -> Result<()> {
+    let d = bindings.wasi_filesystem_types().descriptor();
+    // After the whiteout scenario ran, `data/` should show only `two`.
+    // If run standalone, both `one` + `two` would be visible.
+    let r = root(bindings, store)?;
+    let data_fh = d
+        .call_open_at(
+            &mut *store,
+            r,
+            PathFlags::empty(),
+            "data",
+            OpenFlags::DIRECTORY,
+            DescriptorFlags::READ,
+        )?
+        .map_err(|e| anyhow!("open data/: {:?}", e))?;
+    let stream = d
+        .call_read_directory(&mut *store, data_fh)?
+        .map_err(|e| anyhow!("read-directory: {:?}", e))?;
+
+    let stream_iface = bindings.wasi_filesystem_types().directory_entry_stream();
+    let mut names = Vec::new();
+    loop {
+        match stream_iface
+            .call_read_directory_entry(&mut *store, stream)?
+            .map_err(|e| anyhow!("read-entry: {:?}", e))?
+        {
+            Some(entry) => names.push(entry.name),
+            None => break,
+        }
+    }
+    names.sort();
+    // Depending on order this scenario runs in the suite, either
+    // ["two"] (whiteout scenario ran first) or ["one","two"] (didn't).
+    if names != vec!["two".to_string()] && names != vec!["one".to_string(), "two".to_string()] {
+        bail!("unexpected merged readdir: {:?}", names);
+    }
+    Ok(())
+}

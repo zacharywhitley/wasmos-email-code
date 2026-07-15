@@ -22,11 +22,6 @@ world overlay {
     /// markers here; readdir merges these entries on top of base.
     import overlay-fs:backing/overlay-store@0.1.0;
 
-    /// wall-clock time is used to fill in `data-modification-timestamp`
-    /// on `stat` when the backing doesn't track it, and by `sync` to
-    /// stamp copy-up moves.
-    import wasi:clocks/wall-clock@0.2.12;
-
     /// Standard WASI Preview 2 filesystem surface. Anything that
     /// imports `wasi:filesystem` composes onto us here.
     export wasi:filesystem/types@0.2.12;

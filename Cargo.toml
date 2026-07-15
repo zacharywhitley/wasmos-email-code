@@ -2,7 +2,14 @@
 resolver = "2"
 members = [
     "crates/overlay",
+    "crates/verify",
 ]
+
+# The `verify` crate is a native binary and shouldn't be tangled up
+# with the wasm32-wasip1 target `overlay` builds against. Keep them
+# on separate build targets by default; run each with an explicit
+# `cargo component build -p overlay` / `cargo run -p verify`.
+[workspace.metadata]
 
 [workspace.package]
 version = "0.1.0"
