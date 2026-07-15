@@ -16,9 +16,11 @@
 //! Essentials implemented: `stat`, `stat-at`, `open-at`, `read`,
 //! `write`, `read-directory` (merged, whiteout-aware),
 //! `create-directory-at`, `unlink-file-at` (with whiteout),
-//! `remove-directory-at`, `sync`, `get-type`, `set-size` (with
-//! copy-up), `rename-at` (same-root), `metadata-hash{,-at}`.
-//! Streams are handled in a sibling task. `link-at`, `symlink-at`,
+//! `remove-directory-at` (with recursive strip + opaque markers),
+//! `sync`, `get-type`, `set-size` (with copy-up), `rename-at`
+//! (same-root), `metadata-hash{,-at}`, `read-via-stream`,
+//! `write-via-stream`, `append-via-stream` (real, non-buffered
+//! streams backed by the paired backings). `link-at`, `symlink-at`,
 //! `readlink-at`, and `set-times{,-at}` return `unsupported` — the
 //! backing interface deliberately lacks the primitives each one
 //! would need; see the per-method comments.
@@ -28,7 +30,8 @@ mod bindings;
 mod backing;
 mod path;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use bindings::exports::wasi::filesystem::preopens as wp;
 use bindings::exports::wasi::filesystem::types as wt;
@@ -114,16 +117,42 @@ impl OverlayDescriptor {
 }
 
 impl wt::GuestDescriptor for OverlayDescriptor {
-    fn read_via_stream(&self, _offset: wt::Filesize) -> Result<ws::InputStream, wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+    fn read_via_stream(&self, offset: wt::Filesize) -> Result<ws::InputStream, wt::ErrorCode> {
+        if self.kind == DescriptorKind::Directory {
+            return Err(wt::ErrorCode::IsDirectory);
+        }
+        Ok(ws::InputStream::new(OverlayInputStream::new(
+            self.path.clone(),
+            offset,
+        )))
     }
 
-    fn write_via_stream(&self, _offset: wt::Filesize) -> Result<ws::OutputStream, wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+    fn write_via_stream(&self, offset: wt::Filesize) -> Result<ws::OutputStream, wt::ErrorCode> {
+        if self.kind == DescriptorKind::Directory {
+            return Err(wt::ErrorCode::IsDirectory);
+        }
+        Ok(ws::OutputStream::new(OverlayOutputStream::new(
+            self.path.clone(),
+            offset,
+        )))
     }
 
     fn append_via_stream(&self) -> Result<ws::OutputStream, wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+        if self.kind == DescriptorKind::Directory {
+            return Err(wt::ErrorCode::IsDirectory);
+        }
+        // Append semantics: cursor starts at the current end-of-file.
+        // We stat through the merged view so appending to a base-only
+        // file starts at its real length; copy-up happens lazily on
+        // the first actual write.
+        let start = match backing::resolve(&self.path).stat {
+            Some(s) => s.size,
+            None => 0,
+        };
+        Ok(ws::OutputStream::new(OverlayOutputStream::new(
+            self.path.clone(),
+            start,
+        )))
     }
 
     fn advise(
@@ -472,6 +501,20 @@ pub struct OverlayError {
     code: Option<wt::ErrorCode>,
 }
 
+impl OverlayError {
+    /// Wrap a backing error for surfacing through `wasi:io`. The
+    /// backing's narrow taxonomy is mapped onto the wider WASI
+    /// `error-code` so `filesystem-error-code` downcasts recover a
+    /// meaningful code from a stream failure.
+    fn from_backing(e: bt::Error) -> OverlayError {
+        let message = format!("backing error: {e:?}");
+        OverlayError {
+            message,
+            code: Some(map_backing_err(e)),
+        }
+    }
+}
+
 impl we::GuestError for OverlayError {
     fn to_debug_string(&self) -> String {
         self.message.clone()
@@ -500,54 +543,151 @@ impl ws::Guest for Component {
     type OutputStream = OverlayOutputStream;
 }
 
-pub struct OverlayInputStream;
+/// Non-buffered input stream backed by the merged view. Every `read`
+/// dispatches to `backing::read_at` at the current cursor. The
+/// underlying path is captured at construction — the descriptor that
+/// spawned this stream can be dropped or reopened without affecting
+/// the read cursor. Cursor state is per-stream, so two concurrent
+/// `read-via-stream` calls on the same descriptor get independent
+/// cursors.
+pub struct OverlayInputStream {
+    path: String,
+    cursor: Cell<u64>,
+    /// Latched last error. Stashed here so `filesystem-error-code`
+    /// can recover the WASI error code from the `wasi:io` error
+    /// resource surfaced through `stream-error::last-operation-failed`.
+    error_slot: RefCell<Option<Rc<OverlayError>>>,
+}
+
+impl OverlayInputStream {
+    pub fn new(path: String, offset: u64) -> Self {
+        OverlayInputStream {
+            path,
+            cursor: Cell::new(offset),
+            error_slot: RefCell::new(None),
+        }
+    }
+
+    /// Common read path used by `read`, `blocking_read`, and `skip`.
+    fn do_read(&self, len: u64) -> Result<Vec<u8>, ws::StreamError> {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let count = len.min(u32::MAX as u64) as u32;
+        let offset = self.cursor.get();
+        match backing::read_at(&self.path, offset, count) {
+            Ok(data) => {
+                if data.is_empty() {
+                    // EOF — wasi:io spec: a closed stream reports
+                    // `closed`. Our sink is one-shot: once empty we
+                    // stay empty.
+                    return Err(ws::StreamError::Closed);
+                }
+                self.cursor.set(offset + data.len() as u64);
+                Ok(data)
+            }
+            Err(e) => Err(stash_and_wrap(&self.error_slot, e)),
+        }
+    }
+}
 
 impl ws::GuestInputStream for OverlayInputStream {
-    fn read(&self, _len: u64) -> Result<Vec<u8>, ws::StreamError> {
-        Err(ws::StreamError::Closed)
+    fn read(&self, len: u64) -> Result<Vec<u8>, ws::StreamError> {
+        self.do_read(len)
     }
-    fn blocking_read(&self, _len: u64) -> Result<Vec<u8>, ws::StreamError> {
-        Err(ws::StreamError::Closed)
+    fn blocking_read(&self, len: u64) -> Result<Vec<u8>, ws::StreamError> {
+        // Backing reads run to completion; no true blocking path.
+        self.do_read(len)
     }
-    fn skip(&self, _len: u64) -> Result<u64, ws::StreamError> {
-        Err(ws::StreamError::Closed)
+    fn skip(&self, len: u64) -> Result<u64, ws::StreamError> {
+        Ok(self.do_read(len)?.len() as u64)
     }
-    fn blocking_skip(&self, _len: u64) -> Result<u64, ws::StreamError> {
-        Err(ws::StreamError::Closed)
+    fn blocking_skip(&self, len: u64) -> Result<u64, ws::StreamError> {
+        Ok(self.do_read(len)?.len() as u64)
     }
     fn subscribe(&self) -> wpoll::Pollable {
         wpoll::Pollable::new(OverlayPollable)
     }
 }
 
-pub struct OverlayOutputStream;
+/// Non-buffered output stream backed by the merged view. Every
+/// `write` dispatches to `backing::write_at` (which handles copy-up)
+/// at the current cursor, and the cursor advances by exactly the
+/// bytes committed. `flush` is a no-op because there's no in-guest
+/// buffer — durability is a separate concern reached through the
+/// descriptor's `sync` / `sync-data`.
+pub struct OverlayOutputStream {
+    path: String,
+    cursor: Cell<u64>,
+    /// See `OverlayInputStream::error_slot`.
+    error_slot: RefCell<Option<Rc<OverlayError>>>,
+}
+
+impl OverlayOutputStream {
+    pub fn new(path: String, offset: u64) -> Self {
+        OverlayOutputStream {
+            path,
+            cursor: Cell::new(offset),
+            error_slot: RefCell::new(None),
+        }
+    }
+
+    fn do_write(&self, contents: &[u8]) -> Result<(), ws::StreamError> {
+        if contents.is_empty() {
+            return Ok(());
+        }
+        let mut written: usize = 0;
+        while written < contents.len() {
+            let offset = self.cursor.get() + written as u64;
+            let n = backing::write_at(&self.path, offset, &contents[written..])
+                .map_err(|e| stash_and_wrap(&self.error_slot, e))?;
+            if n == 0 {
+                // Backing accepted zero bytes with no error. Treat as
+                // stream closed rather than spin.
+                return Err(ws::StreamError::Closed);
+            }
+            written += n as usize;
+        }
+        self.cursor.set(self.cursor.get() + written as u64);
+        Ok(())
+    }
+}
+
+/// Non-buffered write permit. Bytes are sent straight to the backing,
+/// so we accept any reasonable size. 1 MiB matches zerofs-wasm.
+const WRITE_PERMIT: u64 = 1024 * 1024;
 
 impl ws::GuestOutputStream for OverlayOutputStream {
     fn check_write(&self) -> Result<u64, ws::StreamError> {
-        Err(ws::StreamError::Closed)
+        Ok(WRITE_PERMIT)
     }
-    fn write(&self, _contents: Vec<u8>) -> Result<(), ws::StreamError> {
-        Err(ws::StreamError::Closed)
+    fn write(&self, contents: Vec<u8>) -> Result<(), ws::StreamError> {
+        self.do_write(&contents)
     }
-    fn blocking_write_and_flush(&self, _contents: Vec<u8>) -> Result<(), ws::StreamError> {
-        Err(ws::StreamError::Closed)
+    fn blocking_write_and_flush(&self, contents: Vec<u8>) -> Result<(), ws::StreamError> {
+        // "flush" here is a no-op — we don't buffer. Durability is
+        // the descriptor `sync` / `sync-data` job, not this method's.
+        self.do_write(&contents)
     }
     fn flush(&self) -> Result<(), ws::StreamError> {
-        Err(ws::StreamError::Closed)
+        Ok(())
     }
     fn blocking_flush(&self) -> Result<(), ws::StreamError> {
-        Err(ws::StreamError::Closed)
+        Ok(())
     }
     fn subscribe(&self) -> wpoll::Pollable {
         wpoll::Pollable::new(OverlayPollable)
     }
-    fn write_zeroes(&self, _len: u64) -> Result<(), ws::StreamError> {
-        Err(ws::StreamError::Closed)
+    fn write_zeroes(&self, len: u64) -> Result<(), ws::StreamError> {
+        self.do_write(&vec![0u8; len.min(WRITE_PERMIT) as usize])
     }
-    fn blocking_write_zeroes_and_flush(&self, _len: u64) -> Result<(), ws::StreamError> {
-        Err(ws::StreamError::Closed)
+    fn blocking_write_zeroes_and_flush(&self, len: u64) -> Result<(), ws::StreamError> {
+        self.do_write(&vec![0u8; len.min(WRITE_PERMIT) as usize])
     }
     fn splice(&self, _src: ws::InputStreamBorrow<'_>, _len: u64) -> Result<u64, ws::StreamError> {
+        // TODO: implement by downcasting `src` to `OverlayInputStream`
+        // and pipelining `do_read` → `do_write`. Requires plumbing
+        // that isn't needed by anything driving this component today.
         Err(ws::StreamError::Closed)
     }
     fn blocking_splice(
@@ -557,6 +697,27 @@ impl ws::GuestOutputStream for OverlayOutputStream {
     ) -> Result<u64, ws::StreamError> {
         Err(ws::StreamError::Closed)
     }
+}
+
+/// Stash a backing error into the stream's error slot and return the
+/// matching `stream-error::last-operation-failed`. The `Error`
+/// resource we hand back carries the code so a caller can downcast
+/// it via `filesystem-error-code` later.
+fn stash_and_wrap(
+    slot: &RefCell<Option<Rc<OverlayError>>>,
+    e: bt::Error,
+) -> ws::StreamError {
+    let err = Rc::new(OverlayError::from_backing(e));
+    *slot.borrow_mut() = Some(err.clone());
+    // The exported `Error` resource takes ownership of an
+    // `OverlayError` value. We hand it a fresh clone of the fields
+    // (Rc is cheap; the message clones once) so the resource is a
+    // standalone owner independent of our slot.
+    let owned = OverlayError {
+        message: err.message.clone(),
+        code: err.code,
+    };
+    ws::StreamError::LastOperationFailed(we::Error::new(owned))
 }
 
 // -----------------------------------------------------------------------------
