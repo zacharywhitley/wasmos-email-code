@@ -5,6 +5,7 @@ members = [
     "crates/adapter-overlay",
     "crates/overlay",
     "crates/verify",
+    "crates/verify-composed",
 ]
 
 # The `verify` crate is a native binary and shouldn't be tangled up
