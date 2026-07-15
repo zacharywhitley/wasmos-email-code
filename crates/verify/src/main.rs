@@ -25,6 +25,7 @@ wasmtime::component::bindgen!({
 
 // Local aliases into the generated bindings for readability.
 use crate::exports::wasi::filesystem::types::{DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
+use crate::exports::wasi::io::streams::StreamError;
 use crate::overlay_fs::backing::types as bt;
 
 // -----------------------------------------------------------------------------
@@ -299,6 +300,10 @@ fn main() -> Result<()> {
     base.create_dir("data", false).unwrap();
     base.write("data/one", 0, b"one").unwrap();
     base.write("data/two", 0, b"two").unwrap();
+    // Dedicated base-only file for the append-via-stream scenario.
+    // Kept out of any other scenario so we can assert exact post-append
+    // bytes regardless of the order the suite runs in.
+    base.write("append-src", 0, b"seed").unwrap();
     base.read_only = true;
 
     let overlay = MemStore::default();
@@ -339,6 +344,18 @@ fn main() -> Result<()> {
         ("copy_up_on_write", scenario_copy_up_on_write),
         ("whiteout_hides_base", scenario_whiteout_hides_base),
         ("merged_readdir", scenario_merged_readdir),
+        // Stream scenarios — exercise read-via-stream / write-via-stream
+        // / append-via-stream against the paired backings.
+        ("stream_read_base_only_file", scenario_stream_read_base_only),
+        (
+            "stream_write_creates_in_overlay",
+            scenario_stream_write_creates_in_overlay,
+        ),
+        (
+            "stream_append_extends_base_file",
+            scenario_stream_append_extends_base_file,
+        ),
+        ("stream_read_eof_signals_closed", scenario_stream_read_eof),
     ];
     for (name, f) in scenarios {
         match f(&bindings, &mut store) {
@@ -583,4 +600,225 @@ fn scenario_merged_readdir(bindings: &Overlay, store: &mut Store<HostState>) -> 
         bail!("unexpected merged readdir: {:?}", names);
     }
     Ok(())
+}
+
+// -----------------------------------------------------------------------------
+// Stream scenarios
+//
+// These drive the exported `wasi:io/streams` implementation. Each opens
+// a descriptor through the union view, asks for a stream, and either
+// pumps bytes through the stream API or observes the resulting backing
+// state.
+// -----------------------------------------------------------------------------
+
+/// Drain an input-stream until it returns `Closed` (EOF) or an error.
+/// Returns the concatenated bytes.
+fn drain_input(
+    bindings: &Overlay,
+    store: &mut Store<HostState>,
+    stream: ResourceAny,
+) -> Result<Vec<u8>> {
+    let ins = bindings.wasi_io_streams().input_stream();
+    let mut out = Vec::new();
+    loop {
+        match ins.call_read(&mut *store, stream, 64)? {
+            Ok(bytes) => {
+                if bytes.is_empty() {
+                    // Non-blocking read may return empty without EOF; try
+                    // again with blocking-read to force one round-trip.
+                    match ins.call_blocking_read(&mut *store, stream, 64)? {
+                        Ok(more) if more.is_empty() => break,
+                        Ok(more) => out.extend_from_slice(&more),
+                        Err(StreamError::Closed) => break,
+                        Err(e) => bail!("blocking-read: {:?}", e),
+                    }
+                } else {
+                    out.extend_from_slice(&bytes);
+                }
+            }
+            Err(StreamError::Closed) => break,
+            Err(e) => bail!("read: {:?}", e),
+        }
+    }
+    Ok(out)
+}
+
+fn scenario_stream_read_base_only(
+    bindings: &Overlay,
+    store: &mut Store<HostState>,
+) -> Result<()> {
+    let r = root(bindings, store)?;
+    let d = bindings.wasi_filesystem_types().descriptor();
+    // Use `data/two` — untouched by earlier scenarios so we can assert
+    // exact bytes regardless of suite order.
+    let fh = d
+        .call_open_at(
+            &mut *store,
+            r,
+            PathFlags::empty(),
+            "data/two",
+            OpenFlags::empty(),
+            DescriptorFlags::READ,
+        )?
+        .map_err(|e| anyhow!("open-at: {:?}", e))?;
+    let stream = d
+        .call_read_via_stream(&mut *store, fh, 0)?
+        .map_err(|e| anyhow!("read-via-stream: {:?}", e))?;
+    let bytes = drain_input(bindings, store, stream)?;
+    if bytes != b"two" {
+        bail!(
+            "expected `two`, got {:?}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+    Ok(())
+}
+
+fn scenario_stream_write_creates_in_overlay(
+    bindings: &Overlay,
+    store: &mut Store<HostState>,
+) -> Result<()> {
+    let r = root(bindings, store)?;
+    let d = bindings.wasi_filesystem_types().descriptor();
+    let fh = d
+        .call_open_at(
+            &mut *store,
+            r,
+            PathFlags::empty(),
+            "new-stream-file",
+            OpenFlags::CREATE,
+            DescriptorFlags::WRITE,
+        )?
+        .map_err(|e| anyhow!("open-at CREATE: {:?}", e))?;
+    let stream = d
+        .call_write_via_stream(&mut *store, fh, 0)?
+        .map_err(|e| anyhow!("write-via-stream: {:?}", e))?;
+    let outs = bindings.wasi_io_streams().output_stream();
+    // A single check-write + write is enough — the overlay stream
+    // returns a permit >= our payload.
+    let permit = outs
+        .call_check_write(&mut *store, stream)?
+        .map_err(|e| anyhow!("check-write: {:?}", e))?;
+    if permit < b"stream-bytes".len() as u64 {
+        bail!("permit too small: {permit}");
+    }
+    outs.call_write(&mut *store, stream, b"stream-bytes")?
+        .map_err(|e| anyhow!("write: {:?}", e))?;
+    outs.call_blocking_flush(&mut *store, stream)?
+        .map_err(|e| anyhow!("flush: {:?}", e))?;
+
+    let overlay_bytes = store
+        .data()
+        .overlay
+        .lock()
+        .unwrap()
+        .files
+        .get("new-stream-file")
+        .cloned();
+    if overlay_bytes.as_deref() != Some(b"stream-bytes".as_slice()) {
+        bail!("overlay didn't get the stream write: got {:?}", overlay_bytes);
+    }
+    let base_has = store
+        .data()
+        .base
+        .lock()
+        .unwrap()
+        .files
+        .contains_key("new-stream-file");
+    if base_has {
+        bail!("stream write leaked into base");
+    }
+    Ok(())
+}
+
+fn scenario_stream_append_extends_base_file(
+    bindings: &Overlay,
+    store: &mut Store<HostState>,
+) -> Result<()> {
+    let r = root(bindings, store)?;
+    let d = bindings.wasi_filesystem_types().descriptor();
+    // `append-src` starts as base-only "seed". Append "!!" via stream
+    // — the stream must position at end-of-file and copy-up on write.
+    let fh = d
+        .call_open_at(
+            &mut *store,
+            r,
+            PathFlags::empty(),
+            "append-src",
+            OpenFlags::empty(),
+            DescriptorFlags::READ | DescriptorFlags::WRITE,
+        )?
+        .map_err(|e| anyhow!("open-at RW: {:?}", e))?;
+    let stream = d
+        .call_append_via_stream(&mut *store, fh)?
+        .map_err(|e| anyhow!("append-via-stream: {:?}", e))?;
+    let outs = bindings.wasi_io_streams().output_stream();
+    outs.call_blocking_write_and_flush(&mut *store, stream, b"!!")?
+        .map_err(|e| anyhow!("write+flush: {:?}", e))?;
+
+    let overlay_bytes = store
+        .data()
+        .overlay
+        .lock()
+        .unwrap()
+        .files
+        .get("append-src")
+        .cloned();
+    let got = overlay_bytes
+        .ok_or_else(|| anyhow!("append didn't trigger copy-up into overlay"))?;
+    if got != b"seed!!" {
+        bail!(
+            "append mismatch: got {:?}",
+            String::from_utf8_lossy(&got)
+        );
+    }
+    // Base must remain pristine.
+    let base_src = store
+        .data()
+        .base
+        .lock()
+        .unwrap()
+        .files
+        .get("append-src")
+        .cloned();
+    if base_src.as_deref() != Some(b"seed".as_slice()) {
+        bail!("base was modified by append: {:?}", base_src);
+    }
+    Ok(())
+}
+
+fn scenario_stream_read_eof(bindings: &Overlay, store: &mut Store<HostState>) -> Result<()> {
+    let r = root(bindings, store)?;
+    let d = bindings.wasi_filesystem_types().descriptor();
+    // `data/two` is a small (3-byte) untouched base file — no other
+    // scenario writes it, so its size is stable.
+    let fh = d
+        .call_open_at(
+            &mut *store,
+            r,
+            PathFlags::empty(),
+            "data/two",
+            OpenFlags::empty(),
+            DescriptorFlags::READ,
+        )?
+        .map_err(|e| anyhow!("open-at: {:?}", e))?;
+    // Start the stream past end-of-file. The very first `read` must
+    // report `Closed` — our stream signals EOF via `Closed` (matches
+    // zerofs-wasm's contract).
+    let stream = d
+        .call_read_via_stream(&mut *store, fh, 100)?
+        .map_err(|e| anyhow!("read-via-stream: {:?}", e))?;
+    let ins = bindings.wasi_io_streams().input_stream();
+    match ins.call_read(&mut *store, stream, 32)? {
+        Err(StreamError::Closed) => Ok(()),
+        Ok(bytes) if bytes.is_empty() => {
+            // Some implementations return empty first, then closed on
+            // the next call — accept either shape.
+            match ins.call_read(&mut *store, stream, 32)? {
+                Err(StreamError::Closed) => Ok(()),
+                other => bail!("expected Closed on second read, got {:?}", other),
+            }
+        }
+        other => bail!("expected Closed at EOF, got {:?}", other),
+    }
 }
