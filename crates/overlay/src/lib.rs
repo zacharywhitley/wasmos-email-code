@@ -13,13 +13,17 @@
 //!
 //! ## Status
 //!
-//! Skeleton. Every exported method exists and satisfies the bindgen
-//! contract, but non-trivial paths return `error-code::unsupported`.
-//! Follow-up commits fill in whiteouts, copy-up, and the merged
-//! readdir.
+//! Essentials implemented: `stat`, `stat-at`, `open-at`, `read`,
+//! `write`, `read-directory` (merged, whiteout-aware),
+//! `create-directory-at`, `unlink-file-at` (with whiteout),
+//! `remove-directory-at`, `sync`, `get-type`. Streams and the more
+//! exotic descriptor methods (`link-at`, `symlink-at`, `set-times`,
+//! `metadata-hash`) return `unsupported` for now.
 
 #[allow(warnings)]
 mod bindings;
+mod backing;
+mod path;
 
 use std::cell::RefCell;
 
@@ -28,6 +32,7 @@ use bindings::exports::wasi::filesystem::types as wt;
 use bindings::exports::wasi::io::error as we;
 use bindings::exports::wasi::io::poll as wpoll;
 use bindings::exports::wasi::io::streams as ws;
+use bindings::overlay_fs::backing::types as bt;
 
 /// The component's top-level `Guest` marker. Every exported interface
 /// gets a `Guest` impl that binds its resource associated types to
@@ -39,10 +44,7 @@ pub struct Component;
 // -----------------------------------------------------------------------------
 
 impl wp::Guest for Component {
-    /// Return the union view as a single preopen at path `/`. The
-    /// consumer sees one directory descriptor; every operation
-    /// through it consults both backings and resolves per union-
-    /// mount rules.
+    /// Return the union view as a single preopen at path `/`.
     fn get_directories() -> Vec<(wt::Descriptor, String)> {
         let root = OverlayDescriptor::new_root();
         vec![(wt::Descriptor::new(root), "/".to_string())]
@@ -57,18 +59,16 @@ impl wt::Guest for Component {
     type Descriptor = OverlayDescriptor;
     type DirectoryEntryStream = OverlayDirStream;
 
-    /// Downcast a `wasi:io` error to a filesystem `error-code` when
-    /// it originated in this component. Streams we return carry an
-    /// `OverlayError` payload; anything else returns `None` and the
-    /// consumer treats it as opaque.
     fn filesystem_error_code(err: wt::ErrorBorrow<'_>) -> Option<wt::ErrorCode> {
         err.get::<OverlayError>().code
     }
 }
 
 /// A descriptor in the merged view. The path is normalized (no
-/// leading `/`, no `.` or `..`) and refers to a location in the
-/// union — resolution happens per operation.
+/// leading `/`, no `.` or `..`) relative to the root preopen and
+/// refers to a location in the union — resolution happens per
+/// operation. Descriptors are just paths + a kind hint; there's no
+/// per-descriptor mutable state.
 pub struct OverlayDescriptor {
     /// Path relative to the merged root. Empty string is the root
     /// directory itself.
@@ -78,15 +78,13 @@ pub struct OverlayDescriptor {
     kind: DescriptorKind,
 }
 
-/// Kind flag captured at open time. Not an authoritative source —
-/// the backing is — but useful for quick early-reject.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DescriptorKind {
     Directory,
     File,
-    /// Kind not yet known — `stat` will resolve. Applied to the
-    /// root preopen and to `open-at` calls before we've probed the
-    /// backing.
+    /// Kind not yet known — `stat` will resolve. Applied by open
+    /// paths where we haven't probed yet.
+    #[allow(dead_code)]
     Unknown,
 }
 
@@ -95,6 +93,19 @@ impl OverlayDescriptor {
         OverlayDescriptor {
             path: String::new(),
             kind: DescriptorKind::Directory,
+        }
+    }
+
+    /// Resolve `sub` against this descriptor's path, returning the
+    /// normalized union-view path.
+    fn resolve(&self, sub: &str) -> Result<String, wt::ErrorCode> {
+        let n = path::normalize(sub)?;
+        if self.path.is_empty() {
+            Ok(n)
+        } else if n.is_empty() {
+            Ok(self.path.clone())
+        } else {
+            Ok(path::join(&self.path, &n))
         }
     }
 }
@@ -118,11 +129,12 @@ impl wt::GuestDescriptor for OverlayDescriptor {
         _length: wt::Filesize,
         _advice: wt::Advice,
     ) -> Result<(), wt::ErrorCode> {
+        // Advisory — safe to ignore.
         Ok(())
     }
 
     fn sync_data(&self) -> Result<(), wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+        backing::sync_all().map_err(map_backing_err)
     }
 
     fn get_flags(&self) -> Result<wt::DescriptorFlags, wt::ErrorCode> {
@@ -130,11 +142,16 @@ impl wt::GuestDescriptor for OverlayDescriptor {
     }
 
     fn get_type(&self) -> Result<wt::DescriptorType, wt::ErrorCode> {
-        Ok(match self.kind {
-            DescriptorKind::Directory => wt::DescriptorType::Directory,
-            DescriptorKind::File => wt::DescriptorType::RegularFile,
-            DescriptorKind::Unknown => wt::DescriptorType::Unknown,
-        })
+        // Trust the kind captured at open time when we have it;
+        // otherwise resolve.
+        match self.kind {
+            DescriptorKind::Directory => Ok(wt::DescriptorType::Directory),
+            DescriptorKind::File => Ok(wt::DescriptorType::RegularFile),
+            DescriptorKind::Unknown => {
+                let r = backing::resolve(&self.path);
+                Ok(kind_to_wt(r.stat.map(|s| s.kind)))
+            }
+        }
     }
 
     fn set_size(&self, _size: wt::Filesize) -> Result<(), wt::ErrorCode> {
@@ -151,38 +168,86 @@ impl wt::GuestDescriptor for OverlayDescriptor {
 
     fn read(
         &self,
-        _length: wt::Filesize,
-        _offset: wt::Filesize,
+        length: wt::Filesize,
+        offset: wt::Filesize,
     ) -> Result<(Vec<u8>, bool), wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+        if self.kind == DescriptorKind::Directory {
+            return Err(wt::ErrorCode::IsDirectory);
+        }
+        let len = length.min(u32::MAX as u64) as u32;
+        let data = backing::read_at(&self.path, offset, len).map_err(map_backing_err)?;
+        let eof = (data.len() as u32) < len;
+        Ok((data, eof))
     }
 
-    fn write(&self, _buffer: Vec<u8>, _offset: wt::Filesize) -> Result<wt::Filesize, wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+    fn write(&self, buffer: Vec<u8>, offset: wt::Filesize) -> Result<wt::Filesize, wt::ErrorCode> {
+        if self.kind == DescriptorKind::Directory {
+            return Err(wt::ErrorCode::IsDirectory);
+        }
+        // A single backing write may be short; loop until every
+        // byte is committed. Overlay backings are usually not
+        // partial, but the wire contract allows it.
+        let mut written: u32 = 0;
+        while (written as usize) < buffer.len() {
+            let n = backing::write_at(
+                &self.path,
+                offset + written as u64,
+                &buffer[written as usize..],
+            )
+            .map_err(map_backing_err)?;
+            if n == 0 {
+                break;
+            }
+            written += n;
+        }
+        Ok(written as u64)
     }
 
     fn read_directory(&self) -> Result<wt::DirectoryEntryStream, wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+        if self.kind == DescriptorKind::File {
+            return Err(wt::ErrorCode::NotDirectory);
+        }
+        let raw = backing::merged_list_dir(&self.path).map_err(map_backing_err)?;
+        let entries: Vec<wt::DirectoryEntry> = raw
+            .into_iter()
+            .map(|e| wt::DirectoryEntry {
+                type_: kind_to_wt(Some(e.kind)),
+                name: e.name,
+            })
+            .collect();
+        Ok(wt::DirectoryEntryStream::new(OverlayDirStream {
+            entries: RefCell::new(entries),
+        }))
     }
 
     fn sync(&self) -> Result<(), wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+        backing::sync_all().map_err(map_backing_err)
     }
 
-    fn create_directory_at(&self, _path: String) -> Result<(), wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+    fn create_directory_at(&self, path_arg: String) -> Result<(), wt::ErrorCode> {
+        let path = self.resolve(&path_arg)?;
+        backing::create_dir_merged(&path).map_err(map_backing_err)
     }
 
     fn stat(&self) -> Result<wt::DescriptorStat, wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+        let r = backing::resolve(&self.path);
+        if r.whited_out || r.location == backing::Location::Missing {
+            return Err(wt::ErrorCode::NoEntry);
+        }
+        Ok(stat_to_wt(&r.stat.expect("resolve invariant: some")))
     }
 
     fn stat_at(
         &self,
         _path_flags: wt::PathFlags,
-        _path: String,
+        path_arg: String,
     ) -> Result<wt::DescriptorStat, wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+        let path = self.resolve(&path_arg)?;
+        let r = backing::resolve(&path);
+        if r.whited_out || r.location == backing::Location::Missing {
+            return Err(wt::ErrorCode::NoEntry);
+        }
+        Ok(stat_to_wt(&r.stat.expect("resolve invariant: some")))
     }
 
     fn set_times_at(
@@ -208,19 +273,68 @@ impl wt::GuestDescriptor for OverlayDescriptor {
     fn open_at(
         &self,
         _path_flags: wt::PathFlags,
-        _path: String,
-        _open_flags: wt::OpenFlags,
+        path_arg: String,
+        open_flags: wt::OpenFlags,
         _flags: wt::DescriptorFlags,
     ) -> Result<wt::Descriptor, wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+        let path = self.resolve(&path_arg)?;
+        let r = backing::resolve(&path);
+
+        // Handle create / exclusive combinations up front.
+        let exists = !r.whited_out && r.location != backing::Location::Missing;
+        if exists && open_flags.contains(wt::OpenFlags::EXCLUSIVE) {
+            return Err(wt::ErrorCode::Exist);
+        }
+        if !exists && !open_flags.contains(wt::OpenFlags::CREATE) {
+            return Err(wt::ErrorCode::NoEntry);
+        }
+
+        // If we're creating, decide file vs directory.
+        if !exists {
+            if open_flags.contains(wt::OpenFlags::DIRECTORY) {
+                backing::create_dir_merged(&path).map_err(map_backing_err)?;
+            } else {
+                // Zero-byte create by writing an empty buffer —
+                // this also lifts any whiteout that was here.
+                backing::write_at(&path, 0, &[]).map_err(map_backing_err)?;
+            }
+        } else if open_flags.contains(wt::OpenFlags::TRUNCATE) {
+            // Truncate = copy-up + set-size(0). We don't have
+            // set-size on the backing yet; instead, unlink +
+            // rewrite empty. Loses the file's metadata but is
+            // correct for the "erase and start over" case that
+            // TRUNCATE names.
+            let _ = backing::unlink_merged(&path);
+            backing::write_at(&path, 0, &[]).map_err(map_backing_err)?;
+        }
+
+        // Fresh probe to lock in the kind.
+        let final_kind = match backing::resolve(&path).stat {
+            Some(s) => match s.kind {
+                bt::EntryKind::Directory => DescriptorKind::Directory,
+                bt::EntryKind::RegularFile => DescriptorKind::File,
+                _ => DescriptorKind::Unknown,
+            },
+            None => return Err(wt::ErrorCode::NoEntry),
+        };
+        // DIRECTORY was requested but we opened a file — reject.
+        if open_flags.contains(wt::OpenFlags::DIRECTORY) && final_kind != DescriptorKind::Directory
+        {
+            return Err(wt::ErrorCode::NotDirectory);
+        }
+        Ok(wt::Descriptor::new(OverlayDescriptor {
+            path,
+            kind: final_kind,
+        }))
     }
 
     fn readlink_at(&self, _path: String) -> Result<String, wt::ErrorCode> {
         Err(wt::ErrorCode::Unsupported)
     }
 
-    fn remove_directory_at(&self, _path: String) -> Result<(), wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+    fn remove_directory_at(&self, path_arg: String) -> Result<(), wt::ErrorCode> {
+        let path = self.resolve(&path_arg)?;
+        backing::remove_dir_merged(&path).map_err(map_backing_err)
     }
 
     fn rename_at(
@@ -236,12 +350,12 @@ impl wt::GuestDescriptor for OverlayDescriptor {
         Err(wt::ErrorCode::Unsupported)
     }
 
-    fn unlink_file_at(&self, _path: String) -> Result<(), wt::ErrorCode> {
-        Err(wt::ErrorCode::Unsupported)
+    fn unlink_file_at(&self, path_arg: String) -> Result<(), wt::ErrorCode> {
+        let path = self.resolve(&path_arg)?;
+        backing::unlink_merged(&path).map_err(map_backing_err)
     }
 
     fn is_same_object(&self, other: wt::DescriptorBorrow<'_>) -> bool {
-        // Two descriptors point at the same union-view path.
         self.path == other.get::<OverlayDescriptor>().path
     }
 
@@ -258,9 +372,8 @@ impl wt::GuestDescriptor for OverlayDescriptor {
     }
 }
 
-/// A snapshot of a directory's merged entries, consumed one at a
-/// time by the guest. Real filling of this comes in the readdir
-/// implementation commit.
+/// A snapshot of a directory's merged entries, drained one entry
+/// per `read-directory-entry` call.
 pub struct OverlayDirStream {
     entries: RefCell<Vec<wt::DirectoryEntry>>,
 }
@@ -273,21 +386,16 @@ impl wt::GuestDirectoryEntryStream for OverlayDirStream {
 }
 
 // -----------------------------------------------------------------------------
-// wasi:io/error
+// wasi:io/{error, poll, streams} — stubbed. Descriptor stream methods
+// currently return Unsupported so we never actually construct streams.
 // -----------------------------------------------------------------------------
 
 impl we::Guest for Component {
     type Error = OverlayError;
 }
 
-/// Error resource returned through `wasi:io/streams`. Carries an
-/// optional filesystem `error-code` so `wasi:filesystem.
-/// filesystem-error-code` can downcast a stream error back to its
-/// originating cause.
 pub struct OverlayError {
-    /// Human-readable diagnostic. Not machine-parseable.
     message: String,
-    /// Original error-code, if this came from a filesystem call.
     code: Option<wt::ErrorCode>,
 }
 
@@ -297,110 +405,78 @@ impl we::GuestError for OverlayError {
     }
 }
 
-// -----------------------------------------------------------------------------
-// wasi:io/poll
-// -----------------------------------------------------------------------------
-
 impl wpoll::Guest for Component {
     type Pollable = OverlayPollable;
 
-    /// Every stream we return is synchronous — `subscribe` returns
-    /// an always-ready pollable. `poll` immediately reports every
-    /// input as ready.
     fn poll(in_: Vec<wpoll::PollableBorrow<'_>>) -> Vec<u32> {
         (0..in_.len() as u32).collect()
     }
 }
 
-/// A pollable that's always ready. Every stream this component
-/// returns is synchronous, so the pollable never has anything
-/// interesting to say.
 pub struct OverlayPollable;
 
 impl wpoll::GuestPollable for OverlayPollable {
     fn ready(&self) -> bool {
         true
     }
-
-    fn block(&self) {
-        // Always ready — nothing to wait for.
-    }
+    fn block(&self) {}
 }
-
-// -----------------------------------------------------------------------------
-// wasi:io/streams
-// -----------------------------------------------------------------------------
 
 impl ws::Guest for Component {
     type InputStream = OverlayInputStream;
     type OutputStream = OverlayOutputStream;
 }
 
-/// Stub — no descriptor path currently returns one.
 pub struct OverlayInputStream;
 
 impl ws::GuestInputStream for OverlayInputStream {
     fn read(&self, _len: u64) -> Result<Vec<u8>, ws::StreamError> {
         Err(ws::StreamError::Closed)
     }
-
     fn blocking_read(&self, _len: u64) -> Result<Vec<u8>, ws::StreamError> {
         Err(ws::StreamError::Closed)
     }
-
     fn skip(&self, _len: u64) -> Result<u64, ws::StreamError> {
         Err(ws::StreamError::Closed)
     }
-
     fn blocking_skip(&self, _len: u64) -> Result<u64, ws::StreamError> {
         Err(ws::StreamError::Closed)
     }
-
     fn subscribe(&self) -> wpoll::Pollable {
         wpoll::Pollable::new(OverlayPollable)
     }
 }
 
-/// Stub — no descriptor path currently returns one.
 pub struct OverlayOutputStream;
 
 impl ws::GuestOutputStream for OverlayOutputStream {
     fn check_write(&self) -> Result<u64, ws::StreamError> {
         Err(ws::StreamError::Closed)
     }
-
     fn write(&self, _contents: Vec<u8>) -> Result<(), ws::StreamError> {
         Err(ws::StreamError::Closed)
     }
-
     fn blocking_write_and_flush(&self, _contents: Vec<u8>) -> Result<(), ws::StreamError> {
         Err(ws::StreamError::Closed)
     }
-
     fn flush(&self) -> Result<(), ws::StreamError> {
         Err(ws::StreamError::Closed)
     }
-
     fn blocking_flush(&self) -> Result<(), ws::StreamError> {
         Err(ws::StreamError::Closed)
     }
-
     fn subscribe(&self) -> wpoll::Pollable {
         wpoll::Pollable::new(OverlayPollable)
     }
-
     fn write_zeroes(&self, _len: u64) -> Result<(), ws::StreamError> {
         Err(ws::StreamError::Closed)
     }
-
     fn blocking_write_zeroes_and_flush(&self, _len: u64) -> Result<(), ws::StreamError> {
         Err(ws::StreamError::Closed)
     }
-
     fn splice(&self, _src: ws::InputStreamBorrow<'_>, _len: u64) -> Result<u64, ws::StreamError> {
         Err(ws::StreamError::Closed)
     }
-
     fn blocking_splice(
         &self,
         _src: ws::InputStreamBorrow<'_>,
@@ -410,6 +486,50 @@ impl ws::GuestOutputStream for OverlayOutputStream {
     }
 }
 
-// Cargo-component generates the `bindings::export!` macro invocation
-// that ties the top-level `Component` to every export impl above.
+// -----------------------------------------------------------------------------
+// backing ↔ wasi type conversions
+// -----------------------------------------------------------------------------
+
+fn kind_to_wt(k: Option<bt::EntryKind>) -> wt::DescriptorType {
+    match k {
+        Some(bt::EntryKind::RegularFile) => wt::DescriptorType::RegularFile,
+        Some(bt::EntryKind::Directory) => wt::DescriptorType::Directory,
+        Some(bt::EntryKind::SymbolicLink) => wt::DescriptorType::SymbolicLink,
+        Some(bt::EntryKind::Unknown) | None => wt::DescriptorType::Unknown,
+    }
+}
+
+fn stat_to_wt(s: &bt::EntryStat) -> wt::DescriptorStat {
+    // Absent-metadata timestamps come out as `None` — WASI's
+    // `option<datetime>` distinguishes "not tracked" from "zero".
+    let mtime = if s.mtime_ns == 0 {
+        None
+    } else {
+        Some(wt::Datetime {
+            seconds: s.mtime_ns / 1_000_000_000,
+            nanoseconds: (s.mtime_ns % 1_000_000_000) as u32,
+        })
+    };
+    wt::DescriptorStat {
+        type_: kind_to_wt(Some(s.kind)),
+        // Backing doesn't track hard-link count today.
+        link_count: 1,
+        size: s.size,
+        data_access_timestamp: mtime,
+        data_modification_timestamp: mtime,
+        status_change_timestamp: mtime,
+    }
+}
+
+fn map_backing_err(e: bt::Error) -> wt::ErrorCode {
+    match e {
+        bt::Error::NotFound => wt::ErrorCode::NoEntry,
+        bt::Error::AccessDenied => wt::ErrorCode::Access,
+        bt::Error::IsADirectory => wt::ErrorCode::IsDirectory,
+        bt::Error::NotADirectory => wt::ErrorCode::NotDirectory,
+        bt::Error::AlreadyExists => wt::ErrorCode::Exist,
+        bt::Error::Other(_) => wt::ErrorCode::Io,
+    }
+}
+
 bindings::export!(Component with_types_in bindings);
