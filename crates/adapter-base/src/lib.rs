@@ -6,9 +6,15 @@
 //!
 //! Read-only surface: `stat`, `read`, `list-dir`, `sync`. See the
 //! sibling `adapter-overlay` crate for the writable variant.
+//!
+//! A small path→descriptor cache (see `cache.rs`) sits between the
+//! backing calls and wasi:filesystem so that repeated `read` calls on
+//! the same path — the overlay's chunked copy-up hits this hard —
+//! don't churn a fresh `open_at` per chunk.
 
 #[allow(warnings)]
 mod bindings;
+mod cache;
 
 use std::cell::OnceCell;
 
@@ -16,6 +22,8 @@ use bindings::exports::overlay_fs::backing::base_store::Guest;
 use bindings::overlay_fs::backing::types as bt;
 use bindings::wasi::filesystem::preopens as wp;
 use bindings::wasi::filesystem::types as wt;
+
+use cache::DescriptorCache;
 
 // Cached root descriptor. Owned for the lifetime of the component
 // instance — WASI descriptors are resources; dropping this would
@@ -26,6 +34,13 @@ use bindings::wasi::filesystem::types as wt;
 // lazily on first use.
 thread_local! {
     static ROOT: OnceCell<wt::Descriptor> = const { OnceCell::new() };
+
+    // File-descriptor cache. Capacity 32 is small enough that a wide
+    // directory walk can't pin a huge working set open, and large
+    // enough to absorb the "same-path chunked read" pattern the
+    // copy-up loop generates. Lives beside ROOT so both share the
+    // component instance's lifetime.
+    static FD_CACHE: DescriptorCache<wt::Descriptor> = DescriptorCache::new(32);
 }
 
 fn with_root<R>(f: impl FnOnce(&wt::Descriptor) -> R) -> R {
@@ -41,6 +56,33 @@ fn with_root<R>(f: impl FnOnce(&wt::Descriptor) -> R) -> R {
                 .0
         });
         f(root)
+    })
+}
+
+/// Look up (or open) a cached file descriptor at `path` and hand it
+/// to `use_it`. Opens read-only — this crate is the read-only side.
+fn with_cached_file<R>(
+    path: &str,
+    use_it: impl FnOnce(&wt::Descriptor) -> Result<R, wt::ErrorCode>,
+) -> Result<R, bt::Error> {
+    with_root(|root| {
+        FD_CACHE.with(|cache| {
+            cache
+                .with(
+                    path,
+                    || {
+                        root.open_at(
+                            wt::PathFlags::empty(),
+                            path,
+                            wt::OpenFlags::empty(),
+                            wt::DescriptorFlags::READ,
+                        )
+                    },
+                    use_it,
+                )
+                .map_err(map_err)?
+                .map_err(map_err)
+        })
     })
 }
 
@@ -85,6 +127,8 @@ struct Component;
 
 impl Guest for Component {
     fn stat(path: String) -> Result<bt::EntryStat, bt::Error> {
+        // `stat_at` doesn't require an open descriptor — cheaper than
+        // routing through the cache. Left uncached deliberately.
         with_root(|root| {
             let s = root
                 .stat_at(wt::PathFlags::empty(), &path)
@@ -98,28 +142,22 @@ impl Guest for Component {
     }
 
     fn read(path: String, offset: u64, len: u32) -> Result<Vec<u8>, bt::Error> {
-        with_root(|root| {
-            // Open read-only, then chunked read. wasi:filesystem's
-            // descriptor.read returns (bytes, eof) — we ignore eof
-            // because the caller can compare bytes.len() vs len.
-            let fh = root
-                .open_at(
-                    wt::PathFlags::empty(),
-                    &path,
-                    wt::OpenFlags::empty(),
-                    wt::DescriptorFlags::READ,
-                )
-                .map_err(map_err)?;
-            let (data, _eof) = fh.read(len as u64, offset).map_err(map_err)?;
-            // fh drops here → wasi:filesystem closes the underlying
-            // handle. Every backing.read spawns a fresh open — cheap
-            // for a first pass; a future optimization can cache
-            // recent opens.
+        // Chunked-read hot path: the cache turns N chunk reads on the
+        // same path into 1 open + N reads instead of N opens + N
+        // reads + N closes. `_eof` is intentionally ignored — callers
+        // compare bytes.len() vs `len`.
+        with_cached_file(&path, |fh| {
+            let (data, _eof) = fh.read(len as u64, offset)?;
             Ok(data)
         })
     }
 
     fn list_dir(path: String) -> Result<Vec<bt::DirEntry>, bt::Error> {
+        // Directory descriptors are deliberately NOT cached. The
+        // `read-directory` stream fully drains at read time; holding
+        // the parent descriptor open past that buys nothing and
+        // would need separate cache-key semantics from file
+        // descriptors (different flags, different lifecycle).
         with_root(|root| {
             let dir = if path.is_empty() {
                 None
