@@ -453,3 +453,111 @@ pub fn sync_all() -> Result<(), bt::Error> {
     bs::sync()?;
     Ok(())
 }
+
+/// Adjust the size of `path` through the merged view. Copies up
+/// from base first so the mutation lands in the overlay and the
+/// base copy is never touched. Whiteout at this path counts as
+/// "not there" — callers who want to create must go through the
+/// write / open-create paths.
+pub fn truncate_merged(path: &str, size: u64) -> Result<(), bt::Error> {
+    let resolved = resolve(path);
+    if resolved.whited_out {
+        return Err(bt::Error::NotFound);
+    }
+    match resolved.location {
+        Location::Missing => Err(bt::Error::NotFound),
+        Location::Base => {
+            copy_up(path)?;
+            os::truncate(path, size)
+        }
+        Location::Overlay => os::truncate(path, size),
+    }
+}
+
+/// Rename `source` to `dest` within the merged view.
+///
+/// The mutation must land in the overlay. Three cases:
+///   - Source already in overlay → straight `os::rename`; if the
+///     base also had `source`, drop a whiteout in the old location
+///     so the base entry doesn't leak back through fall-through.
+///   - Source only in base → copy the bytes directly to `dest` in
+///     the overlay (one write, right destination) then whiteout the
+///     base entry at `source`.
+///   - Source missing / whited-out → `not-found`.
+///
+/// `dest` must not currently exist in the merged view — we reject
+/// with `already-exists` rather than silently replace. POSIX `rename`
+/// replaces; we're stricter until copy-up-and-replace has an owner.
+pub fn rename_merged(source: &str, dest: &str) -> Result<(), bt::Error> {
+    let src = resolve(source);
+    if src.whited_out || src.location == Location::Missing {
+        return Err(bt::Error::NotFound);
+    }
+    let dst = resolve(dest);
+    if !dst.whited_out && dst.location != Location::Missing {
+        return Err(bt::Error::AlreadyExists);
+    }
+    if let Some((parent, _)) = split_leaf(dest) {
+        if !parent.is_empty() {
+            copy_up_dir(parent)?;
+        }
+    }
+    match src.location {
+        Location::Overlay => {
+            os::rename(source, dest)?;
+            if bs::stat(source).is_ok() {
+                write_whiteout(source)?;
+            }
+            Ok(())
+        }
+        Location::Base => {
+            copy_bytes_to(source, dest)?;
+            write_whiteout(source)
+        }
+        Location::Missing => unreachable!("guarded above"),
+    }
+}
+
+/// Copy the file at `source` (base or overlay) straight into `dest`
+/// in the overlay. Used by `rename_merged`'s base-source path to
+/// skip an extra round-trip that would otherwise copy-up `source`
+/// in place and then rename it.
+fn copy_bytes_to(source: &str, dest: &str) -> Result<(), bt::Error> {
+    if let Some((parent, _)) = split_leaf(dest) {
+        if !parent.is_empty() {
+            copy_up_dir(parent)?;
+        }
+    }
+    let stat = bs::stat(source).or_else(|_| os::stat(source))?;
+    match stat.kind {
+        bt::EntryKind::RegularFile => {
+            const CHUNK: u32 = 64 * 1024;
+            let mut offset: u64 = 0;
+            loop {
+                let chunk = bs::read(source, offset, CHUNK)
+                    .or_else(|_| os::read(source, offset, CHUNK))?;
+                let n = chunk.len();
+                if n == 0 {
+                    break;
+                }
+                let mut written = 0u32;
+                while (written as usize) < n {
+                    written += os::write(
+                        dest,
+                        offset + written as u64,
+                        &chunk[written as usize..],
+                    )?;
+                }
+                offset += n as u64;
+                if (n as u32) < CHUNK {
+                    break;
+                }
+            }
+            Ok(())
+        }
+        bt::EntryKind::Directory => copy_up_dir(dest),
+        bt::EntryKind::SymbolicLink | bt::EntryKind::Unknown => Err(bt::Error::Other(
+            "rename of non-regular file not supported".to_string(),
+        )),
+    }
+}

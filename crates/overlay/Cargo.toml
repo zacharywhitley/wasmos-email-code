@@ -11,6 +11,12 @@ crate-type = ["cdylib"]
 
 [dependencies]
 wit-bindgen-rt.workspace = true
+# Pure-Rust hasher used by `metadata-hash` / `metadata-hash-at`.
+# `pure` forces the software implementation — SIMD intrinsics don't
+# exist on wasm32-wasip1 anyway, but the feature keeps auto-detection
+# out of the build. Matches the digest algorithm used elsewhere in
+# the tegmentum stack for cross-component compatibility.
+blake3 = { version = "1", default-features = false, features = ["pure"] }
 
 [package.metadata.component]
 package = "overlay-fs:overlay"

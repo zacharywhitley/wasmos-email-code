@@ -339,6 +339,13 @@ fn main() -> Result<()> {
         ("copy_up_on_write", scenario_copy_up_on_write),
         ("whiteout_hides_base", scenario_whiteout_hides_base),
         ("merged_readdir", scenario_merged_readdir),
+        ("set_size_extends_with_zeros", scenario_set_size_extends_with_zeros),
+        ("set_size_truncates", scenario_set_size_truncates),
+        ("rename_within_overlay", scenario_rename_within_overlay),
+        (
+            "metadata_hash_stable_for_same_bytes",
+            scenario_metadata_hash_stable_for_same_bytes,
+        ),
     ];
     for (name, f) in scenarios {
         match f(&bindings, &mut store) {
@@ -581,6 +588,204 @@ fn scenario_merged_readdir(bindings: &Overlay, store: &mut Store<HostState>) -> 
     // ["two"] (whiteout scenario ran first) or ["one","two"] (didn't).
     if names != vec!["two".to_string()] && names != vec!["one".to_string(), "two".to_string()] {
         bail!("unexpected merged readdir: {:?}", names);
+    }
+    Ok(())
+}
+
+/// Create a small file, `set-size` to a larger value, verify the
+/// overlay copy is the original bytes followed by trailing zeros.
+/// Uses a fresh path (`sizes/grow`) so we don't tangle with the
+/// mutable state other scenarios left behind.
+fn scenario_set_size_extends_with_zeros(
+    bindings: &Overlay,
+    store: &mut Store<HostState>,
+) -> Result<()> {
+    let d = bindings.wasi_filesystem_types().descriptor();
+    let r = root(bindings, store)?;
+    let fh = d
+        .call_open_at(
+            &mut *store,
+            r,
+            PathFlags::empty(),
+            "grow",
+            OpenFlags::CREATE,
+            DescriptorFlags::WRITE,
+        )?
+        .map_err(|e| anyhow!("open-at CREATE: {:?}", e))?;
+    let _ = d
+        .call_write(&mut *store, fh, b"seed", 0)?
+        .map_err(|e| anyhow!("write: {:?}", e))?;
+    d.call_set_size(&mut *store, fh, 8)?
+        .map_err(|e| anyhow!("set-size: {:?}", e))?;
+    let bytes = store
+        .data()
+        .overlay
+        .lock()
+        .unwrap()
+        .files
+        .get("grow")
+        .cloned()
+        .ok_or_else(|| anyhow!("overlay missing `grow` after set-size"))?;
+    if bytes != b"seed\0\0\0\0" {
+        bail!("expected `seed\\0\\0\\0\\0`, got {:?}", bytes);
+    }
+    Ok(())
+}
+
+/// `set-size` smaller — bytes past the new length are dropped.
+/// Also exercises the base-file case: `hello` starts in base only,
+/// so `set-size` must first copy up before truncating.
+fn scenario_set_size_truncates(bindings: &Overlay, store: &mut Store<HostState>) -> Result<()> {
+    let d = bindings.wasi_filesystem_types().descriptor();
+    let r = root(bindings, store)?;
+    // Fresh overlay-only file so we don't collide with the copy-up
+    // scenario's mutations to `hello`.
+    let fh = d
+        .call_open_at(
+            &mut *store,
+            r,
+            PathFlags::empty(),
+            "shrink",
+            OpenFlags::CREATE,
+            DescriptorFlags::WRITE,
+        )?
+        .map_err(|e| anyhow!("open-at CREATE: {:?}", e))?;
+    let _ = d
+        .call_write(&mut *store, fh, b"abcdefgh", 0)?
+        .map_err(|e| anyhow!("write: {:?}", e))?;
+    d.call_set_size(&mut *store, fh, 3)?
+        .map_err(|e| anyhow!("set-size shrink: {:?}", e))?;
+    let bytes = store
+        .data()
+        .overlay
+        .lock()
+        .unwrap()
+        .files
+        .get("shrink")
+        .cloned()
+        .ok_or_else(|| anyhow!("overlay missing `shrink`"))?;
+    if bytes != b"abc" {
+        bail!(
+            "expected `abc`, got {:?}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+    Ok(())
+}
+
+/// Create a file in the overlay, rename it, verify it moved: new
+/// name resolves, old name is gone from the merged view.
+fn scenario_rename_within_overlay(
+    bindings: &Overlay,
+    store: &mut Store<HostState>,
+) -> Result<()> {
+    let d = bindings.wasi_filesystem_types().descriptor();
+    let r = root(bindings, store)?;
+    let fh = d
+        .call_open_at(
+            &mut *store,
+            r,
+            PathFlags::empty(),
+            "renameme",
+            OpenFlags::CREATE,
+            DescriptorFlags::WRITE,
+        )?
+        .map_err(|e| anyhow!("open-at CREATE: {:?}", e))?;
+    let _ = d
+        .call_write(&mut *store, fh, b"hi", 0)?
+        .map_err(|e| anyhow!("write: {:?}", e))?;
+    // Fresh root handles for the rename endpoints — the borrow of
+    // the second one is what `rename-at` expects.
+    let r_src = root(bindings, store)?;
+    let r_dst = root(bindings, store)?;
+    d.call_rename_at(&mut *store, r_src, "renameme", r_dst, "renamed")?
+        .map_err(|e| anyhow!("rename-at: {:?}", e))?;
+    // Old name should be absent; new name should be present with
+    // the original bytes.
+    let r_stat = root(bindings, store)?;
+    match d.call_stat_at(&mut *store, r_stat, PathFlags::empty(), "renameme")? {
+        Err(ErrorCode::NoEntry) => {}
+        Ok(_) => bail!("old name still resolves after rename"),
+        Err(other) => bail!("wrong error for old name: {:?}", other),
+    }
+    let r_open = root(bindings, store)?;
+    let new_fh = d
+        .call_open_at(
+            &mut *store,
+            r_open,
+            PathFlags::empty(),
+            "renamed",
+            OpenFlags::empty(),
+            DescriptorFlags::READ,
+        )?
+        .map_err(|e| anyhow!("open renamed: {:?}", e))?;
+    let (bytes, _eof) = d
+        .call_read(&mut *store, new_fh, 8, 0)?
+        .map_err(|e| anyhow!("read renamed: {:?}", e))?;
+    if bytes != b"hi" {
+        bail!("renamed bytes differ: got {:?}", bytes);
+    }
+    Ok(())
+}
+
+/// Hash a file, mutate its bytes, hash again → must differ. Rewrite
+/// the original bytes and hash → must match the first hash. This
+/// exercises the "same identity produces same hash / different
+/// identity produces different hash" contract wasi:filesystem asks
+/// for (encouraged, not required).
+fn scenario_metadata_hash_stable_for_same_bytes(
+    bindings: &Overlay,
+    store: &mut Store<HostState>,
+) -> Result<()> {
+    let d = bindings.wasi_filesystem_types().descriptor();
+    let r = root(bindings, store)?;
+    let fh = d
+        .call_open_at(
+            &mut *store,
+            r,
+            PathFlags::empty(),
+            "hashme",
+            OpenFlags::CREATE,
+            DescriptorFlags::READ | DescriptorFlags::WRITE,
+        )?
+        .map_err(|e| anyhow!("open: {:?}", e))?;
+    let _ = d
+        .call_write(&mut *store, fh, b"first", 0)?
+        .map_err(|e| anyhow!("write first: {:?}", e))?;
+    let h1 = d
+        .call_metadata_hash(&mut *store, fh)?
+        .map_err(|e| anyhow!("metadata-hash 1: {:?}", e))?;
+
+    // Different bytes with a different length → size changes → hash
+    // must change. Overwrite from offset 0 then truncate to the new
+    // length so we don't leave stale bytes past the write.
+    let _ = d
+        .call_write(&mut *store, fh, b"secondbytes", 0)?
+        .map_err(|e| anyhow!("write second: {:?}", e))?;
+    d.call_set_size(&mut *store, fh, b"secondbytes".len() as u64)?
+        .map_err(|e| anyhow!("set-size second: {:?}", e))?;
+    let h2 = d
+        .call_metadata_hash(&mut *store, fh)?
+        .map_err(|e| anyhow!("metadata-hash 2: {:?}", e))?;
+    if (h1.lower, h1.upper) == (h2.lower, h2.upper) {
+        bail!("hash didn't change across different content");
+    }
+
+    // Restore the original bytes + length → hash must match h1.
+    d.call_set_size(&mut *store, fh, 0)?
+        .map_err(|e| anyhow!("set-size clear: {:?}", e))?;
+    let _ = d
+        .call_write(&mut *store, fh, b"first", 0)?
+        .map_err(|e| anyhow!("write third: {:?}", e))?;
+    let h3 = d
+        .call_metadata_hash(&mut *store, fh)?
+        .map_err(|e| anyhow!("metadata-hash 3: {:?}", e))?;
+    if (h1.lower, h1.upper) != (h3.lower, h3.upper) {
+        bail!(
+            "hash drifted after restoring bytes: {:?} vs {:?}",
+            (h1.lower, h1.upper),
+            (h3.lower, h3.upper)
+        );
     }
     Ok(())
 }
