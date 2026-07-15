@@ -1,0 +1,28 @@
+/// Adapter that turns a `wasi:filesystem` provider into an
+/// `overlay-fs:backing/base-store`.
+///
+/// One instance = one wasi:filesystem preopen used as the read-only
+/// base of an overlay. Composers plug this component into the
+/// overlay decorator's `base` import via `wac plug`; the adapter's
+/// own `wasi:filesystem` import is then satisfied by whatever fs
+/// provider is on the other end (host preopen, zerofs-wasm, another
+/// overlay).
+///
+/// A sibling `adapter-overlay` crate exports the writable
+/// `overlay-store` variant. Two separate builds instead of one
+/// combined component so composers can wire each backing slot to a
+/// different fs provider — the common decorator use case.
+package overlay-fs:adapter-base@0.1.0;
+
+world adapter-base {
+    /// The wasi:filesystem provider we adapt. On instance startup
+    /// we call `get-directories()` and take the first preopen as
+    /// our root; every backing method resolves paths relative to
+    /// that root.
+    import wasi:filesystem/types@0.2.12;
+    import wasi:filesystem/preopens@0.2.12;
+
+    /// The base-store variant we export. Read-only surface: stat,
+    /// read, list-dir, sync.
+    export overlay-fs:backing/base-store@0.1.0;
+}

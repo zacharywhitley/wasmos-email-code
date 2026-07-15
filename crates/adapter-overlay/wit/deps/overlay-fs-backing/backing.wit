@@ -1,0 +1,141 @@
+/// The overlay decorator's own filesystem-shaped import interface.
+///
+/// Deliberately much smaller than `wasi:filesystem` — this is only
+/// what the union-mount logic actually needs. Callers wire two
+/// instances of this interface (`base` and `overlay`); the world
+/// re-exports the standard `wasi:filesystem` surface built on top.
+///
+/// The reason for a custom interface rather than importing
+/// `wasi:filesystem` twice: the component model can't disambiguate
+/// two imports of the same interface with distinct semantic roles.
+/// Ship-alongside adapter shims translate a standard
+/// `wasi:filesystem` provider into this shape so composers can plug
+/// zerofs, a host preopen, or another overlay into either slot with
+/// no code changes at the boundary.
+package overlay-fs:backing@0.1.0;
+
+interface types {
+    /// A relative path inside the backing. No leading `/`; components
+    /// are `/`-separated. `.` and `..` are rejected by the callee.
+    type path = string;
+
+    /// A file entry the backing can hold. The overlay decorator
+    /// interprets whiteout markers (files named `.wh.<name>` and
+    /// `.wh..wh.opq`) but the backing treats them as ordinary files.
+    variant entry-kind {
+        /// Regular file.
+        regular-file,
+        /// Directory.
+        directory,
+        /// Symbolic link. Backing carries the target as a plain
+        /// string; symlink resolution is out of the backing's scope.
+        symbolic-link,
+        /// Backing knows about the entry but can't classify it — for
+        /// example, a socket exposed by a host preopen. Overlay
+        /// treats these as opaque and forwards `stat` results as-is.
+        unknown,
+    }
+
+    /// Metadata about one filesystem entry. Mirrors the fields the
+    /// overlay actually inspects. `size` is bytes for regular files
+    /// and undefined for directories. `mtime-ns` is a monotonic-ish
+    /// nanosecond timestamp used by copy-up to decide freshness; the
+    /// backing may return `0` if it doesn't track modification time.
+    record entry-stat {
+        kind: entry-kind,
+        size: u64,
+        mtime-ns: u64,
+    }
+
+    /// One row of a directory listing.
+    record dir-entry {
+        name: string,
+        kind: entry-kind,
+    }
+
+    /// Portable error taxonomy the backing surfaces to the overlay.
+    /// Deliberately much narrower than WASI's `error-code` enum —
+    /// the overlay only needs to distinguish these cases.
+    variant error {
+        /// The path does not resolve.
+        not-found,
+        /// The path resolves but the caller doesn't have permission.
+        access-denied,
+        /// The path exists but has the wrong kind (e.g. tried to
+        /// read a directory as a file).
+        is-a-directory,
+        /// The path exists but has the wrong kind (e.g. tried to
+        /// list a regular file as a directory).
+        not-a-directory,
+        /// Create-exclusive collided with an existing entry.
+        already-exists,
+        /// The backing rejected the operation (unsupported, quota,
+        /// I/O, invalid argument). Message is for diagnostics.
+        other(string),
+    }
+}
+
+/// Read-only side of the union view (semantically — the backing
+/// itself may support writes, we just don't issue them here).
+///
+/// Component-model can't import the same interface twice under
+/// distinct instance names, so `base-store` and `overlay-store`
+/// exist as two separately-named interfaces with identical shape.
+/// Adapter shims translate a standard `wasi:filesystem` provider
+/// into either.
+interface base-store {
+    use types.{path, entry-stat, dir-entry, error};
+
+    /// Snapshot metadata for `path`. Returns `not-found` if absent.
+    stat: func(path: path) -> result<entry-stat, error>;
+
+    /// Read up to `len` bytes starting at `offset`.
+    read: func(path: path, offset: u64, len: u32) -> result<list<u8>, error>;
+
+    /// List one directory (no recursion).
+    list-dir: func(path: path) -> result<list<dir-entry>, error>;
+
+    /// Persist any buffered reads (no-op for most read-only backings).
+    sync: func() -> result<_, error>;
+}
+
+/// Writable side of the union view. All writes land here; whiteout
+/// markers live here; readdir merges these entries on top of base.
+interface overlay-store {
+    use types.{path, entry-stat, dir-entry, error};
+
+    stat: func(path: path) -> result<entry-stat, error>;
+    read: func(path: path, offset: u64, len: u32) -> result<list<u8>, error>;
+
+    /// Write `bytes` at `offset`, extending the file if needed.
+    /// Creates the file (with kind `regular-file`) if it does not
+    /// exist. Returns the number of bytes written; short writes are
+    /// permitted but the callee should try to write everything.
+    write: func(path: path, offset: u64, bytes: list<u8>) -> result<u32, error>;
+
+    /// Truncate the file at `path` to `size`, extending with zero
+    /// bytes if the current size is smaller.
+    truncate: func(path: path, size: u64) -> result<_, error>;
+
+    list-dir: func(path: path) -> result<list<dir-entry>, error>;
+
+    /// Create an empty directory at `path`. `parents` mirrors
+    /// `mkdir -p`: when true, missing intermediate directories are
+    /// created; when false, they must already exist.
+    create-dir: func(path: path, parents: bool) -> result<_, error>;
+
+    /// Remove a regular file or symlink. Directories go through
+    /// `remove-dir`. Returns `not-found` if absent.
+    unlink: func(path: path) -> result<_, error>;
+
+    /// Remove a directory. Must be empty; the overlay decorator
+    /// handles recursive whiteout logic before calling this.
+    remove-dir: func(path: path) -> result<_, error>;
+
+    /// Move / rename an entry within the overlay. Cross-backing
+    /// renames are the overlay decorator's job (via copy-up + unlink).
+    rename: func(source: path, dest: path) -> result<_, error>;
+
+    /// Persist any buffered writes.
+    sync: func() -> result<_, error>;
+}

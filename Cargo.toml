@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/adapter-base",
+    "crates/adapter-overlay",
     "crates/overlay",
     "crates/verify",
 ]
