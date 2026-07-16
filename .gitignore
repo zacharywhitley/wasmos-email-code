@@ -1,0 +1,50 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+!.vscode/settings.json.example
+
+# Build outputs
+/target/
+**/target/
+/build/
+/dist/
+/out/
+
+# Rust
+Cargo.lock
+!/runtime/Cargo.lock
+
+# Node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Go
+/bin/
+vendor/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# WebAssembly
+*.wasm
+!examples/**/*.wasm
+!components/**/*.wasm
+
+# FortuneCookie build artifacts
+*.fc.tmp
+/.fc-cache/
+
+# Local environment
+.env
+.env.local

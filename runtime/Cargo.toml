@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/tegmentum/fortunecookie"
+rust-version = "1.83"
+
+# wasmtime is pinned exactly while the Component Model surface is still
+# stabilising. Bumps land through an RFC (see FC-0010), not through a
+# routine lockfile refresh. Companion crates (wit-component, wasmparser)
+# will be added and pinned alongside the first runtime crate that needs
+# them, since their version tracking is tied to the wasmtime release series.
+[workspace.dependencies]
+wasmtime      = { version = "=46.0.1", default-features = false, features = ["cranelift", "component-model", "runtime"] }
+wasmtime-wasi = { version = "=46.0.1" }

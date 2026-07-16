@@ -1,0 +1,21 @@
+# Default act configuration.
+#
+# act (https://github.com/nektos/act) runs this repo's GitHub Actions
+# workflows locally. Because the repository is private and cannot yet be
+# pushed to a public GitHub runner, `act` is the canonical way to run CI
+# during development.
+#
+# Runner image: the medium `act-latest` image from catthehacker mirrors the
+# GitHub-hosted `ubuntu-latest` runner well enough for our lint jobs while
+# staying under ~1.2 GB. If you need parity with GitHub's `ubuntu-latest`
+# for heavier jobs, switch to `catthehacker/ubuntu:full-latest`.
+-P ubuntu-latest=catthehacker/ubuntu:act-latest
+
+# Host architecture. Most contributors are on Apple Silicon; forcing amd64
+# keeps runner images consistent with GitHub-hosted runners and avoids the
+# `--platform` warning act emits on arm64 hosts. Override with `--container-
+# architecture linux/arm64` if you know you want native.
+--container-architecture linux/amd64
+
+# Quieter output by default; use `act -v` for verbose.
+--quiet
