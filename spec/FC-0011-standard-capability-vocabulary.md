@@ -140,22 +140,37 @@ verification (FC-0005 §Phase 5).
 
 ## `wasi:sockets/tcp@0.2.3`
 
+- **Draft.**
 - **Resource:** `restricted-tcp-socket`.
 - **Operations:** `connect`, `listen`.
 - **Constraint keys:**
   - `authority-cidr` (`list-string`) — allowed remote CIDRs.
-    Narrowing: `child` is a set of CIDRs each contained in the
-    parent's CIDR set.
-  - `ports` (`list-string`) — allowed remote port ranges as
-    `"lo-hi"` strings. Narrowing: subset (after range normalisation).
+    Narrowing: every child CIDR is contained in some parent CIDR
+    (subset in the "contained-in" partial order); an empty child
+    set is a valid (fully-restricted) narrowing.
+  - `ports` (`list-string`) — allowed remote port ranges as `"lo-hi"`
+    strings, `lo ≤ hi ≤ 65535`. Narrowing: after range normalisation
+    to a set of non-overlapping ranges, every child range is
+    contained in some parent range.
   - `local-ports` (`list-string`) — allowed local bind ports.
-    Narrowing: subset.
-- **Materialised by:** future `fortunecookie:broker/socket-broker`;
-  reserved until then.
+    Narrowing: as `ports`.
+  - `max-concurrent` (`integer`) — narrowing: `child ≤ parent`.
+- **Materialised by:** `fortunecookie:broker/socket-broker` (typed
+  broker layout mirrors the filesystem broker; the concrete WIT for
+  this broker lands with the first runtime that implements it and is
+  tracked as an open work item under FC-0010).
 
 ## `wasi:sockets/udp@0.2.3`
 
-- **Reserved.** Same shape as TCP; deferred pending socket broker.
+- **Draft.**
+- **Resource:** `restricted-udp-socket`.
+- **Operations:** `bind`, `send`, `receive`.
+- **Constraint keys:** identical to `wasi:sockets/tcp@0.2.3`
+  (`authority-cidr`, `ports`, `local-ports`, `max-concurrent`) with
+  the same narrowing predicates. UDP-specific constraints (broadcast
+  suppression, per-packet body caps) are reserved for a follow-on
+  revision.
+- **Materialised by:** `fortunecookie:broker/socket-broker`.
 
 ---
 
@@ -243,8 +258,27 @@ for an external identity, not the identity itself.
 
 ## `fortunecookie:identity/webauthn@0.1.0`
 
-- **Reserved.** WebAuthn integration is nontrivial and belongs in a
-  dedicated RFC.
+- **Draft.**
+- **Resource:** `webauthn-verifier`.
+- **Operations:** `verify-assertion`, `verify-attestation`.
+- **Constraint keys:**
+  - `rp-id` (`string`) — required Relying Party ID (a DNS name).
+    Narrowing: equality only.
+  - `require-user-verification` (`boolean`) — `false → true` is
+    narrowing (stricter). `true → false` widens and is forbidden.
+  - `require-user-presence` (`boolean`) — same narrowing as
+    `require-user-verification`.
+  - `require-attestation` (`boolean`) — `false → true` narrows.
+  - `allowed-transports` (`list-string`) — subset of `usb`, `ble`,
+    `nfc`, `internal`, `hybrid`. Narrowing: subset.
+  - `allowed-attestation-formats` (`list-string`) — subset of
+    `packed`, `tpm`, `android-key`, `android-safetynet`, `fido-u2f`,
+    `apple`, `none`. Narrowing: subset. Including `none` in a child
+    while the parent excludes it is widening and forbidden.
+  - `min-signature-counter` (`integer`) — narrowing: `child ≥ parent`
+    (higher counter is stricter, guards against cloned authenticators).
+- **Materialised by:** follow-on broker RFC (`fortunecookie:broker/
+  webauthn-broker`, name reserved).
 
 ---
 
@@ -267,11 +301,45 @@ for an external identity, not the identity itself.
 
 ## `fortunecookie:attestation/tdx@0.1.0`
 
-- **Reserved.** Intel TDX quote verification.
+- **Draft.**
+- **Resource:** `tdx-verifier`.
+- **Operations:** `verify-quote`, `read-report-data`.
+- **Constraint keys:**
+  - `mrtd` (`bytes`) — required 48-byte measurement of the TD.
+    Narrowing: equality only.
+  - `mrconfig-id` (`bytes`) — required 48-byte configuration ID.
+    Narrowing: equality only.
+  - `mrowner` (`bytes`) — required 48-byte owner ID. Narrowing:
+    equality only.
+  - `mrownerconfig` (`bytes`) — required 48-byte owner config ID.
+    Narrowing: equality only.
+  - `rtmr` (`list-string`) — required runtime measurement registers
+    as `"<index>:<hex>"` strings for `index ∈ {0..3}`. Narrowing:
+    superset (a child that pins more RTMRs is stricter).
+  - `min-tcb-svn` (`integer`) — minimum TCB SVN. Narrowing:
+    `child ≥ parent`.
+  - `require-debug-disabled` (`boolean`) — `false → true` narrows.
+- **Materialised by:** follow-on broker RFC.
 
 ## `fortunecookie:attestation/sev@0.1.0`
 
-- **Reserved.** AMD SEV-SNP attestation.
+- **Draft.**
+- **Resource:** `sev-snp-verifier`.
+- **Operations:** `verify-quote`, `read-report-data`.
+- **Constraint keys:**
+  - `measurement` (`bytes`) — required 48-byte launch measurement.
+    Narrowing: equality only.
+  - `host-data` (`bytes`) — required 32-byte host-supplied data.
+    Narrowing: equality only.
+  - `id-key-digest` (`bytes`) — required 48-byte ID-key digest.
+    Narrowing: equality only.
+  - `author-key-digest` (`bytes`) — required 48-byte author-key
+    digest. Narrowing: equality only.
+  - `min-tcb` (`integer`) — minimum reported TCB version (packed
+    per AMD spec). Narrowing: `child ≥ parent`.
+  - `require-migrate-disabled` (`boolean`) — `false → true` narrows.
+  - `require-debug-disabled` (`boolean`) — `false → true` narrows.
+- **Materialised by:** follow-on broker RFC.
 
 ## `fortunecookie:crypto/pkcs11@0.1.0`
 
@@ -291,9 +359,34 @@ for an external identity, not the identity itself.
 
 ## `fortunecookie:crypto/kms@0.1.0`
 
-- **Reserved.** Cloud KMS integrations; per-provider constraint sets
-  will land in follow-on RFCs so provider quirks (AWS KMS grants vs.
-  GCP KMS crypto-key IAM) can be modelled cleanly.
+- **Draft.**
+- **Resource:** `kms-client`.
+- **Operations:** `encrypt`, `decrypt`, `sign`, `verify`,
+  `generate-data-key`, `wrap-key`, `unwrap-key`.
+- **Constraint keys:**
+  - `provider` (`string`) — one of `aws`, `gcp`, `azure`,
+    `hashicorp-vault`, `pkcs11`, `local`. Narrowing: equality only
+    (a delegate cannot switch providers).
+  - `key-id-prefix` (`string`) — permitted provider-native key
+    identifier prefix. Narrowing: prefix-extension. Interpretation
+    is provider-specific (`arn:aws:kms:*:*:key/<id>` for AWS,
+    `projects/*/locations/*/keyRings/*/cryptoKeys/<id>` for GCP);
+    the constraint operates on prefix equality of the rendered
+    string.
+  - `allowed-algorithms` (`list-string`) — permitted algorithm
+    identifiers, in the provider's native form (`RSAES_OAEP_SHA_256`,
+    `ECDSA_SHA_256`, etc.). Narrowing: subset.
+  - `require-hardware-backed` (`boolean`) — `false → true` narrows;
+    forces the KMS-side key material to be non-exportable
+    hardware-backed.
+  - `max-plaintext-bytes` (`integer`) — narrowing: `child ≤ parent`.
+- **Materialised by:** provider-specific typed brokers under
+  `fortunecookie:broker/{aws,gcp,azure,vault}-kms-broker` (names
+  reserved; concrete WIT lands with the first runtime implementation).
+- **Note:** per-provider constraint sets (grant conditions, KMS
+  operator quirks) MAY be added as `allowed-*` list-string
+  constraints in follow-on revisions of this vocabulary. The core
+  constraints above are portable across every listed provider.
 
 ---
 
@@ -368,8 +461,12 @@ The `fortunecookie:*` package pins introduced above:
 | ------------------------------------------------- | -------------- |
 | `fortunecookie:identity/oidc`                     | `0.1.0`        |
 | `fortunecookie:identity/spiffe`                   | `0.1.0`        |
+| `fortunecookie:identity/webauthn`                 | `0.1.0`        |
 | `fortunecookie:attestation/tpm`                   | `0.1.0`        |
+| `fortunecookie:attestation/tdx`                   | `0.1.0`        |
+| `fortunecookie:attestation/sev`                   | `0.1.0`        |
 | `fortunecookie:crypto/pkcs11`                     | `0.1.0`        |
+| `fortunecookie:crypto/kms`                        | `0.1.0`        |
 | `fortunecookie:cloud/aws-workload`                | `0.1.0`        |
 | `fortunecookie:cloud/k8s-review`                  | `0.1.0`        |
 | `fortunecookie:secrets/read`                      | `0.1.0`        |

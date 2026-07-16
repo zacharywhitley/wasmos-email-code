@@ -60,6 +60,7 @@ runtime/
     fc-issuer/             # cookie construction and signing (FC-0007 issuance)
     fc-registry/           # oci://, cas://, https:// resolution + cache (FC-0008)
     fc-audit/              # audit event pipeline and sink adapters
+    fc-revocation/         # revocation-set parser, cache, freshness (FC-0013)
     fc-cli/                # `fc` binary
     fc-testing/            # conformance-suite test helpers, artefact fixtures
 ```
@@ -96,24 +97,70 @@ The `fc` binary is the entry point for humans and CI. Version `0.1`
 defines the following subcommands. All accept `--config <path>` to
 override the default configuration file (§Configuration).
 
-### `fc verify <artifact> [--audience <name>] [--json]`
+### `fc verify <artifact> [--audience <name>] [--json] [--abstain-as <policy>] [--challenge-as <policy>]`
 
-Verify a `.fc` artifact against the configured trust policy. Exit
-codes:
+Verify a `.fc` artifact against the configured trust policy.
+
+**Default exit codes.** Each decision outcome maps to a distinct exit
+code so shell pipelines can act on them without parsing output:
 
 | Code | Meaning                                                        |
 | ---- | -------------------------------------------------------------- |
 | 0    | Decision `allow`.                                              |
-| 1    | Decision `deny` or `abstain`.                                  |
-| 2    | Decision `challenge`.                                          |
+| 1    | Decision `deny`.                                               |
+| 2    | Decision `abstain` (inconclusive).                             |
+| 3    | Decision `challenge` (evidence requested).                     |
 | 64   | Framing, signature, manifest, or resolution error (FC-0005).   |
 | 65   | Configuration or trust-policy loading failed.                  |
+| 66   | Revocation error (FC-0013 §Freshness modes).                   |
+
+Reserving `2` and `3` for `abstain` and `challenge` makes the
+"middle-ground" outcomes visible to callers. The Unix convention of
+`if fc verify …; then` still works for the common case (allow is the
+only zero), but scripts that treat abstain-as-allow or
+challenge-as-deny can now do so without a subshell to parse the
+result.
+
+**Mapping flags.** For pipelines that want the older two-way
+outcome, `fc verify` accepts:
+
+- `--abstain-as <allow|deny|abstain>` — remap the `abstain`
+  outcome. Default `abstain` (exit 2).
+- `--challenge-as <allow|deny|challenge>` — remap the `challenge`
+  outcome. Default `challenge` (exit 3).
+
+The remapping affects only the exit code and (for JSON output) a
+`--json` object's `mapped_decision` field. It does not affect the
+`decision` field of the JSON output or the audit log — those always
+report the underlying decision so operators can distinguish policy
+outcomes from CLI ergonomics.
+
+Examples:
+
+```sh
+# "Definitely allow" — abstain and challenge both fail.
+fc verify --abstain-as=deny --challenge-as=deny cookie.fc
+
+# "Allow anything not explicitly denied" — abstain succeeds.
+fc verify --abstain-as=allow cookie.fc
+
+# Challenge is a distinct outcome the caller wants to react to.
+fc verify cookie.fc
+case $? in
+  0) echo "allowed" ;;
+  1) echo "denied" ;;
+  2) echo "abstained; treat as pending" ;;
+  3) echo "challenge required" ;;
+  64|65|66) echo "verifier error" ;;
+esac
+```
 
 Output on `stdout` (JSON when `--json` is passed) is a single object:
 
 ```json
 {
-  "decision": "allow",
+  "decision": "abstain",
+  "mapped_decision": "deny",
   "cookie_id": "<hex>",
   "issuer": {"type": "did:web", "value": "auth.example.com"},
   "signers": [{"type": "did:web", "value": "…"}],
@@ -121,6 +168,10 @@ Output on `stdout` (JSON when `--json` is passed) is a single object:
   "explanation": {...}
 }
 ```
+
+`decision` is always the underlying outcome. `mapped_decision` is
+present only when `--abstain-as` or `--challenge-as` remapped the
+exit code; it names the outcome the exit code corresponds to.
 
 ### `fc inspect <artifact>`
 
@@ -139,12 +190,25 @@ envelope on stdout or the specified path.
 Issue a delegate cookie against `parent.fc`, following the pipeline
 in FC-0007 §Component-driven issuance. Emits the child envelope.
 
-### `fc revoke <cookie-id> --registry <registry-ref>`
+### `fc revoke <cookie-id> [--reason <text>] [--registry <registry-ref>]`
 
-Publish a revocation entry to the configured revocation registry.
-Runtime-neutral: what "revoke" means depends on the registry
-adapter. FC-0007 leaves the protocol underspecified; this command is
-a thin shim.
+Append a revocation entry for `<cookie-id>` to a fresh revocation set
+per FC-0013 and publish it to the configured revocation registry. The
+CLI signs the set with the configured revocation-authority key.
+
+### `fc revocation <subcommand>`
+
+Manage the local revocation cache and revocation-set files (FC-0013).
+
+- `fc revocation fetch [--issuer <principal>]` — pull the current
+  revocation set for one or every configured revocation authority
+  and update the local cache. Exits 66 if a fetch fails in
+  strict-revocation mode, 0 otherwise.
+- `fc revocation list [--issuer <principal>] [--json]` — dump the
+  current revocation cache. Useful in support tooling.
+- `fc revocation inspect <path>.fcrev` — human-readable dump of a
+  revocation-set file, including signer(s), epoch, expiry, and
+  entries.
 
 ### `fc cache <subcommand>`
 
@@ -203,6 +267,23 @@ cache_max_bytes = 1073741824               # 1 GiB
 scheme = "oci"
 match = "registry.internal/*"
 replace = "internal-registry.svc/*"
+
+# ── Revocation (FC-0013) ───────────────────────────────────────────
+[revocation]
+mode = "strict"                            # "strict" or "permissive"
+refresh_interval_seconds = 300
+max_set_bytes = 33554432                   # 32 MiB
+max_entries = 100000
+
+[[revocation.authorities]]
+principal = "did:web:revocations.example.com"
+endpoint  = "oci://registry.example.com/fc/revocations/example.com@sha256:latest"
+policy    = "trusted"                      # "trusted" or "advisory"
+
+[[revocation.authorities]]
+principal = "did:web:auth.example.com"
+endpoint  = "https://revocations.example.com/latest.fcrev"
+policy    = "trusted"
 
 # ── Execution model (FC-0005) ──────────────────────────────────────
 [execution]

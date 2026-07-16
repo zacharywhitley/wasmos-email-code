@@ -21,6 +21,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0010 | [Runtime Capability Broker](./FC-0010-runtime-capability-broker.md)                  | Draft   |
 | FC-0011 | [Standard Capability Vocabulary](./FC-0011-standard-capability-vocabulary.md)        | Draft   |
 | FC-0012 | [Reference Runtime](./FC-0012-reference-runtime.md)                                  | Draft   |
+| FC-0013 | [Revocation Transport](./FC-0013-revocation-transport.md)                            | Draft   |
 
 ## Statuses
 

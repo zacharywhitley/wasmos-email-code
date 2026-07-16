@@ -60,13 +60,20 @@ The runtime and issuer SHALL use the following COSE `Sig_structure`
 external additional-authenticated-data:
 
 ```
-external_aad = h'00 66 63'  || envelope-version  (4 bytes)
-             = magic[0..3]  || magic[4]
+external_aad = <full 5-byte envelope header>
+             = magic (4 bytes) || envelope-version (1 byte)
+             = h'00 66 63 01' || h'01'                (for envelope v1)
+             = h'0066636301'                          (5 bytes total)
 ```
 
-That is, the first four bytes of the envelope, as they appear on disk.
-`external_aad` is standardised by RFC 9052 §4.4 and is not carried inside
-the artifact.
+That is, the complete envelope header as it appears on disk (bytes
+0..4 inclusive). `external_aad` is standardised by RFC 9052 §4.4 and
+is not carried inside the artifact.
+
+The apparent double `0x01` at the end reflects two independent fields:
+the final magic byte (a fixed brand byte, invariant across envelope
+versions) and the envelope-version byte (currently `0x01`, variable
+across future envelope versions).
 
 An issuer producing an artifact for envelope version `0x01` therefore signs
 
@@ -75,7 +82,7 @@ Sig_structure = [
     "Signature",                             ; context per RFC 9052 §4.4
     body_protected,                          ; COSE_Sign protected header
     sign_protected,                          ; per-signature protected header
-    external_aad = h'0066636301',
+    external_aad = h'0066636301',            ; 5 bytes = full envelope header
     payload = <canonical CBOR manifest>,
 ]
 ```

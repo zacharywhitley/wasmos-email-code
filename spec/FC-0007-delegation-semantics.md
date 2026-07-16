@@ -149,16 +149,86 @@ Ancestry graphs union in the natural way:
   and so on, with the delegate's last.
 - `graph.edges` from each cookie are merged. Cross-cookie edges are
   not permitted at 0.1 — an edge in a delegate's graph SHALL name only
-  components declared in the delegate's own manifest.
+  components declared in the delegate's own manifest. Cross-cookie
+  *data flow* is expressed exclusively through `graph.imports` (see
+  §Cross-cookie attribute imports).
 - Attribute-producer conflicts across cookies (two ancestors both
   provide `com.example.department`) are `manifest-error` for the
   child, on the theory that a delegate should not silently rely on
   which ancestor "wins".
 
-Rationale for forbidding cross-cookie edges: the composition would
+Rationale for forbidding raw cross-cookie edges: the composition would
 require issuers of one cookie to know the internal names of another,
 which breaks the "delegate without coordinating with the ancestor"
-property.
+property. `graph.imports` restores that expressiveness under a
+disciplined, explicit namespace.
+
+### Cross-cookie attribute imports
+
+A delegate that needs to consume an attribute produced by one of its
+ancestors declares the dependency explicitly in `graph.imports`
+(FC-0003):
+
+```
+graph:
+  imports:
+    - from: <cookie-id of the producing ancestor>
+      key:  "com.example.department"
+      as:   "com.example.parent-department"      # optional rename
+```
+
+Each `attribute-import` entry:
+
+- **`from`** SHALL be the cookie id of an ancestor of the current
+  cookie. The runtime verifies this by matching against the ancestry
+  it has already resolved for delegation. An `attribute-import`
+  naming a cookie id that is not in the ancestry is a
+  `manifest-error`.
+- **`key`** SHALL be an attribute key the named ancestor's components
+  actually produce. If no component in that ancestor's manifest lists
+  `key` in `component-decl.provides`, the entry is a
+  `manifest-error`.
+- **`as`** is the local attribute name the imported value is exposed
+  under. Its shape is deliberately constrained:
+  - When omitted, the import is exposed as
+    `<hex(from)[..12]>::<key>`. The runtime constructs the prefix
+    from the first 12 hex characters of `from`. This default
+    guarantees that no imported attribute can silently shadow a
+    local attribute name, and it makes the origin visible in
+    audit logs.
+  - When provided, it MAY be an unqualified name only if that name
+    does not collide with any locally produced attribute in the
+    delegate's manifest **and** does not collide with any other
+    import. A collision is a `manifest-error`; the delegate must
+    disambiguate by choosing a distinct name.
+
+Runtime semantics:
+
+- After ancestor verification (§Component composition), for each
+  `attribute-import` entry the runtime SHALL look up the effective
+  attribute-bag value for `key` in the ancestor's completed
+  attribute bag and insert it into the delegate's attribute bag
+  under the resolved local name (either `as` or the default prefix
+  form).
+- Imports are read-only from the delegate's perspective. A delegate
+  component that lists an imported name in its own
+  `component-decl.provides` is a `manifest-error`.
+- Imports occur **before** any of the delegate's own producers run,
+  so imported values are available to the delegate's producers,
+  verifiers, and authorizers under normal graph-scheduling rules.
+- If the ancestor's producer for `key` failed (returned empty
+  attributes), the imported value is absent; the delegate's
+  consumers observe `ctx.get(...) -> none` just as they would for a
+  missing local producer.
+
+Imports are strictly ancestor→delegate; a delegate SHALL NOT import
+attributes from a sibling delegation branch (a cookie that is not an
+ancestor). Because ancestry is a single directed path in version 0.1,
+this restriction is naturally enforced.
+
+The audit event for a materialised grant SHOULD include the resolved
+local names and their `from` cookie ids so downstream tooling can
+trace which attribute originated where.
 
 ### Verify aggregation
 
@@ -278,15 +348,15 @@ whose provenance traces to a revoked chain.
 
 ### Revocation registry
 
-Version `0.1` deliberately does **not** specify a revocation
-distribution protocol. Runtimes MAY consult:
+Revocation transport is normatively specified in **FC-0013**. FC-0007
+requires only that the runtime consult a conformant revocation
+registry — the concrete artifact format (`.fcrev`), CBOR schema,
+signature model, freshness rules, and cache lifecycle are all
+FC-0013's responsibility.
 
-- A local revocation configuration.
-- A remote revocation registry over HTTPS or OCI.
-- A transparency log for revocation entries.
-
-FC-0007 requires only that the runtime *has* a way to receive
-revocations and that revoked cookies fail admission thereafter.
+A runtime that cannot reach any revocation authority is in a
+degraded state — FC-0013 §Freshness modes defines the two supported
+behaviours (strict-revocation, permissive-revocation).
 
 ## Trust model summary
 
@@ -310,9 +380,8 @@ Delegation itself never contributes a novel error class.
 
 FC-0007 does **not**:
 
-- Standardise a **revocation transport**. Deferred; probably a
-  follow-on RFC in the FC-0100 series once operational patterns
-  emerge.
+- Specify the **revocation transport**. That belongs to FC-0013
+  (`.fcrev` signed sets over content-addressed distribution).
 - Standardise **online delegation** (a live "may I attenuate?"
   request between holder and issuer). All delegation here is offline
   and produces a fresh signed artifact.
@@ -323,9 +392,6 @@ FC-0007 does **not**:
 
 ## Open questions
 
-- Should `graph.edges` be permitted to cross cookie boundaries in a
-  future revision to allow structured composition rather than the
-  current union-only model?
 - Should `not-before` and `expires` be enforced per-cookie or purely
   as the composed min/max? Per-cookie gives per-hop auditability;
   composed is simpler.
@@ -337,6 +403,9 @@ FC-0007 does **not**:
   intersect with). A permissive alternative would treat the parent
   as authorizing the universe of grants it does not explicitly
   restrict — but that inverts monotonicity.
+- `graph.imports` currently supports only ancestor→delegate imports,
+  matching the single-parent chain model. Should a future revision
+  permit sibling imports if delegation grows into a DAG in practice?
 
 ## References
 

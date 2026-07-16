@@ -105,14 +105,19 @@ comparison at load time.
 
 ### External AAD binds the envelope
 
-Issuers and verifiers SHALL use the first four bytes of the envelope — the
-3-byte magic plus the 1-byte envelope-version — as the COSE `external_aad`
+Issuers and verifiers SHALL use the full 5-byte envelope header — the
+4-byte magic plus the 1-byte envelope-version — as the COSE `external_aad`
 when producing or checking every signature. This binds each signature to
-the envelope version and prevents a well-signed manifest from being
-re-served under a different envelope version.
+the file-type magic and the envelope version, and prevents a well-signed
+manifest from being re-served under a different envelope version or
+re-labelled as a different file type.
 
-For envelope version `0x01`, the `external_aad` is the constant byte
-sequence `0x00 0x66 0x63 0x01`.
+For envelope version `0x01`, the `external_aad` is the constant 5-byte
+sequence `0x00 0x66 0x63 0x01 0x01`. The apparent double `0x01`
+reflects two independent fields — the final magic byte (a fixed brand
+byte, invariant across envelope versions) and the envelope-version byte
+itself. When envelope-version advances to `0x02`, the fifth byte
+becomes `0x02` while the first four bytes remain unchanged.
 
 Signature-table semantics (multi-signer, algorithms, signer identification,
 in-guest evidence access, and the two-stage verification pipeline) are

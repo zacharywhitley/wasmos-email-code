@@ -97,11 +97,24 @@ capability-import = tstr                 ; well-known capability name, see FC-00
 ; ─── Execution graph ───────────────────────────────────────────────────────
 
 execution-graph = {
-    ? edges: [* graph-edge],             ; explicit dependency edges between components
-    ? verify: [* tstr],                  ; ordered set of verify-component names to poll
+    ? edges:   [* graph-edge],           ; explicit dependency edges between components
+    ? verify:  [* tstr],                 ; ordered set of verify-component names to poll
+    ? imports: [* attribute-import],     ; cross-cookie attribute imports (delegates only)
 }
 
 graph-edge = { "from": tstr, "to": tstr }   ; component names, both must appear in components[]
+
+; Cross-cookie attribute imports let a delegate consume an attribute
+; produced by one of its ancestors without introducing a name conflict
+; in its own manifest. Valid only when `delegation` is present.
+;
+; Semantics defined normatively in FC-0007 § Cross-cookie attribute
+; imports.
+attribute-import = {
+    from:   component-id,                ; ancestor cookie id (must appear in delegation.via or be resolvable)
+    key:    attribute-key,               ; attribute name in the ancestor's bag
+    ? as:   attribute-key,               ; local rename (default: same as `key`, but prefixed with `<hex(from)[..12]>::`)
+}
 
 ; ─── Delegation ────────────────────────────────────────────────────────────
 
@@ -184,6 +197,12 @@ using each component's `provides` and `consumes` fields.
 
 An explicit `graph` overrides implicit inference; if a component appears in
 no edge, it is executed only if its role is `verify` or `explain`.
+
+`graph.imports` is valid only when the manifest carries a `delegation`
+record. Each entry names an attribute from a specific ancestor cookie and
+optionally renames it into the delegate's local attribute namespace.
+Cross-cookie composition semantics are specified in FC-0007
+§Cross-cookie attribute imports.
 
 ### `delegation`
 
