@@ -1,0 +1,30 @@
+package fortunecookie:core@0.1.0;
+
+/// Delegate components describe how to attenuate authorization when
+/// issuing a child cookie. The runtime — not the component — actually
+/// issues the resulting cookie.
+///
+/// Delegation semantics are specified in FC-0007.
+interface delegate {
+    use types.{explanation, component-id, attribute-value, posix-time};
+    use context.{ctx};
+
+    variant delegation-result {
+        ok(delegation-descriptor),
+        err(explanation),
+    }
+
+    record delegation-descriptor {
+        additional-components: list<component-id>,
+        config-overrides:      list<config-override>,
+        expires-at:            option<posix-time>,
+    }
+
+    record config-override {
+        component: string,
+        key:       string,
+        value:     attribute-value,
+    }
+
+    delegate: func(c: borrow<ctx>) -> delegation-result;
+}

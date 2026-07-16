@@ -1,0 +1,10 @@
+package fortunecookie:core@0.1.0;
+
+/// Explanation components produce human-readable diagnostics after the
+/// decision is known. Their output does not affect authorization.
+interface explain {
+    use types.{explanation};
+    use context.{ctx};
+
+    explain: func(c: borrow<ctx>) -> explanation;
+}

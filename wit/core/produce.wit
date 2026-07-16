@@ -1,0 +1,14 @@
+package fortunecookie:core@0.1.0;
+
+/// An attribute producer exports `produce`. Returned attributes are
+/// merged into the runtime's attribute bag; see FC-0005 § Attribute-bag
+/// semantics.
+///
+/// A producer that fails to obtain data SHOULD return an empty
+/// `attributes` and log via `ctx.log`; it MUST NOT deny implicitly.
+interface produce {
+    use types.{attributes};
+    use context.{ctx};
+
+    produce: func(c: borrow<ctx>) -> attributes;
+}

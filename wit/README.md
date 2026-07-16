@@ -25,17 +25,19 @@ Standard capability interfaces (clock, HTTP, filesystem, identity, TPM, ...)
 are specified in FC-0009. They extend the WASI baseline where possible so that
 existing WASI-targeting toolchains work out of the box.
 
-## Layout (planned)
+## Layout
 
 ```
 wit/
-  fortunecookie/
-    world.wit          # the FortuneCookie world exposed to components
+  core/                # package fortunecookie:core@0.1.0
+    world.wit          # the `verifier` world
+    types.wit          # shared types (attribute, decision, explanation, …)
+    context.wit        # runtime-provided `ctx` resource
     verify.wit
     produce.wit
     explain.wit
     delegate.wit
-    types.wit
+  capabilities/        # package fortunecookie:capabilities@0.1.0  (FC-0009, planned)
 ```
 
 ## Versioning
@@ -44,4 +46,7 @@ Interfaces follow semver-style versioning at the package level
 (`package fortunecookie:core@0.1.0`). Breaking changes bump the major version
 and land through an RFC.
 
-Nothing lives here yet — interfaces will be introduced alongside FC-0004.
+The `fortunecookie:capabilities@0.1.0` package is specified in FC-0009 and
+is not yet populated. `world.wit` imports it aspirationally; components
+targeting `wit/core/` today should use the `--wit-path` option of their
+bindings tool with any capability shim they need.

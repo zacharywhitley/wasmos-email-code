@@ -1,0 +1,27 @@
+package fortunecookie:core@0.1.0;
+
+/// The `verifier` world is the target for FortuneCookie components. The
+/// runtime imports capability interfaces from
+/// `fortunecookie:capabilities@0.1.0` (specified in FC-0009). A component
+/// exports whichever subset of the four role interfaces it implements.
+///
+/// Normative reference: FC-0004 § World.
+world verifier {
+    import types;
+    import context;
+
+    // Baseline capabilities every runtime provides.
+    import fortunecookie:capabilities/clock@0.1.0;
+    import fortunecookie:capabilities/random@0.1.0;
+
+    // Optional capabilities. A component's manifest declares which of
+    // these it imports; runtimes that lack a declared capability refuse
+    // to instantiate the component (FC-0005 § Failure).
+    import fortunecookie:capabilities/http@0.1.0;
+    import fortunecookie:capabilities/identity@0.1.0;
+
+    export verify;
+    export produce;
+    export explain;
+    export delegate;
+}

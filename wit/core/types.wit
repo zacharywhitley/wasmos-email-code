@@ -1,0 +1,74 @@
+package fortunecookie:core@0.1.0;
+
+/// Shared types used by every FortuneCookie component interface.
+///
+/// Normative reference: FC-0004 § Types.
+interface types {
+    /// UTF-8 label attached to a component instance.
+    type name = string;
+
+    /// Attribute key. Reverse-DNS-namespaced by convention.
+    type attribute-key = string;
+
+    /// SHA-256 digest identifying a component or a cookie.
+    type component-id = list<u8>;
+
+    /// Wall-clock time in unix seconds. Sourced only through the `clock`
+    /// capability (fortunecookie:capabilities/clock).
+    type posix-time = s64;
+
+    /// Restricted value universe for attributes. Cross-language ABI
+    /// stability outweighs open-ended richness here.
+    variant attribute-value {
+        boolean(bool),
+        integer(s64),
+        string(string),
+        bytes(list<u8>),
+        list-string(list<string>),
+    }
+
+    record attribute {
+        key:   attribute-key,
+        value: attribute-value,
+    }
+
+    record attributes {
+        entries: list<attribute>,
+    }
+
+    /// Output of `verify`.
+    variant decision {
+        allow,
+        deny(deny-reason),
+        abstain,
+        challenge(challenge-request),
+    }
+
+    record deny-reason {
+        code:    string,
+        message: string,
+    }
+
+    record challenge-request {
+        code:    string,
+        message: string,
+        params:  list<attribute>,
+    }
+
+    record explanation {
+        summary: string,
+        details: list<explanation-detail>,
+    }
+
+    record explanation-detail {
+        component: string,
+        severity:  severity,
+        message:   string,
+    }
+
+    enum severity {
+        info,
+        warning,
+        error,
+    }
+}
