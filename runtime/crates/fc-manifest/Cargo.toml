@@ -1,0 +1,17 @@
+[package]
+name        = "fc-manifest"
+version     = "0.1.0"
+description = "FortuneCookie manifest schema (FC-0003) — canonical CBOR parser and writer."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+ciborium  = "0.2"
+sha2      = "0.10"
+thiserror = "1"
+
+[dev-dependencies]
+hex = "0.4"

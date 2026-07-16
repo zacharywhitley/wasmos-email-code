@@ -1,0 +1,15 @@
+[package]
+name        = "fc-revocation"
+version     = "0.1.0"
+description = "FortuneCookie .fcrev revocation-set parser, canonical writer, and in-memory freshness cache (FC-0013)."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-artifact = { path = "../fc-artifact" }
+ciborium    = "0.2"
+sha2        = "0.10"
+thiserror   = "1"

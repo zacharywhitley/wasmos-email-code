@@ -1,0 +1,15 @@
+[package]
+name        = "fc-signature"
+version     = "0.1.0"
+description = "FortuneCookie COSE_Sign signature-table parser (FC-0006)."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-artifact = { path = "../fc-artifact" }
+ciborium    = "0.2"
+coset       = "0.3"
+thiserror   = "1"
