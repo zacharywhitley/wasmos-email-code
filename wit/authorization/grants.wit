@@ -1,0 +1,54 @@
+package fortunecookie:authorization@0.1.0;
+
+/// Read-only view of the effective grants held by the caller's
+/// component instance. Guests use this to introspect what they were
+/// authorised to do and to inspect the FortuneCookie provenance behind
+/// each grant.
+///
+/// Normative reference: FC-0009 § Provenance access.
+interface grants {
+    use fortunecookie:core/types.{component-id, posix-time};
+
+    record interface-id {
+        namespace: string,                 // e.g. "wasi"
+        package:   string,                 // e.g. "filesystem"
+        interface: string,                 // e.g. "types"
+        version:   string,                 // e.g. "0.2.3"
+    }
+
+    variant constraint {
+        string-value(tuple<string, string>),
+        bytes-value(tuple<string, list<u8>>),
+        integer-value(tuple<string, s64>),
+        boolean-value(tuple<string, bool>),
+        list-string-value(tuple<string, list<string>>),
+    }
+
+    record signer-ref {
+        kind:  string,                     // e.g. "did:web", "spiffe"
+        value: string,
+    }
+
+    record grant-provenance {
+        cookie-id:        component-id,
+        signers:          list<signer-ref>,
+        delegation-chain: option<component-id>,
+        issued-at:        posix-time,
+    }
+
+    record effective-grant {
+        interface:   interface-id,
+        resource:    option<string>,
+        operations:  list<string>,
+        constraints: list<constraint>,
+        expires-at:  option<posix-time>,
+        provenance:  grant-provenance,
+    }
+
+    /// Every effective grant materialised for the current component
+    /// instance. Grants for other instances are not visible.
+    list: func() -> list<effective-grant>;
+
+    /// Look up an effective grant by interface identity, if present.
+    grant-for: func(iface: interface-id) -> option<effective-grant>;
+}

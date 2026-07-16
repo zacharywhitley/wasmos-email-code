@@ -1,0 +1,28 @@
+package fortunecookie:authorization@0.1.0;
+
+/// Components that emit requested grants alongside a `verify` decision
+/// export `producer`. The runtime aggregates producer output into the
+/// grant set passed to the capability broker (FC-0010).
+///
+/// A `producer` result of `deny` is treated the same as a `verify`
+/// deny: the aggregate decision is deny, and no grants are
+/// materialised.
+interface producer {
+    use fortunecookie:core/types.{explanation, posix-time};
+    use grants.{interface-id, constraint};
+
+    record requested-grant {
+        interface:   interface-id,
+        resource:    option<string>,
+        operations:  list<string>,
+        constraints: list<constraint>,
+        expires-at:  option<posix-time>,
+    }
+
+    variant authorize-result {
+        ok(list<requested-grant>),
+        deny(explanation),
+    }
+
+    authorize: func() -> authorize-result;
+}

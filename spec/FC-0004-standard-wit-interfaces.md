@@ -23,9 +23,16 @@ Every WIT file in this RFC belongs to the package:
 package fortunecookie:core@0.1.0;
 ```
 
-Companion package `fortunecookie:capabilities@0.1.0` (specified in FC-0009)
-defines the host-provided capability interfaces (clock, HTTP, identity, and
-so on). This document imports only `fortunecookie:core@0.1.0`.
+Host-provided capability interfaces are **not** a FortuneCookie-specific
+package. As of FC-0009, capabilities are drawn from the existing WIT
+ecosystem — `wasi:clocks`, `wasi:random`, `wasi:http`, `wasi:filesystem`,
+and so on — plus a small set of FortuneCookie-specific interfaces
+(`fortunecookie:evidence`, `fortunecookie:authorization`,
+`fortunecookie:broker`) that pertain specifically to the authorization
+model.
+
+The `verifier` world below imports those packages directly. There is no
+fictional `fortunecookie:capabilities` package.
 
 ## Types
 
@@ -278,24 +285,37 @@ specified in FC-0007.
 
 ## World
 
-The runtime imports capability interfaces (FC-0009) and imports the
-component interfaces exported by the component. This is expressed as a
-`verifier` world:
+The runtime imports the FortuneCookie-specific interfaces plus a
+minimum baseline of WASI. Additional capabilities are supplied per
+component instance by the broker (FC-0010) based on effective grants
+(FC-0009).
+
+The baseline `verifier` world:
 
 ```wit
 package fortunecookie:core@0.1.0;
 
 world verifier {
-    // Host provides context and capabilities.
+    // FortuneCookie context and shared types.
     import types;
     import context;
-    import fortunecookie:capabilities/clock@0.1.0;
-    import fortunecookie:capabilities/random@0.1.0;
-    // Optional capabilities:
-    import fortunecookie:capabilities/http@0.1.0;
-    import fortunecookie:capabilities/identity@0.1.0;
 
-    // Component may export any subset of these.
+    // Signature evidence for executable trust policy (FC-0006 § Stage 2).
+    // Runtimes MAY omit this import in deployments that forbid Stage-2
+    // trust evaluation.
+    import fortunecookie:evidence/signatures@0.1.0;
+
+    // Read-only view of the effective grants materialised for this
+    // component instance (FC-0009).
+    import fortunecookie:authorization/grants@0.1.0;
+
+    // Baseline WASI capabilities. Every conformant runtime provides
+    // these without a per-cookie grant (FC-0010 § Baseline imports).
+    import wasi:clocks/wall-clock@0.2.3;
+    import wasi:clocks/monotonic-clock@0.2.3;
+    import wasi:random/random@0.2.3;
+
+    // Component may export any subset of these role interfaces.
     export verify;
     export produce;
     export explain;
@@ -303,13 +323,14 @@ world verifier {
 }
 ```
 
-### Optional capability imports
+### Per-component capability imports
 
-A component instantiated against `verifier` MAY omit any optional
-capability if its build tooling supports it (recent `wit-bindgen` and
-`wasmtime` do). The runtime SHALL NOT instantiate a component that
-requires a capability the runtime cannot provide, per the component's
-declared `imports` list in the manifest (FC-0003 §component-decl).
+Beyond the `verifier` baseline, a component's manifest declares which
+additional capability interfaces it imports (FC-0003
+§`component-decl.imports`). The broker materialises each into an
+attenuated resource (FC-0010) and adds it to the target's import set at
+instantiation time. Interfaces not authorised for the component are
+absent from the import set — the guest cannot even name them.
 
 ### Exports
 

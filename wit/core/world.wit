@@ -1,25 +1,37 @@
 package fortunecookie:core@0.1.0;
 
-/// The `verifier` world is the target for FortuneCookie components. The
-/// runtime imports capability interfaces from
-/// `fortunecookie:capabilities@0.1.0` (specified in FC-0009). A component
-/// exports whichever subset of the four role interfaces it implements.
+/// The `verifier` world is the target for FortuneCookie components.
+///
+/// Baseline imports (this world) are provided to every component
+/// regardless of grants: FortuneCookie's own core interfaces, evidence
+/// and authorization introspection, and a minimum WASI set (clocks +
+/// random).
+///
+/// Additional capability imports are added per component instance by
+/// the broker (FC-0010) based on the effective grants derived from the
+/// cookie's `producer` output (FC-0009). Interfaces not authorised for
+/// a component are absent from its import set entirely.
 ///
 /// Normative reference: FC-0004 § World.
 world verifier {
+    // FortuneCookie context and shared types.
     import types;
     import context;
 
-    // Baseline capabilities every runtime provides.
-    import fortunecookie:capabilities/clock@0.1.0;
-    import fortunecookie:capabilities/random@0.1.0;
+    // Signature evidence for executable trust policy (FC-0006).
+    import fortunecookie:evidence/signatures@0.1.0;
 
-    // Optional capabilities. A component's manifest declares which of
-    // these it imports; runtimes that lack a declared capability refuse
-    // to instantiate the component (FC-0005 § Failure).
-    import fortunecookie:capabilities/http@0.1.0;
-    import fortunecookie:capabilities/identity@0.1.0;
+    // Read-only view of the effective grants held by this instance.
+    import fortunecookie:authorization/grants@0.1.0;
 
+    // Baseline WASI capabilities.
+    import wasi:clocks/wall-clock@0.2.3;
+    import wasi:clocks/monotonic-clock@0.2.3;
+    import wasi:random/random@0.2.3;
+
+    // A component exports whichever role interfaces it implements.
+    // The manifest names the component's role and the runtime invokes
+    // only the corresponding export.
     export verify;
     export produce;
     export explain;

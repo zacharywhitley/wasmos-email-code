@@ -7,18 +7,26 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 
 ## RFC index
 
-| RFC     | Title                                                                     | Status  |
-| ------- | ------------------------------------------------------------------------- | ------- |
-| FC-0001 | [Architecture Overview](./FC-0001-architecture.md)                        | Draft   |
-| FC-0002 | [Artifact Format (`.fc`)](./FC-0002-artifact-format.md)                   | Draft   |
-| FC-0003 | [Manifest Schema](./FC-0003-manifest-schema.md)                           | Draft   |
-| FC-0004 | [Standard WIT Interfaces](./FC-0004-standard-wit-interfaces.md)           | Draft   |
-| FC-0005 | [Execution Model](./FC-0005-execution-model.md)                           | Draft   |
-| FC-0006 | Trust and Signature Model                                                 | Planned |
-| FC-0007 | Delegation Semantics                                                      | Planned |
-| FC-0008 | Component Distribution (OCI / CAS)                                        | Planned |
-| FC-0009 | Standard Capability Interfaces                                            | Planned |
-| FC-0010 | Reference Runtime                                                         | Planned |
+| RFC     | Title                                                                                | Status  |
+| ------- | ------------------------------------------------------------------------------------ | ------- |
+| FC-0001 | [Architecture Overview](./FC-0001-architecture.md)                                   | Draft   |
+| FC-0002 | [Artifact Format (`.fc`)](./FC-0002-artifact-format.md)                              | Draft   |
+| FC-0003 | [Manifest Schema](./FC-0003-manifest-schema.md)                                      | Draft   |
+| FC-0004 | [Standard WIT Interfaces](./FC-0004-standard-wit-interfaces.md)                      | Draft   |
+| FC-0005 | [Execution Model](./FC-0005-execution-model.md)                                      | Draft   |
+| FC-0006 | Signature and Evidence Model                                                         | Planned |
+| FC-0007 | Delegation Semantics                                                                 | Planned |
+| FC-0008 | Component Distribution (OCI / CAS)                                                   | Planned |
+| FC-0009 | Capability Grant Model                                                               | Planned |
+| FC-0010 | Runtime Capability Broker                                                            | Planned |
+| FC-0011 | Standard Capability Vocabulary                                                       | Planned |
+| FC-0012 | Reference Runtime                                                                    | Planned |
+
+Note: FC-0009 and FC-0010 were retitled during the FC-0006/9/10 drafting round.
+What was originally sketched as "Standard Capability Interfaces" (a WASI-derived
+inventory of clock/http/identity/tpm interfaces) becomes FC-0011. What was
+sketched as "Reference Runtime" moves to FC-0012, since FC-0010 now
+specifically covers the capability broker component of a conformant runtime.
 
 ## Statuses
 

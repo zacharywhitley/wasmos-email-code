@@ -93,7 +93,8 @@ encoding rules of RFC 8949 §4.2.1, with these additional constraints:
 ## Signed manifest
 
 The first envelope item is a `COSE_Sign_Tagged` structure. Signatures cover
-the manifest bytes and the protected header of each signer, per RFC 9052.
+the manifest bytes, the protected header of each signer, and the envelope
+header bytes carried as `external_aad`, per RFC 9052 §4.4.
 
 Because the manifest cryptographically commits to every referenced component
 by its content hash (FC-0003, "components" and "references" fields), a
@@ -102,7 +103,20 @@ component bytes. Component bytes therefore do not need to appear inside the
 signed payload; they ride in the component bag and are validated by hash
 comparison at load time.
 
-Signature and algorithm details are specified in FC-0006.
+### External AAD binds the envelope
+
+Issuers and verifiers SHALL use the first four bytes of the envelope — the
+3-byte magic plus the 1-byte envelope-version — as the COSE `external_aad`
+when producing or checking every signature. This binds each signature to
+the envelope version and prevents a well-signed manifest from being
+re-served under a different envelope version.
+
+For envelope version `0x01`, the `external_aad` is the constant byte
+sequence `0x00 0x66 0x63 0x01`.
+
+Signature-table semantics (multi-signer, algorithms, signer identification,
+in-guest evidence access, and the two-stage verification pipeline) are
+specified in FC-0006.
 
 ## Component bag
 

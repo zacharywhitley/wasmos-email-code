@@ -29,24 +29,40 @@ existing WASI-targeting toolchains work out of the box.
 
 ```
 wit/
-  core/                # package fortunecookie:core@0.1.0
-    world.wit          # the `verifier` world
-    types.wit          # shared types (attribute, decision, explanation, …)
-    context.wit        # runtime-provided `ctx` resource
+  core/                     # package fortunecookie:core@0.1.0  (FC-0004)
+    world.wit               # the `verifier` world
+    types.wit               # shared types (attribute-value, decision, explanation, …)
+    context.wit             # runtime-provided `ctx` resource
     verify.wit
     produce.wit
     explain.wit
     delegate.wit
-  capabilities/        # package fortunecookie:capabilities@0.1.0  (FC-0009, planned)
+  evidence/                 # package fortunecookie:evidence@0.1.0  (FC-0006)
+    signatures.wit          # in-guest access to the signature table
+  authorization/            # package fortunecookie:authorization@0.1.0  (FC-0009)
+    grants.wit              # read-only view of effective grants
+    producer.wit            # requested-grant emission from components
+  broker/                   # package fortunecookie:broker@0.1.0  (FC-0010)
+    broker.wit              # root broker + `session` resource
+    audit.wit               # audit-event sink (runtime-imported)
+    filesystem-broker.wit   # typed broker: WASI filesystem
+    http-broker.wit         # typed broker: WASI HTTP
+    pkcs11-broker.wit       # typed broker: PKCS#11
 ```
 
 ## Versioning
 
-Interfaces follow semver-style versioning at the package level
-(`package fortunecookie:core@0.1.0`). Breaking changes bump the major version
-and land through an RFC.
+Each package is versioned independently (semver at the `package` level).
+Breaking changes require an RFC bump.
 
-The `fortunecookie:capabilities@0.1.0` package is specified in FC-0009 and
-is not yet populated. `world.wit` imports it aspirationally; components
-targeting `wit/core/` today should use the `--wit-path` option of their
-bindings tool with any capability shim they need.
+`wit/core/world.wit` also imports a WASI baseline (`wasi:clocks/wall-clock`,
+`wasi:clocks/monotonic-clock`, `wasi:random/random`) and the FortuneCookie
+signatures + grants interfaces. Additional capability imports (WASI HTTP,
+filesystem, sockets, plus organizational packages) are wired per component
+instance by the broker at instantiation time (FC-0010 § Static import
+construction) — they do not appear in the baseline world.
+
+The typed broker files reference WASI types (`wasi:filesystem/types@0.2.3.
+{descriptor}`, `wasi:http/types@0.2.0.{outgoing-request,
+future-incoming-response}`). Consumers should resolve WASI packages
+through their build tooling's `--wit-path` or lock file.

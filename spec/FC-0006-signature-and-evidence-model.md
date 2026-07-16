@@ -1,0 +1,406 @@
+# FC-0006 — Signature and Evidence Model
+
+- **Status:** Draft
+- **Version:** 0.1
+- **Depends on:** FC-0001, FC-0002, FC-0003, FC-0004
+- **Enables:** FC-0007, FC-0009, FC-0010
+
+## Abstract
+
+This document specifies the signature model for FortuneCookie artifacts. It
+defines the canonical signed payload, the multi-signer signature table, how
+signer identity and algorithm are named, how signatures are exposed to
+components at runtime, and how a runtime bootstraps trust in an artifact it
+has not yet loaded.
+
+FortuneCookie treats signatures as first-class evidence. The runtime performs
+mandatory *host admission* verification before instantiating any component;
+components may then perform richer *executable trust evaluation* using
+in-guest access to the same evidence via a standardized WIT interface.
+
+## Motivation
+
+Prior sketches spoke of "signing the manifest". That framing under-serves
+real deployments, which need:
+
+- multiple signers on a single artifact (issuer + delegator, or issuer + endorser);
+- signer rotation without reissuing every downstream cookie;
+- threshold and quorum policies (m-of-n);
+- transparency-log inclusion proofs;
+- hardware-generated signatures (TPM, HSM, PKCS#11);
+- algorithm agility across the lifetime of a deployment;
+- certificate chains and revocation data.
+
+At the same time, a component signed by an unknown signer cannot itself be
+trusted to verify its own artifact. FortuneCookie therefore splits
+verification into a mandatory bootstrap stage the host performs natively and
+an extensible stage the artifact's components may perform inside the
+sandbox.
+
+## Canonical signed payload
+
+FC-0002 defines the artifact envelope. This RFC defines what the signatures
+in that envelope actually cover.
+
+The **signed payload** is the canonical CBOR encoding of the manifest
+(FC-0003). Because the manifest cryptographically commits to every embedded
+component (via `component-decl.id`) and every reference (via the referent's
+digest — see §Immutable references below), the manifest is a complete
+Merkle-style summary of the artifact. A signature over the manifest
+transitively authenticates every payload the runtime will execute.
+
+### Envelope binding via `external_aad`
+
+Signatures MUST also commit to the envelope-version byte defined by
+FC-0002. Otherwise a well-intentioned envelope migration or an attacker with
+weak downgrade privileges could reuse a signature from envelope version `N`
+against a rendered envelope version `M`.
+
+The runtime and issuer SHALL use the following COSE `Sig_structure`
+external additional-authenticated-data:
+
+```
+external_aad = h'00 66 63'  || envelope-version  (4 bytes)
+             = magic[0..3]  || magic[4]
+```
+
+That is, the first four bytes of the envelope, as they appear on disk.
+`external_aad` is standardised by RFC 9052 §4.4 and is not carried inside
+the artifact.
+
+An issuer producing an artifact for envelope version `0x01` therefore signs
+
+```
+Sig_structure = [
+    "Signature",                             ; context per RFC 9052 §4.4
+    body_protected,                          ; COSE_Sign protected header
+    sign_protected,                          ; per-signature protected header
+    external_aad = h'0066636301',
+    payload = <canonical CBOR manifest>,
+]
+```
+
+### Immutable references only
+
+Every reference in `component-decl.source` MUST resolve deterministically to
+the bytes the manifest's `component-decl.id` hash was computed from. In
+practice this means references SHALL be pinned to an immutable identifier:
+
+- `oci://registry.example/fc/time-policy@sha256:abc…` — permitted.
+- `oci://registry.example/fc/time-policy:v1.2.3` — forbidden.
+- `oci://registry.example/fc/time-policy:latest` — forbidden.
+
+Any reference whose target could legally mutate under the referent's naming
+scheme is a `manifest-error` and SHALL be rejected during host admission
+(FC-0005 §Phase 2 / §Phase 3). This is not a policy decision the runtime
+delegates to trust-evaluation components; a mutable reference invalidates
+the signature model itself and is refused unconditionally.
+
+## Signature table
+
+The signature "table" is realised as the `signatures` array of the
+`COSE_Sign` structure that already wraps the manifest (FC-0002). No separate
+top-level artifact section is required — COSE_Sign has been engineered for
+exactly this use case.
+
+Each `COSE_Signature` entry carries:
+
+- a **protected header** covered by the signature,
+- an **unprotected header** not covered by the signature (advisory only),
+- the **signature bytes** proper.
+
+The protected header of each entry SHALL contain:
+
+| Label            | Purpose                                             |
+| ---------------- | --------------------------------------------------- |
+| `alg`            | IANA COSE algorithm identifier (RFC 9053).          |
+| `kid`            | Opaque key identifier (byte string).                |
+| `fc.signer`      | Signer principal (see §Signer identification).      |
+| `fc.issued-at`   | POSIX time of the signature (u64). Optional.        |
+
+Runtimes SHALL reject entries where `alg` or `fc.signer` is absent.
+
+Entries MAY carry additional unprotected fields for tooling. Unprotected
+data SHALL NOT influence acceptance.
+
+### Registered algorithms
+
+Version `0.1` accepts the following COSE algorithms. Runtimes SHALL support
+at minimum `EdDSA` (Ed25519) and `ES256`; the others are OPTIONAL.
+
+| COSE alg   | Registry entry | Notes                                                          |
+| ---------- | -------------- | -------------------------------------------------------------- |
+| `EdDSA`    | -8             | Ed25519 curve. Recommended default. Deterministic signatures.  |
+| `ES256`    | -7             | ECDSA on P-256 with SHA-256. Widely supported by HSMs.         |
+| `ES384`    | -35            | ECDSA on P-384 with SHA-384. Optional.                         |
+| `PS256`    | -37            | RSA-PSS with SHA-256, 3072-bit minimum. Optional.              |
+| `ML-DSA-65`| TBA            | Post-quantum, RFC-track. Reserved; producers SHOULD NOT use.   |
+
+Algorithms not in this table SHALL be rejected during host admission. This
+list is deliberately small; adding a required algorithm is an RFC bump, not
+a runtime configuration change.
+
+### Multi-signer semantics
+
+`COSE_Sign.signatures` MAY carry multiple entries. Interpretation is
+determined by the runtime's trust policy (§Two-stage verification), not by
+the artifact:
+
+- **OR** (default) — any one signature verifying under a trusted signer
+  suffices.
+- **AND** — every signature that names a required signer must verify.
+- **m-of-n threshold** — configured per audience.
+
+Verifiers SHALL surface *which* signatures verified as part of the
+admission result, so that downstream trust logic can enforce audience-
+specific policy.
+
+### Signer rotation
+
+A signer rotates its key without breaking outstanding artifacts by:
+
+1. Publishing the new key under a rotated `kid`.
+2. Continuing to publish the old key as `deprecated` in the trust
+   configuration.
+3. Signing new artifacts with the new key.
+
+Because outstanding artifacts were signed under the previous `kid`, the
+runtime looks up the corresponding key via its trust configuration, not via
+the artifact. The artifact carries only the `kid`; the material is
+resolved by the verifier.
+
+## Signer identification
+
+The `fc.signer` protected-header field carries a signer principal. It
+SHALL be one of the principal shapes defined in FC-0003:
+
+- `did:web` — e.g. `did:web:auth.example.com`.
+- `did:key` — self-authenticating key.
+- `spiffe` — SPIFFE workload identity.
+- `opaque` — runtime-specific fallback (discouraged).
+
+The signer principal is **not** authoritative on its own — the runtime's
+trust configuration determines whether that principal is trusted. Two
+distinct signers MAY assert the same principal (e.g. a rotating fleet of
+short-lived keys under a single DID); the runtime distinguishes them by
+`kid`.
+
+The **issuer principal** in the manifest (FC-0003 `issuer`) MAY differ from
+the signer principal. A large organisation may sign all cookies with a
+shared signing service while manifesting per-team issuers. Trust policy
+evaluates both principals.
+
+## Evidence exposure through WIT
+
+Components MAY inspect signatures via the `fortunecookie:evidence@0.1.0`
+package. This is essential for executable trust policies (transparency-log
+verification, PKCS#11-mediated verification, etc.) but is subordinate to
+host admission — a component can only *refine* the trust decision, never
+override an admission failure.
+
+```wit
+package fortunecookie:evidence@0.1.0;
+
+interface signatures {
+    /// Opaque handle to a signature entry. The runtime numbers entries
+    /// starting from 0 in the order they appear in the COSE_Sign
+    /// structure.
+    record signature-id {
+        index: u32,
+    }
+
+    record signature-info {
+        signer:      string,               // FC-0003 principal, rendered as text
+        algorithm:   string,               // COSE algorithm name, e.g. "EdDSA"
+        kid:         option<list<u8>>,     // key identifier from the protected header
+        issued-at:   option<s64>,          // POSIX time, if signer supplied one
+    }
+
+    record evidence-entry {
+        kind:  string,                     // e.g. "cert-chain", "rekor-inclusion"
+        data:  list<u8>,                   // opaque payload
+    }
+
+    /// Enumerate the signature table.
+    list: func() -> list<signature-id>;
+
+    /// Describe an entry.
+    info: func(id: signature-id) -> signature-info;
+
+    /// Raw signature bytes.
+    get-signature: func(id: signature-id) -> list<u8>;
+
+    /// The protected header, canonical CBOR bytes.
+    get-protected-header: func(id: signature-id) -> list<u8>;
+
+    /// The exact signed payload (canonical manifest). Identical across
+    /// signature entries — signatures differ only in header + signer.
+    get-signed-payload: func() -> list<u8>;
+
+    /// Digest of the signed payload computed with the named algorithm.
+    /// Named algorithms are IANA hash-algorithm names (e.g. "sha-256").
+    get-signed-digest: func(algorithm: string) -> list<u8>;
+
+    /// Optional additional evidence entries (cert chains, transparency
+    /// log inclusion proofs, TPM attestations) attached out-of-band by
+    /// the signer.
+    get-evidence: func(id: signature-id) -> list<evidence-entry>;
+
+    /// The envelope external-AAD used during verification. Components
+    /// that re-verify a signature need this.
+    get-external-aad: func() -> list<u8>;
+}
+```
+
+The `fortunecookie:evidence` package is imported by every runtime that
+supports executable trust policies. A component that does not need
+signature evidence simply does not import it.
+
+## Two-stage verification
+
+Verification splits at a security boundary: the host cannot delegate the
+decision "may this artifact execute at all?" to code contained in the
+artifact.
+
+### Stage 1 — Host admission
+
+The runtime performs the following checks natively, before any component
+is instantiated:
+
+1. Envelope framing (FC-0002 §Parsing algorithm).
+2. Manifest schema (FC-0003).
+3. Canonical CBOR encoding of both envelope and manifest.
+4. Signature table well-formedness — every entry has `alg`, `fc.signer`,
+   a `kid` where the algorithm expects one.
+5. At least one signature verifies under a **bootstrap trust policy**
+   (see below), using `external_aad` = envelope header bytes.
+6. Every referenced component resolves to bytes whose SHA-256 matches
+   `component-decl.id`.
+7. All references are immutable per §Immutable references.
+8. No mutable artefact metadata influences acceptance (unprotected COSE
+   headers, `manifest.metadata`).
+
+Stage 1 rejects artifacts with a distinct error class (FC-0005 §Failure
+semantics). It is intentionally small and non-extensible. A runtime that
+grows Stage 1 without an RFC bump SHALL treat itself as non-conformant.
+
+### Bootstrap trust policy
+
+The bootstrap trust policy is the minimal decision "should the runtime
+even bother executing this artifact's components?" It SHOULD be:
+
+- Configured statically per runtime instance.
+- Expressed as a small allowlist of signer principals or trust roots.
+- Independent of any FortuneCookie component (no bootstrap circularity).
+- Small enough to audit without additional tooling.
+
+Recommended default: an allowlist of DID methods (`did:web`, `did:key`,
+`spiffe`) whose resolved keys must appear in a runtime-managed keyring.
+Configuration format is out of scope for this RFC.
+
+Runtimes MAY offer a "no-admission" mode for local development where
+Stage 1 admission requires no trust configuration. That mode SHALL be
+gated by an explicit flag and SHALL be visible in observability output
+so it cannot be accidentally deployed to production.
+
+### Stage 2 — Executable trust evaluation
+
+Once Stage 1 admits the artifact, its constraint components may perform
+richer trust checks using `fortunecookie:evidence`. Common patterns:
+
+- **Certificate-path verification** — a component walks the
+  `cert-chain` evidence, validates it against organisational roots, and
+  enforces path constraints the runtime does not encode natively.
+- **Transparency-log inclusion** — a component verifies a Rekor / CT
+  inclusion proof.
+- **PKCS#11 or TPM verification** — a component asks the host for a key
+  handle via a capability interface (FC-0009) and re-verifies the
+  signature under a hardware-anchored root.
+- **Revocation checks** — a component consults OCSP, a CRL, or a
+  revocation transparency log.
+- **Threshold policy** — a component walks every signature entry and
+  enforces an audience-specific quorum.
+
+Stage 2 components run under FC-0005's normal execution model and their
+decisions feed into the aggregate `verify` outcome. They can only
+*deny*; they cannot *un-deny* an admission failure.
+
+### Trusted bootstrap verifier component (informative)
+
+Runtimes MAY implement Stage 1 itself as a WebAssembly component,
+provided that component is supplied by the runtime rather than the
+artifact under examination:
+
+```
+Runtime
+└── trusted admission verifier component (supplied by the runtime)
+      ├── artifact bytes
+      ├── capability grants (PKCS#11, TPM, KMS)
+      └── configured trust roots
+```
+
+This lets the runtime keep even its bootstrap logic in WebAssembly for
+supply-chain reasons, while preserving the invariant that untrusted code
+never decides its own admissibility.
+
+## Threat model
+
+The signature model resists:
+
+- **Payload substitution.** Any change to the manifest changes the
+  signed payload and invalidates every signature.
+- **Component substitution.** The manifest's `component-decl.id` hashes
+  bind each executed component to the signature; substituting bytes
+  fails the integrity check in FC-0005 §Phase 3.
+- **Envelope downgrade.** Signatures commit to the envelope-version byte
+  through `external_aad`.
+- **Mutable-reference bait-and-switch.** Mutable references (`:latest`,
+  a tag without a digest) are rejected.
+- **Signer confusion.** Signer principal and key are separated from the
+  logical issuer; trust policy evaluates both.
+
+It does not resist:
+
+- **Malicious verifier.** A verifier that ignores signatures produces
+  incorrect decisions. FortuneCookie is a distributed authorization
+  system, not a cryptographic enforcement system.
+- **Key compromise.** A stolen signer key can sign anything. Rotation
+  and revocation (§Signer rotation) mitigate but do not prevent this.
+- **Post-quantum attacks on classical signatures.** Ed25519 and ECDSA
+  fall to a large-scale quantum adversary. FC-0006 reserves an
+  ML-DSA-65 slot for future migration; a full migration RFC will follow
+  once IANA registration and interop tooling are stable.
+
+## Interaction with delegation (FC-0007)
+
+Delegated cookies inherit the parent cookie's signatures by reference —
+the child manifest names the parent by cookie id, and the runtime
+resolves and re-verifies the parent's signatures. Delegates are
+independently signed; the effective trust of a delegate is the
+intersection of the delegate's signer trust and the parent's, as
+specified in FC-0007.
+
+## Open questions
+
+- **Detached signatures.** Should FC-0006 permit a signature-only file
+  (`.fc.sig`) that authenticates an out-of-band artifact? Useful for
+  offline signing pipelines; deferred.
+- **Attribute-carrying evidence.** Should transparency-log inclusion
+  proofs be first-class evidence entries with a defined schema, or
+  remain opaque `list<u8>` for tooling flexibility?
+- **Post-quantum migration timeline.** When ML-DSA reaches broad HSM
+  support, does FortuneCookie mandate a dual-sig transition, or migrate
+  cleanly?
+- **Key discovery.** Should the artifact carry a hint about *where* the
+  signer's public key can be resolved (well-known URL, DID document
+  location) or should discovery remain entirely a verifier concern?
+
+## References
+
+- RFC 9052 — CBOR Object Signing and Encryption (COSE) Structures.
+- RFC 9053 — CBOR Object Signing and Encryption (COSE) Initial
+  Algorithms.
+- FC-0002 — Artifact Format.
+- FC-0003 — Manifest Schema.
+- FC-0005 — Execution Model.
+- FC-0009 — Capability Grant Model.
