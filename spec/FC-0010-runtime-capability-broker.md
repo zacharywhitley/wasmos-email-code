@@ -447,6 +447,50 @@ The audit interface is imported by the runtime, not the guest. Guests
 that need to reason about their own capability usage read
 `grants.list()` (FC-0009); they do not have access to `emit`.
 
+### Sink implementations
+
+The runtime provides a sink for the audit interface. What "sink" means
+is a runtime configuration choice; FC-0010 recognises three tiers:
+
+- **Ephemeral** — stdout, stderr, or a rotating log file. Adequate
+  for development and low-stakes deployments. `emit` is
+  fire-and-forget; a lost event is not detectable after the fact.
+
+- **Durable** — an append-only log file with a persistence guarantee
+  (fsync, retained rotation). Sufficient when the deployment cares
+  about surviving a crash but not about proving to a third party
+  that the log has not been altered after the fact.
+
+- **Tamper-evident** — a hash-chained, Merkle-sealed, externally-
+  signed log. Required for regulated deployments (finance,
+  healthcare, government) where the audit trail is itself a
+  compliance artifact and where an operator or an insider must not
+  be able to selectively delete, reorder, or backdate events.
+
+The reference runtime (FC-0012) implements the ephemeral and durable
+tiers via `fc-audit`'s `StdoutSink` and `FileSink`. The tamper-
+evident tier is implemented by the `fc-audit-secure-log` adapter
+crate, which plugs a `secure-log` backend into `fc_audit::AuditSink`:
+every event's canonical CBOR bytes become the payload of a
+hash-chained secure-log entry, and secure-log's segment closure and
+externally-signed checkpoints provide the compliance-grade
+non-repudiation properties.
+
+Runtimes that support tamper-evident audit SHALL:
+
+- Record every event kind defined above with no runtime-configured
+  suppression.
+- Segregate audit streams per audience (see FC-0003
+  `metadata.fc.audience`), so that a single tenant's evidence can
+  be extracted without leaking others'.
+- Support periodic segment closure and externally-signed checkpoints
+  at a runtime-configured interval. Checkpoints SHOULD carry a
+  signature from a signer separate from the FortuneCookie signing
+  identity so that an attacker who compromises the FC signing key
+  cannot also silently rewrite the audit trail.
+- Surface a distinct "audit sink dropped an event" counter (per
+  `AuditSink::dropped`) so silent audit loss is observable.
+
 ## Interaction with delegation
 
 A delegated cookie (FC-0007) inherits its parent's effective grants

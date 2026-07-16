@@ -60,6 +60,7 @@ runtime/
     fc-issuer/             # cookie construction and signing (FC-0007 issuance)
     fc-registry/           # oci://, cas://, https:// resolution + cache (FC-0008)
     fc-audit/              # audit event pipeline and sink adapters
+    fc-audit-secure-log/   # secure-log tamper-evident sink adapter (FC-0010 § Sink implementations)
     fc-revocation/         # revocation-set parser, cache, freshness (FC-0013)
     fc-cli/                # `fc` binary
     fc-testing/            # conformance-suite test helpers, artefact fixtures
@@ -296,9 +297,19 @@ deterministic = false
 
 # ── Observability ──────────────────────────────────────────────────
 [observability]
-audit_sink = "stdout"                      # "stdout", "file", "syslog", "otlp"
-audit_format = "json"                      # "json" or "cbor"
+audit_sink = "stdout"                      # see § Audit sinks below
+audit_format = "json"                      # "json", "cbor", or "json-lines"
 trace_provider = "otlp"                    # or "none"
+
+# The tamper-evident sink writes each audit event as one entry in a
+# secure-log stream (see FC-0010 § Sink implementations). Only read
+# when audit_sink = "secure-log".
+[observability.secure_log]
+store           = "sqlite:./audit.db"       # sqlite: file: or remote:URL
+stream_id       = "prod-api"                # per-audience segregation
+producer        = "fc-runtime@hostname"     # stamped on every entry
+segment_seconds = 300                       # close a segment every N seconds
+keystore        = "software"                # "software" or "pkcs11"
 ```
 
 Every field has a documented default. A missing field is not an error;
@@ -324,6 +335,41 @@ Setting `execution.deterministic = true`:
 The mode is intended for audit replay, formal verification, and
 regression testing. A production verifier SHOULD NOT enable
 deterministic mode.
+
+## Audit sinks
+
+`observability.audit_sink` accepts:
+
+| Value           | Backing implementation                                 | Tier            |
+| --------------- | ------------------------------------------------------ | --------------- |
+| `"stdout"`      | `fc_audit::StdoutSink`                                 | Ephemeral       |
+| `"file"`        | `fc_audit::FileSink` (append + fsync on close)         | Durable         |
+| `"secure-log"`  | `fc_audit_secure_log::SecureLogSink`                   | Tamper-evident  |
+| `"discard"`     | No-op sink (development / benchmarking)                | Ephemeral       |
+| `"otlp"`        | Reserved — planned OTLP exporter                       | Ephemeral       |
+| `"syslog"`      | Reserved — planned syslog sink                         | Ephemeral       |
+
+The `"secure-log"` sink is the reference implementation of the
+tamper-evident tier defined in FC-0010 § Sink implementations. It
+depends on the [`secure-log`](https://github.com/zacharywhitley/secure-log)
+crate for the hash-chained + Merkle-sealed log, the
+[`fc-audit-secure-log`](../runtime/crates/fc-audit-secure-log/) adapter
+crate for the `AuditSink` binding, and the runtime's configured
+keystore for checkpoint signing. Compliance-sensitive deployments
+SHOULD select this sink; ephemeral tiers are appropriate for
+development, tests, and low-stakes single-tenant deployments.
+
+The `secure-log` store URL takes one of the following forms:
+
+- `sqlite:<path>` — SQLite database file backed by `secure-log-sqlite`.
+- `file:<path>` — append-only JSON-lines file (test/dev only).
+- `remote:<url>` — RPC-over-HTTP to a `secure-log-rpc-server`
+  endpoint (see the secure-log README for the wire contract).
+
+`segment_seconds` bounds how much data is at risk between checkpoints;
+lower values produce more checkpoint signatures but tighter forensic
+windows. Runtimes SHOULD also expose `segment_max_entries` for
+deployments that prefer count-based closure.
 
 ## Observability
 
