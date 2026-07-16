@@ -41,6 +41,11 @@ venv/
 !examples/**/*.wasm
 !components/**/*.wasm
 
+# wit-deps: fetched dependency trees under wit/*/deps/ are ephemeral;
+# pins live in wit/deps.toml.
+wit/deps/
+wit/deps.lock
+
 # FortuneCookie build artifacts
 *.fc.tmp
 /.fc-cache/

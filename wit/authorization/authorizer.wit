@@ -1,13 +1,18 @@
 package fortunecookie:authorization@0.1.0;
 
 /// Components that emit requested grants alongside a `verify` decision
-/// export `producer`. The runtime aggregates producer output into the
-/// grant set passed to the capability broker (FC-0010).
+/// export `authorizer`. The runtime aggregates authorizer output into
+/// the grant set passed to the capability broker (FC-0010).
 ///
-/// A `producer` result of `deny` is treated the same as a `verify`
-/// deny: the aggregate decision is deny, and no grants are
-/// materialised.
-interface producer {
+/// Distinct from `fortunecookie:core/produce` (FC-0004), which emits
+/// attributes. Components are named by their role (FC-0003
+/// `component-role`) as "produce" or "authorize" — never both, and
+/// never conflated.
+///
+/// An `authorize-result` of `deny` is treated identically to a
+/// `verify.deny` at aggregation (FC-0005 § Decision aggregation and
+/// grant integration).
+interface authorizer {
     use fortunecookie:core/types.{explanation, posix-time};
     use grants.{interface-id, constraint};
 

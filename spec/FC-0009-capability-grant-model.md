@@ -172,13 +172,49 @@ Every grant carries provenance back to the cookie that authorised it:
 - `signers` — the signer principals whose signatures verified for that
   cookie (FC-0006).
 - `delegation-chain` — a single hash summarising the ancestry when the
-  cookie is a delegate; FC-0007 defines this hash.
+  cookie is a delegate; the computation is defined below and inherited
+  by FC-0007.
 - `issued-at` — POSIX time the grant was produced.
 
 Provenance is populated by the runtime when it emits a grant description;
 guest components SHALL NOT set it. Provenance MUST survive attenuation
-(§Delegation) — a child grant's provenance names its own cookie, but
-`delegation-chain` binds it back to the root.
+(§Attenuation rules) — a child grant's provenance names its own cookie,
+but `delegation-chain` binds it back to the root.
+
+### Delegation-chain hash
+
+The `delegation-chain` field is defined normatively here. FC-0007
+inherits this definition and does not redefine it.
+
+For a cookie `C`:
+
+- **If `C` is not a delegate** (its manifest has no `delegation`
+  record, FC-0003), then `delegation-chain = none`.
+- **If `C` is a delegate** with ancestor chain
+  `A₁, A₂, …, Aₙ` where `A₁` is the root and `Aₙ` is `C`'s immediate
+  parent, then
+
+  ```
+  delegation-chain = SHA-256(
+      cookie-id(A₁) || cookie-id(A₂) || … || cookie-id(Aₙ)
+  )
+  ```
+
+  where `cookie-id(Aᵢ)` is the 32-byte SHA-256 of the canonical
+  manifest of `Aᵢ` (FC-0002/FC-0003 §Cookie identity). Concatenation
+  is byte-level with no separator.
+
+The hash covers the ancestry **up to but not including** `C`. The
+current cookie's identity is already surfaced by
+`grant-provenance.cookie-id`; including it in `delegation-chain` would
+be redundant. Verifiers reconstruct the chain and re-compute the hash
+from the ancestor cookie ids resolved through FC-0007.
+
+Because `cookie-id` is a function of the fully-signed canonical
+manifest, and `delegation-chain` covers only cookie ids, a verified
+`delegation-chain` transitively authenticates the entire ancestry
+under the trust of the ancestor signers — no additional evidence is
+required beyond the ancestor manifests.
 
 ## Requested vs. effective grants
 
@@ -283,6 +319,49 @@ lives in FC-0011; this section is the mandatory core.
 Additional interfaces — identity providers, TPM measurement, PKCS#11,
 KMS integrations, cloud-provider workload identity — are catalogued in
 FC-0011.
+
+### WASI version pins
+
+The vocabulary above names specific WASI package versions. FC-0009 pins
+these versions normatively so that portability across runtimes is
+predictable. The complete pinned set for `fortunecookie:*@0.1.0`:
+
+| WIT package                          | Pinned version |
+| ------------------------------------ | -------------- |
+| `wasi:clocks/wall-clock`             | `0.2.3`        |
+| `wasi:clocks/monotonic-clock`        | `0.2.3`        |
+| `wasi:random/random`                 | `0.2.3`        |
+| `wasi:filesystem/types`              | `0.2.3`        |
+| `wasi:filesystem/preopens`           | `0.2.3`        |
+| `wasi:http/types`                    | `0.2.0`        |
+| `wasi:http/outgoing-handler`         | `0.2.0`        |
+| `wasi:http/incoming-handler`         | `0.2.0`        |
+| `wasi:sockets/tcp`                   | `0.2.3`        |
+| `wasi:sockets/udp`                   | `0.2.3`        |
+
+Amendment policy:
+
+- **Pin bumps are RFC amendments.** A pinned version SHALL NOT be
+  advanced by runtime configuration, tooling choice, or
+  cargo-component autofetch. A proposed bump lands as an amendment to
+  this RFC.
+- **Runtimes MAY support multiple concurrent versions.** A
+  conformant runtime SHALL provide the pinned versions above; it MAY
+  additionally provide neighbouring versions for components built
+  against a different pin. Multi-version support is a runtime
+  configuration choice, not a specification requirement.
+- **Ecosystem catalogue.** FC-0011 will maintain the ecosystem-wide
+  pin table for the broader vocabulary (identity providers, KMS,
+  cloud-metadata, TPM, PKCS#11). The `fortunecookie:*` package pins
+  (FC-0004, FC-0006, this RFC, FC-0010) remain with those RFCs;
+  FC-0011 pins only the third-party WIT packages the vocabulary
+  imports.
+- **Preview 3 migration.** WASI Preview 3 is under active
+  development. When it stabilises, a dedicated RFC will define the
+  migration — mixed-preview support is not attempted at 0.1.
+
+Runtimes SHALL surface which pinned versions they support in their
+conformance statement (FC-0012 § Conformance statement).
 
 ## Grant lifecycle
 
@@ -407,14 +486,21 @@ defines the runtime interface for emitting audit events.
 ## Grant-producing interface
 
 Components that participate in authorisation output requested grants via
-`fortunecookie:authorization@0.1.0/producer`:
+`fortunecookie:authorization@0.1.0/authorizer`. This is a **distinct
+interface** from `fortunecookie:core/produce` (FC-0004), which emits
+attributes; the two names have been kept apart deliberately so that
+`component-role` (FC-0003) can distinguish them:
+
+- `produce` (FC-0004): attribute production; role `"produce"`.
+- `authorizer.authorize` (FC-0009, here): grant production; role
+  `"authorize"`.
 
 ```wit
 package fortunecookie:authorization@0.1.0;
 
-interface producer {
+interface authorizer {
     use fortunecookie:core/types.{explanation, posix-time};
-    use grants.{interface-id, constraint, effective-grant};
+    use grants.{interface-id, constraint};
 
     record requested-grant {
         interface:   interface-id,
@@ -433,24 +519,28 @@ interface producer {
 }
 ```
 
-A component exporting `producer` participates in the authorization phase
-alongside `verify` (FC-0004); the runtime aggregates its output into the
-final grant set the broker sees.
+A component exporting `authorizer` participates in the authorization
+phase alongside `verify` (FC-0004); the runtime aggregates its output
+into the final grant set the broker sees.
 
 ## Interaction with the core interfaces
 
-FC-0004 keeps `verify` as the core decision function. `producer` adds a
-second output shape: rather than a boolean-ish `decision`, it emits
-`requested-grants`. In a single verification:
+FC-0004 keeps `verify` as the core decision function. `authorizer` adds
+a second output shape: rather than a boolean-ish `decision`, it emits
+`requested-grants`.
 
-- `verify` produces the top-level allow/deny/abstain/challenge.
-- `producer` produces the accompanying grants when the top-level
-  decision is `allow`.
+The precise interaction with the aggregate decision is normative and
+specified in FC-0005 §Decision aggregation and grant integration. The
+summary:
 
-If `verify` denies, requested grants are discarded and no capability is
-materialised. If `verify` allows and `producer` returns an empty list,
-the broker materialises no additional capabilities (the component is
-approved but requests nothing beyond the runtime's baseline).
+- `verify` produces the top-level `allow`/`deny`/`abstain`/`challenge`.
+- `authorizer.authorize` returns either `deny(explanation)` — treated
+  as a `verify.deny` at aggregation — or `ok(list<requested-grant>)`
+  when the component permits the operation.
+- Requested grants are unioned into the effective grant set **only**
+  when the final aggregate decision is `allow`. On any other outcome
+  (`deny`, `abstain`, `challenge`) they are discarded and no capability
+  is materialised.
 
 ## Security considerations
 

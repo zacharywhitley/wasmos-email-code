@@ -1,4 +1,4 @@
-.PHONY: help ci ci-list ci-lint ci-links ci-editorconfig fmt
+.PHONY: help ci ci-list ci-lint ci-links ci-editorconfig fmt wit-deps wit-deps-check
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z_-]+:.*?##/ { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -20,3 +20,17 @@ ci-editorconfig: ## Run only the editorconfig job locally
 
 fmt: ## Format Rust code (once runtime/ has code)
 	@if [ -f runtime/Cargo.toml ]; then cd runtime && cargo fmt --all; else echo "No Rust code yet under runtime/"; fi
+
+wit-deps: ## Fetch WIT dependencies pinned in wit/deps.toml
+	@command -v wit-deps >/dev/null 2>&1 || { \
+	  echo "wit-deps not found. Install with: cargo install wit-deps-cli"; \
+	  exit 1; \
+	}
+	cd wit && wit-deps update
+
+wit-deps-check: ## Verify WIT deps are up-to-date without modifying them
+	@command -v wit-deps >/dev/null 2>&1 || { \
+	  echo "wit-deps not found. Install with: cargo install wit-deps-cli"; \
+	  exit 1; \
+	}
+	cd wit && wit-deps lock --check

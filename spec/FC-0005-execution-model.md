@@ -201,32 +201,76 @@ component's `provides` and `consumes` lists:
   across verifications and SHALL NOT be reachable from a second cookie
   evaluation, even if the runtime memoises component instantiation.
 
-## Decision aggregation
+## Decision aggregation and grant integration
 
-Version `0.1` defines a single, non-configurable aggregation function:
+Version `0.1` defines a single, non-configurable aggregation function
+that combines two independent output streams into a single result:
 
-Let `D₁ … Dₙ` be the decisions of every `verify` component in
+- **decision stream** — every `verify` component's output.
+- **grant stream** — every `authorize` component's output (FC-0009).
+
+Let `V₁ … Vₙ` be the outputs of every `verify` component in
 `graph.verify` (or, absent an explicit graph, every component whose
 role is `verify`), taken in graph order.
+
+Let `A₁ … Aₘ` be the outputs of every `authorize` component
+(FC-0009 §Grant-producing interface), taken in graph order.
+
+For aggregation purposes, an `authorize` output of
+`deny(explanation)` is projected to a synthetic verify output
+`deny(deny-reason)` where:
+
+- `code    = "fc.authz.authorizer-denied"`,
+- `message = explanation.summary`.
+
+The runtime aggregates over the concatenation `[V₁ … Vₙ, projected(A₁)
+… projected(Aₘ)]` — call it `D₁ … Dₖ` — in the order given.
 
 The final decision is:
 
 - **`deny(reason)`** if any `Dᵢ = deny(reason)`. The reason is the
-  first observed `deny` in graph order. Ties in a concurrent runtime
-  are broken by the order the component was scheduled to start.
+  first observed `deny` in aggregation order. Ties in a concurrent
+  runtime are broken by the order the component was scheduled to
+  start.
 - **`challenge(request)`** if no `deny` is present and any
   `Dᵢ = challenge(request)`. The request is the first observed in
-  graph order. Multiple concurrent challenges are collected only when
-  the runtime is configured to gather all challenges; the default is
-  first-wins.
+  aggregation order. Multiple concurrent challenges are collected only
+  when the runtime is configured to gather all challenges; the default
+  is first-wins.
 - **`allow`** if no `deny` and no `challenge` is present and at least
   one `Dᵢ = allow`.
 - **`abstain`** if every `Dᵢ = abstain`. This is the identity element:
   an all-abstain cookie is treated by the application as inconclusive.
 
-This is a strict conjunction — every `verify` component must agree to
-`allow` (or `abstain`) for the final decision to be `allow`. Richer
-algebras (weighted, m-of-n) are deferred to a future RFC.
+This is a strict conjunction — every `verify` and `authorize`
+component must agree to `allow` (or `abstain`) for the final decision
+to be `allow`. Richer algebras (weighted, m-of-n) are deferred to a
+future RFC.
+
+### Grant integration
+
+The `authorize` components' *positive* outputs (`ok(list<requested-
+grant>)`) are unioned into the **effective grant set** **only if** the
+final decision is `allow`. On `deny`, `challenge`, or `abstain`, all
+requested grants are discarded and no capability is materialised.
+
+The union rule:
+
+- Grants for distinct `interface-id` values are kept as separate
+  effective grants.
+- Grants that share an `interface-id` are merged by taking the
+  **intersection** of their operation and constraint sets — the more
+  restrictive interpretation wins. This ensures grant conjunction
+  cannot silently widen authority when two authorizers request
+  overlapping interfaces with different narrowings.
+- If two grants for the same interface disagree on a constraint whose
+  narrowing predicate has no lower bound (e.g., mutually exclusive
+  `authority` lists), the merge yields a grant with an empty
+  operation set and the runtime discards it, logging an
+  `authorizer-conflict` audit event.
+
+Grants that survive union are passed to the broker (FC-0010) as the
+effective grant set for the target component instantiation.
 
 ## Determinism
 
@@ -299,22 +343,32 @@ Exceeding any of these is an `execution-error`. The specific values are
 configuration, not specification; recommended defaults exist to keep
 independent implementations broadly interoperable.
 
-## Ordering of `produce`, `verify`, and `explain`
+## Ordering of `produce`, `verify`, `authorize`, and `explain`
 
 Within a single verification:
 
 1. `produce` components run first, subject to graph dependencies.
-2. `verify` components run once their consumed attributes are ready.
-3. `explain` components run after aggregation, against the completed
+2. `verify` and `authorize` components run once their consumed
+   attributes are ready. They may run concurrently with one another —
+   they have no data dependency between them.
+3. Aggregation (§Decision aggregation and grant integration) combines
+   the outputs.
+4. `explain` components run after aggregation, against the completed
    attribute bag.
 
-An `explain` component that reads `fc.decision.final` (see below) receives
-the final decision as an attribute. The runtime SHALL inject:
+`delegate` components (FC-0007) are invoked only when a delegation is
+being issued, on a separate path from the verification pipeline; they
+do not participate in the ordering above.
+
+An `explain` component that reads `fc.decision.final` (see below)
+receives the final decision as an attribute. The runtime SHALL inject:
 
 - `fc.decision.final` — the final decision variant tag as a string
   (`"allow"`, `"deny"`, `"abstain"`, `"challenge"`).
 - `fc.decision.code` — for `deny` and `challenge`, the corresponding
   `code` string.
+- `fc.grants.count` — the number of effective grants materialised for
+  the target component instantiation (u64, string-encoded).
 
 into the attribute bag before invoking `explain` components.
 

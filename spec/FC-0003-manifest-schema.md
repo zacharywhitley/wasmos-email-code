@@ -80,7 +80,7 @@ component-decl = {
 
 component-id   = bstr .size 32           ; SHA-256 digest
 
-component-role = "verify" / "produce" / "explain" / "delegate"
+component-role = "verify" / "produce" / "authorize" / "explain" / "delegate"
 
 component-source =
       "embedded"                          ; bytes are in the envelope's component bag
@@ -154,6 +154,22 @@ external replay cache. The nonce is not interpreted by the runtime.
 The ordered array of components declared by this cookie. Names SHALL be
 unique within the manifest. Order is significant only when `graph` is
 absent; see FC-0005 for graph construction.
+
+Each component declares exactly one `role`. The five roles correspond to
+the five standard interfaces a component may export:
+
+| Role         | Interface                                                    | Purpose                                    |
+| ------------ | ------------------------------------------------------------ | ------------------------------------------ |
+| `verify`     | `fortunecookie:core/verify`                                  | Return a decision (allow/deny/abstain/challenge). |
+| `produce`    | `fortunecookie:core/produce`                                 | Emit attributes for later components.      |
+| `authorize`  | `fortunecookie:authorization/authorizer` (FC-0009)           | Emit requested capability grants.          |
+| `explain`    | `fortunecookie:core/explain`                                 | Emit human-readable diagnostics.           |
+| `delegate`   | `fortunecookie:core/delegate`                                | Emit a delegation descriptor (FC-0007).    |
+
+A component MAY export multiple interfaces but SHALL be invoked in
+exactly one role per manifest declaration. Multi-role invocation
+requires multiple entries in `components[]` naming the same
+`component-id` with different `role` values and distinct `name`s.
 
 Every component whose `source` is `"embedded"` SHALL have matching bytes in
 the envelope's component bag (FC-0002). Every component whose `source` is a

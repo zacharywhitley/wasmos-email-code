@@ -13,7 +13,7 @@ interface broker {
         constraint,
         effective-grant,
     };
-    use fortunecookie:authorization/producer.{requested-grant};
+    use fortunecookie:authorization/authorizer.{requested-grant};
 
     resource session {
         cookie-id: func() -> component-id;

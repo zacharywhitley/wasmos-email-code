@@ -128,7 +128,7 @@ interface broker {
         constraint,
         effective-grant,
     };
-    use fortunecookie:authorization/producer.{requested-grant};
+    use fortunecookie:authorization/authorizer.{requested-grant};
 
     /// The `session` resource represents a single verification's grant
     /// context. It is issued to the target component when the broker
@@ -283,7 +283,7 @@ constraints before performing the underlying operation.
 For static instantiation, the runtime:
 
 1. Evaluates the FortuneCookie per FC-0005.
-2. Collects the effective grants from the aggregated `producer` output.
+2. Collects the effective grants from the aggregated `authorizer` output.
 3. For each grant, invokes the corresponding typed broker to
    materialise the resource.
 4. Constructs the target component's import set:
@@ -321,7 +321,7 @@ Runtimes SHOULD document the baseline in their conformance statement.
 Dynamic acquisition uses `broker.request`. When called:
 
 1. The runtime re-evaluates the cookie's authorization graph if the
-   graph declares producers whose grants depend on runtime state.
+   graph declares authorizers whose grants depend on runtime state.
 2. Attenuates the requested grant against the cookie's effective grant
    set. A request that widens what the cookie authorised returns
    `request-error::not-authorized`.
@@ -452,7 +452,7 @@ that need to reason about their own capability usage read
 A delegated cookie (FC-0007) inherits its parent's effective grants
 subject to attenuation. Concretely:
 
-- The delegate's `producer.authorize()` output is intersected with the
+- The delegate's `authorizer.authorize()` output is intersected with the
   parent's effective grant set.
 - A delegate cannot introduce a grant not present in its parent.
 - A grant present in both is materialised with the *narrower* of the

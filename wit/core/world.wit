@@ -9,7 +9,7 @@ package fortunecookie:core@0.1.0;
 ///
 /// Additional capability imports are added per component instance by
 /// the broker (FC-0010) based on the effective grants derived from the
-/// cookie's `producer` output (FC-0009). Interfaces not authorised for
+/// cookie's `authorizer` output (FC-0009). Interfaces not authorised for
 /// a component are absent from its import set entirely.
 ///
 /// Normative reference: FC-0004 § World.

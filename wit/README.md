@@ -41,7 +41,7 @@ wit/
     signatures.wit          # in-guest access to the signature table
   authorization/            # package fortunecookie:authorization@0.1.0  (FC-0009)
     grants.wit              # read-only view of effective grants
-    producer.wit            # requested-grant emission from components
+    authorizer.wit          # requested-grant emission from components
   broker/                   # package fortunecookie:broker@0.1.0  (FC-0010)
     broker.wit              # root broker + `session` resource
     audit.wit               # audit-event sink (runtime-imported)
@@ -64,5 +64,24 @@ construction) — they do not appear in the baseline world.
 
 The typed broker files reference WASI types (`wasi:filesystem/types@0.2.3.
 {descriptor}`, `wasi:http/types@0.2.0.{outgoing-request,
-future-incoming-response}`). Consumers should resolve WASI packages
-through their build tooling's `--wit-path` or lock file.
+future-incoming-response}`). WASI packages are pinned in
+[`deps.toml`](./deps.toml) per FC-0009 § WASI version pins.
+
+## Fetching WIT dependencies
+
+WASI packages are managed by [`wit-deps`](https://github.com/bytecodealliance/wit-deps).
+The authoritative pins live in `wit/deps.toml`; fetched trees land in
+`wit/deps/` (gitignored).
+
+```sh
+cargo install wit-deps-cli   # once, per developer
+make wit-deps                # fetch/refresh dependencies
+make wit-deps-check          # verify without modifying
+```
+
+`cargo-component` and `wac` both accept `wit/deps/` as a resolution root
+via their standard configuration. Runtime crates under `runtime/crates/`
+inherit the same tree.
+
+Bumping a pin in `deps.toml` is a spec change (FC-0009 § WASI version
+pins) — do not bump without a corresponding RFC amendment.
