@@ -10,6 +10,6 @@ publish = false
 
 [dependencies]
 fc-artifact = { path = "../fc-artifact" }
-ciborium    = "0.2"
-coset       = "0.3"
-thiserror   = "1"
+ciborium.workspace  = true
+coset.workspace     = true
+thiserror.workspace = true

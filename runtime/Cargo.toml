@@ -14,5 +14,17 @@ rust-version = "1.83"
 # will be added and pinned alongside the first runtime crate that needs
 # them, since their version tracking is tied to the wasmtime release series.
 [workspace.dependencies]
+# wasmtime — exact pin, RFC-gated bumps.
 wasmtime      = { version = "=46.0.1", default-features = false, features = ["cranelift", "component-model", "runtime"] }
 wasmtime-wasi = { version = "=46.0.1" }
+
+# Shared crates every runtime crate should reach through the workspace so
+# feature unification, licence audit, and version bumps are one edit each.
+ciborium   = "0.2"
+sha2       = "0.10"
+thiserror  = "1"
+serde      = { version = "1", features = ["derive"] }
+serde_json = "1"
+coset      = "0.4"
+hex        = "0.4"
+tempfile   = "3"

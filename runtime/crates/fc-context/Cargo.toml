@@ -8,9 +8,12 @@ repository.workspace   = true
 rust-version.workspace = true
 publish = false
 
+# serde is a hard dependency: fc-context is a runtime-side crate. Guest
+# components link against wit-bindgen-generated types, not against this
+# crate. Feature-gating can be revisited if a no-std host ever needs it.
 [dependencies]
-serde     = { version = "1", features = ["derive"] }
-thiserror = "1"
+serde.workspace     = true
+thiserror.workspace = true
 
 [dev-dependencies]
-serde_json = "1"
+serde_json.workspace = true

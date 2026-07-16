@@ -336,17 +336,39 @@ pub enum ManifestError {
     /// Trailing bytes past the end of the CBOR manifest item.
     #[error("trailing bytes past manifest ({0} bytes)")]
     TrailingBytes(usize),
+
+    /// The input CBOR encoding was not canonical per FC-0002 §Canonical
+    /// encoding. The manifest decoded successfully but its bytes differ
+    /// from the canonical re-encoding.
+    ///
+    /// Emitted only by [`Manifest::parse_canonical`]. The lenient
+    /// [`Manifest::parse`] accepts any valid CBOR encoding of the schema.
+    #[error("manifest bytes are not canonical CBOR (would re-encode to a different byte string)")]
+    NotCanonical,
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────
 
 impl Manifest {
-    /// Parse a manifest from its canonical CBOR encoding.
+    /// Parse a manifest from a CBOR-encoded byte string. **Lenient** —
+    /// accepts any valid CBOR encoding of the schema and does *not*
+    /// enforce canonical form on the input.
     ///
-    /// This does not (yet) enforce canonical form on the input — it
-    /// accepts any valid CBOR encoding of the schema, then reproduces
-    /// a canonical encoding on [`Manifest::write`]. It does however
-    /// reject:
+    /// # Do not use in signed contexts
+    ///
+    /// FC-0002 signatures cover the exact canonical bytes. A lenient
+    /// parser here would let non-canonical bytes decode to the same
+    /// logical manifest, whose canonical re-encoding a naïve verifier
+    /// might then use as the signed payload — accepting an artifact
+    /// whose on-wire bytes were never actually signed.
+    ///
+    /// For anything downstream of `fc-signature`, or anywhere a
+    /// signature is being checked, use [`Manifest::parse_canonical`]
+    /// instead. `parse` is intended for diagnostic tools (`fc inspect`,
+    /// unit-test fixtures) where the input is trusted to be schema-
+    /// valid but may have been re-encoded en route.
+    ///
+    /// Rejections `parse` still enforces:
     ///
     /// * unknown top-level (and nested structured) fields,
     /// * floating-point values,
@@ -383,6 +405,51 @@ impl Manifest {
             return Err(ManifestError::TrailingBytes(bytes.len() - consumed));
         }
         decode_manifest(value)
+    }
+
+    /// Strict variant of [`Manifest::parse`] that rejects non-canonical
+    /// CBOR encodings.
+    ///
+    /// Implemented as parse-then-re-encode-then-byte-compare: the
+    /// manifest is decoded leniently, the canonical form is produced by
+    /// [`Manifest::write`], and its bytes are compared against `bytes`.
+    /// Any encoding-level deviation (indefinite lengths, non-shortest
+    /// integers, out-of-order map keys, extended-length small values,
+    /// tagged wrappers) causes a [`ManifestError::NotCanonical`] return.
+    ///
+    /// This is the correct parser for anywhere a signature is being
+    /// verified: FC-0002 signatures cover the exact bytes on the wire,
+    /// and accepting non-canonical inputs would let an attacker present
+    /// bytes that were never signed while still passing a naïve
+    /// canonical-form signature check.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fc_manifest::{Manifest, ManifestError, Principal, MANIFEST_VERSION};
+    ///
+    /// let m = Manifest {
+    ///     version: MANIFEST_VERSION,
+    ///     issuer: Principal::DidWeb("auth.example.com".into()),
+    ///     issued: 1_789_430_400,
+    ///     not_before: None,
+    ///     expires: None,
+    ///     nonce: None,
+    ///     components: vec![],
+    ///     graph: None,
+    ///     delegation: None,
+    ///     metadata: Default::default(),
+    /// };
+    /// let canonical = m.write().unwrap();
+    /// assert!(Manifest::parse_canonical(&canonical).is_ok());
+    /// ```
+    pub fn parse_canonical(bytes: &[u8]) -> Result<Self, ManifestError> {
+        let manifest = Self::parse(bytes)?;
+        let canonical = manifest.write()?;
+        if canonical.as_slice() != bytes {
+            return Err(ManifestError::NotCanonical);
+        }
+        Ok(manifest)
     }
 
     /// Emit the canonical CBOR encoding of the manifest.
@@ -1204,6 +1271,62 @@ mod tests {
         assert_ne!(id1, [0u8; 32]);
         // Re-encoding is byte-identical.
         assert_eq!(m1.write().unwrap(), m2.write().unwrap());
+    }
+
+    #[test]
+    fn parse_canonical_accepts_canonical_bytes() {
+        let m = minimal_manifest();
+        let bytes = m.write().expect("encode");
+        let round = Manifest::parse_canonical(&bytes).expect("strict decode");
+        assert_eq!(m, round);
+    }
+
+    #[test]
+    fn parse_canonical_rejects_reordered_top_level_map() {
+        // Encode canonically, decode to a raw ciborium::Value, reverse
+        // the top-level map order, and re-encode. This produces bytes
+        // that (a) decode to the same logical manifest under lenient
+        // rules but (b) differ from the canonical form because the
+        // top-level map keys are no longer in canonical-sort order.
+        let canonical = minimal_manifest().write().unwrap();
+        let mut cursor = std::io::Cursor::new(&canonical[..]);
+        let value: ciborium::Value = ciborium::de::from_reader(&mut cursor).unwrap();
+
+        let reordered = match value {
+            ciborium::Value::Map(mut entries) => {
+                entries.reverse();
+                ciborium::Value::Map(entries)
+            }
+            other => panic!("expected top-level map, got {other:?}"),
+        };
+        let mut noncanonical = Vec::new();
+        ciborium::ser::into_writer(&reordered, &mut noncanonical).unwrap();
+
+        // Sanity: it really is different bytes.
+        assert_ne!(canonical, noncanonical);
+
+        // Lenient parse still accepts.
+        assert!(Manifest::parse(&noncanonical).is_ok());
+
+        // Strict parse rejects with NotCanonical.
+        assert!(matches!(
+            Manifest::parse_canonical(&noncanonical),
+            Err(ManifestError::NotCanonical)
+        ));
+    }
+
+    #[test]
+    fn parse_canonical_surfaces_schema_errors_before_canonical_check() {
+        // A byte string that isn't valid CBOR at all should surface as
+        // a CborDecode / schema error, not NotCanonical. This confirms
+        // parse_canonical is a strict extension of parse, not a
+        // replacement.
+        let garbage = b"\xff\xff\xff"; // reserved / illegal CBOR
+        match Manifest::parse_canonical(garbage) {
+            Err(ManifestError::NotCanonical) => panic!("should not reach the canonical check"),
+            Err(_) => {} // any other error is fine
+            Ok(_) => panic!("garbage should not parse"),
+        }
     }
 
     #[test]
