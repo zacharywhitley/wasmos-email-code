@@ -176,6 +176,85 @@ runtime looks up the corresponding key via its trust configuration, not via
 the artifact. The artifact carries only the `kid`; the material is
 resolved by the verifier.
 
+### Multi-signer trust — worked example
+
+A verifier trusts a **set** of `(principal, public-key)` pairs, never a
+singleton. This is a first-class shape of the reference verifier — the
+`Vec<(Principal, PublicKey)>` inside `fc-verify` is a list on purpose so
+different pairs may share the same principal (rotation) and so the same
+key may back multiple principals (federation). Trust configuration and
+signature-table interpretation are two distinct axes: the trust list
+enumerates *who* the verifier is willing to accept; the signature table
+records *who signed*. Verification succeeds when the intersection is
+non-empty.
+
+The reference Rust runtime exposes the shape through
+`fc_verify::VerifierBuilder::trusted_signer_key`, one call per pair:
+
+```rust
+let verifier = fc_verify::Verifier::builder()
+    .now(now)
+    .trusted_signer_key(root_principal,   root_public_key)
+    .trusted_signer_key(scoped_principal, scoped_public_key)
+    .trusted_signer_key(peer_principal,   peer_public_key)
+    .build()?;
+```
+
+The three entries above correspond to the three trust-set use cases
+called out in [WebMachine's integration note § 4.1][webmachine]:
+
+1. **Root controld ed25519 key** — the long-lived operator identity that
+   admits the deployment.
+2. **Per-cell scoped ephemeral signers** — short-lived keys minted for
+   cross-host delegation, so a cell can attest to its own work without
+   holding the root key.
+3. **Peer co-signers for federated deployments** — the same interface
+   also lets a verifier accept signatures from a sibling operator's key,
+   which is the shape a federated deployment needs.
+
+The reference verifier reports the outcome as two lists on
+`Verification`:
+
+- `trusted_signers` — indices of signature entries whose principal
+  matches an entry in the trust list (structural equality).
+- `verified_signatures` — the SUBSET of `trusted_signers` whose
+  cryptographic verification also passed under a configured
+  `(principal, public-key)` pair.
+
+`verified_signatures` is never a superset of the trust list: a signature
+entry the trust list does not name cannot enter either set. The
+distinction between the two lists is what lets a caller enforce
+audience-specific policy on top of a permissive default (§Multi-signer
+semantics OR / AND / m-of-n).
+
+#### Signer-rotation subvariant
+
+The same primitive covers signer rotation. Adding two
+`trusted_signer_key` entries with the **same principal** and **different
+public keys** — `K_old` and `K_new` — accepts a cookie signed with
+either key, without reissuance of downstream cookies:
+
+```rust
+let verifier = fc_verify::Verifier::builder()
+    .now(now)
+    .trusted_signer_key(root_principal.clone(), root_public_key_old)
+    .trusted_signer_key(root_principal.clone(), root_public_key_new)
+    .build()?;
+```
+
+This is FC-0006 §Signer rotation applied to the trust list: publishing
+the new key alongside the old and continuing to accept both is the
+normal state during a rotation window, and the reference verifier
+supports it without a schema change — the trust list holds `(principal,
+key)` tuples, not `principal -> key` map entries.
+
+The `examples/multi-signer-cookie/` binary demonstrates both shapes
+end-to-end: three peer signers on one manifest and a
+same-principal-two-keys rotation flip. See its README for the
+byte-stable transcript.
+
+[webmachine]: notes/webmachine-integration.md
+
 ## Signer identification
 
 The `fc.signer` protected-header field carries a signer principal. It

@@ -7,7 +7,7 @@ package fortunecookie:broker@0.1.0;
 /// Normative reference: FC-0010 § Typed brokers.
 interface pkcs11-broker {
     use broker.{session};
-    use fortunecookie:authorization/grants.{effective-grant};
+    use fortunecookie:authorization/grants@0.1.0.{effective-grant};
 
     variant pkcs11-error {
         not-authorized,

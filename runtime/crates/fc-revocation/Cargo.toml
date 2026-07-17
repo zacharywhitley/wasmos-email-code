@@ -9,7 +9,16 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-fc-artifact = { path = "../fc-artifact" }
+fc-artifact  = { path = "../fc-artifact" }
+fc-manifest  = { path = "../fc-manifest" }
+fc-signature = { path = "../fc-signature" }
 ciborium.workspace  = true
 sha2.workspace      = true
 thiserror.workspace = true
+ureq = { version = "2", default-features = false, features = ["tls"] }
+
+[dev-dependencies]
+fc-issuer          = { path = "../fc-issuer" }
+fc-signer-software = { path = "../fc-signer-software" }
+coset.workspace    = true
+tempfile.workspace = true

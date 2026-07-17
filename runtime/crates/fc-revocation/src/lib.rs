@@ -25,6 +25,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
 
+mod poller;
+
+pub use poller::{
+    PollError, PollOutcome, RevocationPoller, RevocationPollerBuilder,
+    MAX_BODY_BYTES,
+};
+
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 

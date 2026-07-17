@@ -44,6 +44,7 @@ venv/
 # wit-deps: fetched dependency trees under wit/*/deps/ are ephemeral;
 # pins live in wit/deps.toml.
 wit/deps/
+wit/**/deps/
 wit/deps.lock
 
 # FortuneCookie build artifacts

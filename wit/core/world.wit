@@ -34,6 +34,30 @@ world verifier {
     import types;
     import context;
 
+    // FC-0004 § World baseline. Reinstated once the WASI package tree
+    // is resolvable via `wit/deps/` (see `wit/deps.toml`).
+    //
+    // `wall-clock` and `random` are scoped narrowly enough to include
+    // as bindgen surface here (they need no `wasi:io/poll` resources).
+    // `monotonic-clock` returns `pollable` handles and stays out of
+    // this baseline until the runtime declares a wider Host trait
+    // surface; guests may still import it at instantiation time
+    // because the runtime's `Linker` provides it via
+    // `wasmtime-wasi::p2::add_to_linker_sync` — the world declaration
+    // only affects the bindgen surface, not what guests can link.
+    //
+    // `fortunecookie:evidence/signatures@0.1.0` and
+    // `fortunecookie:authorization/grants@0.1.0` are still deferred
+    // — both packages `use fortunecookie:core/types.{...}`, so a world
+    // that imports them creates a `fortunecookie:core` dependency
+    // cycle. Landing them requires splitting the shared vocabulary
+    // (`explanation`, `component-id`, `posix-time`) out into a fourth
+    // sibling package (`fortunecookie:types`) that both `core` and
+    // the depending packages can then import without a cycle — see
+    // FC-0004 § World follow-ons.
+    import wasi:clocks/wall-clock@0.2.3;
+    import wasi:random/random@0.2.3;
+
     // A constraint component exports `verify`. Additional role
     // interfaces (`produce`, `explain`, `delegate`) are declared in
     // sibling files and will be added to the world once the runtime

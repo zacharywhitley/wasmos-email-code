@@ -27,7 +27,7 @@ interface signatures {
     }
 
     /// Enumerate the signature table.
-    list: func() -> list<signature-id>;
+    %list: func() -> list<signature-id>;
 
     /// Describe an entry.
     info: func(id: signature-id) -> signature-info;

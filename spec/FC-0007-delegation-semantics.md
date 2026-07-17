@@ -1,9 +1,29 @@
 # FC-0007 — Delegation Semantics
 
 - **Status:** Draft
-- **Version:** 0.1
+- **Version:** 0.2
 - **Depends on:** FC-0002, FC-0003, FC-0005, FC-0006, FC-0009
 - **Enables:** FC-0010
+
+## Change Log
+
+- **0.2** (2026-07-17) — Amendment landing WebMachine's proposed
+  `delegation-result` shape from
+  [`spec/notes/webmachine-integration.md`](notes/webmachine-integration.md)
+  § 4.2. The `delegate` role now returns a record that carries
+  `permitted-signers: list<principal>` (plural) and
+  `permitted-scope-hints: list<scope-hint>` (plural) from day one, so
+  that a parent MAY simultaneously authorise multiple downstream
+  signers and multiple attenuation strategies without a later
+  wire-schema break. Prose additions to §Component-driven issuance,
+  §Delegation-result record, and a fortunecookie-side reference to the
+  scope-hint enum declared by
+  [`wit/broker/attenuation-broker.wit`](../wit/broker/attenuation-broker.wit).
+  No changes to grant intersection, timing, or revocation semantics.
+- **0.1** — Initial draft: delegation encoding, ancestor resolution,
+  cycles/depth, signature inheritance, component composition,
+  cross-cookie attribute imports, grant intersection, delegate
+  issuance, and revocation.
 
 ## Abstract
 
@@ -12,7 +32,7 @@ cookie: how the child references its parent, how the parent's signatures
 are inherited, how components compose across the chain, how effective
 grants intersect, how cycles and depth are bounded, and how revocation
 propagates. It also specifies the runtime path from a `delegate`
-component's `delegation-descriptor` (FC-0004) to a newly-issued signed
+component's `delegation-result` (FC-0004) to a newly-issued signed
 child cookie.
 
 The delegation model rests on one non-negotiable property:
@@ -298,21 +318,45 @@ the runtime:
 
 1. Instantiates the parent cookie and executes the graph as usual.
 2. Invokes the `delegate` component and receives a
-   `delegation-descriptor` (FC-0004):
-   - `additional-components: list<component-id>`
-   - `config-overrides: list<config-override>`
-   - `expires-at: option<posix-time>`
+   `delegation-result` (see §Delegation-result record). The result
+   carries both the *permissions* the parent grants over the shape of
+   the child and the concrete *descriptor* fields the runtime uses to
+   assemble the child:
+   - `permitted-signers: list<principal>` — the set of downstream
+     signer identities the parent authorises. See §Delegation-result
+     record for the rationale.
+   - `permitted-constraint-additions: list<constraint>` — the extra
+     narrowing constraints the parent authorises the runtime to add
+     to the child (subject to §Grant intersection monotonicity).
+   - `permitted-depth: u32` — the maximum additional depth the parent
+     permits below itself. The runtime clamps
+     `child.delegation.depth` to `min(parent.depth + 1, parent.depth
+     + permitted-depth)` and rejects a chain that would exceed either
+     bound.
+   - `permitted-scope-hints: list<scope-hint>` — which attenuation
+     strategies the parent authorises for the child; see
+     §Delegation-result record.
+   - `additional-components: list<component-id>` — additional
+     components to include in the child cookie, by id.
+   - `config-overrides: list<config-override>` — additional
+     constraint config for the child cookie.
+   - `expires-at: option<posix-time>` — optional stricter `expires`
+     for the child cookie.
 3. Constructs a **draft child manifest**:
    - `version = 1`.
-   - `issuer` = a runtime-configured delegator principal.
+   - `issuer` = a runtime-configured delegator principal drawn from
+     `permitted-signers`. When `permitted-signers` is empty the
+     runtime SHALL reject the delegation as
+     `parent-not-permitted`.
    - `issued` = the current clock.
-   - `expires` = `min(parent.expires, descriptor.expires-at)`.
-   - `components` = `parent.components ∪ descriptor.additional-
+   - `expires` = `min(parent.expires, result.expires-at)`.
+   - `components` = `parent.components ∪ result.additional-
      components`, with `config-overrides` applied.
    - `delegation = { parent = parent-cookie-id, depth = parent.depth
      + 1 }`.
    - `metadata` = a runtime-configured audit envelope.
-4. Signs the manifest with a runtime-configured delegator key.
+4. Signs the manifest with a runtime-configured delegator key whose
+   principal appears in `permitted-signers`.
 5. Assembles a `.fc` envelope per FC-0002.
 6. Returns the envelope bytes to the caller of the delegation
    operation.
@@ -320,6 +364,119 @@ the runtime:
 The runtime — not the guest — issues the cookie. A guest can *describe*
 the child but never *sign* it; signing keys never cross the sandbox
 boundary.
+
+### Delegation-result record
+
+The `delegate` role returns a `delegation-result` record (FC-0004,
+kept in sync with `wit/core/delegate.wit`). Its v0.2 shape:
+
+```wit
+record delegation-result {
+    /// Downstream signer identities the parent authorises. See
+    /// prose below for why this is a list from day one.
+    permitted-signers: list<principal>,
+
+    /// Extra narrowing constraints the parent authorises the runtime
+    /// to add to the child. Each entry is subject to the monotone
+    /// attenuation rules in §Grant intersection.
+    permitted-constraint-additions: list<constraint>,
+
+    /// Maximum additional delegation depth the parent permits below
+    /// itself. The runtime rejects a child whose depth would exceed
+    /// either the configured maximum (§Cycles and depth) or the
+    /// parent's `permitted-depth`.
+    permitted-depth: u32,
+
+    /// Attenuation strategies the parent authorises for the child.
+    /// Case names mirror the enum in
+    /// `wit/broker/attenuation-broker.wit`
+    /// (`in-graph`, `same-host`, `cross-host`, `offline`).
+    permitted-scope-hints: list<scope-hint>,
+
+    // Descriptor fields carried over from the v0.1
+    // `delegation-descriptor`.
+    additional-components: list<component-id>,
+    config-overrides:      list<config-override>,
+    expires-at:            option<posix-time>,
+}
+```
+
+The v0.1 shape wrapped a singular `delegation-descriptor` inside a
+`variant delegation-result { ok(...), err(...) }`. v0.2 flattens the
+record and lets the WIT function return `result<delegation-result,
+explanation>` so the plural permission lists are always present on
+the success branch. Runtimes that already handle the v0.1 shape MUST
+migrate — because the crate versions are still 0.1.x and no external
+consumer is pinned, this is a clean break rather than a compatibility
+shim.
+
+**Why `list<principal>` (plural).** A parent cookie almost always
+grants authority to more than one downstream signer at once:
+
+- A tenant root key (`did:web:controld.example`) and a scoped
+  ephemeral key (`did:key:z6Mk…`) that the runtime rotates on a
+  short cadence — the child SHOULD be acceptable when signed by
+  either, so that key rotation never invalidates in-flight
+  delegations.
+- A federation configuration where the child is co-signed by both a
+  primary issuer and a peer host acting as witness — both principals
+  must appear in the same `permitted-signers` list, or the parent
+  must issue a fresh delegation for each cosignature scheme.
+
+A singleton `permitted-signer: principal` would force one of these
+patterns to be encoded out-of-band (e.g. by having the parent's
+`delegate` component enumerate a family of candidate results and
+having the runtime probe until one succeeds). WebMachine's
+integration note § 4.2 argues, correctly, that this is exactly the
+sort of accidental structural asymmetry that becomes impossible to
+remove once consumers depend on the singleton shape. The plural list
+is strictly more expressive at zero cost: a policy that wants a
+single signer emits `[signer]`, a policy that wants any of three
+emits `[a, b, c]`, and a policy that wants to deny delegation
+altogether emits `[]` — which the runtime treats as
+`parent-not-permitted` per §Component-driven issuance.
+
+**Why `list<scope-hint>` (plural).** The parent SHOULD be able to
+authorise multiple attenuation *strategies* simultaneously without
+committing to which one the guest will actually pick. For example:
+
+- Permit `in-graph` (composition-only fastpath — cheap, no signing)
+  AND `cross-host` (independently signed envelope) so that a child
+  can be spawned locally OR handed to a sibling execd, at the
+  guest's discretion.
+- Permit `same-host` AND `offline` so that a locally-shared cell
+  works with composition today but an operator archiving the same
+  cookie to disk still gets a signed envelope.
+
+A singleton `permitted-scope-hint: scope-hint` would force the
+parent to pre-commit — the delegate would then have to negotiate
+with the guest out-of-band ("I'll allow either, tell me which") or
+issue two separate delegation results. Both patterns are
+strictly worse than a plural list. The `scope-hint` enum
+itself is normatively declared once, alongside its consumer, in
+[`wit/broker/attenuation-broker.wit`](../wit/broker/attenuation-broker.wit)
+§ `scope-hint`. `wit/core/delegate.wit` redeclares the enum locally
+in v0.2 to keep the core WIT parseable in isolation (matching the
+same choice made for `constraint` and `cookie-id` in the broker
+WIT); the case names — `in-graph`, `same-host`, `cross-host`,
+`offline` — are the normative identifiers regardless of which file
+declares them. A future revision MAY switch to `use fortunecookie:
+broker/attenuation-broker.{scope-hint}` once the broker package
+becomes a reliable dependency for every core-WIT consumer.
+
+**Wire-schema break avoidance.** WebMachine's proposal (§ 4.2 of
+[`spec/notes/webmachine-integration.md`](notes/webmachine-integration.md))
+frames the amendment as a schema-stability argument: *"extending a
+wire schema later is often impossible; consumers built against a
+singleton-shape can't be retrofitted to accept plural without
+breaking their trust model."* FC-0007 v0.2 accepts that framing.
+Because the delegation-result flows through the FC-0004 verifier
+world and is CBOR-canonicalised per FC-0014, changing a singular
+`permitted-signer` to a plural `permitted-signers` later would be
+either a hard break (every consumer re-parses) or a compatibility
+tag (every consumer branches). Shipping the plural shape today,
+before any consumer pins the WIT, costs nothing and removes both
+failure modes from the roadmap.
 
 ### Externally-driven issuance
 

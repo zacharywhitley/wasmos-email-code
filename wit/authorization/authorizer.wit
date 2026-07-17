@@ -18,7 +18,7 @@ package fortunecookie:authorization@0.1.0;
 /// provenance only when the requested grant is admitted and
 /// materialised as `grants.effective-grant`.
 interface authorizer {
-    use fortunecookie:core/types.{explanation, posix-time};
+    use fortunecookie:core/types@0.1.0.{explanation, posix-time};
     use grants.{interface-id, constraint};
 
     /// A grant description emitted by a component's `authorize` output.
@@ -28,8 +28,8 @@ interface authorizer {
     /// FC-0014 encoding: `resource` and `expires-at` are omitted from
     /// the CBOR map when none.
     record requested-grant {
-        interface:   interface-id,
-        resource:    option<string>,
+        %interface:   interface-id,
+        %resource:    option<string>,
         operations:  list<string>,
         constraints: list<constraint>,
         expires-at:  option<posix-time>,

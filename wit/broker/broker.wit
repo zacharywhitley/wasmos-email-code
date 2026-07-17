@@ -7,13 +7,13 @@ package fortunecookie:broker@0.1.0;
 ///
 /// Normative reference: FC-0010 § Root interface.
 interface broker {
-    use fortunecookie:core/types.{explanation, component-id};
-    use fortunecookie:authorization/grants.{
+    use fortunecookie:core/types@0.1.0.{explanation, component-id};
+    use fortunecookie:authorization/grants@0.1.0.{
         interface-id,
         constraint,
         effective-grant,
     };
-    use fortunecookie:authorization/authorizer.{requested-grant};
+    use fortunecookie:authorization/authorizer@0.1.0.{requested-grant};
 
     resource session {
         cookie-id: func() -> component-id;

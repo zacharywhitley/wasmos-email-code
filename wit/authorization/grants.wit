@@ -13,15 +13,15 @@ package fortunecookie:authorization@0.1.0;
 /// serve as the in-process shape observed by guests through
 /// `list`/`grant-for`.
 interface grants {
-    use fortunecookie:core/types.{component-id, posix-time};
+    use fortunecookie:core/types@0.1.0.{component-id, posix-time};
 
     /// Canonical WIT identity of an interface. Renders as
     /// `namespace:package/interface@version` (e.g.
     /// `wasi:filesystem/types@0.2.3`).
     record interface-id {
         namespace: string,                 // e.g. "wasi"
-        package:   string,                 // e.g. "filesystem"
-        interface: string,                 // e.g. "types"
+        %package:   string,                 // e.g. "filesystem"
+        %interface: string,                 // e.g. "types"
         version:   string,                 // e.g. "0.2.3"
     }
 
@@ -71,8 +71,8 @@ interface grants {
     /// FC-0014 encoding: `resource` and `expires-at` are omitted from
     /// the CBOR map when none.
     record effective-grant {
-        interface:   interface-id,
-        resource:    option<string>,
+        %interface:   interface-id,
+        %resource:    option<string>,
         operations:  list<string>,
         constraints: list<constraint>,
         expires-at:  option<posix-time>,
@@ -81,7 +81,7 @@ interface grants {
 
     /// Every effective grant materialised for the current component
     /// instance. Grants for other instances are not visible.
-    list: func() -> list<effective-grant>;
+    %list: func() -> list<effective-grant>;
 
     /// Look up an effective grant by interface identity, if present.
     grant-for: func(iface: interface-id) -> option<effective-grant>;

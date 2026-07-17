@@ -91,12 +91,26 @@ mod generated {
     // canonical FC-0004 slice under `fortunecookie:core@0.1.0`.
     wasmtime::component::bindgen!({
         world: "verifier",
+        // The widened `verifier` world imports WASI clocks and random.
+        // Their WIT lives in `wit/core/deps/{clocks,random,io}/`,
+        // materialised by `make wit-deps` per FC-0009 § WASI version
+        // pins. The deps tree is gitignored — a fresh clone runs
+        // `make wit-deps` before `cargo build`.
         path: "../../../wit/core",
         with: {
             // The bindgen `with` walker (see
             // `wasmtime_wit_bindgen::lookup_keys`) renders resource keys
             // as `<ns>:<pkg>/<interface>[@<version>].<resource>`.
             "fortunecookie:core/context@0.1.0.ctx": super::Ctx,
+            // Reuse wasmtime-wasi's canonical bindings for the widened
+            // WASI baseline imports declared in the `verifier` world
+            // (FC-0004 § World). The `Host` traits are implemented on
+            // wasmtime-wasi's own context types; the trivial delegating
+            // impls on [`WasmtimeHost`] below forward those calls to
+            // `WasiCtx::random()` / `WasiCtx::clocks()` so the
+            // bindgen-generated `Verifier::add_to_linker` succeeds.
+            "wasi:random/random@0.2.3": wasmtime_wasi::p2::bindings::random::random,
+            "wasi:clocks/wall-clock@0.2.3": wasmtime_wasi::p2::bindings::clocks::wall_clock,
         },
         // The generated ctx host trait methods can fail (bad resource
         // handle → wasmtime::Error). Mark imports trappable so the
@@ -183,6 +197,51 @@ impl wasmtime_wasi::WasiView for WasmtimeHost {
 impl wit_types::Host for WasmtimeHost {}
 
 impl wit_context::Host for WasmtimeHost {}
+
+// Delegate the widened FC-0004 `wasi:random/random@0.2.3` import onto
+// wasmtime-wasi's own `WasiRandomCtx` implementation, sourced from the
+// [`wasmtime_wasi::WasiCtx`] this host already carries. Guests that
+// import `wasi:random/random` see the standard CSPRNG-backed
+// implementation; guests that don't reference it pay no cost.
+impl wasmtime_wasi::p2::bindings::random::random::Host for WasmtimeHost {
+    fn get_random_bytes(&mut self, len: u64) -> wasmtime::Result<Vec<u8>> {
+        wasmtime_wasi::p2::bindings::random::random::Host::get_random_bytes(
+            self.wasi_ctx.random(),
+            len,
+        )
+    }
+
+    fn get_random_u64(&mut self) -> wasmtime::Result<u64> {
+        wasmtime_wasi::p2::bindings::random::random::Host::get_random_u64(self.wasi_ctx.random())
+    }
+}
+
+// Delegate the widened FC-0004 `wasi:clocks/wall-clock@0.2.3` import
+// onto wasmtime-wasi's `WasiClocksCtxView` implementation. The
+// underlying wall-clock provider is configured by the
+// [`wasmtime_wasi::WasiCtxBuilder`] this host constructs at startup;
+// guests observe the process wall clock unless the runtime is
+// reconfigured with an alternative implementation.
+impl wasmtime_wasi::p2::bindings::clocks::wall_clock::Host for WasmtimeHost {
+    fn now(&mut self) -> wasmtime::Result<wasmtime_wasi::p2::bindings::clocks::wall_clock::Datetime>
+    {
+        let mut view = wasmtime_wasi::clocks::WasiClocksCtxView {
+            table: &mut self.table,
+            ctx: self.wasi_ctx.clocks(),
+        };
+        wasmtime_wasi::p2::bindings::clocks::wall_clock::Host::now(&mut view)
+    }
+
+    fn resolution(
+        &mut self,
+    ) -> wasmtime::Result<wasmtime_wasi::p2::bindings::clocks::wall_clock::Datetime> {
+        let mut view = wasmtime_wasi::clocks::WasiClocksCtxView {
+            table: &mut self.table,
+            ctx: self.wasi_ctx.clocks(),
+        };
+        wasmtime_wasi::p2::bindings::clocks::wall_clock::Host::resolution(&mut view)
+    }
+}
 
 impl wit_context::HostCtx for WasmtimeHost {
     fn self_name(&mut self, this: Resource<Ctx>) -> wasmtime::Result<String> {
@@ -541,8 +600,18 @@ impl WasmtimeExecutor {
         let mut store = Store::new(&self.engine, host);
 
         let mut linker: Linker<WasmtimeHost> = Linker::new(&self.engine);
-        // Link the FC-0004 world (types + context). `Verifier` is the
-        // bindgen-generated struct for our `verifier` world.
+        // The widened FC-0004 world declares `wasi:random/random` as a
+        // baseline import; the bindgen-generated
+        // `Verifier::add_to_linker` registers it via the delegating
+        // `Host` impl below. `wasmtime_wasi::p2::add_to_linker_sync`
+        // (called next) registers the same interface — the two hits
+        // are semver-compatible from the linker's perspective, so we
+        // opt into shadowing to let the second (broader) registration
+        // win for the interfaces this crate does not itself declare.
+        linker.allow_shadowing(true);
+        // Link the FC-0004 world (types + context + `wasi:random`).
+        // `Verifier` is the bindgen-generated struct for our
+        // `verifier` world.
         Verifier::add_to_linker::<_, wasmtime::component::HasSelf<_>>(&mut linker, |s| s)
             .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
         // Link the WASI baseline. Guests that never import any wasi

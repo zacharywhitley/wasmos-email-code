@@ -1,4 +1,4 @@
-.PHONY: help ci ci-list ci-lint ci-links ci-editorconfig fmt wit-deps wit-deps-check
+.PHONY: help ci ci-list ci-lint ci-links ci-editorconfig fmt wit-deps wit-deps-check wit-deps-link
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z_-]+:.*?##/ { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -27,6 +27,7 @@ wit-deps: ## Fetch WIT dependencies pinned in wit/deps.toml
 	  exit 1; \
 	}
 	cd wit && wit-deps update
+	$(MAKE) wit-deps-link
 
 wit-deps-check: ## Verify WIT deps are up-to-date without modifying them
 	@command -v wit-deps >/dev/null 2>&1 || { \
@@ -34,3 +35,16 @@ wit-deps-check: ## Verify WIT deps are up-to-date without modifying them
 	  exit 1; \
 	}
 	cd wit && wit-deps lock --check
+
+# Materialise the WASI subset the FC-0004 `verifier` world imports
+# (wasi:clocks, wasi:random, and their wasi:io/poll transitive dep)
+# under `wit/core/deps/` as symlinks into the wit-deps output at
+# `wit/deps/`. This lets `wasm-tools component wit wit/core/` and the
+# `fc-runtime-wasmtime` bindgen invocation resolve the widened world
+# without dragging in the WASI packages (wasi:http, wasi:sockets) that
+# pin older versions and would clash at resolve time.
+wit-deps-link: ## Materialise wit/core/deps/{clocks,random,io} symlinks
+	@mkdir -p wit/core/deps
+	@ln -sfn ../../deps/clocks wit/core/deps/clocks
+	@ln -sfn ../../deps/random wit/core/deps/random
+	@ln -sfn ../../deps/io     wit/core/deps/io
