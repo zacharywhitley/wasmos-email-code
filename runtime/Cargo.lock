@@ -281,12 +281,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-graph"
+version = "0.1.0"
+dependencies = [
+ "fc-manifest",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "fc-issuer"
+version = "0.1.0"
+dependencies = [
+ "ciborium",
+ "coset",
+ "fc-artifact",
+ "fc-manifest",
+ "fc-signature",
+ "sha2",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "fc-manifest"
 version = "0.1.0"
 dependencies = [
  "ciborium",
  "hex",
  "sha2",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "fc-registry"
+version = "0.1.0"
+dependencies = [
+ "fc-artifact",
+ "hex",
+ "sha2",
+ "tempfile",
  "thiserror 1.0.69",
 ]
 

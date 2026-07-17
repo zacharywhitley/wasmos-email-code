@@ -12,10 +12,21 @@ package fortunecookie:authorization@0.1.0;
 /// An `authorize-result` of `deny` is treated identically to a
 /// `verify.deny` at aggregation (FC-0005 § Decision aggregation and
 /// grant integration).
+///
+/// Wire encoding follows FC-0014 (WIT → canonical CBOR). A
+/// `requested-grant` carries no provenance — the runtime attaches
+/// provenance only when the requested grant is admitted and
+/// materialised as `grants.effective-grant`.
 interface authorizer {
     use fortunecookie:core/types.{explanation, posix-time};
     use grants.{interface-id, constraint};
 
+    /// A grant description emitted by a component's `authorize` output.
+    /// Names the desired interface, resource, operations, and
+    /// constraints; provenance is populated by the runtime downstream.
+    ///
+    /// FC-0014 encoding: `resource` and `expires-at` are omitted from
+    /// the CBOR map when none.
     record requested-grant {
         interface:   interface-id,
         resource:    option<string>,

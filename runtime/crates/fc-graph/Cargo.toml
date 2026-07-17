@@ -1,0 +1,13 @@
+[package]
+name        = "fc-graph"
+version     = "0.1.0"
+description = "FortuneCookie execution graph construction and scheduling (FC-0005)."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-manifest = { path = "../fc-manifest" }
+thiserror.workspace = true

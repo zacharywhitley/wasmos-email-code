@@ -6,9 +6,18 @@ package fortunecookie:authorization@0.1.0;
 /// each grant.
 ///
 /// Normative reference: FC-0009 § Provenance access.
+///
+/// Wire encoding follows FC-0014 (WIT → canonical CBOR). Every record
+/// in this interface is transportable via the FC-0014 mapping when it
+/// crosses an artifact, audit, or network boundary; the same types
+/// serve as the in-process shape observed by guests through
+/// `list`/`grant-for`.
 interface grants {
     use fortunecookie:core/types.{component-id, posix-time};
 
+    /// Canonical WIT identity of an interface. Renders as
+    /// `namespace:package/interface@version` (e.g.
+    /// `wasi:filesystem/types@0.2.3`).
     record interface-id {
         namespace: string,                 // e.g. "wasi"
         package:   string,                 // e.g. "filesystem"
@@ -16,6 +25,10 @@ interface grants {
         version:   string,                 // e.g. "0.2.3"
     }
 
+    /// Typed key/value constraint attached to a grant. The variant case
+    /// selects the value type; the tuple carries `(key, value)`.
+    /// Well-known constraint keys per interface are catalogued in
+    /// FC-0011.
     variant constraint {
         string-value(tuple<string, string>),
         bytes-value(tuple<string, list<u8>>),
@@ -24,18 +37,39 @@ interface grants {
         list-string-value(tuple<string, list<string>>),
     }
 
+    /// Reference to a principal that signed the cookie underlying a
+    /// grant. `kind` is the signer scheme ("did:web", "did:key",
+    /// "spiffe", "opaque"); `value` is the scheme-specific identifier.
+    /// The record uses `kind` (not `type`) to avoid colliding with the
+    /// FC-0014 variant discriminator.
     record signer-ref {
         kind:  string,                     // e.g. "did:web", "spiffe"
         value: string,
     }
 
+    /// Unforgeable provenance carried alongside every effective grant.
+    /// Populated by the runtime; guests SHALL NOT be able to construct
+    /// or mutate this record.
     record grant-provenance {
+        /// @wire: bytes
+        /// SHA-256 of the canonical manifest that produced this grant
+        /// (FC-0002/FC-0003 § Cookie identity). 32 bytes.
         cookie-id:        component-id,
         signers:          list<signer-ref>,
+        /// @wire: bytes
+        /// SHA-256 over the concatenated ancestor cookie ids
+        /// (FC-0009 § Delegation-chain hash). Omitted (per FC-0014
+        /// omit-when-none) when the cookie is not a delegate.
         delegation-chain: option<component-id>,
         issued-at:        posix-time,
     }
 
+    /// A grant description as materialised by the broker after
+    /// host-side attenuation. Guests observe only the effective form;
+    /// the paired requested form lives in `authorizer.requested-grant`.
+    ///
+    /// FC-0014 encoding: `resource` and `expires-at` are omitted from
+    /// the CBOR map when none.
     record effective-grant {
         interface:   interface-id,
         resource:    option<string>,

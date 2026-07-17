@@ -1,0 +1,65 @@
+package fortunecookie:manifest@1.0.0;
+
+/// FortuneCookie manifest schema.
+///
+/// This package is the sole normative source of truth for the shape of
+/// a FortuneCookie manifest — the CBOR payload of the signed envelope
+/// defined in FC-0002. It is referenced by FC-0003 (Manifest Schema);
+/// canonical wire encoding follows FC-0014 (WIT → Canonical CBOR).
+///
+/// Files:
+///
+/// - `package.wit` (this file) — package declaration and the
+///   `manifest-schema` world that consumers of the schema bind against
+///   via `wit-bindgen`.
+/// - `types.wit` — the record / variant / enum definitions that make
+///   up a manifest.
+///
+/// # Encoding conventions
+///
+/// FC-0014 defines two field-level doc-comment annotations that steer
+/// the mapping between semantically identical WIT shapes and their
+/// canonical CBOR form:
+///
+/// - `/// @wire: bytes` on a `list<u8>` — encode as a CBOR byte string
+///   (major type 2). Used for cryptographic digests, nonces, and other
+///   opaque byte identifiers.
+/// - `/// @wire: hex-text` on a `list<u8>` — encode as a lower-case hex
+///   text string. Reserved for human-facing sinks; not used by the
+///   manifest schema.
+///
+/// This package additionally documents a convention for open-keyed
+/// maps, which WIT cannot express as a first-class type: a field of
+/// type `list<X-entry>` where `X-entry { key: string, value: … }` is
+/// encoded on the wire as a CBOR map (major type 5) keyed by
+/// `X-entry.key`, per FC-0003 §metadata. This is the sole substantive
+/// departure from FC-0014's default `list<T>` → CBOR-array rule and it
+/// applies only to `manifest.metadata`, `component-decl.config`, and
+/// `metadata-value::map`. Every canonical emitter for this package
+/// SHALL implement this convention; every conforming decoder SHALL
+/// accept it.
+///
+/// # Versioning
+///
+/// Package version `1.0.0` corresponds to FC-0003 schema version `1`
+/// (see `types.schema-version`). Adding a new required field to any
+/// record here, adding a new variant case to `principal`,
+/// `component-source`, or `metadata-value`, or adding a new enum case
+/// to `component-role` is a breaking change and requires a manifest
+/// schema-version bump per FC-0014 §WIT schema versioning.
+world manifest-schema {
+    use types.{manifest, cookie-id};
+
+    /// Compute a cookie's canonical CBOR bytes.
+    ///
+    /// Informative export: no host will implement this directly. It is
+    /// declared so `wit-bindgen` produces a coherent world for the
+    /// consumer types and so future canonical emitters may be
+    /// homogenised behind a single entry point.
+    export encode: func(m: manifest) -> list<u8>;
+
+    /// Compute the cookie id — SHA-256 of the canonical CBOR encoding
+    /// of a manifest, per FC-0003 §cookie-identity. Informative export
+    /// under the same rationale as `encode`.
+    export cookie-id-of: func(m: manifest) -> cookie-id;
+}

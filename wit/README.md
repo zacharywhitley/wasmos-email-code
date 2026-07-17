@@ -37,11 +37,16 @@ wit/
     produce.wit
     explain.wit
     delegate.wit
+  manifest/                 # package fortunecookie:manifest@1.0.0  (FC-0003)
+    package.wit             # package declaration + encoding-convention preamble
+    types.wit               # manifest, principal, component-decl, delegation-record, …
   evidence/                 # package fortunecookie:evidence@0.1.0  (FC-0006)
     signatures.wit          # in-guest access to the signature table
   authorization/            # package fortunecookie:authorization@0.1.0  (FC-0009)
     grants.wit              # read-only view of effective grants
     authorizer.wit          # requested-grant emission from components
+  revocation/               # package fortunecookie:revocation@0.1.0  (FC-0013)
+    types.wit               # revocation-set, revocation-scope, revocation-entry
   broker/                   # package fortunecookie:broker@0.1.0  (FC-0010)
     broker.wit              # root broker + `session` resource
     audit.wit               # audit-event sink (runtime-imported)
@@ -49,6 +54,11 @@ wit/
     http-broker.wit         # typed broker: WASI HTTP
     pkcs11-broker.wit       # typed broker: PKCS#11
 ```
+
+The manifest and revocation packages carry the FC-0014 `/// @wire: bytes`
+convention on 32-byte SHA-256 identifier fields so the mapping produces
+CBOR byte strings rather than definite-length arrays. See FC-0014
+§Doc-comment conventions.
 
 ## Versioning
 

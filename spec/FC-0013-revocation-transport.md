@@ -2,7 +2,7 @@
 
 - **Status:** Draft
 - **Version:** 0.1
-- **Depends on:** FC-0002, FC-0003, FC-0006, FC-0007, FC-0008
+- **Depends on:** FC-0002, FC-0003, FC-0006, FC-0007, FC-0008, FC-0014
 - **Enables:** —
 
 ## Abstract
@@ -96,58 +96,17 @@ and the envelope version.
 
 ## Revocation set schema
 
-```cddl
-; Canonical CBOR payload inside the COSE_Sign envelope.
+The revocation-set payload is defined in WIT at
+[`wit/revocation/types.wit`](../wit/revocation/types.wit) (package
+`fortunecookie:revocation@0.1.0`). Wire encoding is FC-0014.
 
-revocation-set = {
-    version:     1,                     ; schema version, exactly 1
-    issuer:      principal,             ; revocation authority (FC-0003)
-    issued:      posix-time,
-    expires:     posix-time,            ; MANDATORY
-    epoch:       uint,                  ; monotonic per issuer
-    ? scope:     revocation-scope,      ; if omitted: covers all cookies
-    revocations: [+ revocation-entry],  ; SHALL be non-empty
-    ? metadata:  {* tstr => any},
-}
-
-; When present, `scope` limits which cookies this set is authoritative
-; for. Absent scope means the set covers every cookie the issuer is
-; trusted to revoke.
-revocation-scope = {
-    ? issuers:    [+ principal],
-    ? signers:    [+ signer-ref],
-    ? interfaces: [+ interface-id],     ; per FC-0009
-}
-
-signer-ref = { "type": tstr, "value": tstr }
-
-revocation-entry =
-      cookie-revocation
-    / signer-revocation
-    / signer-key-revocation
-
-cookie-revocation = {
-    "kind":     "cookie",
-    "id":       component-id,           ; SHA-256 of the manifest
-    ? "since":  posix-time,             ; effective from this instant
-    ? "reason": tstr,                    ; freeform, ≤ 128 chars
-}
-
-signer-revocation = {
-    "kind":     "signer",
-    "signer":   signer-ref,             ; every key under this principal
-    ? "since":  posix-time,
-    ? "reason": tstr,
-}
-
-signer-key-revocation = {
-    "kind":     "signer-key",
-    "signer":   signer-ref,
-    "kid":      bstr,                    ; specific COSE key id
-    ? "since":  posix-time,
-    ? "reason": tstr,
-}
-```
+The WIT package declares `revocation-set`, `revocation-scope`,
+`revocation-entry` (variant with `cookie` / `signer` / `signer-key`
+cases and their record payloads), `principal`, `signer-ref`, and
+`interface-id`. Cookie ids and COSE `kid` bytes are `list<u8>` fields
+annotated `/// @wire: bytes`, so under FC-0014 they encode as CBOR
+byte strings rather than arrays. `option<T>` fields are omitted from
+the CBOR map when None; every other field is mandatory.
 
 ### Field semantics
 
@@ -399,6 +358,7 @@ querying live revocation state.
 - FC-0006 — Signature and Evidence Model.
 - FC-0007 — Delegation Semantics.
 - FC-0008 — Component Distribution.
+- FC-0014 — WIT → Canonical CBOR Mapping.
 - RFC 9052 — COSE.
 - RFC 6960 — OCSP (historical reference).
 - Sigstore Rekor — <https://docs.sigstore.dev/rekor/overview>.

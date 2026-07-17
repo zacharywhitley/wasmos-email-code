@@ -2,7 +2,7 @@
 
 - **Status:** Draft
 - **Version:** 0.1
-- **Depends on:** FC-0001, FC-0003, FC-0004, FC-0005, FC-0006
+- **Depends on:** FC-0001, FC-0003, FC-0004, FC-0005, FC-0006, FC-0014
 - **Enables:** FC-0010, FC-0011
 
 ## Abstract
@@ -59,49 +59,27 @@ Separating these lets FortuneCookie:
 ## Grant description
 
 A **grant description** names an authorised interface and its constraints.
-It is CBOR-serialisable and carries no runtime state.
+It is a WIT-typed value with no runtime state, transportable as canonical
+CBOR when it crosses an artifact, audit, or network boundary.
 
-The CDDL is:
+See `wit/authorization/grants.wit` for the normative schema. Wire encoding
+is FC-0014. In particular:
 
-```cddl
-grant = {
-    interface:   interface-id,
-    ? resource:  tstr,                     ; resource class within the interface
-    ? operations: [+ tstr],                ; permitted operations/methods
-    ? constraints: [* constraint],         ; typed further restrictions
-    ? expires-at:  posix-time,
-    ? provenance:  grant-provenance,
-}
+- The `requested-grant` record (in `wit/authorization/authorizer.wit`) is
+  the shape a component emits from `authorize`.
+- The `effective-grant` record (in `wit/authorization/grants.wit`) is the
+  shape the broker materialises and the guest observes through
+  `grants.list`/`grants.grant-for`.
+- Constraints are carried as the `constraint` variant; each case is a
+  `tuple<key, value>` typed by the case name (`string-value`,
+  `bytes-value`, `integer-value`, `boolean-value`, `list-string-value`).
+- Cookie identity and delegation-chain hashes travel as the
+  `component-id` alias (`list<u8>`) with `/// @wire: bytes` so FC-0014
+  encodes them as CBOR byte strings.
 
-interface-id = {
-    namespace: tstr,                       ; e.g. "wasi"
-    package:   tstr,                       ; e.g. "filesystem"
-    interface: tstr,                       ; e.g. "types"
-    version:   tstr,                       ; e.g. "0.2.3"
-}
-
-constraint =
-      string-constraint
-    / bytes-constraint
-    / integer-constraint
-    / boolean-constraint
-    / list-string-constraint
-
-string-constraint       = { "kind": "string",       "key": tstr, "value": tstr }
-bytes-constraint        = { "kind": "bytes",        "key": tstr, "value": bstr }
-integer-constraint      = { "kind": "integer",      "key": tstr, "value": int  }
-boolean-constraint      = { "kind": "boolean",      "key": tstr, "value": bool }
-list-string-constraint  = { "kind": "list-string",  "key": tstr, "value": [* tstr] }
-
-grant-provenance = {
-    cookie-id:        component-id,        ; issuing cookie (FC-0003)
-    signers:          [+ signer-ref],      ; signer principals from FC-0006
-    delegation-chain: option<component-id>, ; digest of ancestry, if any
-    issued-at:        posix-time,
-}
-
-signer-ref = { "type": tstr, "value": tstr }
-```
+Interface identity, constraints, provenance, and the delegation-chain
+hash are described in prose below; the WIT file remains authoritative for
+their exact field composition and types.
 
 ### Interface identity
 
@@ -415,56 +393,15 @@ quickly a revocation propagates; FC-0010 sets recommended defaults.
 
 A capability handle materialised by the broker exposes provenance to
 its guest through the `fortunecookie:authorization@0.1.0/grants`
-interface:
+interface. The normative schema lives in `wit/authorization/grants.wit`
+and defines the `interface-id`, `constraint`, `signer-ref`,
+`grant-provenance`, and `effective-grant` records together with the
+`list` and `grant-for` accessors. Wire encoding is FC-0014.
 
-```wit
-package fortunecookie:authorization@0.1.0;
-
-interface grants {
-    use fortunecookie:core/types.{component-id, attribute-value, posix-time};
-
-    record interface-id {
-        namespace: string,
-        package:   string,
-        interface: string,
-        version:   string,
-    }
-
-    variant constraint {
-        string-value(tuple<string, string>),
-        bytes-value(tuple<string, list<u8>>),
-        integer-value(tuple<string, s64>),
-        boolean-value(tuple<string, bool>),
-        list-string-value(tuple<string, list<string>>),
-    }
-
-    record signer-ref {
-        kind:  string,
-        value: string,
-    }
-
-    record grant-provenance {
-        cookie-id:        component-id,
-        signers:          list<signer-ref>,
-        delegation-chain: option<component-id>,
-        issued-at:        posix-time,
-    }
-
-    record effective-grant {
-        interface:   interface-id,
-        resource:    option<string>,
-        operations:  list<string>,
-        constraints: list<constraint>,
-        expires-at:  option<posix-time>,
-        provenance:  grant-provenance,
-    }
-
-    /// A guest may enumerate every effective grant it currently holds.
-    /// The broker MUST return only grants materialised for this
-    /// component instance; grants for other instances are not visible.
-    list: func() -> list<effective-grant>;
-}
-```
+The guest calls `grants.list` to enumerate every effective grant
+materialised for its component instance; grants for other instances are
+not visible. The broker populates the returned records inside the host,
+so the guest sees only the effective form after host-side attenuation.
 
 Provenance is read-only. The guest SHALL NOT be able to forge
 `cookie-id`, `signers`, or `delegation-chain`. Runtimes SHALL enforce
@@ -495,29 +432,12 @@ attributes; the two names have been kept apart deliberately so that
 - `authorizer.authorize` (FC-0009, here): grant production; role
   `"authorize"`.
 
-```wit
-package fortunecookie:authorization@0.1.0;
-
-interface authorizer {
-    use fortunecookie:core/types.{explanation, posix-time};
-    use grants.{interface-id, constraint};
-
-    record requested-grant {
-        interface:   interface-id,
-        resource:    option<string>,
-        operations:  list<string>,
-        constraints: list<constraint>,
-        expires-at:  option<posix-time>,
-    }
-
-    variant authorize-result {
-        ok(list<requested-grant>),
-        deny(explanation),
-    }
-
-    authorize: func() -> authorize-result;
-}
-```
+The normative schema lives in `wit/authorization/authorizer.wit` and
+defines the `requested-grant` record and the `authorize-result` variant
+(`ok(list<requested-grant>)` or `deny(explanation)`) returned by the
+`authorize` function. Wire encoding is FC-0014. A `requested-grant`
+carries no provenance — the runtime attaches provenance only when the
+requested grant is admitted and materialised as an `effective-grant`.
 
 A component exporting `authorizer` participates in the authorization
 phase alongside `verify` (FC-0004); the runtime aggregates its output
@@ -583,5 +503,6 @@ summary:
 - FC-0006 — Signature and Evidence Model.
 - FC-0010 — Runtime Capability Broker.
 - FC-0011 — Standard Capability Vocabulary.
+- FC-0014 — WIT → Canonical CBOR Mapping.
 - WebAssembly Component Model — <https://component-model.bytecodealliance.org/>.
 - WASI Preview 2 — <https://github.com/WebAssembly/WASI>.
