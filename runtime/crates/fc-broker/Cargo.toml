@@ -1,0 +1,23 @@
+[package]
+name        = "fc-broker"
+version     = "0.1.0"
+description = "FortuneCookie capability broker types and traits (FC-0010) — the seam between portable authorization data and non-portable Component Model resources."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# fc-broker is a runtime-side crate: it defines the Rust surface every
+# other host-side crate uses to talk about brokers, sessions, and grants.
+# Concrete typed brokers (filesystem-broker, http-broker, ...) live in
+# follow-on crates that depend on this one for the shared type surface.
+[dependencies]
+fc-context  = { path = "../fc-context" }
+fc-audit    = { path = "../fc-audit" }
+fc-manifest = { path = "../fc-manifest" }
+serde.workspace     = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

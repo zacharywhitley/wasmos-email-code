@@ -1,7 +1,7 @@
 [package]
 name        = "fc-signature"
 version     = "0.1.0"
-description = "FortuneCookie COSE_Sign signature-table parser (FC-0006)."
+description = "FortuneCookie COSE_Sign signature-table parser and verifier (FC-0006)."
 edition.workspace     = true
 license.workspace     = true
 repository.workspace  = true
@@ -12,4 +12,13 @@ publish = false
 fc-artifact = { path = "../fc-artifact" }
 ciborium.workspace  = true
 coset.workspace     = true
+sha2.workspace      = true
 thiserror.workspace = true
+
+# Cryptographic backends for signature verification. Feature sets are
+# minimised: no PEM/DER parsing here — callers pass raw key bytes via
+# the `PublicKey` enum — and no RNG features are enabled because the
+# runtime never signs.
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+p256          = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+p384          = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
