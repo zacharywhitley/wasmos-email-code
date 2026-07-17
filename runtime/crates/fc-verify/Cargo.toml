@@ -21,3 +21,7 @@ thiserror.workspace = true
 fc-issuer = { path = "../fc-issuer" }
 ciborium.workspace = true
 coset.workspace    = true
+# Real signing keys for the crypto-verification tests. Feature sets
+# mirror `fc-signature`: no PEM/DER, no RNG (test keys are literals).
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+p256          = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }

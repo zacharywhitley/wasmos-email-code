@@ -1,0 +1,1730 @@
+//! FortuneCookie native graph executor.
+//!
+//! Normative references:
+//!
+//! * FC-0005 § Phase 6 — Execute the authorization graph.
+//! * FC-0005 § Phase 7 — Aggregate results.
+//! * FC-0005 § Attribute-bag semantics — immutability and
+//!   producer-conflict rule.
+//! * FC-0005 § Decision aggregation and grant integration — union of
+//!   grants, projection of authorizer `deny` outputs to synthetic verify
+//!   denials.
+//! * FC-0005 § Ordering of `produce`, `verify`, `authorize`, and
+//!   `explain` — the per-role invocation order this crate enforces
+//!   inside every Kahn batch.
+//!
+//! ## What this crate does
+//!
+//! Given a [`fc_verify::Verification`] (envelope framed, signature table
+//! parsed, manifest canonically parsed, graph built, components
+//! resolved — FC-0005 Phases 1..5 complete) and a [`ComponentRegistry`]
+//! that maps every non-delegate `component-decl.id` to a Rust closure
+//! implementing that component's behaviour, [`Executor::execute`] runs
+//! Phase 6 (schedule the graph) and Phase 7 (aggregate the results)
+//! purely in native Rust:
+//!
+//! 1. Seed the [`fc_context::AttributeBag`] with a minimal set of
+//!    framing attributes (`fc.cookie.id`, `fc.cookie.issuer`; see
+//!    [`FRAMING_COOKIE_ID`] / [`FRAMING_ISSUER`]).
+//! 2. Walk the graph's [`fc_verify::VerifiedGraph::concurrent_batches`]
+//!    in Kahn order. Within a batch, invoke every [`ComponentBehaviour::Produce`]
+//!    node first, then every [`ComponentBehaviour::Verify`] /
+//!    [`ComponentBehaviour::Authorize`] node.
+//! 3. `produce` outputs merge into the bag. A second producer writing a
+//!    key an earlier producer already wrote is a
+//!    [`RuntimeError::ProducerConflict`] — FC-0005's
+//!    `producer-conflict-error`.
+//! 4. `verify` outputs accumulate into a decision list. `authorize`
+//!    outputs project (`Ok` → [`fc_context::Decision::Allow`], `Deny` →
+//!    synthetic verify `deny(fc.authz.authorizer-denied)`) and append to
+//!    the same list. `Deny` in either role short-circuits every
+//!    subsequent `verify` / `authorize` invocation for the rest of the
+//!    run (Kahn batches that would have run those roles later skip
+//!    them). Produce nodes continue to fire so the final attribute bag
+//!    is populated for post-decision explain nodes.
+//! 5. After all batches, [`fc_context::aggregate_decision`] collapses
+//!    the list into the final [`fc_context::Decision`]. Grants from
+//!    `authorize::Ok` outputs are kept only if the final decision is
+//!    [`fc_context::Decision::Allow`]; on `Deny`, `Abstain`, or
+//!    `Challenge`, the grant vector is emptied per FC-0005 § Grant
+//!    integration.
+//! 6. Explain nodes run last (Phase 7 tail), in graph topological order,
+//!    against the completed attribute bag. Their summaries are joined
+//!    with `"; "` and their details concatenated.
+//! 7. If configured with an [`fc_audit::AuditSink`], one
+//!    [`fc_audit::EventKind::Materialised`] event is emitted per
+//!    granted [`fc_broker::RequestedGrant`]. `instance` names the
+//!    authorize component that emitted the grant; the audit `at`
+//!    timestamp is [`Executor::with_now`]'s value; `details` is the
+//!    literal string `"authorize output"`.
+//!
+//! ## What this crate does NOT do
+//!
+//! * No wasmtime, no WebAssembly instantiation. This crate demonstrates
+//!   the execution semantics; a follow-on crate that wraps this same
+//!   interface will replace the [`ComponentBehaviour`] closures with
+//!   instantiated components. FC-0005 § Phase 4 (component
+//!   instantiation) is a separate concern.
+//! * No CPU-budget enforcement, no memory-cap enforcement. Native
+//!   closures run to completion.
+//! * No concurrency. Batches are walked sequentially — the "concurrent
+//!   batches" name refers to Kahn-level independence, not the executor
+//!   parallelising. FC-0005 explicitly permits sequential execution
+//!   (§ Determinism).
+//! * No `delegate` components. Nodes with [`fc_manifest::ComponentRole::Delegate`]
+//!   are silently skipped; delegation is invoked on a different path
+//!   (FC-0005 § Interaction with delegation).
+//!
+//! ## Framing attribute injection
+//!
+//! FC-0005 § Phase 5 lists six recommended framing attributes; this
+//! scaffold seeds only the two that every downstream test relies on:
+//!
+//! | Key               | Type   | Value                                            |
+//! | ----------------- | ------ | ------------------------------------------------ |
+//! | [`FRAMING_COOKIE_ID`] | String | Lowercase hex of the 32-byte cookie id           |
+//! | [`FRAMING_ISSUER`]    | String | Rendered principal (`did:web:auth.example.com`) |
+//!
+//! Both are strings — the wasmtime-backed successor will populate the
+//! remaining attributes and switch [`FRAMING_COOKIE_ID`] to the
+//! spec-preferred byte-string encoding once we plumb the WIT resource
+//! conversions.
+//!
+//! ## Audit event shape
+//!
+//! [`fc_audit::AuditEvent`] carries an [`fc_audit::EffectiveGrantSummary`],
+//! not a full [`fc_broker::EffectiveGrant`], because summaries omit
+//! constraint values (potentially PII). Materialised events emitted by
+//! this executor:
+//!
+//! * `kind = EventKind::Materialised`
+//! * `at = executor.now`
+//! * `cookie_id = verification.cookie_id`
+//! * `instance = <authorize component's `name` field from the manifest>`
+//! * `interface = grant.interface.to_audit()`
+//! * `grant.provenance_cookie_id = verification.cookie_id`
+//! * `grant.delegation_chain = None` (scaffold: delegation composition
+//!   is not implemented here)
+//! * `grant.issued_at = executor.now`
+//! * `grant.expires_at = grant.expires_at`
+//! * `details = "authorize output"`
+//!
+//! Emission is fire-and-forget — the audit sink's error path is
+//! observable via [`fc_audit::AuditSink::dropped`] / [`fc_audit::AuditSink::last_error`].
+
+#![deny(missing_docs)]
+#![forbid(unsafe_code)]
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use fc_audit::AuditSink;
+use fc_broker::RequestedGrant;
+use fc_context::{
+    aggregate_decision, AttributeBag, AttributeValue, Attributes, BagError, Decision, DenyReason,
+    Explanation,
+};
+use fc_manifest::{ComponentRole, MetadataValue, Principal};
+use fc_verify::Verification;
+use thiserror::Error;
+
+/// Attribute key seeded from the verifying cookie's id (lowercase hex).
+///
+/// FC-0005 § Phase 5 recommends this attribute and typs it as bytes;
+/// this scaffold uses hex for symmetry with [`FRAMING_ISSUER`]. See the
+/// module docs.
+pub const FRAMING_COOKIE_ID: &str = "fc.cookie.id";
+
+/// Attribute key seeded from the manifest's `issuer` field, rendered as
+/// `did:web:auth.example.com`, `did:key:…`, `spiffe:…`, or `opaque:…`.
+pub const FRAMING_ISSUER: &str = "fc.cookie.issuer";
+
+/// Code emitted on a synthetic verify `deny` projected from an
+/// [`AuthorizeOutput::Deny`]. Mirrors FC-0005 § Decision aggregation.
+pub const AUTHORIZER_DENIED_CODE: &str = "fc.authz.authorizer-denied";
+
+// ---------------------------------------------------------------------------
+// HostCtx
+// ---------------------------------------------------------------------------
+
+/// Runtime-supplied context handed to every [`ComponentBehaviour`]
+/// closure.
+///
+/// [`HostCtx`] is a read-only projection: the closure sees the
+/// [`AttributeBag`] that all earlier components have written into, plus
+/// this component's own `config` (from [`fc_manifest::ComponentDecl::config`]),
+/// plus a fixed `cookie_id`, a fixed `now`, and this component's
+/// `name`. Closures cannot mutate the bag directly — they return their
+/// contribution as either an [`Attributes`] value (Produce), a
+/// [`Decision`] (Verify), an [`AuthorizeOutput`] (Authorize), or an
+/// [`Explanation`] (Explain), and the executor merges the results per
+/// FC-0005.
+///
+/// The lifetime `'a` ties [`HostCtx`] to the executor's owned state for
+/// the duration of one closure call.
+#[derive(Debug)]
+pub struct HostCtx<'a> {
+    bag: &'a AttributeBag,
+    config: &'a BTreeMap<String, MetadataValue>,
+    cookie_id: [u8; 32],
+    now: i64,
+    self_name: &'a str,
+}
+
+impl<'a> HostCtx<'a> {
+    /// Look up an attribute the runtime seeded (see [`FRAMING_COOKIE_ID`]
+    /// / [`FRAMING_ISSUER`]) or an earlier [`ComponentBehaviour::Produce`]
+    /// wrote. Returns [`None`] if no producer has emitted `key`.
+    pub fn get(&self, key: &str) -> Option<&'a AttributeValue> {
+        self.bag.get(key)
+    }
+
+    /// Cookie id of the verification this closure is running inside.
+    /// Byte-identical to [`fc_verify::Verification::cookie_id`].
+    pub fn cookie_id(&self) -> [u8; 32] {
+        self.cookie_id
+    }
+
+    /// Wall-clock time (POSIX seconds) sampled at [`Executor::execute`]
+    /// entry. Fixed across every closure in a single verification per
+    /// FC-0005 § Phase 5.
+    pub fn now(&self) -> i64 {
+        self.now
+    }
+
+    /// This component's `component-decl.name` (unique within the
+    /// manifest). Handy for logs the closure emits under the executor's
+    /// audit sink.
+    pub fn self_name(&self) -> &'a str {
+        self.self_name
+    }
+
+    /// The `component-decl.config` map for this component. Producers /
+    /// verifiers use this for per-instance tuning (allowed audiences,
+    /// max attempts, etc.).
+    pub fn config(&self) -> &'a BTreeMap<String, MetadataValue> {
+        self.config
+    }
+
+    /// Convenience — look up `key` in [`Self::config`].
+    pub fn config_get(&self, key: &str) -> Option<&'a MetadataValue> {
+        self.config.get(key)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ComponentBehaviour / AuthorizeOutput / registry
+// ---------------------------------------------------------------------------
+
+/// One authorize closure's output. Mirrors the WIT variant
+/// `fortunecookie:authorization/authorizer` returns (FC-0009). See
+/// FC-0005 § Decision aggregation for how `Deny` projects onto the
+/// verify decision stream.
+pub enum AuthorizeOutput {
+    /// The authorizer agrees to the operation and requests these
+    /// grants. The final [`RuntimeResult::grants`] keeps them iff the
+    /// aggregated decision is [`Decision::Allow`].
+    Ok(Vec<RequestedGrant>),
+    /// The authorizer refuses. Projected to a synthetic verify
+    /// [`Decision::Deny`] with `code = "fc.authz.authorizer-denied"` and
+    /// `message = explanation.summary`.
+    Deny(Explanation),
+}
+
+impl std::fmt::Debug for AuthorizeOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ok(grants) => f
+                .debug_tuple("Ok")
+                .field(&format!("<{} grants>", grants.len()))
+                .finish(),
+            Self::Deny(exp) => f.debug_tuple("Deny").field(&exp.summary).finish(),
+        }
+    }
+}
+
+/// Behaviour a hosted component provides — the executor's per-node
+/// dispatch surface.
+///
+/// Callers register one variant per component in the manifest under the
+/// component's SHA-256 id. The variant's discriminant MUST match the
+/// component's declared [`ComponentRole`]:
+///
+/// | Manifest role        | Registry variant             |
+/// | -------------------- | ---------------------------- |
+/// | [`ComponentRole::Produce`]   | [`ComponentBehaviour::Produce`]   |
+/// | [`ComponentRole::Verify`]    | [`ComponentBehaviour::Verify`]    |
+/// | [`ComponentRole::Authorize`] | [`ComponentBehaviour::Authorize`] |
+/// | [`ComponentRole::Explain`]   | [`ComponentBehaviour::Explain`]   |
+/// | [`ComponentRole::Delegate`]  | (no variant — delegate is out of scope, see module docs) |
+///
+/// A mismatch is a [`RuntimeError::RoleMismatch`].
+///
+/// Closures are `Send + Sync` so multiple executors can share a
+/// registry; there is no `FnMut` variant because FC-0005 forbids
+/// components from carrying state across invocations within a single
+/// verification (they are memoised by id at instantiation, but must
+/// behave as pure functions of their inputs).
+pub enum ComponentBehaviour {
+    /// Attribute producer (FC-0005 role `produce`). The returned
+    /// [`Attributes`] is merged into the bag; duplicate keys across
+    /// producers are a [`RuntimeError::ProducerConflict`].
+    Produce(Box<dyn Fn(&HostCtx) -> Attributes + Send + Sync>),
+    /// Verify component (FC-0005 role `verify`). Contributes a
+    /// [`Decision`] to the aggregation stream.
+    Verify(Box<dyn Fn(&HostCtx) -> Decision + Send + Sync>),
+    /// Authorize component (FC-0005 role `authorize` / FC-0009).
+    /// Contributes either grants (Ok) or a projected verify `deny`
+    /// (Deny).
+    Authorize(Box<dyn Fn(&HostCtx) -> AuthorizeOutput + Send + Sync>),
+    /// Explain component (FC-0005 role `explain`). Invoked after the
+    /// final decision, in graph topological order, against the
+    /// completed attribute bag.
+    Explain(Box<dyn Fn(&HostCtx) -> Explanation + Send + Sync>),
+}
+
+impl ComponentBehaviour {
+    fn role_str(&self) -> &'static str {
+        match self {
+            Self::Produce(_) => "produce",
+            Self::Verify(_) => "verify",
+            Self::Authorize(_) => "authorize",
+            Self::Explain(_) => "explain",
+        }
+    }
+}
+
+impl std::fmt::Debug for ComponentBehaviour {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ComponentBehaviour")
+            .field(&self.role_str())
+            .finish()
+    }
+}
+
+/// Content-addressed registry mapping every non-delegate component id
+/// in a manifest to a [`ComponentBehaviour`].
+///
+/// [`Executor::execute`] looks up each [`fc_manifest::ComponentDecl::id`]
+/// in this map before scheduling. A missing entry is a
+/// [`RuntimeError::MissingComponent`]; a role mismatch (registered as
+/// [`ComponentBehaviour::Produce`] but declared `verify`, etc.) is a
+/// [`RuntimeError::RoleMismatch`].
+///
+/// The registry is a plain map — construct it once, populate it via
+/// [`Self::register`], and hand it to the executor by shared reference.
+#[derive(Default)]
+pub struct ComponentRegistry {
+    behaviours: HashMap<[u8; 32], ComponentBehaviour>,
+}
+
+impl ComponentRegistry {
+    /// Construct an empty registry.
+    pub fn new() -> Self {
+        Self {
+            behaviours: HashMap::new(),
+        }
+    }
+
+    /// Register `behaviour` under `id`. A second call with the same
+    /// `id` overwrites the previous entry — the caller is responsible
+    /// for feeding the executor a consistent registry.
+    pub fn register(&mut self, id: [u8; 32], behaviour: ComponentBehaviour) {
+        self.behaviours.insert(id, behaviour);
+    }
+
+    /// `true` iff a behaviour is registered for `id`.
+    pub fn has(&self, id: &[u8; 32]) -> bool {
+        self.behaviours.contains_key(id)
+    }
+
+    /// Look up the behaviour for `id`, if any.
+    pub fn get(&self, id: &[u8; 32]) -> Option<&ComponentBehaviour> {
+        self.behaviours.get(id)
+    }
+
+    /// Number of registered behaviours.
+    pub fn len(&self) -> usize {
+        self.behaviours.len()
+    }
+
+    /// `true` iff no behaviours are registered.
+    pub fn is_empty(&self) -> bool {
+        self.behaviours.is_empty()
+    }
+}
+
+impl std::fmt::Debug for ComponentRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ComponentRegistry")
+            .field("len", &self.behaviours.len())
+            .finish()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Errors + result
+// ---------------------------------------------------------------------------
+
+/// Errors surfaced by [`Executor::execute`]. Each variant maps to a
+/// concrete FC-0005 failure class.
+#[derive(Debug, Error)]
+pub enum RuntimeError {
+    /// A component declared in the manifest has no matching behaviour
+    /// in the registry. The payload is the lowercase hex of the missing
+    /// component-id.
+    #[error("component missing from registry: {0}")]
+    MissingComponent(String),
+
+    /// The manifest declares a component with one role but the
+    /// registry entry for its id is a different variant of
+    /// [`ComponentBehaviour`].
+    #[error("role mismatch: {name} is declared {declared:?}, registered as {registered:?}")]
+    RoleMismatch {
+        /// The component's `component-decl.name` (unique within the
+        /// manifest).
+        name: String,
+        /// The role declared by the manifest.
+        declared: String,
+        /// The role of the closure registered under this component's id.
+        registered: String,
+    },
+
+    /// Two producers wrote the same attribute key. FC-0005's
+    /// `producer-conflict-error` — one of the two runtime errors the
+    /// spec calls out for the strict-mode default.
+    #[error("producer conflict: attribute `{key}` written by both `{a}` and `{b}`")]
+    ProducerConflict {
+        /// The offending attribute key.
+        key: String,
+        /// The first producer to write `key`. Names come from
+        /// [`fc_manifest::ComponentDecl::name`]; framing attributes
+        /// use the literal `"<framing>"` sentinel.
+        a: String,
+        /// The second producer to write `key` — the one whose write
+        /// triggered the conflict.
+        b: String,
+    },
+}
+
+/// The output of a successful [`Executor::execute`] call.
+///
+/// Every field is owned so callers can hand [`RuntimeResult`] straight
+/// to a broker, an audit shipper, or a client HTTP response without any
+/// lifetime plumbing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeResult {
+    /// The aggregated decision per FC-0005 § Decision aggregation.
+    pub decision: Decision,
+    /// Grants from every [`AuthorizeOutput::Ok`] output, in the order
+    /// the executor observed them. Empty when
+    /// [`Self::decision`] is not [`Decision::Allow`], per FC-0005
+    /// § Grant integration.
+    pub grants: Vec<RequestedGrant>,
+    /// Snapshot of the final attribute bag (framing + producer
+    /// outputs), ordered by key.
+    pub attributes: Attributes,
+    /// Combined output of every explain component that ran. `None`
+    /// when no explain component contributed anything.
+    pub explanation: Option<Explanation>,
+}
+
+// ---------------------------------------------------------------------------
+// Executor
+// ---------------------------------------------------------------------------
+
+/// Native executor for FC-0005 Phases 6-7.
+///
+/// Construct with [`Executor::new`], optionally set a wall-clock via
+/// [`Executor::with_now`] and an audit sink via
+/// [`Executor::with_audit_sink`], then call [`Executor::execute`] with
+/// a [`Verification`] and a matching [`ComponentRegistry`].
+pub struct Executor {
+    now: i64,
+    audit_sink: Option<Arc<dyn AuditSink>>,
+}
+
+impl std::fmt::Debug for Executor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Executor")
+            .field("now", &self.now)
+            .field(
+                "audit_sink",
+                &self.audit_sink.as_ref().map(|_| "<dyn AuditSink>"),
+            )
+            .finish()
+    }
+}
+
+impl Default for Executor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Executor {
+    /// Construct a new executor. Defaults: `now = 0`, no audit sink.
+    pub fn new() -> Self {
+        Self {
+            now: 0,
+            audit_sink: None,
+        }
+    }
+
+    /// Set the wall-clock time this run observes. See FC-0005 § Phase 5
+    /// — closures see this value via [`HostCtx::now`] and audit events
+    /// stamp `at` with it.
+    pub fn with_now(mut self, now: i64) -> Self {
+        self.now = now;
+        self
+    }
+
+    /// Attach an [`fc_audit::AuditSink`]. Materialised grants emit one
+    /// event each — see the module docs for the event shape.
+    pub fn with_audit_sink(mut self, sink: Arc<dyn AuditSink>) -> Self {
+        self.audit_sink = Some(sink);
+        self
+    }
+
+    /// Run FC-0005 Phase 6 (execute the graph) followed by Phase 7
+    /// (aggregate results) against `verification`, using `registry`
+    /// for component behaviour.
+    ///
+    /// # Errors
+    ///
+    /// * [`RuntimeError::MissingComponent`] — the manifest references a
+    ///   non-delegate component id the registry does not carry.
+    /// * [`RuntimeError::RoleMismatch`] — the manifest role and the
+    ///   registered [`ComponentBehaviour`] variant disagree.
+    /// * [`RuntimeError::ProducerConflict`] — two producers wrote the
+    ///   same key.
+    ///
+    /// Any decision-shaped outcome (`allow`, `deny`, `abstain`,
+    /// `challenge`) is a successful result and travels via
+    /// [`RuntimeResult::decision`] — the return type never conflates a
+    /// runtime error with a policy denial (FC-0005 § Failure semantics).
+    pub fn execute(
+        &self,
+        verification: &Verification,
+        registry: &ComponentRegistry,
+    ) -> Result<RuntimeResult, RuntimeError> {
+        // -----------------------------------------------------------------
+        // 0. Validate registry entries for every non-delegate component
+        //    up-front so downstream code can trust the lookup.
+        // -----------------------------------------------------------------
+        for comp in &verification.manifest.components {
+            if comp.role == ComponentRole::Delegate {
+                // Delegate components ride on a separate pipeline
+                // (FC-0005 § Interaction with delegation). Not our job.
+                continue;
+            }
+            let behaviour = registry.get(&comp.id).ok_or_else(|| {
+                RuntimeError::MissingComponent(hex_encode(&comp.id))
+            })?;
+            let declared = role_str(comp.role);
+            let registered = behaviour.role_str();
+            if declared != registered {
+                return Err(RuntimeError::RoleMismatch {
+                    name: comp.name.clone(),
+                    declared: declared.to_string(),
+                    registered: registered.to_string(),
+                });
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // 1. Seed the attribute bag with framing attributes.
+        // -----------------------------------------------------------------
+        let mut bag = AttributeBag::new();
+        // `producer_of` tracks the human-readable component name that
+        // wrote each key so a subsequent conflict can name both parties.
+        // Framing writes use the literal "<framing>" sentinel.
+        let mut producer_of: BTreeMap<String, String> = BTreeMap::new();
+
+        seed_framing(&mut bag, &mut producer_of, verification);
+
+        // -----------------------------------------------------------------
+        // 2. Walk concurrent batches. Within a batch: Produce first,
+        //    then Verify + Authorize. Explain nodes are handled after
+        //    aggregation (step 5).
+        // -----------------------------------------------------------------
+        //
+        // `denied` is the "any V/A returned Deny so far" flag. Once it
+        // flips, further Verify/Authorize closures are skipped for the
+        // remainder of the run (FC-0005: verify(deny) short-circuits
+        // the graph; authorize(deny) is projected onto verify(deny) for
+        // the same purpose). Produce closures still run so post-decision
+        // explain nodes see the full attribute bag.
+        let mut decisions: Vec<Decision> = Vec::new();
+        // Grants + the authorize component that emitted them, kept in
+        // parallel so we can attribute audit events to the right
+        // component even though RuntimeResult.grants is a flat
+        // Vec<RequestedGrant>.
+        let mut grants_with_origin: Vec<(RequestedGrant, String)> = Vec::new();
+        let mut denied = false;
+
+        for batch in verification.graph.concurrent_batches() {
+            // Produce pass — run before Verify/Authorize so any
+            // attributes this batch's producers emit are visible to
+            // this batch's consumers. Graph construction already
+            // guarantees a producer and its consumer never land in the
+            // same batch, but the two-pass shape keeps the invariant
+            // local and makes the code trivially safe against a future
+            // graph refactor.
+            for &nid in batch {
+                let comp = &verification.manifest.components[nid.index() as usize];
+                if comp.role != ComponentRole::Produce {
+                    continue;
+                }
+                let behaviour = registry
+                    .get(&comp.id)
+                    .expect("validated in the up-front pass");
+                let ComponentBehaviour::Produce(f) = behaviour else {
+                    // Also validated up-front, but the exhaustive match
+                    // here means an accidental future divergence would
+                    // fail loudly rather than silently mis-dispatch.
+                    unreachable!("role validated");
+                };
+                let ctx = HostCtx {
+                    bag: &bag,
+                    config: &comp.config,
+                    cookie_id: verification.cookie_id,
+                    now: self.now,
+                    self_name: &comp.name,
+                };
+                let attrs = f(&ctx);
+                for attr in attrs.entries {
+                    match bag.put(attr.key.clone(), attr.value) {
+                        Ok(()) => {
+                            producer_of.insert(attr.key, comp.name.clone());
+                        }
+                        Err(BagError::DuplicateKey(k)) => {
+                            let previous = producer_of
+                                .get(&k)
+                                .cloned()
+                                .unwrap_or_else(|| "<framing>".to_string());
+                            return Err(RuntimeError::ProducerConflict {
+                                key: k,
+                                a: previous,
+                                b: comp.name.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Verify / Authorize pass.
+            for &nid in batch {
+                let comp = &verification.manifest.components[nid.index() as usize];
+                match comp.role {
+                    ComponentRole::Verify | ComponentRole::Authorize => {}
+                    _ => continue,
+                }
+                if denied {
+                    continue;
+                }
+                let behaviour = registry
+                    .get(&comp.id)
+                    .expect("validated in the up-front pass");
+                let ctx = HostCtx {
+                    bag: &bag,
+                    config: &comp.config,
+                    cookie_id: verification.cookie_id,
+                    now: self.now,
+                    self_name: &comp.name,
+                };
+                match behaviour {
+                    ComponentBehaviour::Verify(f) => {
+                        let d = f(&ctx);
+                        if matches!(d, Decision::Deny(_)) {
+                            denied = true;
+                        }
+                        decisions.push(d);
+                    }
+                    ComponentBehaviour::Authorize(f) => match f(&ctx) {
+                        AuthorizeOutput::Ok(gs) => {
+                            for g in gs {
+                                grants_with_origin.push((g, comp.name.clone()));
+                            }
+                            // FC-0005 § Decision aggregation: an
+                            // authorize component that emits grants
+                            // implicitly agrees to the operation — its
+                            // projected contribution is Allow. Only
+                            // Deny outputs project onto synthetic
+                            // verify Deny; Ok outputs project onto
+                            // Allow so a lone Authorize::Ok run can
+                            // still yield a final Allow decision.
+                            decisions.push(Decision::Allow);
+                        }
+                        AuthorizeOutput::Deny(explanation) => {
+                            decisions.push(Decision::Deny(DenyReason {
+                                code: AUTHORIZER_DENIED_CODE.to_string(),
+                                message: explanation.summary,
+                            }));
+                            denied = true;
+                        }
+                    },
+                    ComponentBehaviour::Produce(_) | ComponentBehaviour::Explain(_) => {
+                        unreachable!("role validated")
+                    }
+                }
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // 3. Aggregate — the FC-0005 § Decision aggregation algebra.
+        // -----------------------------------------------------------------
+        let final_decision = aggregate_decision(&decisions);
+
+        // -----------------------------------------------------------------
+        // 4. Grant integration: FC-0005 § Grant integration keeps
+        //    grants only on Allow. On Deny / Challenge / Abstain we
+        //    drop everything the authorizers requested.
+        // -----------------------------------------------------------------
+        let (grants, granting_origins): (Vec<RequestedGrant>, Vec<String>) =
+            if matches!(final_decision, Decision::Allow) {
+                grants_with_origin.into_iter().unzip()
+            } else {
+                (Vec::new(), Vec::new())
+            };
+
+        // -----------------------------------------------------------------
+        // 5. Explain pass — post-aggregation, in graph topological
+        //    order, against the completed attribute bag. Summaries are
+        //    joined with "; " so a single-explain run round-trips
+        //    verbatim while a multi-explain run remains parseable.
+        // -----------------------------------------------------------------
+        let explanation = self.run_explain(verification, registry, &bag);
+
+        // -----------------------------------------------------------------
+        // 6. Audit — one Materialised event per granted RequestedGrant.
+        //    Fire-and-forget: AuditSink::emit is infallible by contract;
+        //    delivery-loss is observable via sink.dropped().
+        // -----------------------------------------------------------------
+        if let Some(sink) = &self.audit_sink {
+            for (grant, origin) in grants.iter().zip(granting_origins.iter()) {
+                let event = build_materialised_event(
+                    self.now,
+                    verification.cookie_id,
+                    origin,
+                    grant,
+                );
+                sink.emit(&event);
+            }
+        }
+
+        Ok(RuntimeResult {
+            decision: final_decision,
+            grants,
+            attributes: bag.snapshot(),
+            explanation,
+        })
+    }
+
+    /// Invoke every Explain component in graph topological order and
+    /// collapse their outputs into a single [`Explanation`]. Returns
+    /// [`None`] iff no Explain component contributed anything.
+    fn run_explain(
+        &self,
+        verification: &Verification,
+        registry: &ComponentRegistry,
+        bag: &AttributeBag,
+    ) -> Option<Explanation> {
+        let mut summaries: Vec<String> = Vec::new();
+        let mut details = Vec::new();
+        for &nid in verification.graph.topological_order() {
+            let comp = &verification.manifest.components[nid.index() as usize];
+            if comp.role != ComponentRole::Explain {
+                continue;
+            }
+            let behaviour = registry
+                .get(&comp.id)
+                .expect("validated in the up-front pass");
+            let ComponentBehaviour::Explain(f) = behaviour else {
+                unreachable!("role validated");
+            };
+            let ctx = HostCtx {
+                bag,
+                config: &comp.config,
+                cookie_id: verification.cookie_id,
+                now: self.now,
+                self_name: &comp.name,
+            };
+            let expl = f(&ctx);
+            if !expl.summary.is_empty() {
+                summaries.push(expl.summary);
+            }
+            details.extend(expl.details);
+        }
+        if summaries.is_empty() && details.is_empty() {
+            None
+        } else {
+            Some(Explanation {
+                summary: summaries.join("; "),
+                details,
+            })
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn role_str(role: ComponentRole) -> &'static str {
+    match role {
+        ComponentRole::Produce => "produce",
+        ComponentRole::Verify => "verify",
+        ComponentRole::Authorize => "authorize",
+        ComponentRole::Explain => "explain",
+        ComponentRole::Delegate => "delegate",
+    }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        // Deliberate use of format! to keep dependencies minimal — the
+        // hex helper crate is a dev-dependency in this workspace.
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
+}
+
+fn render_principal(p: &Principal) -> String {
+    match p {
+        Principal::DidWeb(s) => format!("did:web:{}", s),
+        Principal::DidKey(s) => format!("did:key:{}", s),
+        Principal::Spiffe(s) => format!("spiffe:{}", s),
+        Principal::Opaque(s) => format!("opaque:{}", s),
+    }
+}
+
+fn seed_framing(
+    bag: &mut AttributeBag,
+    producer_of: &mut BTreeMap<String, String>,
+    verification: &Verification,
+) {
+    // Both seeded writes are on a fresh bag, so BagError::DuplicateKey
+    // is not reachable — the manifest cannot contribute two `fc.cookie.*`
+    // keys before framing runs. Panicking here would be equivalent to
+    // an assertion; the .expect keeps the diagnostic loud without
+    // returning a Result the caller cannot meaningfully act on.
+    bag.put(
+        FRAMING_COOKIE_ID,
+        AttributeValue::String(hex_encode(&verification.cookie_id)),
+    )
+    .expect("fresh bag cannot conflict on fc.cookie.id");
+    producer_of.insert(FRAMING_COOKIE_ID.to_string(), "<framing>".to_string());
+
+    bag.put(
+        FRAMING_ISSUER,
+        AttributeValue::String(render_principal(&verification.manifest.issuer)),
+    )
+    .expect("fresh bag cannot conflict on fc.cookie.issuer");
+    producer_of.insert(FRAMING_ISSUER.to_string(), "<framing>".to_string());
+}
+
+fn build_materialised_event(
+    now: i64,
+    cookie_id: [u8; 32],
+    instance: &str,
+    grant: &RequestedGrant,
+) -> fc_audit::AuditEvent {
+    let constraint_keys = grant
+        .constraints
+        .iter()
+        .map(|c| c.key().to_string())
+        .collect();
+    fc_audit::AuditEvent {
+        kind: fc_audit::EventKind::Materialised,
+        at: now,
+        cookie_id,
+        instance: instance.to_string(),
+        interface: grant.interface.to_audit(),
+        grant: Some(fc_audit::EffectiveGrantSummary {
+            interface: grant.interface.to_audit(),
+            resource: grant.resource.clone(),
+            operations: grant.operations.clone(),
+            constraint_keys,
+            provenance_cookie_id: cookie_id,
+            delegation_chain: None,
+            issued_at: now,
+            expires_at: grant.expires_at,
+        }),
+        details: "authorize output".to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    use fc_audit::MemorySink;
+    use fc_broker::{Constraint, InterfaceId, RequestedGrant};
+    use fc_context::{
+        Attribute, Attributes, ChallengeRequest, Decision, DenyReason, Explanation,
+        ExplanationDetail, Severity,
+    };
+    use fc_manifest::{
+        ComponentDecl, ComponentRole, ComponentSource, Manifest, Principal, MANIFEST_VERSION,
+    };
+    use fc_testing::{build_signed_envelope, StubSigner};
+
+    // -----------------------------------------------------------------
+    // Fixtures — a hand-built manifest with provides/consumes lets us
+    // exercise the implicit-graph derivation path in fc-graph without
+    // wrestling with fc-testing's ManifestBuilder (which is oriented
+    // around verify_order, not per-component consumes).
+    // -----------------------------------------------------------------
+
+    fn test_issuer_principal() -> Principal {
+        Principal::DidWeb("auth.example.com".into())
+    }
+
+    fn test_signer_principal() -> Principal {
+        Principal::DidWeb("signer.example.com".into())
+    }
+
+    fn comp_decl(
+        bytes_seed: &str,
+        name: &str,
+        role: ComponentRole,
+        provides: &[&str],
+        consumes: &[&str],
+    ) -> (ComponentDecl, Vec<u8>) {
+        // Distinct seeds -> distinct SHA-256 ids for the registry.
+        let bytes = bytes_seed.as_bytes().to_vec();
+        let id = fc_artifact::component_id(&bytes);
+        let decl = ComponentDecl {
+            id,
+            name: name.into(),
+            role,
+            source: ComponentSource::Embedded,
+            imports: Vec::new(),
+            provides: provides.iter().map(|s| s.to_string()).collect(),
+            consumes: consumes.iter().map(|s| s.to_string()).collect(),
+            config: BTreeMap::new(),
+        };
+        (decl, bytes)
+    }
+
+    fn manifest(components: Vec<ComponentDecl>) -> Manifest {
+        Manifest {
+            version: MANIFEST_VERSION,
+            issuer: test_issuer_principal(),
+            issued: 1_800_000_000,
+            not_before: None,
+            expires: Some(1_800_003_600),
+            nonce: None,
+            components,
+            graph: None,
+            delegation: None,
+            metadata: BTreeMap::new(),
+        }
+    }
+
+    fn setup_verification(
+        m: Manifest,
+        bag: BTreeMap<[u8; 32], Vec<u8>>,
+    ) -> fc_verify::Verification {
+        let signer = StubSigner::ed25519(test_signer_principal());
+        let (envelope_bytes, _) = build_signed_envelope(&m, bag, &signer).expect("issue");
+        let verifier = fc_verify::Verifier::builder()
+            .trusted_signer(test_signer_principal())
+            .now(1_800_000_100)
+            .build()
+            .unwrap();
+        verifier.verify(&envelope_bytes).expect("verify")
+    }
+
+    fn attrs_one(key: &str, value: AttributeValue) -> Attributes {
+        Attributes {
+            entries: vec![Attribute {
+                key: key.to_string(),
+                value,
+            }],
+        }
+    }
+
+    fn requested_grant(iface: &str) -> RequestedGrant {
+        RequestedGrant {
+            interface: InterfaceId::new("wasi", iface, "types", "0.2.3"),
+            resource: Some("/tmp".into()),
+            operations: vec!["read".into()],
+            constraints: vec![Constraint::BooleanValue("fc.fs.read-only".into(), true)],
+            expires_at: Some(1_800_003_600),
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // linear_produce_then_verify_allow
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn linear_produce_then_verify_allow() {
+        // producer("token") -> verifier(consumes token).
+        let (p_decl, p_bytes) =
+            comp_decl("prod-bytes", "prod", ComponentRole::Produce, &["token"], &[]);
+        let (v_decl, v_bytes) = comp_decl(
+            "verif-bytes",
+            "verif",
+            ComponentRole::Verify,
+            &[],
+            &["token"],
+        );
+        let mut bag = BTreeMap::new();
+        bag.insert(p_decl.id, p_bytes);
+        bag.insert(v_decl.id, v_bytes);
+        let m = manifest(vec![p_decl.clone(), v_decl.clone()]);
+        let ver = setup_verification(m, bag);
+
+        let mut reg = ComponentRegistry::new();
+        reg.register(
+            p_decl.id,
+            ComponentBehaviour::Produce(Box::new(|_ctx| {
+                attrs_one("token", AttributeValue::String("t42".into()))
+            })),
+        );
+        reg.register(
+            v_decl.id,
+            ComponentBehaviour::Verify(Box::new(|ctx| {
+                match ctx.get("token") {
+                    Some(AttributeValue::String(s)) if s == "t42" => Decision::Allow,
+                    _ => Decision::Deny(DenyReason {
+                        code: "fc.test.bad".into(),
+                        message: "missing token".into(),
+                    }),
+                }
+            })),
+        );
+
+        let out = Executor::new().execute(&ver, &reg).expect("execute");
+        assert_eq!(out.decision, Decision::Allow);
+        assert!(out.grants.is_empty());
+        assert!(out.explanation.is_none());
+        // Attributes include the framing pair plus the produce output.
+        let keys: Vec<&str> = out.attributes.entries.iter().map(|a| a.key.as_str()).collect();
+        assert!(keys.contains(&FRAMING_COOKIE_ID));
+        assert!(keys.contains(&FRAMING_ISSUER));
+        assert!(keys.contains(&"token"));
+    }
+
+    // -----------------------------------------------------------------
+    // deny_short_circuits
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn deny_short_circuits() {
+        // producer("x") -> verify1 (deny) -> verify2 (must not be called).
+        //
+        // We chain verify1 -> verify2 by having verify1 also declare a
+        // provides list, which forces them into distinct Kahn batches —
+        // the exact "further verify/authorize invocations in subsequent
+        // batches are skipped" case the module docs call out.
+        let (p_decl, p_bytes) =
+            comp_decl("prod", "prod", ComponentRole::Produce, &["x"], &[]);
+        // verify1 "provides" y so verify2 has to wait for it — putting
+        // them in separate Kahn batches so the short-circuit is
+        // observable across a batch boundary.
+        let (v1_decl, v1_bytes) = comp_decl(
+            "v1",
+            "v1",
+            // v1 is Verify — the Produce-then-VA rule inside a batch
+            // means v1's "provides" declaration influences the graph
+            // topology (producing a data-dep edge) without changing v1's
+            // role. This is a mild abuse of the schema (Verify normally
+            // doesn't provide), but fc-graph accepts it and it makes the
+            // test's short-circuit boundary crystal clear.
+            ComponentRole::Verify,
+            &["y"],
+            &["x"],
+        );
+        let (v2_decl, v2_bytes) = comp_decl(
+            "v2",
+            "v2",
+            ComponentRole::Verify,
+            &[],
+            &["y"],
+        );
+        let mut bag = BTreeMap::new();
+        bag.insert(p_decl.id, p_bytes);
+        bag.insert(v1_decl.id, v1_bytes);
+        bag.insert(v2_decl.id, v2_bytes);
+        let m = manifest(vec![p_decl.clone(), v1_decl.clone(), v2_decl.clone()]);
+        let ver = setup_verification(m, bag);
+
+        let v2_called = Arc::new(AtomicBool::new(false));
+        let v2_called_probe = v2_called.clone();
+
+        let mut reg = ComponentRegistry::new();
+        reg.register(
+            p_decl.id,
+            ComponentBehaviour::Produce(Box::new(|_| {
+                attrs_one("x", AttributeValue::Boolean(true))
+            })),
+        );
+        reg.register(
+            v1_decl.id,
+            ComponentBehaviour::Verify(Box::new(|_| {
+                Decision::Deny(DenyReason {
+                    code: "fc.test.no".into(),
+                    message: "no".into(),
+                })
+            })),
+        );
+        reg.register(
+            v2_decl.id,
+            ComponentBehaviour::Verify(Box::new(move |_| {
+                v2_called_probe.store(true, Ordering::SeqCst);
+                Decision::Allow
+            })),
+        );
+
+        let out = Executor::new().execute(&ver, &reg).expect("execute");
+        assert!(matches!(out.decision, Decision::Deny(_)));
+        assert!(
+            !v2_called.load(Ordering::SeqCst),
+            "verify2's closure must be skipped once verify1 denies",
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // producer_conflict_detected
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn producer_conflict_detected() {
+        // Two producers of "x" would already fail at graph-build time
+        // (fc-graph enforces provides-uniqueness). To exercise the
+        // *runtime* conflict path we let the graph believe each
+        // producer emits a distinct attribute, then have the closures
+        // write the same key at runtime — exactly the case FC-0005
+        // calls out as a runtime error (as opposed to the manifest
+        // error path).
+        let (p1_decl, p1_bytes) =
+            comp_decl("p1", "p1", ComponentRole::Produce, &["a"], &[]);
+        let (p2_decl, p2_bytes) =
+            comp_decl("p2", "p2", ComponentRole::Produce, &["b"], &[]);
+        let mut bag = BTreeMap::new();
+        bag.insert(p1_decl.id, p1_bytes);
+        bag.insert(p2_decl.id, p2_bytes);
+        let m = manifest(vec![p1_decl.clone(), p2_decl.clone()]);
+        let ver = setup_verification(m, bag);
+
+        let mut reg = ComponentRegistry::new();
+        // Both closures write the same runtime attribute.
+        reg.register(
+            p1_decl.id,
+            ComponentBehaviour::Produce(Box::new(|_| {
+                attrs_one("shared", AttributeValue::Integer(1))
+            })),
+        );
+        reg.register(
+            p2_decl.id,
+            ComponentBehaviour::Produce(Box::new(|_| {
+                attrs_one("shared", AttributeValue::Integer(2))
+            })),
+        );
+
+        let err = Executor::new().execute(&ver, &reg).unwrap_err();
+        match err {
+            RuntimeError::ProducerConflict { key, a, b } => {
+                assert_eq!(key, "shared");
+                assert_eq!(a, "p1");
+                assert_eq!(b, "p2");
+            }
+            other => panic!("expected ProducerConflict, got {other:?}"),
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // missing_component_from_registry
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn missing_component_from_registry() {
+        let (v_decl, v_bytes) =
+            comp_decl("v", "v", ComponentRole::Verify, &[], &[]);
+        let mut bag = BTreeMap::new();
+        bag.insert(v_decl.id, v_bytes);
+        let m = manifest(vec![v_decl.clone()]);
+        let ver = setup_verification(m, bag);
+
+        // Empty registry — no behaviour for v.
+        let reg = ComponentRegistry::new();
+        let err = Executor::new().execute(&ver, &reg).unwrap_err();
+        match err {
+            RuntimeError::MissingComponent(hex) => {
+                assert_eq!(hex, hex_encode(&v_decl.id));
+            }
+            other => panic!("expected MissingComponent, got {other:?}"),
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // role_mismatch
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn role_mismatch() {
+        // Manifest declares Verify; registry has a Produce.
+        let (v_decl, v_bytes) =
+            comp_decl("v", "v", ComponentRole::Verify, &[], &[]);
+        let mut bag = BTreeMap::new();
+        bag.insert(v_decl.id, v_bytes);
+        let m = manifest(vec![v_decl.clone()]);
+        let ver = setup_verification(m, bag);
+
+        let mut reg = ComponentRegistry::new();
+        reg.register(
+            v_decl.id,
+            ComponentBehaviour::Produce(Box::new(|_| Attributes::default())),
+        );
+        let err = Executor::new().execute(&ver, &reg).unwrap_err();
+        match err {
+            RuntimeError::RoleMismatch {
+                name,
+                declared,
+                registered,
+            } => {
+                assert_eq!(name, "v");
+                assert_eq!(declared, "verify");
+                assert_eq!(registered, "produce");
+            }
+            other => panic!("expected RoleMismatch, got {other:?}"),
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // authorize_deny_projects_to_verify_deny
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn authorize_deny_projects_to_verify_deny() {
+        let (a_decl, a_bytes) =
+            comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
+        let mut bag = BTreeMap::new();
+        bag.insert(a_decl.id, a_bytes);
+        let m = manifest(vec![a_decl.clone()]);
+        let ver = setup_verification(m, bag);
+
+        let mut reg = ComponentRegistry::new();
+        reg.register(
+            a_decl.id,
+            ComponentBehaviour::Authorize(Box::new(|_| {
+                AuthorizeOutput::Deny(Explanation {
+                    summary: "policy forbids".into(),
+                    details: vec![],
+                })
+            })),
+        );
+
+        let out = Executor::new().execute(&ver, &reg).expect("execute");
+        match out.decision {
+            Decision::Deny(reason) => {
+                assert_eq!(reason.code, AUTHORIZER_DENIED_CODE);
+                assert_eq!(reason.message, "policy forbids");
+            }
+            other => panic!("expected Deny, got {other:?}"),
+        }
+        assert!(out.grants.is_empty());
+    }
+
+    // -----------------------------------------------------------------
+    // authorize_ok_grants_flow_through
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn authorize_ok_grants_flow_through() {
+        // Authorize::Ok projects to Decision::Allow, so aggregation
+        // yields Allow and grants survive the § Grant integration
+        // filter.
+        let (a_decl, a_bytes) =
+            comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
+        let mut bag = BTreeMap::new();
+        bag.insert(a_decl.id, a_bytes);
+        let m = manifest(vec![a_decl.clone()]);
+        let ver = setup_verification(m, bag);
+
+        let mut reg = ComponentRegistry::new();
+        reg.register(
+            a_decl.id,
+            ComponentBehaviour::Authorize(Box::new(|_| {
+                AuthorizeOutput::Ok(vec![
+                    requested_grant("filesystem"),
+                    requested_grant("http"),
+                ])
+            })),
+        );
+
+        let out = Executor::new().execute(&ver, &reg).expect("execute");
+        assert_eq!(out.decision, Decision::Allow);
+        assert_eq!(out.grants.len(), 2);
+        assert_eq!(
+            out.grants[0].interface.canonical(),
+            "wasi:filesystem/types@0.2.3"
+        );
+        assert_eq!(
+            out.grants[1].interface.canonical(),
+            "wasi:http/types@0.2.3"
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // explain_runs_after_decision
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn explain_runs_after_decision() {
+        let (v_decl, v_bytes) =
+            comp_decl("v", "v", ComponentRole::Verify, &[], &[]);
+        let (e_decl, e_bytes) =
+            comp_decl("e", "explainer", ComponentRole::Explain, &[], &[]);
+        let mut bag = BTreeMap::new();
+        bag.insert(v_decl.id, v_bytes);
+        bag.insert(e_decl.id, e_bytes);
+        let m = manifest(vec![v_decl.clone(), e_decl.clone()]);
+        let ver = setup_verification(m, bag);
+
+        let mut reg = ComponentRegistry::new();
+        reg.register(
+            v_decl.id,
+            ComponentBehaviour::Verify(Box::new(|_| Decision::Allow)),
+        );
+        reg.register(
+            e_decl.id,
+            ComponentBehaviour::Explain(Box::new(|ctx| Explanation {
+                summary: format!("cookie {} explained", &ctx.cookie_id()[0]),
+                details: vec![ExplanationDetail {
+                    component: ctx.self_name().to_string(),
+                    severity: Severity::Info,
+                    message: "hello".into(),
+                }],
+            })),
+        );
+
+        let out = Executor::new().with_now(42).execute(&ver, &reg).expect("execute");
+        assert_eq!(out.decision, Decision::Allow);
+        let expl = out.explanation.expect("explanation present");
+        assert!(expl.summary.contains("explained"));
+        assert_eq!(expl.details.len(), 1);
+        assert_eq!(expl.details[0].component, "explainer");
+    }
+
+    // -----------------------------------------------------------------
+    // all_abstain_returns_abstain
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn all_abstain_returns_abstain() {
+        let (v1_decl, v1_bytes) =
+            comp_decl("v1", "v1", ComponentRole::Verify, &[], &[]);
+        let (v2_decl, v2_bytes) =
+            comp_decl("v2", "v2", ComponentRole::Verify, &[], &[]);
+        let mut bag = BTreeMap::new();
+        bag.insert(v1_decl.id, v1_bytes);
+        bag.insert(v2_decl.id, v2_bytes);
+        let m = manifest(vec![v1_decl.clone(), v2_decl.clone()]);
+        let ver = setup_verification(m, bag);
+
+        let mut reg = ComponentRegistry::new();
+        reg.register(
+            v1_decl.id,
+            ComponentBehaviour::Verify(Box::new(|_| Decision::Abstain)),
+        );
+        reg.register(
+            v2_decl.id,
+            ComponentBehaviour::Verify(Box::new(|_| Decision::Abstain)),
+        );
+
+        let out = Executor::new().execute(&ver, &reg).expect("execute");
+        assert_eq!(out.decision, Decision::Abstain);
+        assert!(out.grants.is_empty());
+    }
+
+    // -----------------------------------------------------------------
+    // audit_sink_receives_materialised_events
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn audit_sink_receives_materialised_events() {
+        let (a_decl, a_bytes) =
+            comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
+        let mut bag = BTreeMap::new();
+        bag.insert(a_decl.id, a_bytes);
+        let m = manifest(vec![a_decl.clone()]);
+        let ver = setup_verification(m, bag);
+
+        let mut reg = ComponentRegistry::new();
+        reg.register(
+            a_decl.id,
+            ComponentBehaviour::Authorize(Box::new(|_| {
+                AuthorizeOutput::Ok(vec![
+                    requested_grant("filesystem"),
+                    requested_grant("http"),
+                ])
+            })),
+        );
+
+        let sink = Arc::new(MemorySink::new());
+        let sink_dyn: Arc<dyn AuditSink> = sink.clone();
+        let out = Executor::new()
+            .with_now(1_800_000_500)
+            .with_audit_sink(sink_dyn)
+            .execute(&ver, &reg)
+            .expect("execute");
+        assert_eq!(out.decision, Decision::Allow);
+
+        let events = sink.snapshot();
+        assert_eq!(events.len(), 2, "one event per granted RequestedGrant");
+        for event in &events {
+            assert_eq!(event.kind, fc_audit::EventKind::Materialised);
+            assert_eq!(event.at, 1_800_000_500);
+            assert_eq!(event.instance, "authz");
+            assert_eq!(event.cookie_id, ver.cookie_id);
+            assert_eq!(event.details, "authorize output");
+            let g = event.grant.as_ref().expect("summary populated");
+            assert_eq!(g.provenance_cookie_id, ver.cookie_id);
+            assert_eq!(g.issued_at, 1_800_000_500);
+            assert_eq!(g.constraint_keys, vec!["fc.fs.read-only"]);
+        }
+        assert_eq!(
+            events[0].interface.canonical(),
+            "wasi:filesystem/types@0.2.3"
+        );
+        assert_eq!(events[1].interface.canonical(), "wasi:http/types@0.2.3");
+    }
+
+    #[test]
+    fn audit_sink_receives_no_events_on_deny() {
+        // Grants are dropped on non-Allow decisions, and audit events
+        // follow the grants — so a Deny run emits zero events even
+        // though an Authorize::Ok fired.
+        let (a_decl, a_bytes) =
+            comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
+        let (v_decl, v_bytes) =
+            comp_decl("v", "veto", ComponentRole::Verify, &[], &[]);
+        let mut bag = BTreeMap::new();
+        bag.insert(a_decl.id, a_bytes);
+        bag.insert(v_decl.id, v_bytes);
+        // Order matters: authz runs first so it emits its Ok
+        // contribution before the veto denies. This exercises the
+        // "grants collected but discarded on final Deny" branch.
+        let m = manifest(vec![a_decl.clone(), v_decl.clone()]);
+        let ver = setup_verification(m, bag);
+
+        let mut reg = ComponentRegistry::new();
+        reg.register(
+            a_decl.id,
+            ComponentBehaviour::Authorize(Box::new(|_| {
+                AuthorizeOutput::Ok(vec![requested_grant("filesystem")])
+            })),
+        );
+        // authz sits in batch 0 and contributes an Ok grant; v is
+        // second in verify_order and denies. The final aggregation is
+        // Deny (a single Deny wins over Allow), so the grants collected
+        // from authz are discarded and the audit sink stays empty.
+        reg.register(
+            v_decl.id,
+            ComponentBehaviour::Verify(Box::new(|_| {
+                Decision::Deny(DenyReason {
+                    code: "fc.test.veto".into(),
+                    message: "no".into(),
+                })
+            })),
+        );
+
+        let sink = Arc::new(MemorySink::new());
+        let sink_dyn: Arc<dyn AuditSink> = sink.clone();
+        let out = Executor::new()
+            .with_audit_sink(sink_dyn)
+            .execute(&ver, &reg)
+            .expect("execute");
+        assert!(matches!(out.decision, Decision::Deny(_)));
+        assert!(out.grants.is_empty());
+        assert!(sink.snapshot().is_empty(), "no grants → no audit events");
+    }
+
+    // -----------------------------------------------------------------
+    // diamond_graph_executes_in_order
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn diamond_graph_executes_in_order() {
+        // A produces x, B produces y (both independent → batch 0),
+        // C produces combined (consumes x and y → batch 1),
+        // D verifies (consumes combined → batch 2).
+        //
+        // Assertions:
+        //   * Every closure fires exactly once.
+        //   * Order of closure invocations is A, B, C, D (deterministic
+        //     within a Kahn batch by manifest declaration order).
+        let (a_decl, a_bytes) =
+            comp_decl("A", "A", ComponentRole::Produce, &["x"], &[]);
+        let (b_decl, b_bytes) =
+            comp_decl("B", "B", ComponentRole::Produce, &["y"], &[]);
+        let (c_decl, c_bytes) = comp_decl(
+            "C",
+            "C",
+            ComponentRole::Produce,
+            &["combined"],
+            &["x", "y"],
+        );
+        let (d_decl, d_bytes) = comp_decl(
+            "D",
+            "D",
+            ComponentRole::Verify,
+            &[],
+            &["combined"],
+        );
+
+        let mut bag = BTreeMap::new();
+        bag.insert(a_decl.id, a_bytes);
+        bag.insert(b_decl.id, b_bytes);
+        bag.insert(c_decl.id, c_bytes);
+        bag.insert(d_decl.id, d_bytes);
+        let m = manifest(vec![
+            a_decl.clone(),
+            b_decl.clone(),
+            c_decl.clone(),
+            d_decl.clone(),
+        ]);
+        let ver = setup_verification(m, bag);
+
+        let call_log = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log_a = call_log.clone();
+        let log_b = call_log.clone();
+        let log_c = call_log.clone();
+        let log_d = call_log.clone();
+
+        let mut reg = ComponentRegistry::new();
+        reg.register(
+            a_decl.id,
+            ComponentBehaviour::Produce(Box::new(move |_| {
+                log_a.lock().unwrap().push("A".into());
+                attrs_one("x", AttributeValue::Integer(1))
+            })),
+        );
+        reg.register(
+            b_decl.id,
+            ComponentBehaviour::Produce(Box::new(move |_| {
+                log_b.lock().unwrap().push("B".into());
+                attrs_one("y", AttributeValue::Integer(2))
+            })),
+        );
+        reg.register(
+            c_decl.id,
+            ComponentBehaviour::Produce(Box::new(move |ctx| {
+                log_c.lock().unwrap().push("C".into());
+                // Combine x + y as a sanity check that the bag really
+                // carried the previous batch's writes.
+                let x = match ctx.get("x") {
+                    Some(AttributeValue::Integer(i)) => *i,
+                    _ => panic!("x missing"),
+                };
+                let y = match ctx.get("y") {
+                    Some(AttributeValue::Integer(i)) => *i,
+                    _ => panic!("y missing"),
+                };
+                attrs_one("combined", AttributeValue::Integer(x + y))
+            })),
+        );
+        reg.register(
+            d_decl.id,
+            ComponentBehaviour::Verify(Box::new(move |ctx| {
+                log_d.lock().unwrap().push("D".into());
+                match ctx.get("combined") {
+                    Some(AttributeValue::Integer(3)) => Decision::Allow,
+                    other => Decision::Deny(DenyReason {
+                        code: "fc.test.bad".into(),
+                        message: format!("combined = {other:?}"),
+                    }),
+                }
+            })),
+        );
+
+        let out = Executor::new().execute(&ver, &reg).expect("execute");
+        assert_eq!(out.decision, Decision::Allow);
+
+        let log = call_log.lock().unwrap().clone();
+        assert_eq!(log, vec!["A", "B", "C", "D"], "batch order must be A B C D");
+    }
+
+    // -----------------------------------------------------------------
+    // Extra coverage: challenge, batch counts, and delegate-skip
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn challenge_beats_allow_when_no_deny() {
+        // FC-0005 § Decision aggregation: challenge outranks Allow when
+        // no Deny is present. This test is the runtime-level analogue of
+        // fc-context's aggregate_challenge_beats_allow_and_abstain.
+        let (v1_decl, v1_bytes) =
+            comp_decl("v1", "v1", ComponentRole::Verify, &[], &[]);
+        let (v2_decl, v2_bytes) =
+            comp_decl("v2", "v2", ComponentRole::Verify, &[], &[]);
+        let mut bag = BTreeMap::new();
+        bag.insert(v1_decl.id, v1_bytes);
+        bag.insert(v2_decl.id, v2_bytes);
+        let m = manifest(vec![v1_decl.clone(), v2_decl.clone()]);
+        let ver = setup_verification(m, bag);
+
+        let mut reg = ComponentRegistry::new();
+        reg.register(
+            v1_decl.id,
+            ComponentBehaviour::Verify(Box::new(|_| Decision::Allow)),
+        );
+        reg.register(
+            v2_decl.id,
+            ComponentBehaviour::Verify(Box::new(|_| {
+                Decision::Challenge(ChallengeRequest {
+                    code: "mfa".into(),
+                    message: "please prove it".into(),
+                    params: vec![],
+                })
+            })),
+        );
+
+        let out = Executor::new().execute(&ver, &reg).expect("execute");
+        assert!(matches!(out.decision, Decision::Challenge(_)));
+        assert!(out.grants.is_empty(), "challenge is not Allow → no grants");
+    }
+
+    #[test]
+    fn produce_runs_even_after_deny_so_explain_can_read_the_bag() {
+        // Ordering:
+        //   batch 0: verify (denies)
+        //   batch 1: produce (must still fire so explain in batch 2 can
+        //            observe the attribute; the module docs pin this).
+        //   batch 2: explain (reads the produce's attribute).
+        //
+        // We wire the batches via a produce chain: verify emits "seed",
+        // producer2 consumes "seed" and emits "final", explain consumes
+        // "final".
+        let (v_decl, v_bytes) = comp_decl(
+            "v",
+            "v",
+            ComponentRole::Verify,
+            &["seed"],
+            &[],
+        );
+        let (p_decl, p_bytes) = comp_decl(
+            "p2",
+            "p2",
+            ComponentRole::Produce,
+            &["final"],
+            &["seed"],
+        );
+        let (e_decl, e_bytes) = comp_decl(
+            "e",
+            "e",
+            ComponentRole::Explain,
+            &[],
+            &["final"],
+        );
+
+        let mut bag = BTreeMap::new();
+        bag.insert(v_decl.id, v_bytes);
+        bag.insert(p_decl.id, p_bytes);
+        bag.insert(e_decl.id, e_bytes);
+        let m = manifest(vec![v_decl.clone(), p_decl.clone(), e_decl.clone()]);
+        let ver = setup_verification(m, bag);
+
+        let produce_called = Arc::new(AtomicUsize::new(0));
+        let explain_called = Arc::new(AtomicUsize::new(0));
+        let produce_probe = produce_called.clone();
+        let explain_probe = explain_called.clone();
+
+        let mut reg = ComponentRegistry::new();
+        reg.register(
+            v_decl.id,
+            ComponentBehaviour::Verify(Box::new(|_| {
+                Decision::Deny(DenyReason {
+                    code: "fc.test.no".into(),
+                    message: "no".into(),
+                })
+            })),
+        );
+        // Verify's role is Verify, but it also declares provides=["seed"].
+        // The executor treats it as Verify (its role) — it does NOT read
+        // any Produce output from this closure. So we need another
+        // wired Produce that emits "seed". Simplest: skip the produce
+        // chain entirely and just re-declare the graph.
+        //
+        // Actually, since Verify has provides=["seed"], fc-graph builds
+        // an edge Verify -> Produce(p2). But the executor never invokes
+        // Verify as a producer — so "seed" is never actually written,
+        // and p2's ctx.get("seed") returns None. That's fine for this
+        // test: it just proves p2 fires post-deny (the assertion is on
+        // the atomic counter, not the attribute value).
+        reg.register(
+            p_decl.id,
+            ComponentBehaviour::Produce(Box::new(move |_| {
+                produce_probe.fetch_add(1, Ordering::SeqCst);
+                attrs_one("final", AttributeValue::Boolean(true))
+            })),
+        );
+        reg.register(
+            e_decl.id,
+            ComponentBehaviour::Explain(Box::new(move |ctx| {
+                explain_probe.fetch_add(1, Ordering::SeqCst);
+                let saw_final = ctx.get("final").is_some();
+                Explanation {
+                    summary: format!("saw_final={saw_final}"),
+                    details: vec![],
+                }
+            })),
+        );
+
+        let out = Executor::new().execute(&ver, &reg).expect("execute");
+        assert!(matches!(out.decision, Decision::Deny(_)));
+        // Produce ran even though verify denied.
+        assert_eq!(produce_called.load(Ordering::SeqCst), 1);
+        // Explain ran and observed the post-deny produce output.
+        assert_eq!(explain_called.load(Ordering::SeqCst), 1);
+        let expl = out.explanation.expect("explanation");
+        assert_eq!(expl.summary, "saw_final=true");
+    }
+
+    #[test]
+    fn framing_attributes_are_seeded() {
+        // Trivial no-component manifest is enough to observe the
+        // framing seed.
+        let m = manifest(vec![]);
+        let ver = setup_verification(m, BTreeMap::new());
+        let reg = ComponentRegistry::new();
+        let out = Executor::new().execute(&ver, &reg).expect("execute");
+        assert_eq!(out.decision, Decision::Abstain);
+        let cookie_hex = out
+            .attributes
+            .entries
+            .iter()
+            .find(|a| a.key == FRAMING_COOKIE_ID)
+            .expect("cookie framing attribute present");
+        match &cookie_hex.value {
+            AttributeValue::String(s) => {
+                assert_eq!(s.len(), 64, "cookie id hex is 64 chars");
+                assert_eq!(s, &hex_encode(&ver.cookie_id));
+            }
+            other => panic!("unexpected framing type: {other:?}"),
+        }
+        let issuer = out
+            .attributes
+            .entries
+            .iter()
+            .find(|a| a.key == FRAMING_ISSUER)
+            .expect("issuer framing attribute present");
+        assert_eq!(
+            issuer.value,
+            AttributeValue::String("did:web:auth.example.com".into()),
+        );
+    }
+}

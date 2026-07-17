@@ -1,0 +1,36 @@
+[package]
+name        = "fc-signer-software"
+version     = "0.1.0"
+description = "FortuneCookie software-backed fc-issuer Signer implementations (Ed25519, ES256, ES384)."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-issuer     = { path = "../fc-issuer" }
+fc-signature  = { path = "../fc-signature" }
+fc-manifest   = { path = "../fc-manifest" }
+# `rand_core` enables `SigningKey::generate`; `std` pulls in libstd so
+# error types can render. No `pem` / `pkcs8` features — this crate deals
+# in raw bytes only.
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "rand_core"] }
+# The `ecdsa` feature is the only one we need — it transitively enables
+# `arithmetic`, which is what makes `SigningKey::random` and
+# `verifying_key().to_encoded_point(false)` available.
+p256          = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+p384          = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+# `std` transitively enables `getrandom`, which is what makes
+# `rand::rngs::OsRng` a usable `CryptoRngCore`.
+rand          = { version = "0.8", default-features = false, features = ["std", "std_rng"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+# `fc-artifact::external_aad` and `fc-artifact::ENVELOPE_VERSION_1` are
+# needed to reconstruct the AAD the issuer signed under; `coset` +
+# `ciborium` let us hand-build the three-signer COSE_Sign that
+# `all_three_signers_can_share_one_cose_sign` verifies against.
+fc-artifact = { path = "../fc-artifact" }
+coset.workspace    = true
+ciborium.workspace = true

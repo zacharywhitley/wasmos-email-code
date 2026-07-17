@@ -165,7 +165,14 @@ fn exit_code_for(err: &VerifierError) -> ExitCode {
         VerifierError::Expired { .. }
         | VerifierError::NotYetValid { .. }
         | VerifierError::IssuedInFuture { .. }
-        | VerifierError::NoTrustedSignature { .. } => ExitCode::Deny,
+        | VerifierError::NoTrustedSignature { .. }
+        // fc-cli configures no `trusted_signer_key`s today, so this
+        // arm is unreachable in practice. It is grouped with the
+        // other trust-policy denies so that when fc-cli grows a
+        // `--trust-signer <did> --pubkey <hex>` flag, no exit-code
+        // remapping is needed to keep verification-failure denies
+        // classified correctly.
+        | VerifierError::NoVerifiedSignature { .. } => ExitCode::Deny,
     }
 }
 

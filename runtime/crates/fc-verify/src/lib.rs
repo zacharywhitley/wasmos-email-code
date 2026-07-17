@@ -45,19 +45,30 @@
 //!    Timing is checked before trust so a stale or replayed artifact
 //!    is rejected on time alone, keeping the audit signal clean.
 //! 5. **Trust filter.** For every [`fc_signature::SignatureEntry`],
-//!    compare its principal against the builder's `trusted_signers`
-//!    list under structural equality. The indices of matches are
-//!    stored in [`Verification::trusted_signers`]. Zero matches is a
+//!    compare its principal against the union of the builder's
+//!    structural trust list ([`VerifierBuilder::trusted_signer`]) and
+//!    keyed trust list ([`VerifierBuilder::trusted_signer_key`]) under
+//!    structural equality. The indices of matches are stored in
+//!    [`Verification::trusted_signers`]. Zero matches is a
 //!    [`VerifierError::NoTrustedSignature`].
 //!
-//!    **This crate does not run the ed25519 / ECDSA / RSA-PSS
-//!    verification step.** [`fc_signature::SignatureTable::verify`] is
-//!    currently a stub that returns
-//!    [`fc_signature::SignatureError::NotYetImplemented`]. The trust
-//!    filter here answers a strictly weaker question:
-//!    "which entries *would* verify if we had the matching public key
-//!    and a working crypto backend?" A follow-up crate revision will
-//!    call `verify` on each matching entry with a resolved key.
+//!    **Cryptographic verification** runs immediately after the
+//!    structural pass and only when the builder gathered at least one
+//!    [`VerifierBuilder::trusted_signer_key`] entry. For every entry
+//!    already tagged as structurally trusted, if the entry's principal
+//!    matches one of the *keyed* trust list's principals, we call
+//!    [`fc_signature::SignatureTable::verify`] with the configured
+//!    key and the envelope-versioned [`fc_artifact::external_aad`].
+//!    Successful entries are recorded in
+//!    [`Verification::verified_signatures`]. An empty set when crypto
+//!    was required is [`VerifierError::NoVerifiedSignature`] — distinct
+//!    from [`VerifierError::NoTrustedSignature`] so a caller can tell
+//!    "no principal matched" from "the principal matched but the
+//!    signature did not verify against the configured key".
+//!
+//!    Structural-only trust (no keys configured) remains as a scaffold
+//!    escape hatch, kept for callers that have not yet resolved keys
+//!    for their trusted signers — see [`VerifierBuilder::trusted_signer`].
 //! 6. **Cookie id.** SHA-256 of the same canonical payload bytes we
 //!    just parsed. Byte-equal to [`fc_manifest::Manifest::cookie_id`]
 //!    when `parse_canonical` succeeded, and cheaper (we already have
@@ -114,7 +125,7 @@ use thiserror::Error;
 use fc_graph::{Graph, NodeId};
 use fc_manifest::{ComponentSource, Manifest, Principal};
 use fc_registry::{Registry, RegistryError};
-use fc_signature::{SignatureEntry, SignatureTable};
+use fc_signature::{PublicKey, SignatureEntry, SignatureTable};
 
 /// Default clock-skew tolerance applied to `issued` when no explicit
 /// value is set on the [`VerifierBuilder`]. Chosen to match typical
@@ -128,6 +139,7 @@ pub const DEFAULT_SKEW_SECONDS: u32 = 300;
 /// time so [`Verifier::verify`] never fails on a policy-shape error.
 pub struct Verifier {
     trusted_signers: Vec<Principal>,
+    trusted_signer_keys: Vec<(Principal, PublicKey)>,
     registry: Option<Arc<dyn Registry>>,
     skew_seconds: u32,
     now: i64,
@@ -135,8 +147,13 @@ pub struct Verifier {
 
 impl std::fmt::Debug for Verifier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Only the principals of the keyed trust list are surfaced —
+        // the wrapped `PublicKey` is left as its `Debug` impl handles,
+        // which is byte-oriented but not secret. Keys we accept here
+        // are public by construction, so this is safe.
         f.debug_struct("Verifier")
             .field("trusted_signers", &self.trusted_signers)
+            .field("trusted_signer_keys", &self.trusted_signer_keys)
             .field("registry", &self.registry.as_ref().map(|_| "<dyn Registry>"))
             .field("skew_seconds", &self.skew_seconds)
             .field("now", &self.now)
@@ -155,6 +172,7 @@ impl std::fmt::Debug for Verifier {
 #[derive(Default)]
 pub struct VerifierBuilder {
     trusted_signers: Vec<Principal>,
+    trusted_signer_keys: Vec<(Principal, PublicKey)>,
     registry: Option<Arc<dyn Registry>>,
     skew_seconds: Option<u32>,
     now: Option<i64>,
@@ -164,6 +182,7 @@ impl std::fmt::Debug for VerifierBuilder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VerifierBuilder")
             .field("trusted_signers", &self.trusted_signers)
+            .field("trusted_signer_keys", &self.trusted_signer_keys)
             .field("registry", &self.registry.as_ref().map(|_| "<dyn Registry>"))
             .field("skew_seconds", &self.skew_seconds)
             .field("now", &self.now)
@@ -179,10 +198,38 @@ impl Verifier {
 }
 
 impl VerifierBuilder {
-    /// Append a trusted signer principal. Repeating the same principal
-    /// is a no-op semantically; duplicates in the list are harmless.
+    /// Append a **structural-only** trusted signer principal.
+    ///
+    /// This is a scaffold escape hatch for callers that have not yet
+    /// resolved a public key for `signer`. A signature entry whose
+    /// principal matches structurally is treated as trusted, but
+    /// [`Verifier::verify`] does *not* run cryptographic verification
+    /// on it — the entry appears in [`Verification::trusted_signers`]
+    /// but not in [`Verification::verified_signatures`].
+    ///
+    /// For cryptographic verification, prefer
+    /// [`VerifierBuilder::trusted_signer_key`]. Repeating the same
+    /// principal is a no-op semantically; duplicates in the list are
+    /// harmless.
     pub fn trusted_signer(mut self, signer: Principal) -> Self {
         self.trusted_signers.push(signer);
+        self
+    }
+
+    /// Append a trusted signer principal *with* the public key that
+    /// signs on its behalf.
+    ///
+    /// Adding at least one keyed entry opts the whole verification into
+    /// cryptographic mode: [`Verifier::verify`] then requires that
+    /// *some* signature entry both matches a trusted principal and
+    /// verifies against a configured key. See § Trust filter in the
+    /// crate docs and [`VerifierError::NoVerifiedSignature`].
+    ///
+    /// The same principal may be added more than once with different
+    /// keys (e.g. during key rotation) — the first key that verifies a
+    /// given entry wins.
+    pub fn trusted_signer_key(mut self, principal: Principal, key: PublicKey) -> Self {
+        self.trusted_signer_keys.push((principal, key));
         self
     }
 
@@ -218,6 +265,7 @@ impl VerifierBuilder {
         let now = self.now.ok_or(VerifierError::BuilderMissingNow)?;
         Ok(Verifier {
             trusted_signers: self.trusted_signers,
+            trusted_signer_keys: self.trusted_signer_keys,
             registry: self.registry,
             skew_seconds: self.skew_seconds.unwrap_or(DEFAULT_SKEW_SECONDS),
             now,
@@ -244,9 +292,20 @@ pub struct Verification {
     /// The parsed signature table.
     pub signatures: SignatureTable,
     /// Indices into [`SignatureTable::entries`] whose principal
-    /// matched a trusted signer. Cryptographic verification is not
-    /// performed yet — see § Trust filter in the crate docs.
+    /// matched a trusted signer (structural match against the union of
+    /// [`VerifierBuilder::trusted_signer`] and
+    /// [`VerifierBuilder::trusted_signer_key`] principals). See §
+    /// Trust filter in the crate docs.
     pub trusted_signers: Vec<usize>,
+    /// Indices into [`SignatureTable::entries`] that both matched a
+    /// trusted principal *and* verified cryptographically against a
+    /// configured [`VerifierBuilder::trusted_signer_key`] key.
+    ///
+    /// This is always a subset of [`Self::trusted_signers`]. It is
+    /// empty when no keyed trust entries were configured — in that
+    /// case verification runs structurally only, and every entry in
+    /// [`Self::trusted_signers`] is treated as "trusted, not verified".
+    pub verified_signatures: Vec<usize>,
     /// Owned projection of the executable graph. See
     /// [`VerifiedGraph`] and § Graph ownership.
     pub graph: VerifiedGraph,
@@ -421,6 +480,24 @@ pub enum VerifierError {
         total: usize,
     },
 
+    /// Cryptographic verification was required (the caller supplied at
+    /// least one [`VerifierBuilder::trusted_signer_key`]) but no
+    /// structurally-trusted signature entry verified against any
+    /// configured key.
+    ///
+    /// Distinct from [`Self::NoTrustedSignature`]: the structural
+    /// filter *did* match one or more entries, but the cryptographic
+    /// check on each of those entries returned an error (wrong key,
+    /// algorithm/key mismatch, malformed public-key bytes, or an
+    /// algorithm this crate cannot verify yet).
+    #[error("no cryptographically-verified signature")]
+    NoVerifiedSignature {
+        /// Number of structurally-trusted entries that were tried.
+        trusted_count: usize,
+        /// Number of `(principal, key)` entries the builder held.
+        key_count: usize,
+    },
+
     /// The signed payload decoded as a manifest but the on-wire bytes
     /// were not canonical CBOR. This is a hard reject — see
     /// [`fc_manifest::Manifest::parse_canonical`] and FC-0002 §
@@ -492,9 +569,8 @@ impl Verifier {
         }
 
         // 5. Trust filter. Record every entry whose principal matches
-        //    the trusted-signers list; reject if none do. This does
-        //    NOT run cryptographic verification — see § Trust filter
-        //    in the crate docs.
+        //    the union of the structural and keyed trust lists; reject
+        //    if none do. See § Trust filter in the crate docs.
         let mut trusted_signers: Vec<usize> = Vec::new();
         for (i, entry) in signatures.entries.iter().enumerate() {
             if self.is_trusted(entry) {
@@ -505,6 +581,42 @@ impl Verifier {
             return Err(VerifierError::NoTrustedSignature {
                 total: signatures.entries.len(),
             });
+        }
+
+        // 5b. Cryptographic verification. Only runs when the builder
+        //     gathered at least one keyed trust entry. For each
+        //     structurally-trusted entry, walk the keyed trust list
+        //     and call SignatureTable::verify against every key whose
+        //     principal matches. The first key that succeeds locks in
+        //     the entry as verified; individual failures
+        //     (VerificationFailed, AlgorithmKeyMismatch,
+        //     PublicKeyParse, UnsupportedAlgorithmForVerify) are
+        //     collected — not aborted — because a caller may have
+        //     legitimate reasons to configure keys that don't cover
+        //     every algorithm on the wire (e.g. an operator rotating
+        //     from ES256 to EdDSA with both algorithms present).
+        let crypto_required = !self.trusted_signer_keys.is_empty();
+        let mut verified_signatures: Vec<usize> = Vec::new();
+        if crypto_required {
+            let external_aad = fc_artifact::external_aad(envelope.version);
+            for &i in &trusted_signers {
+                let entry = &signatures.entries[i];
+                for (principal, key) in &self.trusted_signer_keys {
+                    if !signer_matches(entry, principal) {
+                        continue;
+                    }
+                    if signatures.verify(entry, &external_aad, key).is_ok() {
+                        verified_signatures.push(i);
+                        break;
+                    }
+                }
+            }
+            if verified_signatures.is_empty() {
+                return Err(VerifierError::NoVerifiedSignature {
+                    trusted_count: trusted_signers.len(),
+                    key_count: self.trusted_signer_keys.len(),
+                });
+            }
         }
 
         // 6. Cookie id — SHA-256 of the exact canonical payload
@@ -533,6 +645,7 @@ impl Verifier {
             cookie_id,
             signatures,
             trusted_signers,
+            verified_signatures,
             graph: verified_graph,
             components,
         })
@@ -542,6 +655,10 @@ impl Verifier {
         self.trusted_signers
             .iter()
             .any(|trusted| signer_matches(entry, trusted))
+            || self
+                .trusted_signer_keys
+                .iter()
+                .any(|(principal, _)| signer_matches(entry, principal))
     }
 
     fn resolve_components(
@@ -718,6 +835,9 @@ mod tests {
 
         assert_eq!(out.cookie_id, manifest.cookie_id());
         assert_eq!(out.trusted_signers, vec![0]);
+        // No trusted_signer_key configured, so cryptographic
+        // verification is skipped and verified_signatures is empty.
+        assert!(out.verified_signatures.is_empty());
         assert_eq!(out.manifest, manifest);
         assert!(out.graph.is_empty());
         assert!(out.execution_plan().is_empty());
@@ -1170,4 +1290,257 @@ mod tests {
             other => panic!("expected Artifact::IntegrityMismatch, got {other:?}"),
         }
     }
+
+    // ── Cryptographic verification ───────────────────────────────
+    //
+    // These tests exercise the trusted_signer_key path — a caller who
+    // opts into cryptographic verification by handing the builder a
+    // (principal, public key) pair. Envelopes are produced via
+    // fc-issuer with a real ed25519-dalek / p256 signing key so that
+    // fc_signature::SignatureTable::verify has genuine bytes to check.
+
+    use ed25519_dalek::Signer as _;
+
+    /// Fixed Ed25519 seed. Deterministic bytes so tests do not depend
+    /// on rng behaviour or the compiler literalising a stack array.
+    const ED25519_SEED_TEST_A: [u8; 32] = [
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, //
+        0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, //
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, //
+        0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
+    ];
+
+    /// A different Ed25519 seed for the wrong-key test.
+    const ED25519_SEED_TEST_B: [u8; 32] = [
+        0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, //
+        0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf, //
+        0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, //
+        0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf,
+    ];
+
+    /// Fixed P-256 scalar (any 32-byte value in `[1, n)`). Used only
+    /// for algorithm/key-mismatch testing.
+    const P256_SCALAR_TEST_A: [u8; 32] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b,
+    ];
+
+    /// Ed25519 signer that produces genuine RFC 8032 signatures.
+    struct Ed25519TestSigner {
+        principal: Principal,
+        signing_key: ed25519_dalek::SigningKey,
+    }
+
+    impl Ed25519TestSigner {
+        fn new(principal: Principal, seed: [u8; 32]) -> Self {
+            Self {
+                principal,
+                signing_key: ed25519_dalek::SigningKey::from_bytes(&seed),
+            }
+        }
+
+        fn verifying_key_bytes(&self) -> [u8; 32] {
+            self.signing_key.verifying_key().to_bytes()
+        }
+    }
+
+    impl Signer for Ed25519TestSigner {
+        fn algorithm(&self) -> Algorithm {
+            Algorithm::EdDSA
+        }
+        fn kid(&self) -> Vec<u8> {
+            b"ed-test".to_vec()
+        }
+        fn signer_principal(&self) -> Principal {
+            self.principal.clone()
+        }
+        fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SignerError> {
+            Ok(self.signing_key.sign(message).to_bytes().to_vec())
+        }
+    }
+
+    fn crypto_signer() -> Principal {
+        Principal::DidWeb("crypto.example.com".into())
+    }
+
+    #[test]
+    fn trusted_signer_key_with_matching_key_verifies() {
+        let now = 1_800_000_000;
+        let manifest = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
+
+        let signer = Ed25519TestSigner::new(crypto_signer(), ED25519_SEED_TEST_A);
+        let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
+
+        let verifier = Verifier::builder()
+            .trusted_signer_key(
+                crypto_signer(),
+                fc_signature::PublicKey::Ed25519(signer.verifying_key_bytes()),
+            )
+            .now(now)
+            .build()
+            .unwrap();
+        let out = verifier.verify(&bytes).expect("verify");
+
+        assert_eq!(out.trusted_signers, vec![0]);
+        assert_eq!(
+            out.verified_signatures,
+            vec![0],
+            "the entry that matched a keyed principal must also verify cryptographically"
+        );
+    }
+
+    #[test]
+    fn trusted_signer_key_with_wrong_key_fails() {
+        let now = 1_800_000_000;
+        let manifest = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
+
+        // Sign with seed A but hand the verifier the public key that
+        // corresponds to seed B.
+        let signer = Ed25519TestSigner::new(crypto_signer(), ED25519_SEED_TEST_A);
+        let attacker = Ed25519TestSigner::new(crypto_signer(), ED25519_SEED_TEST_B);
+        let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
+
+        let verifier = Verifier::builder()
+            .trusted_signer_key(
+                crypto_signer(),
+                fc_signature::PublicKey::Ed25519(attacker.verifying_key_bytes()),
+            )
+            .now(now)
+            .build()
+            .unwrap();
+        match verifier.verify(&bytes).unwrap_err() {
+            VerifierError::NoVerifiedSignature {
+                trusted_count,
+                key_count,
+            } => {
+                assert_eq!(trusted_count, 1);
+                assert_eq!(key_count, 1);
+            }
+            other => panic!("expected NoVerifiedSignature, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn structural_only_trust_still_works() {
+        // No keys configured → cryptographic verification is skipped.
+        // This is the scaffold escape hatch documented on
+        // `trusted_signer`.
+        let now = 1_800_000_000;
+        let manifest = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
+        let bytes = build_envelope(&manifest, &BTreeMap::new(), trusted_signer_principal());
+
+        let verifier = Verifier::builder()
+            .trusted_signer(trusted_signer_principal())
+            .now(now)
+            .build()
+            .unwrap();
+        let out = verifier.verify(&bytes).expect("verify");
+
+        assert_eq!(out.trusted_signers, vec![0]);
+        assert!(
+            out.verified_signatures.is_empty(),
+            "no keys configured => verified_signatures must be empty"
+        );
+    }
+
+    #[test]
+    fn mixed_trust_list_prefers_crypto() {
+        // A is trusted structurally-only; B is trusted with a key.
+        // The artifact is signed by B — B's index must appear in both
+        // `trusted_signers` and `verified_signatures`.
+        let now = 1_800_000_000;
+        let manifest = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
+
+        let a = Principal::DidWeb("structural.example.com".into());
+        let b = Principal::DidWeb("crypto.example.com".into());
+        let signer = Ed25519TestSigner::new(b.clone(), ED25519_SEED_TEST_A);
+        let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
+
+        let verifier = Verifier::builder()
+            .trusted_signer(a)
+            .trusted_signer_key(
+                b,
+                fc_signature::PublicKey::Ed25519(signer.verifying_key_bytes()),
+            )
+            .now(now)
+            .build()
+            .unwrap();
+        let out = verifier.verify(&bytes).expect("verify");
+
+        assert_eq!(out.trusted_signers, vec![0]);
+        assert_eq!(out.verified_signatures, vec![0]);
+    }
+
+    #[test]
+    fn crypto_required_but_no_matching_signature() {
+        // trusted_signer_key(A, k) but the artifact is signed by B.
+        // The structural filter finds nothing, so we get
+        // NoTrustedSignature — not NoVerifiedSignature. This documents
+        // that the structural check happens first.
+        let now = 1_800_000_000;
+        let manifest = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
+
+        let a = Principal::DidWeb("configured.example.com".into());
+        let b = Principal::DidWeb("actual-signer.example.com".into());
+        let signer = Ed25519TestSigner::new(b, ED25519_SEED_TEST_A);
+        let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
+
+        let verifier = Verifier::builder()
+            .trusted_signer_key(
+                a,
+                fc_signature::PublicKey::Ed25519(signer.verifying_key_bytes()),
+            )
+            .now(now)
+            .build()
+            .unwrap();
+        match verifier.verify(&bytes).unwrap_err() {
+            VerifierError::NoTrustedSignature { total: 1 } => {}
+            other => panic!("expected NoTrustedSignature, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn crypto_required_matching_principal_but_wrong_algorithm_key() {
+        // trusted_signer_key(A, p256_key) — same principal as the
+        // signer, but the key material is for the wrong curve. The
+        // artifact is signed with Ed25519. SignatureTable::verify
+        // returns AlgorithmKeyMismatch for that entry, and — since it
+        // is the only structurally-trusted entry — we aggregate to
+        // NoVerifiedSignature.
+        let now = 1_800_000_000;
+        let manifest = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
+
+        let signer = Ed25519TestSigner::new(crypto_signer(), ED25519_SEED_TEST_A);
+        let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
+
+        // Compute a real P-256 public key so PublicKey::P256 parses,
+        // guaranteeing the AlgorithmKeyMismatch arm — not
+        // PublicKeyParse — is what SignatureTable::verify returns.
+        let p256_signing = p256::ecdsa::SigningKey::from_bytes(&P256_SCALAR_TEST_A.into())
+            .expect("valid P-256 scalar");
+        let p256_bytes = p256_signing
+            .verifying_key()
+            .to_encoded_point(false)
+            .as_bytes()
+            .to_vec();
+
+        let verifier = Verifier::builder()
+            .trusted_signer_key(crypto_signer(), fc_signature::PublicKey::P256(p256_bytes))
+            .now(now)
+            .build()
+            .unwrap();
+        match verifier.verify(&bytes).unwrap_err() {
+            VerifierError::NoVerifiedSignature {
+                trusted_count,
+                key_count,
+            } => {
+                assert_eq!(trusted_count, 1);
+                assert_eq!(key_count, 1);
+            }
+            other => panic!("expected NoVerifiedSignature, got {other:?}"),
+        }
+    }
+
 }
