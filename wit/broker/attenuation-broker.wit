@@ -1,0 +1,156 @@
+package fortunecookie:broker@0.1.0;
+
+/// Broker-mediated attenuation of a parent cookie into a signed child cookie.
+///
+/// **Status:** Draft — first upstream draft based on the WebMachine team's
+/// proposal in `spec/notes/webmachine-integration.md` Appendix A. Co-designed
+/// with WebMachine; iteration welcome. See
+/// `spec/notes/webmachine-integration-response.md` § 3.2 for the coordination
+/// context.
+///
+/// # Purpose
+///
+/// A guest holding a valid FortuneCookie may need to hand a *narrower* copy
+/// to a sub-tool, a sibling cell, or an out-of-band consumer. FC-0007
+/// describes attenuation-by-composition as the fundamental model. This
+/// broker is the runtime-side seam that turns that model into concrete
+/// cookie bytes.
+///
+/// The broker impl decides the strategy (in-process composition, network
+/// hop to a signer, in-cell scoped signer). Callers hint at their intended
+/// use via [`scope-hint`]; the broker registry picks an impl whose
+/// capabilities match the hint.
+///
+/// # Monotone attenuation
+///
+/// The broker MUST verify monotone attenuation before returning:
+///
+///   - child operations ⊆ parent operations,
+///   - child expiry ≤ parent expiry,
+///   - child constraints strictly narrower per the FC-0011 predicate rules,
+///   - child MUST NOT introduce interfaces the parent lacks.
+///
+/// A guest that supplies constraints exceeding the parent's authority gets
+/// `attenuation-error::non-monotone`, not a silent widening.
+///
+/// # What this interface does NOT do
+///
+/// - **No `revoke`.** Revocation is asymmetric (only issuers revoke) and
+///   travels out-of-band via `.fcrev` per FC-0013. A guest attenuating
+///   downward has no revocation authority over its own descendants beyond
+///   letting them expire.
+///
+/// - **No `verify`.** Verification is a Verifier concern, not a broker
+///   call. Brokers produce cookies; verifiers consume them.
+///
+/// - **No `sign` capability exposure.** The broker owns whatever signing
+///   material its strategy requires; guests never see keys.
+interface attenuation-broker {
+    // Note: this interface deliberately does NOT `use` any other package.
+    // `constraint` and `cookie-id` are declared locally (below) to keep the
+    // interface parseable in isolation. When wit/core is fully reconciled
+    // and reachable from every downstream consumer, a future revision may
+    // switch to `use fortunecookie:core/types.{principal, ...}` for
+    // consistency with the FC-0009 grant vocabulary.
+
+    /// Ask the broker to produce an attenuated cookie referencing a parent.
+    ///
+    /// The parent is identified by its cookie id (SHA-256 of the canonical
+    /// manifest, FC-0003 § Cookie identity). `additional-constraints` are
+    /// merged into every interface the parent grants — the broker MUST NOT
+    /// weaken any parent constraint, only strengthen it.
+    ///
+    /// Returns the child cookie's raw envelope bytes on success. The bytes
+    /// are suitable for verification by any FortuneCookie Verifier
+    /// configured with the appropriate trusted-signer set (or, for
+    /// `in-graph` scope, the same runtime instance).
+    ///
+    /// `list<u8>` return keeps the WIT stable across cookie-envelope
+    /// evolution — a later `envelope@0.2.0` doesn't change this interface.
+    attenuate: func(
+        parent: cookie-id,
+        additional-constraints: list<constraint>,
+        scope-hint: scope-hint,
+    ) -> result<list<u8>, attenuation-error>;
+
+    /// SHA-256 identifying a cookie. Matches
+    /// `fortunecookie:core/types#component-id` in shape (32 raw bytes) but
+    /// is exposed here as `list<u8>` because this interface does not
+    /// currently import `component-id` from core to keep its dependency
+    /// footprint minimal.
+    ///
+    /// @wire: bytes
+    type cookie-id = list<u8>;
+
+    /// Typed constraint payload — matches the FC-0009 constraint variant.
+    /// Value is a `(key, value)` tuple keyed by the case name.
+    variant constraint {
+        string-value(tuple<string, string>),
+        bytes-value(tuple<string, list<u8>>),
+        integer-value(tuple<string, s64>),
+        boolean-value(tuple<string, bool>),
+        list-string-value(tuple<string, list<string>>),
+    }
+
+    /// Hint at what the child cookie is for. The broker registry picks
+    /// an impl that supports this hint.
+    ///
+    /// A cookie that stays within one wasm execution graph needs no
+    /// signature; one that crosses hosts or persists across time must
+    /// be independently signed. The `delegate` role in the parent cookie
+    /// enforces which hints are actually permitted; this enum is
+    /// **advisory** to the broker registry, not a binding constraint on
+    /// the resulting cookie.
+    enum scope-hint {
+        /// Sub-tool executes within the same execution graph as the
+        /// caller. Composition suffices; no independent signature is
+        /// needed. Cookie bytes are only valid within this graph's
+        /// evaluation. This is the fast path — no cryptography.
+        in-graph,
+        /// Sibling cell on the same host. Composition MAY suffice if the
+        /// receiver shares the same Registry; otherwise the broker will
+        /// select a signing impl.
+        same-host,
+        /// Sibling cell on a different host. Requires an independent
+        /// signature (composition-only brokers return
+        /// `strategy-unavailable`).
+        cross-host,
+        /// Cookie will be stored, transported, or used out-of-band.
+        /// Requires an independent signature and typically a longer
+        /// expiry.
+        offline,
+    }
+
+    /// Failure modes for `attenuate`. Six variants covering the
+    /// authorisation, strategy, monotone, timing, revocation, and
+    /// broker-internal error classes. Additional variants require an
+    /// RFC bump.
+    variant attenuation-error {
+        /// The parent's `delegate` role rejected this attenuation.
+        /// Reasons include: `permitted-signers` list empty for the
+        /// caller's principal, `permitted-depth` exhausted, or a
+        /// constraint conflict the parent's `delegate` component
+        /// explicitly disallowed.
+        parent-not-permitted(string),
+        /// No broker impl is available for the requested `scope-hint`
+        /// (e.g., caller asked for `cross-host` but the runtime only
+        /// has a composition-only broker registered).
+        strategy-unavailable(scope-hint),
+        /// The proposed attenuation would grant more than the parent.
+        /// `reason` is a short operator-facing string identifying which
+        /// dimension exceeded (`operations`, `expiry`, or a constraint
+        /// name).
+        non-monotone(string),
+        /// The parent's `expires` timestamp is at or before the current
+        /// wall clock. Includes the parent's expiry as a POSIX timestamp
+        /// so operators can grep logs.
+        parent-expired(s64),
+        /// The parent appears in a live revocation set. Includes an
+        /// opaque revocation-source identifier for audit.
+        parent-revoked(string),
+        /// Opaque broker-internal error (network failure, key access,
+        /// signing backend refusal). The string is advisory only — do
+        /// not condition policy on it.
+        broker-error(string),
+    }
+}
