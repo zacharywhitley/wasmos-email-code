@@ -30,7 +30,18 @@
 //!      `now`, `get`, `all`, `config`, `log`.
 //!    * The synchronous [`wasmtime_wasi`] WASI baseline — components
 //!      may import `wasi:clocks/wall-clock`, `wasi:clocks/monotonic-clock`,
-//!      and `wasi:random/random` without additional wiring.
+//!      `wasi:io/poll`, and `wasi:random/random` without additional wiring.
+//!      `monotonic-clock`'s `subscribe-instant` / `subscribe-duration`
+//!      return a pollable whose resource identity is shared with
+//!      wasmtime-wasi's own `add_to_linker_sync` registration — the
+//!      bindgen `with:` map aliases both `wasi:io/poll` and
+//!      `wasi:clocks/monotonic-clock` onto wasmtime-wasi's canonical
+//!      modules so guests observe a single, consistent resource table.
+//!    * The FortuneCookie sibling-package imports
+//!      `fortunecookie:evidence/signatures` and
+//!      `fortunecookie:authorization/grants` — linked as trap-only
+//!      scaffolds pending FC-0006 Stage 2 and FC-0009 broker plumbing
+//!      (see § Scope).
 //! 3. Call the exported `fortunecookie:core/verify.verify` function,
 //!    passing a borrowed [`Ctx`] handle.
 //! 4. Lift the returned [`fc_context::Decision`] back into Rust and
@@ -56,6 +67,15 @@
 //! * **No `wasi:cli` / `wasi:filesystem` / `wasi:sockets`.** Only the
 //!   deterministic clocks + random baseline is linked. Sockets and
 //!   filesystem would require FC-0010 broker plumbing to grant.
+//! * **Trap-only sibling-package imports.** Every method on
+//!   `fortunecookie:evidence/signatures` and
+//!   `fortunecookie:authorization/grants` traps today with a "no
+//!   evidence attached" / "no grants configured" diagnostic. A guest
+//!   that never imports these interfaces pays no cost; one that does
+//!   sees a clear "not wired yet" trap rather than a silently
+//!   fabricated empty view. Marshalling the FC-0006 Stage 2 signature
+//!   table and the FC-0009 broker grant set into the guest is the
+//!   next runtime pass.
 
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
@@ -91,11 +111,18 @@ mod generated {
     // canonical FC-0004 slice under `fortunecookie:core@0.1.0`.
     wasmtime::component::bindgen!({
         world: "verifier",
-        // The widened `verifier` world imports WASI clocks and random.
-        // Their WIT lives in `wit/core/deps/{clocks,random,io}/`,
-        // materialised by `make wit-deps` per FC-0009 § WASI version
-        // pins. The deps tree is gitignored — a fresh clone runs
-        // `make wit-deps` before `cargo build`.
+        // The widened `verifier` world imports WASI clocks, random,
+        // and the `wasi:io/poll` transitive dep pulled in by
+        // `wasi:clocks/monotonic-clock`. Their WIT lives in
+        // `wit/core/deps/{clocks,random,io}/`, materialised by
+        // `make wit-deps` per FC-0009 § WASI version pins. The
+        // FortuneCookie sibling packages the verifier world also
+        // imports (`fortunecookie:evidence`,
+        // `fortunecookie:authorization`) are linked under
+        // `wit/core/deps/{evidence,authorization}/` by the
+        // `wit-deps-link` Makefile target. The deps tree is
+        // gitignored — a fresh clone runs `make wit-deps` before
+        // `cargo build`.
         path: "../../../wit/core",
         with: {
             // The bindgen `with` walker (see
@@ -107,10 +134,20 @@ mod generated {
             // (FC-0004 § World). The `Host` traits are implemented on
             // wasmtime-wasi's own context types; the trivial delegating
             // impls on [`WasmtimeHost`] below forward those calls to
-            // `WasiCtx::random()` / `WasiCtx::clocks()` so the
-            // bindgen-generated `Verifier::add_to_linker` succeeds.
+            // `WasiCtx::random()` / `WasiCtx::clocks()` / the wasi-io
+            // `ResourceTable` so the bindgen-generated
+            // `Verifier::add_to_linker` succeeds.
+            //
+            // Aliasing `wasi:io/poll` to wasmtime-wasi's sync bindings
+            // is what lets `wasi:clocks/monotonic-clock` return a
+            // pollable whose resource identity — `DynPollable` — is
+            // shared with the pollables that `add_to_linker_sync`
+            // registers, so a guest that mixes both sources of
+            // pollables observes a single, consistent resource table.
             "wasi:random/random@0.2.3": wasmtime_wasi::p2::bindings::random::random,
             "wasi:clocks/wall-clock@0.2.3": wasmtime_wasi::p2::bindings::clocks::wall_clock,
+            "wasi:clocks/monotonic-clock@0.2.3": wasmtime_wasi::p2::bindings::clocks::monotonic_clock,
+            "wasi:io/poll@0.2.3": wasmtime_wasi::p2::bindings::sync::io::poll,
         },
         // The generated ctx host trait methods can fail (bad resource
         // handle → wasmtime::Error). Mark imports trappable so the
@@ -120,7 +157,9 @@ mod generated {
     });
 }
 
+use generated::fortunecookie::authorization::grants as wit_grants;
 use generated::fortunecookie::core::{context as wit_context, types as wit_types};
+use generated::fortunecookie::evidence::signatures as wit_signatures;
 use generated::Verifier;
 
 /// Host-owned state for a single `fortunecookie:core/context.ctx`
@@ -223,8 +262,9 @@ impl wasmtime_wasi::p2::bindings::random::random::Host for WasmtimeHost {
 // guests observe the process wall clock unless the runtime is
 // reconfigured with an alternative implementation.
 impl wasmtime_wasi::p2::bindings::clocks::wall_clock::Host for WasmtimeHost {
-    fn now(&mut self) -> wasmtime::Result<wasmtime_wasi::p2::bindings::clocks::wall_clock::Datetime>
-    {
+    fn now(
+        &mut self,
+    ) -> wasmtime::Result<wasmtime_wasi::p2::bindings::clocks::wall_clock::Datetime> {
         let mut view = wasmtime_wasi::clocks::WasiClocksCtxView {
             table: &mut self.table,
             ctx: self.wasi_ctx.clocks(),
@@ -241,6 +281,181 @@ impl wasmtime_wasi::p2::bindings::clocks::wall_clock::Host for WasmtimeHost {
         };
         wasmtime_wasi::p2::bindings::clocks::wall_clock::Host::resolution(&mut view)
     }
+}
+
+// Delegate the widened FC-0004 `wasi:clocks/monotonic-clock@0.2.3`
+// import the same way `wall-clock` above is delegated. The
+// bindgen-generated Host trait signatures use
+// `Instant`/`Duration` type aliases from the aliased module and
+// return `Resource<DynPollable>` — the pollable resource identity
+// wasmtime-wasi's own `wasi:io/poll` registration also uses, so
+// guests that mix pollables from both sources see one coherent
+// resource table.
+impl wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Host for WasmtimeHost {
+    fn now(
+        &mut self,
+    ) -> wasmtime::Result<wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Instant> {
+        let mut view = wasmtime_wasi::clocks::WasiClocksCtxView {
+            table: &mut self.table,
+            ctx: self.wasi_ctx.clocks(),
+        };
+        wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Host::now(&mut view)
+    }
+
+    fn resolution(
+        &mut self,
+    ) -> wasmtime::Result<wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Instant> {
+        let mut view = wasmtime_wasi::clocks::WasiClocksCtxView {
+            table: &mut self.table,
+            ctx: self.wasi_ctx.clocks(),
+        };
+        wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Host::resolution(&mut view)
+    }
+
+    fn subscribe_instant(
+        &mut self,
+        when: wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Instant,
+    ) -> wasmtime::Result<Resource<wasmtime_wasi::p2::DynPollable>> {
+        let mut view = wasmtime_wasi::clocks::WasiClocksCtxView {
+            table: &mut self.table,
+            ctx: self.wasi_ctx.clocks(),
+        };
+        wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Host::subscribe_instant(
+            &mut view, when,
+        )
+    }
+
+    fn subscribe_duration(
+        &mut self,
+        duration: wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Duration,
+    ) -> wasmtime::Result<Resource<wasmtime_wasi::p2::DynPollable>> {
+        let mut view = wasmtime_wasi::clocks::WasiClocksCtxView {
+            table: &mut self.table,
+            ctx: self.wasi_ctx.clocks(),
+        };
+        wasmtime_wasi::p2::bindings::clocks::monotonic_clock::Host::subscribe_duration(
+            &mut view, duration,
+        )
+    }
+}
+
+// Delegate the aliased `wasi:io/poll@0.2.3` Host + HostPollable
+// traits onto wasmtime-wasi's `ResourceTable` implementation. Only
+// the sync poll surface is aliased here — the `Verifier::add_to_linker`
+// bindgen call uses the sync signatures, and the runtime never spins
+// an async executor.
+impl wasmtime_wasi::p2::bindings::sync::io::poll::Host for WasmtimeHost {
+    fn poll(
+        &mut self,
+        pollables: Vec<Resource<wasmtime_wasi::p2::DynPollable>>,
+    ) -> wasmtime::Result<Vec<u32>> {
+        wasmtime_wasi::p2::bindings::sync::io::poll::Host::poll(&mut self.table, pollables)
+    }
+}
+
+impl wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable for WasmtimeHost {
+    fn block(
+        &mut self,
+        pollable: Resource<wasmtime_wasi::p2::DynPollable>,
+    ) -> wasmtime::Result<()> {
+        wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable::block(&mut self.table, pollable)
+    }
+
+    fn ready(
+        &mut self,
+        pollable: Resource<wasmtime_wasi::p2::DynPollable>,
+    ) -> wasmtime::Result<bool> {
+        wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable::ready(&mut self.table, pollable)
+    }
+
+    fn drop(&mut self, pollable: Resource<wasmtime_wasi::p2::DynPollable>) -> wasmtime::Result<()> {
+        wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable::drop(&mut self.table, pollable)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FortuneCookie sibling-package imports — trap-only scaffolds.
+//
+// The FC-0004 verifier world imports `fortunecookie:evidence/signatures`
+// and `fortunecookie:authorization/grants`, but the wasmtime scaffold
+// does not yet marshal a real signature table into the guest (FC-0006
+// Stage 2) or plumb the broker's effective grant set to the guest
+// (FC-0009). Until those wiring passes land, every method traps with a
+// short diagnostic message. This matches FC-0006's "no evidence
+// attached" and FC-0009's "no grants configured" default behaviours —
+// a guest that never touches these imports pays no cost, while one that
+// does gets a clear "not wired yet" trap instead of silently misleading
+// results.
+// ---------------------------------------------------------------------------
+
+impl wit_signatures::Host for WasmtimeHost {
+    fn list(&mut self) -> wasmtime::Result<Vec<wit_signatures::SignatureId>> {
+        Err(no_evidence_attached())
+    }
+
+    fn info(
+        &mut self,
+        _id: wit_signatures::SignatureId,
+    ) -> wasmtime::Result<wit_signatures::SignatureInfo> {
+        Err(no_evidence_attached())
+    }
+
+    fn get_signature(&mut self, _id: wit_signatures::SignatureId) -> wasmtime::Result<Vec<u8>> {
+        Err(no_evidence_attached())
+    }
+
+    fn get_protected_header(
+        &mut self,
+        _id: wit_signatures::SignatureId,
+    ) -> wasmtime::Result<Vec<u8>> {
+        Err(no_evidence_attached())
+    }
+
+    fn get_signed_payload(&mut self) -> wasmtime::Result<Vec<u8>> {
+        Err(no_evidence_attached())
+    }
+
+    fn get_signed_digest(&mut self, _algorithm: String) -> wasmtime::Result<Vec<u8>> {
+        Err(no_evidence_attached())
+    }
+
+    fn get_evidence(
+        &mut self,
+        _id: wit_signatures::SignatureId,
+    ) -> wasmtime::Result<Vec<wit_signatures::EvidenceEntry>> {
+        Err(no_evidence_attached())
+    }
+
+    fn get_external_aad(&mut self) -> wasmtime::Result<Vec<u8>> {
+        Err(no_evidence_attached())
+    }
+}
+
+impl wit_grants::Host for WasmtimeHost {
+    fn list(&mut self) -> wasmtime::Result<Vec<wit_grants::EffectiveGrant>> {
+        Err(no_grants_configured())
+    }
+
+    fn grant_for(
+        &mut self,
+        _iface: wit_grants::InterfaceId,
+    ) -> wasmtime::Result<Option<wit_grants::EffectiveGrant>> {
+        Err(no_grants_configured())
+    }
+}
+
+fn no_evidence_attached() -> wasmtime::Error {
+    wasmtime::Error::msg(
+        "fortunecookie:evidence/signatures: no evidence attached — the runtime does not yet \
+         marshal the FC-0006 Stage 2 signature table into the guest",
+    )
+}
+
+fn no_grants_configured() -> wasmtime::Error {
+    wasmtime::Error::msg(
+        "fortunecookie:authorization/grants: no grants configured — the runtime does not yet \
+         wire the FC-0009 broker grant set into the guest",
+    )
 }
 
 impl wit_context::HostCtx for WasmtimeHost {
@@ -284,10 +499,7 @@ impl wit_context::HostCtx for WasmtimeHost {
         key: String,
     ) -> wasmtime::Result<Option<wit_types::AttributeValue>> {
         let ctx = self.table.get(&this)?;
-        Ok(ctx
-            .config
-            .get(&key)
-            .and_then(config_value_to_wit))
+        Ok(ctx.config.get(&key).and_then(config_value_to_wit))
     }
 
     fn log(
@@ -331,15 +543,11 @@ fn config_value_to_wit(v: &fc_manifest::ConfigValue) -> Option<wit_types::Attrib
     // uninterpretable" semantics FC-0011 leaves to the runtime.
     match v {
         fc_manifest::MetadataValue::Bool(b) => Some(wit_types::AttributeValue::Boolean(*b)),
-        fc_manifest::MetadataValue::Int(i) => {
-            i64::try_from(*i).ok().map(wit_types::AttributeValue::Integer)
-        }
-        fc_manifest::MetadataValue::Text(s) => {
-            Some(wit_types::AttributeValue::String(s.clone()))
-        }
-        fc_manifest::MetadataValue::Bytes(b) => {
-            Some(wit_types::AttributeValue::Bytes(b.clone()))
-        }
+        fc_manifest::MetadataValue::Int(i) => i64::try_from(*i)
+            .ok()
+            .map(wit_types::AttributeValue::Integer),
+        fc_manifest::MetadataValue::Text(s) => Some(wit_types::AttributeValue::String(s.clone())),
+        fc_manifest::MetadataValue::Bytes(b) => Some(wit_types::AttributeValue::Bytes(b.clone())),
         fc_manifest::MetadataValue::Array(items) => {
             // Best-effort: only surface arrays whose entries are all
             // text — the FC-0011 `list-string` value type. Other
@@ -534,9 +742,7 @@ impl WasmtimeExecutor {
         for comp in &verification.manifest.components {
             match comp.role {
                 ComponentRole::Verify | ComponentRole::Delegate => {}
-                ComponentRole::Produce
-                | ComponentRole::Authorize
-                | ComponentRole::Explain => {
+                ComponentRole::Produce | ComponentRole::Authorize | ComponentRole::Explain => {
                     return Err(WasmtimeExecutorError::UnsupportedRole(comp.name.clone()));
                 }
             }
@@ -565,8 +771,7 @@ impl WasmtimeExecutor {
                 WasmtimeExecutorError::MissingComponentBytes(hex_encode(&comp.id))
             })?;
 
-            let decision =
-                self.run_verify(bytes, comp, verification.cookie_id, framing.clone())?;
+            let decision = self.run_verify(bytes, comp, verification.cookie_id, framing.clone())?;
             if matches!(decision, Decision::Deny(_)) {
                 denied = true;
             }

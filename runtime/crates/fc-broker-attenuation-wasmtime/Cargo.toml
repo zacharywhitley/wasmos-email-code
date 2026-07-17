@@ -1,0 +1,37 @@
+[package]
+name        = "fc-broker-attenuation-wasmtime"
+version     = "0.1.0"
+description = "FortuneCookie wasmtime host binding for the attenuation broker — exposes fc_broker_attenuation::AttenuationBroker to guests through the fortunecookie:broker/attenuation-broker WIT interface."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# fc-broker-attenuation-wasmtime is the wasmtime component-model wrapper
+# for the pure-Rust [`fc_broker_attenuation::AttenuationBroker`]. It
+# generates the host side of the `fortunecookie:broker/attenuation-broker`
+# WIT interface, threads a per-store parent envelope store, and lets
+# guest components mint attenuated child cookies without seeing the host
+# signer's key material.
+[dependencies]
+fc-artifact            = { path = "../fc-artifact" }
+fc-broker              = { path = "../fc-broker" }
+fc-broker-attenuation  = { path = "../fc-broker-attenuation" }
+fc-signature           = { path = "../fc-signature" }
+sha2.workspace         = true
+thiserror.workspace    = true
+wasmtime.workspace     = true
+
+[dev-dependencies]
+fc-issuer           = { path = "../fc-issuer" }
+fc-manifest         = { path = "../fc-manifest" }
+fc-signer-software  = { path = "../fc-signer-software" }
+fc-testing          = { path = "../fc-testing" }
+fc-verify           = { path = "../fc-verify" }
+# Inline WebAssembly Text -> component bytes for the integration tests.
+wat = "1"
+# Wrap a core WAT module + WIT world into a real component at test time
+# using the same embed / encode pipeline `fc-runtime-wasmtime` uses.
+wit-component = "0.251"
+wit-parser    = "0.251"

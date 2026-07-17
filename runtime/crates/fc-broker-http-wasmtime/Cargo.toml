@@ -1,0 +1,39 @@
+[package]
+name        = "fc-broker-http-wasmtime"
+version     = "0.1.0"
+description = "FortuneCookie wasmtime host binding for the HTTP broker — exposes fc_broker_http::RestrictedOutgoingHandler to guests through the fortunecookie:broker-http/http WIT interface (authority / method / path-prefix / body-size gates). FC-0010, FC-0011."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# fc-broker-http-wasmtime is the wasmtime component-model wrapper for
+# the pure-Rust [`fc_broker_http::RestrictedOutgoingHandler`]. It
+# generates the host side of the `fortunecookie:broker-http/http` WIT
+# interface, threads a [`wasmtime::component::ResourceTable`] through
+# the store, and lets guest components import a minimal facade
+# (send-request over a `restricted-outgoing-handler` resource) rather
+# than the full `wasi:http/types` surface.
+#
+# The facade shape is a deliberate design choice, mirroring how
+# `fc-broker-fs-wasmtime` ships its own `fortunecookie:broker-fs/fs`
+# interface instead of exporting the full `wasi:filesystem/types`
+# resource graph. The pattern keeps the guest ABI small enough to
+# hand-shape a return convention, and moves the real
+# wasi:http-versus-guest binding decision to a downstream crate that
+# can pin `wasmtime-wasi-http` on its own schedule.
+[dependencies]
+fc-broker      = { path = "../fc-broker" }
+fc-broker-http = { path = "../fc-broker-http" }
+thiserror.workspace     = true
+wasmtime.workspace      = true
+
+[dev-dependencies]
+tempfile.workspace  = true
+# Inline WebAssembly Text -> component bytes for the integration tests.
+wat = "1"
+# Wrap a core WAT module + WIT world into a real component at test time
+# using the same embed / encode pipeline `fc-runtime-wasmtime` uses.
+wit-component = "0.251"
+wit-parser    = "0.251"

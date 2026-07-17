@@ -905,6 +905,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-broker-attenuation"
+version = "0.1.0"
+dependencies = [
+ "fc-artifact",
+ "fc-broker",
+ "fc-issuer",
+ "fc-manifest",
+ "fc-signature",
+ "fc-signer-software",
+ "fc-testing",
+ "fc-verify",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "fc-broker-attenuation-wasmtime"
+version = "0.1.0"
+dependencies = [
+ "fc-artifact",
+ "fc-broker",
+ "fc-broker-attenuation",
+ "fc-issuer",
+ "fc-manifest",
+ "fc-signature",
+ "fc-signer-software",
+ "fc-testing",
+ "fc-verify",
+ "sha2",
+ "thiserror 1.0.69",
+ "wasmtime",
+ "wat",
+ "wit-component",
+ "wit-parser",
+]
+
+[[package]]
 name = "fc-broker-fs"
 version = "0.1.0"
 dependencies = [
@@ -932,15 +968,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-broker-http"
+version = "0.1.0"
+dependencies = [
+ "fc-broker",
+ "fc-context",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "fc-broker-http-wasmtime"
+version = "0.1.0"
+dependencies = [
+ "fc-broker",
+ "fc-broker-http",
+ "tempfile",
+ "thiserror 1.0.69",
+ "wasmtime",
+ "wat",
+ "wit-component",
+ "wit-parser",
+]
+
+[[package]]
 name = "fc-cli"
 version = "0.1.0"
 dependencies = [
  "assert_cmd",
+ "ciborium",
  "clap",
+ "coset",
  "fc-artifact",
  "fc-graph",
  "fc-issuer",
  "fc-manifest",
+ "fc-revocation",
  "fc-signature",
  "fc-signer-software",
  "fc-trust-store",

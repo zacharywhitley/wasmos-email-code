@@ -62,6 +62,20 @@ pub const COOKIE_ID_LEN: usize = 32;
 /// at draft 0.1 — the value of the mandatory `version` field.
 pub const REVOCATION_SET_VERSION: u8 = 1;
 
+/// The 4-byte on-disk cache magic: `0x00 'c' 'f' 'c'`. Bytes 0..3 of a
+/// [`RevocationCache`] snapshot serialised via
+/// [`RevocationCache::write_to_bytes`]. Distinct from [`MAGIC_REV`] so a
+/// cache blob cannot be confused with a `.fcrev` envelope.
+pub const MAGIC_CACHE: [u8; 4] = [0x00, 0x63, 0x66, 0x63];
+
+/// Cache-file format version. Bumped whenever the on-disk cache CBOR
+/// schema changes in a non-forward-compatible way.
+pub const CACHE_VERSION_1: u8 = 0x01;
+
+/// Fixed length of the cache-file header, in bytes. 4-byte magic +
+/// 1-byte cache-version.
+pub const CACHE_HEADER_LEN: usize = 5;
+
 /// The CBOR tag reserved for `COSE_Sign_Tagged` per RFC 9052.
 const COSE_SIGN_TAG: u64 = 98;
 
@@ -322,6 +336,28 @@ pub enum RevocationError {
     /// Underlying CBOR encode error.
     #[error("CBOR encode: {0}")]
     CborEncode(#[from] ciborium::ser::Error<std::io::Error>),
+
+    /// The cache-file header was truncated or absent.
+    #[error("cache header truncated (need {CACHE_HEADER_LEN} bytes, got {0})")]
+    CacheHeaderTruncated(usize),
+
+    /// The cache-file magic bytes did not match [`MAGIC_CACHE`].
+    #[error("bad cache magic: expected {expected:02x?}, got {actual:02x?}")]
+    BadCacheMagic {
+        /// The magic this crate expects.
+        expected: [u8; 4],
+        /// The magic actually observed.
+        actual: [u8; 4],
+    },
+
+    /// The cache-file format-version byte is unrecognised.
+    #[error("unsupported cache version: 0x{0:02x}")]
+    UnsupportedCacheVersion(u8),
+
+    /// The cache-file body could not be decoded as a canonical CBOR map
+    /// matching the cache schema.
+    #[error("cache body: {0}")]
+    BadCacheBody(&'static str),
 }
 
 // ─── Envelope ────────────────────────────────────────────────────────────
@@ -725,6 +761,131 @@ impl RevocationCache {
             .get(issuer)
             .map(|set| set.expires < now)
             .unwrap_or(false)
+    }
+
+    /// Iterate over the cached revocation sets in a canonical order —
+    /// sorted by issuer fingerprint. The order is stable across
+    /// serialise/parse round-trips, matching the on-disk encoding
+    /// emitted by [`Self::write_to_bytes`].
+    pub fn iter_sets_canonical(&self) -> Vec<&RevocationSet> {
+        let mut sets: Vec<&RevocationSet> = self.inner.values().collect();
+        sets.sort_by(|a, b| issuer_fingerprint(&a.issuer).cmp(&issuer_fingerprint(&b.issuer)));
+        sets
+    }
+
+    /// Serialise the cache to a self-describing byte blob suitable for
+    /// on-disk storage.
+    ///
+    /// The layout is a 5-byte header ([`MAGIC_CACHE`] + cache format
+    /// version byte) followed by canonical CBOR of a two-entry map:
+    ///
+    /// ```text
+    /// {
+    ///   "version": <u64>,             # cache schema version
+    ///   "sets":    [ <RevocationSet payload CBOR>, ... ],
+    /// }
+    /// ```
+    ///
+    /// Sets are emitted in bytewise-sorted order of their issuer
+    /// fingerprints so byte-identical caches serialise to byte-identical
+    /// blobs. Each set is encoded as a `bstr` wrapping the exact bytes
+    /// produced by [`RevocationSet::write_payload`] — this keeps the
+    /// serialisation format decoupled from any future schema evolution
+    /// of the revocation-set payload itself.
+    pub fn write_to_bytes(&self) -> Result<Vec<u8>, RevocationError> {
+        let mut set_bytes: Vec<Vec<u8>> = Vec::with_capacity(self.inner.len());
+        for set in self.iter_sets_canonical() {
+            set_bytes.push(set.write_payload()?);
+        }
+        let map = canonical_map(vec![
+            ("version", cbor_uint(u64::from(CACHE_VERSION_1))),
+            (
+                "sets",
+                ciborium::Value::Array(
+                    set_bytes.into_iter().map(ciborium::Value::Bytes).collect(),
+                ),
+            ),
+        ]);
+        let mut body = Vec::new();
+        ciborium::ser::into_writer(&map, &mut body)?;
+
+        let mut out = Vec::with_capacity(CACHE_HEADER_LEN + body.len());
+        out.extend_from_slice(&MAGIC_CACHE);
+        out.push(CACHE_VERSION_1);
+        out.extend_from_slice(&body);
+        Ok(out)
+    }
+
+    /// Parse a cache blob produced by [`Self::write_to_bytes`].
+    ///
+    /// Every `RevocationSet` in the blob is fed back through
+    /// [`RevocationCache::insert`], so the resulting cache honours the
+    /// monotonic-epoch guard exactly as if the sets had been merged one
+    /// at a time. A blob with two sets for the same issuer where the
+    /// second has a not-strictly-greater epoch is silently deduplicated;
+    /// the canonical writer never emits that shape.
+    pub fn parse_from_bytes(bytes: &[u8]) -> Result<Self, RevocationError> {
+        if bytes.len() < CACHE_HEADER_LEN {
+            return Err(RevocationError::CacheHeaderTruncated(bytes.len()));
+        }
+        let (magic_bytes, rest) = bytes.split_at(4);
+        let magic: [u8; 4] = magic_bytes
+            .try_into()
+            .expect("split_at gave exactly 4 bytes");
+        if magic != MAGIC_CACHE {
+            return Err(RevocationError::BadCacheMagic {
+                expected: MAGIC_CACHE,
+                actual: magic,
+            });
+        }
+        let version = rest[0];
+        if version != CACHE_VERSION_1 {
+            return Err(RevocationError::UnsupportedCacheVersion(version));
+        }
+        let body = &rest[1..];
+
+        let value: ciborium::Value = ciborium::de::from_reader(body)?;
+        let entries = match value {
+            ciborium::Value::Map(entries) => entries,
+            _ => return Err(RevocationError::BadCacheBody("body is not a map")),
+        };
+        let mut fields: BTreeMap<String, ciborium::Value> = BTreeMap::new();
+        for (k, v) in entries {
+            let key = match k {
+                ciborium::Value::Text(s) => s,
+                _ => return Err(RevocationError::BadCacheBody("map key is not text")),
+            };
+            fields.insert(key, v);
+        }
+        let version_val = fields
+            .remove("version")
+            .ok_or(RevocationError::BadCacheBody("missing \"version\""))?;
+        let version_u64 = as_u64(&version_val, "version")?;
+        if version_u64 != u64::from(CACHE_VERSION_1) {
+            return Err(RevocationError::UnsupportedCacheVersion(version_u64 as u8));
+        }
+        let sets_val = fields
+            .remove("sets")
+            .ok_or(RevocationError::BadCacheBody("missing \"sets\""))?;
+        let sets_array = match sets_val {
+            ciborium::Value::Array(a) => a,
+            _ => return Err(RevocationError::BadCacheBody("\"sets\" is not an array")),
+        };
+
+        let mut cache = Self::new();
+        for item in sets_array {
+            let bytes = match item {
+                ciborium::Value::Bytes(b) => b,
+                _ => {
+                    return Err(RevocationError::BadCacheBody(
+                        "\"sets\" entry is not a byte string",
+                    ))
+                }
+            };
+            let set = RevocationSet::parse_payload(&bytes)?;
+            let _ = cache.insert(set)?;
+        }
+        Ok(cache)
     }
 }
 
@@ -1846,5 +2007,148 @@ mod tests {
         assert!(!cache.is_empty());
         let got = cache.get(&issuer).expect("cached");
         assert_eq!(got.epoch, 1);
+    }
+
+    // ─── On-disk cache format ───────────────────────────────────────
+
+    #[test]
+    fn cache_ondisk_magic_and_length_pinned() {
+        assert_eq!(MAGIC_CACHE, [0x00, 0x63, 0x66, 0x63]);
+        assert_eq!(CACHE_HEADER_LEN, 5);
+        assert_eq!(CACHE_VERSION_1, 1);
+    }
+
+    #[test]
+    fn cache_ondisk_empty_roundtrip() {
+        let cache = RevocationCache::new();
+        let bytes = cache.write_to_bytes().expect("write");
+        assert_eq!(&bytes[..4], &MAGIC_CACHE);
+        assert_eq!(bytes[4], CACHE_VERSION_1);
+        let parsed = RevocationCache::parse_from_bytes(&bytes).expect("parse");
+        assert!(parsed.is_empty());
+    }
+
+    #[test]
+    fn cache_ondisk_roundtrip_two_issuers() {
+        let now = 1_700_000_000;
+        let issuer_a = Principal {
+            kind: "did:web".into(),
+            value: "a.example.com".into(),
+        };
+        let issuer_b = Principal {
+            kind: "did:web".into(),
+            value: "b.example.com".into(),
+        };
+
+        let mut cache = RevocationCache::new();
+        cache
+            .insert(set_at(
+                issuer_a.clone(),
+                5,
+                now - 60,
+                now + 3_600,
+                vec![RevocationEntry::Cookie {
+                    id: sample_cookie_id(0x11),
+                    since: Some(now - 10),
+                    reason: Some("issued in error".into()),
+                }],
+            ))
+            .unwrap();
+        cache
+            .insert(set_at(
+                issuer_b.clone(),
+                9,
+                now - 30,
+                now + 7_200,
+                vec![
+                    RevocationEntry::Signer {
+                        signer: SignerRef {
+                            kind: "did:key".into(),
+                            value: "z6Mk...def".into(),
+                        },
+                        since: None,
+                        reason: Some("compromise".into()),
+                    },
+                    RevocationEntry::Cookie {
+                        id: sample_cookie_id(0x22),
+                        since: None,
+                        reason: None,
+                    },
+                ],
+            ))
+            .unwrap();
+
+        let bytes = cache.write_to_bytes().expect("write");
+        // Determinism — two calls to write_to_bytes yield identical output.
+        let bytes_again = cache.write_to_bytes().expect("write again");
+        assert_eq!(bytes, bytes_again);
+
+        let parsed = RevocationCache::parse_from_bytes(&bytes).expect("parse");
+        assert_eq!(parsed.len(), 2);
+        let a = parsed.get(&issuer_a).expect("issuer_a present");
+        assert_eq!(a.epoch, 5);
+        assert_eq!(a.revocations.len(), 1);
+        let b = parsed.get(&issuer_b).expect("issuer_b present");
+        assert_eq!(b.epoch, 9);
+        assert_eq!(b.revocations.len(), 2);
+
+        // Re-writing the parsed cache yields byte-identical output, so
+        // encoding is stable under a round-trip.
+        assert_eq!(parsed.write_to_bytes().expect("write"), bytes);
+    }
+
+    #[test]
+    fn cache_ondisk_rejects_bad_magic() {
+        let mut bytes = vec![0xff, 0xff, 0xff, 0xff, CACHE_VERSION_1];
+        // Append an empty CBOR map so the body is at least parseable.
+        ciborium::ser::into_writer(&canonical_map(vec![]), &mut bytes).unwrap();
+        match RevocationCache::parse_from_bytes(&bytes) {
+            Err(RevocationError::BadCacheMagic { expected, actual }) => {
+                assert_eq!(expected, MAGIC_CACHE);
+                assert_eq!(actual, [0xff, 0xff, 0xff, 0xff]);
+            }
+            other => panic!("expected BadCacheMagic, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cache_ondisk_rejects_bad_version() {
+        let mut bytes = vec![
+            MAGIC_CACHE[0],
+            MAGIC_CACHE[1],
+            MAGIC_CACHE[2],
+            MAGIC_CACHE[3],
+            0x02,
+        ];
+        ciborium::ser::into_writer(&canonical_map(vec![]), &mut bytes).unwrap();
+        assert!(matches!(
+            RevocationCache::parse_from_bytes(&bytes),
+            Err(RevocationError::UnsupportedCacheVersion(0x02))
+        ));
+    }
+
+    #[test]
+    fn cache_ondisk_rejects_truncated_header() {
+        assert!(matches!(
+            RevocationCache::parse_from_bytes(b""),
+            Err(RevocationError::CacheHeaderTruncated(0))
+        ));
+        assert!(matches!(
+            RevocationCache::parse_from_bytes(&[0x00, 0x63, 0x66, 0x63]),
+            Err(RevocationError::CacheHeaderTruncated(4))
+        ));
+    }
+
+    #[test]
+    fn cache_ondisk_rejects_wrong_fc_rev_magic() {
+        // A `.fcrev` header must not decode as a cache blob.
+        let mut bytes = vec![0x00, 0x72, 0x66, 0x63, CACHE_VERSION_1];
+        ciborium::ser::into_writer(&canonical_map(vec![]), &mut bytes).unwrap();
+        match RevocationCache::parse_from_bytes(&bytes) {
+            Err(RevocationError::BadCacheMagic { actual, .. }) => {
+                assert_eq!(actual, MAGIC_REV);
+            }
+            other => panic!("expected BadCacheMagic, got {other:?}"),
+        }
     }
 }

@@ -19,6 +19,7 @@ fc-signature   = { path = "../fc-signature" }
 fc-graph       = { path = "../fc-graph" }
 fc-verify      = { path = "../fc-verify" }
 fc-trust-store = { path = "../fc-trust-store" }
+fc-revocation  = { path = "../fc-revocation" }
 serde.workspace      = true
 serde_json.workspace = true
 thiserror.workspace  = true
@@ -33,3 +34,5 @@ predicates = "3"
 toml = "0.8"
 sha2.workspace = true
 hex.workspace  = true
+coset.workspace = true
+ciborium.workspace = true

@@ -38,6 +38,7 @@ use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 
 pub mod conform;
 pub mod inspect;
+pub mod revoke;
 pub mod verify;
 
 /// Top-level CLI parser.
@@ -54,7 +55,8 @@ pub struct Cli {
 }
 
 /// One of the FC-0012 §CLI subcommands. The scaffold implements the
-/// three that do not require a working signature backend.
+/// three that do not require a working signature backend, plus the
+/// `revoke` family that drives `fc-revocation`.
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Verify a `.fc` artifact. Structural-only in this scaffold; the
@@ -64,6 +66,51 @@ pub enum Command {
     Inspect(InspectArgs),
     /// Emit the reference runtime's conformance statement.
     Conform,
+    /// Poll a revocation URL or inspect a persisted cache.
+    #[command(subcommand)]
+    Revoke(RevokeCommand),
+}
+
+/// Subcommands under `fc revoke`.
+///
+/// The two operations are deliberately split: `poll` is a network-facing
+/// side effect (fetch, verify, merge into cache) while `show` is a
+/// read-only dump of the cache file. Keeping them separate lets an
+/// operator run `show` in an audit context without any risk of writing.
+#[derive(Debug, Subcommand)]
+pub enum RevokeCommand {
+    /// Fetch a `.fcrev` revocation set from a URL, verify it against the
+    /// trust store, and merge it into the on-disk cache.
+    Poll(RevokePollArgs),
+    /// Print the persisted [`fc_revocation::RevocationCache`] as a
+    /// human-readable table.
+    Show(RevokeShowArgs),
+}
+
+/// Arguments for `fc revoke poll`.
+#[derive(Debug, Parser)]
+pub struct RevokePollArgs {
+    /// URL to fetch. HTTP GET is issued exactly once per invocation.
+    #[arg(long, value_name = "URL")]
+    pub url: String,
+    /// Path to an `fc-trust-store` TOML file. Trusted signers here
+    /// authenticate the fetched `.fcrev` envelope.
+    #[arg(long, value_name = "PATH")]
+    pub trust_store: PathBuf,
+    /// Path to the cache file on disk. Created if it does not exist.
+    #[arg(long, value_name = "PATH")]
+    pub cache: PathBuf,
+    /// Per-request timeout in seconds. Defaults to 10.
+    #[arg(long, value_name = "SECS", default_value_t = 10)]
+    pub timeout_secs: u64,
+}
+
+/// Arguments for `fc revoke show`.
+#[derive(Debug, Parser)]
+pub struct RevokeShowArgs {
+    /// Path to the cache file on disk.
+    #[arg(long, value_name = "PATH")]
+    pub cache: PathBuf,
 }
 
 /// Arguments for `fc verify`.
@@ -148,15 +195,17 @@ pub enum ChallengeMap {
 ///
 /// Per FC-0012 §CLI:
 ///
-/// | Code | Meaning                                          |
-/// | ---- | ------------------------------------------------ |
-/// | 0    | Decision `allow`.                                |
-/// | 1    | Decision `deny`.                                 |
-/// | 2    | Decision `abstain` (inconclusive).               |
-/// | 3    | Decision `challenge` (evidence requested).       |
+/// | Code | Meaning                                            |
+/// | ---- | -------------------------------------------------- |
+/// | 0    | Decision `allow`.                                  |
+/// | 1    | Decision `deny`.                                   |
+/// | 2    | Decision `abstain` (inconclusive).                 |
+/// | 3    | Decision `challenge` (evidence requested).         |
 /// | 64   | Framing / signature / manifest / resolution error. |
-/// | 65   | Configuration or trust-policy loading failed.    |
-/// | 66   | Revocation error (FC-0013 §Freshness modes).     |
+/// | 65   | Configuration or trust-policy loading failed.      |
+/// | 66   | Revocation error (FC-0013 §Freshness modes).       |
+/// | 67   | Revocation HTTP transport / status error.          |
+/// | 68   | Revocation on-disk cache I/O error.                |
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ExitCode {
@@ -172,8 +221,20 @@ pub enum ExitCode {
     Framing = 64,
     /// Configuration or trust-policy loading failed.
     Config = 65,
-    /// Revocation error.
+    /// Revocation error — untrusted issuer, expired set, or another
+    /// FC-0013 §Freshness-modes rejection.
     Revocation = 66,
+    /// Revocation HTTP transport error: connection refused, DNS
+    /// failure, non-2xx status, or a body that exceeds
+    /// [`fc_revocation::MAX_BODY_BYTES`]. Kept distinct from
+    /// [`Self::Revocation`] so operators can wire a retry loop
+    /// exclusively to transport hiccups.
+    RevocationHttp = 67,
+    /// Revocation cache I/O error — the on-disk cache file could not
+    /// be read, written, or parsed. Distinct from [`Self::Config`]:
+    /// the trust store is the config half; the cache is state the
+    /// runtime owns.
+    RevocationCacheIo = 68,
 }
 
 impl ExitCode {
@@ -253,6 +314,8 @@ pub fn run(
         Command::Verify(args) => verify::run(&args, stdout, stderr),
         Command::Inspect(args) => inspect::run(&args, stdout, stderr),
         Command::Conform => conform::run(stdout, stderr),
+        Command::Revoke(RevokeCommand::Poll(args)) => revoke::run_poll(&args, stdout, stderr),
+        Command::Revoke(RevokeCommand::Show(args)) => revoke::run_show(&args, stdout, stderr),
     }
 }
 
@@ -331,7 +394,13 @@ mod tests {
 
     #[test]
     fn error_codes_never_remap() {
-        for err in [ExitCode::Framing, ExitCode::Config, ExitCode::Revocation] {
+        for err in [
+            ExitCode::Framing,
+            ExitCode::Config,
+            ExitCode::Revocation,
+            ExitCode::RevocationHttp,
+            ExitCode::RevocationCacheIo,
+        ] {
             assert_eq!(
                 err.apply_mapping(Some(AbstainMap::Allow), Some(ChallengeMap::Allow)),
                 err,
@@ -341,5 +410,11 @@ mod tests {
                 err,
             );
         }
+    }
+
+    #[test]
+    fn revocation_exit_codes_are_distinct() {
+        assert_eq!(ExitCode::RevocationHttp.as_i32(), 67);
+        assert_eq!(ExitCode::RevocationCacheIo.as_i32(), 68);
     }
 }

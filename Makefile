@@ -39,12 +39,17 @@ wit-deps-check: ## Verify WIT deps are up-to-date without modifying them
 # Materialise the WASI subset the FC-0004 `verifier` world imports
 # (wasi:clocks, wasi:random, and their wasi:io/poll transitive dep)
 # under `wit/core/deps/` as symlinks into the wit-deps output at
-# `wit/deps/`. This lets `wasm-tools component wit wit/core/` and the
-# `fc-runtime-wasmtime` bindgen invocation resolve the widened world
-# without dragging in the WASI packages (wasi:http, wasi:sockets) that
-# pin older versions and would clash at resolve time.
-wit-deps-link: ## Materialise wit/core/deps/{clocks,random,io} symlinks
+# `wit/deps/`, plus the FortuneCookie sibling packages the verifier
+# world also imports (`fortunecookie:evidence`,
+# `fortunecookie:authorization`). This lets
+# `wasm-tools component wit wit/core/` and the `fc-runtime-wasmtime`
+# bindgen invocation resolve the widened world without dragging in the
+# WASI packages (`wasi:http`, `wasi:sockets`) that pin older versions
+# and would clash at resolve time.
+wit-deps-link: ## Materialise wit/core/deps/{clocks,random,io,evidence,authorization} symlinks
 	@mkdir -p wit/core/deps
-	@ln -sfn ../../deps/clocks wit/core/deps/clocks
-	@ln -sfn ../../deps/random wit/core/deps/random
-	@ln -sfn ../../deps/io     wit/core/deps/io
+	@ln -sfn ../../deps/clocks     wit/core/deps/clocks
+	@ln -sfn ../../deps/random     wit/core/deps/random
+	@ln -sfn ../../deps/io         wit/core/deps/io
+	@ln -sfn ../../evidence        wit/core/deps/evidence
+	@ln -sfn ../../authorization   wit/core/deps/authorization

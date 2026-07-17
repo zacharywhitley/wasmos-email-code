@@ -18,8 +18,39 @@ package fortunecookie:authorization@0.1.0;
 /// provenance only when the requested grant is admitted and
 /// materialised as `grants.effective-grant`.
 interface authorizer {
-    use fortunecookie:core/types@0.1.0.{explanation, posix-time};
-    use grants.{interface-id, constraint};
+    // Note: this interface deliberately does NOT `use fortunecookie:core/types`
+    // — that would create a `fortunecookie:core` package cycle, because the
+    // FC-0004 verifier world declared in `fortunecookie:core` imports the
+    // sibling `grants` interface in this package. `explanation`,
+    // `explanation-detail`, and `severity` are inlined below to match the
+    // FC-0004 § Types shape byte-for-byte; `posix-time` is reused from
+    // `grants` (which has the same inlined declaration) to keep the
+    // package internally consistent without a duplicate. When the shared
+    // FC-0004 vocabulary is factored out into a `fortunecookie:types`
+    // package that both `core` and this package can import without a cycle,
+    // a future revision may switch back to
+    // `use fortunecookie:core/types.{explanation, posix-time}`. Mirrors the
+    // precedent set by `fortunecookie:broker/attenuation-broker`.
+    use grants.{interface-id, constraint, posix-time};
+
+    /// Human-readable rationale for a decision, mirroring
+    /// `fortunecookie:core/types.explanation` byte-for-byte.
+    record explanation {
+        summary: string,
+        details: list<explanation-detail>,
+    }
+
+    record explanation-detail {
+        component: string,
+        severity:  severity,
+        message:   string,
+    }
+
+    enum severity {
+        info,
+        warning,
+        error,
+    }
 
     /// A grant description emitted by a component's `authorize` output.
     /// Names the desired interface, resource, operations, and
