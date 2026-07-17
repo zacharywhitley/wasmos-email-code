@@ -124,12 +124,29 @@ interface fs {
         descriptor-limit-reached(u32),
         io(string),
     }
+    record effective-grant {
+        interface-namespace: string,
+        interface-package:   string,
+        interface-name:      string,
+        interface-version:   string,
+        resource-name:       option<string>,
+        operations:          list<string>,
+        root:                string,
+        follow-symlinks:     bool,
+        max-open-descriptors: option<u32>,
+        expires-at:          option<s64>,
+    }
     resource restricted-directory {
         read-file: func(rel-path: string) -> result<list<u8>, fs-error>;
         stat: func(rel-path: string) -> result<fs-metadata, fs-error>;
         %list: func(rel-path: string) -> result<list<string>, fs-error>;
+        write-file: func(rel-path: string, bytes: list<u8>) -> result<_, fs-error>;
+        create-file: func(rel-path: string) -> result<_, fs-error>;
+        remove: func(rel-path: string) -> result<_, fs-error>;
     }
     open-primary: func() -> restricted-directory;
+    grant-directory: func(grant: effective-grant, now: s64)
+        -> result<restricted-directory, fs-error>;
 }
 
 world broker-fs-guest {
@@ -299,6 +316,463 @@ fn stat_guest(rel_path: &str) -> Vec<u8> {
         i32.const 0
         br $done)
       i32.const 136
+      i32.load8_u
+      i32.const 1
+      i32.add)
+    local.set $result
+    local.get $handle
+    call $drop-dir
+    local.get $result)
+)
+"#
+    );
+    wrap_guest_module(&module)
+}
+
+/// Encode `bytes` as a WAT string literal (`\XX` per byte). The
+/// per-byte hex-escape form is safe for arbitrary binary data — every
+/// byte round-trips regardless of whether it is a printable ASCII
+/// character, which matters when the data is a laid-out canonical-ABI
+/// record rather than a UTF-8 string.
+fn wat_data_bytes(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 4);
+    for &b in bytes {
+        s.push_str(&format!("\\{:02x}", b));
+    }
+    s
+}
+
+/// A guest-authored view of `fc_broker::EffectiveGrant` used by the
+/// grant-directory tests. Splits the WIT `effective-grant` record's
+/// four `interface-*` string fields, its `option<string>`
+/// resource-name, and the FC-0011 constraints (root, follow-symlinks,
+/// max-open-descriptors) into a flat struct the WAT builder can
+/// consume.
+struct WitGrant<'a> {
+    interface_namespace: &'a str,
+    interface_package: &'a str,
+    interface_name: &'a str,
+    interface_version: &'a str,
+    resource_name: Option<&'a str>,
+    operations: Vec<&'a str>,
+    root: String,
+    follow_symlinks: bool,
+    max_open_descriptors: Option<u32>,
+    expires_at: Option<i64>,
+}
+
+/// A well-formed grant matching the wasi:filesystem/types@0.2.3 shape,
+/// with the tempdir path as root and the given ops. Used as a base for
+/// the grant-directory tests; individual tests mutate one field to
+/// probe a specific failure mode.
+fn ok_wit_grant<'a>(root: &Path, ops: Vec<&'a str>) -> WitGrant<'a> {
+    WitGrant {
+        interface_namespace: "wasi",
+        interface_package: "filesystem",
+        interface_name: "types",
+        interface_version: "0.2.3",
+        resource_name: Some("descriptor"),
+        operations: ops,
+        root: root.to_string_lossy().into_owned(),
+        follow_symlinks: false,
+        max_open_descriptors: None,
+        expires_at: None,
+    }
+}
+
+/// Absolute address of the params record for `grant-directory`. The
+/// canonical ABI passes the (grant, now) tuple by pointer when its
+/// flat form exceeds `MAX_FLAT_PARAMS = 16`; here we pre-place the
+/// entire laid-out record at a fixed address so the WAT can just pass
+/// `i32.const PARAMS_BASE` as the params pointer.
+const PARAMS_BASE: u32 = 256;
+
+/// Encode the `(grant, now)` params tuple as a byte buffer starting at
+/// `PARAMS_BASE`.
+///
+/// Layout (all little-endian):
+///
+/// - `0..8`   interface-namespace: (ptr, len)
+/// - `8..16`  interface-package: (ptr, len)
+/// - `16..24` interface-name: (ptr, len)
+/// - `24..32` interface-version: (ptr, len)
+/// - `32..44` resource-name: option<string> (disc, pad, ptr, len)
+/// - `44..52` operations: list<string> (ptr-to-tuple-array, len)
+/// - `52..60` root: (ptr, len)
+/// - `60`     follow-symlinks: bool
+/// - `61..64` padding
+/// - `64..72` max-open-descriptors: option<u32> (disc, pad, value)
+/// - `72..88` expires-at: option<s64> (disc, pad, value with 8-byte align)
+/// - `88..96` now: s64
+/// - `96..`   bump area (string bytes + list<string> tuple array),
+///            aligned to 4 for the tuple entries
+fn encode_grant_params_bytes(g: &WitGrant<'_>, now: i64) -> Vec<u8> {
+    let extra_base = PARAMS_BASE + 96;
+    let mut extra: Vec<u8> = Vec::new();
+
+    fn place(s: &str, extra: &mut Vec<u8>, extra_base: u32) -> (u32, u32) {
+        let ptr = extra_base + extra.len() as u32;
+        extra.extend_from_slice(s.as_bytes());
+        (ptr, s.len() as u32)
+    }
+
+    let ns = place(g.interface_namespace, &mut extra, extra_base);
+    let pkg = place(g.interface_package, &mut extra, extra_base);
+    let name = place(g.interface_name, &mut extra, extra_base);
+    let version = place(g.interface_version, &mut extra, extra_base);
+    let resource_placement = g.resource_name.map(|s| place(s, &mut extra, extra_base));
+    let op_placements: Vec<(u32, u32)> = g
+        .operations
+        .iter()
+        .map(|op| place(op, &mut extra, extra_base))
+        .collect();
+    let root = place(&g.root, &mut extra, extra_base);
+
+    // Pad to 4 for the tuple-array alignment.
+    while extra.len() % 4 != 0 {
+        extra.push(0);
+    }
+    let tuple_start = extra_base + extra.len() as u32;
+    for (ptr, len) in &op_placements {
+        extra.extend_from_slice(&ptr.to_le_bytes());
+        extra.extend_from_slice(&len.to_le_bytes());
+    }
+
+    let mut record = vec![0u8; 96];
+    record[0..4].copy_from_slice(&ns.0.to_le_bytes());
+    record[4..8].copy_from_slice(&ns.1.to_le_bytes());
+    record[8..12].copy_from_slice(&pkg.0.to_le_bytes());
+    record[12..16].copy_from_slice(&pkg.1.to_le_bytes());
+    record[16..20].copy_from_slice(&name.0.to_le_bytes());
+    record[20..24].copy_from_slice(&name.1.to_le_bytes());
+    record[24..28].copy_from_slice(&version.0.to_le_bytes());
+    record[28..32].copy_from_slice(&version.1.to_le_bytes());
+    match resource_placement {
+        Some((ptr, len)) => {
+            record[32] = 1;
+            record[36..40].copy_from_slice(&ptr.to_le_bytes());
+            record[40..44].copy_from_slice(&len.to_le_bytes());
+        }
+        None => {
+            record[32] = 0;
+        }
+    }
+    record[44..48].copy_from_slice(&tuple_start.to_le_bytes());
+    record[48..52].copy_from_slice(&(g.operations.len() as u32).to_le_bytes());
+    record[52..56].copy_from_slice(&root.0.to_le_bytes());
+    record[56..60].copy_from_slice(&root.1.to_le_bytes());
+    record[60] = u8::from(g.follow_symlinks);
+    match g.max_open_descriptors {
+        Some(cap) => {
+            record[64] = 1;
+            record[68..72].copy_from_slice(&cap.to_le_bytes());
+        }
+        None => {
+            record[64] = 0;
+        }
+    }
+    match g.expires_at {
+        Some(t) => {
+            record[72] = 1;
+            record[80..88].copy_from_slice(&t.to_le_bytes());
+        }
+        None => {
+            record[72] = 0;
+        }
+    }
+    record[88..96].copy_from_slice(&now.to_le_bytes());
+
+    let mut all = record;
+    all.extend_from_slice(&extra);
+    all
+}
+
+/// Build a guest that calls `grant-directory(grant, now)` and returns
+/// the encoded outcome without touching the returned handle for any
+/// I/O. On success the handle is dropped and `0` is returned; on
+/// error the fs-error variant discriminant `+1` is returned per the
+/// module-level return convention.
+fn grant_directory_only_guest(g: &WitGrant<'_>, now: i64) -> Vec<u8> {
+    let params_bytes = encode_grant_params_bytes(g, now);
+    let params_wat = wat_data_bytes(&params_bytes);
+    let module = format!(
+        r#"
+(module
+  (import "fortunecookie:broker-fs/fs@0.1.0" "[resource-drop]restricted-directory"
+    (func $drop-dir (param i32)))
+  (import "fortunecookie:broker-fs/fs@0.1.0" "grant-directory"
+    (func $grant-directory (param i32 i32)))
+  (memory (export "memory") 2)
+  (data (i32.const {params_base}) "{params_wat}")
+  (global $bump (mut i32) (i32.const 8192))
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    global.get $bump
+    local.set $ret
+    global.get $bump
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "run") (result i32)
+    ;; grant-directory(params_ptr={params_base}, ret_ptr=128)
+    i32.const {params_base}
+    i32.const 128
+    call $grant-directory
+    ;; disc at [128]. Ok -> drop handle, return 0. Err -> variant disc + 1.
+    (block $err
+      (br_if $err (i32.load8_u (i32.const 128)))
+      i32.const 132
+      i32.load
+      call $drop-dir
+      i32.const 0
+      return)
+    i32.const 132
+    i32.load8_u
+    i32.const 1
+    i32.add)
+)
+"#,
+        params_base = PARAMS_BASE,
+    );
+    wrap_guest_module(&module)
+}
+
+/// Build a guest that calls `grant-directory` and, on success, invokes
+/// `read-file(rel_path)` on the returned handle. Encodes the outer
+/// error (if any) via the standard return convention; if the outer
+/// call succeeds, the encoded value comes from the inner `read-file`
+/// outcome.
+fn grant_directory_then_read_file_guest(g: &WitGrant<'_>, now: i64, rel_path: &str) -> Vec<u8> {
+    let path_len = rel_path.len();
+    let path_bytes = wat_bytes(rel_path);
+    let params_bytes = encode_grant_params_bytes(g, now);
+    let params_wat = wat_data_bytes(&params_bytes);
+    let module = format!(
+        r#"
+(module
+  (import "fortunecookie:broker-fs/fs@0.1.0" "[resource-drop]restricted-directory"
+    (func $drop-dir (param i32)))
+  (import "fortunecookie:broker-fs/fs@0.1.0" "grant-directory"
+    (func $grant-directory (param i32 i32)))
+  (import "fortunecookie:broker-fs/fs@0.1.0" "[method]restricted-directory.read-file"
+    (func $read-file (param i32 i32 i32 i32)))
+  (memory (export "memory") 2)
+  (data (i32.const 200) "{path_bytes}")
+  (data (i32.const {params_base}) "{params_wat}")
+  (global $bump (mut i32) (i32.const 8192))
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    global.get $bump
+    local.set $ret
+    global.get $bump
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "run") (result i32)
+    (local $handle i32)
+    (local $encoded i32)
+    ;; grant-directory
+    i32.const {params_base}
+    i32.const 128
+    call $grant-directory
+    (block $encoded_done (result i32)
+      (block $outer_err
+        (br_if $outer_err (i32.load8_u (i32.const 128)))
+        ;; outer OK: read handle, call read-file
+        i32.const 132
+        i32.load
+        local.set $handle
+        local.get $handle
+        i32.const 200
+        i32.const {path_len}
+        i32.const 128
+        call $read-file
+        (block $inner_err
+          (br_if $inner_err (i32.load8_u (i32.const 128)))
+          i32.const 0
+          local.set $encoded
+          local.get $handle
+          call $drop-dir
+          local.get $encoded
+          br $encoded_done)
+        i32.const 132
+        i32.load8_u
+        i32.const 1
+        i32.add
+        local.set $encoded
+        local.get $handle
+        call $drop-dir
+        local.get $encoded
+        br $encoded_done)
+      ;; outer err (no handle to drop)
+      i32.const 132
+      i32.load8_u
+      i32.const 1
+      i32.add))
+)
+"#,
+        params_base = PARAMS_BASE,
+    );
+    wrap_guest_module(&module)
+}
+
+/// Build a guest that calls `open-primary` and then `write-file(rel-path, bytes)`.
+fn write_file_via_open_primary_guest(rel_path: &str, payload: &[u8]) -> Vec<u8> {
+    let path_len = rel_path.len();
+    let path_bytes = wat_bytes(rel_path);
+    let payload_len = payload.len();
+    let payload_wat = wat_data_bytes(payload);
+    let module = format!(
+        r#"
+(module
+  (import "fortunecookie:broker-fs/fs@0.1.0" "[resource-drop]restricted-directory"
+    (func $drop-dir (param i32)))
+  (import "fortunecookie:broker-fs/fs@0.1.0" "open-primary"
+    (func $open-primary (result i32)))
+  (import "fortunecookie:broker-fs/fs@0.1.0" "[method]restricted-directory.write-file"
+    (func $write-file (param i32 i32 i32 i32 i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 200) "{path_bytes}")
+  (data (i32.const 300) "{payload_wat}")
+  (global $bump (mut i32) (i32.const 1024))
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    global.get $bump
+    local.set $ret
+    global.get $bump
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "run") (result i32)
+    (local $handle i32)
+    (local $result i32)
+    call $open-primary
+    local.set $handle
+    ;; write-file(handle, path_ptr=200, path_len, bytes_ptr=300, bytes_len, ret_ptr=128)
+    local.get $handle
+    i32.const 200
+    i32.const {path_len}
+    i32.const 300
+    i32.const {payload_len}
+    i32.const 128
+    call $write-file
+    (block $done (result i32)
+      (block $err
+        (br_if $err (i32.load8_u (i32.const 128)))
+        i32.const 0
+        br $done)
+      i32.const 132
+      i32.load8_u
+      i32.const 1
+      i32.add)
+    local.set $result
+    local.get $handle
+    call $drop-dir
+    local.get $result)
+)
+"#
+    );
+    wrap_guest_module(&module)
+}
+
+/// Build a guest that calls `open-primary` and then `create-file(rel-path)`.
+fn create_file_via_open_primary_guest(rel_path: &str) -> Vec<u8> {
+    let path_len = rel_path.len();
+    let path_bytes = wat_bytes(rel_path);
+    let module = format!(
+        r#"
+(module
+  (import "fortunecookie:broker-fs/fs@0.1.0" "[resource-drop]restricted-directory"
+    (func $drop-dir (param i32)))
+  (import "fortunecookie:broker-fs/fs@0.1.0" "open-primary"
+    (func $open-primary (result i32)))
+  (import "fortunecookie:broker-fs/fs@0.1.0" "[method]restricted-directory.create-file"
+    (func $create-file (param i32 i32 i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 200) "{path_bytes}")
+  (global $bump (mut i32) (i32.const 1024))
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    global.get $bump
+    local.set $ret
+    global.get $bump
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "run") (result i32)
+    (local $handle i32)
+    (local $result i32)
+    call $open-primary
+    local.set $handle
+    local.get $handle
+    i32.const 200
+    i32.const {path_len}
+    i32.const 128
+    call $create-file
+    (block $done (result i32)
+      (block $err
+        (br_if $err (i32.load8_u (i32.const 128)))
+        i32.const 0
+        br $done)
+      i32.const 132
+      i32.load8_u
+      i32.const 1
+      i32.add)
+    local.set $result
+    local.get $handle
+    call $drop-dir
+    local.get $result)
+)
+"#
+    );
+    wrap_guest_module(&module)
+}
+
+/// Build a guest that calls `open-primary` and then `remove(rel-path)`.
+fn remove_via_open_primary_guest(rel_path: &str) -> Vec<u8> {
+    let path_len = rel_path.len();
+    let path_bytes = wat_bytes(rel_path);
+    let module = format!(
+        r#"
+(module
+  (import "fortunecookie:broker-fs/fs@0.1.0" "[resource-drop]restricted-directory"
+    (func $drop-dir (param i32)))
+  (import "fortunecookie:broker-fs/fs@0.1.0" "open-primary"
+    (func $open-primary (result i32)))
+  (import "fortunecookie:broker-fs/fs@0.1.0" "[method]restricted-directory.remove"
+    (func $remove (param i32 i32 i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 200) "{path_bytes}")
+  (global $bump (mut i32) (i32.const 1024))
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    global.get $bump
+    local.set $ret
+    global.get $bump
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "run") (result i32)
+    (local $handle i32)
+    (local $result i32)
+    call $open-primary
+    local.set $handle
+    local.get $handle
+    i32.const 200
+    i32.const {path_len}
+    i32.const 128
+    call $remove
+    (block $done (result i32)
+      (block $err
+        (br_if $err (i32.load8_u (i32.const 128)))
+        i32.const 0
+        br $done)
+      i32.const 132
       i32.load8_u
       i32.const 1
       i32.add)
@@ -680,6 +1154,191 @@ fn host_is_send() {
     fn assert_send<T: Send>() {}
     assert_send::<FilesystemBrokerHost>();
     assert_send::<super::RestrictedDirectoryResource>();
+}
+
+// -------------------------------------------------------------------------
+// grant-directory tests.
+//
+// These build a WIT `effective-grant` record inside the guest's linear
+// memory and pass it through `grant-directory`, exercising the
+// guest-supplied materialisation path. The tests deliberately avoid
+// pre-seeding a template via `FilesystemBrokerHost::insert` — the
+// grant they exercise comes entirely from the guest.
+// -------------------------------------------------------------------------
+
+#[test]
+fn guest_calls_grant_directory_and_reads_file() {
+    // No pre-populated grants — the guest constructs an effective-grant
+    // with root=tempdir + Read op via grant-directory, then reads
+    // "hello.txt" through the returned handle.
+    let dir = make_dir();
+    std::fs::write(dir.path().join("hello.txt"), b"guest-authored").unwrap();
+    let wit_grant = ok_wit_grant(dir.path(), vec!["read"]);
+
+    let host = FilesystemBrokerHost::new();
+    assert_eq!(host.template_count(), 0);
+
+    let bytes = grant_directory_then_read_file_guest(&wit_grant, 0, "hello.txt");
+    let ret = run_guest(&bytes, host);
+    assert_eq!(ret, 0, "grant-directory + read-file should both succeed");
+}
+
+#[test]
+fn grant_directory_wrong_interface_returns_error() {
+    // interface = wasi:http/types@0.2.3 — materialise fails
+    // WrongInterface, which fs_error_to_wit folds into fs-error::io.
+    // The io variant is disc 4 -> guest returns 5.
+    let dir = make_dir();
+    let mut wit_grant = ok_wit_grant(dir.path(), vec!["read"]);
+    wit_grant.interface_package = "http";
+
+    let bytes = grant_directory_only_guest(&wit_grant, 0);
+    let ret = run_guest(&bytes, FilesystemBrokerHost::new());
+    assert_eq!(ret, 5, "wrong-interface must surface as fs-error::io (disc 4)");
+}
+
+#[test]
+fn grant_directory_missing_root_constraint_returns_error() {
+    // root = empty string. materialise calls canonicalize("") which
+    // returns NotFound, then maps to FsBrokerError::PathEscape and
+    // through fs_error_to_wit to fs-error::path-escape (disc 1) -> 2.
+    let dir = make_dir();
+    let mut wit_grant = ok_wit_grant(dir.path(), vec!["read"]);
+    wit_grant.root = String::new();
+
+    let bytes = grant_directory_only_guest(&wit_grant, 0);
+    let ret = run_guest(&bytes, FilesystemBrokerHost::new());
+    assert_eq!(
+        ret, 2,
+        "empty root canonicalizes to NotFound -> PathEscape (disc 1)"
+    );
+}
+
+#[test]
+fn grant_directory_expired() {
+    // expires_at < now -> FsBrokerError::Expired, folded to fs-error::io (5).
+    let dir = make_dir();
+    let mut wit_grant = ok_wit_grant(dir.path(), vec!["read"]);
+    wit_grant.expires_at = Some(100);
+
+    let bytes = grant_directory_only_guest(&wit_grant, 200);
+    let ret = run_guest(&bytes, FilesystemBrokerHost::new());
+    assert_eq!(ret, 5, "expired grant folds to fs-error::io (disc 4)");
+}
+
+#[test]
+fn grant_directory_read_via_returned_handle_authorised() {
+    // Positive test: a grant with only `read` in operations lets the
+    // returned handle serve read-file for a file that exists in the
+    // grant's root. Verifies the returned handle carries the caller's
+    // authorised op set intact.
+    let dir = make_dir();
+    std::fs::write(dir.path().join("payload.txt"), b"gd-authorised").unwrap();
+    let wit_grant = ok_wit_grant(dir.path(), vec!["read"]);
+
+    let bytes = grant_directory_then_read_file_guest(&wit_grant, 0, "payload.txt");
+    let ret = run_guest(&bytes, FilesystemBrokerHost::new());
+    assert_eq!(ret, 0, "grant-directory-issued handle must accept read");
+}
+
+// -------------------------------------------------------------------------
+// Mutation-op tests (write-file / create-file / remove via open-primary).
+// -------------------------------------------------------------------------
+
+#[test]
+fn guest_writes_file_ok() {
+    // Grant with write op; guest writes a payload to a new file and
+    // the host verifies the on-disk contents.
+    let dir = make_dir();
+    let (rd, grant) = make_dir_and_grant(dir.path(), &["write"], None);
+    let mut host = FilesystemBrokerHost::new();
+    host.insert(rd, grant).unwrap();
+
+    let bytes = write_file_via_open_primary_guest("out.txt", b"broker-payload");
+    let ret = run_guest(&bytes, host);
+    assert_eq!(ret, 0, "write-file with write op should succeed");
+
+    let written = std::fs::read(
+        std::fs::canonicalize(dir.path()).unwrap().join("out.txt"),
+    )
+    .expect("guest-written file must exist");
+    assert_eq!(written, b"broker-payload");
+}
+
+#[test]
+fn guest_write_unauthorised() {
+    // Grant with read only; guest attempts write-file. Must see
+    // fs-error::not-authorised (disc 0) -> 1.
+    let dir = make_dir();
+    let (rd, grant) = make_dir_and_grant(dir.path(), &["read"], None);
+    let mut host = FilesystemBrokerHost::new();
+    host.insert(rd, grant).unwrap();
+
+    let bytes = write_file_via_open_primary_guest("out.txt", b"nope");
+    let ret = run_guest(&bytes, host);
+    assert_eq!(ret, 1, "read-only grant must reject write-file");
+    // And the file must NOT exist.
+    assert!(!std::fs::canonicalize(dir.path())
+        .unwrap()
+        .join("out.txt")
+        .exists());
+}
+
+#[test]
+fn guest_creates_file_ok() {
+    // Grant with create op; guest calls create-file. Host asserts the
+    // file exists on disk afterwards.
+    let dir = make_dir();
+    let (rd, grant) = make_dir_and_grant(dir.path(), &["create"], None);
+    let mut host = FilesystemBrokerHost::new();
+    host.insert(rd, grant).unwrap();
+
+    let bytes = create_file_via_open_primary_guest("fresh.txt");
+    let ret = run_guest(&bytes, host);
+    assert_eq!(ret, 0, "create-file with create op should succeed");
+
+    assert!(std::fs::canonicalize(dir.path())
+        .unwrap()
+        .join("fresh.txt")
+        .exists());
+}
+
+#[test]
+fn guest_removes_file_ok() {
+    // Grant with remove op; pre-populate the file, guest removes it.
+    let dir = make_dir();
+    std::fs::write(dir.path().join("gone.txt"), b"x").unwrap();
+    let (rd, grant) = make_dir_and_grant(dir.path(), &["remove"], None);
+    let mut host = FilesystemBrokerHost::new();
+    host.insert(rd, grant).unwrap();
+
+    let bytes = remove_via_open_primary_guest("gone.txt");
+    let ret = run_guest(&bytes, host);
+    assert_eq!(ret, 0, "remove with remove op should succeed");
+
+    assert!(!std::fs::canonicalize(dir.path())
+        .unwrap()
+        .join("gone.txt")
+        .exists());
+}
+
+#[test]
+fn guest_remove_unauthorised() {
+    // Grant with read only; guest tries to remove. Not authorised (1).
+    let dir = make_dir();
+    std::fs::write(dir.path().join("gone.txt"), b"x").unwrap();
+    let (rd, grant) = make_dir_and_grant(dir.path(), &["read"], None);
+    let mut host = FilesystemBrokerHost::new();
+    host.insert(rd, grant).unwrap();
+
+    let bytes = remove_via_open_primary_guest("gone.txt");
+    let ret = run_guest(&bytes, host);
+    assert_eq!(ret, 1, "read-only grant must reject remove");
+    // File still present.
+    assert!(std::fs::canonicalize(dir.path())
+        .unwrap()
+        .join("gone.txt")
+        .exists());
 }
 
 // Suppress unused-warning: keep the BTreeMap import for future config

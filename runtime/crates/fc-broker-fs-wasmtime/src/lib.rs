@@ -56,8 +56,13 @@
 use std::fmt;
 use std::path::Path;
 
-use fc_broker::EffectiveGrant;
-use fc_broker_fs::{FsBrokerError, RestrictedDirectory};
+use fc_broker::{
+    Constraint, EffectiveGrant, GrantProvenance, InterfaceId, COOKIE_ID_LEN,
+};
+use fc_broker_fs::{
+    FsBrokerError, RestrictedDirectory, CONSTRAINT_FOLLOW_SYMLINKS,
+    CONSTRAINT_MAX_OPEN_DESCRIPTORS, CONSTRAINT_ROOT,
+};
 use thiserror::Error;
 use wasmtime::component::{HasData, Linker, Resource, ResourceTable};
 
@@ -361,6 +366,68 @@ fn fs_error_to_wit(err: FsBrokerError) -> wit_fs::FsError {
     }
 }
 
+/// Translate the guest-authored WIT `effective-grant` record into a
+/// host-side [`EffectiveGrant`] the pure-Rust broker can materialise.
+///
+/// The four `interface-*` fields are joined into an [`InterfaceId`] —
+/// the WIT record splits the canonical `<ns>:<pkg>/<iface>@<ver>` form
+/// into four typed strings so the guest doesn't need to parse the
+/// canonical rendering itself. `follow-symlinks` and
+/// `max-open-descriptors` become the standard FC-0011 constraint keys
+/// (`follow-symlinks`, `max-open-descriptors`) so
+/// [`RestrictedDirectory::materialise`] picks them up unchanged; other
+/// FC-0011 constraint keys are not surfaced through this shim (and are
+/// added when the FC-0012 grant-handle plumbing lands).
+///
+/// The stamped [`GrantProvenance`] is a deliberate placeholder — see
+/// the WIT `effective-grant` doc comment. It is stable across calls so
+/// tests can assert on it if desired, but callers MUST NOT treat it as
+/// evidence of a real cookie-authorized grant.
+fn effective_grant_from_wit(wit: wit_fs::EffectiveGrant) -> EffectiveGrant {
+    let mut constraints = Vec::with_capacity(3);
+    constraints.push(Constraint::StringValue(CONSTRAINT_ROOT.into(), wit.root));
+    constraints.push(Constraint::BooleanValue(
+        CONSTRAINT_FOLLOW_SYMLINKS.into(),
+        wit.follow_symlinks,
+    ));
+    if let Some(cap) = wit.max_open_descriptors {
+        constraints.push(Constraint::IntegerValue(
+            CONSTRAINT_MAX_OPEN_DESCRIPTORS.into(),
+            i64::from(cap),
+        ));
+    }
+    EffectiveGrant {
+        interface: InterfaceId::new(
+            wit.interface_namespace,
+            wit.interface_package,
+            wit.interface_name,
+            wit.interface_version,
+        ),
+        resource: wit.resource_name,
+        operations: wit.operations,
+        constraints,
+        expires_at: wit.expires_at,
+        provenance: placeholder_provenance(),
+    }
+}
+
+/// Placeholder [`GrantProvenance`] stamped by [`effective_grant_from_wit`].
+///
+/// The WIT `effective-grant` record does not carry provenance because
+/// the guest cannot forge it — FC-0010 requires provenance to be
+/// host-stamped and unforgeable. A guest-supplied grant record cannot
+/// prove its lineage, so the host attaches a zeroed placeholder and
+/// documents that this path is a materialisation convenience, not a
+/// substitute for the real FC-0012 grant-handle plumbing.
+fn placeholder_provenance() -> GrantProvenance {
+    GrantProvenance {
+        cookie_id: [0u8; COOKIE_ID_LEN],
+        signers: Vec::new(),
+        delegation_chain: None,
+        issued_at: 0,
+    }
+}
+
 fn metadata_to_wit(meta: std::fs::Metadata) -> wit_fs::FsMetadata {
     let file_type = meta.file_type();
     wit_fs::FsMetadata {
@@ -397,6 +464,27 @@ impl wit_fs::Host for &mut FilesystemBrokerHost {
             .push(resource)
             .map_err(|e| wasmtime::Error::msg(format!("resource table push failed: {e}")))?;
         Ok(handle)
+    }
+
+    fn grant_directory(
+        &mut self,
+        grant: wit_fs::EffectiveGrant,
+        now: i64,
+    ) -> wasmtime::Result<Result<Resource<RestrictedDirectoryResource>, wit_fs::FsError>> {
+        let grant = effective_grant_from_wit(grant);
+        let dir = match RestrictedDirectory::materialise(&grant, now) {
+            Ok(dir) => dir,
+            Err(e) => return Ok(Err(fs_error_to_wit(e))),
+        };
+        let resource = RestrictedDirectoryResource {
+            inner: dir,
+            grant,
+        };
+        let handle = self
+            .table
+            .push(resource)
+            .map_err(|e| wasmtime::Error::msg(format!("resource table push failed: {e}")))?;
+        Ok(Ok(handle))
     }
 }
 
@@ -443,6 +531,38 @@ impl wit_fs::HostRestrictedDirectory for &mut FilesystemBrokerHost {
             }
             Err(e) => Ok(Err(fs_error_to_wit(e))),
         }
+    }
+
+    fn write_file(
+        &mut self,
+        this: Resource<RestrictedDirectoryResource>,
+        rel_path: String,
+        bytes: Vec<u8>,
+    ) -> wasmtime::Result<Result<(), wit_fs::FsError>> {
+        let dir = &self.table.get(&this)?.inner;
+        Ok(dir
+            .write_file(Path::new(&rel_path), &bytes)
+            .map_err(fs_error_to_wit))
+    }
+
+    fn create_file(
+        &mut self,
+        this: Resource<RestrictedDirectoryResource>,
+        rel_path: String,
+    ) -> wasmtime::Result<Result<(), wit_fs::FsError>> {
+        let dir = &self.table.get(&this)?.inner;
+        Ok(dir
+            .create_file(Path::new(&rel_path))
+            .map_err(fs_error_to_wit))
+    }
+
+    fn remove(
+        &mut self,
+        this: Resource<RestrictedDirectoryResource>,
+        rel_path: String,
+    ) -> wasmtime::Result<Result<(), wit_fs::FsError>> {
+        let dir = &self.table.get(&this)?.inner;
+        Ok(dir.remove(Path::new(&rel_path)).map_err(fs_error_to_wit))
     }
 
     fn drop(&mut self, this: Resource<RestrictedDirectoryResource>) -> wasmtime::Result<()> {

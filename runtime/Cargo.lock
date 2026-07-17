@@ -1096,6 +1096,9 @@ dependencies = [
  "fc-signer-software",
  "sha2",
  "thiserror 1.0.69",
+ "wat",
+ "wit-component",
+ "wit-parser",
 ]
 
 [[package]]

@@ -10,6 +10,11 @@
 //!
 //! ## What this crate does
 //!
+//! The bindgen macro consumes the canonical FC-0004 WIT slice from
+//! the workspace `wit/core/` package (`fortunecookie:core@0.1.0`).
+//! There is no crate-local copy — every runtime, guest, and tool
+//! reads the same normative source.
+//!
 //! [`WasmtimeExecutor::execute`] takes an [`fc_verify::Verification`]
 //! (envelope framed, signature table parsed, manifest canonically
 //! parsed, graph built, components resolved — FC-0005 Phases 1..5
@@ -65,7 +70,8 @@ use wasmtime::component::{Component, Linker, Resource, ResourceTable};
 use wasmtime::{Engine, Store};
 
 // ---------------------------------------------------------------------------
-// Generated bindings — the FC-0004 verifier world sourced from ./wit.
+// Generated bindings — the FC-0004 verifier world sourced from the
+// workspace-canonical `wit/core/` (`fortunecookie:core@0.1.0`).
 // ---------------------------------------------------------------------------
 
 // The wasmtime::component::bindgen! macro expands into a tree of pub
@@ -78,9 +84,14 @@ mod generated {
     // The `with:` mapping points the resource `ctx` at our host-side
     // [`super::Ctx`] type. Wrapped in a submodule so [`super`] resolves
     // to the crate root where [`super::Ctx`] lives.
+    //
+    // The `path` argument is resolved by bindgen relative to
+    // `CARGO_MANIFEST_DIR` (i.e. this crate's directory). Reaching up
+    // three levels lands at the repository root, so `wit/core` is the
+    // canonical FC-0004 slice under `fortunecookie:core@0.1.0`.
     wasmtime::component::bindgen!({
         world: "verifier",
-        path: "wit",
+        path: "../../../wit/core",
         with: {
             // The bindgen `with` walker (see
             // `wasmtime_wit_bindgen::lookup_keys`) renders resource keys

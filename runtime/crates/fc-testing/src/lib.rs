@@ -86,6 +86,24 @@ pub enum TestingError {
     /// `build()` in a way that violates FC-0003's constraints.
     #[error("manifest encoding: {0}")]
     Manifest(#[from] fc_manifest::ManifestError),
+
+    /// A WAT source handed to [`WasmFixture::from_wat_and_wit`] failed
+    /// to parse into a WebAssembly core module. The wrapped `String` is
+    /// the `Display` of the underlying [`wat::Error`], preserved verbatim
+    /// so tests can assert on it if they want to.
+    #[error("wat: {0}")]
+    Wat(String),
+
+    /// The WIT source or world selection handed to
+    /// [`WasmFixture::from_wat_and_wit`] failed to parse or resolve.
+    #[error("wit: {0}")]
+    Wit(String),
+
+    /// The `wit_component` embed / encode pipeline refused the
+    /// `(core module, WIT world)` pair — most commonly because the core
+    /// module's imports/exports do not match the world's shape.
+    #[error("wit-component: {0}")]
+    WitComponent(String),
 }
 
 /// A deterministic [`fc_issuer::Signer`] for tests.
@@ -678,6 +696,312 @@ impl DelegateChain {
     }
 }
 
+// ─── WebAssembly Component fixture helpers ─────────────────────────────
+
+/// The FC-0004 verifier world WIT text used by
+/// [`WasmFixture::verifier_wat`] and every pre-built verifier fixture.
+///
+/// This constant is a *copy* of the LOCAL WIT tree that lives under
+/// `runtime/crates/fc-runtime-wasmtime/wit/` (`types.wit`, `context.wit`,
+/// `verify.wit`, and `world.wit` — the FC-0004 slice trimmed down to
+/// what the scaffold executor supports). Keeping the copy in-crate is
+/// deliberate: `fc-testing` must not depend on `fc-runtime-wasmtime`
+/// (that would create a `fc-testing → fc-runtime-wasmtime → fc-testing`
+/// cycle via dev-deps) and must stay wasmtime-free so downstream tests
+/// without any wasm-execution need do not pay wasmtime's compile cost.
+///
+/// If `wit/core/` reconciliation lands and the runtime crate stops
+/// carrying a local WIT copy, update this constant to point at whatever
+/// canonical location replaces it. Until then, this string must be kept
+/// structurally in sync with the four `.wit` files above.
+const VERIFIER_WIT: &str = r#"
+package fortunecookie:core@0.1.0;
+
+interface types {
+    type name = string;
+    type attribute-key = string;
+    type component-id = list<u8>;
+    type posix-time = s64;
+
+    variant attribute-value {
+        boolean(bool),
+        integer(s64),
+        %string(string),
+        bytes(list<u8>),
+        list-string(list<string>),
+    }
+    record attribute { key: attribute-key, value: attribute-value }
+    record attributes { entries: list<attribute> }
+    variant decision {
+        allow,
+        deny(deny-reason),
+        abstain,
+        challenge(challenge-request),
+    }
+    record deny-reason { code: string, message: string }
+    record challenge-request {
+        code: string,
+        message: string,
+        params: list<attribute>,
+    }
+    enum severity { info, warning, error }
+}
+
+interface context {
+    use types.{name, attribute-key, attribute-value, attributes, posix-time, component-id, severity};
+    resource ctx {
+        self-name: func() -> name;
+        cookie-id: func() -> component-id;
+        now: func() -> posix-time;
+        get: func(key: attribute-key) -> option<attribute-value>;
+        all: func() -> attributes;
+        config: func(key: string) -> option<attribute-value>;
+        log: func(severity: severity, message: string);
+    }
+}
+
+interface verify {
+    use types.{decision};
+    use context.{ctx};
+    verify: func(c: borrow<ctx>) -> decision;
+}
+
+world verifier {
+    import types;
+    import context;
+    export verify;
+}
+"#;
+
+/// World name selected out of [`VERIFIER_WIT`] by the verifier fixture
+/// helpers. Matches the `world verifier` item at the bottom of that WIT.
+const VERIFIER_WORLD_NAME: &str = "verifier";
+
+/// A prebuilt WebAssembly Component together with its manifest id.
+///
+/// # Why this exists
+///
+/// Every wasm-consuming test in the workspace — in `fc-runtime-wasmtime`,
+/// `fc-broker-fs-wasmtime`, and `examples/wasm-cookie` — currently
+/// re-implements the same ~40-line scaffold:
+///
+/// ```text
+/// WAT string
+///   -> wat::parse_str(...)
+///   -> wit_component::embed_component_metadata(...)
+///   -> wit_component::ComponentEncoder::default().module(...).encode()
+///   -> SHA-256 the encoded bytes for the manifest component id
+/// ```
+///
+/// `WasmFixture` collapses that scaffold to a one-liner. `.bytes` drops
+/// straight into the component bag a manifest declares, `.id` drops
+/// straight into the [`fc_manifest::ComponentDecl::id`] field.
+///
+/// # What this crate does not do
+///
+/// `WasmFixture` is a *fixture-building library*, not a runtime. It does
+/// not execute the component it produces, it does not link
+/// [`wasmtime`](https://docs.rs/wasmtime), and it does not verify FC-0006
+/// COSE signatures. All of those live in downstream crates.
+///
+/// # Determinism
+///
+/// The pre-built fixtures ([`WasmFixture::allow`],
+/// [`WasmFixture::deny_empty`], [`WasmFixture::abstain`], and
+/// [`WasmFixture::trap`]) are byte-deterministic across calls: two builds
+/// of the same fixture return byte-identical `bytes` and identical `id`.
+/// This is the whole reason the helper exists — downstream regression
+/// suites can use exact-equality comparisons over the built bytes.
+/// Determinism holds because `wat`, `wit-parser`, and `wit-component` are
+/// pinned to fixed versions in this crate's Cargo.toml and none of the
+/// three inject timestamps into their output.
+///
+/// # Examples
+///
+/// ```
+/// # fn ok() -> Result<(), fc_testing::TestingError> {
+/// use fc_testing::WasmFixture;
+///
+/// let allow = WasmFixture::allow()?;
+/// assert!(!allow.bytes.is_empty());
+/// assert_eq!(allow.id.len(), 32);
+/// # Ok(()) }
+/// # ok().unwrap();
+/// ```
+#[derive(Debug, Clone)]
+pub struct WasmFixture {
+    /// The encoded WebAssembly Component bytes — the output of
+    /// `wit_component::ComponentEncoder::encode()` on the composed core
+    /// module. Suitable for handing straight to a manifest's embedded
+    /// component bag.
+    pub bytes: Vec<u8>,
+    /// SHA-256 of [`Self::bytes`] — the manifest component id.
+    /// Equivalent to `fc_artifact::component_id(&self.bytes)`.
+    pub id: [u8; 32],
+}
+
+impl WasmFixture {
+    /// Build a fixture from a raw core-module WAT source and a WIT world
+    /// definition.
+    ///
+    /// * `wat_source` — WebAssembly Text for a core module. Must parse
+    ///   under the pinned `wat = "1"` version.
+    /// * `wit_source` — a WIT text containing at least one `world` item.
+    ///   Must parse under `wit-parser = "0.251"`.
+    /// * `world_name` — the world within `wit_source` the encoder should
+    ///   target. Passed verbatim to [`wit_parser::Resolve::select_world`].
+    ///
+    /// Returns [`TestingError::Wat`] if `wat_source` does not parse,
+    /// [`TestingError::Wit`] if `wit_source` does not parse or the named
+    /// world is not present, and [`TestingError::WitComponent`] if the
+    /// embed / encode pipeline rejects the pair (most commonly because
+    /// the core module's imports/exports do not match the world's
+    /// shape).
+    pub fn from_wat_and_wit(
+        wat_source: &str,
+        wit_source: &str,
+        world_name: &str,
+    ) -> Result<Self, TestingError> {
+        // WAT -> core-module bytes.
+        let mut core_bytes =
+            wat::parse_str(wat_source).map_err(|e| TestingError::Wat(e.to_string()))?;
+
+        // WIT text -> a Resolve populated with the caller's package,
+        // then pick the requested world out of it.
+        let mut resolve = wit_parser::Resolve::default();
+        let pkg = resolve
+            .push_str("fixture.wit", wit_source)
+            .map_err(|e| TestingError::Wit(format!("push_str: {e}")))?;
+        let world = resolve
+            .select_world(&[pkg], Some(world_name))
+            .map_err(|e| TestingError::Wit(format!("select_world({world_name}): {e}")))?;
+
+        // Embed the WIT world metadata into the core module, then run
+        // it through the component encoder. `validate(true)` catches
+        // guest/world mismatches early so downstream failures are
+        // localised to fixture construction.
+        wit_component::embed_component_metadata(
+            &mut core_bytes,
+            &resolve,
+            world,
+            wit_component::StringEncoding::UTF8,
+        )
+        .map_err(|e| TestingError::WitComponent(format!("embed: {e}")))?;
+
+        let mut encoder = wit_component::ComponentEncoder::default()
+            .validate(true)
+            .module(&core_bytes)
+            .map_err(|e| TestingError::WitComponent(format!("encoder.module: {e}")))?;
+        let bytes = encoder
+            .encode()
+            .map_err(|e| TestingError::WitComponent(format!("encoder.encode: {e}")))?;
+
+        // Manifest component id = SHA-256 of the encoded bytes. Same
+        // digest `fc_artifact::component_id` computes — we compute it
+        // here directly to avoid dragging `fc_artifact` into this
+        // helper's dependency footprint (it already lands transitively
+        // via the manifest builder above, but the SHA-256 helper is
+        // trivial enough to inline).
+        let mut h = Sha256::new();
+        h.update(&bytes);
+        let id: [u8; 32] = h.finalize().into();
+        Ok(Self { bytes, id })
+    }
+
+    /// Convenience: build a fixture that targets the FC-0004 `verifier`
+    /// world (`types` + `context` imports, `verify` export). The caller
+    /// supplies just the body of the core `verify` function; the wrapper
+    /// composes it into the standard scaffold:
+    ///
+    /// ```text
+    /// (module
+    ///   (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    ///     (func $drop-ctx (param i32)))
+    ///   (memory (export "memory") 1)
+    ///   (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    ///     i32.const 128)
+    ///   (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    ///     <wat_verify_body>)
+    ///   (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32)))
+    /// ```
+    ///
+    /// `<wat_verify_body>` runs as the body of a function typed
+    /// `(param i32) (result i32)` — the parameter is the borrowed `ctx`
+    /// resource handle, the result is a pointer into linear memory
+    /// holding a canonical-ABI-lowered `decision` value.
+    pub fn verifier_wat(wat_verify_body: &str) -> Result<Self, TestingError> {
+        let wat = format!(
+            r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (memory (export "memory") 1)
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 128)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+{wat_verify_body})
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#
+        );
+        Self::from_wat_and_wit(&wat, VERIFIER_WIT, VERIFIER_WORLD_NAME)
+    }
+
+    /// Pre-built verifier fixture whose `verify` export returns
+    /// `Decision::Allow` (variant discriminant `0`).
+    ///
+    /// The core WAT drops the borrowed `ctx` handle (required by the
+    /// canonical ABI), writes the discriminant byte at offset 64 in
+    /// linear memory, and returns that pointer.
+    pub fn allow() -> Result<Self, TestingError> {
+        Self::verifier_wat(
+            "    local.get 0
+    call $drop-ctx
+    (i32.store8 (i32.const 64) (i32.const 0))
+    i32.const 64",
+        )
+    }
+
+    /// Pre-built verifier fixture whose `verify` export returns
+    /// `Decision::Deny` (variant discriminant `1`) with an empty `code`
+    /// and empty `message`.
+    ///
+    /// The two `(pointer, length)` string slots that the canonical ABI
+    /// expects for the `deny-reason` payload are left at their
+    /// zero-initialised default values, which lift to `""` on the host
+    /// side. See `runtime/crates/fc-runtime-wasmtime/src/tests.rs`
+    /// (`deny_component`) for the payload layout in full.
+    pub fn deny_empty() -> Result<Self, TestingError> {
+        Self::verifier_wat(
+            "    local.get 0
+    call $drop-ctx
+    (i32.store8 (i32.const 64) (i32.const 1))
+    i32.const 64",
+        )
+    }
+
+    /// Pre-built verifier fixture whose `verify` export traps
+    /// immediately via `unreachable`. Wasmtime surfaces this as a
+    /// `Trap`; `fc-runtime-wasmtime` in turn wraps it as
+    /// `WasmtimeExecutorError::Trap`.
+    pub fn trap() -> Result<Self, TestingError> {
+        Self::verifier_wat("    unreachable")
+    }
+
+    /// Pre-built verifier fixture whose `verify` export returns
+    /// `Decision::Abstain` (variant discriminant `2`). Like `allow`,
+    /// `abstain` is payload-free — only the discriminant byte is
+    /// written to the return area.
+    pub fn abstain() -> Result<Self, TestingError> {
+        Self::verifier_wat(
+            "    local.get 0
+    call $drop-ctx
+    (i32.store8 (i32.const 64) (i32.const 2))
+    i32.const 64",
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1020,6 +1344,133 @@ mod tests {
             table
                 .verify(&table.entries[0], &aad, &signer.public_key())
                 .unwrap_or_else(|e| panic!("level {i} signature must verify: {e:?}"));
+        }
+    }
+
+    // ── WasmFixture ────────────────────────────────────────────────
+
+    #[test]
+    fn wasm_fixture_allow_produces_deterministic_bytes() {
+        // The defining property of the pre-built fixtures — two builds
+        // of the same fixture must be byte-identical. `wit-component`'s
+        // encoder does not inject timestamps, so this holds down to the
+        // last component byte.
+        let a = WasmFixture::allow().expect("build a");
+        let b = WasmFixture::allow().expect("build b");
+        assert!(!a.bytes.is_empty(), "allow fixture must produce bytes");
+        assert_eq!(a.bytes, b.bytes, "allow fixture bytes must be identical");
+        assert_eq!(a.id, b.id, "allow fixture ids must be identical");
+    }
+
+    #[test]
+    fn wasm_fixture_deny_empty_produces_deterministic_bytes() {
+        let a = WasmFixture::deny_empty().expect("build a");
+        let b = WasmFixture::deny_empty().expect("build b");
+        assert!(!a.bytes.is_empty(), "deny_empty fixture must produce bytes");
+        assert_eq!(a.bytes, b.bytes);
+        assert_eq!(a.id, b.id);
+    }
+
+    #[test]
+    fn wasm_fixture_abstain_produces_deterministic_bytes() {
+        let a = WasmFixture::abstain().expect("build a");
+        let b = WasmFixture::abstain().expect("build b");
+        assert!(!a.bytes.is_empty(), "abstain fixture must produce bytes");
+        assert_eq!(a.bytes, b.bytes);
+        assert_eq!(a.id, b.id);
+    }
+
+    #[test]
+    fn wasm_fixture_trap_produces_deterministic_bytes() {
+        let a = WasmFixture::trap().expect("build a");
+        let b = WasmFixture::trap().expect("build b");
+        assert!(!a.bytes.is_empty(), "trap fixture must produce bytes");
+        assert_eq!(a.bytes, b.bytes);
+        assert_eq!(a.id, b.id);
+    }
+
+    #[test]
+    fn wasm_fixture_id_is_sha256_of_bytes() {
+        // The advertised `id = SHA-256(bytes)` contract. Recomputing the
+        // digest directly must match the value the fixture stashed. This
+        // is what lets downstream tests key a component bag by `.id`
+        // and later recover the component from a `.fc` envelope by
+        // hashing `.bytes` back.
+        let f = WasmFixture::allow().expect("build allow");
+        let mut h = Sha256::new();
+        h.update(&f.bytes);
+        let expected: [u8; 32] = h.finalize().into();
+        assert_eq!(
+            f.id, expected,
+            "WasmFixture::id must equal SHA-256 of WasmFixture::bytes"
+        );
+        // And the same digest fc-artifact computes via its public helper.
+        assert_eq!(f.id, fc_artifact::component_id(&f.bytes));
+    }
+
+    #[test]
+    fn wasm_fixture_from_wat_and_wit_accepts_arbitrary_worlds() {
+        // A tiny WIT world that exports a primitive-returning function.
+        // Nothing FC-0004 about it — the point is to prove
+        // `from_wat_and_wit` is not hard-wired to the verifier world.
+        let wit = r#"
+package example:demo@0.1.0;
+
+world minimal {
+    export run: func() -> u32;
+}
+"#;
+        let wat = r#"
+(module
+  (memory (export "memory") 1)
+  (func (export "run") (result i32)
+    i32.const 42))
+"#;
+        let f = WasmFixture::from_wat_and_wit(wat, wit, "minimal").expect("build");
+        assert!(!f.bytes.is_empty(), "arbitrary-world fixture must produce bytes");
+        // Determinism holds for arbitrary WITs too.
+        let g = WasmFixture::from_wat_and_wit(wat, wit, "minimal").expect("build b");
+        assert_eq!(f.bytes, g.bytes);
+        assert_eq!(f.id, g.id);
+    }
+
+    #[test]
+    fn wasm_fixture_from_wat_and_wit_wat_error() {
+        // Broken WAT must surface as TestingError::Wat with the wat
+        // crate's diagnostic preserved — downstream test authors rely on
+        // that message to figure out which WAT literal is wrong.
+        let wit = r#"
+package example:demo@0.1.0;
+world minimal { export run: func() -> u32; }
+"#;
+        let broken_wat = "(module (this is not wat";
+        match WasmFixture::from_wat_and_wit(broken_wat, wit, "minimal") {
+            Err(TestingError::Wat(msg)) => assert!(!msg.is_empty()),
+            other => panic!("expected Wat error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn wasm_fixture_prebuilt_fixtures_differ_from_each_other() {
+        // Each pre-built fixture must produce distinct bytes (they
+        // differ by exactly one discriminant byte inside the WAT, or by
+        // the entire body in the trap case). If two of them coincide,
+        // downstream tests that key on `.id` to distinguish them would
+        // silently confuse allow-guest with abstain-guest.
+        let allow = WasmFixture::allow().expect("build allow");
+        let deny = WasmFixture::deny_empty().expect("build deny");
+        let abstain = WasmFixture::abstain().expect("build abstain");
+        let trap = WasmFixture::trap().expect("build trap");
+        for (a, b) in [
+            (&allow, &deny),
+            (&allow, &abstain),
+            (&allow, &trap),
+            (&deny, &abstain),
+            (&deny, &trap),
+            (&abstain, &trap),
+        ] {
+            assert_ne!(a.id, b.id, "distinct fixtures must have distinct ids");
+            assert_ne!(a.bytes, b.bytes, "distinct fixtures must have distinct bytes");
         }
     }
 

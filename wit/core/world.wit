@@ -2,15 +2,31 @@ package fortunecookie:core@0.1.0;
 
 /// The `verifier` world is the target for FortuneCookie components.
 ///
-/// Baseline imports (this world) are provided to every component
-/// regardless of grants: FortuneCookie's own core interfaces, evidence
-/// and authorization introspection, and a minimum WASI set (clocks +
-/// random).
+/// # Minimal parseable slice
 ///
-/// Additional capability imports are added per component instance by
-/// the broker (FC-0010) based on the effective grants derived from the
-/// cookie's `authorizer` output (FC-0009). Interfaces not authorised for
-/// a component are absent from its import set entirely.
+/// The world declared here is the minimal FC-0004 slice that is
+/// self-contained under `wit/core/` and parses standalone with
+/// `wasm-tools component wit wit/core/`. It matches what the reference
+/// runtime (`fc-runtime-wasmtime`) implements today.
+///
+/// The full aspirational baseline described in
+/// [FC-0004 § World](../../spec/FC-0004-standard-wit-interfaces.md#world)
+/// adds:
+///
+/// * `import fortunecookie:evidence/signatures@0.1.0;`
+/// * `import fortunecookie:authorization/grants@0.1.0;`
+/// * `import wasi:clocks/wall-clock@0.2.3;`
+/// * `import wasi:clocks/monotonic-clock@0.2.3;`
+/// * `import wasi:random/random@0.2.3;`
+/// * `export produce; export explain; export delegate;`
+///
+/// Those imports and exports are deferred until the depending
+/// FortuneCookie packages (`fortunecookie:evidence`,
+/// `fortunecookie:authorization`) parse cleanly and the runtime wires
+/// the additional roles. Guests may still import WASI interfaces at
+/// instantiation time — the runtime's `Linker` provides
+/// `wasi:clocks/*` and `wasi:random/*` via `wasmtime-wasi` regardless
+/// of what this baseline world declares.
 ///
 /// Normative reference: FC-0004 § World.
 world verifier {
@@ -18,22 +34,9 @@ world verifier {
     import types;
     import context;
 
-    // Signature evidence for executable trust policy (FC-0006).
-    import fortunecookie:evidence/signatures@0.1.0;
-
-    // Read-only view of the effective grants held by this instance.
-    import fortunecookie:authorization/grants@0.1.0;
-
-    // Baseline WASI capabilities.
-    import wasi:clocks/wall-clock@0.2.3;
-    import wasi:clocks/monotonic-clock@0.2.3;
-    import wasi:random/random@0.2.3;
-
-    // A component exports whichever role interfaces it implements.
-    // The manifest names the component's role and the runtime invokes
-    // only the corresponding export.
+    // A constraint component exports `verify`. Additional role
+    // interfaces (`produce`, `explain`, `delegate`) are declared in
+    // sibling files and will be added to the world once the runtime
+    // implements them (tracked in FC-0005 Phase 6 extensions).
     export verify;
-    export produce;
-    export explain;
-    export delegate;
 }
