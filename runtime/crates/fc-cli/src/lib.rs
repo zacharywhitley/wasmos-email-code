@@ -80,6 +80,12 @@ pub struct VerifyArgs {
     /// Remap the `challenge` outcome for the exit code.
     #[arg(long, value_enum)]
     pub challenge_as: Option<ChallengeMap>,
+    /// Optional path to a `fc-trust-store` TOML file. When set, the
+    /// verifier's trust posture is *replaced* by the loaded entries and
+    /// cryptographic verification is required. When unset, the CLI
+    /// keeps its scaffold auto-trust posture (every signer accepted).
+    #[arg(long, value_name = "PATH")]
+    pub trust_config: Option<PathBuf>,
 }
 
 /// Arguments for `fc inspect`.

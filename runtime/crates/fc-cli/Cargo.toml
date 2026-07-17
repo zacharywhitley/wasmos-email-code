@@ -13,11 +13,12 @@ name = "fc"
 path = "src/main.rs"
 
 [dependencies]
-fc-artifact  = { path = "../fc-artifact" }
-fc-manifest  = { path = "../fc-manifest" }
-fc-signature = { path = "../fc-signature" }
-fc-graph     = { path = "../fc-graph" }
-fc-verify    = { path = "../fc-verify" }
+fc-artifact    = { path = "../fc-artifact" }
+fc-manifest    = { path = "../fc-manifest" }
+fc-signature   = { path = "../fc-signature" }
+fc-graph       = { path = "../fc-graph" }
+fc-verify      = { path = "../fc-verify" }
+fc-trust-store = { path = "../fc-trust-store" }
 serde.workspace      = true
 serde_json.workspace = true
 thiserror.workspace  = true
@@ -25,8 +26,10 @@ clap = { version = "4", features = ["derive"] }
 hex.workspace = true
 
 [dev-dependencies]
-fc-issuer = { path = "../fc-issuer" }
+fc-issuer          = { path = "../fc-issuer" }
+fc-signer-software = { path = "../fc-signer-software" }
 assert_cmd = "2"
 predicates = "3"
 toml = "0.8"
 sha2.workspace = true
+hex.workspace  = true

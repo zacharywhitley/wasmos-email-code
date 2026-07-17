@@ -66,11 +66,12 @@ use coset::{
     iana, CoseSignBuilder, CoseSignature, CoseSignatureBuilder, HeaderBuilder,
     TaggedCborSerializable,
 };
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use fc_artifact::{component_id, external_aad, Envelope, ENVELOPE_VERSION_1};
-use fc_manifest::{ComponentSource, Manifest};
-use fc_signature::{Algorithm, SIGNER_LABEL};
+use fc_manifest::{ComponentSource, DelegationRecord, Manifest};
+use fc_signature::{Algorithm, SignatureTable, SIGNER_LABEL};
 
 // Re-export the two upstream types the [`Signer`] trait signature
 // mentions so callers can pull everything they need from this crate
@@ -161,6 +162,44 @@ pub enum IssuerError {
     /// no entry with the declared id appeared in the bag.
     #[error("missing embedded bytes for declared component {0}")]
     MissingEmbeddedComponent(String),
+
+    /// [`issue_delegate`] was handed a `delegate_manifest` whose
+    /// `delegation` field was `None`. Delegate manifests MUST carry a
+    /// [`DelegationRecord`] naming the parent cookie id.
+    #[error("delegation record missing (a delegate manifest must carry Some(DelegationRecord))")]
+    MissingDelegationRecord,
+
+    /// The `delegation.parent` cookie id declared by
+    /// `delegate_manifest` did not match the cookie id computed from
+    /// `parent_envelope`'s embedded manifest.
+    #[error("delegation.parent does not match parent envelope's cookie id")]
+    DelegationParentMismatch,
+
+    /// `delegation.depth` on a delegate manifest was zero (or otherwise
+    /// less than one). Every delegate cookie has depth `>= 1` — a root
+    /// cookie has no delegation record at all. Depth is optional in the
+    /// manifest schema, so this variant only fires when a caller
+    /// explicitly sets `depth: Some(0)`.
+    #[error("delegation.depth must be >= 1, got {0}")]
+    DelegationDepthTooLow(u64),
+
+    /// The `parent_envelope` bytes handed to [`issue_delegate`] or
+    /// [`delegation_record_from_parent`] were not a well-formed `.fc`
+    /// envelope. Wraps the [`fc_artifact::ArtifactError`] verbatim.
+    #[error("parent envelope framing: {0}")]
+    ParentEnvelope(fc_artifact::ArtifactError),
+
+    /// The `parent_envelope`'s inner `COSE_Sign` blob could not be
+    /// parsed as a FortuneCookie signature table. Wraps the
+    /// [`fc_signature::SignatureError`] verbatim.
+    #[error("parent envelope signature table: {0}")]
+    ParentSignature(fc_signature::SignatureError),
+
+    /// The signed payload inside `parent_envelope` did not canonically
+    /// parse as an FC-0003 manifest. Wraps the underlying
+    /// [`fc_manifest::ManifestError`] verbatim.
+    #[error("parent envelope manifest: {0}")]
+    ParentManifest(fc_manifest::ManifestError),
 }
 
 /// Assemble a signed `.fc` envelope from `manifest`, an embedded-
@@ -268,6 +307,161 @@ pub fn issue(
         component_bag: bag,
     };
     Ok(envelope.write()?)
+}
+
+/// Information extracted from a parent `.fc` envelope: its 32-byte
+/// cookie id, and the depth its own `delegation` record declared (or
+/// `None` for a root cookie).
+struct ParentCookieInfo {
+    cookie_id: [u8; 32],
+    depth: Option<u64>,
+}
+
+/// Parse a parent `.fc` envelope and extract the two facts a delegator
+/// needs about it: the parent's cookie id, and its own delegation
+/// depth (if any).
+///
+/// Mirrors the head of `fc-verify`'s verification pipeline (frame the
+/// envelope, parse the signature table, canonically-parse the manifest)
+/// but **skips the crypto step**. Callers using this function are
+/// issuers signing their own delegate cookies; they know the parent
+/// envelope they are attenuating and do not need to re-verify its
+/// signatures. Verifiers, in contrast, MUST re-verify every parent
+/// signature — that path is fc-verify's job.
+fn parent_cookie_info(parent_envelope: &[u8]) -> Result<ParentCookieInfo, IssuerError> {
+    // 1. Frame the envelope. We attach parent-envelope errors under
+    //    `ParentEnvelope` rather than `Artifact` so a caller can tell
+    //    a *parent* framing failure apart from a bug in this crate's
+    //    own envelope writer.
+    let envelope =
+        Envelope::parse(parent_envelope).map_err(IssuerError::ParentEnvelope)?;
+    // 2. Parse the signature table. The signed payload IS the canonical
+    //    manifest bytes — the exact bytes the parent signature covers,
+    //    and the exact bytes we hash for the parent's cookie id.
+    let table = SignatureTable::parse(&envelope.cose_sign_bytes)
+        .map_err(IssuerError::ParentSignature)?;
+    // 3. Canonically-parse the manifest. `parse_canonical` is the right
+    //    parser here — the parent's cookie id is the SHA-256 of the
+    //    exact wire bytes, and if the parent envelope was crafted with
+    //    a non-canonical manifest we want that surfaced as a hard
+    //    failure rather than silently accepting a mismatched id.
+    let manifest = fc_manifest::Manifest::parse_canonical(&table.payload)
+        .map_err(IssuerError::ParentManifest)?;
+    // 4. cookie_id = SHA-256(canonical manifest bytes). Equivalent to
+    //    `manifest.cookie_id()` because `parse_canonical` succeeded,
+    //    computed inline here so we do not re-encode.
+    let cookie_id: [u8; 32] = {
+        let mut h = Sha256::new();
+        h.update(&table.payload);
+        h.finalize().into()
+    };
+    let depth = manifest.delegation.as_ref().and_then(|d| d.depth);
+    Ok(ParentCookieInfo { cookie_id, depth })
+}
+
+/// Build a [`DelegationRecord`] naming `parent_envelope`'s cookie id
+/// and picking a sensible `depth`.
+///
+/// The chosen depth is:
+///
+/// * `1` if the parent envelope is not itself a delegate (i.e. its
+///   manifest has no `delegation` record, or the record omits `depth`).
+/// * `parent_depth + 1` otherwise, so `depth` names the total length of
+///   the ancestry chain *including this cookie*.
+///
+/// The returned record has an empty `via` list. Runtimes are free to
+/// reconstruct the ancestry by walking parents (see FC-0007 §Delegation
+/// encoding); a delegator that wants to bake the whole chain into the
+/// record can post-fill `via` before signing.
+///
+/// # Examples
+///
+/// ```no_run
+/// # fn demo(parent_envelope: &[u8]) -> Result<(), fc_issuer::IssuerError> {
+/// let record = fc_issuer::delegation_record_from_parent(parent_envelope)?;
+/// assert_eq!(record.depth, Some(1));
+/// # Ok(()) }
+/// ```
+pub fn delegation_record_from_parent(
+    parent_envelope: &[u8],
+) -> Result<DelegationRecord, IssuerError> {
+    let info = parent_cookie_info(parent_envelope)?;
+    let child_depth = info.depth.map(|d| d + 1).unwrap_or(1);
+    Ok(DelegationRecord {
+        parent: info.cookie_id,
+        via: Vec::new(),
+        depth: Some(child_depth),
+    })
+}
+
+/// Assemble a signed delegate `.fc` envelope from a *delegate*
+/// manifest, an embedded-component bag, and a [`Signer`].
+///
+/// This is the sibling of [`issue`] for cookies that attenuate an
+/// existing (parent) cookie. Structurally the two calls produce the
+/// same wire format — a `COSE_Sign_Tagged` payload plus a
+/// component-bag, framed with the FC-0002 5-byte header. The
+/// difference is that [`issue_delegate`] additionally enforces the
+/// FC-0007 delegation-encoding invariants:
+///
+/// 1. The `delegate_manifest`'s `delegation` field MUST be
+///    `Some(DelegationRecord)`. A `None` here is
+///    [`IssuerError::MissingDelegationRecord`].
+/// 2. `delegation.parent` MUST equal the SHA-256 of the manifest
+///    embedded in `parent_envelope` (i.e. the parent's cookie id).
+///    A mismatch is [`IssuerError::DelegationParentMismatch`].
+/// 3. `delegation.depth`, when set, MUST be `>= 1`. Depth `0` denotes
+///    a root cookie and root cookies do not carry a delegation record;
+///    a zero depth on a delegate is
+///    [`IssuerError::DelegationDepthTooLow`].
+///
+/// # What this function does NOT enforce
+///
+/// * It does NOT verify the parent envelope's signatures. Issuers are
+///   trusted to know their own parent, and re-verifying it here would
+///   force every delegator to also hold the parent's trust root. Real
+///   chain verification is fc-verify's job (currently a future
+///   enhancement — see the crate-level docs).
+/// * It does NOT enforce attenuation. FC-0007 requires the delegate
+///   to attenuate — never widen — the parent's grants; that check is
+///   also fc-verify's territory. This function only produces a signed
+///   envelope whose delegation record structurally names the parent.
+///
+/// The signer, `embedded_components`, and remaining manifest fields
+/// flow through to [`issue`] with the same semantics as a root cookie.
+pub fn issue_delegate(
+    parent_envelope: &[u8],
+    delegate_manifest: &Manifest,
+    embedded_components: &BTreeMap<[u8; 32], Vec<u8>>,
+    signer: &dyn Signer,
+) -> Result<Vec<u8>, IssuerError> {
+    // 1. The delegate manifest MUST carry a delegation record.
+    let delegation = delegate_manifest
+        .delegation
+        .as_ref()
+        .ok_or(IssuerError::MissingDelegationRecord)?;
+
+    // 2. Depth, when set, MUST be >= 1. Depth is optional in the
+    //    manifest schema, so we skip this arm when the delegator did
+    //    not pin a depth.
+    if let Some(depth) = delegation.depth {
+        if depth < 1 {
+            return Err(IssuerError::DelegationDepthTooLow(depth));
+        }
+    }
+
+    // 3. parent field MUST match the parent's cookie id.
+    let parent_info = parent_cookie_info(parent_envelope)?;
+    if delegation.parent != parent_info.cookie_id {
+        return Err(IssuerError::DelegationParentMismatch);
+    }
+
+    // 4. All structural invariants satisfied — delegate to `issue` for
+    //    the actual signing / envelope construction. Every other check
+    //    (embedded-bag integrity, per-signature protected header, RFC
+    //    9052 §4.4 Sig_structure derivation) is shared with root
+    //    issuance.
+    issue(delegate_manifest, embedded_components, signer)
 }
 
 /// Enforce the two directional invariants between the manifest and
@@ -641,5 +835,268 @@ mod tests {
             let table = SignatureTable::parse(&env.cose_sign_bytes).unwrap();
             assert_eq!(table.entries[0].signer, expected);
         }
+    }
+
+    // ── Delegation issuance ────────────────────────────────────────────
+
+    /// Build and sign a root parent envelope with `parent_issuer` as the
+    /// manifest issuer principal. Returns the envelope bytes plus the
+    /// parent's cookie id.
+    fn make_parent_envelope(parent_issuer: Principal) -> (Vec<u8>, [u8; 32]) {
+        let manifest = Manifest {
+            version: MANIFEST_VERSION,
+            issuer: parent_issuer,
+            issued: 1_789_430_400,
+            not_before: None,
+            expires: None,
+            nonce: None,
+            components: vec![],
+            graph: None,
+            delegation: None,
+            metadata: BTreeMap::new(),
+        };
+        let cookie_id = manifest.cookie_id();
+        let signer = StubSigner::new();
+        let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue parent");
+        (bytes, cookie_id)
+    }
+
+    #[test]
+    fn issue_delegate_produces_a_valid_signed_envelope() {
+        // Build a root parent, then a delegate that references it.
+        // Verify the delegate round-trips through fc_artifact and
+        // fc_signature, and that its manifest.delegation.parent matches
+        // the parent's cookie id.
+        let (parent_bytes, parent_id) =
+            make_parent_envelope(Principal::DidWeb("parent.example.com".into()));
+
+        let delegation = delegation_record_from_parent(&parent_bytes)
+            .expect("compute delegation record from parent");
+        assert_eq!(delegation.parent, parent_id);
+        assert_eq!(delegation.depth, Some(1));
+
+        let delegate_manifest = Manifest {
+            version: MANIFEST_VERSION,
+            issuer: Principal::DidWeb("delegate.example.com".into()),
+            issued: 1_789_430_500,
+            not_before: None,
+            expires: None,
+            nonce: None,
+            components: vec![],
+            graph: None,
+            delegation: Some(delegation),
+            metadata: BTreeMap::new(),
+        };
+        let signer = StubSigner::new();
+        let delegate_bytes =
+            issue_delegate(&parent_bytes, &delegate_manifest, &BTreeMap::new(), &signer)
+                .expect("issue delegate");
+
+        // Framing round-trip.
+        let env = Envelope::parse(&delegate_bytes).expect("delegate envelope parses");
+        assert_eq!(env.version, ENVELOPE_VERSION_1);
+
+        // Signature-table round-trip.
+        let table =
+            SignatureTable::parse(&env.cose_sign_bytes).expect("delegate COSE parses");
+        assert_eq!(table.entries.len(), 1);
+
+        // Round-tripped manifest carries the delegation record we set,
+        // and its parent equals the parent's cookie id.
+        let round =
+            fc_manifest::Manifest::parse_canonical(&table.payload).expect("delegate manifest");
+        let record = round.delegation.expect("delegate manifest has delegation");
+        assert_eq!(record.parent, parent_id);
+        assert_eq!(record.depth, Some(1));
+    }
+
+    #[test]
+    fn issue_delegate_without_delegation_record_rejects() {
+        // The delegate manifest has no `delegation` field — that MUST be
+        // rejected with MissingDelegationRecord.
+        let (parent_bytes, _parent_id) =
+            make_parent_envelope(Principal::DidWeb("parent.example.com".into()));
+
+        let delegate_manifest = Manifest {
+            version: MANIFEST_VERSION,
+            issuer: Principal::DidWeb("delegate.example.com".into()),
+            issued: 1_789_430_500,
+            not_before: None,
+            expires: None,
+            nonce: None,
+            components: vec![],
+            graph: None,
+            delegation: None,
+            metadata: BTreeMap::new(),
+        };
+        let signer = StubSigner::new();
+        let err =
+            issue_delegate(&parent_bytes, &delegate_manifest, &BTreeMap::new(), &signer)
+                .unwrap_err();
+        assert!(
+            matches!(err, IssuerError::MissingDelegationRecord),
+            "expected MissingDelegationRecord, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn issue_delegate_with_wrong_parent_id_rejects() {
+        // The delegate manifest names some cookie id that is NOT the
+        // parent envelope's cookie id — must be rejected with
+        // DelegationParentMismatch.
+        let (parent_bytes, _parent_id) =
+            make_parent_envelope(Principal::DidWeb("parent.example.com".into()));
+
+        let delegate_manifest = Manifest {
+            version: MANIFEST_VERSION,
+            issuer: Principal::DidWeb("delegate.example.com".into()),
+            issued: 1_789_430_500,
+            not_before: None,
+            expires: None,
+            nonce: None,
+            components: vec![],
+            graph: None,
+            delegation: Some(fc_manifest::DelegationRecord {
+                parent: [0u8; 32], // deliberately wrong
+                via: vec![],
+                depth: Some(1),
+            }),
+            metadata: BTreeMap::new(),
+        };
+        let signer = StubSigner::new();
+        let err =
+            issue_delegate(&parent_bytes, &delegate_manifest, &BTreeMap::new(), &signer)
+                .unwrap_err();
+        assert!(
+            matches!(err, IssuerError::DelegationParentMismatch),
+            "expected DelegationParentMismatch, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn issue_delegate_with_zero_depth_rejects() {
+        // depth: Some(0) on a delegate is a schema violation — the root
+        // cookie has depth 0 conceptually but expresses that by omitting
+        // the delegation record entirely.
+        let (parent_bytes, parent_id) =
+            make_parent_envelope(Principal::DidWeb("parent.example.com".into()));
+
+        let delegate_manifest = Manifest {
+            version: MANIFEST_VERSION,
+            issuer: Principal::DidWeb("delegate.example.com".into()),
+            issued: 1_789_430_500,
+            not_before: None,
+            expires: None,
+            nonce: None,
+            components: vec![],
+            graph: None,
+            delegation: Some(fc_manifest::DelegationRecord {
+                parent: parent_id,
+                via: vec![],
+                depth: Some(0),
+            }),
+            metadata: BTreeMap::new(),
+        };
+        let signer = StubSigner::new();
+        let err =
+            issue_delegate(&parent_bytes, &delegate_manifest, &BTreeMap::new(), &signer)
+                .unwrap_err();
+        assert!(
+            matches!(err, IssuerError::DelegationDepthTooLow(0)),
+            "expected DelegationDepthTooLow(0), got {err:?}"
+        );
+    }
+
+    #[test]
+    fn delegation_record_from_parent_computes_depth_correctly() {
+        // A non-delegate parent has no `delegation` record, so the
+        // child depth is 1.
+        let (parent_bytes, parent_id) =
+            make_parent_envelope(Principal::DidWeb("parent.example.com".into()));
+
+        let record = delegation_record_from_parent(&parent_bytes)
+            .expect("delegation_record_from_parent");
+        assert_eq!(record.parent, parent_id);
+        assert_eq!(record.depth, Some(1));
+        assert!(record.via.is_empty());
+    }
+
+    #[test]
+    fn delegation_record_from_parent_rejects_bad_bytes() {
+        // Feeding random garbage must surface as ParentEnvelope (not,
+        // e.g., a panic).
+        let garbage = b"not a fc envelope";
+        let err = delegation_record_from_parent(garbage).unwrap_err();
+        assert!(
+            matches!(err, IssuerError::ParentEnvelope(_)),
+            "expected ParentEnvelope, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn two_level_chain_computes_depth_two() {
+        // Build parent (depth=None), delegate A of parent (depth=1),
+        // then delegate B of A. Because A's manifest carries
+        // delegation.depth=1, `delegation_record_from_parent(A)` must
+        // return a record with depth=2. Then the final B envelope must
+        // preserve depth=2 through the round-trip.
+        let (parent_bytes, parent_id) =
+            make_parent_envelope(Principal::DidWeb("parent.example.com".into()));
+
+        // Delegate A.
+        let a_record = delegation_record_from_parent(&parent_bytes)
+            .expect("record for A from parent");
+        assert_eq!(a_record.parent, parent_id);
+        assert_eq!(a_record.depth, Some(1));
+
+        let a_manifest = Manifest {
+            version: MANIFEST_VERSION,
+            issuer: Principal::DidWeb("a.example.com".into()),
+            issued: 1_789_430_500,
+            not_before: None,
+            expires: None,
+            nonce: None,
+            components: vec![],
+            graph: None,
+            delegation: Some(a_record),
+            metadata: BTreeMap::new(),
+        };
+        let signer = StubSigner::new();
+        let a_bytes =
+            issue_delegate(&parent_bytes, &a_manifest, &BTreeMap::new(), &signer)
+                .expect("issue A");
+
+        // Cookie id of A is the SHA-256 of its canonical manifest.
+        let a_id = a_manifest.cookie_id();
+
+        // Delegate B of A — the whole point is that
+        // delegation_record_from_parent(A) computes depth = 1 + 1 = 2.
+        let b_record =
+            delegation_record_from_parent(&a_bytes).expect("record for B from A");
+        assert_eq!(b_record.parent, a_id);
+        assert_eq!(b_record.depth, Some(2));
+
+        let b_manifest = Manifest {
+            version: MANIFEST_VERSION,
+            issuer: Principal::DidWeb("b.example.com".into()),
+            issued: 1_789_430_600,
+            not_before: None,
+            expires: None,
+            nonce: None,
+            components: vec![],
+            graph: None,
+            delegation: Some(b_record),
+            metadata: BTreeMap::new(),
+        };
+        let b_bytes = issue_delegate(&a_bytes, &b_manifest, &BTreeMap::new(), &signer)
+            .expect("issue B");
+
+        // Round-trip B and confirm depth=2 survived encoding.
+        let env = Envelope::parse(&b_bytes).expect("B envelope parses");
+        let table = SignatureTable::parse(&env.cose_sign_bytes).expect("B COSE parses");
+        let round = fc_manifest::Manifest::parse_canonical(&table.payload).expect("B manifest");
+        let record = round.delegation.expect("B carries delegation");
+        assert_eq!(record.parent, a_id);
+        assert_eq!(record.depth, Some(2));
     }
 }

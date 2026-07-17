@@ -1,0 +1,17 @@
+[package]
+name        = "fc-trust-store"
+version     = "0.1.0"
+description = "FortuneCookie trust store: load (Principal, PublicKey) pairs from a TOML config for use with fc-verify."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-manifest  = { path = "../fc-manifest" }
+fc-signature = { path = "../fc-signature" }
+serde.workspace     = true
+thiserror.workspace = true
+toml                = "0.8"
+hex.workspace       = true

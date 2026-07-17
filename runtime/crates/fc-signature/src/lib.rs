@@ -12,12 +12,10 @@
 //!
 //! * `EdDSA` (Ed25519) via `ed25519-dalek`,
 //! * `ES256` (ECDSA on P-256 with SHA-256) via `p256`,
-//! * `ES384` (ECDSA on P-384 with SHA-384) via `p384`.
-//!
-//! `PS256` (RSA-PSS with SHA-256) is registered by FC-0006 but not yet
-//! wired here — [`SignatureTable::verify`] returns a distinct error
-//! (`UnsupportedAlgorithmForVerify`) for that arm. Wiring it is tracked
-//! in the FC-0006 signature-agility open questions.
+//! * `ES384` (ECDSA on P-384 with SHA-384) via `p384`,
+//! * `PS256` (RSASSA-PSS with SHA-256, MGF1-SHA-256, salt length equal
+//!   to the digest length) via `rsa`. Accepted modulus widths are 2048,
+//!   3072, and 4096 bits — see [`PublicKey::Rsa2048Pss`] and siblings.
 //!
 //! Callers pass raw-bytes public keys via [`PublicKey`]; PEM/DER parsing
 //! is deliberately not this crate's concern — the trust configuration
@@ -144,6 +142,12 @@ pub enum Principal {
 ///   `0x04 || X || Y` (65 bytes).
 /// * [`PublicKey::P384`] — the SEC1 uncompressed point encoding
 ///   `0x04 || X || Y` (97 bytes).
+/// * [`PublicKey::Rsa2048Pss`], [`PublicKey::Rsa3072Pss`],
+///   [`PublicKey::Rsa4096Pss`] — the modulus `n_be` as a big-endian
+///   byte string of exactly the modulus width (256 / 384 / 512 bytes)
+///   and the public exponent `e` as a big-endian byte string (typically
+///   3 bytes for `0x010001`). Widths outside {2048, 3072, 4096} bits
+///   are rejected on verify with [`SignatureError::PublicKeyParse`].
 #[derive(Debug, Clone)]
 pub enum PublicKey {
     /// Raw 32-byte Ed25519 public key.
@@ -154,6 +158,31 @@ pub enum PublicKey {
     /// Uncompressed SEC1 point for a NIST P-384 public key
     /// (`0x04 || X || Y`, 97 bytes).
     P384(Vec<u8>),
+    /// RSA-2048 public key for RSASSA-PSS with SHA-256 (PS256). The
+    /// modulus `n_be` MUST be exactly 256 bytes; a shorter or longer
+    /// buffer yields [`SignatureError::PublicKeyParse`] on verify.
+    Rsa2048Pss {
+        /// Big-endian modulus, exactly 256 bytes.
+        n_be: Vec<u8>,
+        /// Big-endian public exponent (typically 3 bytes for `0x010001`).
+        e: Vec<u8>,
+    },
+    /// RSA-3072 public key for RSASSA-PSS with SHA-256 (PS256). The
+    /// modulus `n_be` MUST be exactly 384 bytes.
+    Rsa3072Pss {
+        /// Big-endian modulus, exactly 384 bytes.
+        n_be: Vec<u8>,
+        /// Big-endian public exponent.
+        e: Vec<u8>,
+    },
+    /// RSA-4096 public key for RSASSA-PSS with SHA-256 (PS256). The
+    /// modulus `n_be` MUST be exactly 512 bytes.
+    Rsa4096Pss {
+        /// Big-endian modulus, exactly 512 bytes.
+        n_be: Vec<u8>,
+        /// Big-endian public exponent.
+        e: Vec<u8>,
+    },
 }
 
 impl PublicKey {
@@ -174,6 +203,9 @@ impl PublicKey {
             (PublicKey::Ed25519(_), Algorithm::EdDSA)
                 | (PublicKey::P256(_), Algorithm::ES256)
                 | (PublicKey::P384(_), Algorithm::ES384)
+                | (PublicKey::Rsa2048Pss { .. }, Algorithm::PS256)
+                | (PublicKey::Rsa3072Pss { .. }, Algorithm::PS256)
+                | (PublicKey::Rsa4096Pss { .. }, Algorithm::PS256)
         )
     }
 
@@ -185,6 +217,9 @@ impl PublicKey {
             PublicKey::Ed25519(_) => "Ed25519",
             PublicKey::P256(_) => "P-256",
             PublicKey::P384(_) => "P-384",
+            PublicKey::Rsa2048Pss { .. } => "RSA-2048",
+            PublicKey::Rsa3072Pss { .. } => "RSA-3072",
+            PublicKey::Rsa4096Pss { .. } => "RSA-4096",
         }
     }
 }
@@ -270,15 +305,6 @@ pub enum SignatureError {
     /// signature — logging the message must be safe.
     #[error("verification failed: {0}")]
     VerificationFailed(String),
-
-    /// The algorithm named on the entry is registered by FC-0006 but
-    /// this crate revision does not yet ship a verifier for it.
-    /// Currently only affects `PS256`.
-    #[error(
-        "verification for algorithm {0:?} is registered by FC-0006 but not yet \
-         implemented in this crate revision"
-    )]
-    UnsupportedAlgorithmForVerify(Algorithm),
 }
 
 impl SignatureTable {
@@ -355,13 +381,12 @@ impl SignatureTable {
     ///
     ///    Serialise it as canonical CBOR.
     /// 3. Dispatch to the per-algorithm verifier: `EdDSA` uses
-    ///    `ed25519-dalek`, `ES256` uses `p256`, `ES384` uses `p384`.
+    ///    `ed25519-dalek`, `ES256` uses `p256`, `ES384` uses `p384`,
+    ///    `PS256` uses `rsa` (RSASSA-PSS with SHA-256, MGF1-SHA-256,
+    ///    salt length equal to the digest length).
     /// 4. Map every failure to [`SignatureError::VerificationFailed`]
     ///    with a short human-readable reason that does *not* echo key
     ///    or signature bytes.
-    ///
-    /// `PS256` returns [`SignatureError::UnsupportedAlgorithmForVerify`]
-    /// unconditionally at this revision — see the crate-level docs.
     ///
     /// # Examples
     ///
@@ -411,8 +436,14 @@ impl SignatureTable {
             (Algorithm::ES384, PublicKey::P384(key_bytes)) => {
                 verify_es384(key_bytes, &entry.signature, &tbs)
             }
-            (Algorithm::PS256, _) => {
-                Err(SignatureError::UnsupportedAlgorithmForVerify(Algorithm::PS256))
+            (Algorithm::PS256, PublicKey::Rsa2048Pss { n_be, e }) => {
+                verify_ps256(n_be, e, 256, &entry.signature, &tbs)
+            }
+            (Algorithm::PS256, PublicKey::Rsa3072Pss { n_be, e }) => {
+                verify_ps256(n_be, e, 384, &entry.signature, &tbs)
+            }
+            (Algorithm::PS256, PublicKey::Rsa4096Pss { n_be, e }) => {
+                verify_ps256(n_be, e, 512, &entry.signature, &tbs)
             }
             // Any other pairing was already rejected by
             // `matches_algorithm` above.
@@ -509,6 +540,59 @@ fn verify_es384(
     p384::ecdsa::signature::Verifier::verify(&vk, tbs, &sig).map_err(|_| {
         SignatureError::VerificationFailed(
             "ES384 signature did not verify against the supplied key".to_string(),
+        )
+    })
+}
+
+/// Verify a PS256 (RSASSA-PSS with SHA-256, MGF1-SHA-256, salt length
+/// equal to the digest length) signature against the modulus `n_be`
+/// and exponent `e_be`.
+///
+/// `expected_modulus_bytes` fixes the modulus width — 256, 384, or 512
+/// bytes for RSA-2048/3072/4096 respectively. A mismatch surfaces as
+/// [`SignatureError::PublicKeyParse`]: it is a callsite mistake, not
+/// evidence of a bad signature, so the caller can retry with the
+/// correctly-sized buffer.
+///
+/// The `rsa` crate's PSS verifier internally applies SHA-256 to `tbs`
+/// and validates the salt length (default = digest length = 32), so the
+/// caller MUST pass the raw Sig_structure bytes — not a pre-hash.
+fn verify_ps256(
+    n_be: &[u8],
+    e_be: &[u8],
+    expected_modulus_bytes: usize,
+    signature_bytes: &[u8],
+    tbs: &[u8],
+) -> Result<(), SignatureError> {
+    use rsa::pss::{Signature as PssSignature, VerifyingKey};
+    use rsa::signature::Verifier as _;
+    use rsa::{BigUint, RsaPublicKey};
+
+    // Fail fast on a wrong-width modulus. This is intentionally a
+    // PublicKeyParse (a caller bug) rather than a VerificationFailed
+    // (evidence of tampering): the trust configuration handed us the
+    // wrong bytes, not a forged signature.
+    if n_be.len() != expected_modulus_bytes {
+        return Err(SignatureError::PublicKeyParse(format!(
+            "RSA-PSS modulus must be exactly {} bytes for the declared width, got {}",
+            expected_modulus_bytes,
+            n_be.len()
+        )));
+    }
+
+    let n = BigUint::from_bytes_be(n_be);
+    let e = BigUint::from_bytes_be(e_be);
+    let rsa_public = RsaPublicKey::new(n, e)
+        .map_err(|err| SignatureError::PublicKeyParse(err.to_string()))?;
+    let verifying_key = VerifyingKey::<sha2::Sha256>::new(rsa_public);
+    let sig = PssSignature::try_from(signature_bytes).map_err(|_| {
+        SignatureError::VerificationFailed(
+            "PS256 signature bytes were malformed".to_string(),
+        )
+    })?;
+    verifying_key.verify(tbs, &sig).map_err(|_| {
+        SignatureError::VerificationFailed(
+            "PS256 signature did not verify against the supplied key".to_string(),
         )
     })
 }
@@ -1263,11 +1347,174 @@ mod tests {
             .expect("verify should succeed");
     }
 
+    // ------------------------------------------------------------------
+    // PS256 helpers and tests.
+    //
+    // RSA-2048 key generation is expensive (~200-800 ms per key on
+    // x86_64). We cache one keypair per role — signer, attacker — in a
+    // process-wide `OnceLock` seeded with a deterministic ChaCha20 RNG,
+    // so every test in this binary pays the RSA generation cost at most
+    // twice, no matter how many PS256 tests run.
+    // ------------------------------------------------------------------
+
+    fn rsa_signing_key_a() -> &'static rsa::RsaPrivateKey {
+        static KEY: std::sync::OnceLock<rsa::RsaPrivateKey> = std::sync::OnceLock::new();
+        KEY.get_or_init(|| generate_test_rsa_key([0xA1u8; 32]))
+    }
+
+    fn rsa_signing_key_b() -> &'static rsa::RsaPrivateKey {
+        static KEY: std::sync::OnceLock<rsa::RsaPrivateKey> = std::sync::OnceLock::new();
+        KEY.get_or_init(|| generate_test_rsa_key([0xB2u8; 32]))
+    }
+
+    fn generate_test_rsa_key(seed: [u8; 32]) -> rsa::RsaPrivateKey {
+        use rand_chacha::rand_core::SeedableRng;
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed(seed);
+        rsa::RsaPrivateKey::new(&mut rng, 2048).expect("test RSA key generation")
+    }
+
+    /// Extract the modulus/exponent of an [`rsa::RsaPrivateKey`] as
+    /// big-endian byte strings, left-padding the modulus to exactly
+    /// `expected_modulus_bytes` — the leading byte of a fresh RSA-2048
+    /// modulus can occasionally have its top bit clear, in which case
+    /// `to_bytes_be` yields 255 bytes instead of 256.
+    fn rsa_public_components(
+        key: &rsa::RsaPrivateKey,
+        expected_modulus_bytes: usize,
+    ) -> (Vec<u8>, Vec<u8>) {
+        use rsa::traits::PublicKeyParts;
+        let mut n_be = key.n().to_bytes_be();
+        if n_be.len() < expected_modulus_bytes {
+            let mut padded = vec![0u8; expected_modulus_bytes - n_be.len()];
+            padded.extend_from_slice(&n_be);
+            n_be = padded;
+        }
+        assert_eq!(
+            n_be.len(),
+            expected_modulus_bytes,
+            "unexpected RSA modulus width {}",
+            n_be.len()
+        );
+        let e_be = key.e().to_bytes_be();
+        (n_be, e_be)
+    }
+
+    fn ps256_signed_cose(
+        signing_key: &rsa::RsaPrivateKey,
+        signer_kind: &str,
+        signer_val: &str,
+        payload: &[u8],
+        external_aad: &[u8],
+    ) -> Vec<u8> {
+        use rand_chacha::rand_core::SeedableRng;
+        use rsa::pss::BlindedSigningKey;
+        use rsa::signature::{RandomizedSigner, SignatureEncoding};
+
+        // Independent RNG per call keeps signing deterministic per-test
+        // even though PSS is randomised — the salt bytes come from this
+        // RNG. The seed is arbitrary; correctness does not depend on it.
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x5Au8; 32]);
+        let signing_key = BlindedSigningKey::<sha2::Sha256>::new(signing_key.clone());
+        let sig = CoseSignatureBuilder::new()
+            .protected(
+                HeaderBuilder::new()
+                    .algorithm(iana::Algorithm::PS256)
+                    .text_value(
+                        SIGNER_LABEL.to_string(),
+                        signer_value(signer_kind, signer_val),
+                    )
+                    .build(),
+            )
+            .build();
+        CoseSignBuilder::new()
+            .payload(payload.to_vec())
+            .add_created_signature(sig, external_aad, |tbs| {
+                let sig = signing_key.sign_with_rng(&mut rng, tbs);
+                sig.to_bytes().to_vec()
+            })
+            .build()
+            .to_tagged_vec()
+            .expect("to_tagged_vec")
+    }
+
     #[test]
-    fn unsupported_ps256_returns_clear_error() {
-        // Build a synthetic PS256 entry — its signature is nonsense
-        // because we don't actually sign it; verify should bail out
-        // before touching the bytes.
+    fn ps256_signature_roundtrip() {
+        let key = rsa_signing_key_a();
+        let aad = fc_artifact::external_aad(fc_artifact::ENVELOPE_VERSION_1);
+        let bytes = ps256_signed_cose(
+            key,
+            "did:web",
+            "rsa.example.com",
+            b"canonical manifest",
+            &aad,
+        );
+        let table = SignatureTable::parse(&bytes).expect("parse");
+
+        let (n_be, e) = rsa_public_components(key, 256);
+        let public = PublicKey::Rsa2048Pss { n_be, e };
+        table
+            .verify(&table.entries[0], &aad, &public)
+            .expect("verify should succeed");
+    }
+
+    #[test]
+    fn ps256_wrong_key_rejected() {
+        let signer = rsa_signing_key_a();
+        let attacker = rsa_signing_key_b();
+        let aad = fc_artifact::external_aad(fc_artifact::ENVELOPE_VERSION_1);
+        let bytes = ps256_signed_cose(
+            signer,
+            "did:web",
+            "rsa.example.com",
+            b"canonical manifest",
+            &aad,
+        );
+        let table = SignatureTable::parse(&bytes).expect("parse");
+
+        let (n_be, e) = rsa_public_components(attacker, 256);
+        let wrong_public = PublicKey::Rsa2048Pss { n_be, e };
+        let err = table
+            .verify(&table.entries[0], &aad, &wrong_public)
+            .expect_err("wrong RSA key must be rejected");
+        assert!(
+            matches!(err, SignatureError::VerificationFailed(_)),
+            "expected VerificationFailed, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn ps256_wrong_payload_rejected() {
+        let key = rsa_signing_key_a();
+        let aad = fc_artifact::external_aad(fc_artifact::ENVELOPE_VERSION_1);
+        let bytes = ps256_signed_cose(
+            key,
+            "did:web",
+            "rsa.example.com",
+            b"canonical manifest",
+            &aad,
+        );
+        let mut table = SignatureTable::parse(&bytes).expect("parse");
+
+        // Flip a byte in the payload; the PS256 signature was over the
+        // untampered payload so verification must fail.
+        assert!(!table.payload.is_empty());
+        table.payload[0] ^= 0x01;
+
+        let (n_be, e) = rsa_public_components(key, 256);
+        let public = PublicKey::Rsa2048Pss { n_be, e };
+        let err = table
+            .verify(&table.entries[0], &aad, &public)
+            .expect_err("tampered payload must be rejected");
+        assert!(
+            matches!(err, SignatureError::VerificationFailed(_)),
+            "expected VerificationFailed, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn ps256_algorithm_key_mismatch() {
+        // Signature is PS256 but the caller supplies an Ed25519 key: the
+        // mismatch is caught before any crypto happens.
         let sig = build_signature(
             Some(iana::Algorithm::PS256),
             Some(b"kid-rsa".to_vec()),
@@ -1277,43 +1524,51 @@ mod tests {
         let bytes = build_cose_sign_bytes(vec![sig]);
         let table = SignatureTable::parse(&bytes).expect("parse");
 
-        // Any key that matches on the algorithm test would have to be
-        // an RSA key, which we don't model — instead we use an Ed25519
-        // key and get the AlgorithmKeyMismatch first. Verify the two
-        // failure modes independently:
-
-        // (a) mismatched key → AlgorithmKeyMismatch (checked before the
-        //     UnsupportedAlgorithmForVerify path).
         let ed_key = PublicKey::Ed25519([0u8; 32]);
         let aad = fc_artifact::external_aad(fc_artifact::ENVELOPE_VERSION_1);
         let err = table
             .verify(&table.entries[0], &aad, &ed_key)
-            .expect_err("mismatched key must be rejected");
+            .expect_err("algorithm/key mismatch must be rejected");
         assert!(
             matches!(
                 err,
                 SignatureError::AlgorithmKeyMismatch {
                     sig: Algorithm::PS256,
-                    ..
+                    key: "Ed25519",
                 }
             ),
-            "expected AlgorithmKeyMismatch, got {err:?}"
+            "expected AlgorithmKeyMismatch (PS256, Ed25519), got {err:?}"
         );
+    }
 
-        // (b) to reach the PS256 arm we need `matches_algorithm` to
-        //     succeed. Since `PublicKey` doesn't model RSA, that path
-        //     is unreachable from the public API today — a producer
-        //     signing PS256 today has no key type to verify with,
-        //     which is the intended "clear error" pathway. We assert
-        //     the error variant is Display-clean so an operator sees
-        //     the reason.
-        let disp = format!(
-            "{}",
-            SignatureError::UnsupportedAlgorithmForVerify(Algorithm::PS256)
+    #[test]
+    fn ps256_wrong_modulus_width_returns_public_key_parse() {
+        // Sign with a real RSA-2048 key, then hand verify a
+        // `Rsa2048Pss` whose modulus is the wrong length: the width
+        // check runs before RsaPublicKey construction, so this must
+        // surface as PublicKeyParse (a caller-config bug) rather than
+        // VerificationFailed (evidence of tampering).
+        let key = rsa_signing_key_a();
+        let aad = fc_artifact::external_aad(fc_artifact::ENVELOPE_VERSION_1);
+        let bytes = ps256_signed_cose(
+            key,
+            "did:web",
+            "rsa.example.com",
+            b"canonical manifest",
+            &aad,
         );
+        let table = SignatureTable::parse(&bytes).expect("parse");
+
+        let (mut n_be, e) = rsa_public_components(key, 256);
+        // Truncate one byte: 255 bytes is not a valid RSA-2048 modulus.
+        n_be.pop();
+        let public = PublicKey::Rsa2048Pss { n_be, e };
+        let err = table
+            .verify(&table.entries[0], &aad, &public)
+            .expect_err("wrong-width modulus must be rejected");
         assert!(
-            disp.contains("PS256") && disp.contains("not yet"),
-            "PS256 error message should be actionable; got {disp:?}"
+            matches!(err, SignatureError::PublicKeyParse(_)),
+            "expected PublicKeyParse, got {err:?}"
         );
     }
 
@@ -1405,6 +1660,20 @@ mod tests {
         let ed = PublicKey::Ed25519([0u8; 32]);
         let es = PublicKey::P256(vec![0x04; 65]);
         let es384 = PublicKey::P384(vec![0x04; 97]);
+        // Byte content is irrelevant for `matches_algorithm` — the check
+        // is discriminant-only.
+        let rsa2048 = PublicKey::Rsa2048Pss {
+            n_be: vec![0u8; 256],
+            e: vec![0x01, 0x00, 0x01],
+        };
+        let rsa3072 = PublicKey::Rsa3072Pss {
+            n_be: vec![0u8; 384],
+            e: vec![0x01, 0x00, 0x01],
+        };
+        let rsa4096 = PublicKey::Rsa4096Pss {
+            n_be: vec![0u8; 512],
+            e: vec![0x01, 0x00, 0x01],
+        };
 
         assert!(ed.matches_algorithm(Algorithm::EdDSA));
         assert!(!ed.matches_algorithm(Algorithm::ES256));
@@ -1413,8 +1682,18 @@ mod tests {
 
         assert!(es.matches_algorithm(Algorithm::ES256));
         assert!(!es.matches_algorithm(Algorithm::EdDSA));
+        assert!(!es.matches_algorithm(Algorithm::PS256));
 
         assert!(es384.matches_algorithm(Algorithm::ES384));
         assert!(!es384.matches_algorithm(Algorithm::ES256));
+        assert!(!es384.matches_algorithm(Algorithm::PS256));
+
+        // Every RSA-PSS width matches PS256 and nothing else.
+        for rsa in [&rsa2048, &rsa3072, &rsa4096] {
+            assert!(rsa.matches_algorithm(Algorithm::PS256));
+            assert!(!rsa.matches_algorithm(Algorithm::EdDSA));
+            assert!(!rsa.matches_algorithm(Algorithm::ES256));
+            assert!(!rsa.matches_algorithm(Algorithm::ES384));
+        }
     }
 }

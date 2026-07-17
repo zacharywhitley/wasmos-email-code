@@ -6,27 +6,74 @@
 //! expires against the process clock), embedded-component hash checks,
 //! and execution-graph construction.
 //!
-//! Signature *cryptography* is out of scope for this crate — the CLI
-//! reads every principal declared in the artifact's signature table and
-//! adds each one to the verifier's trust list. That is *not* a real
-//! trust policy; it is the "trust everyone the artifact claims"
-//! posture that a scaffold CLI uses when no operator configuration has
-//! been supplied. The stdout note is explicit about this.
+//! ## Trust posture
+//!
+//! Two modes, selected by whether `--trust-config` is set:
+//!
+//! * **Scaffold auto-trust** (no `--trust-config`) — every principal
+//!   the artifact declares is added to the verifier's trust list.
+//!   Signature *cryptography* is not exercised. This is the "trust
+//!   everyone the artifact claims" posture a scaffold CLI uses when no
+//!   operator configuration has been supplied; the stdout note is
+//!   explicit about it.
+//!
+//! * **Cryptographic** (with `--trust-config <path>`) — the file is
+//!   parsed via [`fc_trust_store::TrustStore::from_path`]; each entry
+//!   becomes a call to [`fc_verify::VerifierBuilder::trusted_signer_key`].
+//!   Auto-trust is **not** stacked on top; the config file *replaces*
+//!   the auto-trust posture entirely so an operator who forgets to list
+//!   a signer sees a denial rather than a silent auto-accept.
+//!
+//! A trust-config file that fails to parse (I/O, TOML, hex, unknown
+//! algorithm, wrong key length, unknown principal type) surfaces as
+//! [`ExitCode::Config`] (exit 65 per FC-0012 §CLI) — not
+//! [`ExitCode::Framing`] and not a decision code. This keeps
+//! configuration mistakes clearly separable from artifact-shape
+//! problems in shell pipelines and audit logs.
 
 use std::io::Write;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fc_artifact::Envelope;
 use fc_signature::{Principal as SigPrincipal, SignatureTable};
-use fc_verify::{Verification, Verifier, VerifierError};
+use fc_trust_store::{TrustStore, TrustStoreError};
+use fc_verify::{Verification, Verifier, VerifierBuilder, VerifierError};
 use serde::Serialize;
 
 use crate::{ExitCode, VerifyArgs};
 
-/// Stdout note that makes the trust posture visible. Downstream
+/// Stdout note that makes the scaffold trust posture visible. Downstream
 /// tooling can grep for it.
 pub const TRUST_NOTE: &str =
     "verification: structural + timing (no trust policy configured; every signer accepted)";
+
+/// Stdout note when `--trust-config` was loaded and cryptographic
+/// verification is in force. Contains the loaded signer count so the
+/// operator can spot an accidentally-empty file.
+pub const CRYPTO_TRUST_NOTE_PREFIX: &str =
+    "verification: cryptographic (loaded";
+
+/// Errors surfaced from `fc verify` that are not
+/// [`VerifierError`] — currently only trust-config loading.
+///
+/// Exposed publicly because [`run_verified`] and
+/// [`run_verified_with_config`] return it.
+pub enum VerifyRunError {
+    /// The verifier itself refused the artifact.
+    Verifier(VerifierError),
+    /// The trust-config file could not be loaded or parsed.
+    TrustConfig(TrustStoreError),
+}
+
+impl std::fmt::Display for VerifyRunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VerifyRunError::Verifier(e) => write!(f, "{e}"),
+            VerifyRunError::TrustConfig(e) => write!(f, "trust-config: {e}"),
+        }
+    }
+}
 
 /// Run `fc verify`. Returns the exit code.
 pub fn run(args: &VerifyArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
@@ -38,11 +85,29 @@ pub fn run(args: &VerifyArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) ->
         }
     };
 
-    let (report, decision_code) = match run_verified(&bytes) {
+    // Load the trust config first if requested — a config error must
+    // outrank an artifact-shape error in the error surface (operator
+    // will fix the config before looking at the artifact).
+    let trust_store = match args.trust_config.as_deref() {
+        Some(path) => match TrustStore::from_path(path) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                let _ = writeln!(stderr, "fc verify: trust-config: {e}");
+                return ExitCode::Config;
+            }
+        },
+        None => None,
+    };
+
+    let (report, decision_code) = match run_verified(&bytes, trust_store.as_ref()) {
         Ok(r) => (r, ExitCode::Allow),
-        Err(e) => {
+        Err(VerifyRunError::Verifier(e)) => {
             let _ = writeln!(stderr, "fc verify: {e}");
             return exit_code_for(&e);
+        }
+        Err(VerifyRunError::TrustConfig(e)) => {
+            let _ = writeln!(stderr, "fc verify: trust-config: {e}");
+            return ExitCode::Config;
         }
     };
 
@@ -57,6 +122,7 @@ pub fn run(args: &VerifyArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) ->
         let _ = writeln!(stdout, "cookie-id        : {}", report.cookie_id);
         let _ = writeln!(stdout, "signers          : {}", report.signer_count);
         let _ = writeln!(stdout, "trusted-signers  : {}", report.trusted_signer_count);
+        let _ = writeln!(stdout, "verified-signers : {}", report.verified_signer_count);
         let _ = writeln!(stdout, "components       : {}", report.component_count);
         let _ = writeln!(stdout, "graph-nodes      : {}", report.graph_node_count);
         let _ = writeln!(stdout, "note             : {}", report.note);
@@ -74,44 +140,104 @@ pub struct VerifiedReport {
     pub cookie_id: String,
     /// Number of COSE signers on the artifact.
     pub signer_count: usize,
-    /// Number of signers whose principals matched the trust list. In
-    /// the current scaffold this equals `signer_count` because every
-    /// principal is auto-trusted; a future trust-policy build will
-    /// diverge.
+    /// Number of signers whose principals matched the trust list.
+    ///
+    /// In scaffold auto-trust mode (`--trust-config` unset) this equals
+    /// [`Self::signer_count`] because every principal is auto-trusted.
+    /// In cryptographic mode it counts only signers whose principal
+    /// appears in the trust config; that count may be smaller.
     pub trusted_signer_count: usize,
+    /// Number of signers that both matched a trusted principal *and*
+    /// verified cryptographically against a configured public key.
+    ///
+    /// Always zero in scaffold auto-trust mode. In cryptographic mode
+    /// this is the count that actually gates the allow / deny decision
+    /// — an artifact only passes when it is non-zero.
+    pub verified_signer_count: usize,
     /// Number of manifest-declared components.
     pub component_count: usize,
     /// Number of nodes in the constructed execution graph.
     pub graph_node_count: usize,
-    /// Static note describing the trust posture.
-    pub note: &'static str,
+    /// `true` iff a `--trust-config` file was loaded for this run.
+    pub trust_config_loaded: bool,
+    /// Human-readable note describing the trust posture.
+    ///
+    /// Static string in scaffold mode; a dynamically-built message in
+    /// cryptographic mode (containing the loaded signer count), so the
+    /// field is `String` rather than `&'static str`.
+    pub note: String,
 }
 
 /// Verify raw artifact bytes end-to-end through `fc-verify`. Exposed
 /// for tests.
-pub fn run_verified(bytes: &[u8]) -> Result<VerifiedReport, VerifierError> {
-    // Extract signature principals so we can add them all to the
-    // verifier's trust list. Any framing / COSE error here surfaces
-    // exactly as if fc-verify had parsed the same bytes.
-    let envelope = Envelope::parse(bytes)?;
-    let table = SignatureTable::parse(&envelope.cose_sign_bytes)?;
+///
+/// When `trust_store` is `None`, keeps the scaffold auto-trust posture
+/// (every signer principal declared in the artifact is added as a
+/// structural-only trusted signer). When it is `Some`, the trust store
+/// entirely replaces auto-trust — cryptographic verification is
+/// required.
+pub fn run_verified(
+    bytes: &[u8],
+    trust_store: Option<&TrustStore>,
+) -> Result<VerifiedReport, VerifyRunError> {
+    // Extract signature principals up front so we can drive either
+    // posture without re-parsing the artifact.
+    let envelope = Envelope::parse(bytes).map_err(|e| VerifyRunError::Verifier(e.into()))?;
+    let table = SignatureTable::parse(&envelope.cose_sign_bytes)
+        .map_err(|e| VerifyRunError::Verifier(e.into()))?;
 
-    let mut builder = Verifier::builder().now(current_now());
-    for entry in &table.entries {
-        builder = builder.trusted_signer(principal_sig_to_manifest(&entry.signer));
-    }
-    let verifier = builder.build()?;
-    let verification: Verification = verifier.verify(bytes)?;
+    let mut builder: VerifierBuilder = Verifier::builder().now(current_now());
+    let (note, trust_config_loaded) = match trust_store {
+        None => {
+            for entry in &table.entries {
+                builder =
+                    builder.trusted_signer(principal_sig_to_manifest(&entry.signer));
+            }
+            (TRUST_NOTE.to_string(), false)
+        }
+        Some(store) => {
+            for entry in store.entries() {
+                builder = builder
+                    .trusted_signer_key(entry.principal.clone(), entry.key.clone());
+            }
+            let n = store.len();
+            let note = format!(
+                "{CRYPTO_TRUST_NOTE_PREFIX} {n} signer(s) from trust config)"
+            );
+            (note, true)
+        }
+    };
+
+    let verifier = builder.build().map_err(VerifyRunError::Verifier)?;
+    let verification: Verification = verifier
+        .verify(bytes)
+        .map_err(VerifyRunError::Verifier)?;
 
     Ok(VerifiedReport {
         envelope_version: verification.envelope.version,
         cookie_id: to_hex(&verification.cookie_id),
         signer_count: verification.signatures.entries.len(),
         trusted_signer_count: verification.trusted_signers.len(),
+        verified_signer_count: verification.verified_signatures.len(),
         component_count: verification.manifest.components.len(),
         graph_node_count: verification.graph.len(),
-        note: TRUST_NOTE,
+        trust_config_loaded,
+        note,
     })
+}
+
+/// Convenience wrapper for callers that want to load a trust store from
+/// a filesystem path and immediately run verification. Threads the two
+/// error paths through the same [`VerifyRunError`] surface `run` uses.
+pub fn run_verified_with_config(
+    bytes: &[u8],
+    trust_config_path: Option<&Path>,
+) -> Result<VerifiedReport, VerifyRunError> {
+    let store = match trust_config_path {
+        Some(path) => Some(TrustStore::from_path(path).map_err(VerifyRunError::TrustConfig)?),
+        None => None,
+    };
+    run_verified(bytes, store.as_ref())
 }
 
 /// Bridge fc-signature's `Principal` to fc-manifest's shape. Both
@@ -149,7 +275,8 @@ fn to_hex(bytes: &[u8]) -> String {
 /// - Timing bounds (expired / not-yet-valid / issued-in-future) → 1
 ///   (deny), consistent with the runtime rejecting the artifact for
 ///   policy reasons.
-/// - No trusted signature → 1 (deny).
+/// - No trusted signature, or no cryptographically-verified signature
+///   → 1 (deny).
 /// - Non-canonical manifest → 64 (framing — the bytes on the wire
 ///   were malformed, not the policy).
 /// - Builder-missing-now cannot occur here because we always set `now`.
@@ -166,12 +293,6 @@ fn exit_code_for(err: &VerifierError) -> ExitCode {
         | VerifierError::NotYetValid { .. }
         | VerifierError::IssuedInFuture { .. }
         | VerifierError::NoTrustedSignature { .. }
-        // fc-cli configures no `trusted_signer_key`s today, so this
-        // arm is unreachable in practice. It is grouped with the
-        // other trust-policy denies so that when fc-cli grows a
-        // `--trust-signer <did> --pubkey <hex>` flag, no exit-code
-        // remapping is needed to keep verification-failure denies
-        // classified correctly.
         | VerifierError::NoVerifiedSignature { .. } => ExitCode::Deny,
     }
 }
@@ -182,9 +303,11 @@ mod tests {
 
     #[test]
     fn empty_input_surfaces_as_framing() {
-        match run_verified(b"") {
-            Err(e) => assert!(matches!(exit_code_for(&e), ExitCode::Framing)),
-            Ok(_) => panic!("empty input must not parse"),
+        match run_verified(b"", None) {
+            Err(VerifyRunError::Verifier(e)) => {
+                assert!(matches!(exit_code_for(&e), ExitCode::Framing))
+            }
+            other => panic!("expected framing error, got {other:?}"),
         }
     }
 
@@ -194,6 +317,12 @@ mod tests {
             TRUST_NOTE,
             "verification: structural + timing (no trust policy configured; every signer accepted)"
         );
+    }
+
+    #[test]
+    fn crypto_trust_note_prefix_is_stable() {
+        // The prefix is what downstream tooling greps for; pin it.
+        assert_eq!(CRYPTO_TRUST_NOTE_PREFIX, "verification: cryptographic (loaded");
     }
 
     #[test]
@@ -208,5 +337,23 @@ mod tests {
 
         let deny2 = VerifierError::NoTrustedSignature { total: 1 };
         assert_eq!(exit_code_for(&deny2) as i32, ExitCode::Deny as i32);
+
+        let deny3 = VerifierError::NoVerifiedSignature {
+            trusted_count: 1,
+            key_count: 1,
+        };
+        assert_eq!(exit_code_for(&deny3) as i32, ExitCode::Deny as i32);
+    }
+}
+
+// Small manual `Debug` for VerifyRunError so the `panic!("... {other:?}")`
+// diagnostic in tests survives without a `#[derive(Debug)]` on our
+// wrapped `VerifierError` (which is already Debug).
+impl std::fmt::Debug for VerifyRunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VerifyRunError::Verifier(e) => f.debug_tuple("Verifier").field(e).finish(),
+            VerifyRunError::TrustConfig(e) => f.debug_tuple("TrustConfig").field(e).finish(),
+        }
     }
 }
