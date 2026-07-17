@@ -290,9 +290,23 @@ pub enum RevocationError {
     #[error("revocation-set `revocations` array must be non-empty")]
     EmptyRevocations,
 
-    /// A revocation entry's `kind` was not one of the defined values.
+    /// A revocation entry's `type` (variant case name) was not one of
+    /// the defined values.
     #[error("unknown revocation-entry kind: {0:?}")]
     UnknownEntryKind(String),
+
+    /// A revocation entry was encoded in the pre-FC-0014 flat shape
+    /// (with a top-level `kind` discriminator and payload fields
+    /// inlined). FC-0014 §variant requires
+    /// `{"type": <case-name>, "value": <payload>}`; receiving the flat
+    /// form is a schema-version mismatch that the parser refuses to
+    /// silently accept.
+    #[error(
+        "revocation-entry uses the pre-FC-0014 flat encoding \
+         (top-level `kind` field); expected FC-0014 variant shape \
+         with `type` and `value` fields"
+    )]
+    LegacyFlatEntry,
 
     /// Underlying CBOR decode error.
     #[error("CBOR decode: {0}")]
@@ -834,10 +848,14 @@ fn encode_scope(scope: &RevocationScope) -> ciborium::Value {
 }
 
 fn encode_entry(entry: &RevocationEntry) -> ciborium::Value {
-    match entry {
+    // FC-0014 §variant: a non-unit variant case encodes as
+    //   {"type": <case-name>, "value": <payload>}
+    // where <payload> is the record of the case's fields encoded per
+    // FC-0014 §record. Optional fields (`option<T>`) in the payload
+    // record are omitted when None.
+    let (case_name, payload) = match entry {
         RevocationEntry::Cookie { id, since, reason } => {
             let mut pairs: Vec<(&'static str, ciborium::Value)> = Vec::new();
-            pairs.push(("kind", cbor_text("cookie")));
             pairs.push(("id", cbor_bytes(id)));
             if let Some(t) = since {
                 pairs.push(("since", cbor_int(*t)));
@@ -845,7 +863,7 @@ fn encode_entry(entry: &RevocationEntry) -> ciborium::Value {
             if let Some(r) = reason {
                 pairs.push(("reason", cbor_text(r)));
             }
-            canonical_map(pairs)
+            ("cookie", canonical_map(pairs))
         }
         RevocationEntry::Signer {
             signer,
@@ -853,7 +871,6 @@ fn encode_entry(entry: &RevocationEntry) -> ciborium::Value {
             reason,
         } => {
             let mut pairs: Vec<(&'static str, ciborium::Value)> = Vec::new();
-            pairs.push(("kind", cbor_text("signer")));
             pairs.push(("signer", encode_signer_ref(signer)));
             if let Some(t) = since {
                 pairs.push(("since", cbor_int(*t)));
@@ -861,7 +878,7 @@ fn encode_entry(entry: &RevocationEntry) -> ciborium::Value {
             if let Some(r) = reason {
                 pairs.push(("reason", cbor_text(r)));
             }
-            canonical_map(pairs)
+            ("signer", canonical_map(pairs))
         }
         RevocationEntry::SignerKey {
             signer,
@@ -870,7 +887,6 @@ fn encode_entry(entry: &RevocationEntry) -> ciborium::Value {
             reason,
         } => {
             let mut pairs: Vec<(&'static str, ciborium::Value)> = Vec::new();
-            pairs.push(("kind", cbor_text("signer-key")));
             pairs.push(("signer", encode_signer_ref(signer)));
             pairs.push(("kid", cbor_bytes(kid)));
             if let Some(t) = since {
@@ -879,9 +895,10 @@ fn encode_entry(entry: &RevocationEntry) -> ciborium::Value {
             if let Some(r) = reason {
                 pairs.push(("reason", cbor_text(r)));
             }
-            canonical_map(pairs)
+            ("signer-key", canonical_map(pairs))
         }
-    }
+    };
+    canonical_map(vec![("type", cbor_text(case_name)), ("value", payload)])
 }
 
 fn parse_principal(v: ciborium::Value) -> Result<Principal, RevocationError> {
@@ -1010,6 +1027,11 @@ fn parse_scope(v: ciborium::Value) -> Result<RevocationScope, RevocationError> {
 }
 
 fn parse_entry(v: ciborium::Value) -> Result<RevocationEntry, RevocationError> {
+    // FC-0014 §variant: a revocation entry is a two-entry map with
+    // fields `"type"` (case name, tstr) and `"value"` (payload record).
+    // The pre-FC-0014 flat encoding — a top-level `kind` field with the
+    // payload fields inlined — is a schema-version mismatch and is
+    // rejected explicitly rather than silently reinterpreted.
     let entries = match v {
         ciborium::Value::Map(entries) => entries,
         _ => return Err(RevocationError::BadFieldType("revocation-entry")),
@@ -1025,27 +1047,53 @@ fn parse_entry(v: ciborium::Value) -> Result<RevocationEntry, RevocationError> {
         fields.insert(key, vv);
     }
 
-    let kind_val = fields
-        .remove("kind")
-        .ok_or(RevocationError::MissingField("kind"))?;
-    let kind = match kind_val {
+    // Detect the pre-FC-0014 flat shape and refuse it explicitly. Any
+    // top-level `kind` field signals the old encoding, regardless of
+    // whether the payload happens to also carry FC-0014-shaped fields.
+    if fields.contains_key("kind") {
+        return Err(RevocationError::LegacyFlatEntry);
+    }
+
+    let type_val = fields
+        .remove("type")
+        .ok_or(RevocationError::MissingField("type"))?;
+    let case_name = match type_val {
         ciborium::Value::Text(s) => s,
-        _ => return Err(RevocationError::BadFieldType("kind")),
+        _ => return Err(RevocationError::BadFieldType("type")),
     };
 
-    let since = match fields.remove("since") {
+    let value_val = fields
+        .remove("value")
+        .ok_or(RevocationError::MissingField("value"))?;
+    let payload_entries = match value_val {
+        ciborium::Value::Map(entries) => entries,
+        _ => return Err(RevocationError::BadFieldType("value")),
+    };
+
+    // Collect the payload record's fields the same way as the outer
+    // envelope: text-string keys, last-writer-wins on duplicates.
+    let mut payload: BTreeMap<String, ciborium::Value> = BTreeMap::new();
+    for (k, vv) in payload_entries {
+        let key = match k {
+            ciborium::Value::Text(s) => s,
+            _ => return Err(RevocationError::BadFieldType("value")),
+        };
+        payload.insert(key, vv);
+    }
+
+    let since = match payload.remove("since") {
         Some(v) => Some(as_i64(&v, "since")?),
         None => None,
     };
-    let reason = match fields.remove("reason") {
+    let reason = match payload.remove("reason") {
         Some(ciborium::Value::Text(s)) => Some(s),
         Some(_) => return Err(RevocationError::BadFieldType("reason")),
         None => None,
     };
 
-    match kind.as_str() {
+    match case_name.as_str() {
         "cookie" => {
-            let id_val = fields
+            let id_val = payload
                 .remove("id")
                 .ok_or(RevocationError::MissingField("id"))?;
             let id_bytes = match id_val {
@@ -1060,7 +1108,7 @@ fn parse_entry(v: ciborium::Value) -> Result<RevocationEntry, RevocationError> {
             Ok(RevocationEntry::Cookie { id, since, reason })
         }
         "signer" => {
-            let signer_val = fields
+            let signer_val = payload
                 .remove("signer")
                 .ok_or(RevocationError::MissingField("signer"))?;
             let signer = parse_signer_ref(signer_val)?;
@@ -1071,11 +1119,11 @@ fn parse_entry(v: ciborium::Value) -> Result<RevocationEntry, RevocationError> {
             })
         }
         "signer-key" => {
-            let signer_val = fields
+            let signer_val = payload
                 .remove("signer")
                 .ok_or(RevocationError::MissingField("signer"))?;
             let signer = parse_signer_ref(signer_val)?;
-            let kid_val = fields
+            let kid_val = payload
                 .remove("kid")
                 .ok_or(RevocationError::MissingField("kid"))?;
             let kid = match kid_val {
@@ -1301,10 +1349,19 @@ mod tests {
         assert_eq!(bytes_again, bytes);
     }
 
+    /// Build an FC-0014 `{"type", "value"}` revocation-entry map for a
+    /// cookie revocation, suitable for hand-constructed payloads.
+    fn cookie_entry_value(id: &[u8]) -> ciborium::Value {
+        canonical_map(vec![
+            ("type", cbor_text("cookie")),
+            ("value", canonical_map(vec![("id", cbor_bytes(id))])),
+        ])
+    }
+
     #[test]
     fn payload_rejects_unknown_entry_kind() {
         // Manually construct a payload whose sole entry has an
-        // unrecognised `kind`.
+        // unrecognised variant case name.
         let payload = canonical_map(vec![
             ("version", cbor_uint(1)),
             ("issuer", encode_principal(&sample_issuer())),
@@ -1313,10 +1370,10 @@ mod tests {
             ("epoch", cbor_uint(1)),
             (
                 "revocations",
-                ciborium::Value::Array(vec![canonical_map(vec![(
-                    "kind",
-                    cbor_text("not-a-real-kind"),
-                )])]),
+                ciborium::Value::Array(vec![canonical_map(vec![
+                    ("type", cbor_text("not-a-real-kind")),
+                    ("value", canonical_map(vec![])),
+                ])]),
             ),
         ]);
         let mut bytes = Vec::new();
@@ -1340,10 +1397,7 @@ mod tests {
             ("epoch", cbor_uint(1)),
             (
                 "revocations",
-                ciborium::Value::Array(vec![canonical_map(vec![
-                    ("kind", cbor_text("cookie")),
-                    ("id", cbor_bytes(&sample_cookie_id(0x22))),
-                ])]),
+                ciborium::Value::Array(vec![cookie_entry_value(&sample_cookie_id(0x22))]),
             ),
         ]);
         let mut bytes = Vec::new();
@@ -1383,10 +1437,7 @@ mod tests {
             ("epoch", cbor_uint(1)),
             (
                 "revocations",
-                ciborium::Value::Array(vec![canonical_map(vec![
-                    ("kind", cbor_text("cookie")),
-                    ("id", cbor_bytes(&sample_cookie_id(0x00))),
-                ])]),
+                ciborium::Value::Array(vec![cookie_entry_value(&sample_cookie_id(0x00))]),
             ),
         ]);
         let mut bytes = Vec::new();
@@ -1394,6 +1445,111 @@ mod tests {
         assert!(matches!(
             RevocationSet::parse_payload(&bytes),
             Err(RevocationError::UnsupportedSchemaVersion(2))
+        ));
+    }
+
+    #[test]
+    fn cookie_entry_wire_shape_is_fc0014_variant() {
+        // FC-0014 §variant: a `cookie` revocation-entry must serialise
+        // to a two-entry map with keys "type" and "value". Decode the
+        // written entry with a raw ciborium pass and verify the on-wire
+        // structure directly — not just that our own round-trip works.
+        let id = sample_cookie_id(0x33);
+        let entry = RevocationEntry::Cookie {
+            id,
+            since: Some(1_700_000_000),
+            reason: Some("issued in error".into()),
+        };
+        let value = encode_entry(&entry);
+        let mut bytes = Vec::new();
+        ciborium::ser::into_writer(&value, &mut bytes).unwrap();
+
+        let decoded: ciborium::Value = ciborium::de::from_reader(bytes.as_slice()).unwrap();
+        let entries = match decoded {
+            ciborium::Value::Map(entries) => entries,
+            other => panic!("expected top-level Map, got {other:?}"),
+        };
+        assert_eq!(
+            entries.len(),
+            2,
+            "FC-0014 variant is exactly two keys: \"type\" and \"value\""
+        );
+
+        // Canonical CBOR key ordering: shorter-encoded key first, so
+        // "type" (4 chars) precedes "value" (5 chars).
+        let (k0, v0) = &entries[0];
+        let (k1, v1) = &entries[1];
+        assert_eq!(k0, &cbor_text("type"));
+        assert_eq!(v0, &cbor_text("cookie"));
+        assert_eq!(k1, &cbor_text("value"));
+
+        // The `value` is the payload record with FC-0014-canonically
+        // ordered keys: "id" (2), "since" (5), "reason" (6). Bytewise
+        // lex on encoded text-string keys places them in that order.
+        let payload_entries = match v1 {
+            ciborium::Value::Map(entries) => entries,
+            other => panic!("expected payload Map, got {other:?}"),
+        };
+        assert_eq!(payload_entries.len(), 3, "id + since + reason");
+        assert_eq!(payload_entries[0].0, cbor_text("id"));
+        assert_eq!(payload_entries[0].1, cbor_bytes(&id));
+        assert_eq!(payload_entries[1].0, cbor_text("since"));
+        assert_eq!(payload_entries[2].0, cbor_text("reason"));
+    }
+
+    #[test]
+    fn cookie_entry_omits_optional_fields_when_none() {
+        // Optional payload fields (`since`, `reason`) that are None must
+        // be omitted from the `value` map per FC-0014 §record.
+        let id = sample_cookie_id(0x55);
+        let entry = RevocationEntry::Cookie {
+            id,
+            since: None,
+            reason: None,
+        };
+        let value = encode_entry(&entry);
+        match &value {
+            ciborium::Value::Map(entries) => {
+                assert_eq!(entries.len(), 2);
+                let payload = match &entries[1].1 {
+                    ciborium::Value::Map(p) => p,
+                    other => panic!("expected payload Map, got {other:?}"),
+                };
+                assert_eq!(payload.len(), 1, "only `id` when since/reason are None");
+                assert_eq!(payload[0].0, cbor_text("id"));
+            }
+            other => panic!("expected Map, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn payload_rejects_pre_fc0014_flat_entry_shape() {
+        // The old on-wire shape for a `cookie` revocation-entry was a
+        // flat map with a top-level `kind` discriminator and the
+        // payload fields inlined:
+        //   {"kind": "cookie", "id": h'...', "since": ..., "reason": ...}
+        // FC-0014 replaces this with {"type", "value"}. Receiving the
+        // legacy shape is a schema-version mismatch and must be
+        // rejected — never silently reinterpreted.
+        let legacy_entry = canonical_map(vec![
+            ("kind", cbor_text("cookie")),
+            ("id", cbor_bytes(&sample_cookie_id(0x77))),
+            ("since", cbor_int(1_700_000_000)),
+            ("reason", cbor_text("issued in error")),
+        ]);
+        let payload = canonical_map(vec![
+            ("version", cbor_uint(1)),
+            ("issuer", encode_principal(&sample_issuer())),
+            ("issued", cbor_int(1_000_000)),
+            ("expires", cbor_int(2_000_000)),
+            ("epoch", cbor_uint(1)),
+            ("revocations", ciborium::Value::Array(vec![legacy_entry])),
+        ]);
+        let mut bytes = Vec::new();
+        ciborium::ser::into_writer(&payload, &mut bytes).unwrap();
+        assert!(matches!(
+            RevocationSet::parse_payload(&bytes),
+            Err(RevocationError::LegacyFlatEntry)
         ));
     }
 

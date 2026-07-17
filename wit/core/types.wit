@@ -19,10 +19,15 @@ interface types {
 
     /// Restricted value universe for attributes. Cross-language ABI
     /// stability outweighs open-ended richness here.
+    ///
+    /// The case name for the string variant is escaped as `%string`
+    /// because `string` is a reserved keyword in WIT. FC-0014 §variant
+    /// preserves the un-escaped literal ("string") as the on-wire
+    /// discriminator value.
     variant attribute-value {
         boolean(bool),
         integer(s64),
-        string(string),
+        %string(string),
         bytes(list<u8>),
         list-string(list<string>),
     }

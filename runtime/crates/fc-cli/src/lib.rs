@@ -1,0 +1,317 @@
+//! FortuneCookie `fc` command-line tool.
+//!
+//! Normative reference: FC-0012 (Reference Runtime) §CLI.
+//!
+//! This crate ships the `fc` binary. Version `0.1` implements the
+//! subset of FC-0012 §CLI that does not require a working signature
+//! backend:
+//!
+//! * [`fc inspect`](Command::Inspect) — parse an `.fc` envelope and
+//!   dump its manifest, signer table, and component list. **Does not
+//!   verify.**
+//! * [`fc verify`](Command::Verify) — a placeholder that performs
+//!   structural checks only. The `fc-verify` crate that will do the
+//!   real Stage-1 + Stage-2 verification is not yet present in this
+//!   worktree; when it lands, this subcommand routes through it and
+//!   emits exit codes per the FC-0012 §CLI table
+//!   ([`ExitCode`]).
+//! * [`fc conform`](Command::Conform) — emit the machine-readable
+//!   conformance statement (FC-0012 §Conformance statement).
+//!
+//! Everything is exposed as a library so integration tests can drive
+//! the CLI in-process. The `fc` binary is a two-line wrapper around
+//! [`run_from_env`].
+//!
+//! ## Exit-code contract
+//!
+//! FC-0012 §CLI table reserves distinct exit codes for allow / deny /
+//! abstain / challenge / framing / config / revocation. Callers can
+//! remap the "middle-ground" outcomes with `--abstain-as` and
+//! `--challenge-as` when running `fc verify`; the mapping is applied
+//! by [`ExitCode::apply_mapping`].
+
+#![deny(missing_docs)]
+
+use std::path::PathBuf;
+
+use clap::{ArgAction, Parser, Subcommand, ValueEnum};
+
+pub mod conform;
+pub mod inspect;
+pub mod verify;
+
+/// Top-level CLI parser.
+#[derive(Debug, Parser)]
+#[command(
+    name = "fc",
+    version,
+    about = "FortuneCookie CLI — inspect, verify, and report conformance for .fc artifacts (FC-0012 §CLI)."
+)]
+pub struct Cli {
+    /// Subcommand to run.
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// One of the FC-0012 §CLI subcommands. The scaffold implements the
+/// three that do not require a working signature backend.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Verify a `.fc` artifact. Structural-only in this scaffold; the
+    /// full policy verifier lands with `fc-verify`.
+    Verify(VerifyArgs),
+    /// Parse and dump a `.fc` artifact for human inspection.
+    Inspect(InspectArgs),
+    /// Emit the reference runtime's conformance statement.
+    Conform,
+}
+
+/// Arguments for `fc verify`.
+#[derive(Debug, Parser)]
+pub struct VerifyArgs {
+    /// Path to the `.fc` artifact to verify.
+    pub artifact: PathBuf,
+    /// Emit the result as a JSON object on stdout.
+    #[arg(long, action = ArgAction::SetTrue)]
+    pub json: bool,
+    /// Remap the `abstain` outcome for the exit code.
+    #[arg(long, value_enum)]
+    pub abstain_as: Option<AbstainMap>,
+    /// Remap the `challenge` outcome for the exit code.
+    #[arg(long, value_enum)]
+    pub challenge_as: Option<ChallengeMap>,
+}
+
+/// Arguments for `fc inspect`.
+#[derive(Debug, Parser)]
+pub struct InspectArgs {
+    /// Path to the `.fc` artifact to dump.
+    pub artifact: PathBuf,
+    /// Emit the dump as a JSON object on stdout.
+    #[arg(long, action = ArgAction::SetTrue)]
+    pub json: bool,
+}
+
+/// Policies for `--abstain-as`. `Abstain` is the FC-0012 default and
+/// keeps the exit code at 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum AbstainMap {
+    /// Remap `abstain` to `allow` (exit 0).
+    Allow,
+    /// Remap `abstain` to `deny` (exit 1).
+    Deny,
+    /// Keep `abstain` as `abstain` (exit 2). This is the default.
+    Abstain,
+}
+
+/// Policies for `--challenge-as`. `Challenge` is the FC-0012 default
+/// and keeps the exit code at 3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ChallengeMap {
+    /// Remap `challenge` to `allow` (exit 0).
+    Allow,
+    /// Remap `challenge` to `deny` (exit 1).
+    Deny,
+    /// Keep `challenge` as `challenge` (exit 3). This is the default.
+    Challenge,
+}
+
+/// Exit codes surfaced by the `fc` binary.
+///
+/// Per FC-0012 §CLI:
+///
+/// | Code | Meaning                                          |
+/// | ---- | ------------------------------------------------ |
+/// | 0    | Decision `allow`.                                |
+/// | 1    | Decision `deny`.                                 |
+/// | 2    | Decision `abstain` (inconclusive).               |
+/// | 3    | Decision `challenge` (evidence requested).       |
+/// | 64   | Framing / signature / manifest / resolution error. |
+/// | 65   | Configuration or trust-policy loading failed.    |
+/// | 66   | Revocation error (FC-0013 §Freshness modes).     |
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ExitCode {
+    /// Underlying decision was `allow`.
+    Allow = 0,
+    /// Underlying decision was `deny`.
+    Deny = 1,
+    /// Underlying decision was `abstain`.
+    Abstain = 2,
+    /// Underlying decision was `challenge`.
+    Challenge = 3,
+    /// Framing / signature / manifest / resolution error.
+    Framing = 64,
+    /// Configuration or trust-policy loading failed.
+    Config = 65,
+    /// Revocation error.
+    Revocation = 66,
+}
+
+impl ExitCode {
+    /// Apply the CLI's `--abstain-as` and `--challenge-as` remapping to
+    /// a decision-shaped exit code.
+    ///
+    /// Non-decision exit codes (framing, config, revocation) pass
+    /// through unchanged: the remapping table only projects the
+    /// "middle-ground" decisions onto the two-way outcome that shell
+    /// pipelines want.
+    ///
+    /// This is a pure function on the exit-code enum so both `main`
+    /// and the unit tests can exercise it directly.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fc_cli::{ExitCode, AbstainMap, ChallengeMap};
+    /// assert_eq!(
+    ///     ExitCode::Abstain.apply_mapping(Some(AbstainMap::Deny), None),
+    ///     ExitCode::Deny,
+    /// );
+    /// assert_eq!(
+    ///     ExitCode::Challenge.apply_mapping(None, Some(ChallengeMap::Allow)),
+    ///     ExitCode::Allow,
+    /// );
+    /// // Errors are not remapped.
+    /// assert_eq!(
+    ///     ExitCode::Framing.apply_mapping(Some(AbstainMap::Deny), Some(ChallengeMap::Deny)),
+    ///     ExitCode::Framing,
+    /// );
+    /// ```
+    pub fn apply_mapping(
+        self,
+        abstain_as: Option<AbstainMap>,
+        challenge_as: Option<ChallengeMap>,
+    ) -> ExitCode {
+        match self {
+            ExitCode::Abstain => match abstain_as.unwrap_or(AbstainMap::Abstain) {
+                AbstainMap::Allow => ExitCode::Allow,
+                AbstainMap::Deny => ExitCode::Deny,
+                AbstainMap::Abstain => ExitCode::Abstain,
+            },
+            ExitCode::Challenge => match challenge_as.unwrap_or(ChallengeMap::Challenge) {
+                ChallengeMap::Allow => ExitCode::Allow,
+                ChallengeMap::Deny => ExitCode::Deny,
+                ChallengeMap::Challenge => ExitCode::Challenge,
+            },
+            other => other,
+        }
+    }
+
+    /// The raw `i32` process exit code.
+    pub fn as_i32(self) -> i32 {
+        self as i32
+    }
+}
+
+/// Parse [`std::env::args_os`] and dispatch to a subcommand. Returns
+/// the exit code the process should terminate with.
+pub fn run_from_env() -> ExitCode {
+    let cli = Cli::parse();
+    run(cli, &mut std::io::stdout(), &mut std::io::stderr())
+}
+
+/// Dispatch a parsed [`Cli`] to its subcommand.
+///
+/// `stdout` and `stderr` are threaded through explicitly so the
+/// integration tests can capture output in-process without spawning a
+/// subprocess (though the top-level tests still use `assert_cmd`).
+pub fn run(
+    cli: Cli,
+    stdout: &mut dyn std::io::Write,
+    stderr: &mut dyn std::io::Write,
+) -> ExitCode {
+    match cli.command {
+        Command::Verify(args) => verify::run(&args, stdout, stderr),
+        Command::Inspect(args) => inspect::run(&args, stdout, stderr),
+        Command::Conform => conform::run(stdout, stderr),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_code_values_pin_fc0012_cli_table() {
+        assert_eq!(ExitCode::Allow.as_i32(), 0);
+        assert_eq!(ExitCode::Deny.as_i32(), 1);
+        assert_eq!(ExitCode::Abstain.as_i32(), 2);
+        assert_eq!(ExitCode::Challenge.as_i32(), 3);
+        assert_eq!(ExitCode::Framing.as_i32(), 64);
+        assert_eq!(ExitCode::Config.as_i32(), 65);
+        assert_eq!(ExitCode::Revocation.as_i32(), 66);
+    }
+
+    #[test]
+    fn default_mapping_is_identity_on_decisions() {
+        for code in [
+            ExitCode::Allow,
+            ExitCode::Deny,
+            ExitCode::Abstain,
+            ExitCode::Challenge,
+        ] {
+            assert_eq!(code.apply_mapping(None, None), code);
+        }
+    }
+
+    #[test]
+    fn abstain_remap_targets_the_three_outcomes() {
+        assert_eq!(
+            ExitCode::Abstain.apply_mapping(Some(AbstainMap::Allow), None),
+            ExitCode::Allow,
+        );
+        assert_eq!(
+            ExitCode::Abstain.apply_mapping(Some(AbstainMap::Deny), None),
+            ExitCode::Deny,
+        );
+        assert_eq!(
+            ExitCode::Abstain.apply_mapping(Some(AbstainMap::Abstain), None),
+            ExitCode::Abstain,
+        );
+    }
+
+    #[test]
+    fn challenge_remap_targets_the_three_outcomes() {
+        assert_eq!(
+            ExitCode::Challenge.apply_mapping(None, Some(ChallengeMap::Allow)),
+            ExitCode::Allow,
+        );
+        assert_eq!(
+            ExitCode::Challenge.apply_mapping(None, Some(ChallengeMap::Deny)),
+            ExitCode::Deny,
+        );
+        assert_eq!(
+            ExitCode::Challenge.apply_mapping(None, Some(ChallengeMap::Challenge)),
+            ExitCode::Challenge,
+        );
+    }
+
+    #[test]
+    fn remap_does_not_cross_decision_categories() {
+        // --abstain-as leaves challenge alone; --challenge-as leaves
+        // abstain alone.
+        assert_eq!(
+            ExitCode::Challenge.apply_mapping(Some(AbstainMap::Deny), None),
+            ExitCode::Challenge,
+        );
+        assert_eq!(
+            ExitCode::Abstain.apply_mapping(None, Some(ChallengeMap::Deny)),
+            ExitCode::Abstain,
+        );
+    }
+
+    #[test]
+    fn error_codes_never_remap() {
+        for err in [ExitCode::Framing, ExitCode::Config, ExitCode::Revocation] {
+            assert_eq!(
+                err.apply_mapping(Some(AbstainMap::Allow), Some(ChallengeMap::Allow)),
+                err,
+            );
+            assert_eq!(
+                err.apply_mapping(Some(AbstainMap::Deny), Some(ChallengeMap::Deny)),
+                err,
+            );
+        }
+    }
+}

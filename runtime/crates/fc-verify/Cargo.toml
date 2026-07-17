@@ -1,0 +1,23 @@
+[package]
+name        = "fc-verify"
+version     = "0.1.0"
+description = "FortuneCookie verifier — parses a .fc envelope against a trust policy and produces the plumbing (parsed manifest, signature table, execution graph, resolved components) that FC-0005 Phases 1..5 need."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-artifact  = { path = "../fc-artifact" }
+fc-manifest  = { path = "../fc-manifest" }
+fc-signature = { path = "../fc-signature" }
+fc-graph     = { path = "../fc-graph" }
+fc-registry  = { path = "../fc-registry" }
+sha2.workspace      = true
+thiserror.workspace = true
+
+[dev-dependencies]
+fc-issuer = { path = "../fc-issuer" }
+ciborium.workspace = true
+coset.workspace    = true

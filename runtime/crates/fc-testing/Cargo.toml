@@ -1,0 +1,18 @@
+[package]
+name        = "fc-testing"
+version     = "0.1.0"
+description = "FortuneCookie shared test-fixture helpers — deterministic signers and manifest / envelope builders."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-artifact  = { path = "../fc-artifact" }
+fc-manifest  = { path = "../fc-manifest" }
+fc-signature = { path = "../fc-signature" }
+fc-issuer    = { path = "../fc-issuer" }
+sha2.workspace      = true
+ciborium.workspace  = true
+thiserror.workspace = true

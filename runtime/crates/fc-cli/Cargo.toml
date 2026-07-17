@@ -1,0 +1,32 @@
+[package]
+name        = "fc-cli"
+version     = "0.1.0"
+description = "FortuneCookie `fc` command-line tool: parse, inspect, and report conformance for .fc envelopes (FC-0012 §CLI)."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "fc"
+path = "src/main.rs"
+
+[dependencies]
+fc-artifact  = { path = "../fc-artifact" }
+fc-manifest  = { path = "../fc-manifest" }
+fc-signature = { path = "../fc-signature" }
+fc-graph     = { path = "../fc-graph" }
+fc-verify    = { path = "../fc-verify" }
+serde.workspace      = true
+serde_json.workspace = true
+thiserror.workspace  = true
+clap = { version = "4", features = ["derive"] }
+hex.workspace = true
+
+[dev-dependencies]
+fc-issuer = { path = "../fc-issuer" }
+assert_cmd = "2"
+predicates = "3"
+toml = "0.8"
+sha2.workspace = true
