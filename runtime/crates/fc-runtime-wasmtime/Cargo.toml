@@ -1,7 +1,7 @@
 [package]
 name        = "fc-runtime-wasmtime"
 version     = "0.1.0"
-description = "FortuneCookie wasmtime-backed executor — scaffold that runs FC-0005 Phase 6 Verify components by instantiating each component's bytes in a wasmtime::Engine and invoking the exported `verify` function. Complements fc-runtime's native closure executor."
+description = "FortuneCookie wasmtime-backed executor targeting the FC-0004 verifier ABI (borrow<ctx>) -> decision). Instantiates Verify components with the FortuneCookie `ctx` resource host-linked and dispatches through the `fortunecookie:core/verify` interface."
 edition.workspace     = true
 license.workspace     = true
 repository.workspace  = true
@@ -17,8 +17,9 @@ fc-graph    = { path = "../fc-graph" }
 fc-manifest = { path = "../fc-manifest" }
 fc-runtime  = { path = "../fc-runtime" }
 fc-verify   = { path = "../fc-verify" }
-thiserror.workspace = true
-wasmtime.workspace  = true
+thiserror.workspace   = true
+wasmtime.workspace    = true
+wasmtime-wasi.workspace = true
 
 [dev-dependencies]
 fc-testing = { path = "../fc-testing" }
@@ -27,3 +28,10 @@ fc-issuer  = { path = "../fc-issuer" }
 # Kept as a dev-dep so production callers can hand in raw component
 # bytes without pulling wat's parser into their binary.
 wat = "1"
+# Wrap a core WAT module + FC-0004 WIT world into a real component at
+# test time. Uses `wit-component`'s embed / encode pipeline so tests
+# exercise byte-identical components to what a wit-bindgen guest would
+# produce, without a `build.rs` or a pre-built .wasm fixture. Version
+# matches the `wit-parser` already pulled in transitively by wasmtime 46.
+wit-component = "0.251"
+wit-parser    = "0.251"

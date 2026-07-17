@@ -1,0 +1,10 @@
+package fortunecookie:core@0.1.0;
+
+/// The Verify export the scaffold executor calls. Copy of
+/// `wit/core/verify.wit`.
+interface verify {
+    use types.{decision};
+    use context.{ctx};
+
+    verify: func(c: borrow<ctx>) -> decision;
+}

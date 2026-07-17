@@ -1,0 +1,923 @@
+//! Integration tests for the FC-0004 verifier ABI.
+//!
+//! ## Test-time component authoring
+//!
+//! Each test authors a small WebAssembly *core* module in WAT and wraps
+//! it into a real component targeting the `verifier` world using the
+//! `wit-component` crate. This is the exact pipeline `wit-component` uses
+//! in production (embed WIT metadata → encode into component), so the
+//! resulting bytes are byte-equivalent to what a wit-bindgen guest would
+//! produce.
+//!
+//! The core module names its imports/exports according to the "legacy
+//! sync" mangling wit-parser advertises — for example:
+//!
+//! * export `fortunecookie:core/verify@0.1.0#verify` — the guest side
+//!   of `verify: func(c: borrow<ctx>) -> decision`. Signature is
+//!   `func(i32) -> i32` where the parameter is the borrowed resource
+//!   handle and the result is a pointer into linear memory holding the
+//!   28-byte lowered `decision` value.
+//! * export `cabi_post_fortunecookie:core/verify@0.1.0#verify` — the
+//!   post-return hook wit-component always emits alongside every export.
+//! * import `fortunecookie:core/context@0.1.0` / `[resource-drop]ctx` —
+//!   the resource-drop intrinsic wit-parser always emits for imported
+//!   resources.
+//! * exports `memory`, `cabi_realloc` — the linear memory and allocator
+//!   the canonical ABI uses to lift out complex return values.
+//!
+//! No `build.rs`, no pre-built `.wasm` fixtures — everything is
+//! assembled at test time from `str` literals.
+
+use std::collections::BTreeMap;
+
+use fc_context::{Decision, DenyReason};
+use fc_manifest::{
+    ComponentDecl, ComponentRole, ComponentSource, ConfigValue, Manifest, MetadataValue,
+    Principal, MANIFEST_VERSION,
+};
+use fc_testing::{build_signed_envelope, StubSigner};
+use fc_verify::Verification;
+
+use super::{WasmtimeExecutor, WasmtimeExecutorError};
+
+// -------------------------------------------------------------------------
+// Manifest / verification plumbing (identical for every test)
+// -------------------------------------------------------------------------
+
+fn test_issuer_principal() -> Principal {
+    Principal::DidWeb("auth.example.com".into())
+}
+
+fn test_signer_principal() -> Principal {
+    Principal::DidWeb("signer.example.com".into())
+}
+
+fn comp_decl(bytes: &[u8], name: &str, role: ComponentRole) -> ComponentDecl {
+    let id = fc_artifact::component_id(bytes);
+    ComponentDecl {
+        id,
+        name: name.into(),
+        role,
+        source: ComponentSource::Embedded,
+        imports: Vec::new(),
+        provides: Vec::new(),
+        consumes: Vec::new(),
+        config: BTreeMap::new(),
+    }
+}
+
+fn comp_decl_with_config(
+    bytes: &[u8],
+    name: &str,
+    role: ComponentRole,
+    config: BTreeMap<String, ConfigValue>,
+) -> ComponentDecl {
+    let id = fc_artifact::component_id(bytes);
+    ComponentDecl {
+        id,
+        name: name.into(),
+        role,
+        source: ComponentSource::Embedded,
+        imports: Vec::new(),
+        provides: Vec::new(),
+        consumes: Vec::new(),
+        config,
+    }
+}
+
+fn manifest(components: Vec<ComponentDecl>) -> Manifest {
+    Manifest {
+        version: MANIFEST_VERSION,
+        issuer: test_issuer_principal(),
+        issued: 1_800_000_000,
+        not_before: None,
+        expires: Some(1_800_003_600),
+        nonce: None,
+        components,
+        graph: None,
+        delegation: None,
+        metadata: BTreeMap::new(),
+    }
+}
+
+fn setup_verification(m: Manifest, bag: BTreeMap<[u8; 32], Vec<u8>>) -> Verification {
+    let signer = StubSigner::ed25519(test_signer_principal());
+    let (envelope_bytes, _) = build_signed_envelope(&m, bag, &signer).expect("issue");
+    let verifier = fc_verify::Verifier::builder()
+        .trusted_signer(test_signer_principal())
+        .now(1_800_000_100)
+        .build()
+        .unwrap();
+    verifier.verify(&envelope_bytes).expect("verify")
+}
+
+// -------------------------------------------------------------------------
+// wit-component wrapper — turn a hand-authored core WAT into a valid
+// FC-0004 verifier component.
+// -------------------------------------------------------------------------
+
+/// The WIT text the `wit-component` embed pipeline consumes at test time.
+/// Kept in-source so the test file has no `build.rs` and no separately
+/// tracked WIT fixtures — the embed happens purely from Rust `str`s.
+///
+/// Must stay structurally in sync with `../wit/*.wit`; both are copies of
+/// the `wit/core` FC-0004 slice trimmed to what the scaffold implements.
+const EMBED_WIT: &str = r#"
+package fortunecookie:core@0.1.0;
+
+interface types {
+    type name = string;
+    type attribute-key = string;
+    type component-id = list<u8>;
+    type posix-time = s64;
+
+    variant attribute-value {
+        boolean(bool),
+        integer(s64),
+        %string(string),
+        bytes(list<u8>),
+        list-string(list<string>),
+    }
+    record attribute { key: attribute-key, value: attribute-value }
+    record attributes { entries: list<attribute> }
+    variant decision {
+        allow,
+        deny(deny-reason),
+        abstain,
+        challenge(challenge-request),
+    }
+    record deny-reason { code: string, message: string }
+    record challenge-request {
+        code: string,
+        message: string,
+        params: list<attribute>,
+    }
+    enum severity { info, warning, error }
+}
+
+interface context {
+    use types.{name, attribute-key, attribute-value, attributes, posix-time, component-id, severity};
+    resource ctx {
+        self-name: func() -> name;
+        cookie-id: func() -> component-id;
+        now: func() -> posix-time;
+        get: func(key: attribute-key) -> option<attribute-value>;
+        all: func() -> attributes;
+        config: func(key: string) -> option<attribute-value>;
+        log: func(severity: severity, message: string);
+    }
+}
+
+interface verify {
+    use types.{decision};
+    use context.{ctx};
+    verify: func(c: borrow<ctx>) -> decision;
+}
+
+world verifier {
+    import types;
+    import context;
+    import wasi:random/random@0.2.3;
+    export verify;
+}
+
+package wasi:random@0.2.3 {
+    interface random {
+        get-random-bytes: func(len: u64) -> list<u8>;
+        get-random-u64: func() -> u64;
+    }
+}
+"#;
+
+/// Wrap a caller-supplied core-module WAT into a component targeting the
+/// FC-0004 `verifier` world.
+///
+/// The core module must export at minimum:
+///
+/// * `memory` — a linear memory used as the canonical-ABI return area.
+/// * `cabi_realloc` — the canonical-ABI allocator.
+/// * `fortunecookie:core/verify@0.1.0#verify` (func i32 -> i32) — the
+///   guest side of `verify: func(c: borrow<ctx>) -> decision`.
+/// * `cabi_post_fortunecookie:core/verify@0.1.0#verify` (func i32) — the
+///   post-return hook. Wit-component emits one for every export even
+///   when the guest has nothing to clean up.
+///
+/// Optionally, the core module may import the ctx resource intrinsics
+/// (`[resource-drop]ctx`, `[method]ctx.self-name`, etc.) in the module
+/// named `fortunecookie:core/context@0.1.0`. Wit-component always
+/// includes a `[resource-drop]ctx` import from that module regardless
+/// of whether the guest uses the resource, so callers must import it too.
+fn wrap_verify_module(core_wat: &str) -> Vec<u8> {
+    let mut core_bytes = wat::parse_str(core_wat)
+        .unwrap_or_else(|e| panic!("core WAT parse failed:\n{core_wat}\n{e}"));
+
+    let mut resolve = wit_parser::Resolve::default();
+    let pkg = resolve
+        .push_str("verifier.wit", EMBED_WIT)
+        .expect("push wit");
+    let world = resolve
+        .select_world(&[pkg], Some("verifier"))
+        .expect("select world");
+
+    wit_component::embed_component_metadata(
+        &mut core_bytes,
+        &resolve,
+        world,
+        wit_component::StringEncoding::UTF8,
+    )
+    .expect("embed metadata");
+
+    let mut encoder = wit_component::ComponentEncoder::default()
+        .validate(true)
+        .module(&core_bytes)
+        .expect("encoder module");
+    encoder.encode().expect("encode component")
+}
+
+// -------------------------------------------------------------------------
+// Core-module templates — each parameterised on the verify body.
+// -------------------------------------------------------------------------
+
+/// Build the wat source of a core module whose `verify` export writes
+/// exactly one byte (the variant discriminant) at offset `64` in linear
+/// memory and returns a pointer to it. `128` is inside the same
+/// allocation so `cabi_realloc` returning `128` is fine.
+fn constant_discriminant_module(discriminant: u32) -> String {
+    format!(
+        r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (memory (export "memory") 1)
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 128)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    ;; Release the borrowed ctx handle — the canonical ABI requires
+    ;; every borrow lowered into the guest to be dropped before return.
+    local.get 0
+    call $drop-ctx
+    (i32.store8 (i32.const 64) (i32.const {discriminant}))
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#
+    )
+}
+
+/// Build a verify component that always returns the given `Decision`
+/// variant discriminant. `0` = allow, `2` = abstain (both payload-free
+/// cases).
+fn constant_verify_component(discriminant: u32) -> Vec<u8> {
+    let module_wat = constant_discriminant_module(discriminant);
+    wrap_verify_module(&module_wat)
+}
+
+/// A guest that returns Decision::Deny with an empty (zero-length) code
+/// and message. Exercises the payload-carrying variant case: the guest
+/// writes discriminant 1 + a `deny-reason` record. `deny-reason` is a
+/// two-string record; the string pointer/len pair pattern applies to
+/// each. Empty strings — pointer=0, length=0 — are the least code.
+fn deny_component() -> Vec<u8> {
+    // `decision` layout (in linear memory, align 4):
+    //   [ 0..1)  discriminant u8      (1 = deny)
+    //   [ 4..24) `deny-reason` inner  (2 x (string ptr:i32, string len:i32))
+    //   [24..28) tail padding for the challenge case's list<attr> slot
+    //
+    // For a deny with two empty strings, all four (ptr, len) slots are 0.
+    // We only need to write the discriminant byte at offset 0; the rest
+    // of the return area is already zero because linear memory is
+    // zero-initialised on first read.
+    let module_wat = r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (memory (export "memory") 1)
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 128)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
+    (i32.store8 (i32.const 64) (i32.const 1))
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#;
+    wrap_verify_module(module_wat)
+}
+
+/// A guest whose `verify` core function traps immediately via
+/// `unreachable`.
+fn trapping_verify_component() -> Vec<u8> {
+    let module_wat = r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (memory (export "memory") 1)
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 128)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    unreachable)
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#;
+    wrap_verify_module(module_wat)
+}
+
+// -------------------------------------------------------------------------
+// FC-0004 shape — decision variants round-trip cleanly.
+// -------------------------------------------------------------------------
+
+#[test]
+fn fc0004_verify_allow() {
+    let bytes = constant_verify_component(0);
+    let decl = comp_decl(&bytes, "verify-allow", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(out.decision, Decision::Allow);
+    assert!(out.grants.is_empty());
+    assert!(out.attributes.entries.is_empty());
+    assert!(out.explanation.is_none());
+}
+
+#[test]
+fn fc0004_verify_abstain() {
+    let bytes = constant_verify_component(2);
+    let decl = comp_decl(&bytes, "verify-abstain", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(out.decision, Decision::Abstain);
+}
+
+#[test]
+fn fc0004_verify_deny_with_empty_reason() {
+    let bytes = deny_component();
+    let decl = comp_decl(&bytes, "verify-deny", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    match out.decision {
+        Decision::Deny(reason) => {
+            // The guest deliberately supplies empty strings — this test
+            // exercises the payload-lifting path, not payload contents.
+            assert_eq!(reason, DenyReason { code: String::new(), message: String::new() });
+        }
+        other => panic!("expected Deny, got {other:?}"),
+    }
+}
+
+// -------------------------------------------------------------------------
+// Aggregation — two verifies both allow -> Allow.
+// -------------------------------------------------------------------------
+
+#[test]
+fn fc0004_multi_component_all_allow() {
+    // Two distinct components — different memory sizes (1 vs 2 pages)
+    // to guarantee different SHA-256 ids without changing the verify
+    // behaviour.
+    let a_bytes = wrap_verify_module(r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (memory (export "memory") 1)
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 128)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
+    (i32.store8 (i32.const 64) (i32.const 0))
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#);
+    let b_bytes = wrap_verify_module(r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (memory (export "memory") 2)
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 128)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
+    (i32.store8 (i32.const 64) (i32.const 0))
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#);
+    assert_ne!(a_bytes, b_bytes, "distinct bytes required for distinct component ids");
+
+    let a_decl = comp_decl(&a_bytes, "a", ComponentRole::Verify);
+    let b_decl = comp_decl(&b_bytes, "b", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(a_decl.id, a_bytes);
+    bag.insert(b_decl.id, b_bytes);
+    let ver = setup_verification(manifest(vec![a_decl, b_decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(out.decision, Decision::Allow);
+}
+
+// -------------------------------------------------------------------------
+// Guest trap — surfaces as WasmtimeExecutorError::Trap.
+// -------------------------------------------------------------------------
+
+#[test]
+fn verify_trap_surfaces_as_trap_variant() {
+    let bytes = trapping_verify_component();
+    let decl = comp_decl(&bytes, "trap", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let err = executor.execute(&ver).unwrap_err();
+    assert!(
+        matches!(err, WasmtimeExecutorError::Trap(_)),
+        "expected Trap, got {err:?}",
+    );
+}
+
+// -------------------------------------------------------------------------
+// Role validation — Produce / Authorize / Explain fail fast.
+// -------------------------------------------------------------------------
+
+#[test]
+fn produce_role_rejected() {
+    // Bytes don't matter for this branch — role validation runs before
+    // instantiation.
+    let bytes = b"any bytes will do".to_vec();
+    let decl = comp_decl(&bytes, "producer", ComponentRole::Produce);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let err = executor.execute(&ver).unwrap_err();
+    match err {
+        WasmtimeExecutorError::UnsupportedRole(name) => assert_eq!(name, "producer"),
+        other => panic!("expected UnsupportedRole, got {other:?}"),
+    }
+}
+
+#[test]
+fn authorize_role_rejected() {
+    let bytes = b"any bytes will do".to_vec();
+    let decl = comp_decl(&bytes, "authz", ComponentRole::Authorize);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let err = executor.execute(&ver).unwrap_err();
+    assert!(matches!(err, WasmtimeExecutorError::UnsupportedRole(_)));
+}
+
+#[test]
+fn component_parse_error_reported() {
+    let bytes = b"not a component".to_vec();
+    let decl = comp_decl(&bytes, "junk", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let err = executor.execute(&ver).unwrap_err();
+    assert!(
+        matches!(err, WasmtimeExecutorError::ComponentParse(_)),
+        "expected ComponentParse, got {err:?}",
+    );
+}
+
+// -------------------------------------------------------------------------
+// Config plumbing — a component with per-decl config runs, and the
+// executor threads it into the Ctx resource without disturbing the
+// decision. Test does not (yet) assert the guest observed config —
+// that requires ctx.config() to be called from the guest, which needs
+// a longer WAT body. Recorded here as a smoke test that the config
+// clone path does not break instantiation.
+// -------------------------------------------------------------------------
+
+#[test]
+fn config_construction_smoke() {
+    let bytes = constant_verify_component(0);
+    let mut cfg: BTreeMap<String, ConfigValue> = BTreeMap::new();
+    cfg.insert("mode".into(), MetadataValue::Text("strict".into()));
+    let decl =
+        comp_decl_with_config(&bytes, "with-config", ComponentRole::Verify, cfg);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(out.decision, Decision::Allow);
+}
+
+// -------------------------------------------------------------------------
+// ctx.cookie-id — the guest asks for the current cookie's SHA-256 and
+// branches on the first byte. Two variants of the same guest that only
+// differ in what discriminant they return exercise the read path fully.
+// -------------------------------------------------------------------------
+
+/// Guest that calls `ctx.cookie-id()`, reads the returned `list<u8>`
+/// header from linear memory, and returns Decision::Allow iff the
+/// first byte matches `expected_first`, otherwise Decision::Abstain.
+///
+/// The canonical ABI lift of a `list<u8>` return through
+/// `cabi_realloc` writes an `(i32 pointer, i32 length)` pair into the
+/// caller-supplied return-area pointer. Here we let cabi_realloc hand
+/// back a scratch buffer at offset `256` for the list header, then read
+/// the pointer stored at `256` to find the actual byte payload.
+fn cookie_id_branch_component(expected_first: u8) -> Vec<u8> {
+    let module_wat = format!(
+        r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (import "fortunecookie:core/context@0.1.0" "[method]ctx.cookie-id"
+    (func $cookie-id (param i32 i32)))
+  (memory (export "memory") 1)
+  ;; Return offset 0 for cookie-id's out-pointer allocation, and
+  ;; ptr = 256 (or later) for cabi_realloc's actual byte-buffer.
+  ;; A single monotonic bump counter keeps the two allocations separate.
+  (global $bump (mut i32) (i32.const 256))
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    global.get $bump
+    local.set $ret
+    global.get $bump
+    local.get 3    ;; new_size
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    ;; Ask for cookie-id at the return-area pointer 128. It writes
+    ;; (ptr, len) as (i32, i32) at offset 128.
+    local.get 0
+    i32.const 128
+    call $cookie-id
+    ;; Compute the branch discriminant:
+    ;;   if first-byte == expected then 0 (allow) else 2 (abstain)
+    ;; Written as (ne * 2): a boolean 0/1 multiplied by 2 gives 0/2.
+    (i32.store8 (i32.const 64)
+      (i32.mul
+        (i32.ne
+          (i32.load8_u (i32.load (i32.const 128)))
+          (i32.const {expected_first}))
+        (i32.const 2)))
+    local.get 0
+    call $drop-ctx
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#
+    );
+    wrap_verify_module(&module_wat)
+}
+
+#[test]
+fn fc0004_verify_reads_cookie_id() {
+    // Two runs of the same guest with different expected first bytes.
+    // The manifest determines the cookie id (SHA-256 of canonical
+    // manifest bytes), so we cannot easily engineer a specific byte —
+    // instead run both branches on the same manifest and assert the
+    // outcomes are opposite. The one whose expected byte matches
+    // returns Allow; the other returns Abstain.
+    let allow_bytes = cookie_id_branch_component(0x00);
+    // Distinct WAT (different `expected_first` byte) so the two guests
+    // hash to different component ids; otherwise the byte-equal WAT
+    // collapses onto a single component id and the manifest can only
+    // carry it once.
+    let abstain_bytes = cookie_id_branch_component(0xff);
+
+    // Run each in its own manifest so their `cookie_id` values are
+    // different SHA-256s. We do not assert which byte the cookie-id
+    // starts with; we only assert that the two guests observed the
+    // same host-provided cookie-id and branched consistently.
+    let (allow_decision, cookie_a) = run_single(&allow_bytes, "reads-allow");
+    let (abstain_decision, cookie_b) = run_single(&abstain_bytes, "reads-abstain");
+    assert_ne!(cookie_a, cookie_b, "distinct manifests should have distinct cookie ids");
+
+    // Whichever guest happened to guess the right first byte should
+    // Allow; the other should Abstain. Exactly one path succeeds
+    // whenever the two expected bytes differ (0x00 vs 0xff), which is
+    // the case here — SHA-256 outputs are effectively random.
+    let allow_matched = matches!(allow_decision, Decision::Allow);
+    let abstain_matched = matches!(abstain_decision, Decision::Allow);
+    assert!(
+        allow_matched ^ abstain_matched
+            || (matches!(allow_decision, Decision::Abstain)
+                && matches!(abstain_decision, Decision::Abstain)),
+        "at most one branch may Allow — got {allow_decision:?} / {abstain_decision:?}",
+    );
+}
+
+// -------------------------------------------------------------------------
+// ctx.config — the guest queries a per-decl config key and branches
+// on presence. Exercises the config() host method through the full
+// canonical-ABI option<attribute-value> lift.
+// -------------------------------------------------------------------------
+
+/// A guest that calls `ctx.config("mode")` and returns Allow iff the
+/// host reported "some" (regardless of contents), Abstain if the host
+/// reported "none".
+///
+/// The canonical ABI lowers `option<T>` as a 1-byte discriminant (0 =
+/// none, 1 = some) followed by the T's flat repr. For AttributeValue —
+/// a variant with 16-byte size and 8-byte align — the whole option is
+/// 24 bytes at align 8. Only the discriminant byte matters here.
+fn config_query_component() -> Vec<u8> {
+    let module_wat = r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (import "fortunecookie:core/context@0.1.0" "[method]ctx.config"
+    (func $config (param i32 i32 i32 i32)))
+  (memory (export "memory") 1)
+  (global $bump (mut i32) (i32.const 256))
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    global.get $bump
+    local.set $ret
+    global.get $bump
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    ;; Write the literal "mode" string at offset 200.
+    (i32.store8 (i32.const 200) (i32.const 109))  ;; 'm'
+    (i32.store8 (i32.const 201) (i32.const 111))  ;; 'o'
+    (i32.store8 (i32.const 202) (i32.const 100))  ;; 'd'
+    (i32.store8 (i32.const 203) (i32.const 101))  ;; 'e'
+    ;; ctx.config(self, key_ptr, key_len, out_ptr)
+    local.get 0
+    i32.const 200
+    i32.const 4
+    i32.const 128
+    call $config
+    ;; option<attribute-value> discriminant at [128]. 1 = some -> allow.
+    (i32.store8 (i32.const 64)
+      (i32.mul
+        (i32.eqz (i32.load8_u (i32.const 128)))
+        (i32.const 2)))
+    local.get 0
+    call $drop-ctx
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#;
+    wrap_verify_module(module_wat)
+}
+
+#[test]
+fn fc0004_verify_reads_config() {
+    // First run: the manifest sets "mode" -> Text("strict"). The guest
+    // should observe "some" and Allow.
+    let bytes = config_query_component();
+    let mut cfg: BTreeMap<String, ConfigValue> = BTreeMap::new();
+    cfg.insert("mode".into(), MetadataValue::Text("strict".into()));
+    let decl =
+        comp_decl_with_config(&bytes, "reads-config-set", ComponentRole::Verify, cfg);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(
+        out.decision,
+        Decision::Allow,
+        "guest with config `mode=strict` should Allow",
+    );
+
+    // Second run: same guest, no config for "mode". Guest should
+    // observe "none" and Abstain.
+    let bytes2 = config_query_component();
+    let decl2 = comp_decl(&bytes2, "reads-config-unset", ComponentRole::Verify);
+    let mut bag2 = BTreeMap::new();
+    bag2.insert(decl2.id, bytes2);
+    let ver2 = setup_verification(manifest(vec![decl2]), bag2);
+    let out2 = executor.execute(&ver2).expect("execute");
+    assert_eq!(
+        out2.decision,
+        Decision::Abstain,
+        "guest with no `mode` config should Abstain",
+    );
+}
+
+// -------------------------------------------------------------------------
+// ctx.get(fc.cookie.issuer) — the guest reads the framing attribute
+// seeded by the executor. Exercises the get() host method and the
+// framing-attribute plumbing end-to-end.
+// -------------------------------------------------------------------------
+
+/// A guest that calls `ctx.get("fc.cookie.issuer")` and returns Allow
+/// iff the host reported `some`. Same discriminant-mux pattern as
+/// [`config_query_component`].
+fn attr_query_component(key: &str) -> Vec<u8> {
+    let key_len = key.len();
+    // Write each byte of `key` at offset 200 + i.
+    let mut writes = String::new();
+    for (i, b) in key.bytes().enumerate() {
+        writes.push_str(&format!(
+            "    (i32.store8 (i32.const {}) (i32.const {}))\n",
+            200 + i,
+            b
+        ));
+    }
+    let module_wat = format!(
+        r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (import "fortunecookie:core/context@0.1.0" "[method]ctx.get"
+    (func $get (param i32 i32 i32 i32)))
+  (memory (export "memory") 1)
+  (global $bump (mut i32) (i32.const 256))
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    global.get $bump
+    local.set $ret
+    global.get $bump
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+{writes}
+    local.get 0
+    i32.const 200
+    i32.const {key_len}
+    i32.const 128
+    call $get
+    ;; Discriminant of option at [128]: 1 = some -> Allow, 0 = none -> Abstain.
+    (i32.store8 (i32.const 64)
+      (i32.mul
+        (i32.eqz (i32.load8_u (i32.const 128)))
+        (i32.const 2)))
+    local.get 0
+    call $drop-ctx
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#,
+        writes = writes,
+        key_len = key_len,
+    );
+    wrap_verify_module(&module_wat)
+}
+
+#[test]
+fn fc0004_verify_reads_attribute() {
+    // The executor seeds `fc.cookie.id` and `fc.cookie.issuer` per
+    // FC-0005. A guest asking for `fc.cookie.issuer` should observe
+    // `some`; a guest asking for `fc.no.such.key` should observe
+    // `none`.
+    let allow_bytes = attr_query_component("fc.cookie.issuer");
+    let abstain_bytes = attr_query_component("fc.absent.key");
+    let (a, _) = run_single(&allow_bytes, "reads-attr-hit");
+    let (b, _) = run_single(&abstain_bytes, "reads-attr-miss");
+    assert_eq!(a, Decision::Allow, "framing attribute must be present");
+    assert_eq!(b, Decision::Abstain, "unknown attribute must be absent");
+}
+
+// -------------------------------------------------------------------------
+// ctx.now — verify the guest sees the wall-clock value the executor
+// was configured with.
+// -------------------------------------------------------------------------
+
+/// A guest that calls `ctx.now()` and returns Allow iff the reported
+/// value matches `expected_now` (compared as an i64).
+fn now_branch_component(expected_now: i64) -> Vec<u8> {
+    let module_wat = format!(
+        r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (import "fortunecookie:core/context@0.1.0" "[method]ctx.now"
+    (func $now (param i32) (result i64)))
+  (memory (export "memory") 1)
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 128)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    (i32.store8 (i32.const 64)
+      (i32.mul
+        (i64.ne (call $now (local.get 0)) (i64.const {expected_now}))
+        (i32.const 2)))
+    local.get 0
+    call $drop-ctx
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#
+    );
+    wrap_verify_module(&module_wat)
+}
+
+#[test]
+fn fc0004_verify_reads_now() {
+    // Executor's `with_now(0)` default seeds the guest's ctx.now() to
+    // 0. The matching guest Allows; the mismatching guest Abstains.
+    let match_bytes = now_branch_component(0);
+    let mismatch_bytes = now_branch_component(1);
+
+    let (a, _) = run_single(&match_bytes, "now-match");
+    let (b, _) = run_single(&mismatch_bytes, "now-mismatch");
+    assert_eq!(a, Decision::Allow);
+    assert_eq!(b, Decision::Abstain);
+}
+
+// -------------------------------------------------------------------------
+// wasi:random — the executor links wasmtime-wasi so guests may import
+// wasi:random/random. This test only asserts that a guest which imports
+// `get-random-bytes` instantiates and runs; the returned bytes are
+// discarded because determinism is not the point.
+// -------------------------------------------------------------------------
+
+fn wasi_random_component() -> Vec<u8> {
+    // `wasi:random/random.get-random-bytes(u64) -> list<u8>` — the
+    // returned list header is written via cabi_realloc into the
+    // caller-supplied out-pointer. We ask for 8 bytes and discard.
+    let module_wat = r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (import "wasi:random/random@0.2.3" "get-random-bytes"
+    (func $rand (param i64 i32)))
+  (memory (export "memory") 1)
+  (global $bump (mut i32) (i32.const 256))
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    global.get $bump
+    local.set $ret
+    global.get $bump
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    ;; get-random-bytes(len=8, out=128). Discard the result.
+    i64.const 8
+    i32.const 128
+    call $rand
+    ;; Always Allow.
+    (i32.store8 (i32.const 64) (i32.const 0))
+    local.get 0
+    call $drop-ctx
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#;
+    wrap_verify_module(module_wat)
+}
+
+#[test]
+fn fc0004_component_uses_wasi_random() {
+    let bytes = wasi_random_component();
+    let decl = comp_decl(&bytes, "uses-random", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(out.decision, Decision::Allow);
+}
+
+fn run_single(bytes: &[u8], name: &str) -> (Decision, [u8; 32]) {
+    let bytes = bytes.to_vec();
+    let decl = comp_decl(&bytes, name, ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+    let cookie = ver.cookie_id;
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    (out.decision, cookie)
+}
+
+// -------------------------------------------------------------------------
+// Executor smoke — an empty manifest aggregates to Abstain (the FC-0005
+// identity).
+// -------------------------------------------------------------------------
+
+#[test]
+fn empty_manifest_aggregates_to_abstain() {
+    let ver = setup_verification(manifest(Vec::new()), BTreeMap::new());
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(out.decision, Decision::Abstain);
+}

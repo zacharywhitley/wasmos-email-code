@@ -86,6 +86,28 @@ pub struct VerifyArgs {
     /// keeps its scaffold auto-trust posture (every signer accepted).
     #[arg(long, value_name = "PATH")]
     pub trust_config: Option<PathBuf>,
+    /// Parent `.fc` envelope to feed the delegation-chain resolver.
+    ///
+    /// Repeatable — every `--parent-envelope` accumulates into a
+    /// content-addressed in-memory pool (see
+    /// [`fc_verify::MemoryParentSource`]). When the artifact under
+    /// verification is a delegate cookie, the verifier walks its
+    /// `delegation.parent` chain by cookie id against this pool. Non-
+    /// delegate artifacts ignore the flag.
+    ///
+    /// Envelopes are loaded eagerly — a parse or I/O failure surfaces
+    /// as [`ExitCode::Framing`] before verification runs, keeping
+    /// operator-facing errors close to their cause.
+    #[arg(long = "parent-envelope", value_name = "PATH")]
+    pub parent_envelopes: Vec<PathBuf>,
+    /// Override [`fc_verify::VerifierBuilder::max_delegation_depth`].
+    ///
+    /// The default is inherited from `fc-verify`
+    /// ([`fc_verify::DEFAULT_MAX_DELEGATION_DEPTH`]). Setting `0`
+    /// rejects every delegate — root cookies (which never carry a
+    /// delegation record) verify unaffected.
+    #[arg(long = "max-delegation-depth", value_name = "N")]
+    pub max_delegation_depth: Option<u32>,
 }
 
 /// Arguments for `fc inspect`.

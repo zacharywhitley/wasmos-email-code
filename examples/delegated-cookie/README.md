@@ -92,6 +92,37 @@ Every step prints a heading. Numbers below match the console output.
    `fc_issuer` returns `IssuerError::DelegationParentMismatch` and the
    demo prints "rejected as expected".
 
+7. **Verify the delegate chain end-to-end.** The parent envelope is
+   inserted into a `fc_verify::MemoryParentSource` (which
+   content-addresses it by cookie id). A `fc_verify::Verifier` is
+   configured with `trusted_signer_key` entries for BOTH the parent
+   signer and the delegate signer — the real Ed25519 public keys
+   derived from the same fixed seeds used to sign — plus the parent
+   source and a fixed `now` clock. `Verifier::verify` runs FC-0005
+   Phases 1..5 on the delegate, then walks the FC-0007 delegation
+   chain: it fetches the parent envelope from the `MemoryParentSource`,
+   re-verifies the parent's signature under the same trust policy,
+   and populates `delegation_chain` (root-first, excluding self) and
+   `delegation_depth`. The example asserts `delegation_depth == 1`
+   and `delegation_chain == [parent_cookie_id]`.
+
+8. **Chain verification rejects known bad paths.** Three negative
+   fixtures, each reusing the same delegate envelope and clock:
+   - **(a) missing parent** — an *empty* `MemoryParentSource` cannot
+     resolve the parent id, and `fc_verify` surfaces the failure as
+     `VerifierError::ParentResolve(ParentSourceError::NotFound)`.
+   - **(b) untrusted parent signer** — the verifier trusts only the
+     delegate signer's key. The delegate admits, but recursion into
+     the parent envelope trips `NoTrustedSignature` at the root; the
+     "ancestor failure bubbles up unchanged" invariant is what
+     `fc-verify`'s `ancestor_signature_failure_surfaces_from_recursion`
+     test also pins.
+   - **(c) `max_delegation_depth(0)`** — the projected chain length
+     for a 1-level delegate is 1, which exceeds the configured 0, so
+     `Verifier::verify` aborts with
+     `VerifierError::ChainTooDeep { depth: 1, max: 0 }` before it
+     even fetches the parent.
+
 ## Expected output
 
 ```text
@@ -125,6 +156,17 @@ delegated-cookie — an FC-0007 parent + delegate demo
 ## 6. issue_delegate with wrong parent id (must fail)
   rejected as expected: DelegationParentMismatch
 
+## 7. Verify the delegate chain end-to-end
+  parent_source           = MemoryParentSource (1 envelope)
+  verified signatures     = 1 (delegate signer, cryptographic)
+  delegation_depth        = 1
+  delegation_chain[0]     = 1f466657182ee935b687cc6851fc5a4ecaf52454cdea85d802264e4b40d70206
+
+## 8. Chain verification rejects known bad paths
+  (a) missing parent  -> ParentResolve(NotFound)
+  (b) untrusted parent signer -> NoTrustedSignature at root
+  (c) max_depth=0     -> ChainTooDeep { depth: 1, max: 0 }
+
 All steps completed — delegated-cookie demo done.
 ```
 
@@ -135,17 +177,16 @@ above will reproduce on any host with the same `fc-*` crate versions.
 
 ## Caveats
 
-- **This example issues, but does not verify, the delegation chain.**
-  `fc_issuer::issue_delegate` produces a well-formed signed delegate
-  envelope and enforces the *structural* FC-0007 invariants
-  (delegation record present, `parent` matches, `depth >= 1`). It does
-  NOT verify the parent's signatures, and it does NOT enforce
-  attenuation — the FC-0007 requirement that a delegate's grants be a
-  strict subset of the parent's. Both are `fc-verify`'s territory.
-  Today `fc-verify` treats the `delegation` field as opaque metadata
-  (see `runtime/crates/fc-verify/src/lib.rs`); a future revision will
-  walk the ancestry, re-verify every parent signature, and enforce
-  attenuation.
+- **The example now exercises real crypto verification of the
+  delegation chain.** Steps 7 and 8 drive `fc_verify::Verifier`
+  against the delegate envelope with real Ed25519 public keys for
+  both the parent and the delegate signer, so the FC-0007 chain
+  walk (fetch parent, re-verify parent signature, enforce hash /
+  depth / expires invariants) is actually run — not just the
+  `fc_issuer` structural checks. Attenuation of *grants* (a
+  delegate's authorised set being a strict subset of its parent's)
+  is still not enforced — that is FC-0010 / FC-0013 territory and
+  remains out of scope for both `fc-issuer` and `fc-verify` today.
 
 - **The `narrow-verify` bytes are a placeholder.** In a real
   deployment the delegate's `verify` component would express strictly

@@ -33,12 +33,16 @@
 
 use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fc_artifact::Envelope;
 use fc_signature::{Principal as SigPrincipal, SignatureTable};
 use fc_trust_store::{TrustStore, TrustStoreError};
-use fc_verify::{Verification, Verifier, VerifierBuilder, VerifierError};
+use fc_verify::{
+    MemoryParentSource, ParentSource, Verification, Verifier, VerifierBuilder,
+    VerifierError,
+};
 use serde::Serialize;
 
 use crate::{ExitCode, VerifyArgs};
@@ -99,17 +103,67 @@ pub fn run(args: &VerifyArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) ->
         None => None,
     };
 
-    let (report, decision_code) = match run_verified(&bytes, trust_store.as_ref()) {
-        Ok(r) => (r, ExitCode::Allow),
-        Err(VerifyRunError::Verifier(e)) => {
-            let _ = writeln!(stderr, "fc verify: {e}");
-            return exit_code_for(&e);
+    // Eagerly load parent envelopes: if any fails to read or parse we
+    // surface the failure now, before the verify pipeline even sees
+    // the target artifact. This keeps operator-facing diagnostics
+    // pinned to the file that caused them.
+    let mut options = VerifyOptions::default();
+    if !args.parent_envelopes.is_empty() {
+        let mut source = MemoryParentSource::new();
+        for path in &args.parent_envelopes {
+            let raw = match std::fs::read(path) {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = writeln!(
+                        stderr,
+                        "fc verify: reading parent envelope {}: {e}",
+                        path.display()
+                    );
+                    return ExitCode::Framing;
+                }
+            };
+            // Pre-parse so `MemoryParentSource::insert` (which panics
+            // on malformed input) is always reached with a
+            // well-formed envelope. Both the envelope frame and the
+            // COSE signature table have to parse — either failure is
+            // an FC-0002 framing error.
+            match Envelope::parse(&raw)
+                .map_err(VerifierError::from)
+                .and_then(|env| {
+                    SignatureTable::parse(&env.cose_sign_bytes)
+                        .map_err(VerifierError::from)
+                        .map(|_| ())
+                }) {
+                Ok(()) => {}
+                Err(e) => {
+                    let _ = writeln!(
+                        stderr,
+                        "fc verify: parsing parent envelope {}: {e}",
+                        path.display()
+                    );
+                    return ExitCode::Framing;
+                }
+            }
+            let id = source.insert(raw);
+            let _ = writeln!(stderr, "fc verify: loaded parent {}", to_hex(&id));
+            options.parent_envelopes_loaded += 1;
         }
-        Err(VerifyRunError::TrustConfig(e)) => {
-            let _ = writeln!(stderr, "fc verify: trust-config: {e}");
-            return ExitCode::Config;
-        }
-    };
+        options.parent_source = Some(Arc::new(source));
+    }
+    options.max_delegation_depth = args.max_delegation_depth;
+
+    let (report, decision_code) =
+        match run_verified_with_options(&bytes, trust_store.as_ref(), options) {
+            Ok(r) => (r, ExitCode::Allow),
+            Err(VerifyRunError::Verifier(e)) => {
+                let _ = writeln!(stderr, "fc verify: {e}");
+                return exit_code_for(&e);
+            }
+            Err(VerifyRunError::TrustConfig(e)) => {
+                let _ = writeln!(stderr, "fc verify: trust-config: {e}");
+                return ExitCode::Config;
+            }
+        };
 
     if args.json {
         if let Err(e) = serde_json::to_writer_pretty(&mut *stdout, &report) {
@@ -125,6 +179,23 @@ pub fn run(args: &VerifyArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) ->
         let _ = writeln!(stdout, "verified-signers : {}", report.verified_signer_count);
         let _ = writeln!(stdout, "components       : {}", report.component_count);
         let _ = writeln!(stdout, "graph-nodes      : {}", report.graph_node_count);
+        let _ = writeln!(
+            stdout,
+            "parents-loaded   : {}",
+            report.parent_envelopes_loaded
+        );
+        let _ = writeln!(
+            stdout,
+            "delegation-depth : {}",
+            report.delegation_depth
+        );
+        if !report.delegation_chain.is_empty() {
+            let _ = writeln!(
+                stdout,
+                "delegation-chain : {}",
+                report.delegation_chain.join(",")
+            );
+        }
         let _ = writeln!(stdout, "note             : {}", report.note);
     }
 
@@ -160,12 +231,58 @@ pub struct VerifiedReport {
     pub graph_node_count: usize,
     /// `true` iff a `--trust-config` file was loaded for this run.
     pub trust_config_loaded: bool,
+    /// Number of parent envelopes the operator supplied via
+    /// `--parent-envelope`.
+    ///
+    /// Zero when the flag was not used or the artifact is a root
+    /// cookie that never consults the parent source; a non-zero value
+    /// records how many envelopes were pre-loaded, not how many the
+    /// verifier actually resolved (that count is
+    /// [`Self::delegation_depth`]).
+    pub parent_envelopes_loaded: usize,
+    /// Depth of the verified delegation chain (root = 0, first
+    /// delegate = 1, …).
+    ///
+    /// `0` for non-delegate cookies. Mirrors
+    /// [`fc_verify::Verification::delegation_depth`].
+    pub delegation_depth: u32,
+    /// Ancestry chain of the verified cookie in root-first order,
+    /// **excluding** the verified cookie itself. Each entry is the
+    /// hex-encoded SHA-256 cookie id of the parent at that depth.
+    ///
+    /// Empty for non-delegate cookies. Mirrors
+    /// [`fc_verify::Verification::delegation_chain`].
+    pub delegation_chain: Vec<String>,
     /// Human-readable note describing the trust posture.
     ///
     /// Static string in scaffold mode; a dynamically-built message in
     /// cryptographic mode (containing the loaded signer count), so the
     /// field is `String` rather than `&'static str`.
     pub note: String,
+}
+
+/// Extra knobs the CLI threads into the verifier for delegation-chain
+/// verification. Everything is optional — a fully-default value drives
+/// the same behaviour as [`run_verified`] on a root cookie.
+#[derive(Default)]
+pub struct VerifyOptions {
+    /// Parent-envelope resolver. Populated when `--parent-envelope`
+    /// was supplied one or more times; left `None` otherwise.
+    ///
+    /// A delegate cookie verified with `None` here yields
+    /// [`VerifierError::ParentSourceMissing`] — mapped to
+    /// [`ExitCode::Framing`] by [`exit_code_for`].
+    pub parent_source: Option<Arc<dyn ParentSource>>,
+    /// Maximum delegation depth. `None` keeps the fc-verify default
+    /// ([`fc_verify::DEFAULT_MAX_DELEGATION_DEPTH`]). Setting `0`
+    /// makes every delegate fail with
+    /// [`VerifierError::ChainTooDeep`].
+    pub max_delegation_depth: Option<u32>,
+    /// Number of parent envelopes the caller pre-loaded into
+    /// [`Self::parent_source`]. Threaded into
+    /// [`VerifiedReport::parent_envelopes_loaded`] verbatim so the
+    /// caller does not have to double-count.
+    pub parent_envelopes_loaded: usize,
 }
 
 /// Verify raw artifact bytes end-to-end through `fc-verify`. Exposed
@@ -176,9 +293,36 @@ pub struct VerifiedReport {
 /// structural-only trusted signer). When it is `Some`, the trust store
 /// entirely replaces auto-trust — cryptographic verification is
 /// required.
+///
+/// This is a thin convenience wrapper over
+/// [`run_verified_with_options`] with default (no parent source, no
+/// depth override) options. Callers that need delegation-chain
+/// resolution — the `--parent-envelope` / `--max-delegation-depth`
+/// path — should reach for [`run_verified_with_options`] directly.
 pub fn run_verified(
     bytes: &[u8],
     trust_store: Option<&TrustStore>,
+) -> Result<VerifiedReport, VerifyRunError> {
+    run_verified_with_options(bytes, trust_store, VerifyOptions::default())
+}
+
+/// Verify raw artifact bytes end-to-end through `fc-verify`, with
+/// operator-supplied delegation-chain plumbing.
+///
+/// See [`run_verified`] for the trust-store half of the API; the
+/// [`VerifyOptions`] argument adds a [`ParentSource`] and an optional
+/// [`fc_verify::VerifierBuilder::max_delegation_depth`] override that
+/// the CLI populates from `--parent-envelope` and
+/// `--max-delegation-depth`.
+///
+/// Failure modes are unchanged from [`run_verified`] — a delegate
+/// cookie without a configured parent source surfaces as
+/// [`VerifierError::ParentSourceMissing`], and any chain-integrity
+/// failure surfaces as the specific FC-0007 error variant it maps to.
+pub fn run_verified_with_options(
+    bytes: &[u8],
+    trust_store: Option<&TrustStore>,
+    options: VerifyOptions,
 ) -> Result<VerifiedReport, VerifyRunError> {
     // Extract signature principals up front so we can drive either
     // posture without re-parsing the artifact.
@@ -208,6 +352,13 @@ pub fn run_verified(
         }
     };
 
+    if let Some(source) = options.parent_source {
+        builder = builder.parent_source(source);
+    }
+    if let Some(max) = options.max_delegation_depth {
+        builder = builder.max_delegation_depth(max);
+    }
+
     let verifier = builder.build().map_err(VerifyRunError::Verifier)?;
     let verification: Verification = verifier
         .verify(bytes)
@@ -222,6 +373,13 @@ pub fn run_verified(
         component_count: verification.manifest.components.len(),
         graph_node_count: verification.graph.len(),
         trust_config_loaded,
+        parent_envelopes_loaded: options.parent_envelopes_loaded,
+        delegation_depth: verification.delegation_depth,
+        delegation_chain: verification
+            .delegation_chain
+            .iter()
+            .map(|id| to_hex(id))
+            .collect(),
         note,
     })
 }

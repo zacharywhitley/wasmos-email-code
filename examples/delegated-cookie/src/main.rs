@@ -15,19 +15,23 @@
 //! program is deterministic across runs. See `README.md` in this crate
 //! for the expected transcript.
 //!
-//! Note: this example issues a delegate cookie but does NOT verify the
-//! delegation chain — chain verification is a future `fc-verify`
-//! enhancement. Today `fc-verify` treats the `delegation` record as
-//! opaque metadata (see `spec/FC-0007-delegation-semantics.md` for the
-//! semantics `fc-verify` will eventually enforce).
+//! The example now also drives `fc-verify`'s delegation-chain
+//! pipeline end-to-end: after issuing parent + delegate, it configures
+//! a [`fc_verify::Verifier`] with real cryptographic trust for both
+//! signers and a [`fc_verify::MemoryParentSource`] carrying the parent
+//! envelope, then verifies the delegate. The final steps exercise the
+//! three rejection paths the chain code adds — missing parent,
+//! untrusted parent signer, and exceeded depth budget.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use fc_artifact::{component_id, Envelope};
 use fc_manifest::{ComponentRole, DelegationRecord, Manifest, Principal};
-use fc_signature::SignatureTable;
+use fc_signature::{PublicKey, SignatureTable};
 use fc_signer_software::Ed25519Signer;
 use fc_testing::ManifestBuilder;
+use fc_verify::{MemoryParentSource, ParentSourceError, Verifier, VerifierError};
 
 /// Placeholder bytes for the parent's `verify` component. In a real
 /// deployment this would be a compiled WebAssembly Component; here we
@@ -43,6 +47,13 @@ const NARROW_VERIFY_BYTES: &[u8] = b"delegate-narrow-verify-component";
 /// Jan 1 2100 UTC — the far-future expiry used throughout the demo so
 /// the transcript stays valid indefinitely.
 const YEAR_2100: i64 = 4_102_444_800;
+
+/// Fixed wall-clock for the verifier. Chosen so the transcript is
+/// deterministic across runs — `fc_verify::VerifierBuilder::now` is
+/// mandatory and defaulting to `SystemTime::now()` would make the
+/// output vary. Any value strictly between the manifest's `issued`
+/// (0) and its `expires` (`YEAR_2100`) works.
+const VERIFIER_NOW: i64 = 1_800_000_000;
 
 fn main() {
     println!("delegated-cookie — an FC-0007 parent + delegate demo");
@@ -214,6 +225,159 @@ fn main() {
         }
         Err(other) => panic!("expected DelegationParentMismatch, got {other:?}"),
         Ok(_) => panic!("issue_delegate must reject a wrong parent id"),
+    }
+    println!();
+
+    // ── 7. Verify the delegate chain end-to-end ──────────────────────
+    //
+    // Now that we have a well-formed delegate envelope, drive
+    // fc_verify's Phase 1..5 pipeline plus the FC-0007 delegation
+    // walk against it. The parent envelope is content-addressed in a
+    // MemoryParentSource; the verifier will fetch it by cookie id,
+    // re-verify its signature against the parent signer's public key,
+    // and populate `delegation_chain` / `delegation_depth` on the
+    // returned Verification.
+    println!("## 7. Verify the delegate chain end-to-end");
+    let mut parent_source = MemoryParentSource::new();
+    let inserted_parent_id = parent_source.insert(parent_envelope.clone());
+    assert_eq!(
+        inserted_parent_id, parent_cookie_id,
+        "MemoryParentSource must key the parent envelope by its own cookie id"
+    );
+
+    let parent_public_key = PublicKey::Ed25519(parent_signer.public_key_bytes());
+    let delegate_public_key = PublicKey::Ed25519(delegate_signer.public_key_bytes());
+
+    let verifier = Verifier::builder()
+        .trusted_signer_key(parent_signer_principal.clone(), parent_public_key.clone())
+        .trusted_signer_key(
+            delegate_signer_principal.clone(),
+            delegate_public_key.clone(),
+        )
+        .parent_source(Arc::new(parent_source))
+        .now(VERIFIER_NOW)
+        .build()
+        .expect("verifier builder must accept a fully-specified policy");
+
+    let verification = verifier
+        .verify(&delegate_envelope)
+        .expect("delegate envelope must verify against real trust for both signers");
+
+    assert_eq!(
+        verification.delegation_depth, 1,
+        "a single-hop delegate must have delegation_depth == 1"
+    );
+    assert_eq!(
+        verification.delegation_chain.len(),
+        1,
+        "root-first chain (excluding self) must have exactly one entry"
+    );
+    assert_eq!(
+        verification.delegation_chain[0], parent_cookie_id,
+        "chain[0] must be the parent's cookie id"
+    );
+
+    println!("  parent_source           = MemoryParentSource (1 envelope)");
+    println!(
+        "  verified signatures     = {} (delegate signer, cryptographic)",
+        verification.verified_signatures.len()
+    );
+    println!(
+        "  delegation_depth        = {}",
+        verification.delegation_depth
+    );
+    println!(
+        "  delegation_chain[0]     = {}",
+        hex::encode(verification.delegation_chain[0])
+    );
+    println!();
+
+    // ── 8. Chain verification rejects known bad paths ────────────────
+    //
+    // Three negative fixtures, each reusing the same delegate envelope
+    // and same clock as step 7 — only the verifier policy or parent
+    // source changes.
+    println!("## 8. Chain verification rejects known bad paths");
+
+    // (a) Missing parent: an empty MemoryParentSource forces
+    //     ParentSource::fetch to return NotFound. fc_verify surfaces
+    //     that as VerifierError::ParentResolve(NotFound(id_hex)).
+    let empty_source = MemoryParentSource::new();
+    let missing_parent_verifier = Verifier::builder()
+        .trusted_signer_key(parent_signer_principal.clone(), parent_public_key.clone())
+        .trusted_signer_key(
+            delegate_signer_principal.clone(),
+            delegate_public_key.clone(),
+        )
+        .parent_source(Arc::new(empty_source))
+        .now(VERIFIER_NOW)
+        .build()
+        .expect("verifier builder must accept a fully-specified policy");
+    match missing_parent_verifier.verify(&delegate_envelope) {
+        Err(VerifierError::ParentResolve(ParentSourceError::NotFound(id_hex))) => {
+            assert_eq!(
+                id_hex,
+                hex::encode(parent_cookie_id),
+                "reported id must be the parent the delegate declared",
+            );
+            println!("  (a) missing parent  -> ParentResolve(NotFound)");
+        }
+        other => panic!(
+            "expected ParentResolve(NotFound), got {other:?}"
+        ),
+    }
+
+    // (b) Untrusted parent signer: only trust the delegate signer's
+    //     key. The delegate itself admits fine, but recursion into
+    //     the parent envelope trips NoTrustedSignature at the root —
+    //     the fc-verify tests pin this exact "ancestor failure
+    //     bubbles up unchanged" behaviour (see
+    //     ancestor_signature_failure_surfaces_from_recursion).
+    let mut only_delegate_source = MemoryParentSource::new();
+    only_delegate_source.insert(parent_envelope.clone());
+    let untrusted_parent_verifier = Verifier::builder()
+        .trusted_signer_key(
+            delegate_signer_principal.clone(),
+            delegate_public_key.clone(),
+        )
+        .parent_source(Arc::new(only_delegate_source))
+        .now(VERIFIER_NOW)
+        .build()
+        .expect("verifier builder must accept a fully-specified policy");
+    match untrusted_parent_verifier.verify(&delegate_envelope) {
+        Err(VerifierError::NoTrustedSignature { total }) => {
+            assert_eq!(total, 1, "parent envelope has exactly one signature");
+            println!("  (b) untrusted parent signer -> NoTrustedSignature at root");
+        }
+        other => panic!(
+            "expected NoTrustedSignature from parent recursion, got {other:?}"
+        ),
+    }
+
+    // (c) Depth budget exceeded: max_delegation_depth(0) refuses to
+    //     walk any ancestor. The projected chain length would be 1
+    //     (root only), which exceeds 0, so verification aborts before
+    //     the parent is even fetched.
+    let mut depth_source = MemoryParentSource::new();
+    depth_source.insert(parent_envelope.clone());
+    let shallow_verifier = Verifier::builder()
+        .trusted_signer_key(parent_signer_principal.clone(), parent_public_key.clone())
+        .trusted_signer_key(
+            delegate_signer_principal.clone(),
+            delegate_public_key.clone(),
+        )
+        .parent_source(Arc::new(depth_source))
+        .max_delegation_depth(0)
+        .now(VERIFIER_NOW)
+        .build()
+        .expect("verifier builder must accept a fully-specified policy");
+    match shallow_verifier.verify(&delegate_envelope) {
+        Err(VerifierError::ChainTooDeep { depth, max }) => {
+            assert_eq!(depth, 1, "projected depth for a 1-level chain is 1");
+            assert_eq!(max, 0, "configured max_delegation_depth was 0");
+            println!("  (c) max_depth=0     -> ChainTooDeep {{ depth: 1, max: 0 }}");
+        }
+        other => panic!("expected ChainTooDeep, got {other:?}"),
     }
     println!();
 

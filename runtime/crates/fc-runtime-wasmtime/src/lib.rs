@@ -1,50 +1,38 @@
-//! FortuneCookie wasmtime-backed executor — scaffold.
+//! FortuneCookie wasmtime-backed executor — FC-0004 verifier ABI.
 //!
 //! Normative references:
 //!
+//! * FC-0004 § Verifier world — `verify: func(c: borrow<ctx>) -> decision`.
 //! * FC-0005 § Phase 6 — Execute the authorization graph.
-//! * FC-0010 § Instantiation models — the model this crate is a stub
-//!   for; see § Scope below for what is deferred.
+//! * FC-0010 § Instantiation models — the model this crate implements
+//!   the runtime slice of; broker-driven capability materialisation is
+//!   still deferred (§ Scope).
 //!
 //! ## What this crate does
 //!
 //! [`WasmtimeExecutor::execute`] takes an [`fc_verify::Verification`]
 //! (envelope framed, signature table parsed, manifest canonically
 //! parsed, graph built, components resolved — FC-0005 Phases 1..5
-//! complete) and runs its *verify* nodes as WebAssembly Components:
+//! complete) and runs its Verify nodes as WebAssembly Components
+//! targeting the FC-0004 `verifier` world:
 //!
 //! 1. Compile each [`fc_manifest::ComponentRole::Verify`] component's
 //!    resolved bytes into a [`wasmtime::component::Component`].
 //! 2. Instantiate the component in an isolated [`wasmtime::Store`]
-//!    using an empty [`wasmtime::component::Linker`] — the scaffold
-//!    world imports nothing, so no host functions or WASI adapters are
-//!    linked.
-//! 3. Look up the exported function `verify` with signature
-//!    `func() -> u32` and call it. The `u32` value is interpreted per
-//!    [`decision_from_wasm_code`]:
-//!
-//!    | Wasm return | [`fc_context::Decision`]                       |
-//!    | ----------- | ---------------------------------------------- |
-//!    | `0`         | [`fc_context::Decision::Allow`]                |
-//!    | `1`         | [`fc_context::Decision::Deny`] with generic reason |
-//!    | `2`         | [`fc_context::Decision::Abstain`]              |
-//!    | anything else | [`WasmtimeExecutorError::UnknownDecisionCode`] |
-//!
-//! 4. After every Verify component has run, aggregate the collected
-//!    [`fc_context::Decision`]s with [`fc_context::aggregate_decision`]
-//!    and return a [`fc_runtime::RuntimeResult`] mirroring
-//!    [`fc_runtime::Executor`]'s shape.
-//!
-//! The Verify components share the same aggregation semantics as
-//! [`fc_runtime::Executor`] — decisions are collected in the order the
-//! executor observed them, and a `Deny` short-circuits every subsequent
-//! Verify invocation.
+//!    using a [`wasmtime::component::Linker`] pre-configured with:
+//!    * The FortuneCookie `fortunecookie:core/context` interface — a
+//!      host-owned `ctx` resource exposing `self-name`, `cookie-id`,
+//!      `now`, `get`, `all`, `config`, `log`.
+//!    * The synchronous [`wasmtime_wasi`] WASI baseline — components
+//!      may import `wasi:clocks/wall-clock`, `wasi:clocks/monotonic-clock`,
+//!      and `wasi:random/random` without additional wiring.
+//! 3. Call the exported `fortunecookie:core/verify.verify` function,
+//!    passing a borrowed [`Ctx`] handle.
+//! 4. Lift the returned [`fc_context::Decision`] back into Rust and
+//!    aggregate it with the other Verify results via
+//!    [`fc_context::aggregate_decision`].
 //!
 //! ## Scope — what is deliberately NOT here
-//!
-//! This crate is a **narrow scaffold**. The intent is to prove that
-//! wasmtime can execute a FortuneCookie component end-to-end against
-//! the existing verification pipeline. Everything else is a follow-on:
 //!
 //! * **Only `Verify` is implemented.** A manifest containing
 //!   [`fc_manifest::ComponentRole::Produce`],
@@ -52,67 +40,289 @@
 //!   [`fc_manifest::ComponentRole::Explain`] components fails fast with
 //!   [`WasmtimeExecutorError::UnsupportedRole`]. `Delegate` is silently
 //!   skipped (matching [`fc_runtime::Executor`]).
-//! * **No `context` resource.** The FC-0004 `fortunecookie:core/context`
-//!   resource requires a host implementation of `ctx.get`, `ctx.all`,
-//!   `ctx.now`, etc. The scaffold component takes no arguments, sees no
-//!   attribute bag, and exposes no per-component config. Threading
-//!   through the full FC-0004 `verifier` world is the next milestone.
-//! * **No baseline WASI imports.** The FC-0004 world names
-//!   `wasi:clocks/wall-clock@0.2.3`, `wasi:clocks/monotonic-clock@0.2.3`,
-//!   and `wasi:random/random@0.2.3` as baseline imports. The scaffold's
-//!   test component imports nothing.
 //! * **No capability materialisation.** FC-0010's broker integration —
 //!   turning [`fc_broker::RequestedGrant`]s into typed host resources
 //!   linked into the guest's import set — is out of scope here.
 //! * **No CPU / memory limits.** The scaffold does not install
 //!   [`wasmtime::ResourceLimiter`] or gas metering. Long-running
 //!   guests will loop indefinitely.
-//! * **No framing attributes.** [`fc_runtime::Executor`] seeds
-//!   `fc.cookie.id` and `fc.cookie.issuer`. The scaffold has no context
-//!   to seed them into.
-//!
-//! Everything the scaffold does not implement is nevertheless
-//! *reachable* — [`WasmtimeExecutor::execute`] validates upfront that
-//! the manifest only contains supported roles, and its shape is
-//! designed to grow into a broker-integrated executor without breaking
-//! callers.
+//! * **Advisory `log`.** The `ctx.log` sink drops every message. A
+//!   follow-on pass will forward these to the audit pipeline.
+//! * **No `wasi:cli` / `wasi:filesystem` / `wasi:sockets`.** Only the
+//!   deterministic clocks + random baseline is linked. Sockets and
+//!   filesystem would require FC-0010 broker plumbing to grant.
 
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
 use fc_context::{aggregate_decision, Attributes, Decision, DenyReason};
-use fc_manifest::ComponentRole;
+use fc_manifest::{ComponentDecl, ComponentRole, Manifest, Principal};
 use fc_runtime::RuntimeResult;
 use fc_verify::Verification;
 use thiserror::Error;
 
-use wasmtime::component::{Component, Linker};
+use wasmtime::component::{Component, Linker, Resource, ResourceTable};
 use wasmtime::{Engine, Store};
 
-/// Wasm return code interpreted as [`fc_context::Decision::Allow`].
+// ---------------------------------------------------------------------------
+// Generated bindings — the FC-0004 verifier world sourced from ./wit.
+// ---------------------------------------------------------------------------
+
+// The wasmtime::component::bindgen! macro expands into a tree of pub
+// modules, traits, and enum types the crate-level `#![deny(missing_docs)]`
+// would reject one-by-one. Wrapping the expansion in a private module
+// lets us `#[allow(missing_docs)]` the generated surface once, without
+// leaking that allowance to the rest of the crate.
+#[allow(missing_docs)]
+mod generated {
+    // The `with:` mapping points the resource `ctx` at our host-side
+    // [`super::Ctx`] type. Wrapped in a submodule so [`super`] resolves
+    // to the crate root where [`super::Ctx`] lives.
+    wasmtime::component::bindgen!({
+        world: "verifier",
+        path: "wit",
+        with: {
+            // The bindgen `with` walker (see
+            // `wasmtime_wit_bindgen::lookup_keys`) renders resource keys
+            // as `<ns>:<pkg>/<interface>[@<version>].<resource>`.
+            "fortunecookie:core/context@0.1.0.ctx": super::Ctx,
+        },
+        // The generated ctx host trait methods can fail (bad resource
+        // handle → wasmtime::Error). Mark imports trappable so the
+        // trait signatures return `wasmtime::Result<T>` instead of a
+        // bare `T`.
+        imports: { default: trappable },
+    });
+}
+
+use generated::fortunecookie::core::{context as wit_context, types as wit_types};
+use generated::Verifier;
+
+/// Host-owned state for a single `fortunecookie:core/context.ctx`
+/// resource handle. The runtime constructs one per Verify invocation and
+/// hands the guest a borrowed handle for the duration of `verify`.
 ///
-/// Kept as a public constant so a guest author can `#include` or
-/// hard-code the same discriminant without redefining it. The mapping is
-/// a scaffold convention — the real component-model shape is the FC-0004
-/// `decision` variant, wired in a follow-on crate.
-pub const WASM_DECISION_ALLOW: u32 = 0;
+/// Cross-Verify state (framing attributes, config) lives on
+/// [`WasmtimeHost`]; this struct is deliberately lean — a resource handle
+/// pointing at that shared state, plus the running component's name.
+#[derive(Debug)]
+pub struct Ctx {
+    /// Declared name of the component this ctx belongs to
+    /// (matches [`fc_manifest::ComponentDecl::name`]).
+    component_name: String,
+    /// Per-component config declared in the manifest.
+    config: std::collections::BTreeMap<String, fc_manifest::ConfigValue>,
+}
 
-/// Wasm return code interpreted as [`fc_context::Decision::Deny`] with a
-/// synthetic [`fc_context::DenyReason`] (`code = "fc.wasm.deny"`).
-pub const WASM_DECISION_DENY: u32 = 1;
+/// Host state stored in the wasmtime [`wasmtime::Store`] for every
+/// Verify invocation. Owns the `ctx` resource table plus the WASI
+/// baseline, and carries per-verification framing (cookie id, wall
+/// clock, framing attribute bag).
+pub struct WasmtimeHost {
+    /// Resource-table backing the guest-visible `ctx` handle. Guests
+    /// receive a [`Resource<Ctx>`] and the host resolves it back through
+    /// this table.
+    table: ResourceTable,
+    /// WASI baseline (clocks + random) — configured via
+    /// [`wasmtime_wasi::WasiCtxBuilder`] once per Verify.
+    wasi_ctx: wasmtime_wasi::WasiCtx,
+    /// SHA-256 of the manifest under verification. Surfaced to the
+    /// guest through `ctx.cookie-id()`.
+    cookie_id: [u8; 32],
+    /// `now` value the guest sees through `ctx.now()`. Sourced from
+    /// [`WasmtimeExecutor::with_now`].
+    now: i64,
+    /// The framing attribute bag — seeded with `fc.cookie.id` and
+    /// `fc.cookie.issuer`. Surfaced to the guest through `ctx.get()`
+    /// and `ctx.all()`.
+    attributes: std::collections::BTreeMap<String, fc_context::AttributeValue>,
+}
 
-/// Wasm return code interpreted as [`fc_context::Decision::Abstain`].
-pub const WASM_DECISION_ABSTAIN: u32 = 2;
+impl WasmtimeHost {
+    /// Construct a fresh host state for one Verify invocation.
+    fn new(
+        cookie_id: [u8; 32],
+        now: i64,
+        attributes: std::collections::BTreeMap<String, fc_context::AttributeValue>,
+    ) -> Self {
+        Self {
+            table: ResourceTable::new(),
+            wasi_ctx: wasmtime_wasi::WasiCtxBuilder::new().build(),
+            cookie_id,
+            now,
+            attributes,
+        }
+    }
+}
 
-/// The [`fc_context::DenyReason::code`] emitted when a Verify component
-/// returns [`WASM_DECISION_DENY`]. Follow-on work that plumbs the real
-/// `decision` variant will replace this with the guest-supplied
-/// `deny-reason.code`.
-pub const WASM_DENY_CODE: &str = "fc.wasm.deny";
+impl wasmtime_wasi::WasiView for WasmtimeHost {
+    fn ctx(&mut self) -> wasmtime_wasi::WasiCtxView<'_> {
+        wasmtime_wasi::WasiCtxView {
+            ctx: &mut self.wasi_ctx,
+            table: &mut self.table,
+        }
+    }
+}
 
-/// The [`fc_context::DenyReason::message`] emitted when a Verify
-/// component returns [`WASM_DECISION_DENY`].
-pub const WASM_DENY_MESSAGE: &str = "verify component returned deny";
+// ---------------------------------------------------------------------------
+// Host trait implementations — bind bindgen-generated Host / HostCtx onto
+// WasmtimeHost so the ctx resource methods reach the state above.
+// ---------------------------------------------------------------------------
+
+impl wit_types::Host for WasmtimeHost {}
+
+impl wit_context::Host for WasmtimeHost {}
+
+impl wit_context::HostCtx for WasmtimeHost {
+    fn self_name(&mut self, this: Resource<Ctx>) -> wasmtime::Result<String> {
+        let ctx = self.table.get(&this)?;
+        Ok(ctx.component_name.clone())
+    }
+
+    fn cookie_id(&mut self, _this: Resource<Ctx>) -> wasmtime::Result<Vec<u8>> {
+        Ok(self.cookie_id.to_vec())
+    }
+
+    fn now(&mut self, _this: Resource<Ctx>) -> wasmtime::Result<i64> {
+        Ok(self.now)
+    }
+
+    fn get(
+        &mut self,
+        _this: Resource<Ctx>,
+        key: String,
+    ) -> wasmtime::Result<Option<wit_types::AttributeValue>> {
+        Ok(self.attributes.get(&key).cloned().map(attribute_to_wit))
+    }
+
+    fn all(&mut self, _this: Resource<Ctx>) -> wasmtime::Result<wit_types::Attributes> {
+        let mut entries: Vec<wit_types::Attribute> = self
+            .attributes
+            .iter()
+            .map(|(k, v)| wit_types::Attribute {
+                key: k.clone(),
+                value: attribute_to_wit(v.clone()),
+            })
+            .collect();
+        entries.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(wit_types::Attributes { entries })
+    }
+
+    fn config(
+        &mut self,
+        this: Resource<Ctx>,
+        key: String,
+    ) -> wasmtime::Result<Option<wit_types::AttributeValue>> {
+        let ctx = self.table.get(&this)?;
+        Ok(ctx
+            .config
+            .get(&key)
+            .and_then(config_value_to_wit))
+    }
+
+    fn log(
+        &mut self,
+        _this: Resource<Ctx>,
+        _severity: wit_types::Severity,
+        _message: String,
+    ) -> wasmtime::Result<()> {
+        // Advisory sink — scaffold discards. A follow-on pass routes to
+        // fc_audit.
+        Ok(())
+    }
+
+    fn drop(&mut self, this: Resource<Ctx>) -> wasmtime::Result<()> {
+        let _ = self.table.delete(this)?;
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Value bridges — fc_context <-> generated wit types.
+// ---------------------------------------------------------------------------
+
+fn attribute_to_wit(v: fc_context::AttributeValue) -> wit_types::AttributeValue {
+    match v {
+        fc_context::AttributeValue::Boolean(b) => wit_types::AttributeValue::Boolean(b),
+        fc_context::AttributeValue::Integer(i) => wit_types::AttributeValue::Integer(i),
+        fc_context::AttributeValue::String(s) => wit_types::AttributeValue::String(s),
+        fc_context::AttributeValue::Bytes(b) => wit_types::AttributeValue::Bytes(b),
+        fc_context::AttributeValue::ListString(v) => wit_types::AttributeValue::ListString(v),
+    }
+}
+
+fn config_value_to_wit(v: &fc_manifest::ConfigValue) -> Option<wit_types::AttributeValue> {
+    // The manifest's [`fc_manifest::ConfigValue`] (a `MetadataValue`)
+    // is a superset of [`wit_types::AttributeValue`]: it can hold
+    // arbitrarily-nested arrays/maps, CBOR null, and 128-bit integers
+    // that would overflow the s64 attribute-value slot. Cases that
+    // cannot round-trip losslessly are surfaced to the guest as
+    // `option::none`, matching the "config key is unset or
+    // uninterpretable" semantics FC-0011 leaves to the runtime.
+    match v {
+        fc_manifest::MetadataValue::Bool(b) => Some(wit_types::AttributeValue::Boolean(*b)),
+        fc_manifest::MetadataValue::Int(i) => {
+            i64::try_from(*i).ok().map(wit_types::AttributeValue::Integer)
+        }
+        fc_manifest::MetadataValue::Text(s) => {
+            Some(wit_types::AttributeValue::String(s.clone()))
+        }
+        fc_manifest::MetadataValue::Bytes(b) => {
+            Some(wit_types::AttributeValue::Bytes(b.clone()))
+        }
+        fc_manifest::MetadataValue::Array(items) => {
+            // Best-effort: only surface arrays whose entries are all
+            // text — the FC-0011 `list-string` value type. Other
+            // shapes are silently dropped for now.
+            let mut strings = Vec::with_capacity(items.len());
+            for item in items {
+                match item {
+                    fc_manifest::MetadataValue::Text(s) => strings.push(s.clone()),
+                    _ => return None,
+                }
+            }
+            Some(wit_types::AttributeValue::ListString(strings))
+        }
+        fc_manifest::MetadataValue::Null | fc_manifest::MetadataValue::Map(_) => None,
+    }
+}
+
+fn decision_from_wit(d: wit_types::Decision) -> Decision {
+    match d {
+        wit_types::Decision::Allow => Decision::Allow,
+        wit_types::Decision::Deny(r) => Decision::Deny(DenyReason {
+            code: r.code,
+            message: r.message,
+        }),
+        wit_types::Decision::Abstain => Decision::Abstain,
+        wit_types::Decision::Challenge(c) => Decision::Challenge(fc_context::ChallengeRequest {
+            code: c.code,
+            message: c.message,
+            params: c
+                .params
+                .into_iter()
+                .map(|a| fc_context::Attribute {
+                    key: a.key,
+                    value: wit_to_attribute(a.value),
+                })
+                .collect(),
+        }),
+    }
+}
+
+fn wit_to_attribute(v: wit_types::AttributeValue) -> fc_context::AttributeValue {
+    match v {
+        wit_types::AttributeValue::Boolean(b) => fc_context::AttributeValue::Boolean(b),
+        wit_types::AttributeValue::Integer(i) => fc_context::AttributeValue::Integer(i),
+        wit_types::AttributeValue::String(s) => fc_context::AttributeValue::String(s),
+        wit_types::AttributeValue::Bytes(b) => fc_context::AttributeValue::Bytes(b),
+        wit_types::AttributeValue::ListString(v) => fc_context::AttributeValue::ListString(v),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public errors
+// ---------------------------------------------------------------------------
 
 /// Errors surfaced by [`WasmtimeExecutor::new`], [`WasmtimeExecutor::with_config`],
 /// and [`WasmtimeExecutor::execute`]. Each variant maps to a concrete
@@ -136,27 +346,11 @@ pub enum WasmtimeExecutorError {
     #[error("component parse: {0}")]
     ComponentParse(String),
 
-    /// A Verify component did not export a function named `verify`.
-    /// Bytes may otherwise be a valid component.
-    #[error("component missing `verify` export")]
-    MissingVerifyExport,
-
-    /// The component exported `verify` but with a signature other than
-    /// `func() -> u32` — the scaffold ABI. Bytes are otherwise valid.
-    #[error("component `verify` export has unexpected signature")]
-    VerifyExportBadSignature,
-
     /// A component in the manifest declares a role the scaffold does
     /// not implement yet (see the module docs § Scope). The payload
     /// carries the component's `component-decl.name`.
     #[error("unsupported role for component `{0}`: only Verify is implemented today")]
     UnsupportedRole(String),
-
-    /// A Verify component returned a `u32` outside the documented
-    /// [`WASM_DECISION_ALLOW`] / [`WASM_DECISION_DENY`] /
-    /// [`WASM_DECISION_ABSTAIN`] range.
-    #[error("verify component returned unknown decision code {0}")]
-    UnknownDecisionCode(u32),
 
     /// A guest trap during execution. The `String` is wasmtime's
     /// diagnostic — usually a wasm-level stack trace plus a trap code.
@@ -173,23 +367,30 @@ pub enum WasmtimeExecutorError {
     MissingComponentBytes(String),
 }
 
-/// Wasmtime-backed executor for FC-0005 Phase 6 Verify components.
+// ---------------------------------------------------------------------------
+// The executor
+// ---------------------------------------------------------------------------
+
+/// Wasmtime-backed executor for FC-0004 Verify components.
 ///
-/// Construct with [`Self::new`] (default [`wasmtime::Config`]) or
-/// [`Self::with_config`] (custom [`wasmtime::Config`]) and call
-/// [`Self::execute`] against an [`fc_verify::Verification`].
+/// Construct with [`Self::new`] (default synchronous [`wasmtime::Config`])
+/// or [`Self::with_config`] and call [`Self::execute`] against an
+/// [`fc_verify::Verification`].
 ///
 /// The engine is stored by value — [`wasmtime::Engine`] is designed as
-/// a long-lived, shareable handle. A single [`WasmtimeExecutor`] can
-/// be reused across many verifications; the [`wasmtime::Store`] for
-/// each component instantiation is fresh per call.
+/// a long-lived, shareable handle. A single [`WasmtimeExecutor`] can be
+/// reused across many verifications; the [`wasmtime::Store`] for each
+/// component instantiation is fresh per call.
 pub struct WasmtimeExecutor {
     engine: Engine,
+    now: i64,
 }
 
 impl std::fmt::Debug for WasmtimeExecutor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WasmtimeExecutor").finish_non_exhaustive()
+        f.debug_struct("WasmtimeExecutor")
+            .field("now", &self.now)
+            .finish_non_exhaustive()
     }
 }
 
@@ -200,20 +401,12 @@ impl WasmtimeExecutor {
     /// # Errors
     ///
     /// [`WasmtimeExecutorError::Wasmtime`] if wasmtime rejects the
-    /// default configuration on this host (extremely unlikely — the
-    /// primary reason it would fail is a linker error, which would have
-    /// shown up at load time).
+    /// default configuration on this host.
     pub fn new() -> Result<Self, WasmtimeExecutorError> {
         Self::with_config(wasmtime::Config::new())
     }
 
     /// Construct an executor from a caller-supplied [`wasmtime::Config`].
-    ///
-    /// Callers use this hook to opt into features the scaffold does not
-    /// require by default — pooling allocators, custom cache directories,
-    /// fuel metering. The scaffold itself only requires that the
-    /// `component-model` feature bit remains enabled (it is on by
-    /// default in [`wasmtime::Config::new`]).
     ///
     /// # Errors
     ///
@@ -222,63 +415,55 @@ impl WasmtimeExecutor {
     pub fn with_config(config: wasmtime::Config) -> Result<Self, WasmtimeExecutorError> {
         let engine =
             Engine::new(&config).map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        Ok(Self { engine })
+        Ok(Self { engine, now: 0 })
+    }
+
+    /// Set the wall-clock timestamp surfaced to guests through
+    /// `ctx.now()`. Defaults to `0`.
+    pub fn with_now(mut self, now: i64) -> Self {
+        self.now = now;
+        self
     }
 
     /// A shared reference to the executor's [`wasmtime::Engine`].
-    ///
-    /// Callers plumbing wasmtime elsewhere in their process (fuel
-    /// meters, JIT cache warmup, cross-executor sharing) reuse this
-    /// handle. [`wasmtime::Engine`] is intended to be shared —
-    /// duplicating it defeats the JIT cache.
     pub fn engine(&self) -> &Engine {
         &self.engine
     }
 
     /// Execute the verification's graph.
     ///
-    /// Currently supports Verify components only — see the module docs
-    /// § Scope. Produce / Authorize / Explain components in the
-    /// manifest fail fast with [`WasmtimeExecutorError::UnsupportedRole`];
-    /// Delegate components are silently skipped (matching
-    /// [`fc_runtime::Executor`]).
+    /// See the module docs § Scope for role coverage. Produce /
+    /// Authorize / Explain fail fast with
+    /// [`WasmtimeExecutorError::UnsupportedRole`]; Delegate is
+    /// silently skipped.
     ///
     /// The returned [`fc_runtime::RuntimeResult`] is populated as
     /// follows:
     ///
-    /// * [`fc_runtime::RuntimeResult::decision`] — the aggregated
-    ///   decision under [`fc_context::aggregate_decision`].
-    /// * [`fc_runtime::RuntimeResult::grants`] — always empty (no
-    ///   Authorize support).
-    /// * [`fc_runtime::RuntimeResult::attributes`] — always empty (no
-    ///   Produce support and no framing seeding).
-    /// * [`fc_runtime::RuntimeResult::explanation`] — always `None`
-    ///   (no Explain support).
+    /// * `decision` — the aggregated decision.
+    /// * `grants` — always empty (no Authorize support).
+    /// * `attributes` — always empty (no Produce support and no
+    ///   framing return leak — framing is only surfaced to guests
+    ///   through `ctx`, not through the runtime result).
+    /// * `explanation` — always `None` (no Explain support).
     ///
     /// # Errors
     ///
-    /// See the [`WasmtimeExecutorError`] variants — any error means
-    /// wasmtime instantiation, component parsing, or the scaffold ABI
-    /// contract failed. A [`fc_context::Decision::Deny`] output from
-    /// the guest is a **success** for this method: it travels through
-    /// [`fc_runtime::RuntimeResult::decision`], not through the
-    /// `Result` channel (matching FC-0005 § Failure semantics — a
-    /// policy denial is not a runtime error).
+    /// See [`WasmtimeExecutorError`]. A [`fc_context::Decision::Deny`]
+    /// from the guest is a **success** for this method: it travels
+    /// through [`fc_runtime::RuntimeResult::decision`], not through
+    /// the `Result` channel (matching FC-0005 § Failure semantics —
+    /// a policy denial is not a runtime error).
     pub fn execute(
         &self,
         verification: &Verification,
     ) -> Result<RuntimeResult, WasmtimeExecutorError> {
-        // -----------------------------------------------------------------
-        // 0. Validate every non-delegate component role up-front so
+        // 0. Validate every non-delegate component role up front so
         //    downstream code never has to think about mixed-role
-        //    manifests. UnsupportedRole is a hard scaffold limit —
-        //    callers with Produce/Authorize/Explain must use
-        //    `fc_runtime::Executor` for now.
-        // -----------------------------------------------------------------
+        //    manifests.
         for comp in &verification.manifest.components {
             match comp.role {
-                ComponentRole::Verify => {}
-                ComponentRole::Delegate => {} // silently skipped
+                ComponentRole::Verify | ComponentRole::Delegate => {}
                 ComponentRole::Produce
                 | ComponentRole::Authorize
                 | ComponentRole::Explain => {
@@ -287,12 +472,10 @@ impl WasmtimeExecutor {
             }
         }
 
-        // -----------------------------------------------------------------
-        // 1. Walk the graph in verify order (topological, restricted to
-        //    verify + authorize roles). Verify is the only role we run.
-        //    Once a component returns Deny, subsequent Verify calls are
-        //    skipped — mirrors fc_runtime::Executor's short-circuit.
-        // -----------------------------------------------------------------
+        // Framing bag once per verification — cheap to clone into
+        // each per-call WasmtimeHost.
+        let framing = build_framing_attributes(&verification.manifest, &verification.cookie_id);
+
         let mut decisions: Vec<Decision> = Vec::new();
         let mut denied = false;
 
@@ -312,7 +495,8 @@ impl WasmtimeExecutor {
                 WasmtimeExecutorError::MissingComponentBytes(hex_encode(&comp.id))
             })?;
 
-            let decision = self.run_verify(bytes)?;
+            let decision =
+                self.run_verify(bytes, comp, verification.cookie_id, framing.clone())?;
             if matches!(decision, Decision::Deny(_)) {
                 denied = true;
             }
@@ -329,71 +513,53 @@ impl WasmtimeExecutor {
         })
     }
 
-    /// Instantiate `bytes` as a component, call its `verify` export,
-    /// and interpret the returned `u32`.
-    fn run_verify(&self, bytes: &[u8]) -> Result<Decision, WasmtimeExecutorError> {
-        // Component::new accepts either raw component bytes or, if the
-        // `wat` feature is enabled on wasmtime, WAT source. The
-        // workspace pin does *not* enable `wat` on wasmtime; callers
-        // wanting to hand in WAT must pre-compile it with the `wat`
-        // crate (see the tests).
+    /// Instantiate `bytes` as a component, hand the guest a
+    /// `borrow<ctx>`, call its `verify` export, and lift the returned
+    /// [`fc_context::Decision`].
+    fn run_verify(
+        &self,
+        bytes: &[u8],
+        decl: &ComponentDecl,
+        cookie_id: [u8; 32],
+        framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
+    ) -> Result<Decision, WasmtimeExecutorError> {
         let component = Component::new(&self.engine, bytes)
             .map_err(|e| WasmtimeExecutorError::ComponentParse(e.to_string()))?;
 
-        // Fresh store per verify — components are stateless per FC-0005;
-        // sharing a store between calls would leak guest memory and
-        // globals across otherwise independent verifications.
-        let mut store = Store::new(&self.engine, ());
+        let host = WasmtimeHost::new(cookie_id, self.now, framing);
+        let mut store = Store::new(&self.engine, host);
 
-        // Empty linker — the scaffold world imports nothing. Any
-        // component whose import list is non-empty will fail to
-        // instantiate here with a "unknown import" error surfaced
-        // via `WasmtimeExecutorError::Wasmtime`.
-        let linker: Linker<()> = Linker::new(&self.engine);
-
-        let instance = linker
-            .instantiate(&mut store, &component)
+        let mut linker: Linker<WasmtimeHost> = Linker::new(&self.engine);
+        // Link the FC-0004 world (types + context). `Verifier` is the
+        // bindgen-generated struct for our `verifier` world.
+        Verifier::add_to_linker::<_, wasmtime::component::HasSelf<_>>(&mut linker, |s| s)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        // Link the WASI baseline. Guests that never import any wasi
+        // interface are unaffected; guests that do get a working
+        // clocks + random implementation.
+        wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
             .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
 
-        // The `verify` export is looked up by name at the component
-        // boundary. `get_typed_func::<(), (u32,)>` binds the caller side
-        // of the canonical ABI: no parameters, one u32 result.
-        let verify = instance
-            .get_typed_func::<(), (u32,)>(&mut store, "verify")
-            .map_err(|e| {
-                // Wasmtime returns a single anyhow error for both
-                // "export missing" and "signature mismatch". We
-                // distinguish by inspecting the message — good enough
-                // for a scaffold. A follow-on pass can use
-                // `Instance::get_func` + type inspection to make this
-                // strict.
-                // Wasmtime 46 renders the missing-export diagnostic as
-                // "failed to find function export `<name>`" and the
-                // signature-mismatch diagnostic as
-                // "type mismatch for function `<name>`", among other
-                // wording variants. Substring detection is a pragmatic
-                // scaffold — a follow-on pass can walk `Instance::exports`
-                // to make this strict without touching callers.
-                let msg = e.to_string();
-                let lowered = msg.to_ascii_lowercase();
-                if lowered.contains("failed to find") || lowered.contains("no export") {
-                    WasmtimeExecutorError::MissingVerifyExport
-                } else if lowered.contains("type mismatch")
-                    || lowered.contains("incompatible")
-                {
-                    WasmtimeExecutorError::VerifyExportBadSignature
-                } else {
-                    WasmtimeExecutorError::Wasmtime(msg)
-                }
-            })?;
+        // Push a fresh ctx into the resource table and hand the guest
+        // a borrowed handle for the duration of the call.
+        let ctx = Ctx {
+            component_name: decl.name.clone(),
+            config: decl.config.clone(),
+        };
+        let ctx_handle = store
+            .data_mut()
+            .table
+            .push(ctx)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
 
-        let (code,) = verify.call(&mut store, ()).map_err(|e| {
-            // wasmtime returns a Trap wrapped in its own Error type for
-            // guest traps. `downcast_ref` walks the error's source chain
-            // so we can distinguish a guest trap ("unreachable executed",
-            // "out of bounds") from a host-side wasmtime failure and
-            // route them into distinct variants — auditors want to log
-            // "guest misbehaviour" separately from "runtime failure".
+        let verifier = Verifier::instantiate(&mut store, &component, &linker)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+
+        let decision_result = verifier
+            .fortunecookie_core_verify()
+            .call_verify(&mut store, ctx_handle);
+
+        let decision = decision_result.map_err(|e| {
             if e.downcast_ref::<wasmtime::Trap>().is_some() {
                 WasmtimeExecutorError::Trap(e.to_string())
             } else {
@@ -401,33 +567,36 @@ impl WasmtimeExecutor {
             }
         })?;
 
-        // `TypedFunc::post_return` is deprecated as of wasmtime 46 (the
-        // engine now calls the guest's `post-return` implicitly on the
-        // next invocation). We skip the explicit call — a future
-        // wasmtime release will remove the method entirely.
-
-        decision_from_wasm_code(code)
+        Ok(decision_from_wit(decision))
     }
 }
 
-/// Map the scaffold-ABI `u32` a Verify component returns onto a
-/// [`fc_context::Decision`]. Public so guest authors and test fixtures
-/// can share the same interpretation.
-///
-/// # Errors
-///
-/// [`WasmtimeExecutorError::UnknownDecisionCode`] for any value other
-/// than [`WASM_DECISION_ALLOW`] / [`WASM_DECISION_DENY`] /
-/// [`WASM_DECISION_ABSTAIN`].
-pub fn decision_from_wasm_code(code: u32) -> Result<Decision, WasmtimeExecutorError> {
-    match code {
-        WASM_DECISION_ALLOW => Ok(Decision::Allow),
-        WASM_DECISION_DENY => Ok(Decision::Deny(DenyReason {
-            code: WASM_DENY_CODE.to_string(),
-            message: WASM_DENY_MESSAGE.to_string(),
-        })),
-        WASM_DECISION_ABSTAIN => Ok(Decision::Abstain),
-        other => Err(WasmtimeExecutorError::UnknownDecisionCode(other)),
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn build_framing_attributes(
+    manifest: &Manifest,
+    cookie_id: &[u8; 32],
+) -> std::collections::BTreeMap<String, fc_context::AttributeValue> {
+    let mut out = std::collections::BTreeMap::new();
+    out.insert(
+        fc_runtime::FRAMING_COOKIE_ID.to_string(),
+        fc_context::AttributeValue::String(hex_encode(cookie_id)),
+    );
+    out.insert(
+        fc_runtime::FRAMING_ISSUER.to_string(),
+        fc_context::AttributeValue::String(render_principal(&manifest.issuer)),
+    );
+    out
+}
+
+fn render_principal(p: &Principal) -> String {
+    match p {
+        Principal::DidWeb(s) => format!("did:web:{}", s),
+        Principal::DidKey(s) => format!("did:key:{}", s),
+        Principal::Spiffe(s) => format!("spiffe:{}", s),
+        Principal::Opaque(s) => format!("opaque:{}", s),
     }
 }
 
@@ -444,357 +613,4 @@ fn hex_encode(bytes: &[u8]) -> String {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    use std::collections::BTreeMap;
-
-    use fc_manifest::{
-        ComponentDecl, ComponentRole, ComponentSource, Manifest, Principal, MANIFEST_VERSION,
-    };
-    use fc_testing::{build_signed_envelope, StubSigner};
-
-    // -----------------------------------------------------------------
-    // Test helpers — a minimal manifest + wasmtime-verified Verification
-    // -----------------------------------------------------------------
-
-    fn test_issuer_principal() -> Principal {
-        Principal::DidWeb("auth.example.com".into())
-    }
-
-    fn test_signer_principal() -> Principal {
-        Principal::DidWeb("signer.example.com".into())
-    }
-
-    /// Compile a WAT-source component-model program into its binary
-    /// component bytes via the `wat` crate. Component-model syntax is
-    /// supported in `wat` 1.220+. Panics on parse failure — tests should
-    /// never ship malformed WAT.
-    fn compile_component(wat_src: &str) -> Vec<u8> {
-        wat::parse_str(wat_src).expect("wat parse")
-    }
-
-    /// A component exporting `verify: func() -> u32` that returns
-    /// `code`. Written as a component containing a core module that
-    /// returns an `i32`, then lifted to the component-model `u32`.
-    fn constant_verify_component(code: u32) -> Vec<u8> {
-        let src = format!(
-            r#"
-            (component
-              (core module $m
-                (func (export "verify") (result i32)
-                  i32.const {code}))
-              (core instance $mi (instantiate $m))
-              (func (export "verify") (result u32)
-                (canon lift (core func $mi "verify")))
-            )
-            "#
-        );
-        compile_component(&src)
-    }
-
-    /// A component whose `verify` core function traps immediately via
-    /// `unreachable`. Useful for exercising the trap-mapping branch of
-    /// `run_verify`.
-    fn trapping_verify_component() -> Vec<u8> {
-        let src = r#"
-            (component
-              (core module $m
-                (func (export "verify") (result i32)
-                  unreachable))
-              (core instance $mi (instantiate $m))
-              (func (export "verify") (result u32)
-                (canon lift (core func $mi "verify")))
-            )
-        "#;
-        compile_component(src)
-    }
-
-    /// A component with no `verify` export at all — bytes are valid,
-    /// export name is `not-verify`. Exercises MissingVerifyExport.
-    fn no_verify_export_component() -> Vec<u8> {
-        let src = r#"
-            (component
-              (core module $m
-                (func (export "not-verify") (result i32)
-                  i32.const 0))
-              (core instance $mi (instantiate $m))
-              (func (export "not-verify") (result u32)
-                (canon lift (core func $mi "not-verify")))
-            )
-        "#;
-        compile_component(src)
-    }
-
-    fn comp_decl(
-        bytes: &[u8],
-        name: &str,
-        role: ComponentRole,
-    ) -> ComponentDecl {
-        let id = fc_artifact::component_id(bytes);
-        ComponentDecl {
-            id,
-            name: name.into(),
-            role,
-            source: ComponentSource::Embedded,
-            imports: Vec::new(),
-            provides: Vec::new(),
-            consumes: Vec::new(),
-            config: BTreeMap::new(),
-        }
-    }
-
-    fn manifest(components: Vec<ComponentDecl>) -> Manifest {
-        Manifest {
-            version: MANIFEST_VERSION,
-            issuer: test_issuer_principal(),
-            issued: 1_800_000_000,
-            not_before: None,
-            expires: Some(1_800_003_600),
-            nonce: None,
-            components,
-            graph: None,
-            delegation: None,
-            metadata: BTreeMap::new(),
-        }
-    }
-
-    fn setup_verification(
-        m: Manifest,
-        bag: BTreeMap<[u8; 32], Vec<u8>>,
-    ) -> Verification {
-        let signer = StubSigner::ed25519(test_signer_principal());
-        let (envelope_bytes, _) = build_signed_envelope(&m, bag, &signer).expect("issue");
-        let verifier = fc_verify::Verifier::builder()
-            .trusted_signer(test_signer_principal())
-            .now(1_800_000_100)
-            .build()
-            .unwrap();
-        verifier.verify(&envelope_bytes).expect("verify")
-    }
-
-    // -----------------------------------------------------------------
-    // end_to_end_verify_allow — the flagship happy-path test. Compiles
-    // a WAT component that returns 0 (Allow), threads it through the
-    // real fc-testing / fc-verify pipeline, and asserts the wasmtime
-    // executor lifts the guest's u32 back into Decision::Allow.
-    // -----------------------------------------------------------------
-
-    #[test]
-    fn end_to_end_verify_allow() {
-        let bytes = constant_verify_component(WASM_DECISION_ALLOW);
-        let decl = comp_decl(&bytes, "verify-allow", ComponentRole::Verify);
-        let mut bag = BTreeMap::new();
-        bag.insert(decl.id, bytes);
-        let m = manifest(vec![decl.clone()]);
-        let ver = setup_verification(m, bag);
-
-        let executor = WasmtimeExecutor::new().expect("engine");
-        let out = executor.execute(&ver).expect("execute");
-        assert_eq!(out.decision, Decision::Allow);
-        assert!(out.grants.is_empty());
-        assert!(out.attributes.entries.is_empty());
-        assert!(out.explanation.is_none());
-    }
-
-    #[test]
-    fn end_to_end_verify_deny() {
-        let bytes = constant_verify_component(WASM_DECISION_DENY);
-        let decl = comp_decl(&bytes, "verify-deny", ComponentRole::Verify);
-        let mut bag = BTreeMap::new();
-        bag.insert(decl.id, bytes);
-        let m = manifest(vec![decl.clone()]);
-        let ver = setup_verification(m, bag);
-
-        let executor = WasmtimeExecutor::new().expect("engine");
-        let out = executor.execute(&ver).expect("execute");
-        match out.decision {
-            Decision::Deny(reason) => {
-                assert_eq!(reason.code, WASM_DENY_CODE);
-                assert_eq!(reason.message, WASM_DENY_MESSAGE);
-            }
-            other => panic!("expected Deny, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn end_to_end_verify_abstain() {
-        let bytes = constant_verify_component(WASM_DECISION_ABSTAIN);
-        let decl = comp_decl(&bytes, "verify-abstain", ComponentRole::Verify);
-        let mut bag = BTreeMap::new();
-        bag.insert(decl.id, bytes);
-        let m = manifest(vec![decl.clone()]);
-        let ver = setup_verification(m, bag);
-
-        let executor = WasmtimeExecutor::new().expect("engine");
-        let out = executor.execute(&ver).expect("execute");
-        assert_eq!(out.decision, Decision::Abstain);
-    }
-
-    // -----------------------------------------------------------------
-    // Two verifies, both allow — aggregation should collapse to Allow.
-    // -----------------------------------------------------------------
-
-    #[test]
-    fn two_verifies_all_allow() {
-        // Distinct bytes so the two components get distinct SHA-256
-        // ids. We do this by wrapping the same numeric result in
-        // components that have different core-module payloads.
-        let a_bytes = {
-            let src = r#"
-                (component
-                  (core module $m
-                    (func (export "verify") (result i32)
-                      i32.const 0
-                      drop
-                      i32.const 0))
-                  (core instance $mi (instantiate $m))
-                  (func (export "verify") (result u32)
-                    (canon lift (core func $mi "verify"))))
-            "#;
-            compile_component(src)
-        };
-        let b_bytes = constant_verify_component(WASM_DECISION_ALLOW);
-        assert_ne!(
-            a_bytes, b_bytes,
-            "distinct component bytes required for distinct component ids"
-        );
-        let a_decl = comp_decl(&a_bytes, "a", ComponentRole::Verify);
-        let b_decl = comp_decl(&b_bytes, "b", ComponentRole::Verify);
-        let mut bag = BTreeMap::new();
-        bag.insert(a_decl.id, a_bytes);
-        bag.insert(b_decl.id, b_bytes);
-        let m = manifest(vec![a_decl, b_decl]);
-        let ver = setup_verification(m, bag);
-
-        let executor = WasmtimeExecutor::new().expect("engine");
-        let out = executor.execute(&ver).expect("execute");
-        assert_eq!(out.decision, Decision::Allow);
-    }
-
-    // -----------------------------------------------------------------
-    // Unsupported role — Produce / Authorize / Explain fail fast.
-    // -----------------------------------------------------------------
-
-    #[test]
-    fn produce_role_rejected() {
-        // Bytes don't matter for this branch — role validation runs
-        // before instantiation.
-        let bytes = b"any bytes will do".to_vec();
-        let decl = comp_decl(&bytes, "producer", ComponentRole::Produce);
-        let mut bag = BTreeMap::new();
-        bag.insert(decl.id, bytes);
-        let m = manifest(vec![decl]);
-        let ver = setup_verification(m, bag);
-
-        let executor = WasmtimeExecutor::new().expect("engine");
-        let err = executor.execute(&ver).unwrap_err();
-        match err {
-            WasmtimeExecutorError::UnsupportedRole(name) => {
-                assert_eq!(name, "producer");
-            }
-            other => panic!("expected UnsupportedRole, got {other:?}"),
-        }
-    }
-
-    // -----------------------------------------------------------------
-    // Missing verify export — component parses but has the wrong
-    // export name. Exercises the MissingVerifyExport branch.
-    // -----------------------------------------------------------------
-
-    #[test]
-    fn missing_verify_export_reported() {
-        let bytes = no_verify_export_component();
-        let decl = comp_decl(&bytes, "no-verify", ComponentRole::Verify);
-        let mut bag = BTreeMap::new();
-        bag.insert(decl.id, bytes);
-        let m = manifest(vec![decl]);
-        let ver = setup_verification(m, bag);
-
-        let executor = WasmtimeExecutor::new().expect("engine");
-        let err = executor.execute(&ver).unwrap_err();
-        match err {
-            WasmtimeExecutorError::MissingVerifyExport
-            | WasmtimeExecutorError::VerifyExportBadSignature => {
-                // Either is acceptable — the underlying wasmtime error
-                // message determines which branch we take (see the
-                // heuristic in `run_verify`). The scaffold cares only
-                // that we return a non-generic error.
-            }
-            other => panic!("expected MissingVerifyExport / VerifyExportBadSignature, got {other:?}"),
-        }
-    }
-
-    // -----------------------------------------------------------------
-    // Trap — verify function traps on unreachable. Exercises the Trap
-    // branch of run_verify.
-    // -----------------------------------------------------------------
-
-    #[test]
-    fn verify_trap_surfaces_as_trap_variant() {
-        let bytes = trapping_verify_component();
-        let decl = comp_decl(&bytes, "trap", ComponentRole::Verify);
-        let mut bag = BTreeMap::new();
-        bag.insert(decl.id, bytes);
-        let m = manifest(vec![decl]);
-        let ver = setup_verification(m, bag);
-
-        let executor = WasmtimeExecutor::new().expect("engine");
-        let err = executor.execute(&ver).unwrap_err();
-        assert!(
-            matches!(err, WasmtimeExecutorError::Trap(_)),
-            "expected Trap, got {err:?}",
-        );
-    }
-
-    // -----------------------------------------------------------------
-    // Malformed component bytes — parse error.
-    // -----------------------------------------------------------------
-
-    #[test]
-    fn component_parse_error_reported() {
-        let bytes = b"not a component".to_vec();
-        let decl = comp_decl(&bytes, "junk", ComponentRole::Verify);
-        let mut bag = BTreeMap::new();
-        bag.insert(decl.id, bytes);
-        let m = manifest(vec![decl]);
-        let ver = setup_verification(m, bag);
-
-        let executor = WasmtimeExecutor::new().expect("engine");
-        let err = executor.execute(&ver).unwrap_err();
-        assert!(
-            matches!(err, WasmtimeExecutorError::ComponentParse(_)),
-            "expected ComponentParse, got {err:?}",
-        );
-    }
-
-    // -----------------------------------------------------------------
-    // decision_from_wasm_code — the mapping is used by the executor
-    // and by third-party guest authors, so it deserves its own tests.
-    // -----------------------------------------------------------------
-
-    #[test]
-    fn decision_mapping_covers_known_codes() {
-        assert_eq!(
-            decision_from_wasm_code(WASM_DECISION_ALLOW).unwrap(),
-            Decision::Allow
-        );
-        assert_eq!(
-            decision_from_wasm_code(WASM_DECISION_ABSTAIN).unwrap(),
-            Decision::Abstain
-        );
-        match decision_from_wasm_code(WASM_DECISION_DENY).unwrap() {
-            Decision::Deny(r) => assert_eq!(r.code, WASM_DENY_CODE),
-            other => panic!("deny expected, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn decision_mapping_rejects_unknown() {
-        let err = decision_from_wasm_code(99).unwrap_err();
-        match err {
-            WasmtimeExecutorError::UnknownDecisionCode(c) => assert_eq!(c, 99),
-            other => panic!("expected UnknownDecisionCode, got {other:?}"),
-        }
-    }
-}
+mod tests;

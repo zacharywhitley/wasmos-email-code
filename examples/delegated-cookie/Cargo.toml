@@ -11,4 +11,5 @@ fc-signature        = { path = "../../runtime/crates/fc-signature" }
 fc-issuer           = { path = "../../runtime/crates/fc-issuer" }
 fc-signer-software  = { path = "../../runtime/crates/fc-signer-software" }
 fc-testing          = { path = "../../runtime/crates/fc-testing" }
+fc-verify           = { path = "../../runtime/crates/fc-verify" }
 hex                 = "0.4"

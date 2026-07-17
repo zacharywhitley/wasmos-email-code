@@ -1,0 +1,13 @@
+package fortunecookie:core@0.1.0;
+
+/// Minimal `verifier` world targeted by fc-runtime-wasmtime's bindgen
+/// expansion. Deliberately narrower than `wit/core/world.wit` — the full
+/// verifier world imports wasi:clocks + wasi:random + evidence/authz
+/// interfaces that the scaffold has not wired yet. The subset here is
+/// enough to prove the FC-0004 `ctx` resource + `verify` export ABI.
+world verifier {
+    import types;
+    import context;
+
+    export verify;
+}

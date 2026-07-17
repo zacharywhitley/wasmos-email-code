@@ -1,0 +1,54 @@
+package fortunecookie:core@0.1.0;
+
+/// Core value types used by the FortuneCookie verifier ABI.
+/// Copy of `wit/core/types.wit` trimmed to what `fc-runtime-wasmtime`'s
+/// bindgen expansion needs. Kept in-crate so the macro does not have to
+/// resolve the broader FortuneCookie WIT tree (which references wasi
+/// and additional interfaces the scaffold has not wired yet).
+interface types {
+    type name = string;
+    type attribute-key = string;
+    type component-id = list<u8>;
+    type posix-time = s64;
+
+    variant attribute-value {
+        boolean(bool),
+        integer(s64),
+        %string(string),
+        bytes(list<u8>),
+        list-string(list<string>),
+    }
+
+    record attribute {
+        key:   attribute-key,
+        value: attribute-value,
+    }
+
+    record attributes {
+        entries: list<attribute>,
+    }
+
+    variant decision {
+        allow,
+        deny(deny-reason),
+        abstain,
+        challenge(challenge-request),
+    }
+
+    record deny-reason {
+        code:    string,
+        message: string,
+    }
+
+    record challenge-request {
+        code:    string,
+        message: string,
+        params:  list<attribute>,
+    }
+
+    enum severity {
+        info,
+        warning,
+        error,
+    }
+}
