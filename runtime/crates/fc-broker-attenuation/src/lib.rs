@@ -84,9 +84,11 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use fc_artifact::Envelope;
 use fc_broker::{Constraint, InterfaceId};
+use fc_broker_registry::Broker;
 use fc_constraints::{constraint_narrows, list_string_value_subset, NarrowingError};
 use fc_issuer::{IssuerError, Signer, SignerError};
 use fc_manifest::{
@@ -116,6 +118,24 @@ pub const GRANT_METADATA_KEY: &str = "fc.attenuation.grant";
 /// was minted for (see [`ScopeHint`]). Purely advisory — verifiers do
 /// not condition policy on this field.
 pub const SCOPE_HINT_METADATA_KEY: &str = "fc.attenuation.scope-hint";
+
+/// Canonical WIT interface this broker materialises.
+///
+/// Mirrors the `package fortunecookie:broker@0.1.0` /
+/// `interface attenuation-broker` pair declared in
+/// `wit/broker/attenuation-broker.wit`. Kept as a string constant so the
+/// [`Broker`] impl and the WIT surface stay pinned to the same identity.
+pub const ATTENUATION_BROKER_INTERFACE: &str =
+    "fortunecookie:broker/attenuation-broker@0.1.0";
+
+/// Structured [`InterfaceId`] view of [`ATTENUATION_BROKER_INTERFACE`].
+///
+/// Cached in a [`LazyLock`] so [`Broker::interface_id`] can hand out a
+/// `&'static InterfaceId` without allocating per call. The canonical
+/// rendering MUST equal [`ATTENUATION_BROKER_INTERFACE`] — asserted by
+/// this crate's unit tests.
+static ATTENUATION_BROKER_INTERFACE_ID: LazyLock<InterfaceId> =
+    LazyLock::new(|| InterfaceId::new("fortunecookie", "broker", "attenuation-broker", "0.1.0"));
 
 /// Reserved constraint key that, when it appears in
 /// `additional_constraints` as a [`Constraint::ListStringValue`],
@@ -400,11 +420,28 @@ pub enum AttenuationError {
     #[error("parent has no grant surface: {0}")]
     ParentHasNoGrant(&'static str),
 
-    /// The proposed attenuation would grant more than the parent —
-    /// child operations widen, expiry extends, a constraint softens,
-    /// or the child names an interface the parent lacks.
+    /// The proposed attenuation would grant more than the parent in a
+    /// way this crate synthesises from broker-level state — e.g. the
+    /// operations set widens, or attenuation touches a key the shared
+    /// [`fc_constraints`] narrowing predicate does not model. Carries
+    /// a human-readable message assembled by the broker.
+    ///
+    /// Failures that come out of the shared `fc_constraints` predicate
+    /// (a single parent/child constraint pair that widens) surface as
+    /// [`AttenuationError::NonMonotoneConstraint`] instead so callers
+    /// can pattern-match on the typed [`NarrowingError`] variant.
     #[error("non-monotone attenuation: {0}")]
     NonMonotone(String),
+
+    /// A single parent/child [`Constraint`] pair fails the FC-0011
+    /// narrowing predicate. Wraps the typed [`NarrowingError`] from
+    /// `fc_constraints` so callers can match on the specific widening
+    /// (root escape, integer widening, boolean widening, ...) without
+    /// re-parsing a stringified message. The `Display` impl delegates
+    /// to the wrapped error, so callers that stringify continue to get
+    /// the same operator-legible message as before.
+    #[error(transparent)]
+    NonMonotoneConstraint(NarrowingError),
 
     /// The parent has already expired at [`Verifier`]'s configured
     /// `now`.
@@ -470,9 +507,13 @@ impl From<fc_signature::SignatureError> for AttenuationError {
 impl From<NarrowingError> for AttenuationError {
     fn from(e: NarrowingError) -> Self {
         // Every FC-0011 narrowing rejection is a monotone-attenuation
-        // failure at this level; the shared `NarrowingError` carries the
-        // per-kind detail so operators can grep by variant.
-        AttenuationError::NonMonotone(e.to_string())
+        // failure at this level; keep the typed `NarrowingError` on the
+        // variant so operators (and downstream matchers) can inspect the
+        // per-kind detail — root escape, integer widening, byte diff,
+        // etc. — without re-parsing a stringified message. The variant's
+        // `Display` delegates to `NarrowingError`, so backwards-
+        // compatible stringifying callers still see the same message.
+        AttenuationError::NonMonotoneConstraint(e)
     }
 }
 
@@ -645,6 +686,24 @@ impl AttenuationBroker {
         let _ = SignatureTable::parse(&env.cose_sign_bytes)?;
 
         Ok(bytes)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Broker trait impl (fc-broker-registry)
+// ---------------------------------------------------------------------------
+
+/// Implement [`Broker`] so an [`AttenuationBroker`] can be registered in
+/// a [`fc_broker_registry::BrokerRegistry`] against the FortuneCookie
+/// `fortunecookie:broker/attenuation-broker@0.1.0` interface declared in
+/// `wit/broker/attenuation-broker.wit`.
+///
+/// The trait is a marker for registry lookup — the concrete
+/// [`AttenuationBroker::attenuate`] entry point still lives on the
+/// inherent impl above.
+impl Broker for AttenuationBroker {
+    fn interface_id(&self) -> &InterfaceId {
+        &ATTENUATION_BROKER_INTERFACE_ID
     }
 }
 
@@ -1043,10 +1102,50 @@ mod tests {
         let err = broker
             .attenuate(&parent_env, &requested, ScopeHint::SameHost)
             .expect_err("widening root must be rejected");
-        assert!(
-            matches!(err, AttenuationError::NonMonotone(_)),
-            "expected NonMonotone, got {err:?}",
-        );
+        // Root escape flows through `constraint_narrows`, which returns
+        // `NarrowingError::RootEscape`; the `From` impl now routes that
+        // into the structured `NonMonotoneConstraint` variant so the
+        // typed narrowing detail is preserved for callers.
+        match err {
+            AttenuationError::NonMonotoneConstraint(
+                fc_constraints::NarrowingError::RootEscape { parent, child },
+            ) => {
+                assert_eq!(parent, "/allowed");
+                assert_eq!(child, "/other");
+            }
+            other => panic!("expected NonMonotoneConstraint(RootEscape), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn from_narrowing_error_routes_into_non_monotone_constraint() {
+        // Round-trip guard: the `From<NarrowingError>` impl must wrap
+        // the typed error rather than lossy-stringify it. This locks the
+        // structured-variant contract described in the type-level docs.
+        let src = NarrowingError::IntegerWidens {
+            key: "max-open-descriptors".into(),
+            parent: 4,
+            child: 5,
+        };
+        let err: AttenuationError = src.clone().into();
+        match err {
+            AttenuationError::NonMonotoneConstraint(inner) => assert_eq!(inner, src),
+            other => panic!("expected NonMonotoneConstraint, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn non_monotone_constraint_display_delegates_to_narrowing_error() {
+        // `Display` on `NonMonotoneConstraint` must be exactly the
+        // wrapped `NarrowingError`'s `Display` — no wrapper text — so
+        // pre-split callers that stringified the error keep the same
+        // operator message.
+        let inner = NarrowingError::RootEscape {
+            parent: "/allowed".into(),
+            child: "/other".into(),
+        };
+        let err = AttenuationError::NonMonotoneConstraint(inner.clone());
+        assert_eq!(err.to_string(), inner.to_string());
     }
 
     #[test]
@@ -1198,5 +1297,39 @@ mod tests {
             MetadataValue::Text(s) => assert_eq!(s, "offline"),
             other => panic!("expected text, got {other:?}"),
         }
+    }
+
+    // ── Broker trait impl ─────────────────────────────────────────────
+
+    #[test]
+    fn broker_interface_id_matches_attenuation_interface_constant() {
+        // Assemble a real AttenuationBroker (the same fixture used above)
+        // and confirm the Broker::interface_id it exposes round-trips
+        // through `canonical()` back to ATTENUATION_BROKER_INTERFACE —
+        // the canonical string keying used by
+        // `fc_broker_registry::BrokerRegistry`.
+        let parent_signer_principal =
+            Principal::DidWeb("parent.signer.example.com".into());
+        let child_signer_principal =
+            Principal::DidWeb("child.signer.example.com".into());
+        let parent_signer =
+            Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
+        let parent_env = make_parent(
+            &parent_signer,
+            &parent_grant(),
+            Principal::DidWeb("parent.issuer.example.com".into()),
+        );
+        let broker = make_broker(
+            &parent_signer,
+            parent_signer_principal,
+            child_signer_principal,
+            parent_env,
+        );
+        let iface: &InterfaceId = <AttenuationBroker as Broker>::interface_id(&broker);
+        assert_eq!(iface.canonical(), ATTENUATION_BROKER_INTERFACE);
+        assert_eq!(
+            iface,
+            &InterfaceId::new("fortunecookie", "broker", "attenuation-broker", "0.1.0"),
+        );
     }
 }

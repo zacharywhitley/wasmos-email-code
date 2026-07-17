@@ -7,7 +7,7 @@ package fortunecookie:broker@0.1.0;
 ///
 /// Normative reference: FC-0010 § Root interface.
 interface broker {
-    use fortunecookie:core/types@0.1.0.{explanation, component-id};
+    use fortunecookie:types/types@0.1.0.{explanation, component-id};
     use fortunecookie:authorization/grants@0.1.0.{
         interface-id,
         constraint,

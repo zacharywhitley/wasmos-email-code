@@ -54,15 +54,26 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use fc_broker::{Constraint, EffectiveGrant};
+use fc_broker::{Constraint, EffectiveGrant, InterfaceId};
+use fc_broker_registry::Broker;
 use thiserror::Error;
 
 /// Canonical WIT interface this broker materialises.
 ///
 /// Corresponds to FC-0011's `wasi:filesystem/types@0.2.3` entry.
 pub const WASI_FILESYSTEM_TYPES: &str = "wasi:filesystem/types@0.2.3";
+
+/// Structured [`InterfaceId`] view of [`WASI_FILESYSTEM_TYPES`].
+///
+/// Cached in a [`LazyLock`] so [`Broker::interface_id`] can hand out a
+/// `&'static InterfaceId` without allocating on every call. The registry
+/// keys on `InterfaceId::canonical()`, so the value here MUST render as
+/// [`WASI_FILESYSTEM_TYPES`] — the equivalence is asserted by the unit
+/// tests below.
+static WASI_FILESYSTEM_TYPES_ID: LazyLock<InterfaceId> =
+    LazyLock::new(|| InterfaceId::new("wasi", "filesystem", "types", "0.2.3"));
 
 /// Canonical resource class within the WIT interface.
 pub const DESCRIPTOR_RESOURCE: &str = "descriptor";
@@ -733,6 +744,23 @@ fn reject_lexical_escape(rel_path: &Path) -> Result<(), FsBrokerError> {
 }
 
 // ---------------------------------------------------------------------------
+// Broker trait impl (fc-broker-registry)
+// ---------------------------------------------------------------------------
+
+/// Implement [`Broker`] so a [`RestrictedDirectory`] can be registered in
+/// a [`fc_broker_registry::BrokerRegistry`] against the FC-0011
+/// `wasi:filesystem/types@0.2.3` interface.
+///
+/// The trait is a marker for registry lookup — the concrete filesystem
+/// surface (`read_file`, `write_file`, ...) still lives on the inherent
+/// impl above.
+impl Broker for RestrictedDirectory {
+    fn interface_id(&self) -> &InterfaceId {
+        &WASI_FILESYSTEM_TYPES_ID
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -1328,5 +1356,23 @@ mod tests {
 
         let err = rd.read_file(Path::new("f.txt")).unwrap_err();
         assert!(matches!(err, FsBrokerError::DescriptorLimitReached(0)));
+    }
+
+    // ------------------------------------------------------------------
+    // Broker trait impl
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn broker_interface_id_matches_wasi_filesystem_types_constant() {
+        // The InterfaceId the Broker impl returns must round-trip through
+        // `canonical()` to the same string constant the crate advertises
+        // — otherwise a BrokerRegistry that keys on the canonical id
+        // would silently miss lookups against this broker.
+        let dir = make_dir();
+        let grant = grant_for(dir.path(), &["read"], Some(false), None, None);
+        let rd = RestrictedDirectory::materialise(&grant, 0).unwrap();
+        let iface: &InterfaceId = <RestrictedDirectory as Broker>::interface_id(&rd);
+        assert_eq!(iface.canonical(), WASI_FILESYSTEM_TYPES);
+        assert_eq!(iface, &iface_fs());
     }
 }

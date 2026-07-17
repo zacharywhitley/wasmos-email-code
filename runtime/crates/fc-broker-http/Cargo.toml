@@ -21,7 +21,8 @@ publish = false
 # (`fc-broker-http-wasmtime`) wire it into the component-model surface
 # separately.
 [dependencies]
-fc-broker = { path = "../fc-broker" }
+fc-broker          = { path = "../fc-broker" }
+fc-broker-registry = { path = "../fc-broker-registry" }
 thiserror.workspace = true
 
 [dev-dependencies]

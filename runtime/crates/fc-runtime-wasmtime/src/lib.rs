@@ -78,10 +78,26 @@
 //! [`fc_verify::Verification`]. Every method — `list`, `info`,
 //! `get-signature`, `get-protected-header`, `get-signed-payload`,
 //! `get-signed-digest`, `get-evidence`, `get-external-aad` — returns
-//! real data. Entries verified cryptographically at admission are
-//! surfaced through `get-evidence(id)` with an entry whose `kind` is
-//! `fc.verified` and `data` is a single-byte flag (`0x01` for
-//! verified, `0x00` for structural-only trust).
+//! real data.
+//!
+//! `get-signed-digest` recognises the IANA hash-name registry (RFC
+//! 6920 §5) for the SHA-2 (`sha-256`, `sha-384`, `sha-512`) and SHA-3
+//! (`sha3-256`, `sha3-384`, `sha3-512`) families. The dashed form is
+//! the canonical key; the un-dashed alias (`sha256`, `sha384`,
+//! `sha512`) is accepted for signers that follow the OpenSSL / JOSE
+//! convention. Unknown names return an `Err` whose text enumerates the
+//! supported set inline.
+//!
+//! `get-evidence(id)` returns, in this order:
+//!
+//! 1. A host-generated `fc.verified` marker whose `data` is a
+//!    single-byte flag (`0x01` for verified, `0x00` for
+//!    structural-only trust).
+//! 2. Every `fc_signature::EvidenceEntry` parsed off the underlying
+//!    `COSE_Signature` protected header, in the exact wire order
+//!    fc-signature preserved — `x5chain`, `rekor-inclusion`,
+//!    `tpm-attestation`, or `cose-header-<N>` for unrecognised
+//!    numeric labels.
 //!
 //! `fortunecookie:authorization/grants` reads the effective grant set
 //! the executor's [`fc_runtime::GrantProvider`] returned for the
@@ -103,7 +119,8 @@ use fc_manifest::{ComponentDecl, ComponentRole, Manifest, Principal};
 use fc_runtime::{EmptyGrantProvider, GrantProvider, RuntimeResult};
 use fc_signature::{Algorithm, SignatureTable};
 use fc_verify::Verification;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384, Sha512};
+use sha3::{Sha3_256, Sha3_384, Sha3_512};
 use thiserror::Error;
 
 use wasmtime::component::{Component, Linker, Resource, ResourceTable};
@@ -457,6 +474,14 @@ impl wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable for WasmtimeHost 
 /// carries a single byte `0x01`.
 const EVIDENCE_KIND_VERIFIED: &str = "fc.verified";
 
+/// Human-readable enumeration of the IANA hash names
+/// [`WasmtimeHost::get_signed_digest`] recognises. Used verbatim in the
+/// error message so guests receiving `Err` can enumerate the supported
+/// set without a separate discovery call, and so the error text is
+/// stable across releases (test suites match on this exact phrase).
+const SUPPORTED_HASH_NAMES: &str =
+    "sha-256, sha-384, sha-512, sha3-256, sha3-384, sha3-512";
+
 impl wit_signatures::Host for WasmtimeHost {
     fn list(&mut self) -> wasmtime::Result<Vec<wit_signatures::SignatureId>> {
         Ok(self
@@ -512,17 +537,48 @@ impl wit_signatures::Host for WasmtimeHost {
 
     fn get_signed_digest(&mut self, algorithm: String) -> wasmtime::Result<Vec<u8>> {
         // IANA hash-name comparison is case-insensitive per the IANA
-        // registry; normalising to lower-case gives us that.
+        // registry; normalising to lower-case gives us that. The dashed
+        // form (`sha-256`, `sha-384`, `sha-512`) is the canonical IANA
+        // registry key (RFC 6920 §5); the un-dashed alias (`sha256`,
+        // `sha384`, `sha512`) is accepted for signers that follow the
+        // OpenSSL / JOSE convention. SHA-3 names are already dashed on
+        // the wire (`sha3-256`, …) so there is no alias to accept.
         let normalised = algorithm.to_ascii_lowercase();
+        let payload = &self.signatures.payload;
         match normalised.as_str() {
             "sha-256" | "sha256" => {
                 let mut hasher = Sha256::new();
-                hasher.update(&self.signatures.payload);
+                hasher.update(payload);
+                Ok(hasher.finalize().to_vec())
+            }
+            "sha-384" | "sha384" => {
+                let mut hasher = Sha384::new();
+                hasher.update(payload);
+                Ok(hasher.finalize().to_vec())
+            }
+            "sha-512" | "sha512" => {
+                let mut hasher = Sha512::new();
+                hasher.update(payload);
+                Ok(hasher.finalize().to_vec())
+            }
+            "sha3-256" => {
+                let mut hasher = Sha3_256::new();
+                hasher.update(payload);
+                Ok(hasher.finalize().to_vec())
+            }
+            "sha3-384" => {
+                let mut hasher = Sha3_384::new();
+                hasher.update(payload);
+                Ok(hasher.finalize().to_vec())
+            }
+            "sha3-512" => {
+                let mut hasher = Sha3_512::new();
+                hasher.update(payload);
                 Ok(hasher.finalize().to_vec())
             }
             other => Err(wasmtime::Error::msg(format!(
                 "fortunecookie:evidence/signatures.get-signed-digest: unsupported hash \
-                 algorithm {other:?} (only sha-256 is supported at this revision)"
+                 name {other:?} (supported: {SUPPORTED_HASH_NAMES})"
             ))),
         }
     }
@@ -531,20 +587,38 @@ impl wit_signatures::Host for WasmtimeHost {
         &mut self,
         id: wit_signatures::SignatureId,
     ) -> wasmtime::Result<Vec<wit_signatures::EvidenceEntry>> {
-        if (id.index as usize) >= self.signatures.entries.len() {
-            return Err(out_of_range_signature(id.index));
-        }
-        // The scaffold surfaces one host-generated evidence entry —
-        // the "fc.verified" tag — recording whether this entry verified
-        // cryptographically at admission (FC-0006 § Trust filter). Real
-        // FC-0006 evidence (cert chains, transparency-log proofs, TPM
-        // attestations) rides here once fc-signature learns to parse
-        // additional protected headers.
+        let entry = self
+            .signatures
+            .entries
+            .get(id.index as usize)
+            .ok_or_else(|| out_of_range_signature(id.index))?;
+        // Two-part surface:
+        //
+        // 1. A host-generated "fc.verified" tag — always first —
+        //    recording whether this entry verified cryptographically at
+        //    admission (FC-0006 § Trust filter). The `data` byte is
+        //    `0x01` for verified, `0x00` for structural-only trust.
+        // 2. Every `fc_signature::EvidenceEntry` parsed off this
+        //    `COSE_Signature` protected header, in the exact wire order
+        //    fc-signature preserved. The pass-through is 1:1: `kind` and
+        //    `data` are lifted verbatim, so recognised classes
+        //    (`x5chain`, `rekor-inclusion`, `tpm-attestation`) surface
+        //    under their FC-0006 slugs and unrecognised numeric labels
+        //    surface under `cose-header-<N>`.
         let verified = self.verified_signatures.contains(&(id.index as usize));
-        Ok(vec![wit_signatures::EvidenceEntry {
+        let mut out: Vec<wit_signatures::EvidenceEntry> =
+            Vec::with_capacity(1 + entry.evidence.len());
+        out.push(wit_signatures::EvidenceEntry {
             kind: EVIDENCE_KIND_VERIFIED.to_string(),
             data: vec![u8::from(verified)],
-        }])
+        });
+        for extra in &entry.evidence {
+            out.push(wit_signatures::EvidenceEntry {
+                kind: extra.kind.clone(),
+                data: extra.data.clone(),
+            });
+        }
+        Ok(out)
     }
 
     fn get_external_aad(&mut self) -> wasmtime::Result<Vec<u8>> {
@@ -1091,10 +1165,11 @@ impl WasmtimeExecutor {
             let root = e.root_cause();
             let is_trap = e.downcast_ref::<wasmtime::Trap>().is_some()
                 || root.is::<wasmtime::Trap>();
+            let rendered = render_error_chain(&e);
             if is_trap {
-                WasmtimeExecutorError::Trap(e.to_string())
+                WasmtimeExecutorError::Trap(rendered)
             } else {
-                WasmtimeExecutorError::Wasmtime(e.to_string())
+                WasmtimeExecutorError::Wasmtime(rendered)
             }
         })?;
 
@@ -1137,6 +1212,29 @@ fn hex_encode(bytes: &[u8]) -> String {
         s.push_str(&format!("{:02x}", b));
     }
     s
+}
+
+/// Render a [`wasmtime::Error`] as its `<top>: <cause 1>: <cause 2>: …`
+/// chain.
+///
+/// `wasmtime::Error` is an `anyhow::Error`; its `to_string()` yields
+/// only the top-level context (typically `"error while executing at
+/// wasm backtrace: …"`) and drops the causes underneath. For Host
+/// imports that return `Err(wasmtime::Error::msg(…))`, the useful
+/// diagnostic — the message the Host embedded — lives in the chain,
+/// not the top. Walking the chain here keeps
+/// [`WasmtimeExecutorError::Trap`] and [`WasmtimeExecutorError::Wasmtime`]
+/// self-describing without forcing every downstream consumer to
+/// pull anyhow in and iterate the chain themselves.
+fn render_error_chain(err: &wasmtime::Error) -> String {
+    let mut out = err.to_string();
+    let mut source = std::error::Error::source(err.as_ref() as &dyn std::error::Error);
+    while let Some(cause) = source {
+        out.push_str(": ");
+        out.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------

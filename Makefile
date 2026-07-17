@@ -52,7 +52,20 @@ wit-deps-check: ## Verify WIT deps are up-to-date without modifying them
 # `fortunecookie:authorization/{grants,authorizer}` now `use` the
 # shared FC-0004 vocabulary from `fortunecookie:types@0.1.0` instead
 # of inlining it.
-wit-deps-link: ## Materialise wit/{core,authorization}/deps symlinks for the FC-0004 slice
+#
+# `wit/broker/deps/{types,authorization}` and
+# `wit/revocation/deps/{types,core}` mirror the same pattern for the
+# broker and revocation packages. `wit/broker/{audit,broker}.wit` and
+# `wit/revocation/types.wit` now `use fortunecookie:types/types` for
+# the shared FC-0004 vocabulary directly rather than going through
+# the `fortunecookie:core/types` shim. Revocation's `types.wit` still
+# reaches for `fortunecookie:core/types.attribute` (which is not part
+# of the FC-0004 shared vocabulary), so a minimal
+# `wit/revocation/deps/core/types.wit` symlink is materialised as a
+# single-file `fortunecookie:core@0.1.0` shim that carries only the
+# `attribute` declaration — no world, no other interfaces — keeping
+# the revocation resolution graph tight.
+wit-deps-link: ## Materialise wit/{core,authorization,broker,revocation}/deps symlinks for the FC-0004 slice
 	@mkdir -p wit/core/deps
 	@ln -sfn ../../deps/clocks     wit/core/deps/clocks
 	@ln -sfn ../../deps/random     wit/core/deps/random
@@ -62,3 +75,9 @@ wit-deps-link: ## Materialise wit/{core,authorization}/deps symlinks for the FC-
 	@ln -sfn ../../authorization   wit/core/deps/authorization
 	@mkdir -p wit/authorization/deps
 	@ln -sfn ../../types           wit/authorization/deps/types
+	@mkdir -p wit/broker/deps
+	@ln -sfn ../../types           wit/broker/deps/types
+	@ln -sfn ../../authorization   wit/broker/deps/authorization
+	@mkdir -p wit/revocation/deps/core
+	@ln -sfn ../../types           wit/revocation/deps/types
+	@ln -sfn ../../../core/types.wit wit/revocation/deps/core/types.wit

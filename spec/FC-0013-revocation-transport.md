@@ -281,9 +281,12 @@ their configured `registry.cache_root` (FC-0012 §Configuration),
 alongside the component cache. Persistence lets verifiers survive
 restarts without a bootstrap fetch.
 
-The cache format is a runtime concern; interoperability requires
-only that revocation sets round-trip through the CBOR envelope
-above. A recommended layout:
+Interoperability requires only that revocation sets round-trip
+through the CBOR envelope above; two runtimes are free to use
+different on-disk layouts. Runtimes that want a portable
+byte-identical cache file (for backup, migration, or offline
+warm-start) SHOULD use the format defined in the appendix below.
+A recommended directory layout:
 
 ```
 <cache_root>/revocations/
@@ -351,6 +354,123 @@ querying live revocation state.
   freshness window from ~5 minutes to seconds. Deferred until we
   understand the deployment patterns.
 
+## Appendix: Cache-file format
+
+The `RevocationCache` in-memory data structure from §Verifier lifecycle
+serialises to a self-describing byte blob suitable for on-disk
+storage. This appendix defines that blob format so an operator can
+copy a cache file between hosts, or an out-of-band tool can inspect
+one, without needing runtime-specific machinery.
+
+The normative implementation is the `RevocationCache::write_to_bytes`
+/ `RevocationCache::parse_from_bytes` pair in the
+`runtime/crates/fc-revocation` Rust crate.
+
+### File header
+
+```
+offset  0    1    2    3    4
+bytes  0x00 'c' 'f' 'c' <cache-version>
+       └────── magic ──────┘└─── u8 ────┘
+```
+
+- Bytes 0..3 are the 4-byte magic `h'0063 6663'` (i.e. `NUL c f c`).
+  This is deliberately distinct from the `.fcrev` envelope magic
+  (`h'0072 6663'`, `NUL r f c`) so a cache blob cannot be confused
+  with an envelope by a magic-only sniff.
+- Byte 4 is the cache-version byte. This document defines
+  cache-version `0x01`. Values `!= 0x01` SHALL be rejected with an
+  `unsupported-cache-version` diagnostic.
+- Total header: 5 bytes.
+
+### Envelope
+
+Bytes 5..end are the canonical CBOR encoding of a two-entry map:
+
+```cddl
+revocation-cache = {
+    "version": uint,           ; cache schema version, mirrors byte 4
+    "sets":    [ * bytes ],    ; one entry per (issuer, epoch)
+}
+```
+
+Each element of `sets` is a `bstr` wrapping the exact canonical CBOR
+bytes of a `RevocationSet` payload (the same bytes that appear as the
+COSE `payload` inside a `.fcrev` envelope, defined earlier in this
+document). Wrapping each set as `bstr` rather than inlining its map
+decouples the cache file format from any future schema evolution of
+the revocation-set payload itself: a reader that understands the
+cache envelope but not the newer payload can still enumerate,
+partition, or re-emit the sets it holds.
+
+Sets are emitted in bytewise-sorted order of their issuer
+fingerprints — SHA-256 of the canonical CBOR encoding of the issuer
+principal, matching §Storage of the revocation cache — so
+byte-identical cache contents serialise to byte-identical blobs. A
+reader SHOULD reproduce that order when re-emitting, so a
+round-trip is bytewise-idempotent.
+
+### Round-trip semantics
+
+Parsing feeds every `RevocationSet` back through the same
+`RevocationCache::insert` path as a live update. Two consequences
+follow:
+
+- The monotonic-epoch guard from §Verifier lifecycle applies to
+  parsing exactly as it does to live merges. A blob that carries two
+  sets for the same issuer where the second does not strictly beat
+  the first on `epoch` is silently deduplicated. The canonical
+  writer never emits that shape, so a well-formed blob does not
+  trigger this branch; it is a defence against a hand-crafted blob.
+- A parsed cache is `write_to_bytes → parse_from_bytes → write_to_bytes`
+  bytewise-idempotent for any cache that was produced by a
+  conforming writer.
+
+### The cache is NOT signed
+
+The cache file is a **private artefact of a single runtime**. It is
+populated by verifying signed `.fcrev` envelopes upstream and storing
+the (already-authenticated) payloads. The cache blob itself carries
+no COSE signature — the file header is 5 bytes, and everything after
+it is canonical CBOR of the map above, with no `COSE_Sign_Tagged`
+wrapping.
+
+This has an operational consequence that matters for how the file may
+be shared:
+
+- **Redistributing a cache file requires re-verifying every entry.**
+  The recipient MUST NOT trust a cache file received out-of-band.
+  Concretely, an FC-0013-conforming loader that ingests a cache from
+  a non-local source SHALL re-fetch the underlying signed `.fcrev`
+  envelopes from a trusted transport and verify them, then compare
+  the derived payloads against the entries in the received cache. A
+  loader that skips that step opens itself to a rollback attack via
+  a stale-but-signed cache — the cache blob has no `epoch` at the
+  envelope level, only in each individual set, and no
+  transport-level authentication of "this is the newest cache from
+  issuer X".
+
+The recommended posture is: use the cache to warm-start a runtime
+after a legitimate local restart; treat any non-local copy as a
+distribution medium for the underlying `.fcrev` envelopes, not as an
+authoritative artefact in its own right.
+
+### Rejection matrix
+
+A conforming parser SHALL reject:
+
+- a blob shorter than 5 bytes (truncated header);
+- a blob whose bytes 0..3 do not match the cache magic (including
+  the case where the blob is actually a `.fcrev` envelope, which
+  starts with `h'0072 6663'`);
+- a blob whose byte 4 is not `0x01` (unsupported cache version);
+- a blob whose bytes 5..end do not decode as a canonical CBOR map;
+- a map that is missing the `"version"` or `"sets"` field, or whose
+  `"version"` disagrees with byte 4, or whose `"sets"` is not an
+  array of byte strings;
+- a `bstr` inside `"sets"` that is not a well-formed
+  `RevocationSet` payload per §Revocation set schema.
+
 ## References
 
 - FC-0002 — Artifact Format.
@@ -359,6 +479,9 @@ querying live revocation state.
 - FC-0007 — Delegation Semantics.
 - FC-0008 — Component Distribution.
 - FC-0014 — WIT → Canonical CBOR Mapping.
+- Normative cache implementation:
+  `runtime/crates/fc-revocation` (`RevocationCache::write_to_bytes`
+  and `RevocationCache::parse_from_bytes`).
 - RFC 9052 — COSE.
 - RFC 6960 — OCSP (historical reference).
 - Sigstore Rekor — <https://docs.sigstore.dev/rekor/overview>.

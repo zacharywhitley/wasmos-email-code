@@ -3,8 +3,14 @@
 //! `[read, stat, list]`, then use [`fc_broker_attenuation::AttenuationBroker`]
 //! to produce an attenuated child cookie limited to `/allowed/subdir`
 //! and ops `[read]`. Verify the child end-to-end, then show that the
-//! broker rejects a widening request (adding `write`) with
-//! [`AttenuationError::NonMonotone`].
+//! broker rejects two flavours of widening:
+//!
+//! * an ops widening (`[read, write]`) — surfaced as
+//!   [`AttenuationError::NonMonotone`] (assembled by the broker itself
+//!   because operations are not a `Constraint`);
+//! * a root-escape (`/other`) — surfaced as
+//!   [`AttenuationError::NonMonotoneConstraint`] wrapping the typed
+//!   [`fc_constraints::NarrowingError`].
 //!
 //! ```text
 //! parent  ──► fc_issuer::issue ──► parent .fc bytes
@@ -16,7 +22,8 @@
 //!             child .fc bytes ──► fc_verify::Verifier ──► ok
 //!                                       │
 //!                                       ▼
-//!             widening request ──► AttenuationError::NonMonotone
+//!             widening ops   ──► AttenuationError::NonMonotone
+//!             widening root  ──► AttenuationError::NonMonotoneConstraint
 //! ```
 //!
 //! Fixed Ed25519 seeds mean every byte is deterministic across runs.
@@ -253,11 +260,17 @@ fn main() {
         "/other".into(),
     )];
     match broker.attenuate(&parent_envelope, &widen_root, ScopeHint::SameHost) {
-        Err(AttenuationError::NonMonotone(reason)) => {
-            println!("  rejected as expected: NonMonotone");
-            println!("  reason              = {}", reason);
+        // Root-escape is caught by the shared FC-0011 `constraint_narrows`
+        // predicate, so it now surfaces as the structured
+        // `NonMonotoneConstraint(NarrowingError::RootEscape { .. })`
+        // variant. The wrapped error's `Display` still renders the same
+        // human-readable message previous drafts printed via the string
+        // `NonMonotone` variant.
+        Err(AttenuationError::NonMonotoneConstraint(e)) => {
+            println!("  rejected as expected: NonMonotoneConstraint");
+            println!("  reason              = {}", e);
         }
-        Err(other) => panic!("expected NonMonotone, got {other:?}"),
+        Err(other) => panic!("expected NonMonotoneConstraint, got {other:?}"),
         Ok(_) => panic!("broker must reject a non-subpath root"),
     }
     println!();

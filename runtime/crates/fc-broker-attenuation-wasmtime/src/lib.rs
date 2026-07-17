@@ -281,6 +281,14 @@ fn attenuation_error_to_wit(err: AttenuationError, hint: WitScopeHint) -> WitAtt
             WitAttenuationError::ParentNotPermitted(msg.into())
         }
         AttenuationError::NonMonotone(msg) => WitAttenuationError::NonMonotone(msg),
+        // Structured narrowing rejection from `fc_constraints`. The WIT
+        // `non-monotone` case carries a single `string`, so lower via
+        // `Display` — which for `NonMonotoneConstraint` delegates to the
+        // wrapped `NarrowingError` and preserves the same operator-legible
+        // message earlier bindings emitted before the variant was split.
+        AttenuationError::NonMonotoneConstraint(e) => {
+            WitAttenuationError::NonMonotone(e.to_string())
+        }
         AttenuationError::Expired { expires, .. } => WitAttenuationError::ParentExpired(expires),
         AttenuationError::SignFailed(msg) => {
             WitAttenuationError::BrokerError(format!("sign failed: {msg}"))

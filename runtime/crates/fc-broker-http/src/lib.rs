@@ -55,8 +55,10 @@
 #![forbid(unsafe_code)]
 
 use std::fmt;
+use std::sync::LazyLock;
 
-use fc_broker::{Constraint, EffectiveGrant};
+use fc_broker::{Constraint, EffectiveGrant, InterfaceId};
+use fc_broker_registry::Broker;
 use thiserror::Error;
 
 /// Canonical WIT interface this broker materialises.
@@ -64,6 +66,15 @@ use thiserror::Error;
 /// Corresponds to FC-0011's `wasi:http/types@0.2.0` entry. The pin here
 /// matches the WIT dep tag `v0.2.0` catalogued in `wit/deps.toml`.
 pub const WASI_HTTP_TYPES: &str = "wasi:http/types@0.2.0";
+
+/// Structured [`InterfaceId`] view of [`WASI_HTTP_TYPES`].
+///
+/// Cached in a [`LazyLock`] so [`Broker::interface_id`] can return a
+/// `&'static InterfaceId` without allocating on every call. The
+/// canonical rendering MUST equal [`WASI_HTTP_TYPES`] so a
+/// [`fc_broker_registry::BrokerRegistry`] can key on either string.
+static WASI_HTTP_TYPES_ID: LazyLock<InterfaceId> =
+    LazyLock::new(|| InterfaceId::new("wasi", "http", "types", "0.2.0"));
 
 /// Canonical resource class within the WIT interface.
 ///
@@ -462,6 +473,22 @@ impl RestrictedOutgoingHandler {
         }
 
         Ok(response)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Broker trait impl (fc-broker-registry)
+// ---------------------------------------------------------------------------
+
+/// Implement [`Broker`] so a [`RestrictedOutgoingHandler`] can be
+/// registered in a [`fc_broker_registry::BrokerRegistry`] against the
+/// FC-0011 `wasi:http/types@0.2.0` interface.
+///
+/// The trait is a marker for registry lookup — the concrete send-request
+/// surface still lives on the inherent impl above.
+impl Broker for RestrictedOutgoingHandler {
+    fn interface_id(&self) -> &InterfaceId {
+        &WASI_HTTP_TYPES_ID
     }
 }
 
@@ -932,5 +959,28 @@ mod tests {
             })
             .expect("transport must run");
         assert_eq!(resp.body, b"ack");
+    }
+
+    // -----------------------------------------------------------------
+    // Broker trait impl
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn broker_interface_id_matches_wasi_http_types_constant() {
+        // The InterfaceId the Broker impl returns must round-trip
+        // through `canonical()` to `WASI_HTTP_TYPES` — the canonical
+        // string keying used by `fc_broker_registry::BrokerRegistry`.
+        let grant = grant_for(
+            Some(&["api.example.com:443"]),
+            Some(&["GET"]),
+            None,
+            None,
+            None,
+            &["send"],
+        );
+        let handler = RestrictedOutgoingHandler::materialise(&grant, 0).unwrap();
+        let iface: &InterfaceId = <RestrictedOutgoingHandler as Broker>::interface_id(&handler);
+        assert_eq!(iface.canonical(), WASI_HTTP_TYPES);
+        assert_eq!(iface, &iface_http());
     }
 }

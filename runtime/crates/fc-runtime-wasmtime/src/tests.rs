@@ -1450,3 +1450,479 @@ fn grants_grant_for_returns_none_without_provider() {
         "no provider → grant-for MUST return None",
     );
 }
+
+// -------------------------------------------------------------------------
+// fortunecookie:evidence/signatures.get-evidence — wire-order surfacing.
+//
+// The Host impl on WasmtimeHost returns, in this exact order:
+//
+//   1. A host-generated `fc.verified` marker entry.
+//   2. Every `fc_signature::EvidenceEntry` parsed off the underlying
+//      `COSE_Signature` protected header, in the order fc-signature
+//      preserved.
+//
+// The `fc_signature` parse pathway is exercised in that crate's own
+// test suite; here we exercise only the Host-impl surface. We stage
+// evidence entries directly on the parsed `SignatureTable` (its
+// `entries[i].evidence` field is `pub`), which is behaviourally
+// identical to what fc-signature would emit after parsing a
+// COSE_Signature protected header that stamped `x5chain` and
+// `rekor-inclusion` labels.
+// -------------------------------------------------------------------------
+
+/// A guest that calls `get-evidence(0)` and asserts the returned list
+/// is exactly `[fc.verified, x5chain, rekor-inclusion]` — three entries,
+/// in that wire order.
+///
+/// Evidence-entry records lift as a `list<record{kind:string, data:list<u8>}>`;
+/// each record is a 4×i32 = 16-byte block:
+///
+///   [ 0..4)  kind_ptr : i32
+///   [ 4..8)  kind_len : i32
+///   [ 8..12) data_ptr : i32
+///   [12..16) data_len : i32
+///
+/// The list header at ret_ptr = 200 is `(list_ptr:i32, list_len:i32)`.
+/// We assert the length is 3, then check `kind_len` plus the first
+/// byte of `kind_ptr` for each entry to distinguish
+/// `fc.verified` (11 chars, 'f') from `x5chain` (7 chars, 'x') from
+/// `rekor-inclusion` (15 chars, 'r'). Any mismatch → Abstain.
+fn evidence_wire_order_component() -> Vec<u8> {
+    let module_wat = r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (import "fortunecookie:evidence/signatures@0.1.0" "get-evidence"
+    (func $sig-evidence (param i32 i32)))
+  (memory (export "memory") 1)
+  (global $bump (mut i32) (i32.const 512))
+  ;; cabi_realloc(old_ptr, old_size, align, new_size). Ignores
+  ;; old_ptr/old_size (bump allocator only), rounds bump up to `align`,
+  ;; then advances by new_size. The canonical ABI requires the returned
+  ;; pointer to satisfy `align`; wasmtime traps `realloc return: result
+  ;; not aligned` if we return an unaligned address.
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    global.get $bump
+    local.get 2
+    i32.add
+    i32.const 1
+    i32.sub
+    local.get 2
+    i32.const 1
+    i32.sub
+    i32.const -1
+    i32.xor
+    i32.and
+    local.set $ret
+    local.get $ret
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    (local $ok i32)
+    (local $list_ptr i32)
+
+    ;; get-evidence(id=0, ret_ptr=200) → writes (ptr, len) at 200..208.
+    (call $sig-evidence (i32.const 0) (i32.const 200))
+
+    (local.set $ok (i32.const 1))
+
+    ;; length must be 3: fc.verified + x5chain + rekor-inclusion.
+    (if (i32.ne (i32.load (i32.const 204)) (i32.const 3))
+      (then (local.set $ok (i32.const 0))))
+    (local.set $list_ptr (i32.load (i32.const 200)))
+
+    ;; entry 0 ("fc.verified"): kind_len == 11, first byte 'f' (0x66).
+    (if (i32.ne (i32.load (i32.add (local.get $list_ptr) (i32.const 4))) (i32.const 11))
+      (then (local.set $ok (i32.const 0))))
+    (if (i32.ne
+          (i32.load8_u (i32.load (local.get $list_ptr)))
+          (i32.const 0x66))
+      (then (local.set $ok (i32.const 0))))
+
+    ;; entry 1 ("x5chain"): kind_len at list_ptr+20 == 7, first byte 'x' (0x78).
+    (if (i32.ne (i32.load (i32.add (local.get $list_ptr) (i32.const 20))) (i32.const 7))
+      (then (local.set $ok (i32.const 0))))
+    (if (i32.ne
+          (i32.load8_u (i32.load (i32.add (local.get $list_ptr) (i32.const 16))))
+          (i32.const 0x78))
+      (then (local.set $ok (i32.const 0))))
+
+    ;; entry 2 ("rekor-inclusion"): kind_len at list_ptr+36 == 15, first byte 'r' (0x72).
+    (if (i32.ne (i32.load (i32.add (local.get $list_ptr) (i32.const 36))) (i32.const 15))
+      (then (local.set $ok (i32.const 0))))
+    (if (i32.ne
+          (i32.load8_u (i32.load (i32.add (local.get $list_ptr) (i32.const 32))))
+          (i32.const 0x72))
+      (then (local.set $ok (i32.const 0))))
+
+    ;; Allow if all checks passed, else Abstain (discriminant 2).
+    (i32.store8 (i32.const 64)
+      (i32.mul (i32.eqz (local.get $ok)) (i32.const 2)))
+    (call $drop-ctx (local.get 0))
+    (i32.const 64))
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#;
+    wrap_verify_module(module_wat)
+}
+
+#[test]
+fn signatures_get_evidence_surfaces_fc_verified_then_parsed_entries_in_wire_order() {
+    let bytes = evidence_wire_order_component();
+    let decl = comp_decl(&bytes, "sig-evidence-order", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let mut ver = setup_verification(manifest(vec![decl]), bag);
+
+    // Stage `x5chain` + `rekor-inclusion` evidence on entry 0. This
+    // mirrors what fc-signature would surface after parsing a
+    // `COSE_Signature` protected header that stamped labels 33 and
+    // -65537. The exact CBOR payload bytes do not matter for this
+    // test — the Host impl passes them through opaquely — so we use
+    // recognisable ASCII placeholders. The fc-signature parse
+    // pathway itself is exercised in fc-signature's own tests.
+    ver.signatures.entries[0].evidence = vec![
+        fc_signature::EvidenceEntry {
+            kind: "x5chain".to_string(),
+            data: b"x5chain-cbor-placeholder".to_vec(),
+        },
+        fc_signature::EvidenceEntry {
+            kind: "rekor-inclusion".to_string(),
+            data: b"rekor-cbor-placeholder".to_vec(),
+        },
+    ];
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(
+        out.decision,
+        Decision::Allow,
+        "get-evidence(0) must surface `fc.verified` first, then every \
+         fc_signature::EvidenceEntry in wire order (x5chain, rekor-inclusion)",
+    );
+}
+
+// -------------------------------------------------------------------------
+// fortunecookie:evidence/signatures.get-signed-digest — extended IANA
+// hash-name table (RFC 6920 §5).
+//
+// The Host impl recognises the SHA-2 (`sha-256`, `sha-384`, `sha-512`)
+// and SHA-3 (`sha3-256`, `sha3-384`, `sha3-512`) families. The dashed
+// form is the canonical IANA key; the un-dashed form is accepted as an
+// alias for SHA-2 (SHA-3 names are dashed on the wire).
+// -------------------------------------------------------------------------
+
+/// Compute the expected digest of a payload using the same IANA hash
+/// name the guest will pass to `get-signed-digest`.
+///
+/// Kept independent of the Host impl's own hasher construction so the
+/// test would catch a wire-name → hasher mixup (e.g. the Host wiring
+/// `sha-384` to `Sha512::new()`).
+fn expected_digest(algorithm: &str, payload: &[u8]) -> Vec<u8> {
+    use sha2::{Digest, Sha256, Sha384, Sha512};
+    use sha3::{Sha3_256, Sha3_384, Sha3_512};
+    match algorithm {
+        "sha-256" | "sha256" => {
+            let mut h = Sha256::new();
+            h.update(payload);
+            h.finalize().to_vec()
+        }
+        "sha-384" | "sha384" => {
+            let mut h = Sha384::new();
+            h.update(payload);
+            h.finalize().to_vec()
+        }
+        "sha-512" | "sha512" => {
+            let mut h = Sha512::new();
+            h.update(payload);
+            h.finalize().to_vec()
+        }
+        "sha3-256" => {
+            let mut h = Sha3_256::new();
+            h.update(payload);
+            h.finalize().to_vec()
+        }
+        "sha3-384" => {
+            let mut h = Sha3_384::new();
+            h.update(payload);
+            h.finalize().to_vec()
+        }
+        "sha3-512" => {
+            let mut h = Sha3_512::new();
+            h.update(payload);
+            h.finalize().to_vec()
+        }
+        other => panic!("unknown algorithm {other:?} in test helper"),
+    }
+}
+
+fn hex_encode_lower(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push_str(&format!("{:02x}", b));
+    }
+    s
+}
+
+/// Build a guest that calls `get-signed-digest(algo_name)` and returns
+/// its result as a `Decision::Deny` whose `message` field carries the
+/// digest hex-encoded (lowercase, byte-length × 2 chars) and whose
+/// `code` field is the algorithm name verbatim.
+///
+/// Using `Deny` as a data-return channel sidesteps the fixed-point
+/// pitfall that would otherwise bite a "guest hashes X, host bakes X
+/// into the guest ahead of time" design: the guest's bytes here depend
+/// only on the algorithm name (a stable input), so its component id
+/// and the manifest payload it hashes are stable too.
+///
+/// Layout inside the guest:
+///
+///   [64..92)   Decision return area (align 4, 28 bytes).
+///   [200..208) get-signed-digest `list<u8>` header (ptr, len).
+///   [400..)    algorithm name (const data).
+///   [500..516) lower-hex nibble table `"0123456789abcdef"`.
+///   [800..)    bump allocator arena for cabi_realloc.
+fn signed_digest_hex_return_component(algo_name: &str) -> Vec<u8> {
+    let algo_len = algo_name.len();
+    let module_wat = format!(
+        r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (import "fortunecookie:evidence/signatures@0.1.0" "get-signed-digest"
+    (func $sig-digest (param i32 i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 400) "{algo_name}")
+  (data (i32.const 500) "0123456789abcdef")
+  (global $bump (mut i32) (i32.const 800))
+  ;; cabi_realloc(old_ptr, old_size, align, new_size). Ignores
+  ;; old_ptr/old_size (bump allocator only), rounds bump up to `align`,
+  ;; then advances by new_size. The canonical ABI requires the returned
+  ;; pointer to satisfy `align`; wasmtime traps `realloc return: result
+  ;; not aligned` if we return an unaligned address.
+  (func $realloc (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    global.get $bump
+    local.get 2
+    i32.add
+    i32.const 1
+    i32.sub
+    local.get 2
+    i32.const 1
+    i32.sub
+    i32.const -1
+    i32.xor
+    i32.and
+    local.set $ret
+    local.get $ret
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    (local $digest_ptr i32)
+    (local $digest_len i32)
+    (local $hex_ptr i32)
+    (local $i i32)
+    (local $byte i32)
+    (local $slot i32)
+
+    ;; get-signed-digest("{algo_name}", ret_ptr=200) → (ptr, len) at 200..208.
+    (call $sig-digest (i32.const 400) (i32.const {algo_len}) (i32.const 200))
+    (local.set $digest_ptr (i32.load (i32.const 200)))
+    (local.set $digest_len (i32.load (i32.const 204)))
+
+    ;; Allocate a hex-encoded buffer sized 2 * digest_len (align 1).
+    (local.set $hex_ptr
+      (call $realloc
+        (i32.const 0) (i32.const 0) (i32.const 1)
+        (i32.shl (local.get $digest_len) (i32.const 1))))
+
+    ;; Loop: for i in [0, digest_len), write two hex chars.
+    (local.set $i (i32.const 0))
+    (block $done
+      (loop $enc
+        (br_if $done (i32.ge_u (local.get $i) (local.get $digest_len)))
+        (local.set $byte
+          (i32.load8_u (i32.add (local.get $digest_ptr) (local.get $i))))
+        (local.set $slot
+          (i32.add (local.get $hex_ptr) (i32.shl (local.get $i) (i32.const 1))))
+        ;; high nibble
+        (i32.store8
+          (local.get $slot)
+          (i32.load8_u
+            (i32.add (i32.const 500)
+                     (i32.shr_u (local.get $byte) (i32.const 4)))))
+        ;; low nibble
+        (i32.store8
+          (i32.add (local.get $slot) (i32.const 1))
+          (i32.load8_u
+            (i32.add (i32.const 500)
+                     (i32.and (local.get $byte) (i32.const 15)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $enc)))
+
+    ;; Build Decision::Deny at offset 64 (align 4, 28 bytes).
+    ;;   [0..1)   disc = 1 (deny)
+    ;;   [1..4)   padding (already zero)
+    ;;   [4..12)  deny.code    (algo_ptr=400, algo_len)
+    ;;   [12..20) deny.message (hex_ptr, 2 * digest_len)
+    ;;   [20..28) unused (challenge tail — stays zero for deny)
+    (i32.store8 (i32.const 64) (i32.const 1))
+    (i32.store (i32.const 68) (i32.const 400))
+    (i32.store (i32.const 72) (i32.const {algo_len}))
+    (i32.store (i32.const 76) (local.get $hex_ptr))
+    (i32.store (i32.const 80) (i32.shl (local.get $digest_len) (i32.const 1)))
+
+    (call $drop-ctx (local.get 0))
+    (i32.const 64))
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#
+    );
+    wrap_verify_module(&module_wat)
+}
+
+/// Drive one `get-signed-digest(<algo_name>)` round-trip.
+///
+/// The guest smuggles the digest back through the `deny-reason.message`
+/// field as lowercase hex; this test then compares against an
+/// independent Rust-level `expected_digest` computed off the exact
+/// `signatures.payload` bytes wasmtime handed the guest.
+fn assert_signed_digest_roundtrip(algo_name: &str) {
+    let bytes = signed_digest_hex_return_component(algo_name);
+    let decl = comp_decl(&bytes, "digest-check", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+    let expected = expected_digest(algo_name, &ver.signatures.payload);
+    let expected_hex = hex_encode_lower(&expected);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    match out.decision {
+        Decision::Deny(reason) => {
+            assert_eq!(
+                reason.code, algo_name,
+                "guest deny.code must echo the requested algorithm name",
+            );
+            assert_eq!(
+                reason.message, expected_hex,
+                "get-signed-digest({algo_name}) hex must match an independent Rust-side computation",
+            );
+        }
+        other => panic!(
+            "expected Decision::Deny (data-return channel), got {other:?} for `{algo_name}`",
+        ),
+    }
+}
+
+#[test]
+fn signed_digest_sha_384_matches_independent_computation() {
+    assert_signed_digest_roundtrip("sha-384");
+}
+
+#[test]
+fn signed_digest_sha_512_matches_independent_computation() {
+    assert_signed_digest_roundtrip("sha-512");
+}
+
+#[test]
+fn signed_digest_sha3_256_matches_independent_computation() {
+    assert_signed_digest_roundtrip("sha3-256");
+}
+
+#[test]
+fn signed_digest_sha3_384_matches_independent_computation() {
+    assert_signed_digest_roundtrip("sha3-384");
+}
+
+#[test]
+fn signed_digest_sha3_512_matches_independent_computation() {
+    assert_signed_digest_roundtrip("sha3-512");
+}
+
+/// A guest that calls `get-signed-digest("bogus-hash")` and returns
+/// Allow if the call ever succeeds. In practice the host returns Err,
+/// which propagates out through wasmtime as a call-failure — this
+/// function should never reach the store.
+fn signed_digest_unknown_name_component() -> Vec<u8> {
+    let module_wat = r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (import "fortunecookie:evidence/signatures@0.1.0" "get-signed-digest"
+    (func $sig-digest (param i32 i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 400) "bogus-hash")
+  (global $bump (mut i32) (i32.const 800))
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    global.get $bump
+    local.get 2
+    i32.add
+    i32.const 1
+    i32.sub
+    local.get 2
+    i32.const 1
+    i32.sub
+    i32.const -1
+    i32.xor
+    i32.and
+    local.set $ret
+    local.get $ret
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    ;; Host returns Err — the wasmtime call never returns to us.
+    (call $sig-digest (i32.const 400) (i32.const 10) (i32.const 200))
+    ;; Unreachable, but WAT still needs a return value.
+    (i32.store8 (i32.const 64) (i32.const 0))
+    (call $drop-ctx (local.get 0))
+    (i32.const 64))
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#;
+    wrap_verify_module(module_wat)
+}
+
+#[test]
+fn signed_digest_unknown_name_error_enumerates_supported_set() {
+    let bytes = signed_digest_unknown_name_component();
+    let decl = comp_decl(&bytes, "sig-digest-unknown", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let err = executor.execute(&ver).unwrap_err();
+    // Whether the Host-returned `Err` surfaces as `Trap` or `Wasmtime`
+    // is a wasmtime-internal classification detail; either variant
+    // exposes the underlying error text unchanged.
+    let msg = match &err {
+        WasmtimeExecutorError::Trap(m) | WasmtimeExecutorError::Wasmtime(m) => m.clone(),
+        other => panic!("expected Trap or Wasmtime error, got {other:?}"),
+    };
+    // The error must echo the exact bogus name the guest asked for,
+    // so a downstream caller can trace which request triggered it.
+    assert!(
+        msg.contains("bogus-hash"),
+        "error must echo the requested (unknown) hash name; got: {msg}",
+    );
+    // …and enumerate every recognised IANA hash name inline. The
+    // supported set is small enough to spell out in the error text
+    // (FC-0006 § IANA hash-name table).
+    for expected in [
+        "sha-256", "sha-384", "sha-512", "sha3-256", "sha3-384", "sha3-512",
+    ] {
+        assert!(
+            msg.contains(expected),
+            "error must enumerate supported hash `{expected}`; got: {msg}",
+        );
+    }
+}

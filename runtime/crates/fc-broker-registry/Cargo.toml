@@ -18,3 +18,20 @@ publish = false
 [dependencies]
 fc-broker = { path = "../fc-broker" }
 thiserror.workspace = true
+
+# Dev-dependencies exist purely so the integration test in tests/
+# (`concrete_brokers.rs`) can register real broker implementations
+# instead of the crate's stub `Broker` fixture. The crate itself has no
+# runtime dependency on any of these — everything below is
+# test-scaffolding for the integration boundary.
+[dev-dependencies]
+fc-artifact           = { path = "../fc-artifact" }
+fc-broker-fs          = { path = "../fc-broker-fs" }
+fc-broker-http        = { path = "../fc-broker-http" }
+fc-broker-attenuation = { path = "../fc-broker-attenuation" }
+fc-issuer             = { path = "../fc-issuer" }
+fc-manifest           = { path = "../fc-manifest" }
+fc-signer-software    = { path = "../fc-signer-software" }
+fc-testing            = { path = "../fc-testing" }
+fc-verify             = { path = "../fc-verify" }
+tempfile.workspace = true

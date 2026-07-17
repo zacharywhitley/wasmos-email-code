@@ -168,6 +168,10 @@ interface broker {
 this interface — imports are constructed by the runtime and the guest
 receives them at instantiation.
 
+See also: FC-0015, which specifies the runtime-side registry that
+answers "which broker owns this `interface-id`?" for both the static
+and dynamic paths.
+
 ### Typed brokers (illustrative)
 
 Each interface that can be materialised has a typed broker. This RFC
@@ -575,5 +579,6 @@ provide only the attenuated wrapper.
 - FC-0006 — Signature and Evidence Model.
 - FC-0009 — Capability Grant Model.
 - FC-0011 — Standard Capability Vocabulary.
+- FC-0015 — Broker Registry.
 - WebAssembly Component Model — <https://component-model.bytecodealliance.org/>.
 - WASI Preview 2 — <https://github.com/WebAssembly/WASI>.

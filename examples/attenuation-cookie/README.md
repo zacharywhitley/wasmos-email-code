@@ -40,7 +40,10 @@ cargo run --manifest-path examples/attenuation-cookie/Cargo.toml
    parent that grants only `[read, stat, list]` yields
    `AttenuationError::NonMonotone`.
 8. **Reject a widening root request** — `/other` on a parent rooted at
-   `/allowed` yields `AttenuationError::NonMonotone`.
+   `/allowed` yields
+   `AttenuationError::NonMonotoneConstraint(NarrowingError::RootEscape { .. })`.
+   The wrapped `NarrowingError` implements `Display`, so callers that
+   stringify the error still see the same operator-legible message.
 
 The reject paths are the load-bearing invariants: the broker MUST NOT
 sign a child that grants more than the parent.

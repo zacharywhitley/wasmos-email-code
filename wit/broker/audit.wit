@@ -7,7 +7,7 @@ package fortunecookie:broker@0.1.0;
 ///
 /// Normative reference: FC-0010 § Audit.
 interface audit {
-    use fortunecookie:core/types@0.1.0.{posix-time, component-id};
+    use fortunecookie:types/types@0.1.0.{posix-time, component-id};
     use fortunecookie:authorization/grants@0.1.0.{effective-grant, interface-id};
 
     variant event-kind {
