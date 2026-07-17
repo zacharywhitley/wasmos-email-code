@@ -1,7 +1,7 @@
 [package]
 name        = "fc-signer-software"
 version     = "0.1.0"
-description = "FortuneCookie software-backed fc-issuer Signer implementations (Ed25519, ES256, ES384)."
+description = "FortuneCookie software-backed fc-issuer Signer implementations (Ed25519, ES256, ES384, PS256)."
 edition.workspace     = true
 license.workspace     = true
 repository.workspace  = true
@@ -24,6 +24,15 @@ p384          = { version = "0.13", default-features = false, features = ["ecdsa
 # `std` transitively enables `getrandom`, which is what makes
 # `rand::rngs::OsRng` a usable `CryptoRngCore`.
 rand          = { version = "0.8", default-features = false, features = ["std", "std_rng"] }
+# RSA-PSS (PS256) signing. `std` unlocks the RNG error paths. The
+# `pkcs1::{Decode,Encode}RsaPrivateKey` traits used by
+# `from_pkcs1_der` / the DER-roundtrip test are unconditionally
+# available in rsa 0.9 (no feature gate). `pem`/`pkcs8` features are
+# deliberately *not* enabled — this crate stays free of X.509 / PEM
+# wrappers.
+rsa           = { version = "0.9", default-features = false, features = ["std"] }
+# `sha2::Sha256` is the digest parameter for `rsa::pss::BlindedSigningKey`.
+sha2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
@@ -34,3 +43,8 @@ thiserror.workspace = true
 fc-artifact = { path = "../fc-artifact" }
 coset.workspace    = true
 ciborium.workspace = true
+# Seeded deterministic RNG used to generate RSA-2048/3072 test key
+# material on the first test call and cache it in a `OnceLock`. Fresh
+# RSA-2048 key generation runs ~200 ms on x86_64; caching keeps
+# `cargo test -p fc-signer-software` responsive.
+rand_chacha = "0.3"

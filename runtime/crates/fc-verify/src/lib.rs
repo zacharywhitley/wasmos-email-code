@@ -90,6 +90,50 @@
 //! the parsed manifest, the signature table, the trust decision, the
 //! cookie id, the resolved components, and the graph plumbing.
 //!
+//! ## Delegation chain verification
+//!
+//! When a manifest carries a `delegation` record (FC-0007), the
+//! pipeline additionally walks the ancestry chain:
+//!
+//! 1. Cycle detection catches a cookie id that already appeared in
+//!    the current walk — a hard [`VerifierError::ChainCycle`]
+//!    rejection. Ancestry is content-addressed, so a genuine cycle
+//!    requires a SHA-256 collision or a malicious [`ParentSource`].
+//! 2. Depth budget from
+//!    [`VerifierBuilder::max_delegation_depth`] (default
+//!    [`DEFAULT_MAX_DELEGATION_DEPTH`]) — a too-deep chain aborts
+//!    before the parent is fetched with
+//!    [`VerifierError::ChainTooDeep`].
+//! 3. The parent envelope is resolved through
+//!    [`VerifierBuilder::parent_source`]; delegates verified without
+//!    a parent source configured yield
+//!    [`VerifierError::ParentSourceMissing`].
+//! 4. The parent envelope is recursively verified against the same
+//!    trust policy, clock, skew, registry, and parent source. Any
+//!    ancestor failure surfaces as the ancestor's own error variant
+//!    with no delegation-specific wrapping — FC-0007's "delegation
+//!    never contributes a novel error class" rule.
+//! 5. The parent's cookie id must equal the delegate's
+//!    `delegation.parent`; a mismatch is
+//!    [`VerifierError::ChainHashMismatch`].
+//! 6. FC-0007 §Delegation timing: when both sides pin `expires`, the
+//!    child's must not exceed the parent's, or
+//!    [`VerifierError::ChainExpiresWidens`] fires.
+//!
+//! The [`Verification`] surfaced to callers exposes the resolved
+//! ancestry as two fields — [`Verification::delegation_chain`]
+//! (root-first cookie ids, excluding the current cookie) and
+//! [`Verification::delegation_depth`] (chain length). Parent
+//! [`Verification`]s themselves are dropped after the chain check
+//! completes: a caller that needs a parent's manifest can resolve it
+//! from its own [`ParentSource`] using the ids in
+//! [`Verification::delegation_chain`].
+//!
+//! Grant intersection, cross-cookie attribute imports, and revocation
+//! propagation are FC-0010 / FC-0013 territory and are deliberately
+//! *not* enforced here — this crate reports only the chain's
+//! cryptographic and structural properties.
+//!
 //! ## Graph ownership
 //!
 //! [`fc_graph::Graph`] borrows the [`fc_manifest::Manifest`] it was
@@ -116,8 +160,8 @@
 
 #![deny(missing_docs)]
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -132,6 +176,111 @@ use fc_signature::{PublicKey, SignatureEntry, SignatureTable};
 /// NTP-loose clocks (a few minutes).
 pub const DEFAULT_SKEW_SECONDS: u32 = 300;
 
+/// Default upper bound on the length of a delegation chain (root =
+/// depth 0, first delegate = depth 1, ...). Matches FC-0007's
+/// recommended default so a runtime that never customises this stays
+/// within the RFC.
+pub const DEFAULT_MAX_DELEGATION_DEPTH: u32 = 8;
+
+// ─── Parent-cookie resolution ─────────────────────────────────────────────
+
+/// Resolver for parent cookie envelopes.
+///
+/// Given a parent cookie id (32-byte SHA-256 of the canonical
+/// manifest), return the parent envelope bytes. The verifier consults
+/// this trait when it walks a delegation chain — see § Delegation
+/// chain verification below and FC-0007 §Ancestor resolution.
+///
+/// Implementations are expected to be content-addressed — the byte
+/// string returned SHALL hash to the requested `parent_id`. The
+/// verifier does *not* trust the resolver: it re-computes the
+/// returned envelope's cookie id and raises
+/// [`VerifierError::ChainHashMismatch`] on any drift.
+pub trait ParentSource: Send + Sync {
+    /// Return the envelope bytes whose cookie id equals `parent_id`,
+    /// or a [`ParentSourceError`] if the backend cannot service the
+    /// request.
+    fn fetch(&self, parent_id: &[u8; 32]) -> Result<Vec<u8>, ParentSourceError>;
+}
+
+/// Failure modes surfaced by a [`ParentSource`].
+#[derive(Debug, Error)]
+pub enum ParentSourceError {
+    /// No envelope with the requested cookie id is available to the
+    /// backend. The wrapped string is the hex form of the requested
+    /// id so callers can render a useful diagnostic.
+    #[error("parent {0} not found")]
+    NotFound(String),
+    /// The backend itself failed (I/O error, permission, transport,
+    /// …). The wrapped string is the backend's own error rendered as
+    /// a display.
+    #[error("parent source backend: {0}")]
+    Backend(String),
+}
+
+/// A simple in-memory [`ParentSource`] for tests and single-process
+/// runtimes.
+///
+/// The map is content-addressed: [`Self::insert`] computes the
+/// SHA-256 cookie id of the supplied envelope bytes and returns it,
+/// so every entry structurally satisfies the "hash to key" invariant
+/// on which the verifier's chain-hash check relies. Insertion is
+/// idempotent — inserting the same bytes twice is harmless.
+#[derive(Debug, Default)]
+pub struct MemoryParentSource {
+    map: Mutex<HashMap<[u8; 32], Vec<u8>>>,
+}
+
+impl MemoryParentSource {
+    /// Construct an empty [`MemoryParentSource`].
+    pub fn new() -> Self {
+        Self {
+            map: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Store `envelope_bytes` under its own cookie id.
+    ///
+    /// Returns the SHA-256 of the manifest embedded in the envelope
+    /// — the cookie id delegate manifests will name in their
+    /// `delegation.parent` field.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `envelope_bytes` is not a well-formed `.fc` envelope
+    /// (the returned id would be meaningless). Test callers can
+    /// count on the panic surfacing a bug in the fixture setup.
+    pub fn insert(&mut self, envelope_bytes: Vec<u8>) -> [u8; 32] {
+        let id = parent_id_of(&envelope_bytes)
+            .expect("MemoryParentSource::insert: envelope bytes are well-formed");
+        self.map.lock().unwrap().insert(id, envelope_bytes);
+        id
+    }
+}
+
+impl ParentSource for MemoryParentSource {
+    fn fetch(&self, parent_id: &[u8; 32]) -> Result<Vec<u8>, ParentSourceError> {
+        match self.map.lock().unwrap().get(parent_id) {
+            Some(bytes) => Ok(bytes.clone()),
+            None => Err(ParentSourceError::NotFound(hex(parent_id))),
+        }
+    }
+}
+
+/// Compute the cookie id (SHA-256 of the canonical manifest payload
+/// signed inside the envelope) for `envelope_bytes`. Used by
+/// [`MemoryParentSource::insert`]; kept private because a callers who
+/// need this outside the verifier crate should reach for
+/// [`fc_manifest::Manifest::cookie_id`] via the manifest, not the
+/// envelope.
+fn parent_id_of(envelope_bytes: &[u8]) -> Result<[u8; 32], VerifierError> {
+    let envelope = fc_artifact::Envelope::parse(envelope_bytes)?;
+    let table = SignatureTable::parse(&envelope.cose_sign_bytes)?;
+    let mut hasher = Sha256::new();
+    hasher.update(&table.payload);
+    Ok(hasher.finalize().into())
+}
+
 /// A configured verifier.
 ///
 /// Construct via [`Verifier::builder`]; every field is set through
@@ -141,6 +290,8 @@ pub struct Verifier {
     trusted_signers: Vec<Principal>,
     trusted_signer_keys: Vec<(Principal, PublicKey)>,
     registry: Option<Arc<dyn Registry>>,
+    parent_source: Option<Arc<dyn ParentSource>>,
+    max_delegation_depth: u32,
     skew_seconds: u32,
     now: i64,
 }
@@ -155,6 +306,11 @@ impl std::fmt::Debug for Verifier {
             .field("trusted_signers", &self.trusted_signers)
             .field("trusted_signer_keys", &self.trusted_signer_keys)
             .field("registry", &self.registry.as_ref().map(|_| "<dyn Registry>"))
+            .field(
+                "parent_source",
+                &self.parent_source.as_ref().map(|_| "<dyn ParentSource>"),
+            )
+            .field("max_delegation_depth", &self.max_delegation_depth)
             .field("skew_seconds", &self.skew_seconds)
             .field("now", &self.now)
             .finish()
@@ -174,6 +330,8 @@ pub struct VerifierBuilder {
     trusted_signers: Vec<Principal>,
     trusted_signer_keys: Vec<(Principal, PublicKey)>,
     registry: Option<Arc<dyn Registry>>,
+    parent_source: Option<Arc<dyn ParentSource>>,
+    max_delegation_depth: Option<u32>,
     skew_seconds: Option<u32>,
     now: Option<i64>,
 }
@@ -184,6 +342,11 @@ impl std::fmt::Debug for VerifierBuilder {
             .field("trusted_signers", &self.trusted_signers)
             .field("trusted_signer_keys", &self.trusted_signer_keys)
             .field("registry", &self.registry.as_ref().map(|_| "<dyn Registry>"))
+            .field(
+                "parent_source",
+                &self.parent_source.as_ref().map(|_| "<dyn ParentSource>"),
+            )
+            .field("max_delegation_depth", &self.max_delegation_depth)
             .field("skew_seconds", &self.skew_seconds)
             .field("now", &self.now)
             .finish()
@@ -241,6 +404,31 @@ impl VerifierBuilder {
         self
     }
 
+    /// Provide a source for resolving parent cookie envelopes.
+    ///
+    /// Callers who omit this cannot verify delegate cookies;
+    /// verification of a delegate cookie without a parent source
+    /// returns [`VerifierError::ParentSourceMissing`]. See § Delegation
+    /// chain verification in the crate docs and FC-0007 §Ancestor
+    /// resolution.
+    pub fn parent_source(mut self, source: Arc<dyn ParentSource>) -> Self {
+        self.parent_source = Some(source);
+        self
+    }
+
+    /// Maximum delegation depth (root = depth 0, first delegate =
+    /// depth 1, …). Defaults to [`DEFAULT_MAX_DELEGATION_DEPTH`] when
+    /// unset.
+    ///
+    /// Bounding depth is a denial-of-service defence: chain
+    /// verification cost is linear in the chain length because every
+    /// ancestor is re-verified from scratch (FC-0007 §Cycles and
+    /// depth).
+    pub fn max_delegation_depth(mut self, max: u32) -> Self {
+        self.max_delegation_depth = Some(max);
+        self
+    }
+
     /// Set the clock-skew tolerance applied to `issued`. Defaults to
     /// [`DEFAULT_SKEW_SECONDS`] when unset.
     pub fn skew_seconds(mut self, s: u32) -> Self {
@@ -267,6 +455,10 @@ impl VerifierBuilder {
             trusted_signers: self.trusted_signers,
             trusted_signer_keys: self.trusted_signer_keys,
             registry: self.registry,
+            parent_source: self.parent_source,
+            max_delegation_depth: self
+                .max_delegation_depth
+                .unwrap_or(DEFAULT_MAX_DELEGATION_DEPTH),
             skew_seconds: self.skew_seconds.unwrap_or(DEFAULT_SKEW_SECONDS),
             now,
         })
@@ -313,6 +505,28 @@ pub struct Verification {
     /// component declared in [`Verification::manifest`] appears here
     /// exactly once.
     pub components: BTreeMap<[u8; 32], Vec<u8>>,
+    /// Ancestry chain of the verified cookie in root-first order,
+    /// **excluding** the current cookie itself.
+    ///
+    /// * For a non-delegate cookie: empty.
+    /// * For a delegate cookie: `[root_id, …, parent_id]` — every
+    ///   ancestor's cookie id in the order the runtime traversed
+    ///   (root first, immediate parent last).
+    ///
+    /// The parent [`Verification`]s produced during recursion are
+    /// dropped; only their cookie ids survive here. Downstream callers
+    /// that need the parent's manifest can resolve it themselves via
+    /// the [`ParentSource`] they configured on the [`VerifierBuilder`].
+    /// See § Delegation chain verification in the crate docs.
+    pub delegation_chain: Vec<[u8; 32]>,
+    /// Length of [`Self::delegation_chain`], surfaced as its own field
+    /// so callers do not have to cast from `usize`.
+    ///
+    /// * For a non-delegate cookie: `0`.
+    /// * For a delegate cookie: `delegation_chain.len() as u32` — the
+    ///   depth of the delegate from the root (root = 0, first
+    ///   delegate = 1, …).
+    pub delegation_depth: u32,
 }
 
 impl Verification {
@@ -509,6 +723,75 @@ pub enum VerifierError {
     /// [`VerifierBuilder::build`].
     #[error("verifier builder is missing `now` (call `VerifierBuilder::now`)")]
     BuilderMissingNow,
+
+    /// A delegate cookie was passed to [`Verifier::verify`] but the
+    /// builder never configured a [`ParentSource`]. See
+    /// [`VerifierBuilder::parent_source`].
+    #[error("delegate cookie needs a parent_source; call VerifierBuilder::parent_source")]
+    ParentSourceMissing,
+
+    /// The configured [`ParentSource`] refused to resolve an ancestor
+    /// cookie. Wraps the underlying [`ParentSourceError`] verbatim so
+    /// callers can distinguish `NotFound` from a backend failure.
+    #[error("parent resolution: {0}")]
+    ParentResolve(#[from] ParentSourceError),
+
+    /// A delegate's `delegation.parent` field did not match the
+    /// cookie id of the envelope actually resolved by the
+    /// [`ParentSource`]. Either the delegate lied about its parent
+    /// or the parent source returned the wrong envelope. Both are
+    /// treated as chain-integrity failures.
+    #[error(
+        "delegation.parent {declared} does not match actual parent cookie id {actual}"
+    )]
+    ChainHashMismatch {
+        /// Hex form of the id the delegate declared in
+        /// `delegation.parent`.
+        declared: String,
+        /// Hex form of the id the parent envelope actually hashes to.
+        actual: String,
+    },
+
+    /// The delegation chain would exceed the configured maximum
+    /// depth. Chain verification aborts as soon as `depth` is known
+    /// to be too deep — the verifier does not fetch or re-verify
+    /// ancestors that are structurally guaranteed to over-run the
+    /// bound. See [`VerifierBuilder::max_delegation_depth`].
+    #[error("delegation depth {depth} exceeds configured maximum {max}")]
+    ChainTooDeep {
+        /// The lower bound the verifier has established on the chain
+        /// depth — always greater than `max` when this variant fires.
+        depth: u32,
+        /// The configured maximum from
+        /// [`VerifierBuilder::max_delegation_depth`].
+        max: u32,
+    },
+
+    /// A cookie id appeared twice while walking the delegation
+    /// chain. Because ancestry is content-addressed, this can only
+    /// arise from a malicious [`ParentSource`] (or a genuine
+    /// SHA-256 collision — see FC-0007 §Cycles and depth).
+    #[error("delegation cycle detected — cookie {0} appears twice in ancestry")]
+    ChainCycle(String),
+
+    /// A delegate declared an `expires` later than its parent's
+    /// `expires`. FC-0007 §Delegation timing requires the child's
+    /// bound to be the *minimum* across the chain; widening is a
+    /// hard reject.
+    ///
+    /// Fires only when both the delegate and its parent set
+    /// `expires`. If either side leaves the field open, the check
+    /// is skipped — the aggregate is bounded by whichever cookie
+    /// happens to name a bound.
+    #[error(
+        "delegate expires {expires} is later than parent expires {parent_expires}"
+    )]
+    ChainExpiresWidens {
+        /// The delegate's `expires` value.
+        expires: i64,
+        /// The parent's `expires` value.
+        parent_expires: i64,
+    },
 }
 
 impl Verifier {
@@ -518,8 +801,39 @@ impl Verifier {
     /// See the crate-level docs for the exact pipeline; the short
     /// version is: parse envelope, parse signature table, canonical-
     /// parse manifest, check timing, filter by trust, build the graph,
-    /// resolve component bytes.
+    /// resolve component bytes. When the manifest carries a
+    /// `delegation` record, the ancestry chain is walked (see §
+    /// Delegation chain verification).
     pub fn verify(&self, envelope_bytes: &[u8]) -> Result<Verification, VerifierError> {
+        // Public entry point kicks off recursion with an empty
+        // ancestry-seen set. See `verify_recursive` for the actual
+        // pipeline. Keeping the public signature stable means
+        // callers written against the pre-chain-verification API
+        // keep working; delegate cookies simply gain the extra
+        // chain checks.
+        self.verify_recursive(envelope_bytes, &[])
+    }
+
+    /// The verification pipeline, parameterised by the ancestry
+    /// walk's `seen` set — the cookie ids of every cookie *below*
+    /// this one in the chain (leaf first). Called by
+    /// [`Self::verify`] with `seen = &[]` and by itself when a
+    /// delegate's parent needs to be resolved and re-verified.
+    ///
+    /// Recursion is the natural shape: each level owns exactly the
+    /// invariants (signature, trust, timing, graph, component bytes)
+    /// that FC-0006 §Signature inheritance and FC-0007 §Component
+    /// composition require, and Rust's stack easily accommodates the
+    /// bounded depth
+    /// ([`VerifierBuilder::max_delegation_depth`] defaults to 8).
+    /// Parent [`Verification`]s are dropped after the child pulls out
+    /// their cookie id — see `delegation_chain` on [`Verification`]
+    /// for why we do not surface them.
+    fn verify_recursive(
+        &self,
+        envelope_bytes: &[u8],
+        seen: &[[u8; 32]],
+    ) -> Result<Verification, VerifierError> {
         // 1. Envelope framing.
         let envelope = fc_artifact::Envelope::parse(envelope_bytes)?;
 
@@ -590,7 +904,7 @@ impl Verifier {
         //     principal matches. The first key that succeeds locks in
         //     the entry as verified; individual failures
         //     (VerificationFailed, AlgorithmKeyMismatch,
-        //     PublicKeyParse, UnsupportedAlgorithmForVerify) are
+        //     PublicKeyParse, UnsupportedAlgorithm) are
         //     collected — not aborted — because a caller may have
         //     legitimate reasons to configure keys that don't cover
         //     every algorithm on the wire (e.g. an operator rotating
@@ -629,6 +943,18 @@ impl Verifier {
             hasher.finalize().into()
         };
 
+        // 6b. Cycle detection. If this cookie's id already appears
+        //     among descendants (`seen`), the ancestry walk has
+        //     looped and we cannot terminate. FC-0007 §Cycles and
+        //     depth: because ancestry is content-addressed, the
+        //     only ways to trip this are a SHA-256 collision or a
+        //     malicious [`ParentSource`] that resolves an id to an
+        //     envelope whose true cookie id is the same as one
+        //     already visited. Both are hard rejects.
+        if seen.contains(&cookie_id) {
+            return Err(VerifierError::ChainCycle(hex(&cookie_id)));
+        }
+
         // 7. Resolve component bytes. Embedded components come from
         //    the envelope's component bag (already hash-checked by
         //    Envelope::parse); non-embedded ones go through the
@@ -639,6 +965,24 @@ impl Verifier {
         let graph = Graph::build(&manifest)?;
         let verified_graph = VerifiedGraph::from_graph(&graph);
 
+        // 9. Delegation-chain verification (FC-0007). Non-delegate
+        //    cookies short-circuit to an empty chain — behaviour
+        //    identical to the pre-chain-verification pipeline.
+        //    Delegates fetch the parent envelope from the injected
+        //    [`ParentSource`], recursively verify it under the same
+        //    trust policy / clock / registry, and enforce the
+        //    structural invariants (hash match, depth bound, expires
+        //    monotonicity).
+        let (delegation_chain, delegation_depth) = match &manifest.delegation {
+            None => (Vec::new(), 0u32),
+            Some(delegation) => self.walk_delegation(
+                &cookie_id,
+                delegation.parent,
+                manifest.expires,
+                seen,
+            )?,
+        };
+
         Ok(Verification {
             envelope,
             manifest,
@@ -648,7 +992,109 @@ impl Verifier {
             verified_signatures,
             graph: verified_graph,
             components,
+            delegation_chain,
+            delegation_depth,
         })
+    }
+
+    /// Fetch and recursively verify the parent named by a delegate
+    /// cookie. Returns the ancestry chain (root-first, excluding the
+    /// delegate itself) and its length.
+    ///
+    /// The `seen` slice contains cookie ids of every descendant of
+    /// the parent we are about to fetch (leaf first). The current
+    /// cookie's id is pushed onto that slice before recursing so
+    /// cycle detection sees it.
+    fn walk_delegation(
+        &self,
+        cookie_id: &[u8; 32],
+        declared_parent: [u8; 32],
+        expires: Option<i64>,
+        seen: &[[u8; 32]],
+    ) -> Result<(Vec<[u8; 32]>, u32), VerifierError> {
+        // (a) Depth budget. `seen.len()` is the number of cookies
+        //     already known to sit below the current one in the
+        //     chain. If we resolve a parent, the delegate's final
+        //     ancestry chain will contain *at least* seen.len() + 1
+        //     entries (this cookie's declared parent plus every
+        //     descendant already walked). Failing fast here avoids
+        //     an unbounded fetch / re-verify workload driven by a
+        //     malicious chain.
+        let projected_depth = seen.len() as u32 + 1;
+        if projected_depth > self.max_delegation_depth {
+            return Err(VerifierError::ChainTooDeep {
+                depth: projected_depth,
+                max: self.max_delegation_depth,
+            });
+        }
+
+        // (b) Locate the parent source. Delegates cannot verify
+        //     without one — call [`VerifierBuilder::parent_source`]
+        //     before handing a delegate to [`Self::verify`].
+        let source = self
+            .parent_source
+            .as_ref()
+            .ok_or(VerifierError::ParentSourceMissing)?;
+        let parent_bytes = source.fetch(&declared_parent)?;
+
+        // (c) Recurse. Push our cookie id onto the ancestry-seen
+        //     slice so the parent's own cycle check can see it. A
+        //     fresh Vec is cheap next to the crypto work each level
+        //     drives.
+        let mut new_seen: Vec<[u8; 32]> = Vec::with_capacity(seen.len() + 1);
+        new_seen.extend_from_slice(seen);
+        new_seen.push(*cookie_id);
+        let parent_verification = self.verify_recursive(&parent_bytes, &new_seen)?;
+
+        // (d) The parent's cookie id must match what the delegate
+        //     declared. Any mismatch is a chain-integrity failure —
+        //     either the delegate lied or the [`ParentSource`]
+        //     returned the wrong envelope.
+        if parent_verification.cookie_id != declared_parent {
+            return Err(VerifierError::ChainHashMismatch {
+                declared: hex(&declared_parent),
+                actual: hex(&parent_verification.cookie_id),
+            });
+        }
+
+        // (e) FC-0007 §Delegation timing: `expires` is the minimum
+        //     across the chain. Widening (child's expires > parent's)
+        //     is a hard reject when both sides pin a bound; if either
+        //     side leaves `expires` open, the aggregate is bounded by
+        //     whichever cookie set a value, so no widening is
+        //     possible.
+        if let (Some(child_exp), Some(parent_exp)) =
+            (expires, parent_verification.manifest.expires)
+        {
+            if child_exp > parent_exp {
+                return Err(VerifierError::ChainExpiresWidens {
+                    expires: child_exp,
+                    parent_expires: parent_exp,
+                });
+            }
+        }
+
+        // (f) Build our chain from the parent's. The parent's
+        //     `delegation_chain` excludes itself (root-first up to
+        //     grandparent), so appending the parent's cookie id
+        //     yields our own root-first ancestry (excluding us).
+        let mut chain = parent_verification.delegation_chain;
+        chain.push(parent_verification.cookie_id);
+        let depth = chain.len() as u32;
+
+        // Defensive: the projected_depth guard above already ensures
+        // depth ≤ max, but a post-hoc check documents the invariant
+        // and covers a hypothetical future edge case where a parent
+        // contributes more than one entry (not possible in the
+        // current single-parent chain model).
+        if depth > self.max_delegation_depth {
+            return Err(VerifierError::ChainTooDeep {
+                depth,
+                max: self.max_delegation_depth,
+            });
+        }
+
+        Ok((chain, depth))
     }
 
     fn is_trusted(&self, entry: &SignatureEntry) -> bool {
@@ -1543,4 +1989,509 @@ mod tests {
         }
     }
 
+    // ── Delegation-chain verification ─────────────────────────────
+    //
+    // FC-0007 says the verifier walks the ancestry chain, re-verifies
+    // every ancestor under the same trust policy, and enforces four
+    // structural properties: parent-hash equality, depth bound,
+    // absence of cycles, and expires monotonicity. The tests below
+    // exercise each rule on its own — success paths first, then the
+    // rejection variants.
+
+    use fc_manifest::DelegationRecord;
+
+    /// Build a delegate manifest from `parent_id`. Same shape as
+    /// [`minimal_manifest`] but with a [`DelegationRecord`] pinned to
+    /// `parent_id` — depth stays optional because fc-verify does not
+    /// consult it (the chain length is authoritative).
+    fn delegate_manifest(
+        parent_id: [u8; 32],
+        issued: i64,
+        expires: Option<i64>,
+        components: Vec<ComponentDecl>,
+    ) -> Manifest {
+        Manifest {
+            version: MANIFEST_VERSION,
+            issuer: Principal::DidWeb("auth.example.com".into()),
+            issued,
+            not_before: None,
+            expires,
+            nonce: None,
+            components,
+            graph: None,
+            delegation: Some(DelegationRecord {
+                parent: parent_id,
+                via: Vec::new(),
+                depth: None,
+            }),
+            metadata: BTreeMap::new(),
+        }
+    }
+
+    /// Compute the cookie id of `envelope_bytes`. Handy for asserting
+    /// against `Verification::delegation_chain` without going through
+    /// [`Manifest::cookie_id`] (which requires the manifest itself).
+    fn cookie_id_of(envelope_bytes: &[u8]) -> [u8; 32] {
+        let env = fc_artifact::Envelope::parse(envelope_bytes).expect("parse");
+        let table = SignatureTable::parse(&env.cose_sign_bytes).expect("cose parse");
+        let mut hasher = Sha256::new();
+        hasher.update(&table.payload);
+        hasher.finalize().into()
+    }
+
+    /// Build a verifier configured with the standard trust principal
+    /// and an in-memory parent source.
+    fn verifier_with_source(now: i64, source: Arc<dyn ParentSource>) -> Verifier {
+        Verifier::builder()
+            .trusted_signer(trusted_signer_principal())
+            .parent_source(source)
+            .now(now)
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn delegate_verifies_when_parent_in_source_and_trusted() {
+        let now = 1_800_000_000;
+        // Root cookie — a normal (non-delegating) manifest.
+        let root_manifest = minimal_manifest(now - 200, Some(now + 3600), None, vec![]);
+        let root_bytes =
+            build_envelope(&root_manifest, &BTreeMap::new(), trusted_signer_principal());
+        let root_id = cookie_id_of(&root_bytes);
+
+        // Delegate cookie — parent = root_id, expires narrower than
+        // root so ChainExpiresWidens does not fire.
+        let delegate_manifest =
+            delegate_manifest(root_id, now - 100, Some(now + 1800), vec![]);
+        let delegate_bytes = build_envelope(
+            &delegate_manifest,
+            &BTreeMap::new(),
+            trusted_signer_principal(),
+        );
+
+        let mut source = MemoryParentSource::new();
+        source.insert(root_bytes.clone());
+        let verifier = verifier_with_source(now, Arc::new(source));
+
+        let out = verifier.verify(&delegate_bytes).expect("verify delegate");
+        assert_eq!(out.delegation_chain, vec![root_id]);
+        assert_eq!(out.delegation_depth, 1);
+        assert_eq!(out.cookie_id, delegate_manifest.cookie_id());
+    }
+
+    #[test]
+    fn delegate_rejected_when_parent_source_missing() {
+        // No `parent_source` on the builder → verifying a delegate
+        // must yield `ParentSourceMissing`, not silently succeed.
+        let now = 1_800_000_000;
+        let root_manifest = minimal_manifest(now - 200, Some(now + 3600), None, vec![]);
+        let root_bytes =
+            build_envelope(&root_manifest, &BTreeMap::new(), trusted_signer_principal());
+        let root_id = cookie_id_of(&root_bytes);
+
+        let delegate_manifest =
+            delegate_manifest(root_id, now - 100, Some(now + 1800), vec![]);
+        let delegate_bytes = build_envelope(
+            &delegate_manifest,
+            &BTreeMap::new(),
+            trusted_signer_principal(),
+        );
+
+        let verifier = Verifier::builder()
+            .trusted_signer(trusted_signer_principal())
+            .now(now)
+            .build()
+            .unwrap();
+        match verifier.verify(&delegate_bytes).unwrap_err() {
+            VerifierError::ParentSourceMissing => {}
+            other => panic!("expected ParentSourceMissing, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn delegate_rejected_when_parent_not_in_source() {
+        // Parent id well-formed but absent from the source →
+        // ParentResolve(NotFound). Confirms the source's own
+        // NotFound propagates as-is.
+        let now = 1_800_000_000;
+        let root_manifest = minimal_manifest(now - 200, Some(now + 3600), None, vec![]);
+        let root_bytes =
+            build_envelope(&root_manifest, &BTreeMap::new(), trusted_signer_principal());
+        let root_id = cookie_id_of(&root_bytes);
+
+        let delegate_manifest =
+            delegate_manifest(root_id, now - 100, Some(now + 1800), vec![]);
+        let delegate_bytes = build_envelope(
+            &delegate_manifest,
+            &BTreeMap::new(),
+            trusted_signer_principal(),
+        );
+
+        // Empty source — never populated with the root envelope.
+        let source = MemoryParentSource::new();
+        let verifier = verifier_with_source(now, Arc::new(source));
+        match verifier.verify(&delegate_bytes).unwrap_err() {
+            VerifierError::ParentResolve(ParentSourceError::NotFound(id_hex)) => {
+                assert_eq!(id_hex, hex(&root_id));
+            }
+            other => panic!("expected ParentResolve(NotFound), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn delegate_rejected_when_parent_id_hash_mismatch() {
+        // Build a delegate whose declared parent id points at a
+        // different cookie than the one the source resolves. The
+        // source is populated with root_a (so the fetch by root_a_id
+        // succeeds) but the delegate's manifest names root_b_id.
+        // The source has no entry for root_b_id, so we bypass
+        // NotFound by wiring a mock ParentSource that ignores the
+        // request and always returns root_a. The verifier catches
+        // the mismatch after recursing into root_a.
+        let now = 1_800_000_000;
+        let root_a_manifest =
+            minimal_manifest(now - 200, Some(now + 3600), None, vec![]);
+        let root_a_bytes = build_envelope(
+            &root_a_manifest,
+            &BTreeMap::new(),
+            trusted_signer_principal(),
+        );
+        let root_a_id = cookie_id_of(&root_a_bytes);
+
+        // A distinct root cookie — different manifest, different id.
+        let root_b_manifest =
+            minimal_manifest(now - 150, Some(now + 3600), None, vec![]);
+        let root_b_bytes = build_envelope(
+            &root_b_manifest,
+            &BTreeMap::new(),
+            trusted_signer_principal(),
+        );
+        let root_b_id = cookie_id_of(&root_b_bytes);
+        assert_ne!(root_a_id, root_b_id);
+
+        // The delegate claims root_b_id as its parent.
+        let delegate_manifest =
+            delegate_manifest(root_b_id, now - 100, Some(now + 1800), vec![]);
+        let delegate_bytes = build_envelope(
+            &delegate_manifest,
+            &BTreeMap::new(),
+            trusted_signer_principal(),
+        );
+
+        // Mock source that always returns root_a regardless of
+        // request — simulates a compromised registry.
+        struct AlwaysReturns(Vec<u8>);
+        impl ParentSource for AlwaysReturns {
+            fn fetch(&self, _: &[u8; 32]) -> Result<Vec<u8>, ParentSourceError> {
+                Ok(self.0.clone())
+            }
+        }
+
+        let source: Arc<dyn ParentSource> =
+            Arc::new(AlwaysReturns(root_a_bytes.clone()));
+        let verifier = verifier_with_source(now, source);
+        match verifier.verify(&delegate_bytes).unwrap_err() {
+            VerifierError::ChainHashMismatch { declared, actual } => {
+                assert_eq!(declared, hex(&root_b_id));
+                assert_eq!(actual, hex(&root_a_id));
+            }
+            other => panic!("expected ChainHashMismatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn delegate_rejected_when_depth_exceeds_max() {
+        // Build a 3-delegation chain (root → d1 → d2 → d3), verify
+        // d3 with max = 2. The eager depth guard aborts at the point
+        // we would recurse to the third ancestor — the leaf's chain
+        // is at least 3 entries, which exceeds 2.
+        let now = 1_800_000_000;
+        let root = minimal_manifest(now - 400, Some(now + 3600), None, vec![]);
+        let root_bytes =
+            build_envelope(&root, &BTreeMap::new(), trusted_signer_principal());
+        let root_id = cookie_id_of(&root_bytes);
+
+        let d1 = delegate_manifest(root_id, now - 300, Some(now + 3600), vec![]);
+        let d1_bytes = build_envelope(&d1, &BTreeMap::new(), trusted_signer_principal());
+        let d1_id = cookie_id_of(&d1_bytes);
+
+        let d2 = delegate_manifest(d1_id, now - 200, Some(now + 3600), vec![]);
+        let d2_bytes = build_envelope(&d2, &BTreeMap::new(), trusted_signer_principal());
+        let d2_id = cookie_id_of(&d2_bytes);
+
+        let d3 = delegate_manifest(d2_id, now - 100, Some(now + 3600), vec![]);
+        let d3_bytes = build_envelope(&d3, &BTreeMap::new(), trusted_signer_principal());
+
+        let mut source = MemoryParentSource::new();
+        source.insert(root_bytes.clone());
+        source.insert(d1_bytes.clone());
+        source.insert(d2_bytes.clone());
+
+        let verifier = Verifier::builder()
+            .trusted_signer(trusted_signer_principal())
+            .parent_source(Arc::new(source))
+            .max_delegation_depth(2)
+            .now(now)
+            .build()
+            .unwrap();
+
+        match verifier.verify(&d3_bytes).unwrap_err() {
+            VerifierError::ChainTooDeep { depth, max } => {
+                assert!(
+                    depth > max,
+                    "reported depth {depth} should exceed max {max}"
+                );
+                assert_eq!(max, 2);
+            }
+            other => panic!("expected ChainTooDeep, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn two_level_chain_verifies_end_to_end() {
+        // Build root → A → B, verify B, assert delegation_chain =
+        // [root_id, A_id] (root-first) and delegation_depth = 2.
+        let now = 1_800_000_000;
+        let root = minimal_manifest(now - 300, Some(now + 3600), None, vec![]);
+        let root_bytes =
+            build_envelope(&root, &BTreeMap::new(), trusted_signer_principal());
+        let root_id = cookie_id_of(&root_bytes);
+
+        let a_manifest = delegate_manifest(root_id, now - 200, Some(now + 3600), vec![]);
+        let a_bytes =
+            build_envelope(&a_manifest, &BTreeMap::new(), trusted_signer_principal());
+        let a_id = cookie_id_of(&a_bytes);
+
+        let b_manifest = delegate_manifest(a_id, now - 100, Some(now + 1800), vec![]);
+        let b_bytes =
+            build_envelope(&b_manifest, &BTreeMap::new(), trusted_signer_principal());
+
+        let mut source = MemoryParentSource::new();
+        source.insert(root_bytes.clone());
+        source.insert(a_bytes.clone());
+
+        let verifier = verifier_with_source(now, Arc::new(source));
+        let out = verifier.verify(&b_bytes).expect("verify two-level chain");
+
+        // Root-first, excluding the delegate itself.
+        assert_eq!(out.delegation_chain, vec![root_id, a_id]);
+        assert_eq!(out.delegation_depth, 2);
+    }
+
+    #[test]
+    fn delegate_rejected_when_child_expires_widens_parent() {
+        // Root expires at now + 1_000_000; delegate expires at
+        // now + 2_000_000 (later than parent). FC-0007 §Delegation
+        // timing forbids widening.
+        let now = 1_800_000_000;
+        let parent_expires = now + 1_000_000;
+        let child_expires = now + 2_000_000;
+
+        let root = minimal_manifest(now - 100, Some(parent_expires), None, vec![]);
+        let root_bytes =
+            build_envelope(&root, &BTreeMap::new(), trusted_signer_principal());
+        let root_id = cookie_id_of(&root_bytes);
+
+        let child_manifest =
+            delegate_manifest(root_id, now - 50, Some(child_expires), vec![]);
+        let child_bytes = build_envelope(
+            &child_manifest,
+            &BTreeMap::new(),
+            trusted_signer_principal(),
+        );
+
+        let mut source = MemoryParentSource::new();
+        source.insert(root_bytes.clone());
+        let verifier = verifier_with_source(now, Arc::new(source));
+
+        match verifier.verify(&child_bytes).unwrap_err() {
+            VerifierError::ChainExpiresWidens {
+                expires,
+                parent_expires: p_exp,
+            } => {
+                assert_eq!(expires, child_expires);
+                assert_eq!(p_exp, parent_expires);
+            }
+            other => panic!("expected ChainExpiresWidens, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn delegation_cycle_detected() {
+        // Contrive a cycle by wiring a parent source that resolves
+        // every request to the same delegate envelope. When the
+        // verifier walks up from the leaf, it re-fetches the leaf
+        // itself as the parent — the cookie id it computes is
+        // already in `seen`.
+        let now = 1_800_000_000;
+        let dummy_parent_id = fc_testing::synthetic_id(b"nowhere");
+        let leaf_manifest =
+            delegate_manifest(dummy_parent_id, now - 100, Some(now + 1800), vec![]);
+        let leaf_bytes = build_envelope(
+            &leaf_manifest,
+            &BTreeMap::new(),
+            trusted_signer_principal(),
+        );
+        let leaf_id = cookie_id_of(&leaf_bytes);
+
+        struct CycleSource(Vec<u8>);
+        impl ParentSource for CycleSource {
+            fn fetch(&self, _: &[u8; 32]) -> Result<Vec<u8>, ParentSourceError> {
+                Ok(self.0.clone())
+            }
+        }
+
+        let source: Arc<dyn ParentSource> = Arc::new(CycleSource(leaf_bytes.clone()));
+        // Set max delegation depth well above what a well-formed
+        // chain would ever need, so ChainTooDeep does not fire
+        // before ChainCycle.
+        let verifier = Verifier::builder()
+            .trusted_signer(trusted_signer_principal())
+            .parent_source(source)
+            .max_delegation_depth(16)
+            .now(now)
+            .build()
+            .unwrap();
+
+        match verifier.verify(&leaf_bytes).unwrap_err() {
+            VerifierError::ChainCycle(id) => {
+                assert_eq!(id, hex(&leaf_id));
+            }
+            other => panic!("expected ChainCycle, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn non_delegate_cookie_reports_zero_depth_and_empty_chain() {
+        // Pins the invariant that a root cookie's Verification has an
+        // empty delegation_chain and depth == 0 — critical for callers
+        // that switch on delegation_depth to decide whether to expect
+        // ancestors.
+        let now = 1_800_000_000;
+        let root = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
+        let root_bytes =
+            build_envelope(&root, &BTreeMap::new(), trusted_signer_principal());
+
+        // Even a verifier configured with a parent_source must return
+        // the non-delegate answer when no delegation record is present.
+        let source = MemoryParentSource::new();
+        let verifier = verifier_with_source(now, Arc::new(source));
+        let out = verifier.verify(&root_bytes).expect("verify root");
+        assert!(out.delegation_chain.is_empty());
+        assert_eq!(out.delegation_depth, 0);
+    }
+
+    #[test]
+    fn ancestor_signature_failure_surfaces_from_recursion() {
+        // The parent envelope in the source is signed by a principal
+        // the verifier does not trust. FC-0007 §Signature inheritance
+        // says the whole chain fails when any ancestor fails
+        // admission — the verifier surfaces the ancestor's own error
+        // variant (NoTrustedSignature), not a delegation-specific
+        // wrapper, because "delegation never contributes a novel
+        // error class" (FC-0007 §Trust model summary).
+        let now = 1_800_000_000;
+        let hostile = Principal::DidWeb("evil.example.com".into());
+
+        let root_manifest = minimal_manifest(now - 200, Some(now + 3600), None, vec![]);
+        let root_bytes = build_envelope(&root_manifest, &BTreeMap::new(), hostile);
+        let root_id = cookie_id_of(&root_bytes);
+
+        // The delegate is signed by the trusted principal but names a
+        // parent whose signer we do not trust.
+        let delegate_manifest =
+            delegate_manifest(root_id, now - 100, Some(now + 1800), vec![]);
+        let delegate_bytes = build_envelope(
+            &delegate_manifest,
+            &BTreeMap::new(),
+            trusted_signer_principal(),
+        );
+
+        let mut source = MemoryParentSource::new();
+        source.insert(root_bytes.clone());
+        let verifier = verifier_with_source(now, Arc::new(source));
+        match verifier.verify(&delegate_bytes).unwrap_err() {
+            VerifierError::NoTrustedSignature { total } => assert_eq!(total, 1),
+            other => {
+                panic!("expected NoTrustedSignature from ancestor, got {other:?}")
+            }
+        }
+    }
+
+    #[test]
+    fn crypto_verified_delegate_chain_end_to_end() {
+        // Same trust policy end-to-end (`trusted_signer_key` with a
+        // real Ed25519 public key), same signer at every hop.
+        // Confirms the delegation walk composes correctly with the
+        // crypto-verification path: ancestors are re-verified under
+        // the identical key policy.
+        use fc_signer_software::Ed25519Signer;
+
+        let now = 1_800_000_000;
+        let principal = Principal::DidWeb("crypto.example.com".into());
+        let signer = Ed25519Signer::from_seed([0x22; 32], principal.clone());
+
+        // Root cookie.
+        let root =
+            minimal_manifest(now - 200, Some(now + 3600), None, vec![]);
+        let root_bytes = fc_issuer::issue(&root, &BTreeMap::new(), &signer)
+            .expect("root issue");
+        let root_id = cookie_id_of(&root_bytes);
+
+        // Delegate cookie.
+        let delegate =
+            delegate_manifest(root_id, now - 100, Some(now + 1800), vec![]);
+        let delegate_bytes =
+            fc_issuer::issue(&delegate, &BTreeMap::new(), &signer)
+                .expect("delegate issue");
+
+        let mut source = MemoryParentSource::new();
+        source.insert(root_bytes.clone());
+
+        let verifier = Verifier::builder()
+            .trusted_signer_key(principal, signer.public_key())
+            .parent_source(Arc::new(source))
+            .now(now)
+            .build()
+            .unwrap();
+        let out = verifier
+            .verify(&delegate_bytes)
+            .expect("crypto-verified chain must succeed");
+
+        assert_eq!(out.delegation_chain, vec![root_id]);
+        assert_eq!(out.delegation_depth, 1);
+        // Verified signature was recorded for the delegate itself;
+        // ancestors' verified_signatures live in their (dropped)
+        // Verification and are not surfaced here.
+        assert_eq!(out.verified_signatures, vec![0]);
+    }
+
+    #[test]
+    fn expires_widening_check_skipped_when_parent_omits_expires() {
+        // FC-0007 timing says the aggregate is bounded by whichever
+        // cookie names a bound. A parent without `expires` cannot be
+        // widened — the child's own `expires` is authoritative and
+        // the check must not fire.
+        let now = 1_800_000_000;
+        let root = minimal_manifest(now - 200, None, None, vec![]);
+        let root_bytes =
+            build_envelope(&root, &BTreeMap::new(), trusted_signer_principal());
+        let root_id = cookie_id_of(&root_bytes);
+
+        // Child sets an expires — parent leaves it open. No widening.
+        let delegate_manifest =
+            delegate_manifest(root_id, now - 100, Some(now + 3600), vec![]);
+        let delegate_bytes = build_envelope(
+            &delegate_manifest,
+            &BTreeMap::new(),
+            trusted_signer_principal(),
+        );
+
+        let mut source = MemoryParentSource::new();
+        source.insert(root_bytes.clone());
+        let verifier = verifier_with_source(now, Arc::new(source));
+        verifier
+            .verify(&delegate_bytes)
+            .expect("open-parent-expires must accept a bounded child");
+    }
 }

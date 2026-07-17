@@ -1,0 +1,22 @@
+[package]
+name    = "audit-cookie"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+fc-manifest         = { path = "../../runtime/crates/fc-manifest" }
+fc-artifact         = { path = "../../runtime/crates/fc-artifact" }
+fc-signature        = { path = "../../runtime/crates/fc-signature" }
+fc-issuer           = { path = "../../runtime/crates/fc-issuer" }
+fc-signer-software  = { path = "../../runtime/crates/fc-signer-software" }
+fc-testing          = { path = "../../runtime/crates/fc-testing" }
+fc-verify           = { path = "../../runtime/crates/fc-verify" }
+fc-runtime          = { path = "../../runtime/crates/fc-runtime" }
+fc-context          = { path = "../../runtime/crates/fc-context" }
+fc-broker           = { path = "../../runtime/crates/fc-broker" }
+fc-audit            = { path = "../../runtime/crates/fc-audit" }
+fc-audit-secure-log = { path = "../../runtime/crates/fc-audit-secure-log" }
+secure-log          = { path = "../../../secure-log/crates/secure-log" }
+secure-log-sqlite   = { path = "../../../secure-log/crates/secure-log-sqlite" }
+hex                 = "0.4"

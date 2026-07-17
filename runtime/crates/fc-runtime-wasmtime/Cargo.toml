@@ -1,0 +1,29 @@
+[package]
+name        = "fc-runtime-wasmtime"
+version     = "0.1.0"
+description = "FortuneCookie wasmtime-backed executor — scaffold that runs FC-0005 Phase 6 Verify components by instantiating each component's bytes in a wasmtime::Engine and invoking the exported `verify` function. Complements fc-runtime's native closure executor."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fc-artifact = { path = "../fc-artifact" }
+fc-audit    = { path = "../fc-audit" }
+fc-broker   = { path = "../fc-broker" }
+fc-context  = { path = "../fc-context" }
+fc-graph    = { path = "../fc-graph" }
+fc-manifest = { path = "../fc-manifest" }
+fc-runtime  = { path = "../fc-runtime" }
+fc-verify   = { path = "../fc-verify" }
+thiserror.workspace = true
+wasmtime.workspace  = true
+
+[dev-dependencies]
+fc-testing = { path = "../fc-testing" }
+fc-issuer  = { path = "../fc-issuer" }
+# Inline WebAssembly Text -> component bytes for the integration test.
+# Kept as a dev-dep so production callers can hand in raw component
+# bytes without pulling wat's parser into their binary.
+wat = "1"

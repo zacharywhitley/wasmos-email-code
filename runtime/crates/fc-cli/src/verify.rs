@@ -293,7 +293,19 @@ fn exit_code_for(err: &VerifierError) -> ExitCode {
         | VerifierError::NotYetValid { .. }
         | VerifierError::IssuedInFuture { .. }
         | VerifierError::NoTrustedSignature { .. }
-        | VerifierError::NoVerifiedSignature { .. } => ExitCode::Deny,
+        | VerifierError::NoVerifiedSignature { .. }
+        // Delegation-chain policy denies (FC-0007) surface as Deny —
+        // they are trust-policy outcomes, not framing errors.
+        | VerifierError::ChainHashMismatch { .. }
+        | VerifierError::ChainTooDeep { .. }
+        | VerifierError::ChainCycle(_)
+        | VerifierError::ChainExpiresWidens { .. } => ExitCode::Deny,
+        // Missing operator configuration for parent resolution is a
+        // framing-class error — the artifact is well-formed but the
+        // runtime cannot verify it.
+        VerifierError::ParentSourceMissing | VerifierError::ParentResolve(_) => {
+            ExitCode::Framing
+        }
     }
 }
 

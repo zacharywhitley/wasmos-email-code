@@ -1,9 +1,12 @@
-//! Software-backed [`fc_issuer::Signer`] implementations for the three
-//! elliptic-curve algorithms FC-0006 registers at revision 0.1:
+//! Software-backed [`fc_issuer::Signer`] implementations for every
+//! algorithm FC-0006 registers at revision 0.1:
 //!
 //! * [`Ed25519Signer`] — `EdDSA` (Ed25519) via `ed25519-dalek`,
 //! * [`Es256Signer`]   — `ES256` (ECDSA on P-256 with SHA-256) via `p256`,
-//! * [`Es384Signer`]   — `ES384` (ECDSA on P-384 with SHA-384) via `p384`.
+//! * [`Es384Signer`]   — `ES384` (ECDSA on P-384 with SHA-384) via `p384`,
+//! * [`RsaPssSigner`]  — `PS256` (RSASSA-PSS with SHA-256, MGF1-SHA-256,
+//!   salt length equal to the digest length) via `rsa`, with modulus
+//!   widths of 2048, 3072, or 4096 bits selected through [`RsaPssWidth`].
 //!
 //! Normative references:
 //!
@@ -15,6 +18,11 @@
 //!   encoding so [`fc_signature::SignatureTable::verify`] accepts it.
 //! * RFC 8032 §5.1 — Ed25519 signatures are the 64-byte `R || s`
 //!   concatenation.
+//! * RFC 8017 §8.1 / RFC 9053 §2.2 — RSASSA-PSS signatures are the
+//!   raw modulus-width big-endian byte string; PSS is inherently
+//!   randomised, so byte-identical inputs do **not** yield
+//!   byte-identical signatures. Tests must assert on verify outcomes,
+//!   never on signature bytes.
 //!
 //! ## Purpose
 //!
@@ -41,11 +49,12 @@
 //! verbatim into the `COSE_Signature.signature` field. FC-0006 relies
 //! on `coset`'s wire format, which expects:
 //!
-//! | Algorithm | Bytes | Layout                                          |
-//! |-----------|------:|-------------------------------------------------|
-//! | EdDSA     |    64 | `R \|\| s` per RFC 8032 §5.1                    |
-//! | ES256     |    64 | `r \|\| s` fixed-width, big-endian (RFC 9053)   |
-//! | ES384     |    96 | `r \|\| s` fixed-width, big-endian (RFC 9053)   |
+//! | Algorithm | Bytes  | Layout                                                    |
+//! |-----------|-------:|-----------------------------------------------------------|
+//! | EdDSA     |     64 | `R \|\| s` per RFC 8032 §5.1                              |
+//! | ES256     |     64 | `r \|\| s` fixed-width, big-endian (RFC 9053)             |
+//! | ES384     |     96 | `r \|\| s` fixed-width, big-endian (RFC 9053)             |
+//! | PS256     | 256/384/512 | modulus-width `EM` byte string per RFC 8017 §8.1     |
 //!
 //! Each backend below emits exactly those bytes — DER-encoded ECDSA
 //! signatures, whether via `p256::ecdsa::DerSignature` or otherwise,
@@ -388,6 +397,304 @@ impl Signer for Es384Signer {
         // Same rationale as Es256Signer::sign — RFC 6979 deterministic,
         // fixed-width `r || s` per RFC 9053.
         let sig: p384::ecdsa::Signature = self.signing_key.sign(message);
+        Ok(sig.to_bytes().to_vec())
+    }
+}
+
+// ─── PS256 (RSA-PSS) ─────────────────────────────────────────────────
+
+/// The three modulus widths FC-0006 accepts for RSASSA-PSS signers.
+///
+/// PS256 uses the same hash (SHA-256) and MGF (MGF1-SHA-256) regardless
+/// of modulus width; only the size of the signed byte string (256 / 384
+/// / 512 bytes) and the underlying keygen effort change. Widths outside
+/// this set would be rejected by [`fc_signature::SignatureTable::verify`]
+/// with [`fc_signature::SignatureError::PublicKeyParse`], so we refuse
+/// them here at construction time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RsaPssWidth {
+    /// RSA-2048 (256-byte modulus). Fastest to generate (~200 ms on
+    /// commodity x86_64) and the recommended default for new signers.
+    Rsa2048,
+    /// RSA-3072 (384-byte modulus). Roughly one second to generate.
+    Rsa3072,
+    /// RSA-4096 (512-byte modulus). Several seconds to generate. Prefer
+    /// [`Self::Rsa3072`] unless a policy explicitly requires 4096-bit
+    /// keys.
+    Rsa4096,
+}
+
+impl RsaPssWidth {
+    /// The modulus size in bits (2048, 3072, or 4096).
+    pub const fn modulus_bits(self) -> usize {
+        match self {
+            Self::Rsa2048 => 2048,
+            Self::Rsa3072 => 3072,
+            Self::Rsa4096 => 4096,
+        }
+    }
+
+    /// The modulus size in bytes (256, 384, or 512). This is also the
+    /// PS256 signature length.
+    pub const fn modulus_bytes(self) -> usize {
+        self.modulus_bits() / 8
+    }
+
+    /// Reverse-lookup a width from a bit-length. Used internally by the
+    /// `from_pkcs1_der` / `from_components` constructors to infer the
+    /// width from an already-decoded key.
+    fn from_bits(bits: usize) -> Result<Self, SoftwareSignerError> {
+        match bits {
+            2048 => Ok(Self::Rsa2048),
+            3072 => Ok(Self::Rsa3072),
+            4096 => Ok(Self::Rsa4096),
+            other => Err(SoftwareSignerError::Backend(format!(
+                "unsupported RSA-PSS modulus width: {other} bits (expected 2048, 3072, or 4096)"
+            ))),
+        }
+    }
+}
+
+/// Software signer backed by an RSA keypair, signing with RSASSA-PSS
+/// + SHA-256 + MGF1-SHA-256 + salt length equal to the digest length
+/// per RFC 9053 §2.2 (COSE algorithm `PS256`, id `-37`).
+///
+/// Unlike [`Ed25519Signer`] / [`Es256Signer`] / [`Es384Signer`], PSS
+/// signatures are **randomised** — every call to [`Signer::sign`] draws
+/// fresh salt bytes from [`rand::rngs::OsRng`], so byte-identical inputs
+/// do *not* produce byte-identical outputs. Verification remains
+/// deterministic; tests must assert on verify outcomes, never on
+/// signature bytes.
+///
+/// The width (2048 / 3072 / 4096) is carried as data via
+/// [`RsaPssWidth`] rather than as three parallel types: PS256 is the
+/// same algorithm at every width, only the modulus size and the
+/// [`PublicKey`] variant published by [`Self::public_key`] differ. See
+/// this module's report notes for the API-shape rationale.
+#[derive(Clone)]
+pub struct RsaPssSigner {
+    signing_key: rsa::RsaPrivateKey,
+    width: RsaPssWidth,
+    principal: Principal,
+    kid: Vec<u8>,
+}
+
+impl std::fmt::Debug for RsaPssSigner {
+    /// The debug format deliberately elides the RSA private components
+    /// (`p`, `q`, `d`, `dp`, `dq`, `qinv`) so that tracing an
+    /// [`RsaPssSigner`] value cannot leak them. A `derive(Debug)`
+    /// impl would print the entire [`rsa::RsaPrivateKey`], which the
+    /// upstream crate's `Debug` renders in full — every private
+    /// component included. The [`Principal`], [`RsaPssWidth`], and
+    /// `kid` remain visible for diagnostic purposes.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RsaPssSigner")
+            .field("principal", &self.principal)
+            .field("width", &self.width)
+            .field("kid", &self.kid)
+            .field("signing_key", &"<redacted>")
+            .finish()
+    }
+}
+
+impl RsaPssSigner {
+    /// Generate a fresh RSA keypair of the given `width`, using the
+    /// supplied cryptographically-secure `rng`.
+    ///
+    /// # Why the caller must supply the RNG
+    ///
+    /// RSA key generation is *slow* — around 200 ms for a 2048-bit key
+    /// on commodity x86_64, roughly one second at 3072 bits, and
+    /// several seconds at 4096 bits. Auto-generating with the process
+    /// RNG behind an unadorned `::generate(principal)` API would make
+    /// even the smallest call in a hot path an accidental multi-second
+    /// stall. Requiring the caller to pass an explicit
+    /// [`rsa::rand_core::CryptoRngCore`] forces them to make an
+    /// affirmative choice about where the randomness comes from —
+    /// [`rand::rngs::OsRng`] for production, a seeded
+    /// [`rand_chacha::ChaCha20Rng`](https://docs.rs/rand_chacha) for
+    /// deterministic tests, an HSM RNG driver, and so on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SoftwareSignerError::Backend`] if the underlying RSA
+    /// keygen fails (e.g. the RNG returns an error, or an internal
+    /// invariant of the `rsa` crate is violated).
+    ///
+    /// The returned signer starts with an empty `kid`; chain
+    /// [`with_kid`](Self::with_kid) to set one.
+    pub fn generate<R: rsa::rand_core::CryptoRngCore + ?Sized>(
+        principal: Principal,
+        width: RsaPssWidth,
+        rng: &mut R,
+    ) -> Result<Self, SoftwareSignerError> {
+        let signing_key = rsa::RsaPrivateKey::new(rng, width.modulus_bits())
+            .map_err(|err| SoftwareSignerError::Backend(err.to_string()))?;
+        Ok(Self {
+            signing_key,
+            width,
+            principal,
+            kid: Vec::new(),
+        })
+    }
+
+    /// Rebuild a signer from RFC 8017 §A.1.2 PKCS#1 `RSAPrivateKey`
+    /// DER bytes.
+    ///
+    /// The modulus width is inferred from the decoded key and must
+    /// be one of {2048, 3072, 4096} bits; anything else is rejected
+    /// with [`SoftwareSignerError::Backend`] rather than silently
+    /// producing a signer whose public key would fail
+    /// [`fc_signature::SignatureTable::verify`]'s width check.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SoftwareSignerError::Backend`] if the DER bytes do
+    /// not decode, or if the decoded modulus width is unsupported.
+    pub fn from_pkcs1_der(
+        der: &[u8],
+        principal: Principal,
+        kid: Vec<u8>,
+    ) -> Result<Self, SoftwareSignerError> {
+        use rsa::pkcs1::DecodeRsaPrivateKey;
+        use rsa::traits::PublicKeyParts;
+        let signing_key = rsa::RsaPrivateKey::from_pkcs1_der(der).map_err(|err| {
+            SoftwareSignerError::Backend(format!("PKCS#1 RSAPrivateKey decode: {err}"))
+        })?;
+        let width = RsaPssWidth::from_bits(signing_key.n().bits())?;
+        Ok(Self {
+            signing_key,
+            width,
+            principal,
+            kid,
+        })
+    }
+
+    /// Rebuild a signer from the raw RSA private-key components: the
+    /// modulus `n`, the public exponent `e`, the private exponent `d`,
+    /// and the prime factors of `n`.
+    ///
+    /// This mirrors [`rsa::RsaPrivateKey::from_components`]. The
+    /// modulus width is inferred from `n` and must be 2048, 3072, or
+    /// 4096 bits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SoftwareSignerError::Backend`] if the components do
+    /// not form a valid RSA private key (see the `rsa` crate's
+    /// consistency checks) or if the inferred width is unsupported.
+    ///
+    /// The returned signer starts with an empty `kid`; chain
+    /// [`with_kid`](Self::with_kid) to set one.
+    pub fn from_components(
+        n: rsa::BigUint,
+        e: rsa::BigUint,
+        d: rsa::BigUint,
+        primes: Vec<rsa::BigUint>,
+        principal: Principal,
+    ) -> Result<Self, SoftwareSignerError> {
+        use rsa::traits::PublicKeyParts;
+        let signing_key = rsa::RsaPrivateKey::from_components(n, e, d, primes)
+            .map_err(|err| SoftwareSignerError::Backend(err.to_string()))?;
+        let width = RsaPssWidth::from_bits(signing_key.n().bits())?;
+        Ok(Self {
+            signing_key,
+            width,
+            principal,
+            kid: Vec::new(),
+        })
+    }
+
+    /// Configure the `kid` protected-header value. See
+    /// [`Ed25519Signer::with_kid`].
+    pub fn with_kid(mut self, kid: Vec<u8>) -> Self {
+        self.kid = kid;
+        self
+    }
+
+    /// The width the signer was constructed with — useful for logging
+    /// and asserting parity with a public-key fixture.
+    pub fn width(&self) -> RsaPssWidth {
+        self.width
+    }
+
+    /// The signer's public key wrapped for [`fc_signature`]
+    /// verification, encoded as the appropriate `RsaN_Pss` variant for
+    /// the signer's width.
+    pub fn public_key(&self) -> PublicKey {
+        let (n_be, e) = self.public_key_components();
+        match self.width {
+            RsaPssWidth::Rsa2048 => PublicKey::Rsa2048Pss { n_be, e },
+            RsaPssWidth::Rsa3072 => PublicKey::Rsa3072Pss { n_be, e },
+            RsaPssWidth::Rsa4096 => PublicKey::Rsa4096Pss { n_be, e },
+        }
+    }
+
+    /// Return the raw big-endian modulus (padded to the exact modulus
+    /// width) and public exponent — the two byte strings suitable for
+    /// out-of-band publication (JWK `n` / `e`, a trust-store CBOR map,
+    /// a DID document key entry, etc.).
+    ///
+    /// The modulus is left-padded to `width().modulus_bytes()`: a
+    /// freshly-generated RSA modulus can occasionally have its top
+    /// byte clear (the top bit of the modulus need not be set), in
+    /// which case [`rsa::BigUint::to_bytes_be`] would drop the leading
+    /// zero — but [`fc_signature`] insists on exactly the declared
+    /// width, so we pad here.
+    pub fn public_key_components(&self) -> (Vec<u8>, Vec<u8>) {
+        use rsa::traits::PublicKeyParts;
+        let expected = self.width.modulus_bytes();
+        let mut n_be = self.signing_key.n().to_bytes_be();
+        if n_be.len() < expected {
+            let mut padded = vec![0u8; expected - n_be.len()];
+            padded.extend_from_slice(&n_be);
+            n_be = padded;
+        }
+        // The `rsa` crate enforces bit-length == requested during
+        // keygen, so a longer buffer here would indicate the caller
+        // handed us an over-wide key via `from_components`. That's
+        // rejected by `RsaPssWidth::from_bits` before we reach this
+        // method, so this branch is defensive rather than reachable.
+        debug_assert_eq!(
+            n_be.len(),
+            expected,
+            "RSA modulus width mismatch: got {} bytes, want {}",
+            n_be.len(),
+            expected
+        );
+        let e_be = self.signing_key.e().to_bytes_be();
+        (n_be, e_be)
+    }
+}
+
+impl Signer for RsaPssSigner {
+    fn algorithm(&self) -> Algorithm {
+        Algorithm::PS256
+    }
+
+    fn kid(&self) -> Vec<u8> {
+        self.kid.clone()
+    }
+
+    fn signer_principal(&self) -> Principal {
+        self.principal.clone()
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SignerError> {
+        // `BlindedSigningKey` is RSA-PSS with RSA blinding — the
+        // recommended constructor for signing over untrusted inputs.
+        // It carries no state that outlives this call, so rebuilding
+        // it every time is cheap relative to the actual signing
+        // operation (a full RSA private-key exponentiation).
+        //
+        // `RandomizedSigner::sign_with_rng` cannot fail for a
+        // well-formed private key on any well-formed `message`, so we
+        // never surface a `SignerError::Backend` here in practice.
+        use rsa::pss::BlindedSigningKey;
+        use rsa::signature::{RandomizedSigner, SignatureEncoding};
+        let sk = BlindedSigningKey::<sha2::Sha256>::new(self.signing_key.clone());
+        let mut rng = OsRng;
+        let sig = sk.sign_with_rng(&mut rng, message);
         Ok(sig.to_bytes().to_vec())
     }
 }
@@ -942,5 +1249,453 @@ mod tests {
         let dbg = format!("{s:?}");
         assert!(dbg.contains("redacted"), "debug must be redacted: {dbg}");
         assert!(dbg.contains("s.example.com"), "principal still shown: {dbg}");
+    }
+
+    // ── PS256 (RSA-PSS) ─────────────────────────────────────────────
+    //
+    // RSA-2048 key generation is expensive (~200 ms on x86_64) and
+    // RSA-3072 keygen is closer to a full second, so we cache one
+    // keypair per role (signer / attacker / 3072-bit) in a
+    // process-wide `OnceLock` seeded with deterministic ChaCha20 RNGs.
+    // Every test in this binary pays each width's generation cost at
+    // most once, no matter how many PS256 tests run.
+    //
+    // The RSA-4096 tests are skipped behind `#[cfg(any())]` (a
+    // never-active predicate) so `cargo test -p fc-signer-software`
+    // stays responsive. The 3072 path exercises the width-inference
+    // machinery for the >2048 case; verifying the same path at 4096
+    // would add ~3-6 s per test binary invocation. Toggle by editing
+    // the `#[cfg(any())]` guard if you need to run them locally.
+
+    /// Cached RSA-2048 signing key, generated once per test binary
+    /// from a deterministic ChaCha20 RNG so tests never re-run keygen.
+    fn cached_rsa2048_key_a() -> &'static rsa::RsaPrivateKey {
+        static KEY: std::sync::OnceLock<rsa::RsaPrivateKey> = std::sync::OnceLock::new();
+        KEY.get_or_init(|| generate_deterministic_rsa_key([0xA1u8; 32], 2048))
+    }
+
+    /// A second RSA-2048 key with a different seed. Used exclusively
+    /// by the `wrong_key` tests.
+    fn cached_rsa2048_key_b() -> &'static rsa::RsaPrivateKey {
+        static KEY: std::sync::OnceLock<rsa::RsaPrivateKey> = std::sync::OnceLock::new();
+        KEY.get_or_init(|| generate_deterministic_rsa_key([0xB2u8; 32], 2048))
+    }
+
+    /// Cached RSA-3072 key. Only touched by the 3072 roundtrip tests.
+    fn cached_rsa3072_key() -> &'static rsa::RsaPrivateKey {
+        static KEY: std::sync::OnceLock<rsa::RsaPrivateKey> = std::sync::OnceLock::new();
+        KEY.get_or_init(|| generate_deterministic_rsa_key([0xC3u8; 32], 3072))
+    }
+
+    fn generate_deterministic_rsa_key(seed: [u8; 32], bits: usize) -> rsa::RsaPrivateKey {
+        use rand_chacha::rand_core::SeedableRng;
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed(seed);
+        rsa::RsaPrivateKey::new(&mut rng, bits).expect("test RSA keygen")
+    }
+
+    /// Build an `RsaPssSigner` from a cached `RsaPrivateKey`, routing
+    /// through PKCS#1 DER so the constructor path itself is exercised.
+    /// This is deliberately more expensive than a hypothetical
+    /// `from_rsa_private_key(...)` shortcut — the cost is negligible
+    /// once keygen is amortised.
+    fn rsa_signer_from_cached(
+        key: &rsa::RsaPrivateKey,
+        principal: Principal,
+    ) -> RsaPssSigner {
+        use rsa::pkcs1::EncodeRsaPrivateKey;
+        let der = key.to_pkcs1_der().expect("to_pkcs1_der");
+        RsaPssSigner::from_pkcs1_der(der.as_bytes(), principal, Vec::new())
+            .expect("from_pkcs1_der (cached test key)")
+    }
+
+    #[test]
+    fn rsa2048_signer_produces_verifiable_signatures() {
+        let signer = rsa_signer_from_cached(
+            cached_rsa2048_key_a(),
+            test_principal("rsa.example.com"),
+        );
+        assert_eq!(signer.width(), RsaPssWidth::Rsa2048);
+
+        let (table, aad) = issue_and_parse(&minimal_manifest(), &signer);
+        assert_eq!(table.entries.len(), 1);
+
+        let public = signer.public_key();
+        // Sanity-check the published width matches the signer's own
+        // width — a mismatch here would slip past `matches_algorithm`
+        // and only surface in the verifier's modulus-length check.
+        assert!(matches!(public, PublicKey::Rsa2048Pss { .. }));
+
+        table
+            .verify(&table.entries[0], &aad, &public)
+            .expect("PS256 (RSA-2048) signature must verify against the signer's own key");
+    }
+
+    #[test]
+    fn rsa2048_signer_wrong_key_verify_fails() {
+        // Sign with key A, verify with key B — same algorithm/width
+        // family, so this must land in VerificationFailed rather than
+        // AlgorithmKeyMismatch.
+        let signer = rsa_signer_from_cached(
+            cached_rsa2048_key_a(),
+            test_principal("s.example.com"),
+        );
+        let attacker = rsa_signer_from_cached(
+            cached_rsa2048_key_b(),
+            test_principal("attacker.example.com"),
+        );
+        let (table, aad) = issue_and_parse(&minimal_manifest(), &signer);
+
+        let err = table
+            .verify(&table.entries[0], &aad, &attacker.public_key())
+            .expect_err("wrong RSA-2048 key must be rejected");
+        assert!(
+            matches!(err, SignatureError::VerificationFailed(_)),
+            "expected VerificationFailed, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn rsa2048_signature_is_randomised() {
+        // PSS draws fresh salt from OsRng on every call, so two signs
+        // of the same message under the same key MUST produce different
+        // bytes. If this ever fails, either the signer stopped calling
+        // an RNG (bug) or the RNG is broken.
+        let signer = rsa_signer_from_cached(
+            cached_rsa2048_key_a(),
+            test_principal("s.example.com"),
+        );
+        let message = b"same message signed twice under the same key";
+        let sig_a = <RsaPssSigner as Signer>::sign(&signer, message)
+            .expect("first PSS sign");
+        let sig_b = <RsaPssSigner as Signer>::sign(&signer, message)
+            .expect("second PSS sign");
+        assert_ne!(
+            sig_a, sig_b,
+            "PSS signatures must be randomised — two signs of the same message must differ"
+        );
+        // Both signatures must still be modulus-width (256 bytes for
+        // RSA-2048) — a length regression here would break the wire
+        // format.
+        assert_eq!(sig_a.len(), 256, "RSA-2048 signature is 256 bytes");
+        assert_eq!(sig_b.len(), 256, "RSA-2048 signature is 256 bytes");
+    }
+
+    #[test]
+    fn rsa3072_signer_produces_verifiable_signatures() {
+        // RSA-3072 keygen is ~1 s the first time; the OnceLock cache
+        // amortises the cost. The point of this test is exercising the
+        // width-inference path for `>2048` and confirming the emitted
+        // `PublicKey::Rsa3072Pss` variant is what fc-signature expects.
+        let signer = rsa_signer_from_cached(
+            cached_rsa3072_key(),
+            test_principal("rsa3072.example.com"),
+        );
+        assert_eq!(signer.width(), RsaPssWidth::Rsa3072);
+        assert_eq!(signer.public_key_components().0.len(), 384);
+
+        let (table, aad) = issue_and_parse(&minimal_manifest(), &signer);
+        assert_eq!(table.entries.len(), 1);
+
+        let public = signer.public_key();
+        assert!(matches!(public, PublicKey::Rsa3072Pss { .. }));
+
+        table
+            .verify(&table.entries[0], &aad, &public)
+            .expect("PS256 (RSA-3072) signature must verify against the signer's own key");
+    }
+
+    // RSA-4096 keygen typically runs 3-6 s per fresh key, which is far
+    // too slow for a routine `cargo test`. The `#[cfg(any())]`
+    // predicate is always false, so this test is compiled and
+    // type-checked but never executed. Flip the guard to `#[test]`
+    // locally if you need to smoke-test the 4096 path.
+    #[cfg(any())]
+    #[test]
+    fn rsa4096_signer_produces_verifiable_signatures() {
+        use rand_chacha::rand_core::SeedableRng;
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([0xD4u8; 32]);
+        let signer = RsaPssSigner::generate(
+            test_principal("rsa4096.example.com"),
+            RsaPssWidth::Rsa4096,
+            &mut rng,
+        )
+        .expect("RSA-4096 keygen");
+        assert_eq!(signer.width(), RsaPssWidth::Rsa4096);
+        assert_eq!(signer.public_key_components().0.len(), 512);
+
+        let (table, aad) = issue_and_parse(&minimal_manifest(), &signer);
+        let public = signer.public_key();
+        assert!(matches!(public, PublicKey::Rsa4096Pss { .. }));
+
+        table
+            .verify(&table.entries[0], &aad, &public)
+            .expect("PS256 (RSA-4096) signature must verify against the signer's own key");
+    }
+
+    #[test]
+    fn rsa_from_pkcs1_der_roundtrip() {
+        // Encode a cached RSA-2048 key to PKCS#1 DER, construct a
+        // signer from those bytes, sign + verify — this is the
+        // realistic ingress path: a caller reads a `.der` file from
+        // disk and hands the bytes to `from_pkcs1_der`.
+        use rsa::pkcs1::EncodeRsaPrivateKey;
+
+        let key = cached_rsa2048_key_a();
+        let der = key.to_pkcs1_der().expect("to_pkcs1_der");
+        let signer = RsaPssSigner::from_pkcs1_der(
+            der.as_bytes(),
+            test_principal("der.example.com"),
+            b"pkcs1-kid".to_vec(),
+        )
+        .expect("from_pkcs1_der");
+        assert_eq!(signer.width(), RsaPssWidth::Rsa2048);
+        assert_eq!(signer.kid(), b"pkcs1-kid".to_vec());
+
+        // Public components must match the source key (the DER
+        // round-trip does not alter n/e).
+        let (n_be_signer, e_signer) = signer.public_key_components();
+        {
+            use rsa::traits::PublicKeyParts;
+            let mut n_be_direct = key.n().to_bytes_be();
+            if n_be_direct.len() < 256 {
+                let mut padded = vec![0u8; 256 - n_be_direct.len()];
+                padded.extend_from_slice(&n_be_direct);
+                n_be_direct = padded;
+            }
+            assert_eq!(n_be_signer, n_be_direct);
+            assert_eq!(e_signer, key.e().to_bytes_be());
+        }
+
+        // And the end-to-end sign+verify roundtrip still holds.
+        let (table, aad) = issue_and_parse(&minimal_manifest(), &signer);
+        table
+            .verify(&table.entries[0], &aad, &signer.public_key())
+            .expect("PKCS#1-DER-imported signer must sign verifiably");
+
+        // Garbage DER is rejected as a Backend error, not a panic.
+        let bad = RsaPssSigner::from_pkcs1_der(
+            b"not-a-DER-blob",
+            test_principal("x.example.com"),
+            Vec::new(),
+        )
+        .expect_err("malformed DER must fail");
+        assert!(
+            matches!(bad, SoftwareSignerError::Backend(_)),
+            "expected Backend, got {bad:?}"
+        );
+    }
+
+    #[test]
+    fn rsa_from_components_reconstructs_signer() {
+        // Extract `n`, `e`, `d`, and the primes from a cached key,
+        // then rebuild the signer from those raw components. This is
+        // the constructor most useful to callers that already parse
+        // key material out of a JWK / DID document / etc.
+        use rsa::traits::{PrivateKeyParts, PublicKeyParts};
+
+        let key = cached_rsa2048_key_a();
+        let n = key.n().clone();
+        let e = key.e().clone();
+        let d = key.d().clone();
+        let primes = key.primes().to_vec();
+
+        let signer = RsaPssSigner::from_components(
+            n,
+            e,
+            d,
+            primes,
+            test_principal("components.example.com"),
+        )
+        .expect("from_components");
+        assert_eq!(signer.width(), RsaPssWidth::Rsa2048);
+
+        let (table, aad) = issue_and_parse(&minimal_manifest(), &signer);
+        table
+            .verify(&table.entries[0], &aad, &signer.public_key())
+            .expect("component-imported signer must sign verifiably");
+    }
+
+    #[test]
+    fn rsa_with_kid_stamps_the_kid_on_the_entry() {
+        // The `kid` header a caller stamps in-Rust must land verbatim
+        // on the wire — a mismatch would break key-selection at verify
+        // time.
+        let signer = rsa_signer_from_cached(
+            cached_rsa2048_key_a(),
+            test_principal("kid.example.com"),
+        )
+        .with_kid(b"rsa-kid-2026".to_vec());
+        let (table, _aad) = issue_and_parse(&minimal_manifest(), &signer);
+        assert_eq!(
+            table.entries[0].kid.as_deref(),
+            Some(b"rsa-kid-2026".as_slice())
+        );
+    }
+
+    #[test]
+    fn rsa_manual_debug_redacts_private_key_material() {
+        // Print the signer at `:?`. The output must not contain the
+        // hex of any private component. We check via the modulus and
+        // private exponent — if `derive(Debug)` had been used, the
+        // `rsa::RsaPrivateKey` impl would render both in full.
+        use rsa::traits::{PrivateKeyParts, PublicKeyParts};
+
+        let key = cached_rsa2048_key_a();
+        let signer = rsa_signer_from_cached(key, test_principal("s.example.com"))
+            .with_kid(b"kid".to_vec());
+        let dbg = format!("{signer:?}");
+
+        // The redaction marker replaces the field value entirely.
+        assert!(
+            dbg.contains("redacted"),
+            "debug output must mark the signing key as redacted: {dbg}"
+        );
+        // The principal and width are still legitimate to render.
+        assert!(dbg.contains("s.example.com"), "principal must still show: {dbg}");
+        assert!(dbg.contains("Rsa2048"), "width must still show: {dbg}");
+
+        // The private exponent `d` is the single most sensitive
+        // component — check its hex does not appear in the debug
+        // string. We stringify a distinctive middle slice of `d`
+        // (32 bytes chosen to be short enough not to false-match on
+        // ambient hex but long enough to be unmistakable if leaked).
+        let d_bytes = key.d().to_bytes_be();
+        assert!(d_bytes.len() >= 64, "RSA-2048 d has at least 64 bytes");
+        let hex_slice: String = d_bytes[16..48]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert!(
+            !dbg.contains(&hex_slice),
+            "debug output leaked private exponent hex: {dbg}"
+        );
+
+        // And the modulus, while public, would also not normally
+        // appear in Debug output — check the first 32 bytes of `n` do
+        // not appear either. (The redaction is coarse: we hide
+        // everything about the signing key, public or private,
+        // because `derive(Debug)` on the `rsa` types is what we're
+        // guarding against.)
+        let n_bytes = key.n().to_bytes_be();
+        let n_hex: String = n_bytes[..32].iter().map(|b| format!("{b:02x}")).collect();
+        assert!(
+            !dbg.contains(&n_hex),
+            "debug output leaked modulus hex: {dbg}"
+        );
+    }
+
+    #[test]
+    fn rsa_principal_flows_through_to_fc_signer_map() {
+        // Every principal variant must round-trip through fc.signer,
+        // matching what the ECDSA/EdDSA signers already assert.
+        for (input, expected) in [
+            (
+                Principal::DidWeb("web.rsa.example.com".into()),
+                SigPrincipal::DidWeb("web.rsa.example.com".into()),
+            ),
+            (
+                Principal::DidKey("z6MkRsaExample".into()),
+                SigPrincipal::DidKey("z6MkRsaExample".into()),
+            ),
+            (
+                Principal::Spiffe("spiffe://rsa.example.com/svc".into()),
+                SigPrincipal::Spiffe("spiffe://rsa.example.com/svc".into()),
+            ),
+            (
+                Principal::Opaque("legacy-rsa-principal".into()),
+                SigPrincipal::Opaque("legacy-rsa-principal".into()),
+            ),
+        ] {
+            let signer = rsa_signer_from_cached(cached_rsa2048_key_a(), input.clone());
+            let (table, _aad) = issue_and_parse(&minimal_manifest(), &signer);
+            assert_eq!(
+                table.entries[0].signer, expected,
+                "principal {input:?} did not round-trip via fc.signer"
+            );
+        }
+    }
+
+    #[test]
+    fn rsa_empty_kid_omits_kid_header() {
+        // Same contract as the Ed25519 case: an empty kid vector must
+        // translate to "no kid header" on the wire, not a zero-byte
+        // kid header.
+        let signer = rsa_signer_from_cached(
+            cached_rsa2048_key_a(),
+            test_principal("s.example.com"),
+        );
+        let (table, _aad) = issue_and_parse(&minimal_manifest(), &signer);
+        assert!(
+            table.entries[0].kid.is_none(),
+            "default (empty) kid must omit the kid header entirely"
+        );
+
+        let signer = rsa_signer_from_cached(
+            cached_rsa2048_key_a(),
+            test_principal("s.example.com"),
+        )
+        .with_kid(Vec::new());
+        let (table, _aad) = issue_and_parse(&minimal_manifest(), &signer);
+        assert!(
+            table.entries[0].kid.is_none(),
+            "explicit empty kid must also omit the kid header"
+        );
+    }
+
+    #[test]
+    fn rsa_generate_accepts_seeded_rng() {
+        // The generate constructor takes any CryptoRngCore, so both
+        // OsRng (production) and a seeded ChaCha20Rng (test / audit)
+        // should work. We only exercise the seeded path here — the
+        // OsRng path is covered indirectly by every production
+        // caller. RSA-2048 is fast enough to keep this test's runtime
+        // acceptable (~200 ms fresh, since we don't cache it).
+        use rand_chacha::rand_core::SeedableRng;
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x77u8; 32]);
+        let signer = RsaPssSigner::generate(
+            test_principal("seeded.example.com"),
+            RsaPssWidth::Rsa2048,
+            &mut rng,
+        )
+        .expect("seeded RSA-2048 keygen");
+        assert_eq!(signer.width(), RsaPssWidth::Rsa2048);
+        assert!(signer.kid().is_empty());
+
+        let (table, aad) = issue_and_parse(&minimal_manifest(), &signer);
+        table
+            .verify(&table.entries[0], &aad, &signer.public_key())
+            .expect("seeded-generated signer must sign verifiably");
+    }
+
+    #[test]
+    fn rsa_signer_algorithm_and_signer_trait_accessors() {
+        // Spot-check the Signer-trait accessors independent of the
+        // wire round-trip — matches the equivalent test for the
+        // ECDSA/EdDSA signers.
+        let signer = rsa_signer_from_cached(
+            cached_rsa2048_key_a(),
+            test_principal("accessor.example.com"),
+        )
+        .with_kid(b"abc".to_vec());
+        assert_eq!(signer.algorithm(), Algorithm::PS256);
+        assert_eq!(signer.kid(), b"abc".to_vec());
+        assert_eq!(
+            signer.signer_principal(),
+            test_principal("accessor.example.com")
+        );
+    }
+
+    #[test]
+    fn rsa_pss_width_helpers_are_consistent() {
+        // Sanity-check the RsaPssWidth arithmetic — a regression here
+        // would break both the public-key length assertion in
+        // `public_key_components` and any external caller that uses
+        // the introspection helpers.
+        assert_eq!(RsaPssWidth::Rsa2048.modulus_bits(), 2048);
+        assert_eq!(RsaPssWidth::Rsa2048.modulus_bytes(), 256);
+        assert_eq!(RsaPssWidth::Rsa3072.modulus_bits(), 3072);
+        assert_eq!(RsaPssWidth::Rsa3072.modulus_bytes(), 384);
+        assert_eq!(RsaPssWidth::Rsa4096.modulus_bits(), 4096);
+        assert_eq!(RsaPssWidth::Rsa4096.modulus_bytes(), 512);
     }
 }
