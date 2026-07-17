@@ -41,25 +41,47 @@
 //!
 //! The wasi:http/types outgoing-request carries its body as a
 //! streaming `output-stream` the guest writes into before handing the
-//! request off. The broker cannot observe the body's byte length
-//! before `handle` returns, so this variant enforces the
-//! `max-body-bytes` cap against the `content-length` header the guest
-//! sets on the request. Guests that omit the header sidestep the cap;
-//! the FC-0011 vocabulary already requires callers to set
-//! `content-length` explicitly on capped grants, and a future revision
-//! will grow a streaming wrapper that enforces the cap byte-for-byte.
+//! request off. The broker enforces the `max-body-bytes` cap in two
+//! layers so a hostile guest can neither lie about `content-length`
+//! nor sidestep it by streaming without one:
+//!
+//! 1. **Content-length pre-check.** The guest's declared
+//!    `content-length` header (if any) is compared against the cap
+//!    before the request body is even touched. A declared size over
+//!    the cap short-circuits with `http-error::body-too-large` — the
+//!    guest is rejected before hyper opens any resource. This is a
+//!    fast path only; it never *accepts* a request on the strength of
+//!    the header.
+//! 2. **Byte-for-byte enforcement.** In every `handle` call, the
+//!    outgoing-request's `HyperOutgoingBody` is synchronously drained
+//!    and the actual bytes counted. Zero-byte writes, missing
+//!    content-length, and lying content-length values are all
+//!    irrelevant — only the real byte total is compared against the
+//!    cap. If the drained total exceeds the cap the request is
+//!    aborted with `http-error::body-too-large` before
+//!    [`WasiHttpHooks::send_request`] is ever called, so no over-cap
+//!    byte reaches the outbound transport.
+//!
+//! The drain buffers the body in memory (the same allocation the
+//! pure-Rust [`fc_broker_http`] broker uses); guests that stream so
+//! much data that buffering matters should also be running under a
+//! tight-enough cap to bound the allocation.
 
 #![allow(missing_docs)] // bindgen-generated code lives inside this module.
 
 use std::fmt;
 
+use bytes::Bytes;
 use fc_broker::EffectiveGrant;
 use fc_broker_http::{HttpBrokerError, RestrictedOutgoingHandler};
+use http_body_util::{BodyExt, Full};
 use wasmtime::component::{HasData, Linker, Resource, ResourceTable};
+use wasmtime_wasi::p2::OutputStream;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::WasiHttpCtx;
 use wasmtime_wasi_http::p2::bindings::http::outgoing_handler as wasi_outgoing_handler;
 use wasmtime_wasi_http::p2::bindings::http::types as wasi_http_types;
+use wasmtime_wasi_http::p2::body::{HostOutgoingBody, HyperOutgoingBody, StreamContext};
 use wasmtime_wasi_http::p2::types::{HostFutureIncomingResponse, HostOutgoingRequest};
 use wasmtime_wasi_http::p2::{WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
 
@@ -414,20 +436,7 @@ impl wit_wasi_http::Host for &mut WasiHttpBrokerHost {
         // exercise non-HTTPS grants can extend this helper with an
         // optional scheme argument once the grant vocabulary grows
         // one.
-        // Start with a mutable field map (256 KB budget is plenty for
-        // the single header we may insert) so `append` succeeds, then
-        // freeze it before handing the request to the guest. The
-        // FieldMap API rejects mutations on a frozen map.
-        let mut headers = wasmtime_wasi_http::FieldMap::new_mutable(256 * 1024);
-        if let Some(cl) = content_length {
-            let value = http::HeaderValue::from_str(&cl.to_string())
-                .map_err(|e| wasmtime::Error::msg(format!("content-length: {e}")))?;
-            headers
-                .append(http::header::CONTENT_LENGTH, value)
-                .map_err(|e| wasmtime::Error::msg(format!("field map append: {e}")))?;
-        }
-        headers.set_immutable();
-
+        let headers = build_test_request_headers(content_length)?;
         let request = HostOutgoingRequest {
             method: string_to_wasi_method(&method),
             scheme: Some(wasi_http_types::Scheme::Https),
@@ -435,6 +444,85 @@ impl wit_wasi_http::Host for &mut WasiHttpBrokerHost {
             path_with_query: Some(path),
             headers,
             body: None,
+        };
+        let handle = self
+            .table
+            .push(request)
+            .map_err(|e| wasmtime::Error::msg(format!("resource table push failed: {e}")))?;
+        Ok(handle)
+    }
+
+    fn build_test_request_with_body(
+        &mut self,
+        method: String,
+        authority: String,
+        path: String,
+        content_length: Option<u64>,
+        body_bytes: u64,
+        chunk_count: u32,
+    ) -> wasmtime::Result<Resource<HostOutgoingRequest>> {
+        // Build the headers the same way `build_test_request` does so
+        // the content-length pre-check and the four gates see an
+        // identical request shape; only the body differs.
+        let headers = build_test_request_headers(content_length)?;
+
+        // Then attach a body populated via a real wasi:http
+        // outgoing-body's output-stream. `HostOutgoingBody::new` is
+        // called with `size: None` so the internal `WrittenState` does
+        // NOT enforce the guest's declared content-length here — the
+        // body-size gate must operate on real byte counts (this
+        // helper's whole reason for existing is to test lying and
+        // missing content-length values), so we intentionally hand
+        // the write path an unconstrained internal counter and let the
+        // gate in `handle` do the real check.
+        let body = if body_bytes > 0 {
+            let chunk_count = chunk_count.max(1);
+            // Every write to the output-stream is one Bytes chunk that
+            // rides through the outgoing-body's internal mpsc. The
+            // channel is sized to hold every chunk we plan to send
+            // before any receiver drains it (buffer_chunks + 1 slots
+            // per the wasmtime-wasi-http contract).
+            let buffer_chunks = chunk_count as usize;
+            let chunk_size = 1024 * 1024;
+            let (mut host_body, hyper_body) = HostOutgoingBody::new(
+                StreamContext::Request,
+                None,
+                buffer_chunks,
+                chunk_size,
+            );
+            let mut stream: Box<dyn OutputStream> = host_body
+                .take_output_stream()
+                .expect("fresh HostOutgoingBody must expose its output-stream");
+            let base = body_bytes / chunk_count as u64;
+            let extra = body_bytes % chunk_count as u64;
+            for i in 0..chunk_count as u64 {
+                let this = base + if i == 0 { extra } else { 0 };
+                if this > 0 {
+                    let payload = Bytes::from(vec![0u8; this as usize]);
+                    stream.write(payload).map_err(|e| {
+                        wasmtime::Error::msg(format!("outgoing-body write: {e:?}"))
+                    })?;
+                }
+            }
+            // Drop the OutputStream first so the mpsc sender is
+            // released and BodyImpl's poll_frame can transition from
+            // "waiting for more bytes" to "waiting for finish".
+            drop(stream);
+            host_body
+                .finish(None)
+                .map_err(|e| wasmtime::Error::msg(format!("outgoing-body finish: {e:?}")))?;
+            Some(hyper_body)
+        } else {
+            None
+        };
+
+        let request = HostOutgoingRequest {
+            method: string_to_wasi_method(&method),
+            scheme: Some(wasi_http_types::Scheme::Https),
+            authority: Some(authority),
+            path_with_query: Some(path),
+            headers,
+            body,
         };
         let handle = self
             .table
@@ -501,10 +589,11 @@ impl wit_wasi_http::HostRestrictedOutgoingHandler for &mut WasiHttpBrokerHost {
             )));
         }
 
-        // Gate 4: body-size cap enforced against the declared
-        // content-length. Missing content-length is treated as "no
-        // declared body" — see the module-level docstring for the
-        // rationale.
+        // Gate 4a: body-size cap pre-check against the declared
+        // `content-length` header. This is an optimisation: a hostile
+        // guest can lie (or omit) the header, so the real check runs
+        // below as gate 4b — but if the guest *did* declare a size
+        // over the cap we can reject before touching the body at all.
         if let Some(cap) = handler.max_body_bytes() {
             if let Some(cl) = content_length {
                 if cl > cap {
@@ -512,6 +601,54 @@ impl wit_wasi_http::HostRestrictedOutgoingHandler for &mut WasiHttpBrokerHost {
                     return Ok(Err(http_error_to_wit_variant(
                         HttpBrokerError::BodyTooLarge,
                     )));
+                }
+            }
+        }
+
+        // Gate 4b: byte-for-byte enforcement. Synchronously drain the
+        // outgoing-request's `HyperOutgoingBody` and count real bytes.
+        // A missing or lying content-length is irrelevant here — only
+        // the actual byte total decides. If the drained total exceeds
+        // the cap we abort with `body-too-large` before any bytes
+        // reach `WasiHttpHooks::send_request`; on success we rebuild
+        // the request body from the drained payload and let
+        // wasmtime-wasi-http's outgoing_handler take it from there.
+        if let Some(cap) = handler.max_body_bytes() {
+            let taken = self.table.get_mut(&request_id)?.body.take();
+            if let Some(body) = taken {
+                match sync_drain_body(body, cap) {
+                    DrainOutcome::WithinCap(payload) => {
+                        let new_body: HyperOutgoingBody = Full::new(payload)
+                            .map_err(|infallible: std::convert::Infallible| match infallible {})
+                            .boxed_unsync();
+                        self.table.get_mut(&request_id)?.body = Some(new_body);
+                    }
+                    DrainOutcome::OverCap => {
+                        let _ = self.table.delete(request_id);
+                        return Ok(Err(http_error_to_wit_variant(
+                            HttpBrokerError::BodyTooLarge,
+                        )));
+                    }
+                    DrainOutcome::Errored(code) => {
+                        let _ = self.table.delete(request_id);
+                        return Ok(Err(wit_wasi_http::HttpError::TransportError(format!(
+                            "outgoing-body error: {code:?}"
+                        ))));
+                    }
+                    DrainOutcome::Pending => {
+                        // The guest handed us a request whose body
+                        // was still open (they never called
+                        // `outgoing-body.finish`). We cannot verify
+                        // the byte total without blocking, and a
+                        // partial body cannot safely reach the
+                        // outbound transport under a capped grant.
+                        let _ = self.table.delete(request_id);
+                        return Ok(Err(wit_wasi_http::HttpError::TransportError(
+                            "outgoing-body was not finished before handle; body-size gate \
+                             requires a fully-buffered body under capped grants"
+                                .into(),
+                        )));
+                    }
                 }
             }
         }
@@ -586,6 +723,102 @@ fn wasi_method_to_string(method: &wasi_http_types::Method) -> String {
         wasi_http_types::Method::Trace => "TRACE".into(),
         wasi_http_types::Method::Patch => "PATCH".into(),
         wasi_http_types::Method::Other(s) => s.clone(),
+    }
+}
+
+/// Shared header assembly for the `build-test-request*` helpers.
+///
+/// Both helpers construct an outgoing-request whose `field-map` carries
+/// (at most) a single `content-length` header — the gate uses it for
+/// the pre-check, and both helpers need the assembly to be identical
+/// so tests can prove the byte-for-byte gate rejects lying values that
+/// the pre-check would otherwise let through.
+///
+/// The field-map is started mutable (256 KB budget, well above the
+/// single header we may insert) so `append` succeeds and then frozen
+/// with `set_immutable` before it is handed off — the `FieldMap` API
+/// rejects mutations on a frozen map, which is exactly the invariant
+/// wasmtime-wasi-http expects for outgoing-request headers.
+fn build_test_request_headers(
+    content_length: Option<u64>,
+) -> wasmtime::Result<wasmtime_wasi_http::FieldMap> {
+    let mut headers = wasmtime_wasi_http::FieldMap::new_mutable(256 * 1024);
+    if let Some(cl) = content_length {
+        let value = http::HeaderValue::from_str(&cl.to_string())
+            .map_err(|e| wasmtime::Error::msg(format!("content-length: {e}")))?;
+        headers
+            .append(http::header::CONTENT_LENGTH, value)
+            .map_err(|e| wasmtime::Error::msg(format!("field map append: {e}")))?;
+    }
+    headers.set_immutable();
+    Ok(headers)
+}
+
+/// Outcome of [`sync_drain_body`] — the byte-for-byte side of the
+/// body-size gate.
+enum DrainOutcome {
+    /// The body finished (EOF frame) within the cap. Buffered payload
+    /// is returned so the caller can rebuild a `Full`-backed
+    /// `HyperOutgoingBody` for the outbound transport.
+    WithinCap(Bytes),
+    /// The cumulative byte total after some frame exceeded the cap.
+    /// The remaining bytes on the body are discarded — the caller
+    /// aborts the request without ever calling `send_request`.
+    OverCap,
+    /// The body was not fully finished before `handle` was called: an
+    /// early `poll_frame` returned `Pending` because the outgoing-body
+    /// still holds a live `finish_receiver`. A capped grant cannot
+    /// verify the byte total in this state, so the caller aborts.
+    Pending,
+    /// A frame surfaced an `ErrorCode` (e.g. hyper's own body-size
+    /// enforcement fired). Propagated to the guest as a
+    /// `transport-error` so failures below the FC-0011 gate remain
+    /// visible.
+    Errored(wasi_http_types::ErrorCode),
+}
+
+/// Synchronously drain a [`HyperOutgoingBody`], counting bytes against
+/// `cap` and buffering the payload if it stays within it.
+///
+/// The drain uses [`wasmtime_wasi::runtime::poll_noop`] to peek at
+/// each frame with a no-op waker: any frame already queued on the
+/// underlying `mpsc` is consumed, and once the receiver reports
+/// end-of-stream we return `WithinCap`. If a `poll_frame` returns
+/// `Pending` before end-of-stream we return `Pending` — the guest
+/// handed us a body it never called `finish` on, and the byte-total
+/// invariant can only be verified on a fully-buffered body.
+///
+/// Every byte in every frame is counted, so:
+///
+/// - Zero-byte frames add zero (they're valid `Bytes` chunks with
+///   `len() == 0`); a run of zero-byte writes followed by one giant
+///   write still trips the cap on the giant write's frame.
+/// - A lying `content-length` header cannot lift the cap — this drain
+///   never reads the header at all.
+fn sync_drain_body(mut body: HyperOutgoingBody, cap: u64) -> DrainOutcome {
+    let mut collected: Vec<u8> = Vec::new();
+    let mut total: u64 = 0;
+    loop {
+        let frame_fut = body.frame();
+        let pinned = std::pin::pin!(frame_fut);
+        match wasmtime_wasi::runtime::poll_noop(pinned) {
+            Some(Some(Ok(frame))) => match frame.into_data() {
+                Ok(bytes) => {
+                    total = total.saturating_add(bytes.len() as u64);
+                    if total > cap {
+                        return DrainOutcome::OverCap;
+                    }
+                    collected.extend_from_slice(&bytes);
+                }
+                Err(_trailers_frame) => {
+                    // Trailers are not counted against the body cap;
+                    // they carry no payload bytes. Continue draining.
+                }
+            },
+            Some(Some(Err(code))) => return DrainOutcome::Errored(code),
+            Some(None) => return DrainOutcome::WithinCap(Bytes::from(collected)),
+            None => return DrainOutcome::Pending,
+        }
     }
 }
 

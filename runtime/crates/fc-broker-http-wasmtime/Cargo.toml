@@ -46,6 +46,16 @@ wasmtime-wasi-http.workspace = true
 # outgoing-request field map for the `content-length` gate. Version
 # pinned to match wasmtime-wasi-http 46.0.1's transitive resolution.
 http           = "1"
+# `bytes` supplies the `Bytes` type wasmtime-wasi-http streams request
+# bodies through, both when the byte-for-byte body-size gate drains a
+# HyperOutgoingBody at handle time and when the test-only body helper
+# writes chunk-fill bytes back into the outgoing-body's output-stream.
+bytes          = "1"
+# `http-body-util` supplies `BodyExt::frame` (used by the sync-drain
+# path in the body-size gate to iterate frames off a HyperOutgoingBody)
+# and `Full` / `BodyExt::boxed_unsync` (used to rebuild the drained body
+# before delegating to wasmtime-wasi-http's outgoing_handler).
+http-body-util = "0.1"
 
 [dev-dependencies]
 tempfile.workspace  = true

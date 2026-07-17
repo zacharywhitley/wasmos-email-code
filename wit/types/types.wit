@@ -1,0 +1,51 @@
+package fortunecookie:types@0.1.0;
+
+/// Shared FC-0004 vocabulary consumed by every FortuneCookie sibling
+/// package (`fortunecookie:core`, `fortunecookie:authorization`,
+/// `fortunecookie:broker`, `fortunecookie:evidence`,
+/// `fortunecookie:revocation`, ...). Factoring these five symbols out
+/// into a dedicated sibling package breaks what would otherwise be a
+/// `fortunecookie:core` self-cycle — `fortunecookie:core/verify` imports
+/// `fortunecookie:authorization/grants`, which needs the same
+/// `component-id` / `posix-time` alphabet, which used to live only in
+/// `fortunecookie:core/types`.
+///
+/// The five symbols exported here are the FC-0004 § Types shape
+/// verbatim. `fortunecookie:core/types` re-exports them (via a `use`
+/// alias) so downstream `use types.{...}` inside `wit/core/` keeps
+/// working unchanged. Other sibling packages `use` this interface
+/// directly.
+///
+/// Normative reference: FC-0004 § Types (shared vocabulary).
+interface types {
+    /// SHA-256 digest identifying a component or a cookie. 32 raw bytes.
+    type component-id = list<u8>;
+
+    /// Wall-clock time in unix seconds. Sourced only through the `clock`
+    /// capability (fortunecookie:capabilities/clock).
+    type posix-time = s64;
+
+    /// Severity tag attached to a log line or an explanation detail.
+    /// Advisory; runtimes MAY discard log messages but MUST preserve the
+    /// severity on explanation details that reach an audit sink.
+    enum severity {
+        info,
+        warning,
+        error,
+    }
+
+    /// One line of a decision rationale.
+    record explanation-detail {
+        component: string,
+        severity:  severity,
+        message:   string,
+    }
+
+    /// Human-readable rationale for a decision. Aggregated by the
+    /// runtime from per-component `explain` output and from `authorize`
+    /// deny reasons.
+    record explanation {
+        summary: string,
+        details: list<explanation-detail>,
+    }
+}

@@ -228,6 +228,25 @@ struct GuestRequest<'a> {
     content_length: Option<u64>,
 }
 
+/// Compact spec for a request the guest builds via
+/// `build-test-request-with-body`. Same as [`GuestRequest`] plus the
+/// body-side knobs: total bytes written and chunk fragmentation.
+struct GuestRequestWithBody<'a> {
+    method: &'a str,
+    authority: &'a str,
+    path: &'a str,
+    /// Explicit content-length header on the outgoing-request. May
+    /// disagree with `body_bytes` — the byte-for-byte gate must count
+    /// real bytes and ignore lying headers.
+    content_length: Option<u64>,
+    /// Total bytes written to the outgoing-body's output-stream.
+    body_bytes: u64,
+    /// Number of separate output-stream writes the body is split into
+    /// (fragmentation control). One write per chunk means the drain in
+    /// `handle` sees this many `Bytes` frames on the internal mpsc.
+    chunk_count: u32,
+}
+
 /// A single string / body allocation placed at PAYLOAD_BASE + offset.
 struct Placement {
     ptr: u32,
@@ -415,6 +434,139 @@ fn send_request_guest(req: &GuestRequest<'_>) -> Vec<u8> {
     wrap_guest_module(&module)
 }
 
+/// Same as [`send_request_guest`] but builds the request via the
+/// `build-test-request-with-body` helper so the outgoing-body's
+/// output-stream is exercised (and the byte-for-byte gate at
+/// `handle` time has real bytes to count).
+///
+/// Canonical ABI shape of the new helper on wasm32:
+///  - `build-test-request-with-body(method-ptr, method-len,
+///    authority-ptr, authority-len, path-ptr, path-len, cl-disc,
+///    cl-value, body-bytes, chunk-count)`
+///  - Flat form: `(i32 method_ptr, i32 method_len, i32 auth_ptr,
+///    i32 auth_len, i32 path_ptr, i32 path_len, i32 cl_disc,
+///    i64 cl_value, i64 body_bytes, i32 chunk_count) -> i32`.
+///  - `option<u64>` lowers to `(i32 disc, i64 value)`, `u64` lowers to
+///    `i64`, `u32` lowers to `i32`.
+fn send_request_guest_with_body(req: &GuestRequestWithBody<'_>) -> Vec<u8> {
+    let p = place_request(&GuestRequest {
+        method: req.method,
+        authority: req.authority,
+        path: req.path,
+        content_length: req.content_length,
+    });
+    let payload_wat = wat_data_bytes(&p.payload_bytes);
+
+    let (cl_disc, cl_value) = match req.content_length {
+        None => (0u32, 0u64),
+        Some(v) => (1u32, v),
+    };
+
+    let module = format!(
+        r#"
+(module
+  (import "wasi:http/types@0.2.12" "[resource-drop]outgoing-request"
+    (func $req.drop (param i32)))
+  (import "wasi:http/types@0.2.12" "[resource-drop]future-incoming-response"
+    (func $future.drop (param i32)))
+
+  (import "fortunecookie:broker-http-wasi/wasi-http@0.1.0" "open-primary"
+    (func $open-primary (result i32)))
+  (import "fortunecookie:broker-http-wasi/wasi-http@0.1.0" "[resource-drop]restricted-outgoing-handler"
+    (func $handler.drop (param i32)))
+  ;; build-test-request-with-body(method_ptr, method_len,
+  ;;                              authority_ptr, authority_len,
+  ;;                              path_ptr, path_len,
+  ;;                              cl_disc, cl_value,
+  ;;                              body_bytes, chunk_count) -> i32
+  (import "fortunecookie:broker-http-wasi/wasi-http@0.1.0"
+          "build-test-request-with-body"
+    (func $build-request-body
+      (param i32 i32 i32 i32 i32 i32 i32 i64 i64 i32)
+      (result i32)))
+  (import "fortunecookie:broker-http-wasi/wasi-http@0.1.0"
+          "[method]restricted-outgoing-handler.handle"
+    (func $handler.handle (param i32 i32 i32)))
+
+  (memory (export "memory") 2)
+  (data (i32.const {payload_base}) "{payload_wat}")
+
+  (global $bump (mut i32) (i32.const 8192))
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    global.get $bump
+    local.set $ret
+    global.get $bump
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+
+  (func (export "run") (result i32)
+    (local $handler i32)
+    (local $req i32)
+    (local $future i32)
+    (local $result i32)
+
+    ;; Build the outgoing-request with a body server-side.
+    i32.const {method_ptr}
+    i32.const {method_len}
+    i32.const {authority_ptr}
+    i32.const {authority_len}
+    i32.const {path_ptr}
+    i32.const {path_len}
+    i32.const {cl_disc}
+    i64.const {cl_value}
+    i64.const {body_bytes}
+    i32.const {chunk_count}
+    call $build-request-body
+    local.set $req
+
+    call $open-primary
+    local.set $handler
+
+    local.get $handler
+    local.get $req
+    i32.const 128
+    call $handler.handle
+
+    (block $done (result i32)
+      (block $err
+        (br_if $err (i32.load8_u (i32.const 128)))
+        i32.const 128
+        i32.load offset=4
+        local.tee $future
+        call $future.drop
+        i32.const 0
+        br $done)
+      i32.const 132
+      i32.load8_u
+      i32.const 1
+      i32.add)
+    local.set $result
+
+    local.get $handler
+    call $handler.drop
+
+    local.get $result)
+)
+"#,
+        payload_base = PAYLOAD_BASE,
+        payload_wat = payload_wat,
+        method_ptr = p.method.ptr,
+        method_len = p.method.len,
+        authority_ptr = p.authority.ptr,
+        authority_len = p.authority.len,
+        path_ptr = p.path.ptr,
+        path_len = p.path.len,
+        cl_disc = cl_disc,
+        cl_value = cl_value,
+        body_bytes = req.body_bytes,
+        chunk_count = req.chunk_count,
+    );
+    wrap_guest_module(&module)
+}
+
 // -------------------------------------------------------------------------
 // End-to-end driver.
 // -------------------------------------------------------------------------
@@ -579,3 +731,158 @@ fn open_primary_before_insert_traps() {
     );
 }
 
+// -------------------------------------------------------------------------
+// Byte-for-byte body-size gate tests.
+//
+// These four tests prove the wasi:http gate matches the pure-Rust
+// broker's contract: the guest cannot bypass the cap by omitting or
+// lying about `content-length`, and the boundary case (streaming
+// exactly `cap` bytes) is admitted. Every over-cap variant asserts the
+// stub `send_request` was never called.
+// -------------------------------------------------------------------------
+
+#[test]
+fn guest_body_no_content_length_over_cap() {
+    // cap = 8, no content-length header, body streams 16 bytes.
+    // The pre-check has nothing to reject on (no header), so the
+    // enforcement lands entirely on the byte-for-byte drain in
+    // `handle`, which must abort with body-too-large before
+    // send_request is called.
+    let grant = make_grant(&["example.com:443"], &["POST"], None, Some(8));
+    let (host, hooks) = host_with_grant(grant);
+
+    let bytes = send_request_guest_with_body(&GuestRequestWithBody {
+        method: "POST",
+        authority: "example.com:443",
+        path: "/",
+        content_length: None,
+        body_bytes: 16,
+        chunk_count: 1,
+    });
+    let ret = run_guest(&bytes, host);
+    assert_eq!(
+        ret, 5,
+        "no-content-length over-cap body must surface body-too-large",
+    );
+    assert!(
+        hooks.seen.lock().unwrap().is_empty(),
+        "byte-for-byte gate must abort before send_request",
+    );
+}
+
+#[test]
+fn guest_body_lying_content_length_short_write() {
+    // cap = 8. Guest declares content-length = 9 but only writes 8
+    // bytes. The pre-check on the header alone must fire — a lying
+    // header cannot benefit the guest, even when the actual body
+    // would have fit under the cap.
+    let grant = make_grant(&["example.com:443"], &["POST"], None, Some(8));
+    let (host, hooks) = host_with_grant(grant);
+
+    let bytes = send_request_guest_with_body(&GuestRequestWithBody {
+        method: "POST",
+        authority: "example.com:443",
+        path: "/",
+        content_length: Some(9),
+        body_bytes: 8,
+        chunk_count: 1,
+    });
+    let ret = run_guest(&bytes, host);
+    assert_eq!(
+        ret, 5,
+        "lying content-length must surface body-too-large via pre-check",
+    );
+    assert!(
+        hooks.seen.lock().unwrap().is_empty(),
+        "content-length pre-check must abort before send_request",
+    );
+}
+
+#[test]
+fn guest_body_at_boundary_cap() {
+    // cap = 8, body streams exactly cap = 8 bytes. The gate must
+    // admit the request and hand it off to send_request unchanged.
+    let grant = make_grant(&["example.com:443"], &["POST"], Some("/"), Some(8));
+    let (host, hooks) = host_with_grant(grant);
+
+    let bytes = send_request_guest_with_body(&GuestRequestWithBody {
+        method: "POST",
+        authority: "example.com:443",
+        path: "/upload",
+        content_length: None,
+        body_bytes: 8,
+        chunk_count: 1,
+    });
+    let ret = run_guest(&bytes, host);
+    assert_eq!(ret, 0, "boundary body (== cap) must succeed");
+
+    let recorded = hooks.seen.lock().unwrap();
+    assert_eq!(
+        recorded.len(),
+        1,
+        "boundary body must reach send_request exactly once",
+    );
+    assert_eq!(recorded[0].method(), hyper::Method::POST);
+    assert!(
+        recorded[0].uri().to_string().contains("/upload"),
+        "recorded uri does not contain path: {}",
+        recorded[0].uri(),
+    );
+}
+
+#[test]
+fn guest_body_fragmentation_success_at_cap() {
+    // cap = 8, body streams cap = 8 bytes split across 8 output-stream
+    // writes. Every write's byte count accumulates on the drain
+    // side; the total exactly equals the cap, so the request must
+    // succeed and reach send_request.
+    let grant = make_grant(&["example.com:443"], &["POST"], None, Some(8));
+    let (host, hooks) = host_with_grant(grant);
+
+    let bytes = send_request_guest_with_body(&GuestRequestWithBody {
+        method: "POST",
+        authority: "example.com:443",
+        path: "/",
+        content_length: None,
+        body_bytes: 8,
+        chunk_count: 8,
+    });
+    let ret = run_guest(&bytes, host);
+    assert_eq!(
+        ret, 0,
+        "fragmented body of exactly cap bytes must succeed across chunks",
+    );
+    assert_eq!(
+        hooks.seen.lock().unwrap().len(),
+        1,
+        "fragmented boundary body must reach send_request",
+    );
+}
+
+#[test]
+fn guest_body_fragmentation_failure_over_cap() {
+    // cap = 8, body streams cap + 1 = 9 bytes split across 9
+    // output-stream writes. The gate must accumulate across chunks
+    // and fire body-too-large when the counter crosses cap; no
+    // individual chunk is itself over cap.
+    let grant = make_grant(&["example.com:443"], &["POST"], None, Some(8));
+    let (host, hooks) = host_with_grant(grant);
+
+    let bytes = send_request_guest_with_body(&GuestRequestWithBody {
+        method: "POST",
+        authority: "example.com:443",
+        path: "/",
+        content_length: None,
+        body_bytes: 9,
+        chunk_count: 9,
+    });
+    let ret = run_guest(&bytes, host);
+    assert_eq!(
+        ret, 5,
+        "fragmented body of cap+1 bytes must surface body-too-large across chunks",
+    );
+    assert!(
+        hooks.seen.lock().unwrap().is_empty(),
+        "fragmented over-cap body must abort before send_request",
+    );
+}

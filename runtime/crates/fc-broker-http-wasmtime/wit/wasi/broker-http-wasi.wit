@@ -92,6 +92,31 @@ interface wasi-http {
         path: string,
         content-length: option<u64>,
     ) -> outgoing-request;
+
+    /// Test-only helper: build a `wasi:http/types.outgoing-request`
+    /// like `build-test-request`, then create the outgoing-body,
+    /// stream `body-bytes` bytes into it across `chunk-count`
+    /// output-stream writes, and finish the body. Present so guest-ABI
+    /// tests can exercise the byte-for-byte body-size gate without
+    /// hand-lowering wasi:io/streams in WAT.
+    ///
+    /// The bytes are opaque zero fill; only the byte count matters for
+    /// the gate. `chunk-count` controls fragmentation — one write per
+    /// chunk goes through the outgoing-body output-stream, so a small
+    /// chunk-count with a large `body-bytes` puts a single large frame
+    /// on the wire while a large chunk-count fragments the write.
+    ///
+    /// `content-length` is written into the request headers verbatim
+    /// (even if it disagrees with `body-bytes`) so tests can prove the
+    /// gate ignores lying headers and counts real bytes.
+    build-test-request-with-body: func(
+        method: string,
+        authority: string,
+        path: string,
+        content-length: option<u64>,
+        body-bytes: u64,
+        chunk-count: u32,
+    ) -> outgoing-request;
 }
 
 /// A minimal world importing both `wasi:http/types` (so the guest can

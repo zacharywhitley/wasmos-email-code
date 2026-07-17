@@ -1,0 +1,20 @@
+[package]
+name        = "fc-broker-registry"
+version     = "0.1.0"
+description = "FortuneCookie broker registry — indexes brokers by interface-id per FC-0010 Root interface, so the runtime can discover the broker for an EffectiveGrant dynamically."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# fc-broker-registry is a runtime-agnostic crate: it defines a small
+# `Broker` marker trait (one accessor, `interface_id`) plus a
+# thread-safe `BrokerRegistry` that maps a `fc_broker::InterfaceId` to a
+# broker implementation. Wiring this registry into `fc-runtime-wasmtime`
+# so downstream broker crates (`fc-broker-fs`, `fc-broker-http`, ...)
+# implement the trait is a follow-on task; this crate ships standalone
+# with unit tests only.
+[dependencies]
+fc-broker = { path = "../fc-broker" }
+thiserror.workspace = true

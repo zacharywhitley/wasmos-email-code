@@ -43,6 +43,29 @@ pub const SIGNER_LABEL: &str = "fc.signer";
 /// POSIX timestamp.
 pub const ISSUED_AT_LABEL: &str = "fc.issued-at";
 
+/// COSE protected-header integer label for RFC 9360 `x5chain` — an
+/// ordered chain of X.509 certificates, end-entity first.
+pub const HEADER_LABEL_X5CHAIN: i64 = 33;
+
+/// COSE protected-header integer label FC-0006 reserves for a Sigstore
+/// Rekor inclusion-proof envelope. Sits inside the COSE private-use
+/// range (< -65536) so it will not collide with future IANA
+/// assignments.
+pub const HEADER_LABEL_REKOR: i64 = -65_537;
+
+/// COSE protected-header integer label FC-0006 reserves for a TPM
+/// attestation blob. Also in the COSE private-use range.
+pub const HEADER_LABEL_TPM: i64 = -65_538;
+
+/// `EvidenceEntry::kind` for an RFC 9360 `x5chain` payload.
+pub const EVIDENCE_KIND_X5CHAIN: &str = "x5chain";
+
+/// `EvidenceEntry::kind` for a Rekor inclusion proof.
+pub const EVIDENCE_KIND_REKOR: &str = "rekor-inclusion";
+
+/// `EvidenceEntry::kind` for a TPM attestation.
+pub const EVIDENCE_KIND_TPM: &str = "tpm-attestation";
+
 /// A parsed signature table extracted from a `COSE_Sign_Tagged` blob.
 ///
 /// The [`entries`](Self::entries) field preserves the on-wire order —
@@ -88,6 +111,45 @@ pub struct SignatureEntry {
     /// when reconstructing the COSE `Sig_structure` — deterministic
     /// re-encoding is not guaranteed by every producer.
     pub protected_header_bytes: Vec<u8>,
+    /// Ancillary evidence carried in the protected header beyond the
+    /// FC-0006 identity fields — X.509 chains, transparency-log inclusion
+    /// proofs, TPM attestations, and any unrecognised numeric header.
+    /// Preserves the on-wire order for the same reason `entries` does:
+    /// callers may want to expose an evidence-id derived from position.
+    pub evidence: Vec<EvidenceEntry>,
+}
+
+/// A single piece of ancillary evidence extracted from a
+/// `COSE_Signature` protected header.
+///
+/// FC-0006 recognises three evidence classes by protected-header label:
+///
+/// * `x5chain` (RFC 9360, label `33`) — an ordered chain of DER-encoded
+///   X.509 certificates, end-entity first. [`data`](Self::data) is the
+///   CBOR array carrying that chain, re-encoded from the parsed
+///   representation.
+/// * `rekor-inclusion` (private-use label `-65537`) — a Sigstore Rekor
+///   inclusion-proof envelope. [`data`](Self::data) is the CBOR
+///   encoding of the value that appeared in the header.
+/// * `tpm-attestation` (private-use label `-65538`) — a TPM quote /
+///   attestation blob. [`data`](Self::data) is the CBOR encoding of the
+///   value that appeared in the header.
+///
+/// Any other numeric protected-header label — that is, one that isn't
+/// consumed by coset as a generic COSE header and isn't in the reserved
+/// FC-0006 set (`fc.signer`, `fc.issued-at`, `alg`, `kid`, `33`, `-65537`,
+/// `-65538`) — is surfaced with [`kind`](Self::kind) set to
+/// `cose-header-<N>`, where `N` is the label's signed-integer value. This
+/// gives forward-compatibility for signers that stamp future evidence
+/// classes before FC-0006 registers them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceEntry {
+    /// Short slug identifying the evidence class. See the type-level
+    /// documentation for the exact set of recognised values.
+    pub kind: String,
+    /// CBOR-encoded evidence payload. The exact wire semantics are
+    /// documented per-kind on the type-level comment.
+    pub data: Vec<u8>,
 }
 
 /// COSE algorithms accepted by FC-0006 at revision 0.1.
@@ -624,20 +686,44 @@ fn parse_entry(sig: coset::CoseSignature) -> Result<SignatureEntry, SignatureErr
     };
 
     // Custom labels ride under `Header::rest` — coset only surfaces the
-    // integer-labelled Generic_Headers by name. FC-0006's `fc.signer`
-    // and `fc.issued-at` are text labels, so look them up by matching
-    // on `Label::Text`.
+    // integer-labelled Generic_Headers (alg, crit, content-type, kid,
+    // iv, partial-iv, counter-signature) by name. That means:
+    //
+    // * `fc.signer` and `fc.issued-at` — both text labels — live here,
+    // * `x5chain` (33), Rekor (-65537), TPM (-65538), and every
+    //   as-yet-unregistered numeric header live here too, and
+    // * anything else with a text label is currently silently ignored.
+    //
+    // Walking `rest` once suffices because we need the same iteration
+    // for both identity fields and evidence extensions.
     let mut signer: Option<Principal> = None;
     let mut issued_at: Option<i64> = None;
+    let mut evidence: Vec<EvidenceEntry> = Vec::new();
     for (label, value) in header.rest.iter() {
-        let text = match label {
-            Label::Text(t) => t.as_str(),
-            Label::Int(_) => continue,
-        };
-        if text == SIGNER_LABEL {
-            signer = Some(parse_principal(value)?);
-        } else if text == ISSUED_AT_LABEL {
-            issued_at = Some(parse_issued_at(value)?);
+        match label {
+            Label::Text(t) => {
+                let text = t.as_str();
+                if text == SIGNER_LABEL {
+                    signer = Some(parse_principal(value)?);
+                } else if text == ISSUED_AT_LABEL {
+                    issued_at = Some(parse_issued_at(value)?);
+                }
+                // Unknown text labels are ignored — FC-0006 does not
+                // define a forward-compat bucket for them and the
+                // guest surface is numeric-labelled.
+            }
+            Label::Int(n) => {
+                let kind = match *n {
+                    HEADER_LABEL_X5CHAIN => EVIDENCE_KIND_X5CHAIN.to_string(),
+                    HEADER_LABEL_REKOR => EVIDENCE_KIND_REKOR.to_string(),
+                    HEADER_LABEL_TPM => EVIDENCE_KIND_TPM.to_string(),
+                    other => format!("cose-header-{other}"),
+                };
+                evidence.push(EvidenceEntry {
+                    kind,
+                    data: encode_evidence_value(value),
+                });
+            }
         }
     }
     let signer = signer.ok_or(SignatureError::MissingRequiredHeader("fc.signer"))?;
@@ -654,7 +740,25 @@ fn parse_entry(sig: coset::CoseSignature) -> Result<SignatureEntry, SignatureErr
         issued_at,
         signature,
         protected_header_bytes,
+        evidence,
     })
+}
+
+/// Re-encode a `ciborium::Value` we pulled out of `Header::rest` back
+/// into CBOR bytes. Used to surface both the recognised evidence
+/// classes (`x5chain`, `rekor-inclusion`, `tpm-attestation`) and the
+/// forward-compat `cose-header-N` bucket through
+/// [`EvidenceEntry::data`].
+///
+/// Every value that reaches us here came from a successful ciborium
+/// decode of the protected-header bstr, so re-serialising it succeeds
+/// unless the in-memory writer runs out of memory — that is not a
+/// recoverable condition at this layer, so we panic rather than
+/// propagate.
+fn encode_evidence_value(value: &Value) -> Vec<u8> {
+    let mut out = Vec::new();
+    ciborium::ser::into_writer(value, &mut out).expect("evidence value serialisation");
+    out
 }
 
 fn map_algorithm(alg: &CoseAlg) -> Result<Algorithm, SignatureError> {
@@ -948,6 +1052,15 @@ mod tests {
         assert_eq!(entry.issued_at, Some(1_700_000_000));
         assert_eq!(entry.signature, vec![0x11, 0x22, 0x33]);
         assert!(!entry.protected_header_bytes.is_empty());
+        // Regression guard: a signature carrying no evidence-extension
+        // headers must surface as an empty `evidence` list — never
+        // `None`, never spuriously populated by the identity fields we
+        // walk in the same loop.
+        assert!(
+            entry.evidence.is_empty(),
+            "expected no evidence entries, got {:?}",
+            entry.evidence
+        );
         assert_eq!(table.payload, b"canonical manifest".to_vec());
     }
 
@@ -1695,5 +1808,242 @@ mod tests {
             assert!(!rsa.matches_algorithm(Algorithm::ES256));
             assert!(!rsa.matches_algorithm(Algorithm::ES384));
         }
+    }
+
+    // ------------------------------------------------------------------
+    // FC-0006 evidence-extension parsing.
+    //
+    // We build the COSE_Signature protected header directly via
+    // `HeaderBuilder::value` because `coset` already accepts arbitrary
+    // integer labels through that entry point, and it walks through the
+    // exact same `Header::rest` slot the wire decoder populates on
+    // parse — so there's no reason to hand-patch the CBOR after
+    // signing. Signing itself is exercised by the roundtrip tests
+    // above; here we only need to prove that the parser surfaces the
+    // ancillary evidence, not that we can also compute a valid
+    // signature over it.
+    // ------------------------------------------------------------------
+
+    /// Concrete DER-cert stand-in bytes. The parser is deliberately
+    /// opaque about certificate contents — it only re-serialises the
+    /// CBOR array — so a two-element bstr array with recognisable
+    /// contents is enough to prove round-tripping.
+    const X5CHAIN_LEAF_DER: &[u8] = b"\x30\x82leaf-cert-der-placeholder";
+    const X5CHAIN_ROOT_DER: &[u8] = b"\x30\x82root-cert-der-placeholder";
+
+    fn x5chain_value() -> Value {
+        Value::Array(vec![
+            Value::Bytes(X5CHAIN_LEAF_DER.to_vec()),
+            Value::Bytes(X5CHAIN_ROOT_DER.to_vec()),
+        ])
+    }
+
+    /// A stand-in Rekor inclusion-proof envelope — opaque CBOR bytes
+    /// per FC-0006. The parser must preserve them byte-for-byte after
+    /// re-serialisation, so we pick a nested map that has enough shape
+    /// to catch a wrong-type extraction.
+    fn rekor_value() -> Value {
+        Value::Map(vec![
+            (
+                Value::Text("logIndex".to_string()),
+                Value::Integer(42_i64.into()),
+            ),
+            (
+                Value::Text("rootHash".to_string()),
+                Value::Bytes(vec![0xAAu8; 32]),
+            ),
+        ])
+    }
+
+    /// A stand-in TPM quote blob. Opaque bytes per FC-0006.
+    fn tpm_value() -> Value {
+        Value::Bytes(b"tpm-quote-blob-placeholder".to_vec())
+    }
+
+    fn build_signature_with_extras(
+        alg: Option<iana::Algorithm>,
+        signer: Option<Value>,
+        extras: Vec<(Label, Value)>,
+    ) -> coset::CoseSignature {
+        let mut hb = HeaderBuilder::new();
+        if let Some(a) = alg {
+            hb = hb.algorithm(a);
+        }
+        if let Some(s) = signer {
+            hb = hb.text_value(SIGNER_LABEL.to_string(), s);
+        }
+        for (label, value) in extras {
+            hb = match label {
+                Label::Int(n) => hb.value(n, value),
+                Label::Text(t) => hb.text_value(t, value),
+            };
+        }
+        CoseSignatureBuilder::new()
+            .protected(hb.build())
+            .signature(vec![0x11, 0x22, 0x33])
+            .build()
+    }
+
+    #[test]
+    fn evidence_x5chain_roundtrip() {
+        let sig = build_signature_with_extras(
+            Some(iana::Algorithm::EdDSA),
+            Some(signer_value("did:web", "auth.example.com")),
+            vec![(Label::Int(HEADER_LABEL_X5CHAIN), x5chain_value())],
+        );
+        let bytes = build_cose_sign_bytes(vec![sig]);
+        let table = SignatureTable::parse(&bytes).expect("parse");
+
+        let entry = &table.entries[0];
+        assert_eq!(entry.evidence.len(), 1);
+        assert_eq!(entry.evidence[0].kind, EVIDENCE_KIND_X5CHAIN);
+        // Data must be a CBOR-encoded array carrying the exact two DER
+        // certs we planted, in order.
+        let decoded: Value =
+            ciborium::de::from_reader(entry.evidence[0].data.as_slice()).expect("decode x5chain");
+        assert_eq!(decoded, x5chain_value());
+    }
+
+    #[test]
+    fn evidence_rekor_roundtrip() {
+        let sig = build_signature_with_extras(
+            Some(iana::Algorithm::EdDSA),
+            Some(signer_value("did:web", "auth.example.com")),
+            vec![(Label::Int(HEADER_LABEL_REKOR), rekor_value())],
+        );
+        let bytes = build_cose_sign_bytes(vec![sig]);
+        let table = SignatureTable::parse(&bytes).expect("parse");
+
+        let entry = &table.entries[0];
+        assert_eq!(entry.evidence.len(), 1);
+        assert_eq!(entry.evidence[0].kind, EVIDENCE_KIND_REKOR);
+        let decoded: Value =
+            ciborium::de::from_reader(entry.evidence[0].data.as_slice()).expect("decode rekor");
+        assert_eq!(decoded, rekor_value());
+    }
+
+    #[test]
+    fn evidence_tpm_roundtrip() {
+        let sig = build_signature_with_extras(
+            Some(iana::Algorithm::EdDSA),
+            Some(signer_value("did:web", "auth.example.com")),
+            vec![(Label::Int(HEADER_LABEL_TPM), tpm_value())],
+        );
+        let bytes = build_cose_sign_bytes(vec![sig]);
+        let table = SignatureTable::parse(&bytes).expect("parse");
+
+        let entry = &table.entries[0];
+        assert_eq!(entry.evidence.len(), 1);
+        assert_eq!(entry.evidence[0].kind, EVIDENCE_KIND_TPM);
+        let decoded: Value =
+            ciborium::de::from_reader(entry.evidence[0].data.as_slice()).expect("decode tpm");
+        assert_eq!(decoded, tpm_value());
+    }
+
+    #[test]
+    fn evidence_all_three_preserved_in_order() {
+        // All three recognised evidence classes on one signature. The
+        // parser must preserve on-wire order so callers can expose an
+        // evidence-id derived from position.
+        let sig = build_signature_with_extras(
+            Some(iana::Algorithm::EdDSA),
+            Some(signer_value("did:web", "auth.example.com")),
+            vec![
+                (Label::Int(HEADER_LABEL_X5CHAIN), x5chain_value()),
+                (Label::Int(HEADER_LABEL_REKOR), rekor_value()),
+                (Label::Int(HEADER_LABEL_TPM), tpm_value()),
+            ],
+        );
+        let bytes = build_cose_sign_bytes(vec![sig]);
+        let table = SignatureTable::parse(&bytes).expect("parse");
+
+        let entry = &table.entries[0];
+        assert_eq!(entry.evidence.len(), 3);
+        assert_eq!(entry.evidence[0].kind, EVIDENCE_KIND_X5CHAIN);
+        assert_eq!(entry.evidence[1].kind, EVIDENCE_KIND_REKOR);
+        assert_eq!(entry.evidence[2].kind, EVIDENCE_KIND_TPM);
+    }
+
+    #[test]
+    fn evidence_unknown_int_label_bucketed() {
+        // A signer stamps a numeric header we don't recognise (say,
+        // some future SLSA-attestation label). We must not drop it;
+        // instead it surfaces under `cose-header-<N>` with its CBOR
+        // bytes intact so callers can pass it through unchanged.
+        let unknown_positive = 9_999_i64;
+        let unknown_negative = -12_345_i64;
+        let extra_value = Value::Bytes(b"future-slsa-attestation-blob".to_vec());
+        let extra_map = Value::Map(vec![(
+            Value::Text("kind".to_string()),
+            Value::Text("future".to_string()),
+        )]);
+
+        let sig = build_signature_with_extras(
+            Some(iana::Algorithm::EdDSA),
+            Some(signer_value("did:web", "auth.example.com")),
+            vec![
+                (Label::Int(unknown_positive), extra_value.clone()),
+                (Label::Int(unknown_negative), extra_map.clone()),
+            ],
+        );
+        let bytes = build_cose_sign_bytes(vec![sig]);
+        let table = SignatureTable::parse(&bytes).expect("parse");
+
+        let entry = &table.entries[0];
+        assert_eq!(entry.evidence.len(), 2);
+        assert_eq!(
+            entry.evidence[0].kind,
+            format!("cose-header-{unknown_positive}")
+        );
+        assert_eq!(
+            entry.evidence[1].kind,
+            format!("cose-header-{unknown_negative}")
+        );
+        let decoded_first: Value = ciborium::de::from_reader(entry.evidence[0].data.as_slice())
+            .expect("decode unknown positive");
+        assert_eq!(decoded_first, extra_value);
+        let decoded_second: Value = ciborium::de::from_reader(entry.evidence[1].data.as_slice())
+            .expect("decode unknown negative");
+        assert_eq!(decoded_second, extra_map);
+    }
+
+    #[test]
+    fn evidence_ed25519_signature_still_verifies_with_extras() {
+        // Regression guard tying the two halves of this crate together:
+        // an evidence-carrying signature signed for real must still
+        // verify. If evidence extraction ever mutated the protected
+        // header bytes we'd lose the `Sig_structure` binding and this
+        // would fail before we ever looked at `evidence`.
+        let signing_key = ed25519_signing_key(ED25519_SEED_A);
+        let aad = fc_artifact::external_aad(fc_artifact::ENVELOPE_VERSION_1);
+        let sig = CoseSignatureBuilder::new()
+            .protected(
+                HeaderBuilder::new()
+                    .algorithm(iana::Algorithm::EdDSA)
+                    .text_value(
+                        SIGNER_LABEL.to_string(),
+                        signer_value("did:web", "auth.example.com"),
+                    )
+                    .value(HEADER_LABEL_X5CHAIN, x5chain_value())
+                    .value(HEADER_LABEL_REKOR, rekor_value())
+                    .build(),
+            )
+            .build();
+        let bytes = CoseSignBuilder::new()
+            .payload(b"canonical manifest".to_vec())
+            .add_created_signature(sig, &aad, |tbs| signing_key.sign(tbs).to_bytes().to_vec())
+            .build()
+            .to_tagged_vec()
+            .expect("to_tagged_vec");
+        let table = SignatureTable::parse(&bytes).expect("parse");
+
+        assert_eq!(table.entries[0].evidence.len(), 2);
+        assert_eq!(table.entries[0].evidence[0].kind, EVIDENCE_KIND_X5CHAIN);
+        assert_eq!(table.entries[0].evidence[1].kind, EVIDENCE_KIND_REKOR);
+
+        let public = PublicKey::Ed25519(signing_key.verifying_key().to_bytes());
+        table
+            .verify(&table.entries[0], &aad, &public)
+            .expect("evidence-carrying signature must still verify");
     }
 }

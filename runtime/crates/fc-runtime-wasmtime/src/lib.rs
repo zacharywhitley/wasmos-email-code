@@ -180,6 +180,14 @@ mod generated {
 use generated::fortunecookie::authorization::grants as wit_grants;
 use generated::fortunecookie::core::{context as wit_context, types as wit_types};
 use generated::fortunecookie::evidence::signatures as wit_signatures;
+// `fortunecookie:types@0.1.0` is the shared FC-0004 vocabulary
+// (`component-id`, `posix-time`, `severity`, `explanation-detail`,
+// `explanation`). `fortunecookie:core/types` `use`-imports the same
+// symbols and downstream `wit/core/` files continue to reference them
+// through `wit_types`; the alias here exists so the trivial
+// bindgen-required marker `impl` further down can name the new
+// generated Host trait.
+use generated::fortunecookie::types::types as wit_shared_types;
 use generated::Verifier;
 
 /// Host-owned state for a single `fortunecookie:core/context.ctx`
@@ -282,6 +290,13 @@ impl wasmtime_wasi::WasiView for WasmtimeHost {
 // ---------------------------------------------------------------------------
 
 impl wit_types::Host for WasmtimeHost {}
+
+// Bindgen requires a marker `Host` impl for every interface the
+// generated tree touches, even when the interface only exports type
+// aliases (no functions). The shared FC-0004 vocabulary now lives in
+// `fortunecookie:types@0.1.0`; this empty impl satisfies the bindgen
+// bound the same way `wit_types::Host` does above.
+impl wit_shared_types::Host for WasmtimeHost {}
 
 impl wit_context::Host for WasmtimeHost {}
 

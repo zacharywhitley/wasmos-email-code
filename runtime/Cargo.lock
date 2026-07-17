@@ -1005,6 +1005,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-broker-registry"
+version = "0.1.0"
+dependencies = [
+ "fc-broker",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "fc-cli"
 version = "0.1.0"
 dependencies = [

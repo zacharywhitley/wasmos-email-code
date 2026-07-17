@@ -10,20 +10,20 @@ package fortunecookie:core@0.1.0;
 /// `wasm-tools component wit wit/core/` once the WASI dependency
 /// symlinks are materialised via `make wit-deps` (see
 /// `wit/deps.toml`) and the FortuneCookie sibling packages
-/// (`fortunecookie:evidence`, `fortunecookie:authorization`) are
-/// resolvable under `wit/core/deps/` (see the `wit-deps-link`
-/// Makefile target).
+/// (`fortunecookie:types`, `fortunecookie:evidence`,
+/// `fortunecookie:authorization`) are resolvable under
+/// `wit/core/deps/` (see the `wit-deps-link` Makefile target).
 ///
-/// The FortuneCookie sibling packages imported here — evidence and
-/// authorization — deliberately decline `use fortunecookie:core/types`
-/// (see the leading comments on their interfaces). Inlining the shared
-/// vocabulary (`component-id`, `posix-time`, `explanation`,
-/// `explanation-detail`, `severity`) locally in each package breaks
-/// what would otherwise be a `fortunecookie:core` self-cycle. When the
-/// shared vocabulary is factored out into a dedicated
-/// `fortunecookie:types` package, this comment (and the sibling
-/// packages' inlined types) may be reworked to `use` that package
-/// directly.
+/// The shared FC-0004 vocabulary (`component-id`, `posix-time`,
+/// `severity`, `explanation-detail`, `explanation`) lives in the
+/// dedicated `fortunecookie:types@0.1.0` sibling package. Every
+/// FortuneCookie sibling package — including this one, plus
+/// `fortunecookie:authorization`, `fortunecookie:broker`,
+/// `fortunecookie:revocation` — imports it from there. That factoring
+/// breaks what would otherwise be a `fortunecookie:core` self-cycle:
+/// this world imports the sibling `fortunecookie:authorization/grants`
+/// interface, which itself needs `component-id` / `posix-time`, so the
+/// shared vocabulary cannot live in `fortunecookie:core`.
 ///
 /// Normative reference: FC-0004 § World.
 world verifier {
@@ -32,9 +32,9 @@ world verifier {
     import context;
 
     // FortuneCookie sibling-package imports. Both interfaces sit in
-    // packages that inline the FC-0004 shared vocabulary rather than
-    // depending on `fortunecookie:core/types` — the cycle-breaking
-    // trick documented above.
+    // packages that pull the shared FC-0004 vocabulary from
+    // `fortunecookie:types@0.1.0` rather than from
+    // `fortunecookie:core/types`, keeping the dependency graph acyclic.
     import fortunecookie:evidence/signatures@0.1.0;
     import fortunecookie:authorization/grants@0.1.0;
 

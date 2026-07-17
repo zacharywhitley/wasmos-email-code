@@ -40,16 +40,25 @@ wit-deps-check: ## Verify WIT deps are up-to-date without modifying them
 # (wasi:clocks, wasi:random, and their wasi:io/poll transitive dep)
 # under `wit/core/deps/` as symlinks into the wit-deps output at
 # `wit/deps/`, plus the FortuneCookie sibling packages the verifier
-# world also imports (`fortunecookie:evidence`,
+# world also imports (`fortunecookie:types`, `fortunecookie:evidence`,
 # `fortunecookie:authorization`). This lets
 # `wasm-tools component wit wit/core/` and the `fc-runtime-wasmtime`
 # bindgen invocation resolve the widened world without dragging in the
 # WASI packages (`wasi:http`, `wasi:sockets`) that pin older versions
 # and would clash at resolve time.
-wit-deps-link: ## Materialise wit/core/deps/{clocks,random,io,evidence,authorization} symlinks
+#
+# `wit/authorization/deps/types` is also materialised so
+# `wasm-tools component wit wit/authorization/` parses standalone —
+# `fortunecookie:authorization/{grants,authorizer}` now `use` the
+# shared FC-0004 vocabulary from `fortunecookie:types@0.1.0` instead
+# of inlining it.
+wit-deps-link: ## Materialise wit/{core,authorization}/deps symlinks for the FC-0004 slice
 	@mkdir -p wit/core/deps
 	@ln -sfn ../../deps/clocks     wit/core/deps/clocks
 	@ln -sfn ../../deps/random     wit/core/deps/random
 	@ln -sfn ../../deps/io         wit/core/deps/io
+	@ln -sfn ../../types           wit/core/deps/types
 	@ln -sfn ../../evidence        wit/core/deps/evidence
 	@ln -sfn ../../authorization   wit/core/deps/authorization
+	@mkdir -p wit/authorization/deps
+	@ln -sfn ../../types           wit/authorization/deps/types

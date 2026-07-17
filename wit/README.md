@@ -29,9 +29,11 @@ existing WASI-targeting toolchains work out of the box.
 
 ```
 wit/
+  types/                    # package fortunecookie:types@0.1.0  (FC-0004 shared vocab)
+    types.wit               # component-id, posix-time, severity, explanation, explanation-detail
   core/                     # package fortunecookie:core@0.1.0  (FC-0004)
     world.wit               # the `verifier` world
-    types.wit               # shared types (attribute-value, decision, explanation, …)
+    types.wit               # local types (attribute-value, decision, …) + re-export of the shared vocab
     context.wit             # runtime-provided `ctx` resource
     verify.wit
     produce.wit
@@ -54,6 +56,15 @@ wit/
     http-broker.wit         # typed broker: WASI HTTP
     pkcs11-broker.wit       # typed broker: PKCS#11
 ```
+
+The `fortunecookie:types@0.1.0` sibling package exists so the FC-0004
+shared vocabulary (`component-id`, `posix-time`, `severity`,
+`explanation`, `explanation-detail`) can be imported by every other
+FortuneCookie package — including `fortunecookie:authorization`, whose
+`grants` interface is itself imported by the `fortunecookie:core`
+`verifier` world — without creating a `fortunecookie:core` self-cycle.
+`fortunecookie:core/types` re-exports the shared names via `use` so
+consumers already inside `wit/core/` keep working unchanged.
 
 The manifest and revocation packages carry the FC-0014 `/// @wire: bytes`
 convention on 32-byte SHA-256 identifier fields so the mapping produces

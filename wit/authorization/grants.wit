@@ -13,25 +13,13 @@ package fortunecookie:authorization@0.1.0;
 /// serve as the in-process shape observed by guests through
 /// `list`/`grant-for`.
 interface grants {
-    // Note: this interface deliberately does NOT `use fortunecookie:core/types`
-    // — that would create a `fortunecookie:core` package cycle, because the
-    // FC-0004 verifier world declared in `fortunecookie:core` imports this
-    // very interface. `component-id` and `posix-time` are inlined below to
-    // match the FC-0004 § Types shape byte-for-byte. When the shared
-    // FC-0004 vocabulary is factored out into a `fortunecookie:types`
-    // package that both `core` and this package can import without a cycle,
-    // a future revision may switch back to
-    // `use fortunecookie:core/types.{component-id, posix-time}` for
-    // consistency with the FC-0009 grant vocabulary. Mirrors the precedent
-    // set by `fortunecookie:broker/attenuation-broker`.
-
-    /// SHA-256 digest identifying a component or a cookie. Byte-identical
-    /// to `fortunecookie:core/types.component-id`.
-    type component-id = list<u8>;
-
-    /// Wall-clock time in unix seconds. Byte-identical to
-    /// `fortunecookie:core/types.posix-time`.
-    type posix-time = s64;
+    // The shared FC-0004 vocabulary (`component-id`, `posix-time`)
+    // lives in `fortunecookie:types@0.1.0`. Importing it from that
+    // sibling package rather than from `fortunecookie:core/types`
+    // keeps this file cycle-free: the FC-0004 verifier world declared
+    // in `fortunecookie:core` imports this interface, so
+    // `fortunecookie:core` cannot itself be a dependency here.
+    use fortunecookie:types/types@0.1.0.{component-id, posix-time};
 
     /// Canonical WIT identity of an interface. Renders as
     /// `namespace:package/interface@version` (e.g.

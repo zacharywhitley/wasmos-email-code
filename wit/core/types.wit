@@ -1,21 +1,37 @@
 package fortunecookie:core@0.1.0;
 
-/// Shared types used by every FortuneCookie component interface.
+/// FortuneCookie types local to this package plus a thin re-export of
+/// the shared FC-0004 vocabulary that now lives in
+/// `fortunecookie:types@0.1.0`.
+///
+/// The `component-id`, `posix-time`, `severity`, `explanation-detail`,
+/// and `explanation` symbols are re-exported from
+/// `fortunecookie:types/types@0.1.0` via `use` — downstream files
+/// under `wit/core/` that already say `use types.{...}` keep working
+/// unchanged, and sibling packages (`fortunecookie:authorization`,
+/// `fortunecookie:broker`, `fortunecookie:revocation`) can `use`
+/// either this interface or `fortunecookie:types/types` directly to
+/// reach the same shape.
 ///
 /// Normative reference: FC-0004 § Types.
 interface types {
+    // Re-export the shared FC-0004 vocabulary from
+    // `fortunecookie:types@0.1.0`. Downstream `use types.{...}`
+    // statements inside `wit/core/` continue to select these names
+    // through this interface without change.
+    use fortunecookie:types/types@0.1.0.{
+        component-id,
+        posix-time,
+        severity,
+        explanation-detail,
+        explanation,
+    };
+
     /// UTF-8 label attached to a component instance.
     type name = string;
 
     /// Attribute key. Reverse-DNS-namespaced by convention.
     type attribute-key = string;
-
-    /// SHA-256 digest identifying a component or a cookie.
-    type component-id = list<u8>;
-
-    /// Wall-clock time in unix seconds. Sourced only through the `clock`
-    /// capability (fortunecookie:capabilities/clock).
-    type posix-time = s64;
 
     /// Restricted value universe for attributes. Cross-language ABI
     /// stability outweighs open-ended richness here.
@@ -58,22 +74,5 @@ interface types {
         code:    string,
         message: string,
         params:  list<attribute>,
-    }
-
-    record explanation {
-        summary: string,
-        details: list<explanation-detail>,
-    }
-
-    record explanation-detail {
-        component: string,
-        severity:  severity,
-        message:   string,
-    }
-
-    enum severity {
-        info,
-        warning,
-        error,
     }
 }
