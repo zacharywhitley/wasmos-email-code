@@ -11,15 +11,26 @@
 //!
 //! # Scope
 //!
-//! The public WIT facade is deliberately narrow: three read-only
-//! operations (`read-file`, `stat`, `list`) on a
-//! `restricted-directory` resource, plus a host-facing `open-primary`
-//! function that hands the guest the directory the host provisioned
-//! for it. Full `wasi:filesystem/types` — `open-at`, `advise`, `sync`,
-//! `poll`, and the rest — is deliberately out of scope; that surface is
-//! large enough to be its own crate and its own RFC. Write / create /
-//! remove ship as a follow-on cut once the mutation semantics have
-//! settled.
+//! The public WIT facade is deliberately narrow: three read operations
+//! (`read-file`, `stat`, `list`) and three mutation operations
+//! (`write-file`, `create-file`, `remove`) on a `restricted-directory`
+//! resource, plus a host-facing `open-primary` function that hands the
+//! guest the directory the host provisioned for it, and a
+//! `grant-directory` function for guest-authored grants. Full
+//! `wasi:filesystem/types` — `open-at`, `advise`, `sync`, `poll`, and
+//! the rest — is deliberately out of scope; that surface is large enough
+//! to be its own crate and its own RFC.
+//!
+//! Mutation semantics:
+//!
+//! - `write-file` returns the number of bytes written and refuses
+//!   payloads that exceed the grant's optional `max-body-bytes` cap
+//!   before any bytes reach the filesystem.
+//! - `create-file` is non-truncating: it fails with `AlreadyExists`
+//!   (surfaced as `io(_)`) when the target file is already present.
+//! - `remove` is non-recursive: a non-empty directory returns
+//!   `directory-not-empty(_)`, so callers must enumerate and remove
+//!   children first.
 //!
 //! # Cross-crate positioning
 //!
@@ -61,7 +72,7 @@ use fc_broker::{
 };
 use fc_broker_fs::{
     FsBrokerError, RestrictedDirectory, CONSTRAINT_FOLLOW_SYMLINKS,
-    CONSTRAINT_MAX_OPEN_DESCRIPTORS, CONSTRAINT_ROOT,
+    CONSTRAINT_MAX_BODY_BYTES, CONSTRAINT_MAX_OPEN_DESCRIPTORS, CONSTRAINT_ROOT,
 };
 use thiserror::Error;
 use wasmtime::component::{HasData, Linker, Resource, ResourceTable};
@@ -353,6 +364,12 @@ fn fs_error_to_wit(err: FsBrokerError) -> wit_fs::FsError {
             wit_fs::FsError::SymlinkBlocked(path.to_string_lossy().into_owned())
         }
         FsBrokerError::DescriptorLimitReached(cap) => wit_fs::FsError::DescriptorLimitReached(cap),
+        FsBrokerError::BodyTooLarge { limit, actual } => {
+            wit_fs::FsError::BodyTooLarge(format!("{actual} > {limit}"))
+        }
+        FsBrokerError::DirectoryNotEmpty(path) => {
+            wit_fs::FsError::DirectoryNotEmpty(path.to_string_lossy().into_owned())
+        }
         FsBrokerError::Io(e) => wit_fs::FsError::Io(e.to_string()),
         // Materialise-time failures should not reach an I/O call — the
         // grant has already been checked. Surface them as `io(...)` so
@@ -384,7 +401,7 @@ fn fs_error_to_wit(err: FsBrokerError) -> wit_fs::FsError {
 /// tests can assert on it if desired, but callers MUST NOT treat it as
 /// evidence of a real cookie-authorized grant.
 fn effective_grant_from_wit(wit: wit_fs::EffectiveGrant) -> EffectiveGrant {
-    let mut constraints = Vec::with_capacity(3);
+    let mut constraints = Vec::with_capacity(4);
     constraints.push(Constraint::StringValue(CONSTRAINT_ROOT.into(), wit.root));
     constraints.push(Constraint::BooleanValue(
         CONSTRAINT_FOLLOW_SYMLINKS.into(),
@@ -394,6 +411,17 @@ fn effective_grant_from_wit(wit: wit_fs::EffectiveGrant) -> EffectiveGrant {
         constraints.push(Constraint::IntegerValue(
             CONSTRAINT_MAX_OPEN_DESCRIPTORS.into(),
             i64::from(cap),
+        ));
+    }
+    if let Some(cap) = wit.max_body_bytes {
+        // FC-0011 max-body-bytes is a u64 cap on the wire; the pure-Rust
+        // broker stores it as u64 internally but Constraint carries i64
+        // for compactness. Values above i64::MAX collapse to the max
+        // (which the broker will never exceed in practice for a real
+        // write payload).
+        constraints.push(Constraint::IntegerValue(
+            CONSTRAINT_MAX_BODY_BYTES.into(),
+            i64::try_from(cap).unwrap_or(i64::MAX),
         ));
     }
     EffectiveGrant {
@@ -538,7 +566,7 @@ impl wit_fs::HostRestrictedDirectory for &mut FilesystemBrokerHost {
         this: Resource<RestrictedDirectoryResource>,
         rel_path: String,
         bytes: Vec<u8>,
-    ) -> wasmtime::Result<Result<(), wit_fs::FsError>> {
+    ) -> wasmtime::Result<Result<u64, wit_fs::FsError>> {
         let dir = &self.table.get(&this)?.inner;
         Ok(dir
             .write_file(Path::new(&rel_path), &bytes)

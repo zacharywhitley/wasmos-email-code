@@ -571,8 +571,17 @@ impl wit_http::HostRestrictedOutgoingHandler for &mut HttpBrokerHost {
 }
 
 // ---------------------------------------------------------------------------
+// wasi:http variant — real wasi:http/types + outgoing-handler binding.
+// ---------------------------------------------------------------------------
+
+pub mod wasi_http;
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod wasi_http_tests;

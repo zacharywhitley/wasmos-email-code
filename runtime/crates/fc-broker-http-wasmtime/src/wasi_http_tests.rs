@@ -1,0 +1,581 @@
+//! Integration tests for the `fortunecookie:broker-http-wasi/wasi-http`
+//! interface.
+//!
+//! Every test guest here is a real WebAssembly Component authored at
+//! test time from a hand-written core WAT module + WIT world using the
+//! `wit-component` embed/encode pipeline — the same pipeline the
+//! non-wasi facade tests and `fc-broker-fs-wasmtime` use. No `build.rs`,
+//! no pre-built `.wasm` fixtures — everything runs from `str` literals
+//! compiled at test time.
+//!
+//! ## Return convention for the `run` export
+//!
+//! Every test guest exports `run: func() -> s32` with the following
+//! encoding, which matches the crate's non-wasi facade tests so an
+//! ABI-level regression in either surface shows up under the same
+//! variant discriminant order:
+//!
+//! | value | meaning                                       |
+//! |-------|-----------------------------------------------|
+//! | `0`   | Underlying WIT call returned `result::ok`     |
+//! | `1`   | `http-error::not-authorized`                  |
+//! | `2`   | `http-error::authority-blocked(_)`            |
+//! | `3`   | `http-error::method-blocked(_)`               |
+//! | `4`   | `http-error::path-blocked(_)`                 |
+//! | `5`   | `http-error::body-too-large`                  |
+//! | `6`   | `http-error::transport-error(_)`              |
+//!
+//! ## Outbound transport
+//!
+//! Every test installs a custom [`WasiHttpHooks`] whose `send_request`
+//! returns a synthetic ready-response (status 200, empty body). No test
+//! touches the network. Gate-failure tests never reach `send_request`
+//! because the four FC-0011 gates fire in the host's `handle`
+//! implementation before the outgoing-request is handed to
+//! wasmtime-wasi-http.
+
+use std::sync::{Arc, Mutex};
+
+use bytes::Bytes;
+use fc_broker::{
+    Constraint, EffectiveGrant, GrantProvenance, InterfaceId, SignerRef, COOKIE_ID_LEN,
+};
+use fc_broker_http::{
+    RestrictedOutgoingHandler, CONSTRAINT_AUTHORITIES, CONSTRAINT_MAX_BODY_BYTES,
+    CONSTRAINT_METHODS, CONSTRAINT_PATH_PREFIX, OUTGOING_HANDLER_RESOURCE, WASI_HTTP_TYPES,
+};
+use http_body_util::{BodyExt, Empty};
+use wasmtime::component::{Component, Linker};
+use wasmtime::{Engine, Store};
+use wasmtime_wasi_http::p2::body::HyperOutgoingBody;
+use wasmtime_wasi_http::p2::types::{
+    HostFutureIncomingResponse, IncomingResponse, OutgoingRequestConfig,
+};
+use wasmtime_wasi_http::p2::{HttpResult, WasiHttpHooks};
+
+use crate::wasi_http::{add_to_linker, BrokerHttpWasiGuest, WasiHttpBrokerHost};
+
+// -------------------------------------------------------------------------
+// Grant + host fixture helpers.
+// -------------------------------------------------------------------------
+
+fn parse_iface(canonical: &str) -> InterfaceId {
+    let (ns_pkg, iface_ver) = canonical.split_once('/').expect("canonical iface");
+    let (namespace, package) = ns_pkg.split_once(':').expect("ns:pkg");
+    let (interface, version) = iface_ver.split_once('@').expect("iface@version");
+    InterfaceId::new(namespace, package, interface, version)
+}
+
+fn provenance() -> GrantProvenance {
+    GrantProvenance {
+        cookie_id: [0x33; COOKIE_ID_LEN],
+        signers: vec![SignerRef::new("did:web", "test.example.com")],
+        delegation_chain: None,
+        issued_at: 1_800_000_000,
+    }
+}
+
+fn make_grant(
+    authorities: &[&str],
+    methods: &[&str],
+    path_prefix: Option<&str>,
+    max_body_bytes: Option<i64>,
+) -> EffectiveGrant {
+    let mut constraints = vec![
+        Constraint::ListStringValue(
+            CONSTRAINT_AUTHORITIES.into(),
+            authorities.iter().map(|s| (*s).to_string()).collect(),
+        ),
+        Constraint::ListStringValue(
+            CONSTRAINT_METHODS.into(),
+            methods.iter().map(|s| (*s).to_string()).collect(),
+        ),
+    ];
+    if let Some(prefix) = path_prefix {
+        constraints.push(Constraint::StringValue(
+            CONSTRAINT_PATH_PREFIX.into(),
+            prefix.into(),
+        ));
+    }
+    if let Some(cap) = max_body_bytes {
+        constraints.push(Constraint::IntegerValue(
+            CONSTRAINT_MAX_BODY_BYTES.into(),
+            cap,
+        ));
+    }
+    EffectiveGrant {
+        interface: parse_iface(WASI_HTTP_TYPES),
+        resource: Some(OUTGOING_HANDLER_RESOURCE.into()),
+        operations: vec!["send".into()],
+        constraints,
+        expires_at: None,
+        provenance: provenance(),
+    }
+}
+
+// -------------------------------------------------------------------------
+// Test-only WasiHttpHooks implementation.
+// -------------------------------------------------------------------------
+
+/// A [`WasiHttpHooks`] that returns a synthetic 200 response for every
+/// request. Records the requests it saw for optional assertions.
+#[derive(Default, Clone)]
+struct StubHooks {
+    seen: Arc<Mutex<Vec<hyper::Request<()>>>>,
+}
+
+impl WasiHttpHooks for StubHooks {
+    fn send_request(
+        &mut self,
+        request: hyper::Request<HyperOutgoingBody>,
+        _config: OutgoingRequestConfig,
+    ) -> HttpResult<HostFutureIncomingResponse> {
+        // Record the parts of the request the tests care about (method,
+        // URI, headers) — without the streaming body, which cannot be
+        // cloned. The tests assert on captured requests to verify the
+        // gate-passing path actually forwards to send_request with the
+        // guest's original fields intact.
+        let (parts, _body) = request.into_parts();
+        let recorded = hyper::Request::from_parts(parts, ());
+        self.seen.lock().unwrap().push(recorded);
+
+        // Build a synthetic 200 response with an empty body.
+        let empty_body: HyperOutgoingBody = Empty::<Bytes>::new()
+            .map_err(|_| unreachable!("Empty is Infallible"))
+            .boxed_unsync();
+        let response = hyper::Response::builder()
+            .status(200)
+            .body(empty_body)
+            .expect("build response");
+        let incoming = IncomingResponse {
+            resp: response,
+            worker: None,
+            between_bytes_timeout: std::time::Duration::from_secs(1),
+        };
+        Ok(HostFutureIncomingResponse::ready(Ok(Ok(incoming))))
+    }
+}
+
+// -------------------------------------------------------------------------
+// wit-component wrapper.
+// -------------------------------------------------------------------------
+
+/// Wrap a caller-supplied core WAT module into a component targeting
+/// the crate's real `broker-http-wasi-guest` world. Uses
+/// `wit-component`'s embed/encode pipeline so the resulting bytes are
+/// byte-equivalent to what a `wit-bindgen`-generated guest would
+/// produce.
+///
+/// We push the crate's own `wit/wasi` directory (containing both the
+/// wasi:http@0.2.12 deps and `broker-http-wasi.wit`) so the world we
+/// resolve is literally the world the host has bindgen'd against —
+/// there is no test-only mirror.
+fn wrap_guest_module(core_wat: &str) -> Vec<u8> {
+    let mut core_bytes = wat::parse_str(core_wat)
+        .unwrap_or_else(|e| panic!("core WAT parse failed:\n{core_wat}\n{e}"));
+
+    let mut resolve = wit_parser::Resolve::default();
+
+    let wit_wasi_dir =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("wit/wasi");
+    let (pkg, _) = resolve
+        .push_dir(&wit_wasi_dir)
+        .unwrap_or_else(|e| panic!("push wasi wit dir {wit_wasi_dir:?}: {e:?}"));
+    let world = resolve
+        .select_world(&[pkg], Some("broker-http-wasi-guest"))
+        .expect("select world");
+
+    wit_component::embed_component_metadata(
+        &mut core_bytes,
+        &resolve,
+        world,
+        wit_component::StringEncoding::UTF8,
+    )
+    .expect("embed metadata");
+
+    let mut encoder = wit_component::ComponentEncoder::default()
+        .validate(true)
+        .module(&core_bytes)
+        .expect("encoder module");
+    encoder.encode().expect("encode component")
+}
+
+// -------------------------------------------------------------------------
+// Test WAT builder.
+// -------------------------------------------------------------------------
+
+/// Fixed base address of the string payload area.
+const PAYLOAD_BASE: u32 = 256;
+
+/// Encode `bytes` as a WAT string literal (`\XX` per byte).
+fn wat_data_bytes(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 4);
+    for &b in bytes {
+        s.push_str(&format!("\\{:02x}", b));
+    }
+    s
+}
+
+/// Compact spec for a request the guest builds via
+/// `build-test-request`.
+struct GuestRequest<'a> {
+    method: &'a str,
+    authority: &'a str,
+    path: &'a str,
+    /// Explicit content-length header on the outgoing-request. The
+    /// body-size gate reads the value from this header on the wasi:http
+    /// path (see `wasi_http` module docstring).
+    content_length: Option<u64>,
+}
+
+/// A single string / body allocation placed at PAYLOAD_BASE + offset.
+struct Placement {
+    ptr: u32,
+    len: u32,
+}
+
+/// Everything the WAT template needs to build a `build-test-request`
+/// call plus the subsequent `handle`.
+struct GuestRequestPlacements {
+    payload_bytes: Vec<u8>,
+    method: Placement,
+    authority: Placement,
+    path: Placement,
+}
+
+fn place_request(req: &GuestRequest<'_>) -> GuestRequestPlacements {
+    let mut payload: Vec<u8> = Vec::new();
+
+    fn push(s: &[u8], payload: &mut Vec<u8>) -> Placement {
+        let ptr = PAYLOAD_BASE + payload.len() as u32;
+        payload.extend_from_slice(s);
+        Placement {
+            ptr,
+            len: s.len() as u32,
+        }
+    }
+
+    let method = push(req.method.as_bytes(), &mut payload);
+    let authority = push(req.authority.as_bytes(), &mut payload);
+    let path = push(req.path.as_bytes(), &mut payload);
+    GuestRequestPlacements {
+        payload_bytes: payload,
+        method,
+        authority,
+        path,
+    }
+}
+
+/// Build a guest that constructs a wasi:http/types.outgoing-request
+/// via `build-test-request`, calls `open-primary` for a handler, and
+/// then invokes `handle`. Encodes the outcome as the crate's
+/// module-level s32 discriminant.
+///
+/// Canonical ABI shapes exercised here:
+///  - `build-test-request(method-ptr, method-len, authority-ptr,
+///    authority-len, path-ptr, path-len, cl-disc, cl-value)`
+///    → i32 (outgoing-request handle).
+///  - `open-primary()` → i32 (handler handle).
+///  - `[method]restricted-outgoing-handler.handle(handler, request,
+///    ret-ptr)` → writes 16 bytes at ret-ptr.
+///
+/// Return layout at ret-ptr (byte offsets):
+///   [0]     outer discriminant (0 = Ok, 1 = Err)
+///   [4..8]  Ok payload = future-incoming-response handle
+///   [4]     Err inner discriminant (http-error variant)
+fn send_request_guest(req: &GuestRequest<'_>) -> Vec<u8> {
+    let p = place_request(req);
+    let payload_wat = wat_data_bytes(&p.payload_bytes);
+
+    // Content-length encoding: option<u64>.
+    //   None → (disc=0, value=0)
+    //   Some(v) → (disc=1, value=v)
+    // Under the canonical ABI on wasm32, u64 lowers to i64 (not two
+    // i32s), so the flat form of option<u64> is (i32 disc, i64 value).
+    let (cl_disc, cl_value) = match req.content_length {
+        None => (0u32, 0u64),
+        Some(v) => (1u32, v),
+    };
+
+    let module = format!(
+        r#"
+(module
+  ;; wasi:http/types resource-drop helpers so the guest can release
+  ;; the wasi:http resources it obtains and does not leak into the
+  ;; store's table.
+  (import "wasi:http/types@0.2.12" "[resource-drop]outgoing-request"
+    (func $req.drop (param i32)))
+  (import "wasi:http/types@0.2.12" "[resource-drop]future-incoming-response"
+    (func $future.drop (param i32)))
+
+  ;; Our crate's facade.
+  (import "fortunecookie:broker-http-wasi/wasi-http@0.1.0" "open-primary"
+    (func $open-primary (result i32)))
+  (import "fortunecookie:broker-http-wasi/wasi-http@0.1.0" "[resource-drop]restricted-outgoing-handler"
+    (func $handler.drop (param i32)))
+  ;; build-test-request(method_ptr, method_len,
+  ;;                    authority_ptr, authority_len,
+  ;;                    path_ptr, path_len,
+  ;;                    cl_disc, cl_value) -> i32
+  ;;
+  ;; option<u64> flat form on wasm32: (i32 disc, i64 value). Some(v)
+  ;; passes disc=1 and value=v; None passes disc=0 and value=0 (the
+  ;; value slot is ignored on the callee side).
+  (import "fortunecookie:broker-http-wasi/wasi-http@0.1.0" "build-test-request"
+    (func $build-request
+      (param i32 i32 i32 i32 i32 i32 i32 i64)
+      (result i32)))
+  ;; [method]restricted-outgoing-handler.handle(handler, request, ret_ptr)
+  (import "fortunecookie:broker-http-wasi/wasi-http@0.1.0"
+          "[method]restricted-outgoing-handler.handle"
+    (func $handler.handle (param i32 i32 i32)))
+
+  (memory (export "memory") 2)
+  (data (i32.const {payload_base}) "{payload_wat}")
+
+  (global $bump (mut i32) (i32.const 8192))
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    global.get $bump
+    local.set $ret
+    global.get $bump
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+
+  (func (export "run") (result i32)
+    (local $handler i32)
+    (local $req i32)
+    (local $future i32)
+    (local $result i32)
+
+    ;; Build the outgoing-request server-side.
+    i32.const {method_ptr}
+    i32.const {method_len}
+    i32.const {authority_ptr}
+    i32.const {authority_len}
+    i32.const {path_ptr}
+    i32.const {path_len}
+    i32.const {cl_disc}
+    i64.const {cl_value}
+    call $build-request
+    local.set $req
+
+    ;; Grab the primary handler.
+    call $open-primary
+    local.set $handler
+
+    ;; handle(handler, request) writes 16 bytes at ret_ptr = 128.
+    local.get $handler
+    local.get $req
+    i32.const 128
+    call $handler.handle
+
+    ;; disc at [128]. Ok -> 0 (drop the future); Err -> variant disc
+    ;; at [132] plus one.
+    (block $done (result i32)
+      (block $err
+        (br_if $err (i32.load8_u (i32.const 128)))
+        ;; Ok path: read the future handle at [128+4] and drop it so
+        ;; the resource table does not leak a HostFutureIncomingResponse.
+        i32.const 128
+        i32.load offset=4
+        local.tee $future
+        call $future.drop
+        i32.const 0
+        br $done)
+      ;; Err path: return the http-error variant disc + 1.
+      i32.const 132
+      i32.load8_u
+      i32.const 1
+      i32.add)
+    local.set $result
+
+    ;; Drop the handler handle. The request handle is consumed by
+    ;; handle() and does not need dropping — the gate-failure paths
+    ;; delete it from the table too.
+    local.get $handler
+    call $handler.drop
+
+    local.get $result)
+)
+"#,
+        payload_base = PAYLOAD_BASE,
+        payload_wat = payload_wat,
+        method_ptr = p.method.ptr,
+        method_len = p.method.len,
+        authority_ptr = p.authority.ptr,
+        authority_len = p.authority.len,
+        path_ptr = p.path.ptr,
+        path_len = p.path.len,
+        cl_disc = cl_disc,
+        cl_value = cl_value,
+    );
+    wrap_guest_module(&module)
+}
+
+// -------------------------------------------------------------------------
+// End-to-end driver.
+// -------------------------------------------------------------------------
+
+fn run_guest(bytes: &[u8], host: WasiHttpBrokerHost) -> i32 {
+    let engine = Engine::default();
+    let component = Component::new(&engine, bytes).expect("component parse");
+    let mut linker: Linker<WasiHttpBrokerHost> = Linker::new(&engine);
+    add_to_linker(&mut linker).expect("attach wasi-http");
+    let mut store = Store::new(&engine, host);
+    let broker = BrokerHttpWasiGuest::instantiate(&mut store, &component, &linker)
+        .expect("instantiate");
+    broker.call_run(&mut store).expect("call run")
+}
+
+fn insert_handler(host: &mut WasiHttpBrokerHost, grant: EffectiveGrant) {
+    let handler =
+        RestrictedOutgoingHandler::materialise(&grant, 0).expect("materialise");
+    let transport = crate::refuse_all_transport();
+    host.broker()
+        .insert(handler, grant, transport)
+        .expect("insert handler template");
+}
+
+fn host_with_grant(grant: EffectiveGrant) -> (WasiHttpBrokerHost, StubHooks) {
+    let hooks = StubHooks::default();
+    let mut host = WasiHttpBrokerHost::with_hooks(Box::new(hooks.clone()));
+    insert_handler(&mut host, grant);
+    (host, hooks)
+}
+
+// -------------------------------------------------------------------------
+// Tests
+// -------------------------------------------------------------------------
+
+#[test]
+fn guest_sends_authorised_request() {
+    // FC-0011: grant allows GET example.com:443/v1/*. The stubbed
+    // send_request records the forwarded request; the guest observes
+    // result::ok.
+    let grant = make_grant(&["example.com:443"], &["GET"], Some("/v1"), Some(1024));
+    let (host, hooks) = host_with_grant(grant);
+
+    let bytes = send_request_guest(&GuestRequest {
+        method: "GET",
+        authority: "example.com:443",
+        path: "/v1/status",
+        content_length: None,
+    });
+    let ret = run_guest(&bytes, host);
+    assert_eq!(ret, 0, "guest should observe result::ok");
+
+    let recorded = hooks.seen.lock().unwrap();
+    assert_eq!(recorded.len(), 1, "stub should observe exactly one request");
+    let req = &recorded[0];
+    assert_eq!(req.method(), hyper::Method::GET);
+    // wasi:http rebuilds the URI as https://<authority>/<path> before
+    // passing to send_request. Verify the path prefix survived.
+    assert!(
+        req.uri().to_string().contains("/v1/status"),
+        "recorded uri does not contain path: {}",
+        req.uri()
+    );
+}
+
+#[test]
+fn guest_authority_blocked() {
+    // Grant only lists example.com; guest targets evil.example.com.
+    let grant = make_grant(&["example.com:443"], &["GET"], None, None);
+    let (host, hooks) = host_with_grant(grant);
+
+    let bytes = send_request_guest(&GuestRequest {
+        method: "GET",
+        authority: "evil.example.com:443",
+        path: "/",
+        content_length: None,
+    });
+    let ret = run_guest(&bytes, host);
+    assert_eq!(ret, 2, "expected authority-blocked (variant disc 1)");
+    assert!(
+        hooks.seen.lock().unwrap().is_empty(),
+        "gate should block before send_request",
+    );
+}
+
+#[test]
+fn guest_method_blocked() {
+    // GET is allowed; guest sends POST.
+    let grant = make_grant(&["example.com:443"], &["GET"], None, None);
+    let (host, hooks) = host_with_grant(grant);
+
+    let bytes = send_request_guest(&GuestRequest {
+        method: "POST",
+        authority: "example.com:443",
+        path: "/",
+        content_length: None,
+    });
+    let ret = run_guest(&bytes, host);
+    assert_eq!(ret, 3, "expected method-blocked (variant disc 2)");
+    assert!(hooks.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn guest_path_blocked() {
+    // Only paths under /v1 are allowed.
+    let grant = make_grant(&["example.com:443"], &["GET"], Some("/v1"), None);
+    let (host, hooks) = host_with_grant(grant);
+
+    let bytes = send_request_guest(&GuestRequest {
+        method: "GET",
+        authority: "example.com:443",
+        path: "/v2/status",
+        content_length: None,
+    });
+    let ret = run_guest(&bytes, host);
+    assert_eq!(ret, 4, "expected path-blocked (variant disc 3)");
+    assert!(hooks.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn guest_body_too_large() {
+    // max-body-bytes = 4; guest declares content-length = 5.
+    let grant = make_grant(&["example.com:443"], &["POST"], None, Some(4));
+    let (host, hooks) = host_with_grant(grant);
+
+    let bytes = send_request_guest(&GuestRequest {
+        method: "POST",
+        authority: "example.com:443",
+        path: "/",
+        content_length: Some(5),
+    });
+    let ret = run_guest(&bytes, host);
+    assert_eq!(ret, 5, "expected body-too-large (variant disc 4)");
+    assert!(hooks.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn open_primary_before_insert_traps() {
+    // Guest calls open-primary against a host with zero templates. The
+    // host returns an error, wasmtime surfaces it as a trap, and
+    // call_run returns Err(_).
+    let bytes = send_request_guest(&GuestRequest {
+        method: "GET",
+        authority: "example.com:443",
+        path: "/",
+        content_length: None,
+    });
+    let host = WasiHttpBrokerHost::with_hooks(Box::new(StubHooks::default()));
+
+    let engine = Engine::default();
+    let component = Component::new(&engine, &bytes).expect("component parse");
+    let mut linker: Linker<WasiHttpBrokerHost> = Linker::new(&engine);
+    add_to_linker(&mut linker).expect("attach wasi-http");
+    let mut store = Store::new(&engine, host);
+    let broker = BrokerHttpWasiGuest::instantiate(&mut store, &component, &linker)
+        .expect("instantiate");
+    let err = broker.call_run(&mut store).expect_err("call must trap");
+    let debug = format!("{err:?}");
+    assert!(
+        debug.contains("open-primary") || debug.contains("provisioned"),
+        "trap chain should identify open-primary, got {debug}",
+    );
+}
+

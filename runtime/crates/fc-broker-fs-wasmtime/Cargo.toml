@@ -1,7 +1,7 @@
 [package]
 name        = "fc-broker-fs-wasmtime"
 version     = "0.1.0"
-description = "FortuneCookie wasmtime host binding for the filesystem broker — exposes fc_broker_fs::RestrictedDirectory to guests through the fortunecookie:broker-fs/fs WIT interface (read/stat/list). FC-0010, FC-0011."
+description = "FortuneCookie wasmtime host binding for the filesystem broker — exposes fc_broker_fs::RestrictedDirectory to guests through the fortunecookie:broker-fs/fs WIT interface (read/stat/list plus the write/create/remove mutation cut). FC-0010, FC-0011."
 edition.workspace      = true
 license.workspace      = true
 repository.workspace   = true
@@ -11,13 +11,16 @@ publish = false
 # fc-broker-fs-wasmtime is the wasmtime component-model wrapper for the
 # pure-Rust [`fc_broker_fs::RestrictedDirectory`]. It generates the host
 # side of the `fortunecookie:broker-fs/fs` WIT interface, threads a
-# [`wasmtime::component::ResourceTable`] through the store, and lets guest
-# components import a small facade (`read-file`, `stat`, `list`) rather
-# than the full `wasi:filesystem/types` surface.
+# [`wasmtime::component::ResourceTable`] through the store, and lets
+# guest components import a small facade (`read-file`, `stat`, `list`,
+# `write-file`, `create-file`, `remove`) rather than the full
+# `wasi:filesystem/types` surface.
 #
-# Scope for 0.1.0: read/stat/list. Write / create / remove ship as a
-# follow-on cut once the guest-facing API for authoring mutation is
-# settled.
+# Mutation surface (write-file / create-file / remove) is enforced by
+# the same operation-set + path-escape checks the read side uses, plus
+# an optional `max-body-bytes` cap on write payloads. Remove is
+# non-recursive by design; a non-empty directory returns
+# `fs-error::directory-not-empty(_)`.
 [dependencies]
 fc-broker    = { path = "../fc-broker" }
 fc-broker-fs = { path = "../fc-broker-fs" }

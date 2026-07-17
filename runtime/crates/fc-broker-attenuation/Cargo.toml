@@ -13,12 +13,13 @@ publish = false
 # fc-issuer (delegate cookie signing). No wasmtime dependency — the WIT
 # facade lives in the sibling `fc-broker-attenuation-wasmtime` crate.
 [dependencies]
-fc-artifact = { path = "../fc-artifact" }
-fc-manifest = { path = "../fc-manifest" }
-fc-signature = { path = "../fc-signature" }
-fc-issuer   = { path = "../fc-issuer" }
-fc-verify   = { path = "../fc-verify" }
-fc-broker   = { path = "../fc-broker" }
+fc-artifact    = { path = "../fc-artifact" }
+fc-manifest    = { path = "../fc-manifest" }
+fc-signature   = { path = "../fc-signature" }
+fc-issuer      = { path = "../fc-issuer" }
+fc-verify      = { path = "../fc-verify" }
+fc-broker      = { path = "../fc-broker" }
+fc-constraints = { path = "../fc-constraints" }
 thiserror.workspace = true
 
 [dev-dependencies]

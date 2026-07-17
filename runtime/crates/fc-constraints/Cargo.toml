@@ -1,0 +1,18 @@
+[package]
+name        = "fc-constraints"
+version     = "0.1.0"
+description = "FortuneCookie FC-0011 constraint-narrowing predicates — the shared, runtime-agnostic vocabulary every broker uses when it needs to prove a child grant narrows a parent grant."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# fc-constraints is a pure-Rust, wasmtime-free crate. It re-uses the
+# `Constraint` enum owned by `fc-broker` — the same variant shape the
+# rest of the workspace already speaks — and exposes the FC-0011
+# per-kind narrowing predicates plus a top-level dispatcher every broker
+# can call when it needs to prove monotone attenuation.
+[dependencies]
+fc-broker = { path = "../fc-broker" }
+thiserror.workspace = true

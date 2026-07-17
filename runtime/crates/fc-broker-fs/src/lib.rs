@@ -68,13 +68,26 @@ pub const WASI_FILESYSTEM_TYPES: &str = "wasi:filesystem/types@0.2.3";
 pub const DESCRIPTOR_RESOURCE: &str = "descriptor";
 
 /// Constraint key for the anchor directory (FC-0011).
-pub const CONSTRAINT_ROOT: &str = "root";
+///
+/// Re-exported from [`fc_constraints::ROOT_KEY`] — the shared crate is
+/// the single source of truth for the FC-0011 root key so brokers and
+/// attenuation logic never drift on the spelling.
+pub const CONSTRAINT_ROOT: &str = fc_constraints::ROOT_KEY;
 
 /// Constraint key for the follow-symlinks flag (FC-0011).
 pub const CONSTRAINT_FOLLOW_SYMLINKS: &str = "follow-symlinks";
 
 /// Constraint key for the descriptor cap (FC-0011).
 pub const CONSTRAINT_MAX_OPEN_DESCRIPTORS: &str = "max-open-descriptors";
+
+/// Constraint key for the maximum body size a single write may carry
+/// (FC-0011).
+///
+/// When the grant carries an integer value at this key, [`RestrictedDirectory::write_file`]
+/// refuses payloads whose length exceeds the cap with
+/// [`FsBrokerError::BodyTooLarge`] before touching the filesystem. The
+/// grant is expressed in bytes; guest / host wire types use `u64`.
+pub const CONSTRAINT_MAX_BODY_BYTES: &str = "max-body-bytes";
 
 // ---------------------------------------------------------------------------
 // FsOp + OpSet
@@ -232,6 +245,21 @@ pub enum FsBrokerError {
     /// operation.
     #[error("open descriptor limit reached: {0}")]
     DescriptorLimitReached(u32),
+    /// The `max-body-bytes` cap was exceeded by a write payload. Returned
+    /// by [`RestrictedDirectory::write_file`] before any bytes reach the
+    /// filesystem — the cap is a hard reject, not a truncation.
+    #[error("write body too large: {actual} bytes exceeds cap of {limit}")]
+    BodyTooLarge {
+        /// The configured `max-body-bytes` cap, in bytes.
+        limit: u64,
+        /// The rejected payload's length, in bytes.
+        actual: u64,
+    },
+    /// The caller asked to `remove` a directory that is not empty.
+    /// FC-0011 remove is non-recursive — the guest must enumerate and
+    /// remove each child before removing the parent.
+    #[error("directory not empty: {}", .0.display())]
+    DirectoryNotEmpty(PathBuf),
     /// The grant has expired at `now`.
     #[error("grant expired at {expires} (now {now})")]
     Expired {
@@ -329,6 +357,7 @@ pub struct RestrictedDirectory {
     allowed_ops: OpSet,
     follow_symlinks: bool,
     max_open_descriptors: Option<u32>,
+    max_body_bytes: Option<u64>,
     currently_open: Arc<AtomicU32>,
 }
 
@@ -382,6 +411,7 @@ impl RestrictedDirectory {
         let mut root: Option<PathBuf> = None;
         let mut follow_symlinks = false;
         let mut max_open_descriptors: Option<u32> = None;
+        let mut max_body_bytes: Option<u64> = None;
 
         for constraint in &grant.constraints {
             match constraint {
@@ -397,6 +427,13 @@ impl RestrictedDirectory {
                     // than wrapping to a huge u32.
                     let clamped = if *v < 0 { 0 } else { *v as u64 };
                     max_open_descriptors = Some(u32::try_from(clamped).unwrap_or(u32::MAX));
+                }
+                Constraint::IntegerValue(k, v) if k == CONSTRAINT_MAX_BODY_BYTES => {
+                    // Negative caps clamp to zero — the first write of any
+                    // non-empty payload will trip BodyTooLarge, which is
+                    // the sensible interpretation of "no bytes allowed".
+                    let clamped = if *v < 0 { 0 } else { *v as u64 };
+                    max_body_bytes = Some(clamped);
                 }
                 _ => {
                     // Unknown constraint keys are permissible per
@@ -420,6 +457,7 @@ impl RestrictedDirectory {
             allowed_ops,
             follow_symlinks,
             max_open_descriptors,
+            max_body_bytes,
             currently_open: Arc::new(AtomicU32::new(0)),
         })
     }
@@ -444,6 +482,11 @@ impl RestrictedDirectory {
         self.max_open_descriptors
     }
 
+    /// The `max-body-bytes` cap on individual write payloads, if any.
+    pub fn max_body_bytes(&self) -> Option<u64> {
+        self.max_body_bytes
+    }
+
     /// The current number of in-flight I/O operations (RAII-tracked
     /// via [`DescriptorGuard`]).
     pub fn currently_open(&self) -> u32 {
@@ -466,14 +509,26 @@ impl RestrictedDirectory {
     }
 
     /// Overwrite `rel_path` with `bytes` (creating the file if needed).
+    /// Returns the number of bytes written (equal to `bytes.len()`).
     ///
-    /// Requires the [`FsOp::Write`] operation.
-    pub fn write_file(&self, rel_path: &Path, bytes: &[u8]) -> Result<(), FsBrokerError> {
+    /// Requires the [`FsOp::Write`] operation. Fails with
+    /// [`FsBrokerError::BodyTooLarge`] before touching the filesystem when
+    /// the grant carries a `max-body-bytes` cap and `bytes.len()` exceeds
+    /// it — the cap is a hard reject, not a truncation, so callers can
+    /// distinguish "write refused for policy reasons" from "wrote all N
+    /// bytes".
+    pub fn write_file(&self, rel_path: &Path, bytes: &[u8]) -> Result<u64, FsBrokerError> {
         self.check_op(FsOp::Write)?;
+        let actual = bytes.len() as u64;
+        if let Some(limit) = self.max_body_bytes {
+            if actual > limit {
+                return Err(FsBrokerError::BodyTooLarge { limit, actual });
+            }
+        }
         let _guard = self.acquire_guard()?;
         let resolved = self.resolve_maybe_new(rel_path)?;
         std::fs::write(resolved, bytes)?;
-        Ok(())
+        Ok(actual)
     }
 
     /// Read the metadata of `rel_path`.
@@ -527,18 +582,29 @@ impl RestrictedDirectory {
 
     /// Remove the file (or empty directory) at `rel_path`.
     ///
-    /// Requires the [`FsOp::Remove`] operation.
+    /// Requires the [`FsOp::Remove`] operation. Removal is deliberately
+    /// non-recursive: a non-empty directory returns
+    /// [`FsBrokerError::DirectoryNotEmpty`] rather than a bare I/O error
+    /// so callers can distinguish policy from platform, and a guest that
+    /// wants to prune a subtree must enumerate the entries and remove
+    /// each child first.
     pub fn remove(&self, rel_path: &Path) -> Result<(), FsBrokerError> {
         self.check_op(FsOp::Remove)?;
         let _guard = self.acquire_guard()?;
         let resolved = self.resolve_existing(rel_path)?;
         let meta = std::fs::symlink_metadata(&resolved)?;
         if meta.is_dir() {
-            std::fs::remove_dir(resolved)?;
+            match std::fs::remove_dir(&resolved) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                    Err(FsBrokerError::DirectoryNotEmpty(rel_path.to_path_buf()))
+                }
+                Err(e) => Err(FsBrokerError::Io(e)),
+            }
         } else {
             std::fs::remove_file(resolved)?;
+            Ok(())
         }
-        Ok(())
     }
 
     // -------------------------------------------------------------------
@@ -1013,11 +1079,111 @@ mod tests {
         let grant = grant_for(dir.path(), &["write"], Some(false), None, None);
         let rd = RestrictedDirectory::materialise(&grant, 0).unwrap();
 
-        rd.write_file(Path::new("out.txt"), b"payload").unwrap();
+        let n = rd.write_file(Path::new("out.txt"), b"payload").unwrap();
+        assert_eq!(n, 7, "returned byte count must match payload length");
 
         let written =
             std::fs::read(std::fs::canonicalize(dir.path()).unwrap().join("out.txt")).unwrap();
         assert_eq!(written, b"payload");
+    }
+
+    #[test]
+    fn write_file_respects_max_body_bytes() {
+        // With max-body-bytes=4, a 5-byte payload must be rejected before
+        // any bytes reach the filesystem; the target file must NOT exist.
+        // A 3-byte payload under the cap succeeds.
+        let dir = make_dir();
+        let mut grant = grant_for(dir.path(), &["write"], Some(false), None, None);
+        grant.constraints.push(Constraint::IntegerValue(
+            CONSTRAINT_MAX_BODY_BYTES.into(),
+            4,
+        ));
+        let rd = RestrictedDirectory::materialise(&grant, 0).unwrap();
+        assert_eq!(rd.max_body_bytes(), Some(4));
+
+        let err = rd
+            .write_file(Path::new("big.bin"), &[0u8; 5])
+            .unwrap_err();
+        match err {
+            FsBrokerError::BodyTooLarge { limit, actual } => {
+                assert_eq!(limit, 4);
+                assert_eq!(actual, 5);
+            }
+            other => panic!("expected BodyTooLarge, got {other:?}"),
+        }
+        assert!(!std::fs::canonicalize(dir.path())
+            .unwrap()
+            .join("big.bin")
+            .exists());
+
+        // Payload equal to the cap is accepted.
+        let n = rd
+            .write_file(Path::new("ok.bin"), &[0u8; 4])
+            .expect("payload at cap must succeed");
+        assert_eq!(n, 4);
+    }
+
+    #[test]
+    fn remove_not_authorised() {
+        let dir = make_dir();
+        std::fs::write(dir.path().join("f.txt"), b"x").unwrap();
+        let grant = grant_for(dir.path(), &["read"], Some(false), None, None);
+        let rd = RestrictedDirectory::materialise(&grant, 0).unwrap();
+
+        let err = rd.remove(Path::new("f.txt")).unwrap_err();
+        assert!(matches!(err, FsBrokerError::NotAuthorised(FsOp::Remove)));
+        assert!(std::fs::canonicalize(dir.path())
+            .unwrap()
+            .join("f.txt")
+            .exists());
+    }
+
+    #[test]
+    fn remove_non_empty_directory_surfaces_directory_not_empty() {
+        // FC-0011 remove is non-recursive. A directory with children must
+        // yield DirectoryNotEmpty so callers can distinguish policy from
+        // platform errno.
+        let dir = make_dir();
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("child.txt"), b"x").unwrap();
+        let grant = grant_for(dir.path(), &["remove"], Some(false), None, None);
+        let rd = RestrictedDirectory::materialise(&grant, 0).unwrap();
+
+        let err = rd.remove(Path::new("sub")).unwrap_err();
+        match err {
+            FsBrokerError::DirectoryNotEmpty(p) => {
+                assert_eq!(p, PathBuf::from("sub"));
+            }
+            other => panic!("expected DirectoryNotEmpty, got {other:?}"),
+        }
+        // The directory and its child must still exist.
+        assert!(sub.join("child.txt").exists());
+    }
+
+    #[test]
+    fn remove_of_nonexistent_surfaces_io_error() {
+        let dir = make_dir();
+        let grant = grant_for(dir.path(), &["remove"], Some(false), None, None);
+        let rd = RestrictedDirectory::materialise(&grant, 0).unwrap();
+
+        let err = rd.remove(Path::new("does-not-exist")).unwrap_err();
+        match err {
+            FsBrokerError::Io(e) => {
+                assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+            }
+            other => panic!("expected Io(NotFound), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn create_file_not_authorised() {
+        let dir = make_dir();
+        let grant = grant_for(dir.path(), &["read"], Some(false), None, None);
+        let rd = RestrictedDirectory::materialise(&grant, 0).unwrap();
+
+        let err = rd.create_file(Path::new("new.txt")).unwrap_err();
+        assert!(matches!(err, FsBrokerError::NotAuthorised(FsOp::Create)));
     }
 
     #[test]

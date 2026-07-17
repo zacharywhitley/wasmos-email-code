@@ -178,6 +178,8 @@ world verifier {
     import types;
     import context;
     import wasi:random/random@0.2.3;
+    import fortunecookie:evidence/signatures@0.1.0;
+    import fortunecookie:authorization/grants@0.1.0;
     export verify;
 }
 
@@ -185,6 +187,64 @@ package wasi:random@0.2.3 {
     interface random {
         get-random-bytes: func(len: u64) -> list<u8>;
         get-random-u64: func() -> u64;
+    }
+}
+
+package fortunecookie:evidence@0.1.0 {
+    interface signatures {
+        record signature-id { index: u32 }
+        record signature-info {
+            signer:      string,
+            algorithm:   string,
+            kid:         option<list<u8>>,
+            issued-at:   option<s64>,
+        }
+        record evidence-entry { kind: string, data: list<u8> }
+        %list: func() -> list<signature-id>;
+        info: func(id: signature-id) -> signature-info;
+        get-signature: func(id: signature-id) -> list<u8>;
+        get-protected-header: func(id: signature-id) -> list<u8>;
+        get-signed-payload: func() -> list<u8>;
+        get-signed-digest: func(algorithm: string) -> list<u8>;
+        get-evidence: func(id: signature-id) -> list<evidence-entry>;
+        get-external-aad: func() -> list<u8>;
+    }
+}
+
+package fortunecookie:authorization@0.1.0 {
+    interface grants {
+        type component-id = list<u8>;
+        type posix-time = s64;
+        record interface-id {
+            namespace: string,
+            %package:   string,
+            %interface: string,
+            version:   string,
+        }
+        variant constraint {
+            string-value(tuple<string, string>),
+            bytes-value(tuple<string, list<u8>>),
+            integer-value(tuple<string, s64>),
+            boolean-value(tuple<string, bool>),
+            list-string-value(tuple<string, list<string>>),
+        }
+        record signer-ref { kind: string, value: string }
+        record grant-provenance {
+            cookie-id:        component-id,
+            signers:          list<signer-ref>,
+            delegation-chain: option<component-id>,
+            issued-at:        posix-time,
+        }
+        record effective-grant {
+            %interface:   interface-id,
+            %resource:    option<string>,
+            operations:  list<string>,
+            constraints: list<constraint>,
+            expires-at:  option<posix-time>,
+            provenance:  grant-provenance,
+        }
+        %list: func() -> list<effective-grant>;
+        grant-for: func(iface: interface-id) -> option<effective-grant>;
     }
 }
 "#;
@@ -920,4 +980,473 @@ fn empty_manifest_aggregates_to_abstain() {
     let executor = WasmtimeExecutor::new().expect("engine");
     let out = executor.execute(&ver).expect("execute");
     assert_eq!(out.decision, Decision::Abstain);
+}
+
+// -------------------------------------------------------------------------
+// fortunecookie:evidence/signatures — Stage 2 guest access to the
+// FC-0006 signature table. The test fixture always ships exactly one
+// StubSigner signature, so `list()` MUST return exactly one entry. A
+// guest that observes anything else Abstains, which is a hard failure
+// in the assertion below.
+// -------------------------------------------------------------------------
+
+/// Build a guest that calls `signatures.list()` and returns Allow iff
+/// the returned list length equals `expected_len`. The canonical ABI
+/// lifts `list<signature-id>` through the caller-supplied ret_ptr as
+/// an `(i32 ptr, i32 len)` pair; the guest reads `len` at ret_ptr+4.
+fn signatures_list_len_component(expected_len: u32) -> Vec<u8> {
+    let module_wat = format!(
+        r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (import "fortunecookie:evidence/signatures@0.1.0" "list"
+    (func $sig-list (param i32)))
+  (memory (export "memory") 1)
+  (global $bump (mut i32) (i32.const 512))
+  ;; cabi_realloc(old_ptr, old_size, align, new_size). Ignores
+  ;; old_ptr/old_size (bump allocator only), rounds bump up to `align`,
+  ;; then advances by new_size. The canonical ABI requires the returned
+  ;; pointer to satisfy `align`; wasmtime traps `realloc return: result
+  ;; not aligned` if we return an unaligned address.
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    ;; ret = (bump + align - 1) & ~(align - 1)
+    global.get $bump
+    local.get 2
+    i32.add
+    i32.const 1
+    i32.sub
+    local.get 2
+    i32.const 1
+    i32.sub
+    i32.const -1
+    i32.xor
+    i32.and
+    local.set $ret
+    ;; bump = ret + new_size
+    local.get $ret
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    ;; signatures.list(ret_ptr=128) → writes (ptr, len) at 128..136.
+    i32.const 128
+    call $sig-list
+    ;; discriminant = (len != expected) * 2
+    (i32.store8 (i32.const 64)
+      (i32.mul
+        (i32.ne (i32.load (i32.const 132)) (i32.const {expected_len}))
+        (i32.const 2)))
+    local.get 0
+    call $drop-ctx
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#
+    );
+    wrap_verify_module(&module_wat)
+}
+
+#[test]
+fn signatures_list_surfaces_admitted_entry() {
+    // StubSigner adds exactly one signature per envelope. A guest
+    // reading `signatures.list()` MUST therefore observe exactly one
+    // entry — anything else means the host impl is broken.
+    let allow_bytes = signatures_list_len_component(1);
+    let abstain_bytes = signatures_list_len_component(2);
+
+    let (a, _) = run_single(&allow_bytes, "sig-list-len-1");
+    let (b, _) = run_single(&abstain_bytes, "sig-list-len-2");
+    assert_eq!(a, Decision::Allow, "signature table must expose 1 entry");
+    assert_eq!(b, Decision::Abstain, "signature table is not size 2");
+}
+
+/// A guest that exercises every method on
+/// `fortunecookie:evidence/signatures` sequentially. Any host-side trap
+/// short-circuits the guest and the executor surfaces it as
+/// [`WasmtimeExecutorError::Trap`]. All calls succeeding → Allow.
+fn signatures_stress_all_methods_component() -> Vec<u8> {
+    // Layout of the return areas we use (linear memory zero-initialised
+    // on first read):
+    //   [128..136)   list-header  (ptr, len)  — signatures.list
+    //   [144.....)   signature-info out       — signatures.info
+    //                 (align 8 because issued-at is option<s64>)
+    //   [200..208)   list<u8>      out         — get-signature
+    //   [208..216)   list<u8>      out         — get-protected-header
+    //   [216..224)   list<u8>      out         — get-signed-payload
+    //   [224..232)   list<u8>      out         — get-signed-digest
+    //   [232..240)   list<..>      out         — get-evidence
+    //   [240..248)   list<u8>      out         — get-external-aad
+    //
+    // The literal string "sha-256" sits at offset 400.
+    let module_wat = r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (import "fortunecookie:evidence/signatures@0.1.0" "list"
+    (func $sig-list (param i32)))
+  (import "fortunecookie:evidence/signatures@0.1.0" "info"
+    (func $sig-info (param i32 i32)))
+  (import "fortunecookie:evidence/signatures@0.1.0" "get-signature"
+    (func $sig-get (param i32 i32)))
+  (import "fortunecookie:evidence/signatures@0.1.0" "get-protected-header"
+    (func $sig-hdr (param i32 i32)))
+  (import "fortunecookie:evidence/signatures@0.1.0" "get-signed-payload"
+    (func $sig-payload (param i32)))
+  (import "fortunecookie:evidence/signatures@0.1.0" "get-signed-digest"
+    (func $sig-digest (param i32 i32 i32)))
+  (import "fortunecookie:evidence/signatures@0.1.0" "get-evidence"
+    (func $sig-evidence (param i32 i32)))
+  (import "fortunecookie:evidence/signatures@0.1.0" "get-external-aad"
+    (func $sig-aad (param i32)))
+  (memory (export "memory") 2)
+  (data (i32.const 400) "sha-256")
+  (global $bump (mut i32) (i32.const 512))
+  ;; cabi_realloc(old_ptr, old_size, align, new_size). Ignores
+  ;; old_ptr/old_size (bump allocator only), rounds bump up to `align`,
+  ;; then advances by new_size. The canonical ABI requires the returned
+  ;; pointer to satisfy `align`; wasmtime traps `realloc return: result
+  ;; not aligned` if we return an unaligned address.
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    ;; ret = (bump + align - 1) & ~(align - 1)
+    global.get $bump
+    local.get 2
+    i32.add
+    i32.const 1
+    i32.sub
+    local.get 2
+    i32.const 1
+    i32.sub
+    i32.const -1
+    i32.xor
+    i32.and
+    local.set $ret
+    ;; bump = ret + new_size
+    local.get $ret
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    ;; 1. list() → (ptr, len) at 128
+    i32.const 128
+    call $sig-list
+    ;; 2. info(id=0) → sig-info at 144 (align 8 due to option<s64>)
+    i32.const 0
+    i32.const 144
+    call $sig-info
+    ;; 3. get-signature(0) → (ptr, len) at 200
+    i32.const 0
+    i32.const 200
+    call $sig-get
+    ;; 4. get-protected-header(0) → (ptr, len) at 208
+    i32.const 0
+    i32.const 208
+    call $sig-hdr
+    ;; 5. get-signed-payload() → (ptr, len) at 216
+    i32.const 216
+    call $sig-payload
+    ;; 6. get-signed-digest("sha-256") → (ptr, len) at 224
+    i32.const 400
+    i32.const 7
+    i32.const 224
+    call $sig-digest
+    ;; 7. get-evidence(0) → (ptr, len) at 232
+    i32.const 0
+    i32.const 232
+    call $sig-evidence
+    ;; 8. get-external-aad() → (ptr, len) at 240
+    i32.const 240
+    call $sig-aad
+    ;; Allow — every method returned without trapping.
+    (i32.store8 (i32.const 64) (i32.const 0))
+    local.get 0
+    call $drop-ctx
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#;
+    wrap_verify_module(module_wat)
+}
+
+#[test]
+fn signatures_every_method_returns_real_data() {
+    let bytes = signatures_stress_all_methods_component();
+    let decl = comp_decl(&bytes, "sig-stress", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(
+        out.decision,
+        Decision::Allow,
+        "every signatures method must return real data — a trap would surface as an executor Trap error",
+    );
+}
+
+// -------------------------------------------------------------------------
+// fortunecookie:authorization/grants — the guest observes the effective
+// grant set the executor's GrantProvider returned. Default provider is
+// EmptyGrantProvider (empty list); a StaticGrantProvider surfaces its
+// configured grants verbatim.
+// -------------------------------------------------------------------------
+
+/// Build a guest that calls `grants.list()` and returns Allow iff the
+/// returned list length equals `expected_len`. Same length-probe pattern
+/// as the signatures test above.
+fn grants_list_len_component(expected_len: u32) -> Vec<u8> {
+    let module_wat = format!(
+        r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (import "fortunecookie:authorization/grants@0.1.0" "list"
+    (func $grants-list (param i32)))
+  (memory (export "memory") 1)
+  (global $bump (mut i32) (i32.const 512))
+  ;; cabi_realloc(old_ptr, old_size, align, new_size). Ignores
+  ;; old_ptr/old_size (bump allocator only), rounds bump up to `align`,
+  ;; then advances by new_size. The canonical ABI requires the returned
+  ;; pointer to satisfy `align`; wasmtime traps `realloc return: result
+  ;; not aligned` if we return an unaligned address.
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    ;; ret = (bump + align - 1) & ~(align - 1)
+    global.get $bump
+    local.get 2
+    i32.add
+    i32.const 1
+    i32.sub
+    local.get 2
+    i32.const 1
+    i32.sub
+    i32.const -1
+    i32.xor
+    i32.and
+    local.set $ret
+    ;; bump = ret + new_size
+    local.get $ret
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    ;; grants.list(ret_ptr=128) → writes (ptr, len) at 128..136.
+    i32.const 128
+    call $grants-list
+    (i32.store8 (i32.const 64)
+      (i32.mul
+        (i32.ne (i32.load (i32.const 132)) (i32.const {expected_len}))
+        (i32.const 2)))
+    local.get 0
+    call $drop-ctx
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#
+    );
+    wrap_verify_module(&module_wat)
+}
+
+#[test]
+fn grants_list_default_provider_is_empty() {
+    // No provider configured → executor uses EmptyGrantProvider → the
+    // guest MUST observe an empty list.
+    let bytes = grants_list_len_component(0);
+    let decl = comp_decl(&bytes, "grants-empty", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(
+        out.decision,
+        Decision::Allow,
+        "default GrantProvider MUST surface an empty grant table (len=0)",
+    );
+}
+
+#[test]
+fn grants_list_reflects_configured_provider() {
+    use std::sync::Arc;
+
+    use fc_broker::{
+        Constraint, EffectiveGrant, GrantProvenance, InterfaceId, SignerRef, COOKIE_ID_LEN,
+    };
+    use fc_runtime::StaticGrantProvider;
+
+    let bytes = grants_list_len_component(2);
+    let decl = comp_decl(&bytes, "grants-two", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let provenance = GrantProvenance {
+        cookie_id: [0x22; COOKIE_ID_LEN],
+        signers: vec![SignerRef::new("did:web", "auth.example.com")],
+        delegation_chain: None,
+        issued_at: 1_800_000_000,
+    };
+    let grant_fs = EffectiveGrant {
+        interface: InterfaceId::new("wasi", "filesystem", "types", "0.2.3"),
+        resource: Some("/tmp".into()),
+        operations: vec!["read".into(), "stat".into()],
+        constraints: vec![Constraint::BooleanValue("fc.fs.read-only".into(), true)],
+        expires_at: Some(1_800_003_600),
+        provenance: provenance.clone(),
+    };
+    let grant_http = EffectiveGrant {
+        interface: InterfaceId::new("wasi", "http", "types", "0.2.3"),
+        resource: None,
+        operations: vec!["send".into()],
+        constraints: vec![],
+        expires_at: None,
+        provenance,
+    };
+    let provider = Arc::new(StaticGrantProvider::new(vec![grant_fs, grant_http]));
+
+    let executor = WasmtimeExecutor::new()
+        .expect("engine")
+        .with_grant_provider(provider);
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(
+        out.decision,
+        Decision::Allow,
+        "StaticGrantProvider with 2 grants MUST surface a len=2 list",
+    );
+}
+
+/// A guest that calls `grants.grant-for(iface)` for a specific
+/// interface and returns Allow iff the option discriminant is `some`.
+/// The 4 string params are laid out at 300..332 and passed as 8 flat
+/// i32s (per canonical ABI flattening for records that fit in
+/// MAX_FLAT_PARAMS = 16).
+fn grants_grant_for_component() -> Vec<u8> {
+    // 4 strings "wasi", "filesystem", "types", "0.2.3" laid out at
+    // successive offsets. Return area: option<effective-grant> — the
+    // discriminant is a single byte at ret_ptr+0.
+    let module_wat = r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (import "fortunecookie:authorization/grants@0.1.0" "grant-for"
+    (func $grant-for
+      (param i32 i32 i32 i32 i32 i32 i32 i32 i32)))
+  (memory (export "memory") 2)
+  (data (i32.const 300) "wasi")
+  (data (i32.const 310) "filesystem")
+  (data (i32.const 330) "types")
+  (data (i32.const 340) "0.2.3")
+  (global $bump (mut i32) (i32.const 512))
+  ;; cabi_realloc(old_ptr, old_size, align, new_size). Ignores
+  ;; old_ptr/old_size (bump allocator only), rounds bump up to `align`,
+  ;; then advances by new_size. The canonical ABI requires the returned
+  ;; pointer to satisfy `align`; wasmtime traps `realloc return: result
+  ;; not aligned` if we return an unaligned address.
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    ;; ret = (bump + align - 1) & ~(align - 1)
+    global.get $bump
+    local.get 2
+    i32.add
+    i32.const 1
+    i32.sub
+    local.get 2
+    i32.const 1
+    i32.sub
+    i32.const -1
+    i32.xor
+    i32.and
+    local.set $ret
+    ;; bump = ret + new_size
+    local.get $ret
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    ;; grant-for(interface-id) — 4 (ptr, len) pairs + ret_ptr=128.
+    i32.const 300  i32.const 4      ;; namespace   "wasi"
+    i32.const 310  i32.const 10     ;; package     "filesystem"
+    i32.const 330  i32.const 5      ;; interface   "types"
+    i32.const 340  i32.const 5      ;; version     "0.2.3"
+    i32.const 128
+    call $grant-for
+    ;; option<T> disc at [128] — 0=none, 1=some. Allow iff some.
+    (i32.store8 (i32.const 64)
+      (i32.mul
+        (i32.eqz (i32.load8_u (i32.const 128)))
+        (i32.const 2)))
+    local.get 0
+    call $drop-ctx
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#;
+    wrap_verify_module(module_wat)
+}
+
+#[test]
+fn grants_grant_for_finds_configured_interface() {
+    use std::sync::Arc;
+
+    use fc_broker::{
+        Constraint, EffectiveGrant, GrantProvenance, InterfaceId, SignerRef, COOKIE_ID_LEN,
+    };
+    use fc_runtime::StaticGrantProvider;
+
+    let bytes = grants_grant_for_component();
+    let decl = comp_decl(&bytes, "grant-for-hit", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let provenance = GrantProvenance {
+        cookie_id: [0x33; COOKIE_ID_LEN],
+        signers: vec![SignerRef::new("did:web", "auth.example.com")],
+        delegation_chain: None,
+        issued_at: 1_800_000_000,
+    };
+    let grant = EffectiveGrant {
+        interface: InterfaceId::new("wasi", "filesystem", "types", "0.2.3"),
+        resource: Some("/var/data".into()),
+        operations: vec!["read".into()],
+        constraints: vec![Constraint::BooleanValue("fc.fs.read-only".into(), true)],
+        expires_at: None,
+        provenance,
+    };
+    let provider = Arc::new(StaticGrantProvider::new(vec![grant]));
+
+    let executor = WasmtimeExecutor::new()
+        .expect("engine")
+        .with_grant_provider(provider);
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(
+        out.decision,
+        Decision::Allow,
+        "grant-for(wasi:filesystem/types@0.2.3) MUST return Some when the provider has it",
+    );
+}
+
+#[test]
+fn grants_grant_for_returns_none_without_provider() {
+    let bytes = grants_grant_for_component();
+    let decl = comp_decl(&bytes, "grant-for-miss", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(
+        out.decision,
+        Decision::Abstain,
+        "no provider → grant-for MUST return None",
+    );
 }

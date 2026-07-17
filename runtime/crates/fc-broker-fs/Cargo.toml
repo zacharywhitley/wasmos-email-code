@@ -19,7 +19,8 @@ publish = false
 # free of `wasmtime` lets host tests and CLI tooling exercise the
 # attenuation logic without a component runtime.
 [dependencies]
-fc-broker = { path = "../fc-broker" }
+fc-broker      = { path = "../fc-broker" }
+fc-constraints = { path = "../fc-constraints" }
 thiserror.workspace = true
 
 [dev-dependencies]

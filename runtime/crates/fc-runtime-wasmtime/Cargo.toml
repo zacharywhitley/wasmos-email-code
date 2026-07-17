@@ -9,14 +9,16 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-fc-artifact = { path = "../fc-artifact" }
-fc-audit    = { path = "../fc-audit" }
-fc-broker   = { path = "../fc-broker" }
-fc-context  = { path = "../fc-context" }
-fc-graph    = { path = "../fc-graph" }
-fc-manifest = { path = "../fc-manifest" }
-fc-runtime  = { path = "../fc-runtime" }
-fc-verify   = { path = "../fc-verify" }
+fc-artifact  = { path = "../fc-artifact" }
+fc-audit     = { path = "../fc-audit" }
+fc-broker    = { path = "../fc-broker" }
+fc-context   = { path = "../fc-context" }
+fc-graph     = { path = "../fc-graph" }
+fc-manifest  = { path = "../fc-manifest" }
+fc-runtime   = { path = "../fc-runtime" }
+fc-signature = { path = "../fc-signature" }
+fc-verify    = { path = "../fc-verify" }
+sha2.workspace        = true
 thiserror.workspace   = true
 wasmtime.workspace    = true
 wasmtime-wasi.workspace = true

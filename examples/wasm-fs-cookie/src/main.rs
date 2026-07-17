@@ -39,6 +39,13 @@
 //! 6. Repeat with a broken grant (only `stat`, no `read`). The guest's
 //!    `read-file` call now surfaces `fs-error::not-authorised`, and
 //!    the guest returns [`Decision::Deny`] with an empty reason.
+//! 7. Demonstrate the full mutation flow host-side via
+//!    [`RestrictedDirectory`] directly — a single grant with
+//!    ops=[read, stat, list, write, create, remove] creates a file,
+//!    writes bytes, reads them back, and unlinks it. Then a read-only
+//!    sibling grant on the same tempdir is asked to write; the broker
+//!    refuses with `FsBrokerError::NotAuthorised(FsOp::Write)` without
+//!    touching the filesystem.
 //!
 //! # Determinism
 //!
@@ -60,8 +67,8 @@ use fc_broker::{
     Constraint, EffectiveGrant, GrantProvenance, InterfaceId, SignerRef,
 };
 use fc_broker_fs::{
-    RestrictedDirectory, CONSTRAINT_FOLLOW_SYMLINKS, CONSTRAINT_ROOT, DESCRIPTOR_RESOURCE,
-    WASI_FILESYSTEM_TYPES,
+    FsBrokerError, FsOp, RestrictedDirectory, CONSTRAINT_FOLLOW_SYMLINKS, CONSTRAINT_ROOT,
+    DESCRIPTOR_RESOURCE, WASI_FILESYSTEM_TYPES,
 };
 use fc_broker_fs_wasmtime::{
     add_to_linker as add_fs_to_linker, FilesystemBrokerContext, FilesystemBrokerHost,
@@ -195,7 +202,12 @@ interface verify {
 "#;
 
 /// The `fortunecookie:broker-fs/fs` package — mirrors
-/// `runtime/crates/fc-broker-fs-wasmtime/wit/broker-fs.wit`.
+/// `runtime/crates/fc-broker-fs-wasmtime/wit/broker-fs.wit`. The fusion
+/// guest here only imports `open-primary` + `read-file`, but the
+/// interface declaration must line up with the host's — wasmtime
+/// checks fs-error variant cardinality when resolving the import, so
+/// missing variants surface as `expected variant of N cases, found M
+/// cases` at instantiation time.
 const BROKER_FS_WIT: &str = r#"
 package fortunecookie:broker-fs@0.1.0;
 
@@ -211,11 +223,16 @@ interface fs {
         symlink-blocked(string),
         descriptor-limit-reached(u32),
         io(string),
+        body-too-large(string),
+        directory-not-empty(string),
     }
     resource restricted-directory {
         read-file: func(rel-path: string) -> result<list<u8>, fs-error>;
         stat: func(rel-path: string) -> result<fs-metadata, fs-error>;
         %list: func(rel-path: string) -> result<list<string>, fs-error>;
+        write-file: func(rel-path: string, bytes: list<u8>) -> result<u64, fs-error>;
+        create-file: func(rel-path: string) -> result<_, fs-error>;
+        remove: func(rel-path: string) -> result<_, fs-error>;
     }
     open-primary: func() -> restricted-directory;
 }
@@ -913,5 +930,94 @@ fn main() {
     }
     println!();
 
-    println!("Both runs completed as expected — wasm-fs-cookie demo done.");
+    // ── 8. Host-side mutation flow ────────────────────────────────────
+    //
+    // Same tempdir root, but now the grant covers the full FC-0011
+    // operation set. The broker materialises a RestrictedDirectory
+    // that can create, write, read, list and remove. This is the
+    // "authoring" flow a guest can drive over `write-file`,
+    // `create-file`, `remove` once its manifest declares those
+    // operations — here we exercise the pure-Rust broker directly to
+    // keep the transcript focused on the semantics, not the WAT
+    // layout.
+    println!("## 8. Host-side mutation flow — read + write + create + remove");
+    let full_grant = make_grant(
+        &allowed,
+        &["read", "stat", "list", "write", "create", "remove"],
+        cookie_id,
+    );
+    let full_dir = RestrictedDirectory::materialise(&full_grant, NOW)
+        .expect("materialise directory for full grant");
+    println!("  grant ops     = {:?}", full_grant.operations);
+    println!("  grant root    = {}", full_dir.root().display());
+
+    let new_rel = Path::new("scratch.txt");
+    full_dir
+        .create_file(new_rel)
+        .expect("create_file with create op");
+    println!("  create_file   = ok ({})", new_rel.display());
+
+    let payload: &[u8] = b"authored-by-the-broker";
+    let written = full_dir
+        .write_file(new_rel, payload)
+        .expect("write_file with write op");
+    println!("  write_file    = ok, bytes-written = {written}");
+    assert_eq!(written as usize, payload.len());
+
+    let round_trip = full_dir.read_file(new_rel).expect("read_file");
+    println!(
+        "  read_file     = ok, {} bytes, prefix = {:?}",
+        round_trip.len(),
+        std::str::from_utf8(&round_trip[..round_trip.len().min(24)]).unwrap_or("<non-utf8>"),
+    );
+    assert_eq!(round_trip, payload);
+
+    full_dir.remove(new_rel).expect("remove with remove op");
+    println!("  remove        = ok, file no longer present on disk");
+    assert!(!allowed.join(new_rel).exists());
+    println!();
+
+    // ── 9. Read-only sibling grant refuses to write ───────────────────
+    //
+    // A grant carrying only `read` on the same root cannot be coerced
+    // into a mutation — `write_file` is refused up front with
+    // `FsBrokerError::NotAuthorised(FsOp::Write)`, before any bytes
+    // touch the disk. The RestrictedDirectory does not need to open
+    // the target file to enforce this: authorisation is a grant-time
+    // check, and the operation set is baked into the materialised
+    // handle.
+    println!("## 9. Read-only sibling grant refuses to write");
+    let read_only_grant = make_grant(&allowed, &["read", "stat", "list"], cookie_id);
+    let read_only_dir = RestrictedDirectory::materialise(&read_only_grant, NOW)
+        .expect("materialise read-only directory");
+    println!(
+        "  grant ops     = {:?}",
+        read_only_grant.operations
+    );
+    let attempt = read_only_dir.write_file(Path::new("nope.txt"), b"should be refused");
+    match attempt {
+        Err(FsBrokerError::NotAuthorised(op)) => {
+            assert_eq!(op, FsOp::Write);
+            println!("  write_file    = refused: NotAuthorised({:?})", op);
+        }
+        other => panic!(
+            "expected NotAuthorised(Write) from a read-only grant, got {other:?}"
+        ),
+    }
+    assert!(!allowed.join("nope.txt").exists());
+    let remove_attempt = read_only_dir.remove(Path::new("greeting.txt"));
+    match remove_attempt {
+        Err(FsBrokerError::NotAuthorised(op)) => {
+            assert_eq!(op, FsOp::Remove);
+            println!("  remove        = refused: NotAuthorised({:?})", op);
+        }
+        other => panic!(
+            "expected NotAuthorised(Remove) from a read-only grant, got {other:?}"
+        ),
+    }
+    // The original greeting is intact.
+    assert!(allowed.join("greeting.txt").exists());
+    println!();
+
+    println!("All runs completed as expected — wasm-fs-cookie demo done.");
 }

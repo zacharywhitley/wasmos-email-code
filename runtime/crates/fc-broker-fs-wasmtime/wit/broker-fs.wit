@@ -56,6 +56,14 @@ interface fs {
         /// Any other I/O failure. Payload is the underlying error's
         /// display form.
         io(string),
+        /// The write payload exceeded the grant's `max-body-bytes` cap.
+        /// Payload is a rendered "N > CAP" summary; guests should treat
+        /// this as a hard policy reject, not a partial write.
+        body-too-large(string),
+        /// A `remove` targeted a non-empty directory. FC-0011 remove is
+        /// non-recursive, so callers must enumerate and remove children
+        /// first. Payload is the offending path.
+        directory-not-empty(string),
     }
 
     /// A guest-authored view of `fc_broker::EffectiveGrant`, minus the
@@ -83,6 +91,7 @@ interface fs {
         root:                string,
         follow-symlinks:     bool,
         max-open-descriptors: option<u32>,
+        max-body-bytes:      option<u64>,
         expires-at:          option<s64>,
     }
 
@@ -111,15 +120,22 @@ interface fs {
         %list: func(rel-path: string) -> result<list<string>, fs-error>;
 
         /// Overwrite `rel-path` with `bytes` (creating the file if it
-        /// does not yet exist). Requires the `write` operation.
-        write-file: func(rel-path: string, bytes: list<u8>) -> result<_, fs-error>;
+        /// does not yet exist). Returns the number of bytes written,
+        /// which is always equal to `bytes` length on success. Requires
+        /// the `write` operation. Fails with `body-too-large` when the
+        /// grant's `max-body-bytes` cap is exceeded — a hard reject,
+        /// nothing is written.
+        write-file: func(rel-path: string, bytes: list<u8>) -> result<u64, fs-error>;
 
         /// Create a new empty file at `rel-path`. Fails if the file
-        /// already exists. Requires the `create` operation.
+        /// already exists (surfaced as `io(_)`). Requires the `create`
+        /// operation.
         create-file: func(rel-path: string) -> result<_, fs-error>;
 
         /// Remove the file (or empty directory) at `rel-path`. Requires
-        /// the `remove` operation.
+        /// the `remove` operation. Removal is non-recursive: attempting
+        /// to remove a non-empty directory returns
+        /// `directory-not-empty(_)`.
         remove: func(rel-path: string) -> result<_, fs-error>;
     }
 

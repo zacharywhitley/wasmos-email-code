@@ -15,8 +15,16 @@ rust-version = "1.83"
 # them, since their version tracking is tied to the wasmtime release series.
 [workspace.dependencies]
 # wasmtime — exact pin, RFC-gated bumps.
-wasmtime      = { version = "=46.0.1", default-features = false, features = ["cranelift", "component-model", "runtime"] }
-wasmtime-wasi = { version = "=46.0.1" }
+wasmtime           = { version = "=46.0.1", default-features = false, features = ["cranelift", "component-model", "runtime"] }
+wasmtime-wasi      = { version = "=46.0.1" }
+# wasmtime-wasi-http is the wasi:http/types + outgoing-handler host
+# implementation. Same exact pin as `wasmtime` / `wasmtime-wasi` — the
+# three crates release lock-step and the `wasi:http/outgoing-handler`
+# host trait signatures move with the wasmtime component-model surface.
+# Feature `default-send-request` provides the real hyper/rustls-backed
+# outbound transport for the example; tests override
+# `WasiHttpHooks::send_request` to return synthetic responses.
+wasmtime-wasi-http = { version = "=46.0.1" }
 
 # Shared crates every runtime crate should reach through the workspace so
 # feature unification, licence audit, and version bumps are one edit each.

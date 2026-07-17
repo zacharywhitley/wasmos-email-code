@@ -43,24 +43,25 @@
 //! # Monotone attenuation
 //!
 //! The broker MUST verify monotone attenuation before signing anything.
-//! This crate lands the minimum FC-0011 narrowing rules needed for the
-//! filesystem-broker slice; a follow-on consolidates the predicate
-//! catalogue with `fc-broker-fs` (see FC-0011 § Narrowing predicates).
-//! Namely:
+//! The per-kind FC-0011 narrowing predicates live in `fc-constraints`
+//! and are shared with `fc-broker-fs`; this crate consumes them via
+//! [`fc_constraints::constraint_narrows`] and adds the grant-level
+//! invariants that are specific to attenuation:
 //!
 //! * `child.operations ⊆ parent.operations` — operations are string
 //!   lists compared as sets;
 //! * `child.expires ≤ parent.expires` — checked when both sides pin;
 //! * every additional constraint the caller supplies either
-//!   * narrows an existing parent constraint under its per-key
-//!     predicate ([`constraint_narrows_or_equal`]), or
+//!   * narrows an existing parent constraint under
+//!     [`fc_constraints::constraint_narrows`], or
 //!   * adds a new constraint absent from the parent (always a
 //!     narrowing);
 //! * child MUST NOT introduce interfaces the parent lacks — for the
 //!   first-draft single-grant surface this reduces to a canonical
 //!   interface-identity check.
 //!
-//! Constraint narrowing predicates (implemented in [`constraint_narrows_or_equal`]):
+//! Constraint narrowing predicates (shared with `fc-broker-fs` via
+//! `fc-constraints`):
 //!
 //! | Kind             | Narrowing rule                                                                 |
 //! |------------------|--------------------------------------------------------------------------------|
@@ -86,6 +87,7 @@ use std::collections::BTreeMap;
 
 use fc_artifact::Envelope;
 use fc_broker::{Constraint, InterfaceId};
+use fc_constraints::{constraint_narrows, list_string_value_subset, NarrowingError};
 use fc_issuer::{IssuerError, Signer, SignerError};
 use fc_manifest::{
     DelegationRecord, Manifest, ManifestError, MetadataValue, Principal, MANIFEST_VERSION,
@@ -126,10 +128,10 @@ pub const SCOPE_HINT_METADATA_KEY: &str = "fc.attenuation.scope-hint";
 /// operations to a top-level argument on `attenuate`.
 pub const OPERATIONS_KEY: &str = "operations";
 
-/// Constraint key for the FS anchor directory, mirrored from
-/// `fc_broker_fs::CONSTRAINT_ROOT` so this crate does not have to
-/// depend on the filesystem broker for a single string constant.
-pub const ROOT_KEY: &str = "root";
+/// Constraint key for the FS anchor directory. Re-exported from
+/// [`fc_constraints::ROOT_KEY`] so this crate and the filesystem broker
+/// share one source of truth for the FC-0011 root key.
+pub const ROOT_KEY: &str = fc_constraints::ROOT_KEY;
 
 // ---------------------------------------------------------------------------
 // GrantSpec
@@ -465,6 +467,15 @@ impl From<fc_signature::SignatureError> for AttenuationError {
     }
 }
 
+impl From<NarrowingError> for AttenuationError {
+    fn from(e: NarrowingError) -> Self {
+        // Every FC-0011 narrowing rejection is a monotone-attenuation
+        // failure at this level; the shared `NarrowingError` carries the
+        // per-kind detail so operators can grep by variant.
+        AttenuationError::NonMonotone(e.to_string())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // AttenuationBroker
 // ---------------------------------------------------------------------------
@@ -540,7 +551,7 @@ impl AttenuationBroker {
     ///    every entry in `additional_constraints` — an entry with key
     ///    [`OPERATIONS_KEY`] and kind `ListStringValue` narrows the
     ///    operations set; every other entry narrows a same-key parent
-    ///    constraint under [`constraint_narrows_or_equal`], or is
+    ///    constraint under [`fc_constraints::constraint_narrows`], or is
     ///    appended when the parent has no such key.
     /// 4. Enforce every FC-0011 monotone-attenuation invariant. Any
     ///    violation is [`AttenuationError::NonMonotone`].
@@ -651,9 +662,9 @@ impl AttenuationBroker {
 /// * a `ListStringValue` under key [`OPERATIONS_KEY`] narrows the
 ///   operations set (child ⊆ parent);
 /// * every other additional constraint either narrows the parent's
-///   same-key constraint under [`constraint_narrows_or_equal`], or is
-///   appended when the parent has no such key (adding a new constraint
-///   is always a narrowing).
+///   same-key constraint under [`fc_constraints::constraint_narrows`],
+///   or is appended when the parent has no such key (adding a new
+///   constraint is always a narrowing).
 ///
 /// The child grant inherits interface, resource, and `expires_at` from
 /// the parent unless narrowed here. In this first-draft implementation
@@ -669,8 +680,11 @@ fn narrow_grant(
 
     for c in additional_constraints {
         if let (OPERATIONS_KEY, Constraint::ListStringValue(_, requested_ops)) = (c.key(), c) {
-            // Operations subset check.
-            if !operations_subset_of(requested_ops, &parent.operations) {
+            // Operations subset check. Operations aren't a
+            // `Constraint`, but they use the same set-inclusion
+            // predicate as `list-string-value`, so we route through the
+            // shared helper.
+            if !list_string_value_subset(&parent.operations, requested_ops) {
                 let extra: Vec<&String> = requested_ops
                     .iter()
                     .filter(|op| !parent.operations.contains(op))
@@ -688,14 +702,7 @@ fn narrow_grant(
         // or append when parent has no such key.
         match find_by_key_mut(&mut child_constraints, c.key()) {
             Some(existing) => {
-                if !constraint_narrows_or_equal(c, existing) {
-                    return Err(AttenuationError::NonMonotone(format!(
-                        "constraint `{}` widens (child = {:?}, parent = {:?})",
-                        c.key(),
-                        c,
-                        existing,
-                    )));
-                }
+                constraint_narrows(existing, c).map_err(AttenuationError::from)?;
                 *existing = c.clone();
             }
             None => {
@@ -723,85 +730,12 @@ fn find_by_key_mut<'a>(cs: &'a mut [Constraint], key: &str) -> Option<&'a mut Co
 ///
 /// FC-0011 § Operations: operations are a *set*, not a list — the wire
 /// order carries no meaning, so subset check is the right predicate.
+/// This is a thin wrapper around
+/// [`fc_constraints::list_string_value_subset`] kept for source
+/// compatibility with callers that already know operations aren't a
+/// `Constraint`.
 pub fn operations_subset_of(child: &[String], parent: &[String]) -> bool {
-    child.iter().all(|c| parent.contains(c))
-}
-
-/// Return `true` iff `child` is a narrowing (or equal) of `parent`
-/// under [`Constraint`]'s per-kind predicate rules.
-///
-/// The two constraints MUST share the same key — the caller is
-/// responsible for pairing them by key before calling this function.
-/// Kind mismatch is treated as a widening (returning `false`) because
-/// FC-0011 forbids type-changing narrowing.
-///
-/// See the crate-level docs for the per-kind rules.
-pub fn constraint_narrows_or_equal(child: &Constraint, parent: &Constraint) -> bool {
-    // Kind mismatch — FC-0011 requires the narrowing to preserve the
-    // constraint kind.
-    match (child, parent) {
-        (Constraint::StringValue(ck, cv), Constraint::StringValue(pk, pv)) => {
-            debug_assert_eq!(ck, pk, "caller must pair by key");
-            let _ = (ck, pk);
-            if cv == pv {
-                return true;
-            }
-            // Path-like keys — child must be a lexical subpath of parent.
-            if is_path_key(child.key()) {
-                is_subpath_of(cv, pv)
-            } else {
-                // Non-path string constraints can only be preserved
-                // exactly. A future revision may add richer predicates
-                // (e.g., regex tightening) — that's a follow-on.
-                false
-            }
-        }
-        (Constraint::BytesValue(_, cv), Constraint::BytesValue(_, pv)) => cv == pv,
-        (Constraint::IntegerValue(_, cv), Constraint::IntegerValue(_, pv)) => cv <= pv,
-        (Constraint::BooleanValue(_, cv), Constraint::BooleanValue(_, pv)) => {
-            // Convention: `true` = permission enabled, `false` = permission
-            // denied. So `false` is the tightest bound. A narrowing keeps
-            // the flag or tightens it (`true → false`).
-            //   parent = true  → child ∈ {true, false} narrows.
-            //   parent = false → only child = false narrows.
-            *pv || !*cv
-        }
-        (Constraint::ListStringValue(_, cv), Constraint::ListStringValue(_, pv)) => {
-            cv.iter().all(|item| pv.contains(item))
-        }
-        _ => false,
-    }
-}
-
-/// `true` if `key` is one of the FC-0011 path-typed constraint keys
-/// that support subpath narrowing. Currently only `"root"` (filesystem
-/// broker) qualifies; the follow-on that consolidates predicates with
-/// `fc-broker-fs` will surface the full list.
-fn is_path_key(key: &str) -> bool {
-    key == ROOT_KEY
-}
-
-/// Lexical subpath check for the FS `root` constraint.
-///
-/// A trailing separator on the parent is normalised so that `/a` and
-/// `/a/` are the same anchor. `child` must be `parent` or begin with
-/// `parent + "/"`. Absolute vs relative is a caller concern — this
-/// function does not touch the filesystem.
-fn is_subpath_of(child: &str, parent: &str) -> bool {
-    let child = strip_trailing_sep(child);
-    let parent = strip_trailing_sep(parent);
-    if child == parent {
-        return true;
-    }
-    if let Some(rest) = child.strip_prefix(parent) {
-        rest.starts_with('/')
-    } else {
-        false
-    }
-}
-
-fn strip_trailing_sep(p: &str) -> &str {
-    p.trim_end_matches('/')
+    list_string_value_subset(parent, child)
 }
 
 // ---------------------------------------------------------------------------
@@ -928,60 +862,81 @@ mod tests {
     }
 
     #[test]
-    fn subpath_check() {
-        assert!(is_subpath_of("/a/b", "/a"));
-        assert!(is_subpath_of("/a/b", "/a/"));
-        assert!(is_subpath_of("/a", "/a"));
-        assert!(!is_subpath_of("/a", "/a/b"));
-        assert!(!is_subpath_of("/other", "/a"));
+    fn subpath_check_via_shared_predicate() {
+        // The subpath check now lives in `fc-constraints`; re-run the
+        // legacy assertions through the shared predicate to prove the
+        // attenuation crate sees the exact same behaviour.
+        assert!(fc_constraints::root_path_is_subpath("/a", "/a/b"));
+        assert!(fc_constraints::root_path_is_subpath("/a/", "/a/b"));
+        assert!(fc_constraints::root_path_is_subpath("/a", "/a"));
+        assert!(!fc_constraints::root_path_is_subpath("/a/b", "/a"));
+        assert!(!fc_constraints::root_path_is_subpath("/a", "/other"));
         // Prefix that is not a subpath boundary.
-        assert!(!is_subpath_of("/ab", "/a"));
+        assert!(!fc_constraints::root_path_is_subpath("/a", "/ab"));
     }
 
     #[test]
-    fn constraint_narrowing_predicates() {
-        // string root — subpath narrows.
+    fn constraint_narrowing_dispatches_through_shared_crate() {
+        // String root — subpath narrows.
         let parent = Constraint::StringValue(ROOT_KEY.into(), "/allowed".into());
         let child = Constraint::StringValue(ROOT_KEY.into(), "/allowed/sub".into());
-        assert!(constraint_narrows_or_equal(&child, &parent));
+        assert!(fc_constraints::constraint_narrows(&parent, &child).is_ok());
         let widen = Constraint::StringValue(ROOT_KEY.into(), "/other".into());
-        assert!(!constraint_narrows_or_equal(&widen, &parent));
+        assert!(matches!(
+            fc_constraints::constraint_narrows(&parent, &widen),
+            Err(fc_constraints::NarrowingError::RootEscape { .. })
+        ));
 
-        // integer — max cap.
+        // Integer — max cap.
         let p = Constraint::IntegerValue("max-open-descriptors".into(), 4);
         let c = Constraint::IntegerValue("max-open-descriptors".into(), 2);
-        assert!(constraint_narrows_or_equal(&c, &p));
+        assert!(fc_constraints::constraint_narrows(&p, &c).is_ok());
         let w = Constraint::IntegerValue("max-open-descriptors".into(), 5);
-        assert!(!constraint_narrows_or_equal(&w, &p));
+        assert!(matches!(
+            fc_constraints::constraint_narrows(&p, &w),
+            Err(fc_constraints::NarrowingError::IntegerWidens { .. })
+        ));
 
-        // boolean — parent=false is the tightest bound.
+        // Boolean — parent=false is the tightest bound.
         let p = Constraint::BooleanValue("follow-symlinks".into(), false);
         let c = Constraint::BooleanValue("follow-symlinks".into(), false);
-        assert!(constraint_narrows_or_equal(&c, &p));
+        assert!(fc_constraints::constraint_narrows(&p, &c).is_ok());
         let w = Constraint::BooleanValue("follow-symlinks".into(), true);
-        assert!(!constraint_narrows_or_equal(&w, &p));
+        assert!(matches!(
+            fc_constraints::constraint_narrows(&p, &w),
+            Err(fc_constraints::NarrowingError::BooleanWidens { .. })
+        ));
 
-        // list-string subset.
+        // List-string subset.
         let p = Constraint::ListStringValue(
             "hosts".into(),
             vec!["a.example.com".into(), "b.example.com".into()],
         );
         let c = Constraint::ListStringValue("hosts".into(), vec!["a.example.com".into()]);
-        assert!(constraint_narrows_or_equal(&c, &p));
+        assert!(fc_constraints::constraint_narrows(&p, &c).is_ok());
         let w = Constraint::ListStringValue("hosts".into(), vec!["c.example.com".into()]);
-        assert!(!constraint_narrows_or_equal(&w, &p));
+        assert!(matches!(
+            fc_constraints::constraint_narrows(&p, &w),
+            Err(fc_constraints::NarrowingError::ListStringWidens { .. })
+        ));
 
-        // bytes — must be exact.
+        // Bytes — must be exact.
         let p = Constraint::BytesValue("token".into(), vec![1, 2, 3]);
         let c = Constraint::BytesValue("token".into(), vec![1, 2, 3]);
-        assert!(constraint_narrows_or_equal(&c, &p));
+        assert!(fc_constraints::constraint_narrows(&p, &c).is_ok());
         let w = Constraint::BytesValue("token".into(), vec![9]);
-        assert!(!constraint_narrows_or_equal(&w, &p));
+        assert!(matches!(
+            fc_constraints::constraint_narrows(&p, &w),
+            Err(fc_constraints::NarrowingError::BytesDiffer { .. })
+        ));
 
         // Kind mismatch is always a widening.
         let p = Constraint::StringValue(ROOT_KEY.into(), "/allowed".into());
         let c = Constraint::BooleanValue(ROOT_KEY.into(), true);
-        assert!(!constraint_narrows_or_equal(&c, &p));
+        assert!(matches!(
+            fc_constraints::constraint_narrows(&p, &c),
+            Err(fc_constraints::NarrowingError::TagMismatch { .. })
+        ));
     }
 
     // ── End-to-end: narrow, sign, and recover the child grant ─────────

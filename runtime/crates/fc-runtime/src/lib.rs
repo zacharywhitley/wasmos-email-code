@@ -119,7 +119,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use fc_audit::AuditSink;
-use fc_broker::RequestedGrant;
+use fc_broker::{EffectiveGrant, RequestedGrant};
 use fc_context::{
     aggregate_decision, AttributeBag, AttributeValue, Attributes, BagError, Decision, DenyReason,
     Explanation,
@@ -142,6 +142,86 @@ pub const FRAMING_ISSUER: &str = "fc.cookie.issuer";
 /// Code emitted on a synthetic verify `deny` projected from an
 /// [`AuthorizeOutput::Deny`]. Mirrors FC-0005 § Decision aggregation.
 pub const AUTHORIZER_DENIED_CODE: &str = "fc.authz.authorizer-denied";
+
+// ---------------------------------------------------------------------------
+// GrantProvider — assembles the FC-0009 effective grant set for a guest
+// ---------------------------------------------------------------------------
+
+/// Assembles the FC-0009 effective grant set surfaced to guests through
+/// `fortunecookie:authorization/grants`.
+///
+/// The runtime consults a `GrantProvider` when it instantiates a guest
+/// that imports the `grants` interface. Implementations project whatever
+/// broker-side state they own (broker manifests, attenuation config,
+/// per-cookie session tables) into the guest-visible
+/// [`fc_broker::EffectiveGrant`] shape.
+///
+/// Providers are consulted **once per Verify invocation**, keyed on the
+/// verification's `cookie_id`. Returning an empty vector is fine — the
+/// guest simply observes an empty grant table.
+///
+/// Implementations are `Send + Sync` because they may be shared across
+/// wasmtime stores, and multiple verifications may run concurrently
+/// against the same provider handle.
+pub trait GrantProvider: Send + Sync {
+    /// Return the effective grants available to a guest running against
+    /// the cookie identified by `cookie_id`. Called at most once per
+    /// [`Executor::execute`] / `WasmtimeExecutor::execute` invocation
+    /// per Verify component; the returned vector is not cached across
+    /// calls.
+    fn grants_for(&self, cookie_id: &[u8; 32]) -> Vec<EffectiveGrant>;
+}
+
+/// The no-broker default: every call returns an empty grant set.
+///
+/// This is what guests observe when the runtime has not been configured
+/// with a real broker. `fortunecookie:authorization/grants.list()`
+/// returns an empty vector and `grant-for(iface)` returns `none` for
+/// every interface.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EmptyGrantProvider;
+
+impl EmptyGrantProvider {
+    /// Construct a fresh [`EmptyGrantProvider`].
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl GrantProvider for EmptyGrantProvider {
+    fn grants_for(&self, _cookie_id: &[u8; 32]) -> Vec<EffectiveGrant> {
+        Vec::new()
+    }
+}
+
+/// A [`GrantProvider`] backed by a static grant vector — the grants are
+/// returned verbatim for every cookie id.
+///
+/// Handy for tests and for embedders that pin a fixed policy: the same
+/// grant table is surfaced to every guest, so its contents are
+/// completely determined by construction.
+#[derive(Debug, Clone, Default)]
+pub struct StaticGrantProvider {
+    grants: Vec<EffectiveGrant>,
+}
+
+impl StaticGrantProvider {
+    /// Construct a provider that always returns `grants`.
+    pub fn new(grants: Vec<EffectiveGrant>) -> Self {
+        Self { grants }
+    }
+
+    /// A shared reference to the fixed grant set.
+    pub fn grants(&self) -> &[EffectiveGrant] {
+        &self.grants
+    }
+}
+
+impl GrantProvider for StaticGrantProvider {
+    fn grants_for(&self, _cookie_id: &[u8; 32]) -> Vec<EffectiveGrant> {
+        self.grants.clone()
+    }
+}
 
 // ---------------------------------------------------------------------------
 // HostCtx

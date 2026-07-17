@@ -39,9 +39,12 @@
 //!      modules so guests observe a single, consistent resource table.
 //!    * The FortuneCookie sibling-package imports
 //!      `fortunecookie:evidence/signatures` and
-//!      `fortunecookie:authorization/grants` — linked as trap-only
-//!      scaffolds pending FC-0006 Stage 2 and FC-0009 broker plumbing
-//!      (see § Scope).
+//!      `fortunecookie:authorization/grants` — wired against the
+//!      [`fc_signature::SignatureTable`] parsed at admission and the
+//!      effective grants materialised by the configured
+//!      [`fc_runtime::GrantProvider`] (defaults to
+//!      [`fc_runtime::EmptyGrantProvider`], which surfaces an empty
+//!      grant set to the guest).
 //! 3. Call the exported `fortunecookie:core/verify.verify` function,
 //!    passing a borrowed [`Ctx`] handle.
 //! 4. Lift the returned [`fc_context::Decision`] back into Rust and
@@ -67,23 +70,40 @@
 //! * **No `wasi:cli` / `wasi:filesystem` / `wasi:sockets`.** Only the
 //!   deterministic clocks + random baseline is linked. Sockets and
 //!   filesystem would require FC-0010 broker plumbing to grant.
-//! * **Trap-only sibling-package imports.** Every method on
-//!   `fortunecookie:evidence/signatures` and
-//!   `fortunecookie:authorization/grants` traps today with a "no
-//!   evidence attached" / "no grants configured" diagnostic. A guest
-//!   that never imports these interfaces pays no cost; one that does
-//!   sees a clear "not wired yet" trap rather than a silently
-//!   fabricated empty view. Marshalling the FC-0006 Stage 2 signature
-//!   table and the FC-0009 broker grant set into the guest is the
-//!   next runtime pass.
+//!
+//! ## Sibling-package imports — implemented
+//!
+//! `fortunecookie:evidence/signatures` reads directly from the
+//! [`fc_signature::SignatureTable`] already parsed by
+//! [`fc_verify::Verification`]. Every method — `list`, `info`,
+//! `get-signature`, `get-protected-header`, `get-signed-payload`,
+//! `get-signed-digest`, `get-evidence`, `get-external-aad` — returns
+//! real data. Entries verified cryptographically at admission are
+//! surfaced through `get-evidence(id)` with an entry whose `kind` is
+//! `fc.verified` and `data` is a single-byte flag (`0x01` for
+//! verified, `0x00` for structural-only trust).
+//!
+//! `fortunecookie:authorization/grants` reads the effective grant set
+//! the executor's [`fc_runtime::GrantProvider`] returned for the
+//! current cookie id. The default provider is
+//! [`fc_runtime::EmptyGrantProvider`] — every guest observes an empty
+//! grant table until an embedder installs a real provider via
+//! [`WasmtimeExecutor::with_grant_provider`]. Broker-driven typed
+//! resource materialisation (turning grants into wasi:filesystem /
+//! wasi:http handles) remains out of scope here; that's FC-0010's job.
 
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
+use std::sync::Arc;
+
+use fc_broker::{Constraint, EffectiveGrant};
 use fc_context::{aggregate_decision, Attributes, Decision, DenyReason};
 use fc_manifest::{ComponentDecl, ComponentRole, Manifest, Principal};
-use fc_runtime::RuntimeResult;
+use fc_runtime::{EmptyGrantProvider, GrantProvider, RuntimeResult};
+use fc_signature::{Algorithm, SignatureTable};
 use fc_verify::Verification;
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use wasmtime::component::{Component, Linker, Resource, ResourceTable};
@@ -181,7 +201,10 @@ pub struct Ctx {
 /// Host state stored in the wasmtime [`wasmtime::Store`] for every
 /// Verify invocation. Owns the `ctx` resource table plus the WASI
 /// baseline, and carries per-verification framing (cookie id, wall
-/// clock, framing attribute bag).
+/// clock, framing attribute bag), the parsed FC-0006 signature table,
+/// and the FC-0009 effective grant set the guest observes through
+/// `fortunecookie:evidence/signatures` and
+/// `fortunecookie:authorization/grants`.
 pub struct WasmtimeHost {
     /// Resource-table backing the guest-visible `ctx` handle. Guests
     /// receive a [`Resource<Ctx>`] and the host resolves it back through
@@ -200,14 +223,35 @@ pub struct WasmtimeHost {
     /// `fc.cookie.issuer`. Surfaced to the guest through `ctx.get()`
     /// and `ctx.all()`.
     attributes: std::collections::BTreeMap<String, fc_context::AttributeValue>,
+    /// The FC-0006 signature table parsed at admission — surfaced to
+    /// guests through `fortunecookie:evidence/signatures`. Each entry's
+    /// position in [`SignatureTable::entries`] doubles as its
+    /// `signature-id.index`.
+    signatures: SignatureTable,
+    /// Indices into [`Self::signatures`] whose signature verified
+    /// cryptographically at admission time — surfaced to the guest as
+    /// an evidence entry with `kind = "fc.verified"`.
+    verified_signatures: Vec<usize>,
+    /// COSE external-AAD bytes for the artifact's envelope version.
+    /// Returned to guests through
+    /// `fortunecookie:evidence/signatures.get-external-aad`.
+    external_aad: Vec<u8>,
+    /// Effective grants materialised for this verification — surfaced
+    /// to guests through `fortunecookie:authorization/grants`.
+    grants: Vec<EffectiveGrant>,
 }
 
 impl WasmtimeHost {
     /// Construct a fresh host state for one Verify invocation.
+    #[allow(clippy::too_many_arguments)]
     fn new(
         cookie_id: [u8; 32],
         now: i64,
         attributes: std::collections::BTreeMap<String, fc_context::AttributeValue>,
+        signatures: SignatureTable,
+        verified_signatures: Vec<usize>,
+        external_aad: Vec<u8>,
+        grants: Vec<EffectiveGrant>,
     ) -> Self {
         Self {
             table: ResourceTable::new(),
@@ -215,6 +259,10 @@ impl WasmtimeHost {
             cookie_id,
             now,
             attributes,
+            signatures,
+            verified_signatures,
+            external_aad,
+            grants,
         }
     }
 }
@@ -374,88 +422,211 @@ impl wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable for WasmtimeHost 
 }
 
 // ---------------------------------------------------------------------------
-// FortuneCookie sibling-package imports — trap-only scaffolds.
+// FortuneCookie sibling-package imports — FC-0006 Stage 2 evidence and
+// FC-0009 authorization grants surfaced to guests.
 //
 // The FC-0004 verifier world imports `fortunecookie:evidence/signatures`
-// and `fortunecookie:authorization/grants`, but the wasmtime scaffold
-// does not yet marshal a real signature table into the guest (FC-0006
-// Stage 2) or plumb the broker's effective grant set to the guest
-// (FC-0009). Until those wiring passes land, every method traps with a
-// short diagnostic message. This matches FC-0006's "no evidence
-// attached" and FC-0009's "no grants configured" default behaviours —
-// a guest that never touches these imports pays no cost, while one that
-// does gets a clear "not wired yet" trap instead of silently misleading
-// results.
+// and `fortunecookie:authorization/grants`. Both are wired against the
+// per-verification host state assembled in [`WasmtimeExecutor::execute`]:
+//
+// * `signatures` reads directly from the [`fc_signature::SignatureTable`]
+//   already parsed by `fc-verify`. Verified-at-admission entries are
+//   surfaced through `get-evidence` with `kind = "fc.verified"`.
+// * `grants` reads the effective grant set the executor's
+//   [`GrantProvider`] returned for this cookie id — an empty set when
+//   no broker is configured (the [`EmptyGrantProvider`] default).
 // ---------------------------------------------------------------------------
+
+/// Custom evidence `kind` marker set by the host to indicate an entry
+/// that verified cryptographically at admission time. The `data` field
+/// carries a single byte `0x01`.
+const EVIDENCE_KIND_VERIFIED: &str = "fc.verified";
 
 impl wit_signatures::Host for WasmtimeHost {
     fn list(&mut self) -> wasmtime::Result<Vec<wit_signatures::SignatureId>> {
-        Err(no_evidence_attached())
+        Ok(self
+            .signatures
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, _)| wit_signatures::SignatureId { index: i as u32 })
+            .collect())
     }
 
     fn info(
         &mut self,
-        _id: wit_signatures::SignatureId,
+        id: wit_signatures::SignatureId,
     ) -> wasmtime::Result<wit_signatures::SignatureInfo> {
-        Err(no_evidence_attached())
+        let entry = self
+            .signatures
+            .entries
+            .get(id.index as usize)
+            .ok_or_else(|| out_of_range_signature(id.index))?;
+        Ok(wit_signatures::SignatureInfo {
+            signer: render_signature_principal(&entry.signer),
+            algorithm: algorithm_name(entry.algorithm).to_string(),
+            kid: entry.kid.clone(),
+            issued_at: entry.issued_at,
+        })
     }
 
-    fn get_signature(&mut self, _id: wit_signatures::SignatureId) -> wasmtime::Result<Vec<u8>> {
-        Err(no_evidence_attached())
+    fn get_signature(&mut self, id: wit_signatures::SignatureId) -> wasmtime::Result<Vec<u8>> {
+        let entry = self
+            .signatures
+            .entries
+            .get(id.index as usize)
+            .ok_or_else(|| out_of_range_signature(id.index))?;
+        Ok(entry.signature.clone())
     }
 
     fn get_protected_header(
         &mut self,
-        _id: wit_signatures::SignatureId,
+        id: wit_signatures::SignatureId,
     ) -> wasmtime::Result<Vec<u8>> {
-        Err(no_evidence_attached())
+        let entry = self
+            .signatures
+            .entries
+            .get(id.index as usize)
+            .ok_or_else(|| out_of_range_signature(id.index))?;
+        Ok(entry.protected_header_bytes.clone())
     }
 
     fn get_signed_payload(&mut self) -> wasmtime::Result<Vec<u8>> {
-        Err(no_evidence_attached())
+        Ok(self.signatures.payload.clone())
     }
 
-    fn get_signed_digest(&mut self, _algorithm: String) -> wasmtime::Result<Vec<u8>> {
-        Err(no_evidence_attached())
+    fn get_signed_digest(&mut self, algorithm: String) -> wasmtime::Result<Vec<u8>> {
+        // IANA hash-name comparison is case-insensitive per the IANA
+        // registry; normalising to lower-case gives us that.
+        let normalised = algorithm.to_ascii_lowercase();
+        match normalised.as_str() {
+            "sha-256" | "sha256" => {
+                let mut hasher = Sha256::new();
+                hasher.update(&self.signatures.payload);
+                Ok(hasher.finalize().to_vec())
+            }
+            other => Err(wasmtime::Error::msg(format!(
+                "fortunecookie:evidence/signatures.get-signed-digest: unsupported hash \
+                 algorithm {other:?} (only sha-256 is supported at this revision)"
+            ))),
+        }
     }
 
     fn get_evidence(
         &mut self,
-        _id: wit_signatures::SignatureId,
+        id: wit_signatures::SignatureId,
     ) -> wasmtime::Result<Vec<wit_signatures::EvidenceEntry>> {
-        Err(no_evidence_attached())
+        if (id.index as usize) >= self.signatures.entries.len() {
+            return Err(out_of_range_signature(id.index));
+        }
+        // The scaffold surfaces one host-generated evidence entry —
+        // the "fc.verified" tag — recording whether this entry verified
+        // cryptographically at admission (FC-0006 § Trust filter). Real
+        // FC-0006 evidence (cert chains, transparency-log proofs, TPM
+        // attestations) rides here once fc-signature learns to parse
+        // additional protected headers.
+        let verified = self.verified_signatures.contains(&(id.index as usize));
+        Ok(vec![wit_signatures::EvidenceEntry {
+            kind: EVIDENCE_KIND_VERIFIED.to_string(),
+            data: vec![u8::from(verified)],
+        }])
     }
 
     fn get_external_aad(&mut self) -> wasmtime::Result<Vec<u8>> {
-        Err(no_evidence_attached())
+        Ok(self.external_aad.clone())
     }
 }
 
 impl wit_grants::Host for WasmtimeHost {
     fn list(&mut self) -> wasmtime::Result<Vec<wit_grants::EffectiveGrant>> {
-        Err(no_grants_configured())
+        Ok(self.grants.iter().map(effective_grant_to_wit).collect())
     }
 
     fn grant_for(
         &mut self,
-        _iface: wit_grants::InterfaceId,
+        iface: wit_grants::InterfaceId,
     ) -> wasmtime::Result<Option<wit_grants::EffectiveGrant>> {
-        Err(no_grants_configured())
+        let needle = canonical_wit_iface(&iface);
+        let hit = self
+            .grants
+            .iter()
+            .find(|g| g.interface.canonical() == needle)
+            .map(effective_grant_to_wit);
+        Ok(hit)
     }
 }
 
-fn no_evidence_attached() -> wasmtime::Error {
-    wasmtime::Error::msg(
-        "fortunecookie:evidence/signatures: no evidence attached — the runtime does not yet \
-         marshal the FC-0006 Stage 2 signature table into the guest",
+fn out_of_range_signature(index: u32) -> wasmtime::Error {
+    wasmtime::Error::msg(format!(
+        "fortunecookie:evidence/signatures: signature-id.index {index} is out of range for \
+         the current signature table"
+    ))
+}
+
+fn algorithm_name(alg: Algorithm) -> &'static str {
+    match alg {
+        Algorithm::EdDSA => "EdDSA",
+        Algorithm::ES256 => "ES256",
+        Algorithm::ES384 => "ES384",
+        Algorithm::PS256 => "PS256",
+    }
+}
+
+fn render_signature_principal(p: &fc_signature::Principal) -> String {
+    match p {
+        fc_signature::Principal::DidWeb(s) => format!("did:web:{}", s),
+        fc_signature::Principal::DidKey(s) => format!("did:key:{}", s),
+        fc_signature::Principal::Spiffe(s) => format!("spiffe:{}", s),
+        fc_signature::Principal::Opaque(s) => format!("opaque:{}", s),
+    }
+}
+
+fn canonical_wit_iface(iface: &wit_grants::InterfaceId) -> String {
+    format!(
+        "{}:{}/{}@{}",
+        iface.namespace, iface.package, iface.interface, iface.version
     )
 }
 
-fn no_grants_configured() -> wasmtime::Error {
-    wasmtime::Error::msg(
-        "fortunecookie:authorization/grants: no grants configured — the runtime does not yet \
-         wire the FC-0009 broker grant set into the guest",
-    )
+fn effective_grant_to_wit(g: &EffectiveGrant) -> wit_grants::EffectiveGrant {
+    wit_grants::EffectiveGrant {
+        interface: wit_grants::InterfaceId {
+            namespace: g.interface.namespace.clone(),
+            package: g.interface.package.clone(),
+            interface: g.interface.interface.clone(),
+            version: g.interface.version.clone(),
+        },
+        resource: g.resource.clone(),
+        operations: g.operations.clone(),
+        constraints: g.constraints.iter().map(constraint_to_wit).collect(),
+        expires_at: g.expires_at,
+        provenance: wit_grants::GrantProvenance {
+            cookie_id: g.provenance.cookie_id.to_vec(),
+            signers: g
+                .provenance
+                .signers
+                .iter()
+                .map(|s| wit_grants::SignerRef {
+                    kind: s.kind.clone(),
+                    value: s.value.clone(),
+                })
+                .collect(),
+            delegation_chain: g.provenance.delegation_chain.map(|d| d.to_vec()),
+            issued_at: g.provenance.issued_at,
+        },
+    }
+}
+
+fn constraint_to_wit(c: &Constraint) -> wit_grants::Constraint {
+    match c {
+        Constraint::StringValue(k, v) => wit_grants::Constraint::StringValue((k.clone(), v.clone())),
+        Constraint::BytesValue(k, v) => wit_grants::Constraint::BytesValue((k.clone(), v.clone())),
+        Constraint::IntegerValue(k, v) => wit_grants::Constraint::IntegerValue((k.clone(), *v)),
+        Constraint::BooleanValue(k, v) => wit_grants::Constraint::BooleanValue((k.clone(), *v)),
+        Constraint::ListStringValue(k, v) => {
+            wit_grants::Constraint::ListStringValue((k.clone(), v.clone()))
+        }
+    }
 }
 
 impl wit_context::HostCtx for WasmtimeHost {
@@ -662,12 +833,14 @@ pub enum WasmtimeExecutorError {
 pub struct WasmtimeExecutor {
     engine: Engine,
     now: i64,
+    grant_provider: Arc<dyn GrantProvider>,
 }
 
 impl std::fmt::Debug for WasmtimeExecutor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WasmtimeExecutor")
             .field("now", &self.now)
+            .field("grant_provider", &"<dyn GrantProvider>")
             .finish_non_exhaustive()
     }
 }
@@ -693,13 +866,28 @@ impl WasmtimeExecutor {
     pub fn with_config(config: wasmtime::Config) -> Result<Self, WasmtimeExecutorError> {
         let engine =
             Engine::new(&config).map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
-        Ok(Self { engine, now: 0 })
+        Ok(Self {
+            engine,
+            now: 0,
+            grant_provider: Arc::new(EmptyGrantProvider::new()),
+        })
     }
 
     /// Set the wall-clock timestamp surfaced to guests through
     /// `ctx.now()`. Defaults to `0`.
     pub fn with_now(mut self, now: i64) -> Self {
         self.now = now;
+        self
+    }
+
+    /// Install a [`GrantProvider`]. The executor consults it once per
+    /// Verify invocation to assemble the effective grant set the guest
+    /// observes through `fortunecookie:authorization/grants`.
+    ///
+    /// Defaults to [`EmptyGrantProvider`] — a guest with no broker
+    /// wiring configured sees an empty grant table but does not trap.
+    pub fn with_grant_provider(mut self, provider: Arc<dyn GrantProvider>) -> Self {
+        self.grant_provider = provider;
         self
     }
 
@@ -752,6 +940,18 @@ impl WasmtimeExecutor {
         // each per-call WasmtimeHost.
         let framing = build_framing_attributes(&verification.manifest, &verification.cookie_id);
 
+        // The FC-0006 signature table and the envelope's external-AAD
+        // are stable across every Verify in this run — parse them once
+        // and hand each guest its own clone.
+        let external_aad = verification.envelope.external_aad().to_vec();
+        let signatures = verification.signatures.clone();
+        let verified_signatures = verification.verified_signatures.clone();
+
+        // The FC-0009 effective-grant set the guest observes. Ask the
+        // configured [`GrantProvider`] once per verification (all Verify
+        // components in a run see the same grant set).
+        let grants = self.grant_provider.grants_for(&verification.cookie_id);
+
         let mut decisions: Vec<Decision> = Vec::new();
         let mut denied = false;
 
@@ -771,7 +971,16 @@ impl WasmtimeExecutor {
                 WasmtimeExecutorError::MissingComponentBytes(hex_encode(&comp.id))
             })?;
 
-            let decision = self.run_verify(bytes, comp, verification.cookie_id, framing.clone())?;
+            let decision = self.run_verify(
+                bytes,
+                comp,
+                verification.cookie_id,
+                framing.clone(),
+                signatures.clone(),
+                verified_signatures.clone(),
+                external_aad.clone(),
+                grants.clone(),
+            )?;
             if matches!(decision, Decision::Deny(_)) {
                 denied = true;
             }
@@ -791,17 +1000,30 @@ impl WasmtimeExecutor {
     /// Instantiate `bytes` as a component, hand the guest a
     /// `borrow<ctx>`, call its `verify` export, and lift the returned
     /// [`fc_context::Decision`].
+    #[allow(clippy::too_many_arguments)]
     fn run_verify(
         &self,
         bytes: &[u8],
         decl: &ComponentDecl,
         cookie_id: [u8; 32],
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
+        signatures: SignatureTable,
+        verified_signatures: Vec<usize>,
+        external_aad: Vec<u8>,
+        grants: Vec<EffectiveGrant>,
     ) -> Result<Decision, WasmtimeExecutorError> {
         let component = Component::new(&self.engine, bytes)
             .map_err(|e| WasmtimeExecutorError::ComponentParse(e.to_string()))?;
 
-        let host = WasmtimeHost::new(cookie_id, self.now, framing);
+        let host = WasmtimeHost::new(
+            cookie_id,
+            self.now,
+            framing,
+            signatures,
+            verified_signatures,
+            external_aad,
+            grants,
+        );
         let mut store = Store::new(&self.engine, host);
 
         let mut linker: Linker<WasmtimeHost> = Linker::new(&self.engine);
@@ -845,7 +1067,16 @@ impl WasmtimeExecutor {
             .call_verify(&mut store, ctx_handle);
 
         let decision = decision_result.map_err(|e| {
-            if e.downcast_ref::<wasmtime::Trap>().is_some() {
+            // `wasmtime::Error` is an `anyhow::Error`-style wrapper that
+            // may carry the wasm-level `wasmtime::Trap` at the top level
+            // (guest trap) or deeper in the chain (e.g. a canonical-ABI
+            // context wrapper "error while executing at wasm backtrace"
+            // that wraps the underlying Trap). `root_cause()` unwraps
+            // the chain so Trap variants surface consistently either way.
+            let root = e.root_cause();
+            let is_trap = e.downcast_ref::<wasmtime::Trap>().is_some()
+                || root.is::<wasmtime::Trap>();
+            if is_trap {
                 WasmtimeExecutorError::Trap(e.to_string())
             } else {
                 WasmtimeExecutorError::Wasmtime(e.to_string())

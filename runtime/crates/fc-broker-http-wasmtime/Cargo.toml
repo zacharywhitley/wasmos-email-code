@@ -24,10 +24,28 @@ publish = false
 # wasi:http-versus-guest binding decision to a downstream crate that
 # can pin `wasmtime-wasi-http` on its own schedule.
 [dependencies]
-fc-broker      = { path = "../fc-broker" }
-fc-broker-http = { path = "../fc-broker-http" }
-thiserror.workspace     = true
-wasmtime.workspace      = true
+fc-broker         = { path = "../fc-broker" }
+fc-broker-http    = { path = "../fc-broker-http" }
+thiserror.workspace          = true
+wasmtime.workspace           = true
+# wasmtime-wasi provides the wasi:io / wasi:clocks host implementations
+# the wasi:http/types surface transitively imports (streams, pollables,
+# durations). The wasi:http bindings this crate exposes route through
+# `wasmtime_wasi::p2::bindings` for those transitive types.
+wasmtime-wasi.workspace      = true
+# wasmtime-wasi-http provides the host trait implementations for the
+# `wasi:http/types` and `wasi:http/outgoing-handler` interfaces this
+# crate re-exposes through its FortuneCookie facade. The
+# `default-send-request` feature (on by default) wires the
+# hyper/rustls-backed outbound transport so the example can talk to a
+# real HTTP endpoint; tests install a synthetic
+# `WasiHttpHooks::send_request` override to keep the suite offline.
+wasmtime-wasi-http.workspace = true
+# The `http` crate provides the `HeaderMap` / `HeaderName` /
+# `HeaderValue` types this crate uses to inspect the wasi:http
+# outgoing-request field map for the `content-length` gate. Version
+# pinned to match wasmtime-wasi-http 46.0.1's transitive resolution.
+http           = "1"
 
 [dev-dependencies]
 tempfile.workspace  = true
@@ -37,3 +55,10 @@ wat = "1"
 # using the same embed / encode pipeline `fc-runtime-wasmtime` uses.
 wit-component = "0.251"
 wit-parser    = "0.251"
+# Tests build hyper Response values to hand back through a stubbed
+# `WasiHttpHooks::send_request`. Versions pinned to match the
+# transitive resolution wasmtime-wasi-http 46.0.1 pulls in.
+http           = "1"
+http-body-util = "0.1"
+bytes          = "1"
+hyper          = "1"

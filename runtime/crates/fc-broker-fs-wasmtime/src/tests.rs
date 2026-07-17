@@ -20,6 +20,8 @@
 //! | `3`   | `fs-error::symlink-blocked(_)`                |
 //! | `4`   | `fs-error::descriptor-limit-reached(_)`       |
 //! | `5`   | `fs-error::io(_)`                             |
+//! | `6`   | `fs-error::body-too-large(_)`                 |
+//! | `7`   | `fs-error::directory-not-empty(_)`            |
 //!
 //! The encoding maps directly to the variant discriminant order in the
 //! WIT `fs-error` — `variant_disc + 1`, with `0` reserved for the
@@ -123,6 +125,8 @@ interface fs {
         symlink-blocked(string),
         descriptor-limit-reached(u32),
         io(string),
+        body-too-large(string),
+        directory-not-empty(string),
     }
     record effective-grant {
         interface-namespace: string,
@@ -134,13 +138,14 @@ interface fs {
         root:                string,
         follow-symlinks:     bool,
         max-open-descriptors: option<u32>,
+        max-body-bytes:      option<u64>,
         expires-at:          option<s64>,
     }
     resource restricted-directory {
         read-file: func(rel-path: string) -> result<list<u8>, fs-error>;
         stat: func(rel-path: string) -> result<fs-metadata, fs-error>;
         %list: func(rel-path: string) -> result<list<string>, fs-error>;
-        write-file: func(rel-path: string, bytes: list<u8>) -> result<_, fs-error>;
+        write-file: func(rel-path: string, bytes: list<u8>) -> result<u64, fs-error>;
         create-file: func(rel-path: string) -> result<_, fs-error>;
         remove: func(rel-path: string) -> result<_, fs-error>;
     }
@@ -346,8 +351,8 @@ fn wat_data_bytes(bytes: &[u8]) -> String {
 /// grant-directory tests. Splits the WIT `effective-grant` record's
 /// four `interface-*` string fields, its `option<string>`
 /// resource-name, and the FC-0011 constraints (root, follow-symlinks,
-/// max-open-descriptors) into a flat struct the WAT builder can
-/// consume.
+/// max-open-descriptors, max-body-bytes) into a flat struct the WAT
+/// builder can consume.
 struct WitGrant<'a> {
     interface_namespace: &'a str,
     interface_package: &'a str,
@@ -358,6 +363,7 @@ struct WitGrant<'a> {
     root: String,
     follow_symlinks: bool,
     max_open_descriptors: Option<u32>,
+    max_body_bytes: Option<u64>,
     expires_at: Option<i64>,
 }
 
@@ -376,6 +382,7 @@ fn ok_wit_grant<'a>(root: &Path, ops: Vec<&'a str>) -> WitGrant<'a> {
         root: root.to_string_lossy().into_owned(),
         follow_symlinks: false,
         max_open_descriptors: None,
+        max_body_bytes: None,
         expires_at: None,
     }
 }
@@ -390,24 +397,28 @@ const PARAMS_BASE: u32 = 256;
 /// Encode the `(grant, now)` params tuple as a byte buffer starting at
 /// `PARAMS_BASE`.
 ///
-/// Layout (all little-endian):
+/// Layout (all little-endian). The record's outer alignment is 8 (from
+/// the `option<s64>` and `option<u64>` fields), so `now` starts at the
+/// end of the record with no additional padding.
 ///
-/// - `0..8`   interface-namespace: (ptr, len)
-/// - `8..16`  interface-package: (ptr, len)
-/// - `16..24` interface-name: (ptr, len)
-/// - `24..32` interface-version: (ptr, len)
-/// - `32..44` resource-name: option<string> (disc, pad, ptr, len)
-/// - `44..52` operations: list<string> (ptr-to-tuple-array, len)
-/// - `52..60` root: (ptr, len)
-/// - `60`     follow-symlinks: bool
-/// - `61..64` padding
-/// - `64..72` max-open-descriptors: option<u32> (disc, pad, value)
-/// - `72..88` expires-at: option<s64> (disc, pad, value with 8-byte align)
-/// - `88..96` now: s64
-/// - `96..`   bump area (string bytes + list<string> tuple array),
-///            aligned to 4 for the tuple entries
+/// - `0..8`     interface-namespace: (ptr, len)
+/// - `8..16`    interface-package: (ptr, len)
+/// - `16..24`   interface-name: (ptr, len)
+/// - `24..32`   interface-version: (ptr, len)
+/// - `32..44`   resource-name: option<string> (disc, pad, ptr, len)
+/// - `44..52`   operations: list<string> (ptr-to-tuple-array, len)
+/// - `52..60`   root: (ptr, len)
+/// - `60`       follow-symlinks: bool
+/// - `61..64`   padding
+/// - `64..72`   max-open-descriptors: option<u32> (disc, pad, value)
+/// - `72..88`   max-body-bytes: option<u64> (disc, 7-byte pad, value)
+/// - `88..104`  expires-at: option<s64> (disc, 7-byte pad, value)
+/// - `104..112` now: s64
+/// - `112..`    bump area (string bytes + list<string> tuple array),
+///              aligned to 4 for the tuple entries
 fn encode_grant_params_bytes(g: &WitGrant<'_>, now: i64) -> Vec<u8> {
-    let extra_base = PARAMS_BASE + 96;
+    const RECORD_SIZE: usize = 112;
+    let extra_base = PARAMS_BASE + RECORD_SIZE as u32;
     let mut extra: Vec<u8> = Vec::new();
 
     fn place(s: &str, extra: &mut Vec<u8>, extra_base: u32) -> (u32, u32) {
@@ -438,7 +449,7 @@ fn encode_grant_params_bytes(g: &WitGrant<'_>, now: i64) -> Vec<u8> {
         extra.extend_from_slice(&len.to_le_bytes());
     }
 
-    let mut record = vec![0u8; 96];
+    let mut record = vec![0u8; RECORD_SIZE];
     record[0..4].copy_from_slice(&ns.0.to_le_bytes());
     record[4..8].copy_from_slice(&ns.1.to_le_bytes());
     record[8..12].copy_from_slice(&pkg.0.to_le_bytes());
@@ -471,16 +482,25 @@ fn encode_grant_params_bytes(g: &WitGrant<'_>, now: i64) -> Vec<u8> {
             record[64] = 0;
         }
     }
-    match g.expires_at {
-        Some(t) => {
+    match g.max_body_bytes {
+        Some(cap) => {
             record[72] = 1;
-            record[80..88].copy_from_slice(&t.to_le_bytes());
+            record[80..88].copy_from_slice(&cap.to_le_bytes());
         }
         None => {
             record[72] = 0;
         }
     }
-    record[88..96].copy_from_slice(&now.to_le_bytes());
+    match g.expires_at {
+        Some(t) => {
+            record[88] = 1;
+            record[96..104].copy_from_slice(&t.to_le_bytes());
+        }
+        None => {
+            record[88] = 0;
+        }
+    }
+    record[104..112].copy_from_slice(&now.to_le_bytes());
 
     let mut all = record;
     all.extend_from_slice(&extra);
@@ -619,6 +639,12 @@ fn grant_directory_then_read_file_guest(g: &WitGrant<'_>, now: i64, rel_path: &s
 }
 
 /// Build a guest that calls `open-primary` and then `write-file(rel-path, bytes)`.
+///
+/// `write-file` returns `result<u64, fs-error>` — align 8, size 16. The
+/// outer disc lives at ret_ptr+0 (u8) and the union payload starts at
+/// ret_ptr+8 to satisfy the u64's 8-byte alignment: on `ok`, the u64
+/// bytes-written value is at +8; on `err`, the fs-error variant disc is
+/// at +8 with its payload at +12.
 fn write_file_via_open_primary_guest(rel_path: &str, payload: &[u8]) -> Vec<u8> {
     let path_len = rel_path.len();
     let path_bytes = wat_bytes(rel_path);
@@ -659,12 +685,13 @@ fn write_file_via_open_primary_guest(rel_path: &str, payload: &[u8]) -> Vec<u8> 
     i32.const {payload_len}
     i32.const 128
     call $write-file
+    ;; disc at [128]. Ok -> 0, Err -> variant_disc + 1 (variant disc at [136]).
     (block $done (result i32)
       (block $err
         (br_if $err (i32.load8_u (i32.const 128)))
         i32.const 0
         br $done)
-      i32.const 132
+      i32.const 136
       i32.load8_u
       i32.const 1
       i32.add)
@@ -894,6 +921,25 @@ fn fs_error_to_wit_maps_every_variant() {
     match dl {
         WitFsError::DescriptorLimitReached(cap) => assert_eq!(cap, 3),
         other => panic!("expected DescriptorLimitReached, got {other:?}"),
+    }
+
+    let btl = fs_error_to_wit(fc_broker_fs::FsBrokerError::BodyTooLarge {
+        limit: 100,
+        actual: 500,
+    });
+    match btl {
+        WitFsError::BodyTooLarge(msg) => {
+            assert!(msg.contains("500") && msg.contains("100"), "got {msg:?}");
+        }
+        other => panic!("expected BodyTooLarge, got {other:?}"),
+    }
+
+    let dne = fs_error_to_wit(fc_broker_fs::FsBrokerError::DirectoryNotEmpty(
+        std::path::PathBuf::from("some/subdir"),
+    ));
+    match dne {
+        WitFsError::DirectoryNotEmpty(p) => assert_eq!(p, "some/subdir"),
+        other => panic!("expected DirectoryNotEmpty, got {other:?}"),
     }
 
     let io = fs_error_to_wit(fc_broker_fs::FsBrokerError::Io(std::io::Error::new(
@@ -1339,6 +1385,119 @@ fn guest_remove_unauthorised() {
         .unwrap()
         .join("gone.txt")
         .exists());
+}
+
+#[test]
+fn guest_write_path_escape() {
+    // Grant with write op; guest tries to write "../outside". The
+    // lexical escape check rejects it before any bytes hit disk,
+    // surfacing fs-error::path-escape (disc 1) -> encoded 2.
+    let dir = make_dir();
+    let (rd, grant) = make_dir_and_grant(dir.path(), &["write"], None);
+    let mut host = FilesystemBrokerHost::new();
+    host.insert(rd, grant).unwrap();
+
+    let bytes = write_file_via_open_primary_guest("../outside", b"nope");
+    let ret = run_guest(&bytes, host);
+    assert_eq!(ret, 2, "path escape must surface as path-escape");
+}
+
+#[test]
+fn guest_write_body_too_large() {
+    // A grant carrying max-body-bytes=8 must refuse a 32-byte payload
+    // with fs-error::body-too-large (disc 5) — encoded as 6 in the
+    // guest's return convention.
+    let dir = make_dir();
+    let mut constraints = vec![
+        Constraint::StringValue(
+            CONSTRAINT_ROOT.into(),
+            dir.path().to_string_lossy().into_owned(),
+        ),
+        Constraint::BooleanValue(CONSTRAINT_FOLLOW_SYMLINKS.into(), false),
+        Constraint::IntegerValue(fc_broker_fs::CONSTRAINT_MAX_BODY_BYTES.into(), 8),
+    ];
+    // Silence the unused mut warning if the branch above ever changes;
+    // constraints is mutable because we still want future tests to be
+    // able to inject additional entries by push.
+    let _ = &mut constraints;
+    let grant = EffectiveGrant {
+        interface: parse_iface(WASI_FILESYSTEM_TYPES),
+        resource: Some(DESCRIPTOR_RESOURCE.into()),
+        operations: vec!["write".into()],
+        constraints,
+        expires_at: None,
+        provenance: provenance(),
+    };
+    let rd = RestrictedDirectory::materialise(&grant, 0).expect("materialise capped grant");
+    assert_eq!(rd.max_body_bytes(), Some(8));
+
+    let mut host = FilesystemBrokerHost::new();
+    host.insert(rd, grant).unwrap();
+
+    let bytes = write_file_via_open_primary_guest("big.bin", &[0u8; 32]);
+    let ret = run_guest(&bytes, host);
+    assert_eq!(ret, 6, "over-cap payload must surface as body-too-large");
+}
+
+#[test]
+fn guest_create_file_already_exists_surfaces_io() {
+    // Pre-populate the file, then have a guest with the create op call
+    // create-file on it. `create_new` fires AlreadyExists, which flows
+    // to fs-error::io (disc 4) -> encoded 5.
+    let dir = make_dir();
+    std::fs::write(dir.path().join("collide.txt"), b"already here").unwrap();
+    let (rd, grant) = make_dir_and_grant(dir.path(), &["create"], None);
+    let mut host = FilesystemBrokerHost::new();
+    host.insert(rd, grant).unwrap();
+
+    let bytes = create_file_via_open_primary_guest("collide.txt");
+    let ret = run_guest(&bytes, host);
+    assert_eq!(
+        ret, 5,
+        "create-file on an existing path must surface as io (AlreadyExists)"
+    );
+}
+
+#[test]
+fn guest_remove_nonexistent_surfaces_io() {
+    // Grant with remove op; guest asks for a path that doesn't exist.
+    // resolve_existing calls canonicalize -> NotFound -> fs-error::io
+    // (disc 4) -> encoded 5.
+    let dir = make_dir();
+    let (rd, grant) = make_dir_and_grant(dir.path(), &["remove"], None);
+    let mut host = FilesystemBrokerHost::new();
+    host.insert(rd, grant).unwrap();
+
+    let bytes = remove_via_open_primary_guest("does-not-exist");
+    let ret = run_guest(&bytes, host);
+    assert_eq!(
+        ret, 5,
+        "remove of a nonexistent path must surface as io (NotFound)"
+    );
+}
+
+#[test]
+fn guest_remove_non_empty_directory_surfaces_directory_not_empty() {
+    // Populate a subdirectory with a child, then ask a guest with the
+    // remove op to unlink the subdirectory. The pure-Rust broker refuses
+    // with DirectoryNotEmpty; the WIT surface uses fs-error variant
+    // disc 6 -> encoded 7 in the guest's return convention.
+    let dir = make_dir();
+    let sub = dir.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("child.txt"), b"child").unwrap();
+    let (rd, grant) = make_dir_and_grant(dir.path(), &["remove"], None);
+    let mut host = FilesystemBrokerHost::new();
+    host.insert(rd, grant).unwrap();
+
+    let bytes = remove_via_open_primary_guest("sub");
+    let ret = run_guest(&bytes, host);
+    assert_eq!(
+        ret, 7,
+        "non-empty directory removal must surface as directory-not-empty"
+    );
+    // Directory + child still present.
+    assert!(sub.join("child.txt").exists());
 }
 
 // Suppress unused-warning: keep the BTreeMap import for future config
