@@ -1,0 +1,28 @@
+[package]
+name        = "wasm-cookie"
+version     = "0.1.0"
+edition     = "2021"
+publish     = false
+description = "End-to-end demo: build a WebAssembly component targeting FC-0004, sign it, verify it, and execute it through fc-runtime-wasmtime."
+
+[dependencies]
+fc-manifest         = { path = "../../runtime/crates/fc-manifest" }
+fc-artifact         = { path = "../../runtime/crates/fc-artifact" }
+fc-signature        = { path = "../../runtime/crates/fc-signature" }
+fc-issuer           = { path = "../../runtime/crates/fc-issuer" }
+fc-signer-software  = { path = "../../runtime/crates/fc-signer-software" }
+fc-testing          = { path = "../../runtime/crates/fc-testing" }
+fc-verify           = { path = "../../runtime/crates/fc-verify" }
+fc-context          = { path = "../../runtime/crates/fc-context" }
+fc-runtime          = { path = "../../runtime/crates/fc-runtime" }
+fc-runtime-wasmtime = { path = "../../runtime/crates/fc-runtime-wasmtime" }
+# Inline WAT -> core-module bytes at runtime. The `wat` and `wit-component`
+# versions are pinned to the same series that `fc-runtime-wasmtime`'s
+# dev-dependencies use, so component-encoder output stays byte-consistent
+# between this example and the runtime's own tests.
+wat                 = "1"
+wit-component       = "0.251"
+# `Resolve` + `select_world` — needed by `wit_component::embed_component_metadata`
+# to point the guest at the FC-0004 `verifier` world at build time.
+wit-parser          = "0.251"
+hex                 = "0.4"

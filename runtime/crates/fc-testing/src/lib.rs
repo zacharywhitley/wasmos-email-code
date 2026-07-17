@@ -68,6 +68,7 @@ use fc_manifest::{
     Principal, MANIFEST_VERSION,
 };
 use fc_signature::Algorithm;
+use fc_signer_software::Ed25519Signer;
 
 /// Errors surfaced by test-fixture helpers.
 #[derive(Debug, Error)]
@@ -395,6 +396,288 @@ pub fn synthetic_id(seed: &[u8]) -> [u8; 32] {
     h.finalize().into()
 }
 
+// ─── Delegation fixtures ──────────────────────────────────────────────
+
+/// Default issuance timestamp used by the parent manifest in
+/// [`DelegatePair::deterministic`] / [`DelegatePair::build`]. Freezing
+/// the wall clock is what lets two calls with byte-identical inputs
+/// return byte-identical envelopes.
+const DELEGATE_PAIR_PARENT_ISSUED: i64 = 1_700_000_000;
+/// Default issuance timestamp used by the delegate manifest — offset a
+/// hundred seconds after the parent so the two timestamps are trivially
+/// distinguishable in log output.
+const DELEGATE_PAIR_DELEGATE_ISSUED: i64 = 1_700_000_100;
+
+/// A parent + delegate cookie pair, both signed by real
+/// [`Ed25519Signer`]s, ready to be dropped into a downstream test that
+/// needs a well-formed two-level delegation shape.
+///
+/// # Why this exists
+///
+/// Every delegation-aware crate (`fc-verify`, `fc-broker`, the CLI's
+/// delegate-issuance path) has ended up inlining the same ~50 lines of
+/// scaffolding — build a root manifest, sign it, extract its cookie id,
+/// build a delegate manifest that names the parent, sign that, keep both
+/// envelopes plus both signers in a tuple so a trust-list fixture can
+/// consume both public keys. This struct is that tuple, but with a name.
+///
+/// # Determinism
+///
+/// [`Self::deterministic`] uses fixed Ed25519 seeds and fixed
+/// principals, and Ed25519 signatures are RFC 8032 §5.1.6 deterministic,
+/// so two calls to `deterministic()` return byte-identical envelopes,
+/// cookie ids, and signatures. That property is the whole reason this
+/// helper exists — it lets downstream regression suites use exact
+/// equality comparisons over envelope bytes.
+#[derive(Debug, Clone)]
+pub struct DelegatePair {
+    /// The root (parent) manifest. Carries no delegation record.
+    pub parent_manifest: Manifest,
+    /// The parent envelope: canonical CBOR framing + `COSE_Sign_Tagged`
+    /// + empty component bag, signed by `parent_signer`.
+    pub parent_envelope: Vec<u8>,
+    /// SHA-256 of the parent's canonical manifest bytes (its cookie id).
+    /// Equal to `parent_manifest.cookie_id()`.
+    pub parent_cookie_id: [u8; 32],
+    /// The Ed25519 signer whose signature covers `parent_envelope`.
+    /// `parent_signer.public_key()` is the exact key a verifier needs
+    /// to validate the parent's COSE signature.
+    pub parent_signer: Ed25519Signer,
+    /// The delegate manifest. Its `delegation` field is
+    /// `Some(DelegationRecord { parent: parent_cookie_id, via: [], depth: Some(1) })`
+    /// — the record `fc_issuer::delegation_record_from_parent` computes
+    /// off `parent_envelope`.
+    pub delegate_manifest: Manifest,
+    /// The delegate envelope: canonical CBOR framing +
+    /// `COSE_Sign_Tagged` + empty component bag, signed by
+    /// `delegate_signer`, structurally attenuating `parent_envelope`.
+    pub delegate_envelope: Vec<u8>,
+    /// SHA-256 of the delegate's canonical manifest bytes.
+    pub delegate_cookie_id: [u8; 32],
+    /// The Ed25519 signer whose signature covers `delegate_envelope`.
+    pub delegate_signer: Ed25519Signer,
+}
+
+impl DelegatePair {
+    /// Build a parent + delegate pair with fixed Ed25519 seeds and
+    /// `did:web` principals, chosen for byte-determinism.
+    ///
+    /// * parent  seed = `[0xA1; 32]`, principal = `did:web:parent.example.com`
+    /// * delegate seed = `[0xD2; 32]`, principal = `did:web:delegate.example.com`
+    ///
+    /// See [`Self::build`] to override the seeds or principals.
+    pub fn deterministic() -> Result<Self, TestingError> {
+        Self::build(
+            [0xA1; 32],
+            Principal::DidWeb("parent.example.com".into()),
+            [0xD2; 32],
+            Principal::DidWeb("delegate.example.com".into()),
+        )
+    }
+
+    /// Build a parent + delegate pair with caller-chosen seeds and
+    /// principals.
+    ///
+    /// The manifests carry no components and no execution graph. The
+    /// delegate's `delegation` record is computed by
+    /// [`fc_issuer::delegation_record_from_parent`], so `depth` is
+    /// `Some(1)` and `via` is empty — the standard shape a two-level
+    /// delegation fixture wants.
+    ///
+    /// The `issued` timestamps are frozen constants so structurally
+    /// identical calls yield byte-identical envelopes. Tests that need
+    /// a specific wall-clock time should either post-mutate the
+    /// returned manifests before re-issuing, or hand-assemble their
+    /// fixture directly.
+    pub fn build(
+        parent_signer_seed: [u8; 32],
+        parent_principal: Principal,
+        delegate_signer_seed: [u8; 32],
+        delegate_principal: Principal,
+    ) -> Result<Self, TestingError> {
+        // ── Parent ───────────────────────────────────────────────
+        let parent_signer =
+            Ed25519Signer::from_seed(parent_signer_seed, parent_principal.clone());
+        let parent_manifest = ManifestBuilder::new(parent_principal)
+            .issued(DELEGATE_PAIR_PARENT_ISSUED)
+            .build();
+        let parent_envelope =
+            fc_issuer::issue(&parent_manifest, &BTreeMap::new(), &parent_signer)?;
+        let parent_cookie_id = parent_manifest.cookie_id();
+
+        // ── Delegate ─────────────────────────────────────────────
+        // `delegation_record_from_parent` computes SHA-256 over the
+        // parent envelope's embedded manifest bytes. Both routes hash
+        // the *same* canonical bytes, so the debug-assert below is a
+        // tripwire for any future drift between
+        // Manifest::cookie_id() and the issuer's parent-info walker.
+        let delegation = fc_issuer::delegation_record_from_parent(&parent_envelope)?;
+        debug_assert_eq!(
+            delegation.parent, parent_cookie_id,
+            "cookie-id agreement between Manifest::cookie_id and \
+             delegation_record_from_parent",
+        );
+
+        let delegate_signer =
+            Ed25519Signer::from_seed(delegate_signer_seed, delegate_principal.clone());
+        // ManifestBuilder does not expose a delegation() setter — the
+        // builder is deliberately narrow, and this fixture is the only
+        // in-crate consumer that needs a delegate manifest, so we splice
+        // the record onto the built manifest instead of widening the
+        // public builder surface.
+        let mut delegate_manifest = ManifestBuilder::new(delegate_principal)
+            .issued(DELEGATE_PAIR_DELEGATE_ISSUED)
+            .build();
+        delegate_manifest.delegation = Some(delegation);
+        let delegate_envelope = fc_issuer::issue_delegate(
+            &parent_envelope,
+            &delegate_manifest,
+            &BTreeMap::new(),
+            &delegate_signer,
+        )?;
+        let delegate_cookie_id = delegate_manifest.cookie_id();
+
+        Ok(Self {
+            parent_manifest,
+            parent_envelope,
+            parent_cookie_id,
+            parent_signer,
+            delegate_manifest,
+            delegate_envelope,
+            delegate_cookie_id,
+            delegate_signer,
+        })
+    }
+}
+
+/// A chain of `N` delegate cookies rooted at a single root cookie: each
+/// entry in [`Self::envelopes`] attenuates the one before it, and
+/// [`Self::signers`] carries the [`Ed25519Signer`] whose public key
+/// covers each envelope in turn.
+///
+/// The three parallel `Vec`s all have length `depth + 1` — index `0`
+/// is the root cookie (which carries no delegation record), index `1`
+/// is its immediate delegate (depth `1`), and index `depth` is the leaf
+/// (depth `depth`). Root-first ordering matches the FC-0007 §Delegation
+/// encoding ancestry convention.
+///
+/// # Determinism
+///
+/// As with [`DelegatePair`], every Ed25519 signature is deterministic
+/// (RFC 8032 §5.1.6) and every seed / principal is a fixed function of
+/// the level index, so [`Self::deterministic`] returns byte-identical
+/// envelopes across calls.
+#[derive(Debug, Clone)]
+pub struct DelegateChain {
+    /// Envelopes root-first: `envelopes[0]` is the root cookie,
+    /// `envelopes[depth]` is the leaf. Length `depth + 1`.
+    pub envelopes: Vec<Vec<u8>>,
+    /// Cookie ids root-first (same ordering as `envelopes`). Each
+    /// entry is the SHA-256 of the corresponding manifest's canonical
+    /// bytes. Length `depth + 1`.
+    pub cookie_ids: Vec<[u8; 32]>,
+    /// Ed25519 signers root-first. `signers[i]`'s public key covers
+    /// `envelopes[i]`'s COSE signature, so populating a trust list is a
+    /// straight `for s in signers { … s.public_key() … }`. Length
+    /// `depth + 1`.
+    pub signers: Vec<Ed25519Signer>,
+    /// Convenience alias for `envelopes.last().unwrap()`. For `depth = 0`
+    /// this is the root envelope; for `depth > 0` this is the deepest
+    /// delegate.
+    pub leaf: Vec<u8>,
+}
+
+impl DelegateChain {
+    /// Build a delegation chain of length `depth + 1` (one root plus
+    /// `depth` delegates).
+    ///
+    /// * Every principal is a `did:web` of the form
+    ///   `chain-<i>.example.com` where `i` is the level index
+    ///   (`0` = root, `depth` = leaf).
+    /// * Every Ed25519 seed is `[(i + 1) as u8; 32]` — a fixed function
+    ///   of the level index so the chain is byte-deterministic across
+    ///   calls, and each level's seed is distinct.
+    /// * Every manifest's `issued` timestamp is `1_700_000_000 + i * 100`,
+    ///   so each level is trivially distinguishable in log output.
+    ///
+    /// # `depth = 0`
+    ///
+    /// A depth-zero chain is just the root cookie — `envelopes.len() ==
+    /// 1`, `signers.len() == 1`, and the root manifest carries no
+    /// `delegation` record. This is the "empty chain" boundary case —
+    /// downstream tests that want at least one delegate should pass
+    /// `depth >= 1`.
+    pub fn deterministic(depth: u32) -> Result<Self, TestingError> {
+        // Sizing: one root + `depth` delegates = `depth + 1` levels.
+        // `usize + 1` cannot overflow on any target we compile for
+        // (`u32::MAX + 1 <= usize::MAX` on 64-bit targets and this
+        // helper's tests never approach that scale).
+        let levels = depth as usize + 1;
+        let mut envelopes: Vec<Vec<u8>> = Vec::with_capacity(levels);
+        let mut cookie_ids: Vec<[u8; 32]> = Vec::with_capacity(levels);
+        let mut signers: Vec<Ed25519Signer> = Vec::with_capacity(levels);
+
+        // ── Root (level 0) ──────────────────────────────────────
+        let root_principal = Principal::DidWeb("chain-0.example.com".into());
+        let root_signer = Ed25519Signer::from_seed([1u8; 32], root_principal.clone());
+        let root_manifest = ManifestBuilder::new(root_principal)
+            .issued(1_700_000_000)
+            .build();
+        let root_envelope =
+            fc_issuer::issue(&root_manifest, &BTreeMap::new(), &root_signer)?;
+        let root_cookie_id = root_manifest.cookie_id();
+        envelopes.push(root_envelope);
+        cookie_ids.push(root_cookie_id);
+        signers.push(root_signer);
+
+        // ── Delegates (levels 1..=depth) ────────────────────────
+        for i in 1..levels {
+            let principal = Principal::DidWeb(format!("chain-{i}.example.com"));
+            // `(i + 1) as u8` wraps around at level 254 (seed [0;32]
+            // then [1;32] again). That's well past any depth this
+            // helper is designed for — the tests exercise depths of
+            // 2 and 5 — and detectable via
+            // `delegate_chain_zero_depth_returns_error_or_just_a_root`
+            // sibling tests if a caller pushes far enough.
+            let seed = [(i + 1) as u8; 32];
+            let signer = Ed25519Signer::from_seed(seed, principal.clone());
+            // The parent for level `i` is the envelope we just pushed —
+            // the previous iteration's leaf. Clone to sidestep the
+            // borrow checker: `envelopes.last()` would immutably-borrow
+            // the vec across the mutation below.
+            let parent_envelope = envelopes[i - 1].clone();
+            let delegation = fc_issuer::delegation_record_from_parent(&parent_envelope)?;
+            let mut manifest = ManifestBuilder::new(principal)
+                .issued(1_700_000_000 + (i as i64) * 100)
+                .build();
+            manifest.delegation = Some(delegation);
+            let envelope = fc_issuer::issue_delegate(
+                &parent_envelope,
+                &manifest,
+                &BTreeMap::new(),
+                &signer,
+            )?;
+            let cookie_id = manifest.cookie_id();
+            envelopes.push(envelope);
+            cookie_ids.push(cookie_id);
+            signers.push(signer);
+        }
+
+        // `envelopes` is non-empty (level 0 was pushed unconditionally),
+        // so `last().unwrap()` is safe.
+        let leaf = envelopes
+            .last()
+            .expect("chain always contains at least the root envelope")
+            .clone();
+        Ok(Self {
+            envelopes,
+            cookie_ids,
+            signers,
+            leaf,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,5 +844,203 @@ mod tests {
             Err(TestingError::Issuer(fc_issuer::IssuerError::MissingEmbeddedComponent(_))) => {}
             other => panic!("expected MissingEmbeddedComponent, got {:?}", other),
         }
+    }
+
+    // ── Delegation fixtures ─────────────────────────────────────────
+
+    use fc_issuer::Signer as _;
+    use fc_signature::{PublicKey, SignatureTable};
+
+    /// Convert an `fc_manifest::Principal` into the corresponding
+    /// `fc_signature::Principal`. Kept local to the tests because the
+    /// two enums have the same shape but different identities — there's
+    /// no From impl between them by design.
+    fn to_sig_principal(p: &Principal) -> fc_signature::Principal {
+        match p {
+            Principal::DidWeb(s) => fc_signature::Principal::DidWeb(s.clone()),
+            Principal::DidKey(s) => fc_signature::Principal::DidKey(s.clone()),
+            Principal::Spiffe(s) => fc_signature::Principal::Spiffe(s.clone()),
+            Principal::Opaque(s) => fc_signature::Principal::Opaque(s.clone()),
+        }
+    }
+
+    #[test]
+    fn delegate_pair_deterministic_produces_byte_identical_envelopes() {
+        // The defining property of the helper — two `build()` calls
+        // with byte-identical inputs return byte-identical envelopes.
+        // Ed25519 signatures are RFC 8032 §5.1.6 deterministic, so this
+        // holds down to the last COSE_Signature byte.
+        let a = DelegatePair::build(
+            [0x11; 32],
+            Principal::DidWeb("parent.example.com".into()),
+            [0x22; 32],
+            Principal::DidWeb("delegate.example.com".into()),
+        )
+        .expect("build a");
+        let b = DelegatePair::build(
+            [0x11; 32],
+            Principal::DidWeb("parent.example.com".into()),
+            [0x22; 32],
+            Principal::DidWeb("delegate.example.com".into()),
+        )
+        .expect("build b");
+        assert_eq!(a.parent_envelope, b.parent_envelope);
+        assert_eq!(a.delegate_envelope, b.delegate_envelope);
+        assert_eq!(a.parent_cookie_id, b.parent_cookie_id);
+        assert_eq!(a.delegate_cookie_id, b.delegate_cookie_id);
+    }
+
+    #[test]
+    fn delegate_pair_parent_cookie_id_appears_in_delegate_delegation_record() {
+        // The delegate's manifest.delegation.parent MUST equal the
+        // parent's cookie id — otherwise `fc_issuer::issue_delegate`
+        // would have refused to sign, but this test locks in that the
+        // fixture wires it correctly rather than relying on the issuer
+        // to catch a mistake.
+        let pair = DelegatePair::deterministic().expect("deterministic");
+        let record = pair
+            .delegate_manifest
+            .delegation
+            .as_ref()
+            .expect("delegate manifest carries a delegation record");
+        assert_eq!(record.parent, pair.parent_cookie_id);
+        assert_eq!(record.depth, Some(1));
+        assert!(record.via.is_empty());
+    }
+
+    #[test]
+    fn delegate_pair_envelope_parses() {
+        // Both envelopes must survive framing + COSE_Sign parsing.
+        // This is the "well-formed on the wire" assertion — downstream
+        // tests that hand the envelope to `fc_verify` want to know the
+        // fixture at least clears the framing gate.
+        let pair = DelegatePair::deterministic().expect("deterministic");
+        for envelope in [&pair.parent_envelope, &pair.delegate_envelope] {
+            let env = Envelope::parse(envelope).expect("envelope parses");
+            assert_eq!(env.version, fc_artifact::ENVELOPE_VERSION_1);
+            let table = SignatureTable::parse(&env.cose_sign_bytes)
+                .expect("cose parses");
+            assert_eq!(table.entries.len(), 1);
+        }
+    }
+
+    #[test]
+    fn delegate_pair_signers_expose_public_keys_for_trust_lists() {
+        // Both signers must expose a `PublicKey::Ed25519` variant with
+        // non-empty bytes — the shape a trust list is expected to hold.
+        let pair = DelegatePair::deterministic().expect("deterministic");
+        match pair.parent_signer.public_key() {
+            PublicKey::Ed25519(k) => assert!(k.iter().any(|&b| b != 0), "parent public key is non-empty"),
+            other => panic!("expected Ed25519 public key, got {other:?}"),
+        }
+        match pair.delegate_signer.public_key() {
+            PublicKey::Ed25519(k) => assert!(k.iter().any(|&b| b != 0), "delegate public key is non-empty"),
+            other => panic!("expected Ed25519 public key, got {other:?}"),
+        }
+        // And the two public keys are distinct (different seeds → different keys).
+        assert_ne!(
+            pair.parent_signer.public_key_bytes(),
+            pair.delegate_signer.public_key_bytes(),
+        );
+    }
+
+    #[test]
+    fn delegate_chain_depth_2_produces_expected_shape() {
+        // depth = 2 → 1 root + 2 delegates = 3 envelopes. Leaf carries
+        // depth = Some(2).
+        let chain = DelegateChain::deterministic(2).expect("build");
+        assert_eq!(chain.envelopes.len(), 3);
+        assert_eq!(chain.cookie_ids.len(), 3);
+        assert_eq!(chain.signers.len(), 3);
+        assert_eq!(chain.leaf, *chain.envelopes.last().unwrap());
+
+        // Round-trip the leaf and inspect its delegation depth.
+        let env = Envelope::parse(&chain.leaf).expect("leaf envelope parses");
+        let table = SignatureTable::parse(&env.cose_sign_bytes).expect("cose parses");
+        let leaf_manifest =
+            Manifest::parse_canonical(&table.payload).expect("leaf manifest parses");
+        let record = leaf_manifest
+            .delegation
+            .expect("leaf carries a delegation record");
+        assert_eq!(record.depth, Some(2));
+    }
+
+    #[test]
+    fn delegate_chain_depth_5_shape() {
+        // depth = 5 → envelopes.len() == 6 and the leaf delegation
+        // depth is 5. Root cookie carries no delegation record.
+        let chain = DelegateChain::deterministic(5).expect("build");
+        assert_eq!(chain.envelopes.len(), 6);
+        assert_eq!(chain.cookie_ids.len(), 6);
+        assert_eq!(chain.signers.len(), 6);
+
+        // Root has no delegation record.
+        let root_env = Envelope::parse(&chain.envelopes[0]).expect("root envelope parses");
+        let root_table =
+            SignatureTable::parse(&root_env.cose_sign_bytes).expect("cose parses");
+        let root_manifest =
+            Manifest::parse_canonical(&root_table.payload).expect("root manifest parses");
+        assert!(root_manifest.delegation.is_none());
+
+        // Leaf carries depth = Some(5).
+        let leaf_env = Envelope::parse(&chain.leaf).expect("leaf envelope parses");
+        let leaf_table =
+            SignatureTable::parse(&leaf_env.cose_sign_bytes).expect("cose parses");
+        let leaf_manifest =
+            Manifest::parse_canonical(&leaf_table.payload).expect("leaf manifest parses");
+        let record = leaf_manifest
+            .delegation
+            .expect("leaf carries a delegation record");
+        assert_eq!(record.depth, Some(5));
+    }
+
+    #[test]
+    fn delegate_chain_each_link_verifies_via_signature() {
+        // Every envelope in the chain must:
+        //  (a) carry an fc.signer header equal to the corresponding
+        //      signer's principal, and
+        //  (b) cryptographically verify under that signer's public key.
+        // (b) is the strong assertion — it exercises the entire Ed25519
+        // sign/verify pipeline end-to-end for every level of the chain.
+        let chain = DelegateChain::deterministic(3).expect("build");
+        let aad = fc_artifact::external_aad(fc_artifact::ENVELOPE_VERSION_1);
+        for (i, (envelope_bytes, signer)) in
+            chain.envelopes.iter().zip(chain.signers.iter()).enumerate()
+        {
+            let env = Envelope::parse(envelope_bytes)
+                .unwrap_or_else(|e| panic!("level {i} envelope parse: {e:?}"));
+            let table = SignatureTable::parse(&env.cose_sign_bytes)
+                .unwrap_or_else(|e| panic!("level {i} cose parse: {e:?}"));
+            assert_eq!(table.entries.len(), 1);
+            let expected = to_sig_principal(&signer.signer_principal());
+            assert_eq!(
+                table.entries[0].signer, expected,
+                "level {i} fc.signer does not match signer's principal"
+            );
+            table
+                .verify(&table.entries[0], &aad, &signer.public_key())
+                .unwrap_or_else(|e| panic!("level {i} signature must verify: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn delegate_chain_zero_depth_returns_error_or_just_a_root() {
+        // Contract choice locked in: depth = 0 is not an error — it
+        // returns a chain of length 1 (just the root), and the root
+        // manifest carries no delegation record.
+        let chain = DelegateChain::deterministic(0).expect("depth-zero chain builds");
+        assert_eq!(chain.envelopes.len(), 1);
+        assert_eq!(chain.cookie_ids.len(), 1);
+        assert_eq!(chain.signers.len(), 1);
+        assert_eq!(chain.leaf, chain.envelopes[0]);
+
+        let env = Envelope::parse(&chain.leaf).expect("root envelope parses");
+        let table = SignatureTable::parse(&env.cose_sign_bytes).expect("cose parses");
+        let manifest =
+            Manifest::parse_canonical(&table.payload).expect("root manifest parses");
+        assert!(
+            manifest.delegation.is_none(),
+            "the depth-zero chain root is a root cookie, not a delegate"
+        );
     }
 }

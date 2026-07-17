@@ -9,10 +9,15 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-fc-artifact  = { path = "../fc-artifact" }
-fc-manifest  = { path = "../fc-manifest" }
-fc-signature = { path = "../fc-signature" }
-fc-issuer    = { path = "../fc-issuer" }
+fc-artifact       = { path = "../fc-artifact" }
+fc-manifest       = { path = "../fc-manifest" }
+fc-signature      = { path = "../fc-signature" }
+fc-issuer         = { path = "../fc-issuer" }
+# `fc-signer-software` supplies the real Ed25519 signing backend behind
+# the delegation-fixture helpers (`DelegatePair`, `DelegateChain`) — both
+# expose `Ed25519Signer` values so downstream tests can plug the same
+# public keys into a verifier trust list.
+fc-signer-software = { path = "../fc-signer-software" }
 sha2.workspace      = true
 ciborium.workspace  = true
 thiserror.workspace = true

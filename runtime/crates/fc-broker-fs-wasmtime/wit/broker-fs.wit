@@ -1,0 +1,95 @@
+package fortunecookie:broker-fs@0.1.0;
+
+/// Minimal, guest-facing WIT facade for the FortuneCookie filesystem
+/// broker. Deliberately narrower than `wasi:filesystem/types` — this
+/// crate ships the three read-only operations FC-0011 enumerates
+/// (`read`, `stat`, `list`) with a hand-shaped result variant carrying
+/// the constraint-attenuation failures a guest actually needs to see.
+///
+/// Write / create / remove ship as a follow-on cut once the mutation
+/// story (torn writes, fsync semantics, atomic replace) has an RFC to
+/// point at.
+interface fs {
+    /// A subset of `std::fs::Metadata` — just the three fields a guest
+    /// actually branches on. Follow-ons will grow this record; keeping
+    /// it minimal here means the guest ABI is stable while the runtime
+    /// grows.
+    record fs-metadata {
+        file-size:    u64,
+        is-directory: bool,
+        is-symlink:   bool,
+    }
+
+    /// Guest-facing filesystem error. Each variant mirrors one class of
+    /// `fc_broker_fs::FsBrokerError` at the host boundary; materialise-
+    /// time errors (`wrong-interface`, `expired`, ...) never reach a
+    /// guest and are folded into `io(string)`.
+    variant fs-error {
+        /// The operation was not in the grant's authorised set. Payload
+        /// is the operation's FC-0011 wire name (`read` / `stat` / `list`).
+        not-authorised(string),
+        /// The path was rejected by the broker's escape check — an
+        /// absolute path, `..` past the root, or resolved to a target
+        /// outside the anchor directory. Payload is the offending path.
+        path-escape(string),
+        /// The path traversed a symlink and the grant did not set
+        /// `follow-symlinks = true`. Payload is the offending path.
+        symlink-blocked(string),
+        /// The `max-open-descriptors` cap would have been exceeded.
+        /// Payload is the configured cap.
+        descriptor-limit-reached(u32),
+        /// Any other I/O failure. Payload is the underlying error's
+        /// display form.
+        io(string),
+    }
+
+    /// A capability-attenuated directory handle. Guests receive one
+    /// from `open-primary` (host-provisioned) and call the read /
+    /// stat / list methods on it. All three methods re-check the
+    /// grant's authorised operation set and resolve the path against
+    /// the grant's `root` anchor before touching the filesystem.
+    resource restricted-directory {
+        /// Read the entire contents of `rel-path` (relative to the
+        /// grant's root) as a byte buffer. Requires the `read`
+        /// operation.
+        read-file: func(rel-path: string) -> result<list<u8>, fs-error>;
+
+        /// Return metadata for `rel-path`. Requires the `stat`
+        /// operation.
+        stat: func(rel-path: string) -> result<fs-metadata, fs-error>;
+
+        /// Enumerate the entries in `rel-path` (which must be a
+        /// directory), returned as paths relative to the grant's root.
+        /// Requires the `list` operation.
+        ///
+        /// Named with `%` escape because `list` is a WIT keyword.
+        %list: func(rel-path: string) -> result<list<string>, fs-error>;
+    }
+
+    /// Return the primary directory handle the host provisioned for
+    /// this store. Panics on the guest side (traps) if no directory
+    /// has been inserted — the host is expected to seed at least one
+    /// via [`FilesystemBrokerHost::insert`] before instantiating a
+    /// component that imports this interface.
+    open-primary: func() -> restricted-directory;
+}
+
+/// A minimal world importing the `fs` interface. Production guests
+/// combine this with the FC-0004 `verifier` world to gain filesystem
+/// access alongside the verifier ABI; the world here exists so this
+/// crate has a self-contained bindgen target.
+///
+/// The `run` export is a test-friendliness knob: it lets the crate's
+/// own tests drive a guest through a single function call. Production
+/// guests that instead export the FC-0004 verifier's `verify` function
+/// remain compatible — the `broker-fs-guest` world is what a guest
+/// wrapper importing only the fs interface would use.
+world broker-fs-guest {
+    import fs;
+
+    /// A caller-friendly entry point. Encoded return value is the
+    /// domain-specific test discriminant (`0` = success, non-zero =
+    /// failure class). Production consumers of the fs interface should
+    /// ignore this export and export their own contract.
+    export run: func() -> s32;
+}

@@ -909,6 +909,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-broker-fs-wasmtime"
+version = "0.1.0"
+dependencies = [
+ "fc-broker",
+ "fc-broker-fs",
+ "fc-context",
+ "fc-testing",
+ "tempfile",
+ "thiserror 1.0.69",
+ "wasmtime",
+ "wasmtime-wasi",
+ "wat",
+ "wit-component",
+ "wit-parser",
+]
+
+[[package]]
 name = "fc-cli"
 version = "0.1.0"
 dependencies = [
@@ -1076,6 +1093,7 @@ dependencies = [
  "fc-issuer",
  "fc-manifest",
  "fc-signature",
+ "fc-signer-software",
  "sha2",
  "thiserror 1.0.69",
 ]
