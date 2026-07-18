@@ -24,6 +24,8 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0013 | [Revocation Transport](./FC-0013-revocation-transport.md)                            | Draft   |
 | FC-0014 | [WIT → Canonical CBOR Mapping](./FC-0014-wit-to-canonical-cbor-mapping.md)            | Draft   |
 | FC-0015 | [Broker Registry](./FC-0015-broker-registry.md)                                      | Draft   |
+| FC-0016 | [Broker Registry Reflection](./FC-0016-broker-registry-reflection.md)                | Draft   |
+| FC-0017 | [CLI Audit Subcommands](./FC-0017-cli-audit.md)                                      | Draft   |
 
 ## Statuses
 

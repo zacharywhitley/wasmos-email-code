@@ -114,6 +114,8 @@ code so shell pipelines can act on them without parsing output:
 | 64   | Framing, signature, manifest, or resolution error (FC-0005).   |
 | 65   | Configuration or trust-policy loading failed.                  |
 | 66   | Revocation error (FC-0013 §Freshness modes).                   |
+| 69   | audit-source-io — audit source file/directory could not be opened. |
+| 70   | audit-parse — audit event failed to parse.                     |
 
 Reserving `2` and `3` for `abstain` and `challenge` makes the
 "middle-ground" outcomes visible to callers. The Unix convention of

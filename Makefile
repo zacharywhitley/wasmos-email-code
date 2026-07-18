@@ -69,6 +69,11 @@ wit-deps-link: ## Materialise wit/{core,authorization,broker,revocation}/deps sy
 	@ln -sfn ../../types           wit/core/deps/types
 	@ln -sfn ../../evidence        wit/core/deps/evidence
 	@ln -sfn ../../authorization   wit/core/deps/authorization
+	@ln -sfn ../../broker          wit/core/deps/broker
+	@ln -sfn ../../deps/filesystem wit/core/deps/filesystem
+	@ln -sfn ../../deps/http       wit/core/deps/http
+	@ln -sfn ../../deps/cli        wit/core/deps/cli
+	@ln -sfn ../../deps/sockets    wit/core/deps/sockets
 	@mkdir -p wit/authorization/deps
 	@ln -sfn ../../types           wit/authorization/deps/types
 	@mkdir -p wit/broker/deps

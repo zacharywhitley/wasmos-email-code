@@ -31,6 +31,8 @@ interface pkcs11-broker {
 
     grant-session: func(
         session: borrow<session>,
-        grant: borrow<effective-grant>,
+        // `effective-grant` is a WIT record, so it is passed by value.
+        // `borrow<T>` only applies to resource types.
+        grant: effective-grant,
     ) -> result<restricted-pkcs11-session, pkcs11-error>;
 }

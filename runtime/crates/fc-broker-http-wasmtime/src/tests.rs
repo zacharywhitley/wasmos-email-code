@@ -65,7 +65,7 @@ fn provenance() -> GrantProvenance {
     }
 }
 
-/// Build a well-formed `wasi:http/types@0.2.0` grant with the given
+/// Build a well-formed `wasi:http/types@0.2.3` grant with the given
 /// constraint values. Every field is optional; the returned grant is a
 /// baseline the individual tests mutate to probe specific failures.
 fn make_grant(

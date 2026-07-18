@@ -20,6 +20,8 @@ interface filesystem-broker {
 
     grant-directory: func(
         session: borrow<session>,
-        grant: borrow<effective-grant>,
+        // `effective-grant` is a WIT record, so it is passed by value.
+        // `borrow<T>` only applies to resource types.
+        grant: effective-grant,
     ) -> result<descriptor, filesystem-error>;
 }

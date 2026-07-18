@@ -42,3 +42,9 @@ serde_json = "1"
 coset      = "0.4"
 hex        = "0.4"
 tempfile   = "3"
+# Structured logging. Pinned at the same 0.1 series wasmtime already
+# depends on so cargo can dedupe. Runtime crates emit `tracing::info!`
+# lines at load-bearing seams (broker registry, executor start-up) so
+# operators can wire the events into their existing subscriber without
+# a bespoke logger.
+tracing    = "0.1"

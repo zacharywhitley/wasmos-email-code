@@ -1173,6 +1173,7 @@ dependencies = [
  "sha3",
  "tempfile",
  "thiserror 1.0.69",
+ "tracing",
  "wasmtime",
  "wasmtime-wasi",
  "wat",

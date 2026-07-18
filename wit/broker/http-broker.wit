@@ -28,6 +28,8 @@ interface http-broker {
 
     grant-outgoing-http: func(
         session: borrow<session>,
-        grant: borrow<effective-grant>,
+        // `effective-grant` is a WIT record, so it is passed by value.
+        // `borrow<T>` only applies to resource types.
+        grant: effective-grant,
     ) -> result<restricted-outgoing-handler, http-error>;
 }

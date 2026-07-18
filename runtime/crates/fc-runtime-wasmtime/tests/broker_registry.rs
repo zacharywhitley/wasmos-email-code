@@ -84,7 +84,7 @@ fn iface_fs() -> InterfaceId {
 }
 
 fn iface_http() -> InterfaceId {
-    InterfaceId::new("wasi", "http", "types", "0.2.0")
+    InterfaceId::new("wasi", "http", "types", "0.2.3")
 }
 
 fn iface_attenuation() -> InterfaceId {
@@ -244,7 +244,7 @@ fn wasmtime_executor_threads_broker_registry_into_store_host_state() {
         .expect("register RestrictedDirectory under wasi:filesystem/types@0.2.3");
     registry
         .register(http.clone())
-        .expect("register RestrictedOutgoingHandler under wasi:http/types@0.2.0");
+        .expect("register RestrictedOutgoingHandler under wasi:http/types@0.2.3");
     registry
         .register(attenuation.clone())
         .expect("register AttenuationBroker under fortunecookie:broker/attenuation-broker@0.1.0");
@@ -307,7 +307,7 @@ fn wasmtime_executor_threads_broker_registry_into_store_host_state() {
     // step 4). Canonical strings sort in this order:
     //   "fortunecookie:broker/attenuation-broker@0.1.0"
     //   "wasi:filesystem/types@0.2.3"
-    //   "wasi:http/types@0.2.0"
+    //   "wasi:http/types@0.2.3"
     // ('f' < 'w', and within 'wasi:' 'filesystem' < 'http').
     let known = executor.broker_registry().known_interfaces();
     assert_eq!(

@@ -196,6 +196,7 @@ mod generated {
 }
 
 use generated::fortunecookie::authorization::grants as wit_grants;
+use generated::fortunecookie::broker::registry as wit_registry;
 use generated::fortunecookie::core::{context as wit_context, types as wit_types};
 use generated::fortunecookie::evidence::signatures as wit_signatures;
 // `fortunecookie:types@0.1.0` is the shared FC-0004 vocabulary
@@ -310,13 +311,14 @@ impl WasmtimeHost {
 
     /// The broker registry threaded into this store's host state.
     ///
-    /// Future dynamic-acquisition Host impls call this to look up the
-    /// concrete broker owning an [`EffectiveGrant`]'s interface. The
-    /// accessor is `pub(crate)` because the surface is only meant to
-    /// be consumed by Host impls in this crate; embedders reach the
-    /// registry through their configured
-    /// [`Arc<BrokerRegistry>`] handle directly.
-    #[allow(dead_code)]
+    /// Consumed by the guest-visible reflection surface
+    /// (`fortunecookie:broker/registry` — see the `wit_registry::Host`
+    /// impl below) and by future dynamic-acquisition Host impls that
+    /// need to look up the concrete broker owning an
+    /// [`EffectiveGrant`]'s interface. The accessor is `pub(crate)`
+    /// because the surface is only meant to be consumed by Host impls
+    /// in this crate; embedders reach the registry through their
+    /// configured [`Arc<BrokerRegistry>`] handle directly.
     pub(crate) fn broker_registry(&self) -> &Arc<BrokerRegistry> {
         &self.broker_registry
     }
@@ -675,6 +677,33 @@ impl wit_grants::Host for WasmtimeHost {
     }
 }
 
+// FC-0015 § Migration path step 4 — guest-visible reflection over the
+// runtime's broker registry. Reads the [`Arc<BrokerRegistry>`] this
+// store's host state carries; the registry is immutable after
+// start-up (FC-0015 § Threading) so the lookups here never block.
+//
+// The reflection surface is deliberately narrow: `list-interfaces`
+// mirrors [`BrokerRegistry::known_interfaces`] (already sorted by
+// canonical form), and `has` is the same `HashMap` lookup
+// [`BrokerRegistry::get`] performs. Neither method exposes broker
+// values or per-broker state — that stays gated behind the typed
+// broker interfaces.
+impl wit_registry::Host for WasmtimeHost {
+    fn list_interfaces(&mut self) -> wasmtime::Result<Vec<wit_registry::InterfaceId>> {
+        Ok(self
+            .broker_registry()
+            .known_interfaces()
+            .iter()
+            .map(broker_iface_to_wit)
+            .collect())
+    }
+
+    fn has(&mut self, iface: wit_registry::InterfaceId) -> wasmtime::Result<bool> {
+        let needle = wit_iface_to_broker(&iface);
+        Ok(self.broker_registry().get(&needle).is_some())
+    }
+}
+
 fn out_of_range_signature(index: u32) -> wasmtime::Error {
     wasmtime::Error::msg(format!(
         "fortunecookie:evidence/signatures: signature-id.index {index} is out of range for \
@@ -704,6 +733,31 @@ fn canonical_wit_iface(iface: &wit_grants::InterfaceId) -> String {
     format!(
         "{}:{}/{}@{}",
         iface.namespace, iface.package, iface.interface, iface.version
+    )
+}
+
+/// Bridge an [`fc_broker::InterfaceId`] into the WIT record surfaced by
+/// `fortunecookie:broker/registry.list-interfaces`. `wit_registry::InterfaceId`
+/// is a bindgen-generated alias for `wit_grants::InterfaceId` — they
+/// share one type — so this helper is also the projection used when
+/// echoing back a broker registry entry through the reflection API.
+fn broker_iface_to_wit(iface: &fc_broker::InterfaceId) -> wit_registry::InterfaceId {
+    wit_registry::InterfaceId {
+        namespace: iface.namespace.clone(),
+        package: iface.package.clone(),
+        interface: iface.interface.clone(),
+        version: iface.version.clone(),
+    }
+}
+
+/// Inverse of [`broker_iface_to_wit`]: lift a WIT `interface-id` back
+/// into the [`fc_broker::InterfaceId`] the registry indexes under.
+fn wit_iface_to_broker(iface: &wit_registry::InterfaceId) -> fc_broker::InterfaceId {
+    fc_broker::InterfaceId::new(
+        &iface.namespace,
+        &iface.package,
+        &iface.interface,
+        &iface.version,
     )
 }
 
@@ -1108,6 +1162,31 @@ impl WasmtimeExecutor {
                     return Err(WasmtimeExecutorError::UnsupportedRole(comp.name.clone()));
                 }
             }
+        }
+
+        // FC-0015 § Migration path step 4 — emit a single start-up log
+        // line naming every registered broker interface. Kept at
+        // `info` so operators tuning `RUST_LOG=info` see the roster
+        // exactly once per verification, and gated on a non-empty
+        // registry so runs that never wired a broker up stay quiet.
+        // The list mirrors [`BrokerRegistry::known_interfaces`], which
+        // is already sorted by canonical form (FC-0015 § Threading),
+        // giving deterministic diagnostics across processes.
+        let known = self.broker_registry.known_interfaces();
+        if !known.is_empty() {
+            let canonical = known
+                .iter()
+                .map(fc_broker::InterfaceId::canonical)
+                .collect::<Vec<_>>()
+                .join(", ");
+            tracing::info!(
+                target: "fc.registry",
+                count = known.len(),
+                interfaces = %canonical,
+                "fc.registry: {} broker(s) registered: [{}]",
+                known.len(),
+                canonical,
+            );
         }
 
         // Framing bag once per verification — cheap to clone into

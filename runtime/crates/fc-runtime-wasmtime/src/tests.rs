@@ -180,6 +180,13 @@ world verifier {
     import wasi:random/random@0.2.3;
     import fortunecookie:evidence/signatures@0.1.0;
     import fortunecookie:authorization/grants@0.1.0;
+    // FC-0015 § Migration path step 4 — guest-visible reflection over
+    // the runtime's broker registry. Declared here so a guest that
+    // wants to call `has` or `list-interfaces` can `use` the interface
+    // through wit-component's embed pipeline. Guests that never touch
+    // the registry are unaffected: unused world-level imports are
+    // legal and wit-component keeps them as metadata only.
+    import fortunecookie:broker/registry@0.1.0;
     export verify;
 }
 
@@ -245,6 +252,14 @@ package fortunecookie:authorization@0.1.0 {
         }
         %list: func() -> list<effective-grant>;
         grant-for: func(iface: interface-id) -> option<effective-grant>;
+    }
+}
+
+package fortunecookie:broker@0.1.0 {
+    interface registry {
+        use fortunecookie:authorization/grants@0.1.0.{interface-id};
+        list-interfaces: func() -> list<interface-id>;
+        has: func(iface: interface-id) -> bool;
     }
 }
 "#;
@@ -1925,4 +1940,249 @@ fn signed_digest_unknown_name_error_enumerates_supported_set() {
             "error must enumerate supported hash `{expected}`; got: {msg}",
         );
     }
+}
+
+// -------------------------------------------------------------------------
+// fortunecookie:broker/registry — guest-visible reflection.
+//
+// FC-0015 § Migration path step 4. A guest imports the registry
+// interface, calls `list-interfaces` (to force the linker to wire the
+// return-area path) and `has(iface)` (to check the membership path),
+// then reports the outcome through the Decision variant so the test
+// can assert.
+// -------------------------------------------------------------------------
+
+/// Test-only [`Broker`] used by the reflection guest tests.
+///
+/// The registry only needs each broker's `interface_id()`; the
+/// dedicated `impl` here matches the shape `fc-broker-registry`'s own
+/// unit tests use — no capability materialisation, no state. Keeping
+/// the stub inside `#[cfg(test)]` avoids leaking a Broker impl to the
+/// crate's public surface.
+struct ReflectionTestBroker {
+    iface: fc_broker::InterfaceId,
+}
+
+impl fc_broker_registry::Broker for ReflectionTestBroker {
+    fn interface_id(&self) -> &fc_broker::InterfaceId {
+        &self.iface
+    }
+}
+
+/// A guest that calls both reflection methods and returns
+/// `Decision::Allow` iff:
+///
+/// 1. `list-interfaces()` returned a non-empty list (guest checks the
+///    length half of the returned `(ptr, len)` pair — records
+///    themselves are not lifted, so the linker's return-area wiring is
+///    the load-bearing check).
+/// 2. `has(<target-iface>)` returned `true` — the target-iface bytes
+///    are baked into the WAT via `.data` sections.
+///
+/// The four target-interface strings are laid out contiguously in
+/// linear memory so the guest can pass them as (ptr, len) pairs
+/// without allocating.
+///
+/// Anything else — `has` returns false, or `list-interfaces` returned
+/// an empty list — surfaces as `Decision::Abstain`, keeping the test
+/// diagnostic simple (one bit per branch).
+fn reflection_guest(
+    target_namespace: &str,
+    target_package: &str,
+    target_interface: &str,
+    target_version: &str,
+) -> Vec<u8> {
+    // String layout inside linear memory. Offsets are chosen so each
+    // string starts on a 4-byte boundary; the exact values only need
+    // to be distinct and inside the 1-page memory the module allocates.
+    let ns_off = 0u32;
+    let pkg_off = ns_off + align_up(target_namespace.len() as u32, 4);
+    let iface_off = pkg_off + align_up(target_package.len() as u32, 4);
+    let ver_off = iface_off + align_up(target_interface.len() as u32, 4);
+
+    fn align_up(x: u32, a: u32) -> u32 {
+        (x + a - 1) & !(a - 1)
+    }
+
+    let ns_len = target_namespace.len() as u32;
+    let pkg_len = target_package.len() as u32;
+    let iface_len = target_interface.len() as u32;
+    let ver_len = target_version.len() as u32;
+
+    // Escape each byte as `\XX` hex so arbitrary UTF-8 fits in a
+    // WAT `data` string without collision with special characters.
+    fn wat_bytes(s: &str) -> String {
+        let mut out = String::with_capacity(s.len() * 4);
+        for b in s.as_bytes() {
+            out.push_str(&format!("\\{:02x}", b));
+        }
+        out
+    }
+    let ns_bytes = wat_bytes(target_namespace);
+    let pkg_bytes = wat_bytes(target_package);
+    let iface_bytes = wat_bytes(target_interface);
+    let ver_bytes = wat_bytes(target_version);
+
+    // Return-area layout:
+    //   [64..68]  Decision discriminant + padding (only byte 64 read
+    //             by the executor lift path).
+    //   [200..208] `list-interfaces` out-pointer target — the canonical
+    //             ABI writes (list_ptr, list_len) here.
+    let module_wat = format!(
+        r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  ;; `has(interface-id) -> bool` — the record flattens to 8 i32s
+  ;; (4 strings x (ptr, len)), and the bool return is 1 i32. No
+  ;; out-pointer needed for a scalar return.
+  (import "fortunecookie:broker/registry@0.1.0" "has"
+    (func $has (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))
+  ;; `list-interfaces() -> list<interface-id>` — the return has 2 flat
+  ;; values (ptr, len) which exceeds the import return flatten limit
+  ;; of 1, so the caller allocates a return area and passes it as the
+  ;; last (and only) parameter.
+  (import "fortunecookie:broker/registry@0.1.0" "list-interfaces"
+    (func $list-interfaces (param i32)))
+  (memory (export "memory") 1)
+  ;; The four target-interface strings, laid out contiguously.
+  (data (i32.const {ns_off}) "{ns_bytes}")
+  (data (i32.const {pkg_off}) "{pkg_bytes}")
+  (data (i32.const {iface_off}) "{iface_bytes}")
+  (data (i32.const {ver_off}) "{ver_bytes}")
+  ;; Bump allocator for canonical-ABI return areas the list-interfaces
+  ;; lift needs. Starts past the return area used by the executor lift
+  ;; and the string data region.
+  (global $bump (mut i32) (i32.const 1024))
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    global.get $bump
+    local.set $ret
+    global.get $bump
+    local.get 3
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    (local $has_result i32)
+    (local $list_len i32)
+    ;; Release the borrowed ctx handle before doing anything else — the
+    ;; canonical ABI mandates every borrow be dropped before return.
+    local.get 0
+    call $drop-ctx
+
+    ;; Ask the host to write (list_ptr, list_len) at offset 200.
+    (call $list-interfaces (i32.const 200))
+    ;; Load list_len from offset 204 (second i32 in the tuple).
+    (local.set $list_len (i32.load (i32.const 204)))
+
+    ;; Call has(namespace_ptr, namespace_len, package_ptr, package_len,
+    ;;          interface_ptr, interface_len, version_ptr, version_len).
+    (local.set $has_result
+      (call $has
+        (i32.const {ns_off})    (i32.const {ns_len})
+        (i32.const {pkg_off})   (i32.const {pkg_len})
+        (i32.const {iface_off}) (i32.const {iface_len})
+        (i32.const {ver_off})   (i32.const {ver_len})))
+
+    ;; Decision: Allow (0) iff both checks succeeded; else Abstain (2).
+    ;; Written as `(!(has & (list_len != 0))) * 2` — that maps
+    ;; (true, non-empty) to 0 and every other combination to 2.
+    (i32.store8 (i32.const 64)
+      (i32.mul
+        (i32.eqz
+          (i32.and
+            (local.get $has_result)
+            (i32.ne (local.get $list_len) (i32.const 0))))
+        (i32.const 2)))
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#
+    );
+    wrap_verify_module(&module_wat)
+}
+
+/// Build a fixture [`BrokerRegistry`] with two [`ReflectionTestBroker`]
+/// instances registered under distinct canonical interface-ids —
+/// mirroring the `wasi:filesystem/types@0.2.3` +
+/// `wasi:http/types@0.2.0` pair the FC-0015 integration test uses.
+fn reflection_fixture_registry() -> std::sync::Arc<fc_broker_registry::BrokerRegistry> {
+    let fs = std::sync::Arc::new(ReflectionTestBroker {
+        iface: fc_broker::InterfaceId::new("wasi", "filesystem", "types", "0.2.3"),
+    });
+    let http = std::sync::Arc::new(ReflectionTestBroker {
+        iface: fc_broker::InterfaceId::new("wasi", "http", "types", "0.2.0"),
+    });
+    let mut registry = fc_broker_registry::BrokerRegistry::new();
+    registry.register(fs).expect("register fs stub");
+    registry.register(http).expect("register http stub");
+    std::sync::Arc::new(registry)
+}
+
+#[test]
+fn broker_registry_reflection_guest_observes_registered_interface() {
+    // Guest asks whether `wasi:filesystem/types@0.2.3` — one of the
+    // two brokers we register below — is known. Expect Allow.
+    let bytes = reflection_guest("wasi", "filesystem", "types", "0.2.3");
+    let decl = comp_decl(&bytes, "reflection-hit", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let executor = WasmtimeExecutor::new()
+        .expect("engine")
+        .with_broker_registry(reflection_fixture_registry());
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(
+        out.decision,
+        Decision::Allow,
+        "guest expected to see wasi:filesystem/types@0.2.3 in the registered set",
+    );
+}
+
+#[test]
+fn broker_registry_reflection_guest_reports_unknown_interface() {
+    // Guest asks whether `wasi:clocks/wall-clock@0.2.3` is known. The
+    // fixture registry only holds fs + http, so the guest must report
+    // Abstain — proving `has` also returns `false` when appropriate,
+    // not just `true` unconditionally.
+    let bytes = reflection_guest("wasi", "clocks", "wall-clock", "0.2.3");
+    let decl = comp_decl(&bytes, "reflection-miss", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    let executor = WasmtimeExecutor::new()
+        .expect("engine")
+        .with_broker_registry(reflection_fixture_registry());
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(
+        out.decision,
+        Decision::Abstain,
+        "guest expected NOT to see wasi:clocks/wall-clock@0.2.3 in the registered set",
+    );
+}
+
+#[test]
+fn broker_registry_reflection_guest_sees_empty_registry_as_absent() {
+    // With the executor default (empty BrokerRegistry), even an
+    // interface a guest specifically asks about must come back as
+    // absent — and `list-interfaces` must return an empty list. Since
+    // the guest requires BOTH `has == true` AND `list_len > 0` to
+    // Allow, an empty registry always yields Abstain.
+    let bytes = reflection_guest("wasi", "filesystem", "types", "0.2.3");
+    let decl = comp_decl(&bytes, "reflection-empty", ComponentRole::Verify);
+    let mut bag = BTreeMap::new();
+    bag.insert(decl.id, bytes);
+    let ver = setup_verification(manifest(vec![decl]), bag);
+
+    // No `with_broker_registry` — executor keeps its default empty registry.
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(
+        out.decision,
+        Decision::Abstain,
+        "empty registry must report every interface as absent",
+    );
 }

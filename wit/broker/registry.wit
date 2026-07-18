@@ -1,0 +1,47 @@
+package fortunecookie:broker@0.1.0;
+
+/// Guest-visible reflection over the runtime's broker registry
+/// (FC-0015 § Migration path, step 4).
+///
+/// The registry itself is host-side state — an
+/// `InterfaceId → Arc<dyn Broker>` index the runtime consults when
+/// materialising a capability from an
+/// `fortunecookie:authorization/grants.effective-grant`. This
+/// interface exposes a strictly read-only view so a guest can
+/// discover which brokers the embedding runtime has wired up without
+/// being able to mutate the index or reach the broker values.
+///
+/// Both methods are cheap: `list-interfaces` returns the same sorted
+/// vector `BrokerRegistry::known_interfaces()` renders (canonical
+/// `namespace:package/interface@version` order) and `has` is a
+/// hash-map lookup. Guests use these to gate feature-detection paths
+/// ("is there a filesystem broker in this runtime?") without racing
+/// a full `grants.list()` scan.
+///
+/// This interface deliberately does NOT expose broker values or
+/// per-broker state. Anything richer belongs on the typed broker
+/// interfaces (`filesystem-broker`, `http-broker`, ...) where the
+/// runtime already gates access with an `effective-grant`.
+///
+/// Normative reference: FC-0015 § Migration path step 4 —
+/// guest-visible reflection.
+interface registry {
+    use fortunecookie:authorization/grants@0.1.0.{interface-id};
+
+    /// Every interface-id currently registered with the runtime's
+    /// broker registry, sorted by canonical
+    /// `namespace:package/interface@version` form.
+    ///
+    /// The sort order is stable across runs — a diagnostic printed
+    /// by the guest with this list will not reshuffle between
+    /// processes.
+    list-interfaces: func() -> list<interface-id>;
+
+    /// Cheap membership check: `true` when a broker is currently
+    /// registered under `iface`, `false` otherwise.
+    ///
+    /// Equivalent to `list-interfaces().contains(iface)` but avoids
+    /// materialising the full list when the caller only wants a
+    /// yes/no answer.
+    has: func(iface: interface-id) -> bool;
+}

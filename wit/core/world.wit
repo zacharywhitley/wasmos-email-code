@@ -38,6 +38,13 @@ world verifier {
     import fortunecookie:evidence/signatures@0.1.0;
     import fortunecookie:authorization/grants@0.1.0;
 
+    // FC-0015 § Migration path step 4 — guest-visible reflection over
+    // the runtime's broker registry. Read-only: `list-interfaces` and
+    // `has` let a guest discover which brokers the runtime has wired
+    // up without being able to mutate the index or reach the broker
+    // values themselves.
+    import fortunecookie:broker/registry@0.1.0;
+
     // FC-0004 § World WASI baseline. The runtime wires these via
     // `wasmtime-wasi`'s `p2::add_to_linker_sync`; guests may import
     // them at instantiation time and observe the standard WASI shapes.
