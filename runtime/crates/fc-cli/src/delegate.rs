@@ -29,7 +29,15 @@
 //!   ],
 //!   "components": [],
 //!   "depth": 1,
-//!   "delegation_constraints": []
+//!   "delegation_constraints": [
+//!     {
+//!       "interface": "wasi:filesystem/types@0.2.3",
+//!       "constraints": [
+//!         { "key": "root",       "value": { "kind": "string",      "value": "/allowed" } },
+//!         { "key": "operations", "value": { "kind": "list-string", "value": ["read"]  } }
+//!       ]
+//!     }
+//!   ]
 //! }
 //! ```
 //!
@@ -47,10 +55,14 @@
 //! - `depth` is the delegation depth for the child (root's depth is
 //!   `0`; direct delegate is `1`; each additional hop `+ 1`). See
 //!   FC-0007 §Delegation encoding.
-//! - `delegation_constraints[]` is accepted for forward-compatibility
-//!   but rejected if non-empty — the manifest schema does not yet
-//!   carry a slot for narrowing constraints; a follow-on wave will
-//!   land the wire shape.
+//! - `delegation_constraints[]` attaches per-interface FC-0009 §Narrowing
+//!   constraints to the delegate. Each entry names a canonical WIT
+//!   interface (`namespace:package/interface@version`) and a list of
+//!   typed constraints. `constraints[].value.kind` is one of `string`,
+//!   `bytes-hex`, `integer`, `boolean`, `list-string` — the same
+//!   attribute-value shape `fc issue` already accepts. On sign, the
+//!   set is intersected with any constraints the parent envelope
+//!   already carries; any widening is a Framing-class rejection.
 //!
 //! ## Exit codes
 //!
@@ -70,7 +82,9 @@ use std::io::Write;
 use std::path::Path;
 
 use fc_issuer::IssuerError;
-use fc_manifest::{DelegationRecord, Manifest, MANIFEST_VERSION};
+use fc_manifest::{
+    Constraint, DelegationRecord, InterfaceId, Manifest, MANIFEST_VERSION,
+};
 use serde::Deserialize;
 
 use crate::issue::{
@@ -333,16 +347,11 @@ impl JsonDelegationSpec {
 
         let issuer = self.issuer.into_principal()?;
 
-        // Reject delegation_constraints when non-empty — the manifest
-        // schema does not yet carry a narrowing-constraints slot, so
-        // silently discarding would let an operator ship a
-        // "constrained" delegate that carries no constraint at all.
-        if !self.delegation_constraints.is_empty() {
-            return Err(IssueError::Framing(
-                "delegation_constraints[] is not yet supported by `fc delegate` (leave the array empty for now)"
-                    .to_string(),
-            ));
-        }
+        // Build the child's delegation_constraints from JSON. The
+        // fc_issuer::issue_delegate step intersects this set with any
+        // constraints the parent envelope already carries and rejects
+        // widenings.
+        let delegation_constraints = build_delegation_constraints(self.delegation_constraints)?;
 
         let (components, bag) = build_components(self.components)?;
         let metadata = build_metadata(self.attributes)?;
@@ -367,19 +376,102 @@ impl JsonDelegationSpec {
             graph: None,
             delegation: Some(delegation),
             metadata,
+            delegation_constraints,
         };
         Ok((manifest, bag))
     }
 }
 
-/// Delegation narrowing constraint. Accepted in the JSON schema for
-/// forward-compatibility but rejected when non-empty — the manifest
-/// schema does not yet carry a slot to encode it. A follow-on wave
-/// will land the wire shape (FC-0009 §Narrowing constraints).
+/// Delegation narrowing constraint description parsed from JSON.
+/// `interface` is the canonical `namespace:package/interface@version`
+/// string; `constraints[]` is a list of typed (key, value) pairs.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct JsonDelegationConstraint {
-    #[allow(dead_code)]
     interface: String,
+    #[serde(default)]
+    constraints: Vec<JsonInterfaceConstraint>,
+}
+
+/// One typed (key, value) constraint under a JsonDelegationConstraint.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JsonInterfaceConstraint {
+    key: String,
+    value: JsonConstraintValue,
+}
+
+/// The typed value carried by a JsonInterfaceConstraint. Mirrors the
+/// `JsonAttrValue` shape `fc issue` uses for attribute values so an
+/// operator learns one JSON schema and reuses it for both surfaces.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum JsonConstraintValue {
+    String { value: String },
+    Integer { value: i64 },
+    Boolean { value: bool },
+    BytesHex { value: String },
+    ListString { value: Vec<String> },
+}
+
+impl JsonConstraintValue {
+    fn into_constraint(self, key: String) -> Result<Constraint, IssueError> {
+        Ok(match self {
+            JsonConstraintValue::String { value } => Constraint::StringValue(key, value),
+            JsonConstraintValue::Integer { value } => Constraint::IntegerValue(key, value),
+            JsonConstraintValue::Boolean { value } => Constraint::BooleanValue(key, value),
+            JsonConstraintValue::BytesHex { value } => {
+                let bytes = hex::decode(&value).map_err(|e| {
+                    IssueError::Framing(format!(
+                        "delegation_constraints[].constraints[].value bytes-hex decode: {e}",
+                    ))
+                })?;
+                Constraint::BytesValue(key, bytes)
+            }
+            JsonConstraintValue::ListString { value } => Constraint::ListStringValue(key, value),
+        })
+    }
+}
+
+/// Translate the JSON `delegation_constraints[]` array into the
+/// [`Manifest::delegation_constraints`] shape.
+///
+/// Every entry MUST parse to a canonical interface id, and every
+/// constraint key MUST be unique within its interface. Duplicate
+/// interfaces and duplicate keys are both Framing-class rejections
+/// so operator typos surface at the CLI boundary rather than as
+/// silent overrides.
+fn build_delegation_constraints(
+    input: Vec<JsonDelegationConstraint>,
+) -> Result<BTreeMap<InterfaceId, Vec<Constraint>>, IssueError> {
+    let mut out: BTreeMap<InterfaceId, Vec<Constraint>> = BTreeMap::new();
+    for entry in input {
+        let iface = InterfaceId::parse(&entry.interface).map_err(|e| {
+            IssueError::Framing(format!(
+                "delegation_constraints[].interface `{}`: {e}",
+                entry.interface,
+            ))
+        })?;
+        let mut constraints: Vec<Constraint> = Vec::with_capacity(entry.constraints.len());
+        let mut seen_keys: BTreeMap<String, ()> = BTreeMap::new();
+        for c in entry.constraints {
+            if seen_keys.insert(c.key.clone(), ()).is_some() {
+                return Err(IssueError::Framing(format!(
+                    "delegation_constraints[interface=`{}`] has duplicate key `{}`",
+                    entry.interface, c.key,
+                )));
+            }
+            let key = c.key;
+            constraints.push(c.value.into_constraint(key)?);
+        }
+        if out.insert(iface, constraints).is_some() {
+            return Err(IssueError::Framing(format!(
+                "delegation_constraints[] has duplicate interface `{}`",
+                entry.interface,
+            )));
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -395,7 +487,11 @@ mod tests {
     }
 
     #[test]
-    fn delegation_constraints_non_empty_is_rejected() {
+    fn delegation_constraints_are_projected_into_manifest() {
+        // The CLI accepts a non-empty delegation_constraints[] array
+        // and threads it through to Manifest.delegation_constraints.
+        // Widening is caught later by fc_issuer::issue_delegate; the
+        // JSON boundary only enforces schema shape.
         let spec = JsonDelegationSpec {
             issuer: JsonPrincipal {
                 kind: "did-web".into(),
@@ -407,13 +503,96 @@ mod tests {
             components: vec![],
             depth: 1,
             delegation_constraints: vec![JsonDelegationConstraint {
-                interface: "fortunecookie:core/verify".into(),
+                interface: "wasi:filesystem/types@0.2.3".into(),
+                constraints: vec![
+                    JsonInterfaceConstraint {
+                        key: "root".into(),
+                        value: JsonConstraintValue::String {
+                            value: "/allowed".into(),
+                        },
+                    },
+                    JsonInterfaceConstraint {
+                        key: "operations".into(),
+                        value: JsonConstraintValue::ListString {
+                            value: vec!["read".into()],
+                        },
+                    },
+                ],
+            }],
+        };
+        let (manifest, _) = spec.into_manifest(&dummy_parent_info()).unwrap();
+        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+        let list = manifest
+            .delegation_constraints
+            .get(&iface)
+            .expect("interface preserved");
+        assert!(list
+            .iter()
+            .any(|c| matches!(c, Constraint::StringValue(k, v) if k == "root" && v == "/allowed")));
+        assert!(list.iter().any(|c| matches!(
+            c,
+            Constraint::ListStringValue(k, v) if k == "operations" && v == &["read".to_string()],
+        )));
+    }
+
+    #[test]
+    fn duplicate_constraint_key_within_interface_is_rejected() {
+        let spec = JsonDelegationSpec {
+            issuer: JsonPrincipal {
+                kind: "did-web".into(),
+                value: "delegate.example.com".into(),
+            },
+            issued: Some(0),
+            expires: None,
+            attributes: vec![],
+            components: vec![],
+            depth: 1,
+            delegation_constraints: vec![JsonDelegationConstraint {
+                interface: "wasi:filesystem/types@0.2.3".into(),
+                constraints: vec![
+                    JsonInterfaceConstraint {
+                        key: "root".into(),
+                        value: JsonConstraintValue::String {
+                            value: "/a".into(),
+                        },
+                    },
+                    JsonInterfaceConstraint {
+                        key: "root".into(),
+                        value: JsonConstraintValue::String {
+                            value: "/b".into(),
+                        },
+                    },
+                ],
             }],
         };
         let err = spec.into_manifest(&dummy_parent_info()).unwrap_err();
         assert!(
-            matches!(err, IssueError::Framing(ref s) if s.contains("delegation_constraints")),
-            "expected delegation_constraints-related framing error, got {err:?}",
+            matches!(err, IssueError::Framing(ref s) if s.contains("duplicate key")),
+            "expected duplicate-key framing error, got {err:?}",
+        );
+    }
+
+    #[test]
+    fn malformed_interface_id_rejected() {
+        let spec = JsonDelegationSpec {
+            issuer: JsonPrincipal {
+                kind: "did-web".into(),
+                value: "delegate.example.com".into(),
+            },
+            issued: Some(0),
+            expires: None,
+            attributes: vec![],
+            components: vec![],
+            depth: 1,
+            delegation_constraints: vec![JsonDelegationConstraint {
+                interface: "not-canonical".into(),
+                constraints: vec![],
+            }],
+        };
+        let err = spec.into_manifest(&dummy_parent_info()).unwrap_err();
+        assert!(
+            matches!(err, IssueError::Framing(ref s) if s.contains("interface")),
+            "expected interface-parse framing error, got {err:?}",
         );
     }
 

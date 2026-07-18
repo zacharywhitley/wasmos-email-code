@@ -70,7 +70,9 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use fc_artifact::{component_id, external_aad, Envelope, ENVELOPE_VERSION_1};
-use fc_manifest::{ComponentSource, DelegationRecord, Manifest};
+use fc_manifest::{
+    ComponentSource, Constraint, DelegationRecord, InterfaceId, Manifest,
+};
 use fc_signature::{Algorithm, SignatureTable, SIGNER_LABEL};
 
 // Re-export the two upstream types the [`Signer`] trait signature
@@ -200,6 +202,40 @@ pub enum IssuerError {
     /// [`fc_manifest::ManifestError`] verbatim.
     #[error("parent envelope manifest: {0}")]
     ParentManifest(fc_manifest::ManifestError),
+
+    /// A child-supplied `delegation_constraints` entry widens the
+    /// parent's for the same `(interface_id, key)`. FC-0009 forbids
+    /// widening across a delegation boundary; the diagnostic names
+    /// the interface, key, and the widening detail (kind-specific).
+    #[error(
+        "delegation constraint widens: interface `{interface}`, key `{key}` — {detail}"
+    )]
+    DelegationConstraintWidens {
+        /// Canonical WIT reference (`namespace:package/interface@version`).
+        interface: String,
+        /// The constraint key (FC-0011 vocabulary).
+        key: String,
+        /// Kind-specific widening detail suitable for operator logs.
+        detail: String,
+    },
+
+    /// A child-supplied `delegation_constraints` entry declared a
+    /// constraint kind different from the parent's for the same
+    /// `(interface_id, key)`. FC-0011 treats a kind change on the same
+    /// key as a schema violation, so this is surfaced separately.
+    #[error(
+        "delegation constraint kind mismatch: interface `{interface}`, key `{key}`, parent kind `{parent_kind}`, child kind `{child_kind}`"
+    )]
+    DelegationConstraintKindMismatch {
+        /// Canonical WIT reference (`namespace:package/interface@version`).
+        interface: String,
+        /// The constraint key (FC-0011 vocabulary).
+        key: String,
+        /// The parent's variant tag (`"string-value"`, `"bytes-value"`, ...).
+        parent_kind: &'static str,
+        /// The child's variant tag.
+        child_kind: &'static str,
+    },
 }
 
 /// Assemble a signed `.fc` envelope from `manifest`, an embedded-
@@ -251,6 +287,7 @@ pub enum IssuerError {
 ///     graph: None,
 ///     delegation: None,
 ///     metadata: Default::default(),
+///     delegation_constraints: Default::default(),
 /// };
 /// let bytes = fc_issuer::issue(&manifest, &BTreeMap::new(), &MySigner).unwrap();
 /// assert!(fc_artifact::Envelope::parse(&bytes).is_ok());
@@ -310,11 +347,15 @@ pub fn issue(
 }
 
 /// Information extracted from a parent `.fc` envelope: its 32-byte
-/// cookie id, and the depth its own `delegation` record declared (or
-/// `None` for a root cookie).
+/// cookie id, the depth its own `delegation` record declared (or
+/// `None` for a root cookie), and the parent's own delegation
+/// narrowing constraints — those need to survive into the child so a
+/// verifier walking the chain sees the intersected constraint set
+/// (FC-0009 §Narrowing constraints).
 struct ParentCookieInfo {
     cookie_id: [u8; 32],
     depth: Option<u64>,
+    delegation_constraints: BTreeMap<InterfaceId, Vec<Constraint>>,
 }
 
 /// Parse a parent `.fc` envelope and extract the two facts a delegator
@@ -356,7 +397,11 @@ fn parent_cookie_info(parent_envelope: &[u8]) -> Result<ParentCookieInfo, Issuer
         h.finalize().into()
     };
     let depth = manifest.delegation.as_ref().and_then(|d| d.depth);
-    Ok(ParentCookieInfo { cookie_id, depth })
+    Ok(ParentCookieInfo {
+        cookie_id,
+        depth,
+        delegation_constraints: manifest.delegation_constraints,
+    })
 }
 
 /// Build a [`DelegationRecord`] naming `parent_envelope`'s cookie id
@@ -456,12 +501,223 @@ pub fn issue_delegate(
         return Err(IssuerError::DelegationParentMismatch);
     }
 
-    // 4. All structural invariants satisfied — delegate to `issue` for
+    // 4. Narrowing constraints intersection (FC-0009 §Narrowing
+    //    constraints). The child manifest carries whatever the
+    //    delegator wants to *add*; combine that with the parent's set
+    //    so the on-wire delegate manifest reflects the effective
+    //    (intersected) constraint set. Every child constraint MUST
+    //    narrow — never widen — the parent's for the same
+    //    (interface_id, key).
+    let merged = intersect_delegation_constraints(
+        &parent_info.delegation_constraints,
+        &delegate_manifest.delegation_constraints,
+    )?;
+
+    // If merge added constraints beyond what the caller provided,
+    // clone the manifest and splice the merged set in before signing.
+    // Skip the clone when there is nothing to do (no parent
+    // constraints and no child constraints → merged is empty).
+    let signed_manifest;
+    let manifest_ref: &Manifest = if merged == delegate_manifest.delegation_constraints
+    {
+        // Common fast path — no change needed.
+        delegate_manifest
+    } else {
+        let mut cloned = delegate_manifest.clone();
+        cloned.delegation_constraints = merged;
+        signed_manifest = cloned;
+        &signed_manifest
+    };
+
+    // 5. All structural invariants satisfied — delegate to `issue` for
     //    the actual signing / envelope construction. Every other check
     //    (embedded-bag integrity, per-signature protected header, RFC
     //    9052 §4.4 Sig_structure derivation) is shared with root
     //    issuance.
-    issue(delegate_manifest, embedded_components, signer)
+    issue(manifest_ref, embedded_components, signer)
+}
+
+/// FC-0011 constraint key naming the anchor-path variant of
+/// `string-value` — the one string-typed key whose narrowing is a
+/// subpath relation rather than exact equality. Matches
+/// `fc_constraints::ROOT_KEY` and keeps the FC-0011 catalogue's
+/// filesystem-vocabulary entry consistent across the workspace.
+const ROOT_CONSTRAINT_KEY: &str = "root";
+
+/// Intersect a parent's [`Manifest::delegation_constraints`] with a
+/// child's proposed additions, returning the merged set or a widening
+/// error.
+///
+/// Semantics (FC-0009 §Narrowing constraints):
+///
+/// - For every interface present in `parent`, `child`, or both, the
+///   result carries a `Vec<Constraint>` combining both sources.
+/// - For a `(interface, key)` pair present in **both**, the child's
+///   value MUST narrow the parent's per the FC-0011 predicate for the
+///   variant; the merged value is the child's (already narrower).
+/// - For a `(interface, key)` pair present in **only one**, the
+///   corresponding source's constraint is inherited unchanged — a
+///   parent-only constraint stays in force, a child-only constraint
+///   narrows an otherwise-unbounded dimension.
+///
+/// Widenings produce [`IssuerError::DelegationConstraintWidens`]. The
+/// narrowing predicates mirror `fc_constraints`' FC-0011 dispatcher
+/// applied to the manifest-level [`Constraint`] variants.
+fn intersect_delegation_constraints(
+    parent: &BTreeMap<InterfaceId, Vec<Constraint>>,
+    child: &BTreeMap<InterfaceId, Vec<Constraint>>,
+) -> Result<BTreeMap<InterfaceId, Vec<Constraint>>, IssuerError> {
+    let mut merged: BTreeMap<InterfaceId, Vec<Constraint>> = BTreeMap::new();
+    // Iterate over the union of interface ids.
+    let mut all_ifaces: std::collections::BTreeSet<&InterfaceId> =
+        std::collections::BTreeSet::new();
+    all_ifaces.extend(parent.keys());
+    all_ifaces.extend(child.keys());
+
+    for iface in all_ifaces {
+        let empty: Vec<Constraint> = Vec::new();
+        let parent_list = parent.get(iface).unwrap_or(&empty);
+        let child_list = child.get(iface).unwrap_or(&empty);
+
+        // Index by constraint key for O(1) lookup.
+        let child_by_key: BTreeMap<&str, &Constraint> =
+            child_list.iter().map(|c| (c.key(), c)).collect();
+
+        let mut interface_merged: Vec<Constraint> = Vec::new();
+
+        // For each parent constraint, decide whether the child
+        // overrides it (must narrow) or the parent's value carries
+        // over unchanged.
+        for pc in parent_list {
+            match child_by_key.get(pc.key()) {
+                Some(cc) => {
+                    // Both parent and child cover this key. The child's
+                    // value must narrow the parent's.
+                    constraint_narrows_or_err(iface, pc, cc)?;
+                    interface_merged.push((*cc).clone());
+                }
+                None => interface_merged.push(pc.clone()),
+            }
+        }
+
+        // Then add any child-only constraints (keys the parent did not
+        // set). A child-only constraint is by definition narrowing —
+        // the parent had no bound.
+        let parent_keys: std::collections::BTreeSet<&str> =
+            parent_list.iter().map(|c| c.key()).collect();
+        for cc in child_list {
+            if !parent_keys.contains(cc.key()) {
+                interface_merged.push(cc.clone());
+            }
+        }
+
+        merged.insert(iface.clone(), interface_merged);
+    }
+
+    Ok(merged)
+}
+
+/// Wrap the per-variant FC-0011 narrowing predicate as a returning
+/// [`IssuerError::DelegationConstraintWidens`] on failure.
+///
+/// The predicate table mirrors `fc-constraints`'s dispatcher, applied
+/// to the manifest-level [`Constraint`] variants:
+///
+/// | Variant             | Predicate                                              |
+/// |---------------------|--------------------------------------------------------|
+/// | `StringValue` (`root`) | `child` is a subpath of `parent` (prefix-string)    |
+/// | `StringValue`       | `child == parent` (exact equality)                     |
+/// | `BytesValue`        | `child == parent` byte-for-byte                        |
+/// | `IntegerValue`      | `child <= parent` (max-cap tightening)                 |
+/// | `BooleanValue`      | `child == parent` or `parent=true, child=false`        |
+/// | `ListStringValue`   | `child ⊆ parent` (order-agnostic subset)               |
+fn constraint_narrows_or_err(
+    iface: &InterfaceId,
+    parent: &Constraint,
+    child: &Constraint,
+) -> Result<(), IssuerError> {
+    let widens = |detail: String| IssuerError::DelegationConstraintWidens {
+        interface: iface.canonical(),
+        key: child.key().to_string(),
+        detail,
+    };
+    match (parent, child) {
+        (Constraint::StringValue(pk, pv), Constraint::StringValue(_, cv)) => {
+            let ok = if pk == ROOT_CONSTRAINT_KEY {
+                root_path_is_subpath(pv, cv)
+            } else {
+                pv == cv
+            };
+            if ok {
+                Ok(())
+            } else {
+                Err(widens(format!(
+                    "parent = `{pv}`, child = `{cv}` (string-value narrowing failed)"
+                )))
+            }
+        }
+        (Constraint::BytesValue(_, pv), Constraint::BytesValue(_, cv)) => {
+            if pv == cv {
+                Ok(())
+            } else {
+                Err(widens("bytes-value differs from parent".to_string()))
+            }
+        }
+        (Constraint::IntegerValue(_, pv), Constraint::IntegerValue(_, cv)) => {
+            if cv <= pv {
+                Ok(())
+            } else {
+                Err(widens(format!(
+                    "parent cap = {pv}, child cap = {cv} (integer-value widens)"
+                )))
+            }
+        }
+        (Constraint::BooleanValue(_, pv), Constraint::BooleanValue(_, cv)) => {
+            // Narrowing table: parent=true admits both; parent=false
+            // admits only child=false.
+            if *pv || !*cv {
+                Ok(())
+            } else {
+                Err(widens(
+                    "boolean-value widens (parent=false, child=true)".to_string(),
+                ))
+            }
+        }
+        (Constraint::ListStringValue(_, pv), Constraint::ListStringValue(_, cv)) => {
+            let added: Vec<String> =
+                cv.iter().filter(|it| !pv.contains(it)).cloned().collect();
+            if added.is_empty() {
+                Ok(())
+            } else {
+                Err(widens(format!(
+                    "list-string-value adds {added:?} not in parent"
+                )))
+            }
+        }
+        (p, c) => Err(IssuerError::DelegationConstraintKindMismatch {
+            interface: iface.canonical(),
+            key: child.key().to_string(),
+            parent_kind: p.kind_str(),
+            child_kind: c.kind_str(),
+        }),
+    }
+}
+
+/// Test whether `child` is a lexical subpath of `parent`, with
+/// trailing-separator normalisation so `/anchor` and `/anchor/` are
+/// treated as the same anchor. Duplicates the semantics of
+/// `fc_constraints::root_path_is_subpath` so this crate does not have
+/// to pull in `fc-constraints` for a single predicate.
+fn root_path_is_subpath(parent: &str, child: &str) -> bool {
+    let parent = parent.trim_end_matches('/');
+    let child = child.trim_end_matches('/');
+    if child == parent {
+        return true;
+    }
+    match child.strip_prefix(parent) {
+        Some(rest) => rest.starts_with('/'),
+        None => false,
+    }
 }
 
 /// Enforce the two directional invariants between the manifest and
@@ -590,6 +846,7 @@ mod tests {
             graph: None,
             delegation: None,
             metadata: BTreeMap::new(),
+            delegation_constraints: BTreeMap::new(),
         }
     }
 
@@ -854,6 +1111,7 @@ mod tests {
             graph: None,
             delegation: None,
             metadata: BTreeMap::new(),
+            delegation_constraints: BTreeMap::new(),
         };
         let cookie_id = manifest.cookie_id();
         let signer = StubSigner::new();
@@ -886,6 +1144,7 @@ mod tests {
             graph: None,
             delegation: Some(delegation),
             metadata: BTreeMap::new(),
+            delegation_constraints: BTreeMap::new(),
         };
         let signer = StubSigner::new();
         let delegate_bytes =
@@ -928,6 +1187,7 @@ mod tests {
             graph: None,
             delegation: None,
             metadata: BTreeMap::new(),
+            delegation_constraints: BTreeMap::new(),
         };
         let signer = StubSigner::new();
         let err =
@@ -962,6 +1222,7 @@ mod tests {
                 depth: Some(1),
             }),
             metadata: BTreeMap::new(),
+            delegation_constraints: BTreeMap::new(),
         };
         let signer = StubSigner::new();
         let err =
@@ -996,6 +1257,7 @@ mod tests {
                 depth: Some(0),
             }),
             metadata: BTreeMap::new(),
+            delegation_constraints: BTreeMap::new(),
         };
         let signer = StubSigner::new();
         let err =
@@ -1060,6 +1322,7 @@ mod tests {
             graph: None,
             delegation: Some(a_record),
             metadata: BTreeMap::new(),
+            delegation_constraints: BTreeMap::new(),
         };
         let signer = StubSigner::new();
         let a_bytes =
@@ -1087,6 +1350,7 @@ mod tests {
             graph: None,
             delegation: Some(b_record),
             metadata: BTreeMap::new(),
+            delegation_constraints: BTreeMap::new(),
         };
         let b_bytes = issue_delegate(&a_bytes, &b_manifest, &BTreeMap::new(), &signer)
             .expect("issue B");

@@ -834,22 +834,35 @@ fn write_config_override(mem: &mut MemLayout, off: u32, o: &GuestConfigOverride)
 
 /// Write the full `delegation-result` record at absolute offset `off`.
 ///
-/// The record's layout (per canonical ABI):
+/// The record's layout (per canonical ABI — fields laid out in
+/// declaration order, each field aligned up to its own alignment):
 ///
 /// | offset | field                              | size |
 /// | ------ | ---------------------------------- | ---- |
 /// |   0    | `permitted-signers` (ptr, len)     | 8    |
 /// |   8    | `permitted-constraint-additions`   | 8    |
 /// |  16    | `permitted-depth` (u32)            | 4    |
-/// |  20    | padding                            | 4    |
-/// |  24    | `permitted-scope-hints` (ptr, len) | 8    |
-/// |  32    | `additional-components` (ptr, len) | 8    |
-/// |  40    | `config-overrides` (ptr, len)      | 8    |
+/// |  20    | `permitted-scope-hints` (ptr, len) | 8    |
+/// |  28    | `additional-components` (ptr, len) | 8    |
+/// |  36    | `config-overrides` (ptr, len)      | 8    |
+/// |  44    | padding to align 8                 | 4    |
 /// |  48    | `expires-at` disc                  | 1    |
 /// |  49    | padding                            | 7    |
 /// |  56    | `expires-at` payload (s64)         | 8    |
 ///
-/// Total: 64 bytes at align 8.
+/// Total: 64 bytes at align 8 (align inherited from the trailing
+/// `option<posix-time>` field). Every list field has align 4 (the
+/// canonical-ABI `list<T>` header is a pair of u32 pointers), so the
+/// three consecutive list slots pack tight — no per-field padding
+/// between them; padding only appears at offset 44 to lift the trailing
+/// `option<s64>` up to its own align 8.
+///
+/// This exact set of offsets matches the ground-truth layout the
+/// runtime's bindgen lift path expects, cross-checked against
+/// `runtime/crates/fc-runtime-wasmtime/tests/phase6_exports.rs`'s
+/// `delegate_guest_bad_component_id` fixture (which drops the outer
+/// `additional-components` list header at offset `64 + 8 + 28` = `100`
+/// — i.e. `RETURN_AREA_BASE + result_payload_offset + 28`).
 fn write_delegation_result(mem: &mut MemLayout, off: u32, dr: &DelegationResult) {
     // permitted-signers: list<principal>
     if dr.permitted_signers.is_empty() {
@@ -885,19 +898,19 @@ fn write_delegation_result(mem: &mut MemLayout, off: u32, dr: &DelegationResult)
 
     // permitted-depth: u32
     mem.write_u32_at(off + 16, dr.permitted_depth);
-    // padding at offset 20..24 stays zero.
 
-    // permitted-scope-hints: list<scope-hint>
+    // permitted-scope-hints: list<scope-hint> — list<T> is align 4, so
+    // no padding follows the preceding u32 (also align 4).
     if dr.permitted_scope_hints.is_empty() {
+        mem.write_u32_at(off + 20, 0);
         mem.write_u32_at(off + 24, 0);
-        mem.write_u32_at(off + 28, 0);
     } else {
         let arr = mem.alloc(
             dr.permitted_scope_hints.len() * SCOPE_HINT_SIZE as usize,
             SCOPE_HINT_ALIGN,
         );
-        mem.write_u32_at(off + 24, arr);
-        mem.write_u32_at(off + 28, dr.permitted_scope_hints.len() as u32);
+        mem.write_u32_at(off + 20, arr);
+        mem.write_u32_at(off + 24, dr.permitted_scope_hints.len() as u32);
         for (i, h) in dr.permitted_scope_hints.iter().enumerate() {
             mem.write_u8_at(arr + (i as u32) * SCOPE_HINT_SIZE, scope_hint_disc(*h));
         }
@@ -905,15 +918,15 @@ fn write_delegation_result(mem: &mut MemLayout, off: u32, dr: &DelegationResult)
 
     // additional-components: list<list<u8>>
     if dr.additional_components.is_empty() {
+        mem.write_u32_at(off + 28, 0);
         mem.write_u32_at(off + 32, 0);
-        mem.write_u32_at(off + 36, 0);
     } else {
         let arr = mem.alloc(
             dr.additional_components.len() * COMPONENT_ID_SIZE as usize,
             COMPONENT_ID_ALIGN,
         );
-        mem.write_u32_at(off + 32, arr);
-        mem.write_u32_at(off + 36, dr.additional_components.len() as u32);
+        mem.write_u32_at(off + 28, arr);
+        mem.write_u32_at(off + 32, dr.additional_components.len() as u32);
         for (i, id) in dr.additional_components.iter().enumerate() {
             let (ptr, len) = mem.write_bytes(id);
             mem.write_u32_at(arr + (i as u32) * COMPONENT_ID_SIZE, ptr);
@@ -923,19 +936,21 @@ fn write_delegation_result(mem: &mut MemLayout, off: u32, dr: &DelegationResult)
 
     // config-overrides: list<config-override>
     if dr.config_overrides.is_empty() {
+        mem.write_u32_at(off + 36, 0);
         mem.write_u32_at(off + 40, 0);
-        mem.write_u32_at(off + 44, 0);
     } else {
         let arr = mem.alloc(
             dr.config_overrides.len() * CONFIG_OVERRIDE_SIZE as usize,
             CONFIG_OVERRIDE_ALIGN,
         );
-        mem.write_u32_at(off + 40, arr);
-        mem.write_u32_at(off + 44, dr.config_overrides.len() as u32);
+        mem.write_u32_at(off + 36, arr);
+        mem.write_u32_at(off + 40, dr.config_overrides.len() as u32);
         for (i, o) in dr.config_overrides.iter().enumerate() {
             write_config_override(mem, arr + (i as u32) * CONFIG_OVERRIDE_SIZE, o);
         }
     }
+
+    // padding at offset 44..48 stays zero (aligns expires-at up to 8).
 
     // expires-at: option<s64> — align 8, size 16.
     match dr.expires_at {
@@ -1275,6 +1290,75 @@ pub(crate) fn verify_allow_wat() -> String {
     (i32.store8 (i32.const {ret}) (i32.const 0))
     i32.const {ret})
   (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#,
+        ret = RETURN_AREA_BASE,
+    )
+}
+
+/// Emit a core WAT for a `verify` guest wrapped under the WIDE
+/// `verifier` world (`wit/core/world.wit`).
+///
+/// # Why this is not [`verify_allow_wat`]
+///
+/// The wide `verifier` world declares four `fortunecookie:core/*` role
+/// exports (`verify`, `produce`, `explain`, `delegate`) plus the FC-0009
+/// authorize export. wit-component's `validate(true)` pass will reject
+/// a core module whose exports don't cover the world's export surface,
+/// so a guest targeting the wide world MUST implement all five as core
+/// exports even if only `verify` returns anything meaningful.
+///
+/// The four Phase 6 stubs plus the authorize stub return `i32.const 0`
+/// with no valid canonical-ABI payload behind them — the runtime's lift
+/// path treats a `Ok(None)` on a role the caller does not invoke, so
+/// nothing reads the stub's return area. Only `verify` writes a real
+/// `Decision::Allow` discriminant into linear memory at
+/// [`RETURN_AREA_BASE`].
+///
+/// # ctx import path
+///
+/// The wide world imports the ctx resource from the
+/// `fortunecookie:types` sibling package (`wit/types/context.wit`),
+/// not from `fortunecookie:core/context`. See the wide-world declaration
+/// in `wit/core/world.wit` and the shared-vocabulary factoring note on
+/// its docstring. This differs from the crate-local [`PHASE6_WIT`]
+/// helpers, which use the fixture-local `fortunecookie:core/context`
+/// interface for the same purpose.
+pub(crate) fn verify_wide_allow_wat() -> String {
+    format!(
+        r#"
+(module
+  (import "fortunecookie:types/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (memory (export "memory") 1)
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 65536)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
+    (i32.store8 (i32.const {ret}) (i32.const 0))
+    i32.const {ret})
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+  (func (export "fortunecookie:core/produce@0.1.0#produce") (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
+    i32.const 0)
+  (func (export "cabi_post_fortunecookie:core/produce@0.1.0#produce") (param i32))
+  (func (export "fortunecookie:core/explain@0.1.0#explain") (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
+    i32.const 0)
+  (func (export "cabi_post_fortunecookie:core/explain@0.1.0#explain") (param i32))
+  (func (export "fortunecookie:core/delegate@0.1.0#delegate") (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
+    i32.const 0)
+  (func (export "cabi_post_fortunecookie:core/delegate@0.1.0#delegate") (param i32))
+  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize") (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
+    i32.const 0)
+  (func (export "cabi_post_fortunecookie:authorization/authorizer@0.1.0#authorize") (param i32))
 )
 "#,
         ret = RETURN_AREA_BASE,

@@ -3,7 +3,7 @@
 - **Status:** Draft
 - **Version:** 0.1
 - **Depends on:** FC-0001, FC-0003, FC-0004, FC-0005, FC-0006, FC-0014
-- **Enables:** FC-0010, FC-0011
+- **Enables:** FC-0010, FC-0011, FC-0018
 
 ## Abstract
 
@@ -248,6 +248,131 @@ Interfaces SHALL define, in their FC-0011 vocabulary entry, what
 
 A grant that is not a valid attenuation of its predecessor is a
 `grant-error`.
+
+## Narrowing constraints
+
+Attenuation §Delegator says a delegating holder MAY narrow the
+authority carried by a parent cookie when it signs a child cookie.
+This section defines the **wire shape** a parent uses to attach those
+narrowing constraints to a delegation and the semantics a verifier
+walking a chain applies to them.
+
+### Storage
+
+Narrowing constraints ride on the child's manifest as a new top-level
+field:
+
+```text
+Manifest.delegation_constraints : map<InterfaceId, list<Constraint>>
+```
+
+- `InterfaceId` is the four-field WIT identity from
+  §Interface identity (`namespace`, `package`, `interface`,
+  `version`). On the wire it is a text string of the canonical form
+  `namespace:package/interface@version`; the manifest parser converts
+  in both directions.
+- `Constraint` is the same variant that already appears on grant
+  descriptions (§Constraints and `wit/authorization/grants.wit`), with
+  the five FC-0011 kinds:
+
+  | Kind                | Payload                     | Wire tag             |
+  |---------------------|-----------------------------|----------------------|
+  | `StringValue`       | `(key, string)`             | `"string-value"`     |
+  | `BytesValue`        | `(key, bytes)`              | `"bytes-value"`      |
+  | `IntegerValue`      | `(key, i64)`                | `"integer-value"`    |
+  | `BooleanValue`      | `(key, bool)`               | `"boolean-value"`    |
+  | `ListStringValue`   | `(key, list<string>)`       | `"list-string-value"`|
+
+Wire encoding (FC-0014) for the field: a canonical CBOR map keyed by
+the interface-id text string. The value is a definite-length array of
+constraint entries. Each entry is a three-element definite-length
+array `[kind, key, value]` — the same tuple the WIT variant carries.
+
+The manifest schema section on FC-0003 §fields owes it a text-key of
+`"delegation-constraints"` in the top-level manifest map; it is
+omitted from the wire when empty, matching every other optional map
+on the manifest.
+
+### Attaching to a delegation
+
+The field is top-level on `Manifest` rather than a member of
+`Manifest.delegation` because a **root** cookie may also declare
+delegation constraints — the field bounds what any downstream delegate
+may materialise even before there is a delegation record. A root
+cookie's constraints establish the outer bound; each delegate can
+narrow, never widen.
+
+### Layer semantics
+
+For a chain `A_1, A_2, ..., A_n`, where `A_1` is the root and `A_n` is
+the cookie under evaluation, the **effective constraint set for the
+chain** is the pairwise intersection of every ancestor's
+`delegation_constraints`:
+
+```text
+effective(A_n) = A_1.delegation_constraints
+                 ∩ A_2.delegation_constraints
+                 ∩ ...
+                 ∩ A_n.delegation_constraints
+```
+
+For each `(InterfaceId, key)` present in any ancestor:
+
+- If every ancestor with that pair carries the same value, the pair
+  passes through unchanged.
+- If a narrower descendant replaces an ancestor's value, the narrower
+  value is in force. "Narrower" is defined per-variant in FC-0011
+  (§FC-0011 Narrowing predicates); the manifest parser is
+  variant-agnostic and simply carries the constraint through.
+
+The runtime broker (FC-0010) further intersects `effective(A_n)` with
+any constraints the child's guest components emit at authorization
+time — the constraints emitted by the guest are treated as another
+narrowing layer, never as a source of widening.
+
+### Never widen
+
+A child cookie MUST NOT declare a constraint that would widen the
+parent's for the same `(InterfaceId, key)`. When a signer builds a
+child cookie (`fc_issuer::issue_delegate`), the issuer:
+
+1. Extracts the parent envelope's `delegation_constraints`.
+2. For every `(iface, key)` present in both parent and child, applies
+   the FC-0011 predicate for the constraint's kind.
+3. Rejects the sign with a `manifest-error` (surfacing as
+   `Framing` at the CLI boundary, exit 64) if any child value would
+   widen the parent's.
+4. Emits the merged (intersected) set as the child cookie's
+   `delegation_constraints`, so a verifier reading the child sees the
+   effective set without walking the parents purely for constraint
+   accumulation.
+
+The manifest schema (this crate) enforces the *wire shape*; the
+FC-0011 predicates enforce the *semantic narrowing*. See FC-0011
+§Constraint vocabulary for the per-kind narrowing definitions and
+FC-0018 §v0.2 aggregation rules for how constraints combine with
+delegate-emitted grants at runtime.
+
+### Example
+
+A parent narrowing `wasi:filesystem/types@0.2.3` to
+`root = "/allowed"`; a child delegate further narrowing to
+`operations = ["read"]`:
+
+```json
+{
+    "delegation-constraints": {
+        "wasi:filesystem/types@0.2.3": [
+            ["string-value",       "root",       "/allowed"],
+            ["list-string-value",  "operations", ["read"]]
+        ]
+    }
+}
+```
+
+A verifier evaluating the delegate sees both narrowings under the
+same interface; any grant it materialises for
+`wasi:filesystem/types@0.2.3` is bounded by both.
 
 ## Standard capability vocabulary
 
@@ -502,7 +627,10 @@ summary:
 - FC-0005 — Execution Model.
 - FC-0006 — Signature and Evidence Model.
 - FC-0010 — Runtime Capability Broker.
-- FC-0011 — Standard Capability Vocabulary.
+- FC-0011 — Standard Capability Vocabulary and per-kind narrowing
+  predicates consumed by §Narrowing constraints.
 - FC-0014 — WIT → Canonical CBOR Mapping.
+- FC-0018 — v0.2 aggregation rules for combining
+  `delegation_constraints` with guest-emitted grants at runtime.
 - WebAssembly Component Model — <https://component-model.bytecodealliance.org/>.
 - WASI Preview 2 — <https://github.com/WebAssembly/WASI>.

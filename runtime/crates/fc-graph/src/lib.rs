@@ -214,6 +214,7 @@ impl<'m> Graph<'m> {
     ///     graph: None,
     ///     delegation: None,
     ///     metadata: BTreeMap::new(),
+    ///     delegation_constraints: BTreeMap::new(),
     /// };
     /// let g = Graph::build(&manifest).unwrap();
     /// assert_eq!(g.verify_order().len(), 1);
@@ -651,6 +652,7 @@ mod tests {
             graph: None,
             delegation: None,
             metadata: BTreeMap::new(),
+            delegation_constraints: BTreeMap::new(),
         }
     }
 

@@ -337,6 +337,11 @@ impl ManifestBuilder {
             graph,
             delegation: None,
             metadata: self.metadata,
+            // FC-0009 §Narrowing constraints. The builder does not yet
+            // expose a setter for this map — a follow-on wave (owning
+            // fc-testing) will add `with_delegation_constraint`. Root
+            // manifests always leave it empty.
+            delegation_constraints: BTreeMap::new(),
         }
     }
 }
@@ -1278,6 +1283,53 @@ impl Phase6GuestBuilder {
         .map(|f| f.bytes)
     }
 
+    /// Emit a WIDE-world `verify` guest whose `verify` export returns
+    /// `Decision::Allow`. Every other role export declared by the wide
+    /// `verifier` world (`produce`, `explain`, `delegate`, plus the
+    /// FC-0009 authorize export) is stubbed to return `i32.const 0` —
+    /// wit-component's `validate(true)` pass requires the core module
+    /// to cover every world-level export, but the runtime only invokes
+    /// each role when the caller asks for it, so the stubs' return
+    /// areas are never lifted.
+    ///
+    /// # `verify_only_allow` vs `verify_wide_allow`
+    ///
+    /// Prefer the sibling [`Self::verify_only_allow`] whenever the
+    /// caller only needs a verify guest under the narrow
+    /// `verifier-verify-only` world — for example:
+    ///
+    /// * component-size regression tests (the narrow world produces
+    ///   strictly smaller bytes because it drops the three unused role
+    ///   descriptors — see the crate's
+    ///   `phase6_verify_only_allow_component_is_smaller_than_wide_verifier`
+    ///   test),
+    /// * isolated verify unit tests that never route through
+    ///   [`WasmtimeExecutor::execute`], and
+    /// * any consumer that runs its own bindgen keyed off the narrow
+    ///   world.
+    ///
+    /// Reach for `verify_wide_allow` instead when the caller drives the
+    /// guest through `fc_runtime_wasmtime::WasmtimeExecutor::execute`
+    /// or the native `fc_runtime::Executor` with a wide-world manifest
+    /// — those entry points select the wide `verifier` world by name
+    /// (see the runtime crate's bindgen invocation) and cannot lift a
+    /// narrow-world component. In that path, only the wide-world guest
+    /// clears the runtime's world-selection gate.
+    ///
+    /// # Byte determinism
+    ///
+    /// Same contract as every other `Phase6GuestBuilder` helper: two
+    /// calls return byte-identical bytes.
+    pub fn verify_wide_allow() -> Result<Vec<u8>, TestingError> {
+        let wat = wat_templates::verify_wide_allow_wat();
+        WasmFixture::from_wat_and_wit_dir(
+            &wat,
+            std::path::Path::new(WIT_CORE_DIR),
+            "verifier",
+        )
+        .map(|f| f.bytes)
+    }
+
     /// Emit a component that exports NONE of the four role exports —
     /// the "opt-out demonstration" fixture. `execute_produce`,
     /// `execute_explain`, and `execute_delegate` all surface this as
@@ -2077,6 +2129,52 @@ world minimal { export run: func() -> u32; }
         assert_component_exports_role(&bytes, "verify");
     }
 
+    #[test]
+    fn phase6_verify_wide_allow_parses_and_declares_all_wide_world_exports() {
+        // The wide `verifier` world declares four Phase 6 role exports at
+        // the world level (verify, produce, explain, delegate). A
+        // wide-world guest MUST cover every one — wit-component's
+        // validate pass rejects a core module whose exports don't match
+        // the world's exports. This locks in that
+        // Phase6GuestBuilder::verify_wide_allow satisfies that
+        // constraint by declaring stubs for the three unused roles.
+        //
+        // We assert directly on the component's export section rather
+        // than instantiating under wasmtime — parsing sections keeps
+        // this test wasmtime-free (verify_wide_allow's callers are the
+        // ones that pay for wasmtime instantiation) while still catching
+        // any world / export drift.
+        let bytes = Phase6GuestBuilder::verify_wide_allow().expect("verify_wide_allow builds");
+        assert_parses_as_component(&bytes);
+
+        let parser = wasmparser::Parser::new(0);
+        let mut found: Vec<String> = Vec::new();
+        for payload in parser.parse_all(&bytes) {
+            let payload = payload.expect("component parses");
+            if let wasmparser::Payload::ComponentExportSection(reader) = payload {
+                for export in reader {
+                    let export = export.expect("component export parses");
+                    found.push(export.name.name.to_string());
+                }
+            }
+        }
+        for role in ["verify", "produce", "explain", "delegate"] {
+            let name = format!("fortunecookie:core/{role}@0.1.0");
+            assert!(
+                found.iter().any(|n| n == &name),
+                "wide-world verify guest MUST declare export `{name}`; found {found:?}",
+            );
+        }
+
+        // Determinism: mirror the other Phase 6 helpers' contract.
+        let again =
+            Phase6GuestBuilder::verify_wide_allow().expect("verify_wide_allow builds twice");
+        assert_eq!(
+            bytes, again,
+            "verify_wide_allow must be byte-deterministic across calls"
+        );
+    }
+
     /// Build a "wide" verifier guest whose core module implements all
     /// four FC-0005 Phase 6 role exports (`verify`, `produce`, `explain`,
     /// `delegate`) as trivial `i32.const 0` stubs, then wrap it under
@@ -2315,6 +2413,11 @@ world minimal { export run: func() -> u32; }
                 "verify_only_allow",
                 Phase6GuestBuilder::verify_only_allow().unwrap(),
                 Phase6GuestBuilder::verify_only_allow().unwrap(),
+            ),
+            (
+                "verify_wide_allow",
+                Phase6GuestBuilder::verify_wide_allow().unwrap(),
+                Phase6GuestBuilder::verify_wide_allow().unwrap(),
             ),
             (
                 "no_role_guest",

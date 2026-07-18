@@ -665,6 +665,7 @@ impl AttenuationBroker {
             graph: None,
             delegation: Some(delegation),
             metadata,
+            delegation_constraints: std::collections::BTreeMap::new(),
         };
 
         // 6. Sign with issue_delegate, which enforces the

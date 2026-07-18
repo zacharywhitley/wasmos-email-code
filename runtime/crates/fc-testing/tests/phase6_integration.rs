@@ -104,6 +104,52 @@ fn delegate_ok_populated_result_round_trips_through_execute_delegate() {
 }
 
 #[test]
+fn delegate_ok_additional_components_round_trip_through_execute_delegate() {
+    // Wave-12 regression guard for the `delegation-result` layout writer.
+    // Historically the layout writer in `wat_templates::write_delegation_result`
+    // shifted the `additional-components` list header (and every field
+    // after `permitted-depth`) by 4 bytes past the canonical-ABI offset.
+    // The empty case masked it — writing zeros at the wrong offset still
+    // matched zeros at the right one — but a non-empty
+    // `additional-components` list surfaced immediately: the runtime's
+    // bindgen lift read (ptr, len) from the correct offset, saw
+    // whatever bytes the layout writer scribbled there instead, and
+    // either read an unrelated pointer or a bogus length.
+    //
+    // Driving two 32-byte component ids through `execute_delegate` and
+    // asserting they land verbatim in the lifted `DelegationResult` is
+    // the strongest single check for the fix — it exercises the outer
+    // list header, the inner `list<u8>` `(ptr, len)` pairs, and the
+    // 32-byte-length guard the runtime enforces on every
+    // `additional-components` entry.
+    let a = [0xabu8; 32];
+    let b = [0xcdu8; 32];
+    let bytes = Phase6GuestBuilder::delegate_ok(DelegationResult {
+        additional_components: vec![a.to_vec(), b.to_vec()],
+        ..DelegationResult::default()
+    })
+    .expect("build delegate_ok with populated additional_components");
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor
+        .execute_delegate(&bytes)
+        .expect("execute_delegate succeeds");
+    let dr = out.expect("delegate guest opts into role so Ok(Some(..))");
+    assert_eq!(
+        dr.additional_components.len(),
+        2,
+        "both component ids must round-trip"
+    );
+    assert_eq!(
+        dr.additional_components[0], a,
+        "first 32-byte component id must round-trip verbatim"
+    );
+    assert_eq!(
+        dr.additional_components[1], b,
+        "second 32-byte component id must round-trip verbatim"
+    );
+}
+
+#[test]
 fn authorize_ok_guest_round_trips_grant_through_execute_authorize() {
     // The FC-0009 wave-11 `authorize` widened its signature to
     // `borrow<ctx>` and added `component-id` to `requested-grant`.

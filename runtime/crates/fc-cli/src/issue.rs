@@ -317,6 +317,10 @@ impl JsonManifest {
             graph: None,
             delegation,
             metadata,
+            // `fc issue` does not yet expose delegation-constraints in
+            // the JSON schema — `fc delegate` is the entry point for
+            // narrowing. Root cookies always leave this empty.
+            delegation_constraints: BTreeMap::new(),
         };
         Ok((manifest, bag))
     }

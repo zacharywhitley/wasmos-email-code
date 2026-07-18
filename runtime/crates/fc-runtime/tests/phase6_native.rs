@@ -96,6 +96,7 @@ fn manifest(components: Vec<ComponentDecl>) -> Manifest {
         graph: None,
         delegation: None,
         metadata: BTreeMap::new(),
+        delegation_constraints: BTreeMap::new(),
     }
 }
 

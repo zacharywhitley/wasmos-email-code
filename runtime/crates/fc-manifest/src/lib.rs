@@ -89,6 +89,153 @@ pub struct Manifest {
     /// Opaque key-value bag (well-known keys under `fc.*`).
     /// Metadata SHALL NOT influence authorization decisions.
     pub metadata: BTreeMap<String, MetadataValue>,
+    /// Per-interface narrowing constraints attached to a delegation
+    /// (FC-0009 §Narrowing constraints). A parent uses this map to
+    /// bound what a delegate may materialise; the FC-0011 predicates
+    /// govern intersection. An empty map is the "no additional
+    /// narrowing" case — root cookies always leave this empty.
+    ///
+    /// Wire encoding is the text-string canonical interface identity
+    /// (`namespace:package/interface@version`) mapped to an array of
+    /// per-interface [`Constraint`] values (FC-0014). Canonical CBOR
+    /// sort applies to the outer map by the encoded interface-id text;
+    /// the per-interface constraint array is sorted by the encoded
+    /// constraint tuple so structurally-equal manifests round-trip to
+    /// byte-identical CBOR.
+    pub delegation_constraints: BTreeMap<InterfaceId, Vec<Constraint>>,
+}
+
+/// Canonical WIT interface identity used as the key of
+/// [`Manifest::delegation_constraints`] (FC-0009 §Grant description).
+/// The four fields together render as
+/// `namespace:package/interface@version` — the string form used on
+/// the wire and in operator diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct InterfaceId {
+    /// The WIT namespace segment, e.g. `"wasi"`.
+    pub namespace: String,
+    /// The WIT package segment, e.g. `"filesystem"`.
+    pub package: String,
+    /// The WIT interface segment, e.g. `"types"`.
+    pub interface: String,
+    /// The semver-compatible interface version, e.g. `"0.2.3"`.
+    pub version: String,
+}
+
+impl InterfaceId {
+    /// Construct an [`InterfaceId`] from the four segments.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fc_manifest::InterfaceId;
+    /// let id = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+    /// assert_eq!(id.canonical(), "wasi:filesystem/types@0.2.3");
+    /// ```
+    pub fn new(
+        namespace: impl Into<String>,
+        package: impl Into<String>,
+        interface: impl Into<String>,
+        version: impl Into<String>,
+    ) -> Self {
+        Self {
+            namespace: namespace.into(),
+            package: package.into(),
+            interface: interface.into(),
+            version: version.into(),
+        }
+    }
+
+    /// Render the identity as the canonical WIT reference
+    /// `namespace:package/interface@version`.
+    pub fn canonical(&self) -> String {
+        format!(
+            "{}:{}/{}@{}",
+            self.namespace, self.package, self.interface, self.version
+        )
+    }
+
+    /// Parse a canonical WIT reference string of the form
+    /// `namespace:package/interface@version` back into an
+    /// [`InterfaceId`]. Every segment MUST be non-empty; a missing
+    /// separator or an empty segment surfaces as
+    /// [`ManifestError::InvalidInterfaceId`].
+    pub fn parse(s: &str) -> Result<Self, ManifestError> {
+        let (namespace, rest) = s
+            .split_once(':')
+            .ok_or_else(|| ManifestError::InvalidInterfaceId(s.to_string()))?;
+        let (package, rest) = rest
+            .split_once('/')
+            .ok_or_else(|| ManifestError::InvalidInterfaceId(s.to_string()))?;
+        let (interface, version) = rest
+            .split_once('@')
+            .ok_or_else(|| ManifestError::InvalidInterfaceId(s.to_string()))?;
+        if namespace.is_empty()
+            || package.is_empty()
+            || interface.is_empty()
+            || version.is_empty()
+        {
+            return Err(ManifestError::InvalidInterfaceId(s.to_string()));
+        }
+        Ok(Self::new(namespace, package, interface, version))
+    }
+}
+
+/// Typed key/value narrowing constraint carried in
+/// [`Manifest::delegation_constraints`]. Mirrors the WIT variant
+/// `constraint` in `wit/authorization/grants.wit` (FC-0009
+/// §Grant description); the same variant shape is exposed by
+/// `fc-broker` at the runtime layer.
+///
+/// Each variant carries `(key, value)` as a tuple: the string is the
+/// FC-0011 constraint key (e.g. `"root"`, `"operations"`,
+/// `"follow-symlinks"`); the second field is the typed value.
+///
+/// Wire encoding (FC-0014): a definite-length CBOR three-element
+/// array `[<kind>, <key>, <value>]` where `<kind>` is the kebab-case
+/// case name (`"string-value"`, `"bytes-value"`, `"integer-value"`,
+/// `"boolean-value"`, `"list-string-value"`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Constraint {
+    /// A `(key, string)` constraint, e.g. `("root", "/allowed")`.
+    StringValue(String, String),
+    /// A `(key, bytes)` constraint, e.g. an opaque token binding.
+    BytesValue(String, Vec<u8>),
+    /// A `(key, integer)` constraint, e.g. `("max-open", 4)`.
+    IntegerValue(String, i64),
+    /// A `(key, boolean)` constraint, e.g. `("follow-symlinks", false)`.
+    BooleanValue(String, bool),
+    /// A `(key, list<string>)` constraint, e.g. `("operations",
+    /// ["read", "stat"])`.
+    ListStringValue(String, Vec<String>),
+}
+
+impl Constraint {
+    /// Return the constraint key, regardless of variant. FC-0011
+    /// treats `(kind, key)` as the constraint's identity within an
+    /// interface — the same key with a different kind is a schema
+    /// violation, and the same key with a wider value is a widening.
+    pub fn key(&self) -> &str {
+        match self {
+            Self::StringValue(k, _)
+            | Self::BytesValue(k, _)
+            | Self::IntegerValue(k, _)
+            | Self::BooleanValue(k, _)
+            | Self::ListStringValue(k, _) => k,
+        }
+    }
+
+    /// The FC-0014 wire tag for this variant. Matches the kebab-case
+    /// case name used in `wit/authorization/grants.wit`.
+    pub fn kind_str(&self) -> &'static str {
+        match self {
+            Self::StringValue(_, _) => "string-value",
+            Self::BytesValue(_, _) => "bytes-value",
+            Self::IntegerValue(_, _) => "integer-value",
+            Self::BooleanValue(_, _) => "boolean-value",
+            Self::ListStringValue(_, _) => "list-string-value",
+        }
+    }
 }
 
 /// Logical issuer identity. See FC-0003 §Principals.
@@ -345,6 +492,23 @@ pub enum ManifestError {
     /// [`Manifest::parse`] accepts any valid CBOR encoding of the schema.
     #[error("manifest bytes are not canonical CBOR (would re-encode to a different byte string)")]
     NotCanonical,
+
+    /// A `delegation-constraints` map key was not a well-formed
+    /// canonical WIT reference `namespace:package/interface@version`.
+    #[error("malformed interface-id `{0}` in delegation-constraints")]
+    InvalidInterfaceId(String),
+
+    /// A `delegation-constraints[iface][]` entry named a constraint
+    /// kind (`string-value`, `bytes-value`, ...) that is not part of
+    /// FC-0011's constraint vocabulary.
+    #[error("unknown constraint kind `{0}` in delegation-constraints")]
+    UnknownConstraintKind(String),
+
+    /// A `delegation-constraints[iface]` array carried two constraints
+    /// with the same key. FC-0011 treats a (kind, key) pair as unique
+    /// within an interface.
+    #[error("duplicate constraint key `{0}` for interface `{1}` in delegation-constraints")]
+    DuplicateConstraintKey(String, String),
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────
@@ -393,6 +557,7 @@ impl Manifest {
     ///     graph: None,
     ///     delegation: None,
     ///     metadata: Default::default(),
+    ///     delegation_constraints: Default::default(),
     /// }.write().unwrap();
     /// let round = Manifest::parse(&bytes).unwrap();
     /// assert_eq!(round.issued, 1_789_430_400);
@@ -439,6 +604,7 @@ impl Manifest {
     ///     graph: None,
     ///     delegation: None,
     ///     metadata: Default::default(),
+    ///     delegation_constraints: Default::default(),
     /// };
     /// let canonical = m.write().unwrap();
     /// assert!(Manifest::parse_canonical(&canonical).is_ok());
@@ -537,9 +703,67 @@ impl Manifest {
         if !self.metadata.is_empty() {
             entries.push((text("metadata"), metadata_map_to_cbor(&self.metadata)?));
         }
+        if !self.delegation_constraints.is_empty() {
+            entries.push((
+                text("delegation-constraints"),
+                delegation_constraints_to_cbor(&self.delegation_constraints)?,
+            ));
+        }
 
         Ok(sort_map(entries))
     }
+}
+
+fn delegation_constraints_to_cbor(
+    map: &BTreeMap<InterfaceId, Vec<Constraint>>,
+) -> Result<CborValue, ManifestError> {
+    // Emit as a CBOR map keyed by the canonical interface-id string.
+    // Within each per-interface array, sort the constraints by (kind,
+    // key) so structurally-equal manifests round-trip byte-identically.
+    let mut entries: Vec<(CborValue, CborValue)> = Vec::with_capacity(map.len());
+    for (iface, constraints) in map {
+        // Reject duplicate keys within an interface — FC-0011 treats
+        // the (kind, key) pair as unique per interface.
+        let mut seen: BTreeMap<&str, ()> = BTreeMap::new();
+        for c in constraints {
+            if seen.insert(c.key(), ()).is_some() {
+                return Err(ManifestError::DuplicateConstraintKey(
+                    c.key().to_string(),
+                    iface.canonical(),
+                ));
+            }
+        }
+        let mut sorted: Vec<&Constraint> = constraints.iter().collect();
+        // Sort by (kind, key) to normalise emission order.
+        sorted.sort_by(|a, b| {
+            a.kind_str()
+                .cmp(b.kind_str())
+                .then_with(|| a.key().cmp(b.key()))
+        });
+        let items: Vec<CborValue> = sorted.iter().map(|c| constraint_to_cbor(c)).collect();
+        entries.push((text(&iface.canonical()), CborValue::Array(items)));
+    }
+    Ok(sort_map(entries))
+}
+
+fn constraint_to_cbor(c: &Constraint) -> CborValue {
+    // Wire shape (FC-0014 §variant): a 3-element CBOR array
+    // `[kind, key, value]`. Keeping the shape a plain array rather
+    // than a map skips the canonical-key sort — arrays are ordered by
+    // definition — and matches how FC-0014 flattens WIT variants that
+    // carry a `tuple<key, value>` payload.
+    let (kind, key, value) = match c {
+        Constraint::StringValue(k, v) => ("string-value", k, CborValue::Text(v.clone())),
+        Constraint::BytesValue(k, v) => ("bytes-value", k, CborValue::Bytes(v.clone())),
+        Constraint::IntegerValue(k, v) => ("integer-value", k, int(*v as i128)),
+        Constraint::BooleanValue(k, v) => ("boolean-value", k, CborValue::Bool(*v)),
+        Constraint::ListStringValue(k, v) => (
+            "list-string-value",
+            k,
+            CborValue::Array(v.iter().map(|s| CborValue::Text(s.clone())).collect()),
+        ),
+    };
+    CborValue::Array(vec![text(kind), text(key), value])
 }
 
 fn text(s: &str) -> CborValue {
@@ -742,6 +966,8 @@ fn decode_manifest(value: CborValue) -> Result<Manifest, ManifestError> {
     let mut graph: Option<ExecutionGraph> = None;
     let mut delegation: Option<DelegationRecord> = None;
     let mut metadata: BTreeMap<String, MetadataValue> = BTreeMap::new();
+    let mut delegation_constraints: BTreeMap<InterfaceId, Vec<Constraint>> =
+        BTreeMap::new();
 
     for (k, v) in entries {
         let key = expect_text_key(k, "<manifest>")?;
@@ -780,6 +1006,9 @@ fn decode_manifest(value: CborValue) -> Result<Manifest, ManifestError> {
             "graph" => graph = Some(decode_graph(v)?),
             "delegation" => delegation = Some(decode_delegation(v)?),
             "metadata" => metadata = decode_metadata_map(v)?,
+            "delegation-constraints" => {
+                delegation_constraints = decode_delegation_constraints(v)?;
+            }
             other => {
                 return Err(ManifestError::UnknownField(
                     other.to_string(),
@@ -800,6 +1029,100 @@ fn decode_manifest(value: CborValue) -> Result<Manifest, ManifestError> {
         graph,
         delegation,
         metadata,
+        delegation_constraints,
+    })
+}
+
+fn decode_delegation_constraints(
+    v: CborValue,
+) -> Result<BTreeMap<InterfaceId, Vec<Constraint>>, ManifestError> {
+    let entries = expect_map(v, "delegation-constraints")?;
+    let mut out: BTreeMap<InterfaceId, Vec<Constraint>> = BTreeMap::new();
+    for (k, v) in entries {
+        let iface_text = expect_text_key(k, "delegation-constraints")?;
+        let iface = InterfaceId::parse(&iface_text)?;
+        let arr = expect_array(v, "delegation-constraints[iface]")?;
+        let mut constraints: Vec<Constraint> = Vec::with_capacity(arr.len());
+        let mut seen_keys: BTreeMap<String, ()> = BTreeMap::new();
+        for item in arr {
+            let c = decode_constraint(item)?;
+            if seen_keys.insert(c.key().to_string(), ()).is_some() {
+                return Err(ManifestError::DuplicateConstraintKey(
+                    c.key().to_string(),
+                    iface.canonical(),
+                ));
+            }
+            constraints.push(c);
+        }
+        // Canonical decode: sort in the same order the encoder emits
+        // so a lenient decode → strict re-encode round-trip is
+        // idempotent regardless of the input constraint order.
+        constraints.sort_by(|a, b| {
+            a.kind_str()
+                .cmp(b.kind_str())
+                .then_with(|| a.key().cmp(b.key()))
+        });
+        if out.insert(iface.clone(), constraints).is_some() {
+            return Err(ManifestError::UnknownField(
+                iface_text,
+                "delegation-constraints",
+            ));
+        }
+    }
+    Ok(out)
+}
+
+fn decode_constraint(v: CborValue) -> Result<Constraint, ManifestError> {
+    // Wire shape: 3-element array [kind, key, value].
+    let items = expect_array(v, "delegation-constraints[iface][]")?;
+    if items.len() != 3 {
+        return Err(ManifestError::BadType {
+            field: "delegation-constraints[iface][]",
+            reason: "expected 3-element array [kind, key, value]",
+        });
+    }
+    let mut iter = items.into_iter();
+    let kind =
+        expect_text(iter.next().unwrap(), "delegation-constraints[iface][].kind")?;
+    let key =
+        expect_text(iter.next().unwrap(), "delegation-constraints[iface][].key")?;
+    let value = iter.next().unwrap();
+    Ok(match kind.as_str() {
+        "string-value" => Constraint::StringValue(
+            key,
+            expect_text(value, "delegation-constraints[iface][].value")?,
+        ),
+        "bytes-value" => Constraint::BytesValue(
+            key,
+            expect_bytes(value, "delegation-constraints[iface][].value")?,
+        ),
+        "integer-value" => {
+            let n = expect_i128(value, "delegation-constraints[iface][].value")?;
+            if !(i64::MIN as i128..=i64::MAX as i128).contains(&n) {
+                return Err(ManifestError::IntegerOutOfRange {
+                    field: "delegation-constraints[iface][].value",
+                    value: n,
+                });
+            }
+            Constraint::IntegerValue(key, n as i64)
+        }
+        "boolean-value" => match value {
+            CborValue::Bool(b) => Constraint::BooleanValue(key, b),
+            CborValue::Float(_) => return Err(ManifestError::FloatEncountered),
+            CborValue::Tag(t, _) => return Err(ManifestError::UnexpectedTag(t)),
+            other => {
+                return Err(unexpected_type(
+                    other,
+                    "delegation-constraints[iface][].value",
+                    "boolean",
+                ))
+            }
+        },
+        "list-string-value" => Constraint::ListStringValue(
+            key,
+            decode_string_array(value, "delegation-constraints[iface][].value")?,
+        ),
+        other => return Err(ManifestError::UnknownConstraintKind(other.to_string())),
     })
 }
 
@@ -1237,6 +1560,7 @@ mod tests {
             graph: None,
             delegation: None,
             metadata: BTreeMap::new(),
+            delegation_constraints: BTreeMap::new(),
         }
     }
 
@@ -1456,6 +1780,7 @@ mod tests {
                 depth: Some(3),
             }),
             metadata,
+            delegation_constraints: BTreeMap::new(),
         };
 
         let bytes = m.write().expect("encode");
@@ -1852,5 +2177,242 @@ mod tests {
             let round = Manifest::parse(&bytes).unwrap();
             assert_eq!(round.components[0].source, src);
         }
+    }
+
+    // ── delegation-constraints round-trip ──────────────────────────────
+
+    fn wasi_fs_iface() -> InterfaceId {
+        InterfaceId::new("wasi", "filesystem", "types", "0.2.3")
+    }
+
+    fn wasi_http_iface() -> InterfaceId {
+        InterfaceId::new("wasi", "http", "outgoing-handler", "0.2.0")
+    }
+
+    #[test]
+    fn interface_id_canonical_round_trip() {
+        let id = wasi_fs_iface();
+        assert_eq!(id.canonical(), "wasi:filesystem/types@0.2.3");
+        let back = InterfaceId::parse(&id.canonical()).unwrap();
+        assert_eq!(back, id);
+    }
+
+    #[test]
+    fn interface_id_parse_rejects_malformed() {
+        for bad in [
+            "no-colons",
+            "ns:pkg-no-slash@1",
+            "ns:pkg/iface-no-at",
+            ":pkg/iface@1",
+            "ns:/iface@1",
+            "ns:pkg/@1",
+            "ns:pkg/iface@",
+        ] {
+            assert!(
+                matches!(
+                    InterfaceId::parse(bad),
+                    Err(ManifestError::InvalidInterfaceId(_))
+                ),
+                "expected InvalidInterfaceId for {bad}",
+            );
+        }
+    }
+
+    /// The wire-format round-trip test the wave-12 task calls out
+    /// explicitly: a Manifest carrying a non-empty
+    /// `delegation_constraints` map round-trips through canonical CBOR
+    /// unchanged, and the cookie id is stable across the round-trip.
+    #[test]
+    fn canonical_roundtrip_carries_non_empty_delegation_constraints() {
+        let mut m = minimal_manifest();
+        m.delegation = Some(DelegationRecord {
+            parent: dummy_id(9),
+            via: vec![],
+            depth: Some(1),
+        });
+        m.delegation_constraints.insert(
+            wasi_fs_iface(),
+            vec![
+                Constraint::StringValue("root".into(), "/allowed".into()),
+                Constraint::ListStringValue(
+                    "operations".into(),
+                    vec!["read".into(), "stat".into()],
+                ),
+                Constraint::BooleanValue("follow-symlinks".into(), false),
+            ],
+        );
+        m.delegation_constraints.insert(
+            wasi_http_iface(),
+            vec![
+                Constraint::ListStringValue(
+                    "authority".into(),
+                    vec!["a.example.com".into()],
+                ),
+                Constraint::IntegerValue("max-request-body-bytes".into(), 65_536),
+                Constraint::BytesValue("token".into(), vec![0xde, 0xad, 0xbe, 0xef]),
+            ],
+        );
+
+        let bytes = m.write().expect("encode");
+        let round = Manifest::parse_canonical(&bytes).expect("canonical decode");
+        // Encode sorts constraints by (kind, key). Decode preserves the
+        // wire order — so `round`'s constraint arrays come back sorted
+        // even if `m`'s input arrays were not, and struct-equality on
+        // the constraint Vec would spuriously fail. Compare the *set*
+        // of constraints per interface instead, plus the canonical byte
+        // and cookie-id invariants.
+        assert_eq!(m.delegation_constraints.len(), round.delegation_constraints.len());
+        for (iface, expected) in &m.delegation_constraints {
+            let actual = round
+                .delegation_constraints
+                .get(iface)
+                .expect("interface preserved");
+            let mut e_sorted: Vec<&Constraint> = expected.iter().collect();
+            e_sorted.sort_by(|a, b| {
+                a.kind_str()
+                    .cmp(b.kind_str())
+                    .then_with(|| a.key().cmp(b.key()))
+            });
+            let a_refs: Vec<&Constraint> = actual.iter().collect();
+            assert_eq!(a_refs, e_sorted);
+        }
+        // Second encode is byte-identical — sort at encode time is
+        // deterministic regardless of input Vec order.
+        let bytes2 = round.write().expect("re-encode");
+        assert_eq!(bytes, bytes2);
+        assert_eq!(m.cookie_id(), round.cookie_id());
+    }
+
+    #[test]
+    fn delegation_constraints_input_order_does_not_affect_canonical_bytes() {
+        let mut a = minimal_manifest();
+        a.delegation_constraints.insert(
+            wasi_fs_iface(),
+            vec![
+                Constraint::StringValue("root".into(), "/allowed".into()),
+                Constraint::ListStringValue("operations".into(), vec!["read".into()]),
+            ],
+        );
+        let mut b = minimal_manifest();
+        // Reverse the constraint order for the same interface.
+        b.delegation_constraints.insert(
+            wasi_fs_iface(),
+            vec![
+                Constraint::ListStringValue("operations".into(), vec!["read".into()]),
+                Constraint::StringValue("root".into(), "/allowed".into()),
+            ],
+        );
+        assert_eq!(a.write().unwrap(), b.write().unwrap());
+        assert_eq!(a.cookie_id(), b.cookie_id());
+    }
+
+    #[test]
+    fn delegation_constraints_empty_is_omitted_from_wire() {
+        // The minimal manifest doesn't have delegation_constraints; the
+        // encoded CBOR should not contain the "delegation-constraints"
+        // key at all — matching the omit-empty convention every other
+        // optional map on `Manifest` follows.
+        let bytes = minimal_manifest().write().unwrap();
+        let value: CborValue =
+            ciborium::de::from_reader(bytes.as_slice()).unwrap();
+        let entries = match value {
+            CborValue::Map(e) => e,
+            _ => panic!("manifest not a map"),
+        };
+        for (k, _) in entries {
+            match k {
+                CborValue::Text(t) => assert_ne!(t, "delegation-constraints"),
+                _ => panic!("non-text top-level key"),
+            }
+        }
+    }
+
+    #[test]
+    fn reject_unknown_constraint_kind_on_decode() {
+        // Build a valid manifest, splice a bogus kind into the
+        // delegation-constraints array, and confirm parse rejects it
+        // with UnknownConstraintKind.
+        let mut m = minimal_manifest();
+        m.delegation_constraints
+            .insert(wasi_fs_iface(), vec![Constraint::StringValue(
+                "root".into(),
+                "/allowed".into(),
+            )]);
+        // Re-emit and then rewrite the constraint kind text.
+        let mut value = m.to_cbor().unwrap();
+        let entries = match &mut value {
+            CborValue::Map(e) => e,
+            _ => panic!(),
+        };
+        for (k, v) in entries.iter_mut() {
+            if matches!(k, CborValue::Text(t) if t == "delegation-constraints") {
+                if let CborValue::Map(iface_entries) = v {
+                    for (_, arr) in iface_entries.iter_mut() {
+                        if let CborValue::Array(items) = arr {
+                            if let CborValue::Array(inner) = &mut items[0] {
+                                inner[0] = CborValue::Text("mystery-kind".into());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut buf = Vec::new();
+        ciborium::ser::into_writer(&value, &mut buf).unwrap();
+        assert!(matches!(
+            Manifest::parse(&buf),
+            Err(ManifestError::UnknownConstraintKind(_))
+        ));
+    }
+
+    #[test]
+    fn reject_malformed_interface_id_on_decode() {
+        // Splice a non-canonical interface-id key into the constraint
+        // map — parse must reject with InvalidInterfaceId.
+        let mut m = minimal_manifest();
+        m.delegation_constraints
+            .insert(wasi_fs_iface(), vec![Constraint::StringValue(
+                "root".into(),
+                "/x".into(),
+            )]);
+        let mut value = m.to_cbor().unwrap();
+        let entries = match &mut value {
+            CborValue::Map(e) => e,
+            _ => panic!(),
+        };
+        for (k, v) in entries.iter_mut() {
+            if matches!(k, CborValue::Text(t) if t == "delegation-constraints") {
+                if let CborValue::Map(iface_entries) = v {
+                    // Replace the interface-id key with a malformed value.
+                    let (_, val) = iface_entries.remove(0);
+                    iface_entries
+                        .push((CborValue::Text("not-a-canonical-id".into()), val));
+                }
+            }
+        }
+        let mut buf = Vec::new();
+        ciborium::ser::into_writer(&value, &mut buf).unwrap();
+        assert!(matches!(
+            Manifest::parse(&buf),
+            Err(ManifestError::InvalidInterfaceId(_))
+        ));
+    }
+
+    #[test]
+    fn duplicate_constraint_key_on_encode_rejected() {
+        // Two constraints with the same key on the same interface —
+        // encode must reject.
+        let mut m = minimal_manifest();
+        m.delegation_constraints.insert(
+            wasi_fs_iface(),
+            vec![
+                Constraint::StringValue("root".into(), "/allowed".into()),
+                Constraint::ListStringValue("root".into(), vec!["/oops".into()]),
+            ],
+        );
+        assert!(matches!(
+            m.write(),
+            Err(ManifestError::DuplicateConstraintKey(_, _))
+        ));
     }
 }

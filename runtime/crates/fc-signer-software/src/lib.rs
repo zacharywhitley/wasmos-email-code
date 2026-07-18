@@ -738,6 +738,7 @@ mod tests {
             graph: None,
             delegation: None,
             metadata: BTreeMap::new(),
+            delegation_constraints: BTreeMap::new(),
         }
     }
 

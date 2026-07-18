@@ -1190,6 +1190,7 @@ mod tests {
             graph: None,
             delegation: None,
             metadata: StdBTreeMap::new(),
+            delegation_constraints: StdBTreeMap::new(),
         };
         let envelope_bytes = fc_issuer::issue(&manifest, &StdBTreeMap::new(), &signer)
             .expect("issue signed envelope");
