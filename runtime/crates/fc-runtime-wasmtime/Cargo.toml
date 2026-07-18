@@ -53,6 +53,13 @@ fc-broker-http        = { path = "../fc-broker-http" }
 fc-broker-attenuation = { path = "../fc-broker-attenuation" }
 fc-signer-software    = { path = "../fc-signer-software" }
 tempfile.workspace    = true
+# `tracing-subscriber` — installed only in tests to capture the
+# `fc.registry:` start-up event the executor emits and assert on its
+# exact rendering. The `fmt` feature is not needed; the assertion path
+# uses a small custom `Layer` that stashes each event's message in a
+# shared `Vec<String>`. Pin at the same 0.3 series wasmtime's own
+# tracing dep depends on so cargo can dedupe.
+tracing-subscriber    = "0.3"
 # Inline WebAssembly Text -> component bytes for the integration test.
 # Kept as a dev-dep so production callers can hand in raw component
 # bytes without pulling wat's parser into their binary.

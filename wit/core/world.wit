@@ -4,9 +4,9 @@ package fortunecookie:core@0.1.0;
 ///
 /// # FC-0004 § World baseline
 ///
-/// This world matches the FC-0004 § World baseline — modulo the role
-/// exports (`produce`, `explain`, `delegate`) still tracked in
-/// FC-0005 Phase 6 extensions. It parses standalone with
+/// This world matches the FC-0004 § World baseline, including the
+/// FC-0005 Phase 6 role exports (`produce`, `explain`, `delegate`)
+/// alongside the original `verify`. It parses standalone with
 /// `wasm-tools component wit wit/core/` once the WASI dependency
 /// symlinks are materialised via `make wit-deps` (see
 /// `wit/deps.toml`) and the FortuneCookie sibling packages
@@ -56,9 +56,23 @@ world verifier {
     import wasi:clocks/monotonic-clock@0.2.3;
     import wasi:random/random@0.2.3;
 
-    // A constraint component exports `verify`. Additional role
-    // interfaces (`produce`, `explain`, `delegate`) are declared in
-    // sibling files and will be added to the world once the runtime
-    // implements them (tracked in FC-0005 Phase 6 extensions).
+    // A guest component exports whichever roles it opts into.
+    //
+    // * `verify` is the FC-0004 baseline — `func(borrow<ctx>) ->
+    //   decision`. Guests that only participate in the constraint
+    //   graph export this alone.
+    // * `produce`, `explain`, and `delegate` are the FC-0005 Phase 6
+    //   role exports. Each has a distinct return shape (see the
+    //   sibling `produce.wit`, `explain.wit`, `delegate.wit` files);
+    //   the runtime consumes each role through a dedicated call.
+    //
+    // Every export is declared at the world level so a guest MAY opt
+    // into any subset. At runtime the executor checks for each export
+    // individually; a guest that omits, say, `produce` simply does
+    // not appear when the runtime asks the `produce` role for values
+    // — the executor returns `Ok(None)` rather than trapping.
     export verify;
+    export produce;
+    export explain;
+    export delegate;
 }

@@ -41,7 +41,7 @@
 //! today.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use fc_artifact::component_id;
 use fc_broker::{
@@ -58,11 +58,17 @@ use fc_broker_http::{
     OUTGOING_HANDLER_RESOURCE, WASI_HTTP_TYPES,
 };
 use fc_broker_registry::{Broker, BrokerRegistry, RegistryError};
-use fc_manifest::{ComponentRole, Principal};
+use fc_manifest::{
+    ComponentRole, Manifest, Principal, MANIFEST_VERSION,
+};
 use fc_runtime_wasmtime::WasmtimeExecutor;
 use fc_signer_software::Ed25519Signer;
-use fc_testing::ManifestBuilder;
-use fc_verify::{MemoryParentSource, Verifier};
+use fc_testing::{build_signed_envelope, ManifestBuilder, StubSigner};
+use fc_verify::{MemoryParentSource, Verification, Verifier};
+use tracing::field::{Field, Visit};
+use tracing::Level;
+use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::Layer;
 
 // ---------------------------------------------------------------------------
 // Constants — pinned so the test is deterministic across runs.
@@ -369,4 +375,190 @@ fn wasmtime_executor_defaults_to_empty_broker_registry() {
         }
         Err(other) => panic!("expected UnknownInterface, got {other:?}"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// FC-0015 § Migration path step 4 — start-up log line.
+//
+// The executor emits exactly one `tracing::info!` event on the
+// `fc.registry` target at the top of each `execute()` when the
+// configured `BrokerRegistry` is non-empty. The message names every
+// registered interface-id in canonical sort order so operators wiring
+// this into their own subscriber see a deterministic roster line.
+// These two tests capture events into a shared `Vec<String>` via a
+// custom `tracing_subscriber::Layer` and assert:
+//
+//   * With brokers registered, exactly one captured line matches the
+//     expected canonical rendering (interfaces sorted, count matching
+//     the registry size).
+//   * With no brokers registered, no such line appears. The
+//     non-empty-registry branch is intentionally gated so runs that
+//     never wired a broker up stay quiet.
+// ---------------------------------------------------------------------------
+
+/// Custom `tracing_subscriber::Layer` that stashes every info-level
+/// event on the `fc.registry` target into a shared `Vec<String>`.
+///
+/// The layer records only the event's `message` field — the fully
+/// formatted string produced by the `tracing::info!("...{}...", ...)`
+/// invocation. Other structured fields (`count = ...`,
+/// `interfaces = ...`) are ignored so the assertion tests the exact
+/// text an operator would see through a `fmt::Layer` or any
+/// upstream log sink.
+struct CaptureLayer {
+    lines: Arc<Mutex<Vec<String>>>,
+}
+
+impl<S: tracing::Subscriber> Layer<S> for CaptureLayer {
+    fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+        // Only capture info-level `fc.registry`-target events. Any
+        // other event (from unrelated crates or trace-level bring-up
+        // noise) is ignored so the captured list is a straight
+        // record of what FC-0015 § Migration step 4 promised.
+        let meta = event.metadata();
+        if meta.target() != "fc.registry" || *meta.level() != Level::INFO {
+            return;
+        }
+        let mut visitor = MessageVisitor::default();
+        event.record(&mut visitor);
+        if let Some(message) = visitor.message {
+            self.lines.lock().expect("mutex poisoned").push(message);
+        }
+    }
+}
+
+/// Field visitor that extracts the `message` field's rendered text.
+///
+/// `tracing::info!("literal {}", x)` records the formatted message as
+/// a field named `"message"` whose value is captured by
+/// [`Visit::record_debug`] against the `Arguments` result. The debug
+/// form of `Arguments` writes the display form (i.e. the formatted
+/// message text), so `format!("{:?}", value)` recovers the exact
+/// message an `fmt::Layer` would print.
+#[derive(Default)]
+struct MessageVisitor {
+    message: Option<String>,
+}
+
+impl Visit for MessageVisitor {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.message = Some(format!("{value:?}"));
+        }
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "message" {
+            self.message = Some(value.to_string());
+        }
+    }
+}
+
+/// Test-signer identity — matches the FC-0004 verifier fixture the
+/// crate's own `src/tests.rs` uses so this file can build minimal
+/// `Verification`s without duplicating any manifest plumbing.
+fn empty_manifest_verification() -> Verification {
+    let signer = StubSigner::ed25519(Principal::DidWeb("signer.example.com".into()));
+    let manifest = Manifest {
+        version: MANIFEST_VERSION,
+        issuer: Principal::DidWeb("auth.example.com".into()),
+        issued: NOW,
+        not_before: None,
+        expires: Some(NOW + 3600),
+        nonce: None,
+        components: Vec::new(),
+        graph: None,
+        delegation: None,
+        metadata: BTreeMap::new(),
+    };
+    let (envelope_bytes, _) =
+        build_signed_envelope(&manifest, BTreeMap::new(), &signer).expect("issue");
+    let verifier = Verifier::builder()
+        .trusted_signer(Principal::DidWeb("signer.example.com".into()))
+        .now(NOW + 100)
+        .build()
+        .expect("verifier build");
+    verifier.verify(&envelope_bytes).expect("verify")
+}
+
+/// Install a fresh [`CaptureLayer`]-backed subscriber for the current
+/// thread, call `f`, and return every captured `fc.registry` message
+/// in the order it was emitted.
+///
+/// The subscriber is set via [`tracing::subscriber::with_default`] so
+/// it's scoped to `f` and its child calls on this thread; parallel
+/// tests are isolated even if they run concurrently under the default
+/// cargo-test harness.
+fn capture_registry_events(f: impl FnOnce()) -> Vec<String> {
+    let lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let layer = CaptureLayer {
+        lines: Arc::clone(&lines),
+    };
+    let subscriber = tracing_subscriber::registry().with(layer);
+    tracing::subscriber::with_default(subscriber, f);
+    let captured = lines.lock().expect("mutex poisoned").clone();
+    captured
+}
+
+#[test]
+fn execute_emits_fc_registry_line_with_sorted_interfaces() {
+    // Two concrete brokers register under distinct interface-ids —
+    // matches the "or whatever the actual sorted set is" allowance in
+    // the task description. The sort is canonical, so `wasi:filesystem`
+    // sorts before `wasi:http` inside the `wasi:` namespace and the
+    // resulting line lists them in that order.
+    let (fs, _tempdir) = make_fs_broker();
+    let http = make_http_broker();
+
+    let mut registry = BrokerRegistry::new();
+    registry
+        .register(fs.clone())
+        .expect("register fs broker");
+    registry
+        .register(http.clone())
+        .expect("register http broker");
+    let registry: Arc<BrokerRegistry> = Arc::new(registry);
+
+    let expected = format!(
+        "fc.registry: 2 broker(s) registered: [{}, {}]",
+        WASI_FILESYSTEM_TYPES, WASI_HTTP_TYPES,
+    );
+
+    let captured = capture_registry_events(|| {
+        let executor = WasmtimeExecutor::new()
+            .expect("engine")
+            .with_broker_registry(Arc::clone(&registry));
+        let ver = empty_manifest_verification();
+        let _ = executor.execute(&ver).expect("execute");
+    });
+
+    // The assertion checks BOTH conditions in one pass so a future
+    // regression that emits the line twice, once per verify, or with a
+    // different interface set surfaces cleanly.
+    let hits: Vec<&String> = captured.iter().filter(|line| **line == expected).collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "expected exactly one `fc.registry:` line matching {expected:?}, \
+         got captured events: {captured:?}",
+    );
+}
+
+#[test]
+fn execute_does_not_emit_fc_registry_line_for_empty_registry() {
+    // No `with_broker_registry` call — the executor keeps its
+    // default-empty registry, and the `fc.registry` gate stays quiet.
+    // This guards the "runs that never wired a broker up stay quiet"
+    // promise from FC-0015 § Migration step 4.
+    let captured = capture_registry_events(|| {
+        let executor = WasmtimeExecutor::new().expect("engine");
+        let ver = empty_manifest_verification();
+        let _ = executor.execute(&ver).expect("execute");
+    });
+
+    assert!(
+        captured.is_empty(),
+        "empty BrokerRegistry MUST NOT emit an `fc.registry:` event; \
+         got captured events: {captured:?}",
+    );
 }

@@ -367,6 +367,7 @@ fn variant_name(err: &WasmtimeExecutorError) -> &'static str {
         WasmtimeExecutorError::UnsupportedRole(_) => "UnsupportedRole",
         WasmtimeExecutorError::Trap(_) => "Trap",
         WasmtimeExecutorError::MissingComponentBytes(_) => "MissingComponentBytes",
+        WasmtimeExecutorError::GuestExplanation(_) => "GuestExplanation",
     }
 }
 

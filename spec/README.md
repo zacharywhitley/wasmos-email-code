@@ -20,7 +20,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0009 | [Capability Grant Model](./FC-0009-capability-grant-model.md)                        | Draft   |
 | FC-0010 | [Runtime Capability Broker](./FC-0010-runtime-capability-broker.md)                  | Draft   |
 | FC-0011 | [Standard Capability Vocabulary](./FC-0011-standard-capability-vocabulary.md)        | Draft   |
-| FC-0012 | [Reference Runtime](./FC-0012-reference-runtime.md)                                  | Draft   |
+| FC-0012 | [Reference Runtime](./FC-0012-reference-runtime.md) — reflection + audit CLI         | Draft   |
 | FC-0013 | [Revocation Transport](./FC-0013-revocation-transport.md)                            | Draft   |
 | FC-0014 | [WIT → Canonical CBOR Mapping](./FC-0014-wit-to-canonical-cbor-mapping.md)            | Draft   |
 | FC-0015 | [Broker Registry](./FC-0015-broker-registry.md)                                      | Draft   |

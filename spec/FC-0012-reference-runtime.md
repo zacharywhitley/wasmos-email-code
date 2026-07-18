@@ -98,24 +98,55 @@ The `fc` binary is the entry point for humans and CI. Version `0.1`
 defines the following subcommands. All accept `--config <path>` to
 override the default configuration file (§Configuration).
 
-### `fc verify <artifact> [--audience <name>] [--json] [--abstain-as <policy>] [--challenge-as <policy>]`
+See also: FC-0016 (guest-visible broker-registry reflection, wired
+into the same runtime the CLI exercises) and FC-0017 (normative wire
+shape for `fc audit tail` / `fc audit summarise`). Both are consulted
+by shipping subcommands here; the sections below cross-reference them
+where the CLI touches their surface.
 
-Verify a `.fc` artifact against the configured trust policy.
+### `fc verify <artifact> [--json] [--abstain-as <policy>] [--challenge-as <policy>] [--trust-config <path>] [--parent-envelope <path>...] [--max-delegation-depth <N>]`
+
+Verify a `.fc` artifact against the configured trust policy. Routes
+through `fc-verify` for the full FC-0005 Phases 1..5 pipeline:
+envelope framing, COSE structural parse, strict canonical-CBOR
+manifest decode, timing bounds, embedded-component hash checks, and
+execution-graph construction.
+
+- `--trust-config <path>` — replace the scaffold auto-trust posture
+  with the entries in an `fc-trust-store` TOML file. Cryptographic
+  signature verification is required in this mode.
+- `--parent-envelope <path>` — accumulate a parent envelope into the
+  in-memory content-addressed pool used to resolve delegation
+  chains. Repeatable. Ignored for non-delegate artifacts.
+- `--max-delegation-depth <N>` — override
+  `VerifierBuilder::max_delegation_depth`. `0` rejects every
+  delegate (root cookies unaffected).
 
 **Default exit codes.** Each decision outcome maps to a distinct exit
-code so shell pipelines can act on them without parsing output:
+code so shell pipelines can act on them without parsing output. The
+same table pins the codes surfaced by every other subcommand — `fc
+revoke poll` reuses `66..=68`, `fc audit tail/summarise` reuses
+`69..=70` (see FC-0017 §Exit codes for the normative audit surface):
 
-| Code | Meaning                                                        |
-| ---- | -------------------------------------------------------------- |
-| 0    | Decision `allow`.                                              |
-| 1    | Decision `deny`.                                               |
-| 2    | Decision `abstain` (inconclusive).                             |
-| 3    | Decision `challenge` (evidence requested).                     |
-| 64   | Framing, signature, manifest, or resolution error (FC-0005).   |
-| 65   | Configuration or trust-policy loading failed.                  |
-| 66   | Revocation error (FC-0013 §Freshness modes).                   |
-| 69   | audit-source-io — audit source file/directory could not be opened. |
-| 70   | audit-parse — audit event failed to parse.                     |
+| Code | Meaning                                                             |
+| ---- | ------------------------------------------------------------------- |
+| 0    | Decision `allow`.                                                   |
+| 1    | Decision `deny`.                                                    |
+| 2    | Decision `abstain` (inconclusive).                                  |
+| 3    | Decision `challenge` (evidence requested).                          |
+| 64   | Framing, signature, manifest, or resolution error (FC-0005).        |
+| 65   | Configuration or trust-policy loading failed.                       |
+| 66   | Revocation error (FC-0013 §Freshness modes).                        |
+| 67   | Revocation HTTP transport error fetching a `.fcrev` envelope.       |
+| 68   | Revocation cache I/O — on-disk cache could not be read or written.  |
+| 69   | Audit source I/O — persistent audit source could not be opened.     |
+| 70   | Audit event parse — at least one audit entry failed to decode.      |
+
+The numeric range `67..=68` is reserved for `fc revoke poll`'s
+transport and cache surfaces and SHALL NOT be reused; the range
+`69..=70` is reserved for `fc audit` per FC-0017 §Exit codes. Every
+[`ExitCode`](../runtime/crates/fc-cli/src/lib.rs) variant declared by
+`fc-cli` corresponds to exactly one row above.
 
 Reserving `2` and `3` for `abstain` and `challenge` makes the
 "middle-ground" outcomes visible to callers. The Unix convention of
@@ -154,7 +185,8 @@ case $? in
   1) echo "denied" ;;
   2) echo "abstained; treat as pending" ;;
   3) echo "challenge required" ;;
-  64|65|66) echo "verifier error" ;;
+  64|65|66|67|68) echo "verifier error" ;;
+  69|70) echo "audit-inspection error" ;;
 esac
 ```
 
@@ -176,11 +208,24 @@ Output on `stdout` (JSON when `--json` is passed) is a single object:
 present only when `--abstain-as` or `--challenge-as` remapped the
 exit code; it names the outcome the exit code corresponds to.
 
-### `fc inspect <artifact>`
+### `fc inspect <artifact> [--json]`
 
 Human-readable dump of the artifact: manifest, signer table, resolved
-component ids, imports, expiry. Does **not** verify. Useful for
-debugging.
+component ids, imports, expiry. Does **not** verify signatures or
+the trust policy — that is what `fc verify` is for. `--json` swaps
+the human-readable rendering for a structured JSON object on
+stdout, so support tooling can `jq` over the same view.
+
+Exit codes: `0` on success; `64` on any framing, signature-table, or
+manifest decode failure.
+
+### `fc conform`
+
+Emit the reference runtime's machine-readable conformance statement
+(§Conformance statement) on stdout as TOML. No arguments; no
+side-effects. Exit code `0` on success; `64` on any I/O failure.
+Callers who want a machine-friendly path can pipe through
+`toml2json` or similar.
 
 ### `fc issue --manifest <path> --key <key-ref> [--out <path>]`
 
@@ -193,25 +238,110 @@ envelope on stdout or the specified path.
 Issue a delegate cookie against `parent.fc`, following the pipeline
 in FC-0007 §Component-driven issuance. Emits the child envelope.
 
-### `fc revoke <cookie-id> [--reason <text>] [--registry <registry-ref>]`
+### `fc revoke <subcommand>`
 
-Append a revocation entry for `<cookie-id>` to a fresh revocation set
-per FC-0013 and publish it to the configured revocation registry. The
-CLI signs the set with the configured revocation-authority key.
+Operator-facing driver for the FC-0013 revocation transport. Two
+subcommands ship in `fc-cli` today; they are deliberately split so
+`show` is safe to run in an audit context without any risk of
+touching the network or writing the cache.
 
-### `fc revocation <subcommand>`
+#### `fc revoke poll --url <URL> --trust-store <PATH> --cache <PATH> [--timeout-secs <SECS>]`
 
-Manage the local revocation cache and revocation-set files (FC-0013).
+Fetch a `.fcrev` revocation-set envelope via HTTP GET, verify it
+against the configured trust store (one COSE signature from a
+trusted `(Principal, PublicKey)` pair), and merge the accepted
+payload into the on-disk `RevocationCache` at `--cache`. The cache
+file is created if it does not exist; a first-run poll against a
+fresh path is the bootstrap case.
 
-- `fc revocation fetch [--issuer <principal>]` — pull the current
-  revocation set for one or every configured revocation authority
-  and update the local cache. Exits 66 if a fetch fails in
-  strict-revocation mode, 0 otherwise.
-- `fc revocation list [--issuer <principal>] [--json]` — dump the
-  current revocation cache. Useful in support tooling.
-- `fc revocation inspect <path>.fcrev` — human-readable dump of a
-  revocation-set file, including signer(s), epoch, expiry, and
-  entries.
+- `--url` — the exact URL to fetch. HTTP GET is issued once per
+  invocation; there is no retry loop in the CLI, so an operator
+  wraps `fc revoke poll` in whatever supervision they already use.
+- `--trust-store` — path to an `fc-trust-store` TOML file (see
+  §Configuration `[trust]`). Every signer listed there authenticates
+  the fetched envelope.
+- `--cache` — path to the on-disk cache file. Format is normative
+  in FC-0013 §Cache-file format: 5-byte header (`0x00 'c' 'f' 'c'
+  <version>`) followed by canonical CBOR. `fc revoke poll` uses
+  `RevocationCache::parse_from_bytes` / `write_to_bytes`, so a
+  cache written by the CLI is byte-identical to one warm-started by
+  the reference runtime.
+- `--timeout-secs` — per-request HTTP timeout in seconds, default
+  `10`.
+
+Exit codes surfaced by `poll`, per the table above:
+
+- `0` on any successful outcome (merged or no-change).
+- `65` when the trust-store TOML fails to load.
+- `64` for envelope framing or signature-verification failure.
+- `66` for an untrusted-issuer or expired-set rejection (FC-0013
+  §Freshness modes).
+- `67` for HTTP transport failure or a non-2xx status.
+- `68` when the on-disk cache cannot be read, parsed, or written.
+
+#### `fc revoke show --cache <PATH>`
+
+Read the on-disk cache at `--cache` and print a human-readable
+table: one header line per issuer with `epoch`, `issued`, `expires`,
+`entries=<N>`, followed by one indented row per revocation entry.
+Purely local — no HTTP, no cryptographic verification (the cache is
+already an authenticated artefact of the runtime that populated it,
+per FC-0013 §Cache is NOT signed).
+
+Exit codes: `0` on success; `68` when the cache file cannot be read
+or parsed.
+
+### `fc audit <subcommand>`
+
+Read-only diagnostic driver over the persistent audit-log store
+written by the `"secure-log"` sink (§Audit sinks). Both subcommands
+open the store read-only, do not verify signatures, and do not
+mutate anything. FC-0017 §Tail output and §Summarise output are the
+normative source for the output shapes; the summary here is for
+readers who land on FC-0012 first.
+
+- `fc audit tail --source <PATH> [--follow] [--follow-interval-ms
+  <MS>] [--from-segment <N>] [--to-segment <N>]` — iterate the
+  source's globally-sequenced entries in ascending `seqno` order and
+  print one line per event to stdout in the shape
+
+  ```text
+  [<segment>.<seq>] <kind> cookie=<12-hex> iface=<canonical>
+      instance=<instance> details=<truncated>
+  ```
+
+  Entries still in the open (unsealed) segment print with a literal
+  `open` segment id. `--follow` polls at `--follow-interval-ms`
+  (default `500`, minimum `1`) until signalled. `--from-segment` /
+  `--to-segment` bound the printed range by closed-segment id;
+  open-segment entries always pass the lower bound but fail any
+  finite `--to-segment`.
+
+- `fc audit summarise --source <PATH>` — walk the same source and
+  print one row per `(stream_id, segment_id)` pair in ascending
+  `BTreeMap` order, each row carrying the inclusive `seq=[start..end]`
+  range, the Merkle root that pins the segment, and per-kind entry
+  counts. Two runs against an unchanged source produce
+  byte-identical output.
+
+`--source` is a directory-or-file path: a directory `DIR` is
+interpreted as `DIR/audit.db` (matching the `sqlite:<dir>/audit.db`
+layout `[observability.secure_log]` writes by default), otherwise
+the path opens directly as a SQLite secure-log store. A missing
+source materialises as an empty log — tail exits `0` with no output;
+summarise emits only its trailing "0 segment(s) observed" line.
+
+Exit codes:
+
+- `0` on success — every observed entry parsed cleanly.
+- `69` when the source cannot be opened, iterated, or read.
+- `70` when at least one entry payload failed to decode into an
+  `AuditEvent`; the run still emits every healthy entry (tail) or
+  reachable segment row (summarise) before returning `70`.
+
+The wire shapes and every detail of the output rendering are pinned
+in FC-0017 §Tail output and §Summarise output. Downstream scripts and
+dashboards SHALL parse FC-0017's rules, not this summary.
 
 ### `fc cache <subcommand>`
 
@@ -502,4 +632,10 @@ foundational and SHALL pass unconditionally.
 - FC-0009 — Capability Grant Model.
 - FC-0010 — Runtime Capability Broker.
 - FC-0011 — Standard Capability Vocabulary.
+- FC-0013 — Revocation Transport (cache-file format consumed by `fc
+  revoke poll` / `fc revoke show`).
+- FC-0016 — Broker Registry Reflection (guest-visible surface over
+  the same registry the reference runtime wires at start-up).
+- FC-0017 — CLI Audit Subcommands (normative wire shape for `fc
+  audit tail` and `fc audit summarise`).
 - wasmtime — <https://docs.wasmtime.dev/>.

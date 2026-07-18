@@ -115,7 +115,10 @@ use std::sync::Arc;
 
 use fc_broker::{Constraint, EffectiveGrant};
 use fc_broker_registry::BrokerRegistry;
-use fc_context::{aggregate_decision, Attributes, Decision, DenyReason};
+use fc_context::{
+    aggregate_decision, Attribute, AttributeValue, Attributes, Decision, DenyReason, Explanation,
+    ExplanationDetail, Severity,
+};
 use fc_manifest::{ComponentDecl, ComponentRole, Manifest, Principal};
 use fc_runtime::{EmptyGrantProvider, GrantProvider, RuntimeResult};
 use fc_signature::{Algorithm, SignatureTable};
@@ -124,7 +127,7 @@ use sha2::{Digest, Sha256, Sha384, Sha512};
 use sha3::{Sha3_256, Sha3_384, Sha3_512};
 use thiserror::Error;
 
-use wasmtime::component::{Component, Linker, Resource, ResourceTable};
+use wasmtime::component::{Component, InstancePre, Linker, Resource, ResourceTable};
 use wasmtime::{Engine, Store};
 
 // ---------------------------------------------------------------------------
@@ -195,6 +198,10 @@ mod generated {
     });
 }
 
+use generated::exports::fortunecookie::core::delegate as wit_delegate_export;
+use generated::exports::fortunecookie::core::explain as wit_explain_export;
+use generated::exports::fortunecookie::core::produce as wit_produce_export;
+use generated::exports::fortunecookie::core::verify as wit_verify_export;
 use generated::fortunecookie::authorization::grants as wit_grants;
 use generated::fortunecookie::broker::registry as wit_registry;
 use generated::fortunecookie::core::{context as wit_context, types as wit_types};
@@ -208,6 +215,15 @@ use generated::fortunecookie::evidence::signatures as wit_signatures;
 // generated Host trait.
 use generated::fortunecookie::types::types as wit_shared_types;
 use generated::Verifier;
+
+/// FC-0005 Phase 6 delegate-role return shape, re-exported from the
+/// bindgen-generated `fortunecookie:core/delegate` interface. Callers
+/// receive one of these from [`WasmtimeExecutor::execute_delegate`]
+/// when a guest opts into the `delegate` role.
+///
+/// Re-exported so callers do not need to reach into this crate's
+/// otherwise-private `generated` module tree to name the type.
+pub type DelegationResult = wit_delegate_export::DelegationResult;
 
 /// Host-owned state for a single `fortunecookie:core/context.ctx`
 /// resource handle. The runtime constructs one per Verify invocation and
@@ -987,6 +1003,16 @@ pub enum WasmtimeExecutorError {
     /// entry.
     #[error("component bytes missing for `{0}`")]
     MissingComponentBytes(String),
+
+    /// A guest opted into `produce`, `explain`, or `delegate` and its
+    /// export returned the `Err` branch of its `result<..., explanation>`
+    /// return type. Distinct from [`Self::Wasmtime`] and [`Self::Trap`]
+    /// so callers can tell "the guest structurally failed and told us
+    /// why" (this variant) from "the guest crashed" ([`Self::Trap`])
+    /// or "wasmtime itself failed" ([`Self::Wasmtime`]). The carried
+    /// [`Explanation`] is the exact rationale the guest returned.
+    #[error("guest returned an explanation: {}", .0.summary)]
+    GuestExplanation(Explanation),
 }
 
 // ---------------------------------------------------------------------------
@@ -1265,6 +1291,192 @@ impl WasmtimeExecutor {
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
     ) -> Result<Decision, WasmtimeExecutorError> {
+        let (mut store, pre, ctx_handle) = self.prepare_pre(
+            bytes,
+            &decl.name,
+            decl.config.clone(),
+            cookie_id,
+            framing,
+            signatures,
+            verified_signatures,
+            external_aad,
+            grants,
+        )?;
+
+        // The FC-0004 baseline requires every Verify component to export
+        // `fortunecookie:core/verify@0.1.0`. Failure to look up the
+        // per-interface indices for `verify` is a hard error — unlike
+        // the Phase 6 role exports below, `verify` is not optional.
+        let indices = wit_verify_export::GuestIndices::new(&pre)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let instance = pre
+            .instantiate(&mut store)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let guest = indices
+            .load(&mut store, &instance)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+
+        let decision = guest
+            .call_verify(&mut store, ctx_handle)
+            .map_err(classify_wasmtime_error)?;
+
+        Ok(decision_from_wit(decision))
+    }
+
+    /// Instantiate `bytes` as a component and call its
+    /// `fortunecookie:core/produce@0.1.0#produce` export if the guest
+    /// opts into that role. Returns:
+    ///
+    /// * `Ok(None)` — the guest did not export `produce` (the runtime
+    ///   asks; the guest does not appear).
+    /// * `Ok(Some(attributes))` — the guest exported `produce` and its
+    ///   `result::ok` branch carried the returned attribute list.
+    /// * `Err(WasmtimeExecutorError::GuestExplanation(_))` — the guest
+    ///   exported `produce` and returned the `result::err` branch. The
+    ///   carried [`Explanation`] is the guest's rationale.
+    /// * Any other `Err(WasmtimeExecutorError::_)` — a wasmtime,
+    ///   component-parse, or trap failure. Same classification the
+    ///   existing [`Self::execute`] path uses.
+    ///
+    /// The guest receives a minimal ctx: an all-zero cookie id, the
+    /// executor's configured `now`, empty framing attributes, an empty
+    /// signature table, and an empty grant set. This mirrors the
+    /// scaffold-level intent of the Phase 6 API — the role exports
+    /// are callable in isolation; a future wave will thread them into
+    /// the full Verification pipeline.
+    pub fn execute_produce(
+        &self,
+        envelope: &[u8],
+    ) -> Result<Option<Vec<Attribute>>, WasmtimeExecutorError> {
+        let (mut store, pre, ctx_handle) = self.prepare_pre_minimal(envelope, "produce")?;
+
+        // `GuestIndices::new` checks that the guest exports the
+        // specific interface. An `Err` here means the guest did not
+        // opt into the role, which is a first-class outcome (not a
+        // failure).
+        let indices = match wit_produce_export::GuestIndices::new(&pre) {
+            Ok(i) => i,
+            Err(_) => return Ok(None),
+        };
+        let instance = pre
+            .instantiate(&mut store)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let guest = indices
+            .load(&mut store, &instance)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let call_result = guest
+            .call_produce(&mut store, ctx_handle)
+            .map_err(classify_wasmtime_error)?;
+        match call_result {
+            Ok(attrs) => Ok(Some(attrs.into_iter().map(attribute_from_wit).collect())),
+            Err(explanation) => Err(WasmtimeExecutorError::GuestExplanation(
+                explanation_from_wit(explanation),
+            )),
+        }
+    }
+
+    /// Instantiate `bytes` as a component and call its
+    /// `fortunecookie:core/explain@0.1.0#explain` export if the guest
+    /// opts into that role. Semantics match [`Self::execute_produce`]
+    /// with an [`Explanation`] payload rather than an attribute list.
+    ///
+    /// The `err` branch of the guest's `result<explanation, explanation>`
+    /// return surfaces as [`WasmtimeExecutorError::GuestExplanation`];
+    /// the `ok` branch surfaces as `Ok(Some(explanation))`.
+    pub fn execute_explain(
+        &self,
+        envelope: &[u8],
+    ) -> Result<Option<Explanation>, WasmtimeExecutorError> {
+        let (mut store, pre, ctx_handle) = self.prepare_pre_minimal(envelope, "explain")?;
+
+        let indices = match wit_explain_export::GuestIndices::new(&pre) {
+            Ok(i) => i,
+            Err(_) => return Ok(None),
+        };
+        let instance = pre
+            .instantiate(&mut store)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let guest = indices
+            .load(&mut store, &instance)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let call_result = guest
+            .call_explain(&mut store, ctx_handle)
+            .map_err(classify_wasmtime_error)?;
+        match call_result {
+            Ok(exp) => Ok(Some(explanation_from_wit(exp))),
+            Err(exp) => Err(WasmtimeExecutorError::GuestExplanation(
+                explanation_from_wit(exp),
+            )),
+        }
+    }
+
+    /// Instantiate `bytes` as a component and call its
+    /// `fortunecookie:core/delegate@0.1.0#delegate` export if the
+    /// guest opts into that role. Semantics match
+    /// [`Self::execute_produce`] with a [`DelegationResult`] payload
+    /// (re-exported from the bindgen-generated
+    /// `fortunecookie:core/delegate` interface) rather than an
+    /// attribute list.
+    ///
+    /// The `err` branch of the guest's
+    /// `result<delegation-result, explanation>` return surfaces as
+    /// [`WasmtimeExecutorError::GuestExplanation`]; the `ok` branch
+    /// surfaces as `Ok(Some(delegation_result))`.
+    pub fn execute_delegate(
+        &self,
+        envelope: &[u8],
+    ) -> Result<Option<DelegationResult>, WasmtimeExecutorError> {
+        let (mut store, pre, ctx_handle) = self.prepare_pre_minimal(envelope, "delegate")?;
+
+        let indices = match wit_delegate_export::GuestIndices::new(&pre) {
+            Ok(i) => i,
+            Err(_) => return Ok(None),
+        };
+        let instance = pre
+            .instantiate(&mut store)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let guest = indices
+            .load(&mut store, &instance)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let call_result = guest
+            .call_delegate(&mut store, ctx_handle)
+            .map_err(classify_wasmtime_error)?;
+        match call_result {
+            Ok(dr) => Ok(Some(dr)),
+            Err(exp) => Err(WasmtimeExecutorError::GuestExplanation(
+                explanation_from_wit(exp),
+            )),
+        }
+    }
+
+    /// Compile `bytes` into a component, set up a fresh Store with a
+    /// fully-populated [`WasmtimeHost`], build the linker (FC-0004
+    /// verifier world + WASI baseline), push the `ctx` resource, and
+    /// return an [`InstancePre`] ready for a caller to check for
+    /// specific per-interface exports and instantiate.
+    ///
+    /// Shared by [`Self::run_verify`] and the Phase 6 role-export
+    /// methods below so the linker configuration lives in one place.
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_pre(
+        &self,
+        bytes: &[u8],
+        component_name: &str,
+        config: std::collections::BTreeMap<String, fc_manifest::ConfigValue>,
+        cookie_id: [u8; 32],
+        framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
+        signatures: SignatureTable,
+        verified_signatures: Vec<usize>,
+        external_aad: Vec<u8>,
+        grants: Vec<EffectiveGrant>,
+    ) -> Result<
+        (
+            Store<WasmtimeHost>,
+            InstancePre<WasmtimeHost>,
+            Resource<Ctx>,
+        ),
+        WasmtimeExecutorError,
+    > {
         let component = Component::new(&self.engine, bytes)
             .map_err(|e| WasmtimeExecutorError::ComponentParse(e.to_string()))?;
 
@@ -1292,7 +1504,10 @@ impl WasmtimeExecutor {
         linker.allow_shadowing(true);
         // Link the FC-0004 world (types + context + `wasi:random`).
         // `Verifier` is the bindgen-generated struct for our
-        // `verifier` world.
+        // `verifier` world. `add_to_linker` only wires imports; the
+        // exports are looked up per-interface below so a guest that
+        // opts into a subset of role exports is not required to
+        // implement every export the wide `verifier` world declares.
         Verifier::add_to_linker::<_, wasmtime::component::HasSelf<_>>(&mut linker, |s| s)
             .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
         // Link the WASI baseline. Guests that never import any wasi
@@ -1304,8 +1519,8 @@ impl WasmtimeExecutor {
         // Push a fresh ctx into the resource table and hand the guest
         // a borrowed handle for the duration of the call.
         let ctx = Ctx {
-            component_name: decl.name.clone(),
-            config: decl.config.clone(),
+            component_name: component_name.into(),
+            config,
         };
         let ctx_handle = store
             .data_mut()
@@ -1313,32 +1528,46 @@ impl WasmtimeExecutor {
             .push(ctx)
             .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
 
-        let verifier = Verifier::instantiate(&mut store, &component, &linker)
+        let pre = linker
+            .instantiate_pre(&component)
             .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
 
-        let decision_result = verifier
-            .fortunecookie_core_verify()
-            .call_verify(&mut store, ctx_handle);
+        Ok((store, pre, ctx_handle))
+    }
 
-        let decision = decision_result.map_err(|e| {
-            // `wasmtime::Error` is an `anyhow::Error`-style wrapper that
-            // may carry the wasm-level `wasmtime::Trap` at the top level
-            // (guest trap) or deeper in the chain (e.g. a canonical-ABI
-            // context wrapper "error while executing at wasm backtrace"
-            // that wraps the underlying Trap). `root_cause()` unwraps
-            // the chain so Trap variants surface consistently either way.
-            let root = e.root_cause();
-            let is_trap = e.downcast_ref::<wasmtime::Trap>().is_some()
-                || root.is::<wasmtime::Trap>();
-            let rendered = render_error_chain(&e);
-            if is_trap {
-                WasmtimeExecutorError::Trap(rendered)
-            } else {
-                WasmtimeExecutorError::Wasmtime(rendered)
-            }
-        })?;
-
-        Ok(decision_from_wit(decision))
+    /// Convenience variant of [`Self::prepare_pre`] for the Phase 6
+    /// role-export APIs, which take raw component bytes without a
+    /// framing manifest. Passes empty defaults for the fields no
+    /// caller has supplied (cookie id, framing bag, signature table,
+    /// verified index set, external AAD, grant set) so guests observe
+    /// a coherent-but-empty ctx.
+    fn prepare_pre_minimal(
+        &self,
+        bytes: &[u8],
+        component_name: &str,
+    ) -> Result<
+        (
+            Store<WasmtimeHost>,
+            InstancePre<WasmtimeHost>,
+            Resource<Ctx>,
+        ),
+        WasmtimeExecutorError,
+    > {
+        self.prepare_pre(
+            bytes,
+            component_name,
+            std::collections::BTreeMap::new(),
+            [0u8; 32],
+            std::collections::BTreeMap::new(),
+            SignatureTable {
+                entries: Vec::new(),
+                payload: Vec::new(),
+                body_protected_bytes: Vec::new(),
+            },
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
     }
 }
 
@@ -1400,6 +1629,87 @@ fn render_error_chain(err: &wasmtime::Error) -> String {
         source = cause.source();
     }
     out
+}
+
+/// Classify a [`wasmtime::Error`] returned from an export call as
+/// either a wasm-level trap (guest crash) or a wasmtime-level failure
+/// (bad ABI, canonical-ABI mismatch, host-import error). The chain is
+/// walked with [`render_error_chain`] so the returned [`String`]
+/// preserves the Host-embedded diagnostics that `to_string()` would
+/// otherwise drop.
+///
+/// Shared between the FC-0004 verify path and the Phase 6 role-export
+/// paths so the classification stays consistent across every call.
+fn classify_wasmtime_error(e: wasmtime::Error) -> WasmtimeExecutorError {
+    // `wasmtime::Error` is an `anyhow::Error`-style wrapper that may
+    // carry the wasm-level `wasmtime::Trap` at the top level (guest
+    // trap) or deeper in the chain (e.g. a canonical-ABI context
+    // wrapper `error while executing at wasm backtrace` that wraps
+    // the underlying Trap). `root_cause()` unwraps the chain so Trap
+    // variants surface consistently either way.
+    let root = e.root_cause();
+    let is_trap = e.downcast_ref::<wasmtime::Trap>().is_some() || root.is::<wasmtime::Trap>();
+    let rendered = render_error_chain(&e);
+    if is_trap {
+        WasmtimeExecutorError::Trap(rendered)
+    } else {
+        WasmtimeExecutorError::Wasmtime(rendered)
+    }
+}
+
+/// Lift a bindgen-generated [`wit_shared_types::Attribute`] back into
+/// the Rust-native [`fc_context::Attribute`]. Symmetric to
+/// [`attribute_to_wit`] up top, which lowers in the other direction.
+fn attribute_from_wit(a: wit_shared_types::Attribute) -> Attribute {
+    Attribute {
+        key: a.key,
+        value: attribute_value_from_wit(a.value),
+    }
+}
+
+/// Lift a bindgen-generated `attribute-value` variant into the
+/// Rust-native [`fc_context::AttributeValue`]. Mirror of the internal
+/// [`wit_to_attribute`] helper (which uses the exports-scoped alias);
+/// kept public within this crate so the Phase 6 role-export methods
+/// can convert the values the guest returned.
+fn attribute_value_from_wit(v: wit_shared_types::AttributeValue) -> AttributeValue {
+    match v {
+        wit_shared_types::AttributeValue::Boolean(b) => AttributeValue::Boolean(b),
+        wit_shared_types::AttributeValue::Integer(i) => AttributeValue::Integer(i),
+        wit_shared_types::AttributeValue::String(s) => AttributeValue::String(s),
+        wit_shared_types::AttributeValue::Bytes(b) => AttributeValue::Bytes(b),
+        wit_shared_types::AttributeValue::ListString(v) => AttributeValue::ListString(v),
+    }
+}
+
+/// Lift a bindgen-generated [`wit_shared_types::Explanation`] back into
+/// the Rust-native [`fc_context::Explanation`], recursively converting
+/// each [`wit_shared_types::ExplanationDetail`].
+fn explanation_from_wit(e: wit_shared_types::Explanation) -> Explanation {
+    Explanation {
+        summary: e.summary,
+        details: e
+            .details
+            .into_iter()
+            .map(explanation_detail_from_wit)
+            .collect(),
+    }
+}
+
+fn explanation_detail_from_wit(d: wit_shared_types::ExplanationDetail) -> ExplanationDetail {
+    ExplanationDetail {
+        component: d.component,
+        severity: severity_from_wit(d.severity),
+        message: d.message,
+    }
+}
+
+fn severity_from_wit(s: wit_shared_types::Severity) -> Severity {
+    match s {
+        wit_shared_types::Severity::Info => Severity::Info,
+        wit_shared_types::Severity::Warning => Severity::Warning,
+        wit_shared_types::Severity::Error => Severity::Error,
+    }
 }
 
 // ---------------------------------------------------------------------------
