@@ -15,5 +15,10 @@ fc-verify           = { path = "../../runtime/crates/fc-verify" }
 fc-context          = { path = "../../runtime/crates/fc-context" }
 fc-broker           = { path = "../../runtime/crates/fc-broker" }
 fc-broker-fs        = { path = "../../runtime/crates/fc-broker-fs" }
+# FC-0015 broker-registry — the example builds an `Arc<BrokerRegistry>`
+# and looks the filesystem broker up by its canonical interface-id
+# ahead of materialising, matching the shape a runtime embedder wires
+# up per FC-0015 § Migration path.
+fc-broker-registry  = { path = "../../runtime/crates/fc-broker-registry" }
 tempfile            = "3"
 hex                 = "0.4"

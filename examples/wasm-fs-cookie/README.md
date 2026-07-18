@@ -44,7 +44,20 @@ for the wasmtime layer:
 3. The manifest embeds the component under the `Verify` role, then the
    demo signs it with a fixed Ed25519 seed and verifies it with real
    crypto (FC-0005 Phases 1..5).
-4. **Run 1 — good grant.** An `EffectiveGrant` for
+4. **Register the broker in a `BrokerRegistry`.** Per FC-0015
+   § Migration path, a real embedder wires its filesystem broker up
+   at start-up: materialise the primary `RestrictedDirectory`, wrap
+   it in an `Arc`, register it under `WASI_FILESYSTEM_TYPES`, and
+   thread the resulting `Arc<BrokerRegistry>` into downstream code.
+   This demo does the same: it constructs the registry from the
+   good grant, prints `known_interfaces()`, and drives
+   `registry.get_or_error(&wasi_filesystem_types)` — the shape the
+   runtime's hot path uses to discover the concrete broker for an
+   `EffectiveGrant`'s interface. The demo also shows the negative
+   case (`wasi:http/types@0.2.0`), which surfaces as a structured
+   `RegistryError::UnknownInterface { requested, known }` naming
+   the missing interface and the currently-registered set.
+5. **Run 1 — good grant.** An `EffectiveGrant` for
    `wasi:filesystem/types@0.2.3` anchored at `<tempdir>/allowed`, with
    operations `{read, stat, list}`, is materialised into a
    `RestrictedDirectory` and inserted into a `FilesystemBrokerHost`. The
@@ -53,8 +66,11 @@ for the wasmtime layer:
    sets — the FC-0004 verifier bindings and the fs bindings — to the
    same linker, instantiate, and call `verify`. The guest reads
    `greeting.txt`, sees the `FC-OK` prefix, and returns
-   `Decision::Allow`.
-5. **Run 2 — broken grant.** The same component bytes are re-run
+   `Decision::Allow`. The `RestrictedDirectory` value fed to the host
+   is cloned off the `Arc<RestrictedDirectory>` that was registered
+   in step 4, so the registry-registered broker and the one driving
+   the run are pointer-identical.
+6. **Run 2 — broken grant.** The same component bytes are re-run
    against the same tempdir, but the grant is now `{stat}` only. The
    guest's `read-file` call surfaces `fs-error::not-authorised("read")`,
    the sentinel check is skipped, and the guest returns

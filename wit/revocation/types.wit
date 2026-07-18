@@ -19,8 +19,7 @@ package fortunecookie:revocation@0.1.0;
 ///
 /// Normative reference: FC-0013 § Revocation set schema.
 interface types {
-    use fortunecookie:types/types@0.1.0.{posix-time};
-    use fortunecookie:core/types@0.1.0.{attribute};
+    use fortunecookie:types/types@0.1.0.{posix-time, attribute};
 
     /// Principal identity, mirroring FC-0003 § Principals.
     ///

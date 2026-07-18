@@ -114,6 +114,7 @@
 use std::sync::Arc;
 
 use fc_broker::{Constraint, EffectiveGrant};
+use fc_broker_registry::BrokerRegistry;
 use fc_context::{aggregate_decision, Attributes, Decision, DenyReason};
 use fc_manifest::{ComponentDecl, ComponentRole, Manifest, Principal};
 use fc_runtime::{EmptyGrantProvider, GrantProvider, RuntimeResult};
@@ -264,6 +265,20 @@ pub struct WasmtimeHost {
     /// Effective grants materialised for this verification — surfaced
     /// to guests through `fortunecookie:authorization/grants`.
     grants: Vec<EffectiveGrant>,
+    /// FC-0015 broker registry — the interface-id → broker index the
+    /// runtime uses to discover the concrete broker owning an
+    /// [`EffectiveGrant`]'s interface. Stored on the wasmtime `Store`
+    /// host state so future Host impls (e.g. a dynamic-acquisition
+    /// interface) can look brokers up by interface-id without threading
+    /// them through the call site.
+    ///
+    /// Every host carries the executor's configured
+    /// [`Arc<BrokerRegistry>`]; the default is an empty registry so
+    /// callers that never registered a broker still get a valid handle.
+    /// The registry is intentionally shared — [`BrokerRegistry`] is
+    /// immutable after start-up (FC-0015 § Threading), so cloning the
+    /// [`Arc`] is cheap and safe across concurrent Verify invocations.
+    broker_registry: Arc<BrokerRegistry>,
 }
 
 impl WasmtimeHost {
@@ -277,6 +292,7 @@ impl WasmtimeHost {
         verified_signatures: Vec<usize>,
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
+        broker_registry: Arc<BrokerRegistry>,
     ) -> Self {
         Self {
             table: ResourceTable::new(),
@@ -288,7 +304,21 @@ impl WasmtimeHost {
             verified_signatures,
             external_aad,
             grants,
+            broker_registry,
         }
+    }
+
+    /// The broker registry threaded into this store's host state.
+    ///
+    /// Future dynamic-acquisition Host impls call this to look up the
+    /// concrete broker owning an [`EffectiveGrant`]'s interface. The
+    /// accessor is `pub(crate)` because the surface is only meant to
+    /// be consumed by Host impls in this crate; embedders reach the
+    /// registry through their configured
+    /// [`Arc<BrokerRegistry>`] handle directly.
+    #[allow(dead_code)]
+    pub(crate) fn broker_registry(&self) -> &Arc<BrokerRegistry> {
+        &self.broker_registry
     }
 }
 
@@ -923,6 +953,19 @@ pub struct WasmtimeExecutor {
     engine: Engine,
     now: i64,
     grant_provider: Arc<dyn GrantProvider>,
+    /// FC-0015 broker registry — the interface-id → broker index the
+    /// runtime hands to every wasmtime `Store` it opens (see
+    /// [`WasmtimeHost::broker_registry`]). Defaults to an empty
+    /// registry so today's callers (which hand-inject brokers) are
+    /// unaffected; embedders opt in by calling
+    /// [`WasmtimeExecutor::with_broker_registry`].
+    ///
+    /// Registration and grant provision are deliberately orthogonal:
+    /// the registry answers "which broker owns this interface-id?"
+    /// while the [`GrantProvider`] answers "which grants does this
+    /// cookie carry?". Wave 5 lands the registry injection; a future
+    /// wave will route dynamic-acquisition Host impls through it.
+    broker_registry: Arc<BrokerRegistry>,
 }
 
 impl std::fmt::Debug for WasmtimeExecutor {
@@ -930,6 +973,10 @@ impl std::fmt::Debug for WasmtimeExecutor {
         f.debug_struct("WasmtimeExecutor")
             .field("now", &self.now)
             .field("grant_provider", &"<dyn GrantProvider>")
+            .field(
+                "broker_registry_known",
+                &self.broker_registry.known_interfaces().len(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -959,6 +1006,11 @@ impl WasmtimeExecutor {
             engine,
             now: 0,
             grant_provider: Arc::new(EmptyGrantProvider::new()),
+            // Default to an empty registry — callers that never
+            // registered a broker still get a valid handle to thread
+            // into every wasmtime `Store`. Registration is opt-in via
+            // [`Self::with_broker_registry`].
+            broker_registry: Arc::new(BrokerRegistry::new()),
         })
     }
 
@@ -978,6 +1030,39 @@ impl WasmtimeExecutor {
     pub fn with_grant_provider(mut self, provider: Arc<dyn GrantProvider>) -> Self {
         self.grant_provider = provider;
         self
+    }
+
+    /// Install a [`BrokerRegistry`] per FC-0015 § Migration path.
+    ///
+    /// The executor stores the registry on every wasmtime `Store` host
+    /// state it opens (see [`WasmtimeHost::broker_registry`]) so future
+    /// Host impls can discover the concrete broker for an
+    /// [`EffectiveGrant`]'s interface without threading it through the
+    /// call site.
+    ///
+    /// This method is **additive**: it does not replace the existing
+    /// [`GrantProvider`] surface. Broker registration and grant
+    /// provision are orthogonal concerns — the registry answers "which
+    /// broker owns this interface-id?" while the provider answers
+    /// "which grants does this cookie carry?".
+    ///
+    /// Defaults to an empty [`BrokerRegistry`]; a fresh executor still
+    /// exposes a valid registry handle to its Host impls.
+    pub fn with_broker_registry(mut self, registry: Arc<BrokerRegistry>) -> Self {
+        self.broker_registry = registry;
+        self
+    }
+
+    /// A shared reference to the executor's configured
+    /// [`BrokerRegistry`].
+    ///
+    /// Handy for embedders that want to sanity-check the wired-up
+    /// broker set at start-up ("did all my expected interfaces get
+    /// registered?") without cloning the [`Arc`]. Tests use this to
+    /// assert the registry survives through [`Self::with_broker_registry`]
+    /// and is threaded into the wasmtime Store.
+    pub fn broker_registry(&self) -> &Arc<BrokerRegistry> {
+        &self.broker_registry
     }
 
     /// A shared reference to the executor's [`wasmtime::Engine`].
@@ -1112,6 +1197,7 @@ impl WasmtimeExecutor {
             verified_signatures,
             external_aad,
             grants,
+            Arc::clone(&self.broker_registry),
         );
         let mut store = Store::new(&self.engine, host);
 

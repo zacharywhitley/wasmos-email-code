@@ -41,12 +41,14 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use fc_artifact::component_id;
 use fc_broker::{
     Constraint, EffectiveGrant, GrantProvenance, InterfaceId, SignerRef,
 };
-use fc_broker_fs::{FsBrokerError, RestrictedDirectory};
+use fc_broker_fs::{FsBrokerError, RestrictedDirectory, WASI_FILESYSTEM_TYPES};
+use fc_broker_registry::{Broker, BrokerRegistry, RegistryError};
 use fc_manifest::{ComponentRole, Principal};
 use fc_signer_software::Ed25519Signer;
 use fc_testing::ManifestBuilder;
@@ -217,19 +219,97 @@ fn main() {
     // (`std::fs::canonicalize`) so per-call resolution is a simple
     // prefix check against the recorded root.
     println!("## 6. Materialise RestrictedDirectory");
-    let rd = RestrictedDirectory::materialise(&grant, NOW)
-        .expect("materialise must accept the well-formed grant");
+    let rd = Arc::new(
+        RestrictedDirectory::materialise(&grant, NOW)
+            .expect("materialise must accept the well-formed grant"),
+    );
     println!("  root                 = {}", rd.root().display());
     println!("  allowed_ops          = {}", rd.allowed_ops());
     println!("  follow_symlinks      = {}", rd.follow_symlinks());
     println!("  currently_open       = {}", rd.currently_open());
     println!();
 
-    // ── 7. Read the authorised file ─────────────────────────────────
+    // ── 6b. Register the broker in a `BrokerRegistry` ────────────────
+    //
+    // FC-0015 § Migration path — the runtime's start-up sequence
+    // registers every broker under its canonical interface-id so
+    // downstream code can discover the concrete implementation
+    // dynamically rather than hand-passing broker handles through the
+    // call site. `RestrictedDirectory` implements
+    // [`fc_broker_registry::Broker`], returning
+    // [`WASI_FILESYSTEM_TYPES`] as its interface-id. Registration is
+    // one call; duplicate registration under the same id is rejected
+    // with [`RegistryError::DuplicateInterface`].
+    println!("## 6b. Register the broker under its interface-id");
+    let mut registry = BrokerRegistry::new();
+    registry
+        .register(rd.clone())
+        .expect("first registration under wasi:filesystem/types must succeed");
+    let registry = Arc::new(registry);
+    println!("  registered           = {}", rd.interface_id().canonical());
+    println!(
+        "  known_interfaces     = {:?}",
+        registry
+            .known_interfaces()
+            .into_iter()
+            .map(|i| i.canonical())
+            .collect::<Vec<_>>(),
+    );
+    println!();
+
+    // ── 7. Look up the broker by interface-id ────────────────────────
+    //
+    // The lookup by interface-id is the shape FC-0015 § Migration path
+    // expects on the hot path: given an [`EffectiveGrant`], the runtime
+    // asks the registry which concrete broker owns the grant's
+    // interface, then hands it the grant to materialise a typed
+    // resource. Here we drive the lookup directly so the transcript
+    // shows both the successful case (registered) and the miss (any
+    // other interface).
+    //
+    // `get_or_error` returns a structured [`RegistryError::UnknownInterface`]
+    // that names both the requested interface and the currently-known
+    // set — that's the diagnostic FC-0015 promises operators.
+    println!("## 7. Look up the broker by interface-id");
+    let fs_iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+    assert_eq!(fs_iface.canonical(), WASI_FILESYSTEM_TYPES);
+    let looked_up = registry
+        .get_or_error(&fs_iface)
+        .expect("lookup must succeed for a registered interface-id");
+    println!("  lookup(wasi:filesystem/types@0.2.3) = ok");
+    println!("  broker.interface_id  = {}", looked_up.interface_id().canonical());
+    assert!(
+        Arc::ptr_eq(&(rd.clone() as Arc<dyn Broker>), &looked_up),
+        "registry MUST hand back the same Arc that was registered",
+    );
+
+    // A negative lookup surfaces the structured error verbatim.
+    let unregistered = InterfaceId::new("wasi", "http", "types", "0.2.0");
+    let miss = registry
+        .get_or_error(&unregistered)
+        .err()
+        .expect("wasi:http/types was never registered");
+    match miss {
+        RegistryError::UnknownInterface { requested, known } => {
+            println!(
+                "  lookup({}) = err UnknownInterface, known = {:?}",
+                requested.canonical(),
+                known.into_iter().map(|i| i.canonical()).collect::<Vec<_>>(),
+            );
+        }
+        other => panic!("expected UnknownInterface, got {other:?}"),
+    }
+    println!();
+
+    // ── 8. Read the authorised file via the looked-up broker ────────
     //
     // `data.txt` lives inside the grant's root. `read` is in the
-    // authorised op set. The call must succeed.
-    println!("## 7. Read authorised file `data.txt`");
+    // authorised op set. The call must succeed. The read is driven
+    // through the concrete `RestrictedDirectory` returned by the
+    // lookup — [`Broker`] is a marker trait for registry keying, so
+    // the concrete API (`read_file`, `write_file`, ...) still lives on
+    // the inherent impl.
+    println!("## 8. Read authorised file `data.txt` via the looked-up broker");
     let bytes = rd
         .read_file(Path::new("data.txt"))
         .expect("read of an authorised path must succeed");
@@ -240,13 +320,13 @@ fn main() {
     );
     println!();
 
-    // ── 8. Reject a path escape ─────────────────────────────────────
+    // ── 9. Reject a path escape ─────────────────────────────────────
     //
     // `secret.txt` is one level above the grant's root — asking for it
     // via `..` is a lexical path escape. `reject_lexical_escape`
     // (invoked before touching the filesystem) surfaces this as
     // `FsBrokerError::PathEscape` without ever opening a descriptor.
-    println!("## 8. Attempt to read `../secret.txt` (must fail)");
+    println!("## 9. Attempt to read `../secret.txt` (must fail)");
     let err = rd
         .read_file(Path::new("../secret.txt"))
         .expect_err("path escape must be rejected");
@@ -258,11 +338,11 @@ fn main() {
     }
     println!();
 
-    // ── 9. Reject an unauthorised operation ─────────────────────────
+    // ── 10. Reject an unauthorised operation ────────────────────────
     //
     // The grant's operation set is `{read, stat, list}` — no `write`.
     // `check_op` fails the request before any I/O runs.
-    println!("## 9. Attempt to write `new.txt` (must fail — write not authorised)");
+    println!("## 10. Attempt to write `new.txt` (must fail — write not authorised)");
     let err = rd
         .write_file(Path::new("new.txt"), b"nope")
         .expect_err("unauthorised op must be rejected");
@@ -274,13 +354,13 @@ fn main() {
     }
     println!();
 
-    // ── 10. Reject a grant with the wrong interface ─────────────────
+    // ── 11. Reject a grant with the wrong interface ─────────────────
     //
     // The interface identity check is the very first gate in
     // `materialise`. A grant tagged `wasi:http/types@0.2.3` cannot be
     // handed to the filesystem broker, even if every other field looks
     // valid.
-    println!("## 10. Materialise with wrong interface (must fail)");
+    println!("## 11. Materialise with wrong interface (must fail)");
     let bad_iface_grant = EffectiveGrant {
         interface: InterfaceId::new("wasi", "http", "types", "0.2.3"),
         resource: Some("descriptor".into()),

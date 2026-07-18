@@ -109,25 +109,48 @@ Every step prints a heading. Numbers below match the console output.
    `follow-symlinks = true` constraint on this grant), and the
    in-flight descriptor count (`0`).
 
-7. **Read the authorised file `data.txt`.** `rd.read_file` runs the
-   op check (`read` is in `{read, stat, list}`), the RAII descriptor
-   guard, the lexical-escape check (`data.txt` has no `..`), the
-   canonical resolution, and finally the underlying `std::fs::read`.
-   The demo prints the byte count and the UTF-8 contents.
+6b. **Register the broker in a `BrokerRegistry`.** Per FC-0015
+    § Migration path, the runtime's start-up sequence registers
+    every broker under its declared `interface_id()`. This demo
+    wraps the materialised broker in an `Arc<RestrictedDirectory>`
+    and calls `registry.register(broker.clone())`. `RestrictedDirectory`
+    implements the `Broker` marker trait; the registry keys on
+    `WASI_FILESYSTEM_TYPES`. The `known_interfaces()` call the demo
+    prints is the same one an operator would surface as a start-up
+    log line naming every wired-up broker.
 
-8. **Reject a path escape.** `rd.read_file("../secret.txt")` triggers
+7. **Look up the broker by interface-id.** The lookup shape FC-0015
+   § Migration path takes on the hot path: given an interface-id,
+   `registry.get_or_error(&iface)` returns the concrete broker (as
+   an `Arc<dyn Broker>`) or a structured
+   `RegistryError::UnknownInterface { requested, known }` naming
+   both the missing interface and the currently-registered set.
+   The demo drives both the successful lookup (for
+   `wasi:filesystem/types@0.2.3`) and the miss (for
+   `wasi:http/types@0.2.0`), which is the exact diagnostic operators
+   observe when a grant asks for a broker the runtime never wired
+   up.
+
+8. **Read the authorised file `data.txt` via the looked-up broker.**
+   `rd.read_file` runs the op check (`read` is in `{read, stat, list}`),
+   the RAII descriptor guard, the lexical-escape check (`data.txt`
+   has no `..`), the canonical resolution, and finally the underlying
+   `std::fs::read`. The demo prints the byte count and the UTF-8
+   contents.
+
+9. **Reject a path escape.** `rd.read_file("../secret.txt")` triggers
    the lexical-escape check *before* touching the filesystem:
    `reject_lexical_escape` walks the path components and refuses as
    soon as `depth < 0`. The error is `FsBrokerError::PathEscape(p)`,
    with `p` echoing the caller's `rel_path`. No descriptor slot is
    consumed.
 
-9. **Reject an unauthorised operation.** `rd.write_file` runs
-   `check_op(FsOp::Write)` first, which fails because `write` is not
-   in the grant's authorised set. `FsBrokerError::NotAuthorised(Write)`
-   is returned before any I/O runs.
+10. **Reject an unauthorised operation.** `rd.write_file` runs
+    `check_op(FsOp::Write)` first, which fails because `write` is not
+    in the grant's authorised set. `FsBrokerError::NotAuthorised(Write)`
+    is returned before any I/O runs.
 
-10. **Reject a grant with the wrong interface.** A fresh
+11. **Reject a grant with the wrong interface.** A fresh
     `EffectiveGrant` tagged `wasi:http/types@0.2.3` (everything else
     identical) is handed to `RestrictedDirectory::materialise`. The
     very first gate — interface identity — refuses with
@@ -173,17 +196,26 @@ broker-cookie — an fc-broker-fs materialisation demo
   follow_symlinks      = false
   currently_open       = 0
 
-## 7. Read authorised file `data.txt`
+## 6b. Register the broker under its interface-id
+  registered           = wasi:filesystem/types@0.2.3
+  known_interfaces     = ["wasi:filesystem/types@0.2.3"]
+
+## 7. Look up the broker by interface-id
+  lookup(wasi:filesystem/types@0.2.3) = ok
+  broker.interface_id  = wasi:filesystem/types@0.2.3
+  lookup(wasi:http/types@0.2.0) = err UnknownInterface, known = ["wasi:filesystem/types@0.2.3"]
+
+## 8. Read authorised file `data.txt` via the looked-up broker
   bytes read           = 24
   contents             = "hello from broker-cookie"
 
-## 8. Attempt to read `../secret.txt` (must fail)
+## 9. Attempt to read `../secret.txt` (must fail)
   rejected as expected: PathEscape(../secret.txt)
 
-## 9. Attempt to write `new.txt` (must fail — write not authorised)
+## 10. Attempt to write `new.txt` (must fail — write not authorised)
   rejected as expected: NotAuthorised(Write)
 
-## 10. Materialise with wrong interface (must fail)
+## 11. Materialise with wrong interface (must fail)
   rejected as expected: WrongInterface(wasi:http/types@0.2.3)
 
 All steps completed — broker-cookie demo done.
@@ -195,7 +227,9 @@ will be identical on every run and on every host with the same `fc-*`
 crate versions checked in. Only the two path lines vary — the raw
 `<TEMPDIR>` (steps 1, 5) and the canonicalized form `<CANONICAL_TEMPDIR>`
 (step 6, where `RestrictedDirectory::materialise` runs
-`std::fs::canonicalize` on the root).
+`std::fs::canonicalize` on the root). The FC-0015 lookup steps (6b
+and 7) print stable ASCII: the canonical interface-id strings and
+the sorted `known_interfaces()` list.
 
 ### Regression comparisons
 

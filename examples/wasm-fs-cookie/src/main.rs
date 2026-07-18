@@ -61,6 +61,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use fc_artifact::component_id;
 use fc_broker::{
@@ -73,6 +74,7 @@ use fc_broker_fs::{
 use fc_broker_fs_wasmtime::{
     add_to_linker as add_fs_to_linker, FilesystemBrokerContext, FilesystemBrokerHost,
 };
+use fc_broker_registry::{Broker, BrokerRegistry, RegistryError};
 use fc_context::Decision;
 use fc_manifest::{ComponentRole, Principal};
 use fc_signer_software::Ed25519Signer;
@@ -869,18 +871,95 @@ fn main() {
     assert_eq!(verification.components.len(), 1);
     println!();
 
-    // ── 6. Drive the fusion component with a full grant ───────────────
+    // ── 6. Build a BrokerRegistry per FC-0015 § Migration path ───────
+    //
+    // A real embedder wires its filesystem broker up **once** at
+    // start-up by materialising the primary [`RestrictedDirectory`],
+    // registering it under [`WASI_FILESYSTEM_TYPES`], and then handing
+    // the [`Arc<BrokerRegistry>`] to downstream code that consults the
+    // registry on the hot path. This example follows the same shape:
+    // materialise → register → lookup by interface-id → use the
+    // looked-up broker to drive run 1.
+    //
+    // Registration takes an [`Arc<T>`] for any `T: Broker + Send + Sync
+    // + 'static`. [`RestrictedDirectory`] implements
+    // [`fc_broker_registry::Broker`] as a marker for registry keying;
+    // the concrete surface (`read_file`, `write_file`, ...) still
+    // lives on the inherent impl, so a `Clone` off the [`Arc`] is
+    // enough to hand a fresh [`RestrictedDirectory`] to
+    // [`FilesystemBrokerHost::insert`].
+    println!("## 6. Build a BrokerRegistry, register the fs broker, look it up");
+    let engine = Engine::default();
+    let good_grant = make_grant(&allowed, &["read", "stat", "list"], cookie_id);
+    let good_dir_broker = Arc::new(
+        RestrictedDirectory::materialise(&good_grant, NOW)
+            .expect("materialise directory for good grant"),
+    );
+
+    let mut registry = BrokerRegistry::new();
+    registry
+        .register(good_dir_broker.clone())
+        .expect("register RestrictedDirectory under wasi:filesystem/types@0.2.3");
+    let registry = Arc::new(registry);
+    println!(
+        "  known_interfaces = {:?}",
+        registry
+            .known_interfaces()
+            .into_iter()
+            .map(|i| i.canonical())
+            .collect::<Vec<_>>(),
+    );
+
+    // Lookup by interface-id — the shape the runtime's hot path takes
+    // to discover the concrete broker owning an [`EffectiveGrant`]'s
+    // interface. The sanity assertions guard against a future refactor
+    // of the constants going out of sync with what the broker's
+    // `interface_id()` returns.
+    let fs_iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+    assert_eq!(fs_iface.canonical(), WASI_FILESYSTEM_TYPES);
+    let looked_up = registry
+        .get_or_error(&fs_iface)
+        .expect("lookup by wasi:filesystem/types@0.2.3 must succeed");
+    println!("  lookup({}) = ok", WASI_FILESYSTEM_TYPES);
+    assert!(
+        Arc::ptr_eq(&(good_dir_broker.clone() as Arc<dyn Broker>), &looked_up),
+        "registry MUST hand back the same Arc that was registered",
+    );
+
+    // Negative lookup — an unregistered interface surfaces as
+    // UnknownInterface with the sorted known list embedded. This is
+    // the diagnostic FC-0015 promises operators when a grant asks
+    // for a broker the runtime never wired up.
+    let unregistered = InterfaceId::new("wasi", "http", "types", "0.2.0");
+    match registry.get_or_error(&unregistered) {
+        Ok(_) => panic!("wasi:http/types was never registered"),
+        Err(RegistryError::UnknownInterface { requested, known }) => {
+            println!(
+                "  lookup({}) = err UnknownInterface, known = {:?}",
+                requested.canonical(),
+                known.into_iter().map(|i| i.canonical()).collect::<Vec<_>>(),
+            );
+        }
+        Err(other) => panic!("expected UnknownInterface, got {other:?}"),
+    }
+    println!();
+
+    // ── 7. Drive the fusion component with the looked-up broker ───────
     //
     // The grant covers the WASI filesystem interface, anchored at
     // <tempdir>/allowed, with the three read-only operations FC-0011
     // ships in fc-broker-fs. `open-primary` returns a directory over
     // that root; `read-file("greeting.txt")` succeeds and the guest
     // sees the "FC-OK" sentinel.
-    println!("## 6. Run 1 — grant covers `read`, expect Decision::Allow");
-    let engine = Engine::default();
-    let good_grant = make_grant(&allowed, &["read", "stat", "list"], cookie_id);
-    let good_dir = RestrictedDirectory::materialise(&good_grant, NOW)
-        .expect("materialise directory for good grant");
+    println!("## 7. Run 1 — grant covers `read`, expect Decision::Allow");
+    // The lookup above returned a type-erased `Arc<dyn Broker>` — the
+    // registry's marker-trait shape. For the fs-broker-wasmtime host
+    // insert below we need the concrete [`RestrictedDirectory`]; we
+    // already own it as `good_dir_broker` (the very Arc we registered),
+    // so clone the inner value off it rather than downcasting the
+    // erased `Arc<dyn Broker>`. The `Arc::ptr_eq` check above proves
+    // the two are the same broker instance.
+    let good_dir = RestrictedDirectory::clone(&good_dir_broker);
     println!("  grant ops     = {:?}", good_grant.operations);
     println!(
         "  grant root    = {}",
@@ -896,14 +975,14 @@ fn main() {
     );
     println!();
 
-    // ── 7. Drive the fusion component with a BROKEN grant ─────────────
+    // ── 8. Drive the fusion component with a BROKEN grant ─────────────
     //
     // Same guest bytes, same tempdir, but the grant now only carries
     // `stat`. The guest's `read-file` call surfaces
     // `fs-error::not-authorised("read")`, the read fails, the guest's
     // "FC-OK" check is skipped, and it returns Decision::Deny with an
     // empty reason.
-    println!("## 7. Run 2 — grant carries only `stat`, expect Decision::Deny");
+    println!("## 8. Run 2 — grant carries only `stat`, expect Decision::Deny");
     let bad_grant = make_grant(&allowed, &["stat"], cookie_id);
     let bad_dir = RestrictedDirectory::materialise(&bad_grant, NOW)
         .expect("materialise directory for bad grant");
@@ -940,7 +1019,7 @@ fn main() {
     // operations — here we exercise the pure-Rust broker directly to
     // keep the transcript focused on the semantics, not the WAT
     // layout.
-    println!("## 8. Host-side mutation flow — read + write + create + remove");
+    println!("## 9. Host-side mutation flow — read + write + create + remove");
     let full_grant = make_grant(
         &allowed,
         &["read", "stat", "list", "write", "create", "remove"],
@@ -986,7 +1065,7 @@ fn main() {
     // the target file to enforce this: authorisation is a grant-time
     // check, and the operation set is baked into the materialised
     // handle.
-    println!("## 9. Read-only sibling grant refuses to write");
+    println!("## 10. Read-only sibling grant refuses to write");
     let read_only_grant = make_grant(&allowed, &["read", "stat", "list"], cookie_id);
     let read_only_dir = RestrictedDirectory::materialise(&read_only_grant, NOW)
         .expect("materialise read-only directory");

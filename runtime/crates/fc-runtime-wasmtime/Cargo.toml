@@ -9,15 +9,22 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-fc-artifact  = { path = "../fc-artifact" }
-fc-audit     = { path = "../fc-audit" }
-fc-broker    = { path = "../fc-broker" }
-fc-context   = { path = "../fc-context" }
-fc-graph     = { path = "../fc-graph" }
-fc-manifest  = { path = "../fc-manifest" }
-fc-runtime   = { path = "../fc-runtime" }
-fc-signature = { path = "../fc-signature" }
-fc-verify    = { path = "../fc-verify" }
+fc-artifact         = { path = "../fc-artifact" }
+fc-audit            = { path = "../fc-audit" }
+fc-broker           = { path = "../fc-broker" }
+# FC-0015 broker registry — the executor stores an
+# `Arc<BrokerRegistry>` in each wasmtime `Store` host state so future
+# Host impls can look brokers up by interface-id. The default is an
+# empty registry so today's callers (which hand-inject brokers) keep
+# working; embedders opt in by calling
+# `WasmtimeExecutor::with_broker_registry`.
+fc-broker-registry  = { path = "../fc-broker-registry" }
+fc-context          = { path = "../fc-context" }
+fc-graph            = { path = "../fc-graph" }
+fc-manifest         = { path = "../fc-manifest" }
+fc-runtime          = { path = "../fc-runtime" }
+fc-signature        = { path = "../fc-signature" }
+fc-verify           = { path = "../fc-verify" }
 sha2.workspace        = true
 # `get-signed-digest` recognises the SHA-3 family in addition to SHA-2;
 # see the IANA hash-name table in `fortunecookie:evidence/signatures`.
@@ -29,6 +36,17 @@ wasmtime-wasi.workspace = true
 [dev-dependencies]
 fc-testing = { path = "../fc-testing" }
 fc-issuer  = { path = "../fc-issuer" }
+# Concrete broker crates — used only by the FC-0015 registry
+# integration test (`tests/broker_registry.rs`) which constructs one of
+# each and asserts the executor threads the resulting registry through
+# to its wasmtime Store host state. Nothing in the crate's own runtime
+# path depends on these; they live in dev-dependencies so production
+# builds stay lean.
+fc-broker-fs          = { path = "../fc-broker-fs" }
+fc-broker-http        = { path = "../fc-broker-http" }
+fc-broker-attenuation = { path = "../fc-broker-attenuation" }
+fc-signer-software    = { path = "../fc-signer-software" }
+tempfile.workspace    = true
 # Inline WebAssembly Text -> component bytes for the integration test.
 # Kept as a dev-dep so production callers can hand in raw component
 # bytes without pulling wat's parser into their binary.

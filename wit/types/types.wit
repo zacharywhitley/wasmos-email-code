@@ -3,18 +3,17 @@ package fortunecookie:types@0.1.0;
 /// Shared FC-0004 vocabulary consumed by every FortuneCookie sibling
 /// package (`fortunecookie:core`, `fortunecookie:authorization`,
 /// `fortunecookie:broker`, `fortunecookie:evidence`,
-/// `fortunecookie:revocation`, ...). Factoring these five symbols out
-/// into a dedicated sibling package breaks what would otherwise be a
+/// `fortunecookie:revocation`, ...). Factoring these symbols out into a
+/// dedicated sibling package breaks what would otherwise be a
 /// `fortunecookie:core` self-cycle — `fortunecookie:core/verify` imports
 /// `fortunecookie:authorization/grants`, which needs the same
 /// `component-id` / `posix-time` alphabet, which used to live only in
 /// `fortunecookie:core/types`.
 ///
-/// The five symbols exported here are the FC-0004 § Types shape
-/// verbatim. `fortunecookie:core/types` re-exports them (via a `use`
-/// alias) so downstream `use types.{...}` inside `wit/core/` keeps
-/// working unchanged. Other sibling packages `use` this interface
-/// directly.
+/// The symbols exported here are the FC-0004 § Types shape verbatim.
+/// `fortunecookie:core/types` re-exports them (via a `use` alias) so
+/// downstream `use types.{...}` inside `wit/core/` keeps working
+/// unchanged. Other sibling packages `use` this interface directly.
 ///
 /// Normative reference: FC-0004 § Types (shared vocabulary).
 interface types {
@@ -47,5 +46,32 @@ interface types {
     record explanation {
         summary: string,
         details: list<explanation-detail>,
+    }
+
+    /// Attribute key. Reverse-DNS-namespaced by convention.
+    type attribute-key = string;
+
+    /// Restricted value universe for attributes. Cross-language ABI
+    /// stability outweighs open-ended richness here.
+    ///
+    /// The case name for the string variant is escaped as `%string`
+    /// because `string` is a reserved keyword in WIT. FC-0014 §variant
+    /// preserves the un-escaped literal ("string") as the on-wire
+    /// discriminator value.
+    variant attribute-value {
+        boolean(bool),
+        integer(s64),
+        %string(string),
+        bytes(list<u8>),
+        list-string(list<string>),
+    }
+
+    record attribute {
+        key:   attribute-key,
+        value: attribute-value,
+    }
+
+    record attributes {
+        entries: list<attribute>,
     }
 }

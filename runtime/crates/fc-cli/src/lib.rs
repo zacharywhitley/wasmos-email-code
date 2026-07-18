@@ -36,6 +36,7 @@ use std::path::PathBuf;
 
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 
+pub mod audit;
 pub mod conform;
 pub mod inspect;
 pub mod revoke;
@@ -69,6 +70,9 @@ pub enum Command {
     /// Poll a revocation URL or inspect a persisted cache.
     #[command(subcommand)]
     Revoke(RevokeCommand),
+    /// Tail or summarise a persisted fc-audit-secure-log audit trail.
+    #[command(subcommand)]
+    Audit(AuditCommand),
 }
 
 /// Subcommands under `fc revoke`.
@@ -111,6 +115,61 @@ pub struct RevokeShowArgs {
     /// Path to the cache file on disk.
     #[arg(long, value_name = "PATH")]
     pub cache: PathBuf,
+}
+
+/// Subcommands under `fc audit`.
+///
+/// `tail` streams events out of a persistent audit-log source and
+/// prints one line per event, mirroring the shape most operators
+/// already know from `tail -f` on a plain log file. `summarise`
+/// prints one line per closed segment — the primary Phase-2
+/// integrity checkpoint an offline auditor cares about — including
+/// the Merkle root that pins the segment.
+#[derive(Debug, Subcommand)]
+pub enum AuditCommand {
+    /// Stream audit events from a persisted source, one line per event.
+    Tail(AuditTailArgs),
+    /// Print a per-segment summary of a persisted audit source.
+    Summarise(AuditSummariseArgs),
+}
+
+/// Arguments for `fc audit tail`.
+///
+/// `--source` points at whatever the runtime's `fc-audit-secure-log`
+/// sink wrote to — the Phase-1 SQLite backend
+/// (`secure-log-sqlite::SqliteSecureLogStore`) is the shipping
+/// reference format. A directory-shaped store would use the same
+/// flag with a different path.
+#[derive(Debug, Parser)]
+pub struct AuditTailArgs {
+    /// Path to the persistent audit-log source.
+    #[arg(long, value_name = "PATH")]
+    pub source: PathBuf,
+    /// After reaching end-of-log, keep polling for new events instead
+    /// of exiting. Mirrors `tail -f`.
+    #[arg(long, action = ArgAction::SetTrue)]
+    pub follow: bool,
+    /// Poll interval used in `--follow` mode, in milliseconds.
+    /// Ignored when `--follow` is unset.
+    #[arg(long, value_name = "MS", default_value_t = 500)]
+    pub follow_interval_ms: u64,
+    /// Only print events whose closed segment id is at least `N`.
+    /// Events still in the open (unclosed) segment are treated as
+    /// segment id `u64::MAX` — they always pass the lower bound but
+    /// only pass an `--to-segment` filter when it is omitted.
+    #[arg(long = "from-segment", value_name = "N")]
+    pub from_segment: Option<u64>,
+    /// Only print events whose closed segment id is at most `N`.
+    #[arg(long = "to-segment", value_name = "N")]
+    pub to_segment: Option<u64>,
+}
+
+/// Arguments for `fc audit summarise`.
+#[derive(Debug, Parser)]
+pub struct AuditSummariseArgs {
+    /// Path to the persistent audit-log source.
+    #[arg(long, value_name = "PATH")]
+    pub source: PathBuf,
 }
 
 /// Arguments for `fc verify`.
@@ -206,6 +265,8 @@ pub enum ChallengeMap {
 /// | 66   | Revocation error (FC-0013 §Freshness modes).       |
 /// | 67   | Revocation HTTP transport / status error.          |
 /// | 68   | Revocation on-disk cache I/O error.                |
+/// | 69   | Audit source I/O error (fc audit tail/summarise).  |
+/// | 70   | Audit event parse error.                           |
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ExitCode {
@@ -235,6 +296,17 @@ pub enum ExitCode {
     /// the trust store is the config half; the cache is state the
     /// runtime owns.
     RevocationCacheIo = 68,
+    /// Audit source I/O error — the persistent audit-log source could
+    /// not be opened, iterated, or read. Kept distinct from
+    /// [`Self::AuditParse`] so an operator's retry loop can
+    /// distinguish a broken file handle from a corrupted event body.
+    AuditSourceIo = 69,
+    /// Audit event parse error — an entry payload could not be
+    /// decoded into an [`fc_audit::AuditEvent`]. The tail command
+    /// keeps going through the remaining events but surfaces this
+    /// code once at least one payload failed to decode, so an
+    /// operator sees a broken audit shape without silently dropping.
+    AuditParse = 70,
 }
 
 impl ExitCode {
@@ -316,6 +388,10 @@ pub fn run(
         Command::Conform => conform::run(stdout, stderr),
         Command::Revoke(RevokeCommand::Poll(args)) => revoke::run_poll(&args, stdout, stderr),
         Command::Revoke(RevokeCommand::Show(args)) => revoke::run_show(&args, stdout, stderr),
+        Command::Audit(AuditCommand::Tail(args)) => audit::run_tail(&args, stdout, stderr),
+        Command::Audit(AuditCommand::Summarise(args)) => {
+            audit::run_summarise(&args, stdout, stderr)
+        }
     }
 }
 
@@ -400,6 +476,8 @@ mod tests {
             ExitCode::Revocation,
             ExitCode::RevocationHttp,
             ExitCode::RevocationCacheIo,
+            ExitCode::AuditSourceIo,
+            ExitCode::AuditParse,
         ] {
             assert_eq!(
                 err.apply_mapping(Some(AbstainMap::Allow), Some(ChallengeMap::Allow)),
@@ -416,5 +494,14 @@ mod tests {
     fn revocation_exit_codes_are_distinct() {
         assert_eq!(ExitCode::RevocationHttp.as_i32(), 67);
         assert_eq!(ExitCode::RevocationCacheIo.as_i32(), 68);
+    }
+
+    #[test]
+    fn audit_exit_codes_pin_the_extension_slots() {
+        // Nothing else in the FC-0012 table currently occupies 69/70;
+        // pinning both makes it obvious when a future spec revision
+        // wants to reuse them.
+        assert_eq!(ExitCode::AuditSourceIo.as_i32(), 69);
+        assert_eq!(ExitCode::AuditParse.as_i32(), 70);
     }
 }

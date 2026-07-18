@@ -5,7 +5,8 @@ package fortunecookie:core@0.1.0;
 /// `fortunecookie:types@0.1.0`.
 ///
 /// The `component-id`, `posix-time`, `severity`, `explanation-detail`,
-/// and `explanation` symbols are re-exported from
+/// `explanation`, `attribute-key`, `attribute-value`, `attribute`, and
+/// `attributes` symbols are re-exported from
 /// `fortunecookie:types/types@0.1.0` via `use` — downstream files
 /// under `wit/core/` that already say `use types.{...}` keep working
 /// unchanged, and sibling packages (`fortunecookie:authorization`,
@@ -25,37 +26,14 @@ interface types {
         severity,
         explanation-detail,
         explanation,
+        attribute-key,
+        attribute-value,
+        attribute,
+        attributes,
     };
 
     /// UTF-8 label attached to a component instance.
     type name = string;
-
-    /// Attribute key. Reverse-DNS-namespaced by convention.
-    type attribute-key = string;
-
-    /// Restricted value universe for attributes. Cross-language ABI
-    /// stability outweighs open-ended richness here.
-    ///
-    /// The case name for the string variant is escaped as `%string`
-    /// because `string` is a reserved keyword in WIT. FC-0014 §variant
-    /// preserves the un-escaped literal ("string") as the on-wire
-    /// discriminator value.
-    variant attribute-value {
-        boolean(bool),
-        integer(s64),
-        %string(string),
-        bytes(list<u8>),
-        list-string(list<string>),
-    }
-
-    record attribute {
-        key:   attribute-key,
-        value: attribute-value,
-    }
-
-    record attributes {
-        entries: list<attribute>,
-    }
 
     /// Output of `verify`.
     variant decision {
