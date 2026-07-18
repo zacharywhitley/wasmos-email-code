@@ -242,6 +242,10 @@ driver over `fc-issuer::issue` and the algorithm-specific
 `fc-signer-software::*Signer` constructors.
 
 - `--manifest` — path to a JSON manifest description (schema below).
+  A bare `-` reads the payload from stdin until EOF (8 MiB cap); see
+  FC-0020 for the normative contract on the `-` sentinel, the payload
+  cap, and the shared `ManifestReadError` surface. Example:
+  `terraform show -json … | fc issue --manifest -`.
 - `--algorithm` — FC-0006 registered algorithm to sign with. One of
   `eddsa` (the default), `es256`, `es384`, or `ps256`. Match is
   case-insensitive; the canonical form is lower-case. See FC-0006
@@ -357,7 +361,10 @@ the FC-0007 parent-cookie-id and depth invariants.
   surfaces as `ExitCode::Framing` before the JSON delegation spec is
   consulted.
 - `--manifest` — path to a JSON delegation-spec description (schema
-  below).
+  below). A bare `-` reads the payload from stdin until EOF (8 MiB
+  cap); see FC-0020 for the normative contract on the `-` sentinel,
+  the payload cap, and the shared `ManifestReadError` surface.
+  Example: `jq -c '.delegate' spec.json | fc delegate --manifest -`.
 - `--algorithm` — identical to `fc issue --algorithm`. One of `eddsa`
   (the default), `es256`, `es384`, or `ps256`; case-insensitive. An
   unknown value is rejected by clap's own argument parser (usage exit

@@ -67,8 +67,28 @@ tempfile.workspace = true
 # `INSTA_UPDATE=1 cargo test -p fc-cli --test help_snapshots`
 # and commit the regenerated `.snap` files.
 insta = "1.41"
+# `jsonschema` powers `tests/json_schema_smoke.rs`: the FC-0019
+# machine-readable JSON Schemas under `spec/FC-0019/schemas/` are
+# compiled with this crate and driven against a handful of manifest
+# fixtures. The same fixtures are also fed through `fc issue` /
+# `fc delegate` as a subprocess so any future drift between the
+# schemas and the Rust parser trips a test. Default features pull in
+# reqwest + rustls to service HTTP `$ref` fetches; we pre-register
+# every schema in a `referencing::Registry` before compiling, so
+# nothing ever needs remote retrieval and the HTTP layer would just
+# bloat build times. Turning defaults off keeps the dev-build lean.
+jsonschema = { version = "0.48", default-features = false }
 # PS256 tests embed a compiled-in PKCS#8 DER fixture rather than
 # regenerating one from a seeded RNG at test time — a fresh RSA-3072
 # keygen takes ~2 min in debug mode, badly stalling `cargo test`.
 # ES256 / ES384 fixtures are cheap to build in-process from the raw
 # scalar so they stay inline in the test.
+#
+# `tests/cddl_smoke.rs` uses the pure-`ciborium` fallback documented in
+# the wave-17 task brief: parse the envelope, walk the CBOR items, and
+# assert the structural invariants the CDDL rules encode (magic bytes,
+# envelope-version, tag-98 wrapping the outer COSE_Sign, manifest CBOR
+# type is `map`, keys are text strings per FC-0014). Adopting the Rust
+# `cddl` crate for a full rule-by-rule validation is deferred until the
+# shipped CDDL and wire format's principal-kind spellings are
+# reconciled (see the smoke test's module docstring for the drift).

@@ -33,10 +33,10 @@
 //! 3. `produce` outputs merge into the internal attribute bag so
 //!    downstream [`HostCtx::get`] calls can observe them, and append
 //!    to [`RuntimeResult::produced_attributes`] for callers. The
-//!    internal bag is deliberately not surfaced on
-//!    [`RuntimeResult::attributes`] — that field is always empty,
-//!    mirroring [`fc_runtime_wasmtime::WasmtimeExecutor`]. Both the
-//!    bag and the produced-attributes surface follow FC-0018 v0.2's
+//!    internal bag is not surfaced on the runtime result — callers
+//!    read producer output through `produced_attributes`, mirroring
+//!    [`fc_runtime_wasmtime::WasmtimeExecutor`]. Both the bag and
+//!    the produced-attributes surface follow FC-0018 v0.2's
 //!    first-writer-wins rule for duplicate keys — a second producer
 //!    writing an existing key is silently dropped rather than raising
 //!    a runtime error. [`RuntimeError::ProducerConflict`] stays on the
@@ -608,19 +608,6 @@ pub struct RuntimeResult {
     /// executor still gates audit materialisation on
     /// [`Decision::Allow`].
     pub grants: Vec<RequestedGrant>,
-    /// Legacy flat attribute bag. Always empty — framing attributes
-    /// are surfaced to guests through the [`HostCtx`] handle (native)
-    /// and the guest-visible `ctx` resource (wasmtime), never leaked
-    /// onto the runtime result; Phase 6 `produce` outputs land on
-    /// [`RuntimeResult::produced_attributes`] instead. The field is
-    /// kept as an always-empty [`Attributes`] value for API
-    /// compatibility with pre-FC-0018 callers and to keep the native
-    /// and wasmtime `RuntimeResult` shapes byte-identical.
-    #[deprecated(
-        since = "0.1.0",
-        note = "always empty since wave 15; use produced_attributes for guest outputs and manifest.attributes for declared attributes"
-    )]
-    pub attributes: Attributes,
     /// Combined output of every explain component that ran. `None`
     /// when no explain component contributed anything.
     pub explanation: Option<Explanation>,
@@ -1021,25 +1008,9 @@ impl Executor {
             }
         }
 
-        // The `attributes` field is `#[deprecated]` as of wave 15 and
-        // scheduled for removal on the next major bump. Initialising it
-        // here is still required (the field is part of the public
-        // struct's shape) so this allow keeps the executor
-        // warning-free; every downstream *read* of the field remains
-        // subject to the deprecation diagnostic.
-        #[allow(deprecated)]
         let result = RuntimeResult {
             decision: final_decision,
             grants,
-            // Mirrors `WasmtimeExecutor::execute` — the flat
-            // `attributes` surface is always empty. Producer outputs
-            // land on `produced_attributes` and framing attributes are
-            // surfaced only to guests through `HostCtx` / the `ctx`
-            // resource. The internal `bag` still carries every write
-            // for the duration of this run so `HostCtx::get` calls
-            // observe them; it just does not leak onto the runtime
-            // result. See the module docs for the wave-13 rationale.
-            attributes: Attributes::default(),
             explanation,
             produced_attributes,
             explanations,
@@ -1529,11 +1500,6 @@ mod tests {
     // -----------------------------------------------------------------
 
     #[test]
-    // Regression coverage for the wave-15 invariant that the
-    // `#[deprecated]` flat `attributes` bag stays empty; the assertion
-    // is deliberately reading the deprecated field to guard against
-    // silent re-populations.
-    #[allow(deprecated)]
     fn linear_produce_then_verify_allow() {
         // producer("token") -> verifier(consumes token).
         let (p_decl, p_bytes) =
@@ -1576,14 +1542,8 @@ mod tests {
         assert!(out.grants.is_empty());
         assert!(out.explanation.is_none());
         // Producer outputs land on the produced_attributes surface;
-        // the flat `attributes` bag is always empty on both the native
-        // and wasmtime executors (framing is only surfaced to guests
-        // through `HostCtx`, and the verify closure observed `token`
-        // via `ctx.get` which is the only reason it returned Allow).
-        assert!(
-            out.attributes.entries.is_empty(),
-            "flat attributes bag is always empty post wave-13",
-        );
+        // the verify closure observed `token` via `ctx.get` which is
+        // the only reason it returned Allow.
         let produced_keys: Vec<&str> = out
             .produced_attributes
             .iter()
@@ -1683,9 +1643,6 @@ mod tests {
     // -----------------------------------------------------------------
 
     #[test]
-    // Same rationale as `linear_produce_then_verify_allow` — reads the
-    // deprecated flat `attributes` bag to guard the empty invariant.
-    #[allow(deprecated)]
     fn producer_first_writer_wins_no_conflict() {
         // Two producers whose provides lists diverge (so the graph
         // build accepts both) but whose runtime closures happen to
@@ -1725,12 +1682,6 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(shared.len(), 1, "duplicate produced_attribute entry");
         assert_eq!(shared[0].value, AttributeValue::Integer(1));
-        // The flat attribute bag is always empty post wave-13 —
-        // producer outputs land only on `produced_attributes` now.
-        assert!(
-            out.attributes.entries.is_empty(),
-            "flat attributes bag is always empty post wave-13",
-        );
     }
 
     // -----------------------------------------------------------------
@@ -2292,13 +2243,9 @@ mod tests {
     }
 
     #[test]
-    // Same rationale as `linear_produce_then_verify_allow` — reads the
-    // deprecated flat `attributes` bag to guard the empty invariant.
-    #[allow(deprecated)]
     fn framing_attributes_are_seeded() {
         // Framing attributes are surfaced to guests through
-        // `HostCtx::get`, not through `RuntimeResult.attributes` (the
-        // flat bag is always empty post wave-13). Wire a Produce
+        // `HostCtx::get`, never on the runtime result. Wire a Produce
         // closure that echoes each framing key back through
         // `produced_attributes` so the test can inspect what the guest
         // observed.
@@ -2337,12 +2284,6 @@ mod tests {
 
         let out = Executor::new().execute(&ver, &reg).expect("execute");
         assert_eq!(out.decision, Decision::Abstain);
-        // Wave-13 semantic — the flat attribute bag stays empty even
-        // when framing is seeded on the internal bag.
-        assert!(
-            out.attributes.entries.is_empty(),
-            "flat attributes bag is always empty post wave-13",
-        );
         // The producer observed both framing keys via `HostCtx::get`,
         // so they surface (echoed) on `produced_attributes`.
         let cookie_hex = out

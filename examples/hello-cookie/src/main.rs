@@ -271,20 +271,9 @@ fn main() {
         .expect("phase 6 executor accepts a well-formed verification");
     println!("  decision            = {:?}", runtime_result.decision);
     println!("  grants              = {}", runtime_result.grants.len());
-    // `RuntimeResult.attributes` is always empty post wave-13 —
-    // framing attributes reach guests through `HostCtx` / the `ctx`
-    // resource, and Phase 6 producer outputs land on
-    // `produced_attributes` instead. The count is printed for parity
-    // with the wasmtime executor's runtime result shape; both
-    // executors now return `attributes = 0` for a run with no
-    // manifest-declared attributes on the surface. The field is
-    // `#[deprecated]` as of wave 15 (FC-0018 § Aggregation
-    // semantics); the read is preserved verbatim as backward-
-    // compatible observability output and the allow is scoped to the
-    // one binding so any *new* read against the field still warns.
-    #[allow(deprecated)]
-    let attributes_count = runtime_result.attributes.entries.len();
-    println!("  attributes          = {}", attributes_count);
+    // Phase 6 producer outputs land on `produced_attributes`; framing
+    // attributes reach guests through `HostCtx` / the `ctx` resource
+    // and never surface on the runtime result.
     println!(
         "  produced_attributes = {}",
         runtime_result.produced_attributes.len(),

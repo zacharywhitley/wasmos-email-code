@@ -202,13 +202,6 @@ fn main() {
         .expect("phase 6 executor accepts a well-formed verification");
     println!("  decision       = {:?}", runtime_result.decision);
     println!("  grants         = {}", runtime_result.grants.len());
-    // `RuntimeResult.attributes` is `#[deprecated]` as of wave 15
-    // (FC-0018 § Aggregation semantics); the read is preserved as
-    // backward-compatible observability output and the allow is
-    // scoped to this one binding so any *new* read still warns.
-    #[allow(deprecated)]
-    let attributes_count = runtime_result.attributes.entries.len();
-    println!("  attributes     = {}", attributes_count);
     match &runtime_result.explanation {
         Some(exp) => println!(
             "  explanation    = summary={:?} details={}",

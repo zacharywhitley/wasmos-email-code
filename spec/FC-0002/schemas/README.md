@@ -54,6 +54,37 @@ guarantees but still needs the runtime's Stage 1 admission logic to
 catch the framing-class rejections FC-0006 §Two-stage verification
 and FC-0005 §Failure enumerate.
 
+## Smoke test in the reference workspace
+
+`runtime/crates/fc-cli/tests/cddl_smoke.rs` runs `fc issue` against a
+fixed JSON manifest, strips the 5-byte envelope prefix, and walks the
+resulting CBOR sequence to assert the structural invariants this CDDL
+encodes (magic bytes, envelope-version, tag-98 wrapping the outer
+`COSE_Sign`, manifest CBOR type is `map`, keys are text strings per
+FC-0014 §record, and each required top-level field is present with
+the right CBOR type). Any drift where a new required field lands in
+the wire format without a corresponding CDDL update — or a CDDL
+tightening without a producer update — trips the smoke test at
+`cargo test --workspace` time.
+
+The smoke test currently takes the lighter "ciborium structural
+check" path described in the wave-17 task brief; upgrading to a full
+`cddl`-crate validation pass is a follow-on item once the CDDL and
+the wire form agree on the principal case spelling (`did-web` vs
+`did:web`, tracked as a follow-on). If you edit the CDDL rules that
+govern the envelope, the signed manifest, the component bag, or a
+required manifest field, refresh the fixture:
+
+- The JSON manifest lives in the test source as an inline string; add
+  or remove fields there to exercise the new rule.
+- The inline `verify` component's `id` is the SHA-256 of the inline
+  hex payload — leave the id derivation alone and only change the
+  payload if you need larger / smaller component bytes.
+- The deterministic Ed25519 seed `TEST_SEED` should stay stable so
+  the fixture's byte layout is reproducible across CI runs; any
+  regeneration is documented in the module docstring.
+- Re-run `cargo test -p fc-cli --test cddl_smoke` after the edit.
+
 ## Layout of the file
 
 Reading order for the file:

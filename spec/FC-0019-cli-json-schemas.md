@@ -582,10 +582,13 @@ runtime CLI surface.
   reference to the signing key (e.g. a KMS URI). Deferred: it would
   couple this RFC to a key-material vocabulary that FC-0006 does
   not yet fix.
-- **Stream input.** Both subcommands accept `--manifest <path>`
-  today. A stdin-driven mode (`--manifest -`) would let a producer
-  pipeline manifests through the CLI without touching disk;
-  deferred to a wave that lands the ergonomic flag.
+- **Stream input.** Resolved. Both subcommands recognise `--manifest -`
+  as a stdin sentinel with an 8 MiB payload cap; the normative
+  contract is formalised in [FC-0020 — CLI Stream Ergonomics for
+  `fc issue` and `fc delegate`](./FC-0020-cli-stream-ergonomics.md).
+  FC-0020 does not change the JSON wire shape defined here; it pins
+  the source-side conventions so a third-party producer can rely on
+  them not drifting silently.
 
 ## References
 

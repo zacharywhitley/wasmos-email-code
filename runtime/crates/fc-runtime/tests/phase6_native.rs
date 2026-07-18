@@ -7,9 +7,9 @@
 //! * `single_produce_closure_round_trips_into_produced_attributes` — a
 //!   registered [`ComponentBehaviour::Produce`] closure's output lands
 //!   on [`RuntimeResult::produced_attributes`]. Framing attributes are
-//!   surfaced to the closure through [`HostCtx`] but are not leaked
-//!   onto [`RuntimeResult::attributes`], which stays empty post
-//!   wave-13 (mirrors [`fc_runtime_wasmtime::WasmtimeExecutor`]).
+//!   surfaced to the closure through [`HostCtx`] but never leaked onto
+//!   the runtime result (mirrors
+//!   [`fc_runtime_wasmtime::WasmtimeExecutor`]).
 //! * `single_explain_closure_round_trips_into_explanations` — an
 //!   [`ComponentBehaviour::Explain`] closure's [`Explanation`] appends
 //!   to [`RuntimeResult::explanations`] (in addition to collapsing into
@@ -164,10 +164,6 @@ fn delegation_result_stub() -> DelegationResult {
 // ---------------------------------------------------------------------------
 
 #[test]
-// Reads the deprecated `RuntimeResult.attributes` field to guard the
-// wave-15 invariant that the flat bag stays empty. Migrating to
-// `produced_attributes` would drop the regression coverage.
-#[allow(deprecated)]
 fn single_produce_closure_round_trips_into_produced_attributes() {
     // producer("token") sits ahead of a trivially-allowing verify so
     // the run reaches the aggregation surface with a real decision.
@@ -223,14 +219,6 @@ fn single_produce_closure_round_trips_into_produced_attributes() {
         .find(|a| a.key == "token")
         .expect("produced_attributes has token");
     assert_eq!(token.value, AttributeValue::String("t42".into()));
-    // The flat attributes surface is always empty post wave-13 —
-    // framing attributes reach guests through `HostCtx` and producer
-    // outputs land on `produced_attributes`, mirroring the wasmtime
-    // executor's contract.
-    assert!(
-        out.attributes.entries.is_empty(),
-        "flat attributes bag is always empty post wave-13",
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -398,10 +386,6 @@ fn single_authorize_closure_round_trips_into_grants() {
 // ---------------------------------------------------------------------------
 
 #[test]
-// Reads the deprecated `RuntimeResult.attributes` field to guard the
-// wave-15 empty-bag invariant alongside the first-writer-wins check
-// on `produced_attributes`.
-#[allow(deprecated)]
 fn multi_produce_first_writer_wins() {
     // Two producers whose provides lists diverge (so the graph build
     // accepts both) both emit an attribute keyed "shared". The
@@ -498,16 +482,6 @@ fn multi_produce_first_writer_wins() {
         .find(|a| a.key == "beta")
         .expect("beta present");
     assert_eq!(beta.value, AttributeValue::Integer(2));
-
-    // The flat attributes surface is always empty post wave-13 —
-    // producer outputs land only on `produced_attributes`. The
-    // internal bag still applies first-writer-wins for downstream
-    // `HostCtx::get` reads, but that surface is not observable on
-    // the runtime result.
-    assert!(
-        out.attributes.entries.is_empty(),
-        "flat attributes bag is always empty post wave-13",
-    );
 }
 
 // ---------------------------------------------------------------------------

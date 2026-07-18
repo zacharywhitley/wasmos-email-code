@@ -127,7 +127,7 @@ use std::sync::Arc;
 use fc_broker::{Constraint, EffectiveGrant, InterfaceId, RequestedGrant};
 use fc_broker_registry::BrokerRegistry;
 use fc_context::{
-    aggregate_decision, Attribute, AttributeValue, Attributes, Decision, DenyReason, Explanation,
+    aggregate_decision, Attribute, AttributeValue, Decision, DenyReason, Explanation,
     ExplanationDetail, Severity,
 };
 use fc_manifest::{ComponentDecl, ComponentRole, Manifest, Principal};
@@ -1574,17 +1574,9 @@ impl WasmtimeExecutor {
             }
         }
 
-        // The `attributes` field on `RuntimeResult` is `#[deprecated]`
-        // as of wave 15 and scheduled for removal on the next major
-        // bump. Initialising it here is still required (the field is
-        // part of the public struct's shape) so this allow keeps the
-        // executor warning-free; every downstream *read* of the field
-        // remains subject to the deprecation diagnostic.
-        #[allow(deprecated)]
         let result = RuntimeResult {
             decision: final_decision,
             grants: requested_grants,
-            attributes: Attributes::default(),
             explanation: None,
             produced_attributes,
             explanations,

@@ -280,7 +280,6 @@ enum ExecuteOutcome {
     Ok {
         decision: Decision,
         grants: usize,
-        attributes: usize,
     },
     /// The executor returned an error — printed as its variant name and
     /// its `Display` rendering.
@@ -333,20 +332,10 @@ fn run_step(step: &Step<'_>) -> StepOutcome {
         .with_now(NOW);
 
     let execute = match executor.execute(&verification) {
-        Ok(result) => {
-            // `RuntimeResult.attributes` is `#[deprecated]` as of wave
-            // 15 (FC-0018 § Aggregation semantics); the read is
-            // preserved as backward-compatible observability output
-            // and the allow is scoped to the one binding so any *new*
-            // read still warns.
-            #[allow(deprecated)]
-            let attributes_count = result.attributes.entries.len();
-            ExecuteOutcome::Ok {
-                decision: result.decision,
-                grants: result.grants.len(),
-                attributes: attributes_count,
-            }
-        }
+        Ok(result) => ExecuteOutcome::Ok {
+            decision: result.decision,
+            grants: result.grants.len(),
+        },
         Err(err) => ExecuteOutcome::Err {
             variant: variant_name(&err),
             display: err.to_string(),
@@ -404,15 +393,10 @@ fn print_outcome(step: &Step<'_>, outcome: &StepOutcome) {
         outcome.resolved_components
     );
     match &outcome.execute {
-        ExecuteOutcome::Ok {
-            decision,
-            grants,
-            attributes,
-        } => {
+        ExecuteOutcome::Ok { decision, grants } => {
             println!("  execute              = Ok");
             println!("  decision             = {:?}", decision);
             println!("  grants               = {}", grants);
-            println!("  attributes           = {}", attributes);
         }
         ExecuteOutcome::Err { variant, display } => {
             println!("  execute              = Err::{}", variant);

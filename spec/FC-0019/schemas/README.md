@@ -121,6 +121,36 @@ Sub-schemas live in `definitions.schema.json#/$defs/…`:
 Every typed sub-schema uses `additionalProperties: false` so unknown
 fields fail closed, matching FC-0019 § Forward compatibility.
 
+## CI smoke test
+
+A Rust smoke test lives at
+`runtime/crates/fc-cli/tests/json_schema_smoke.rs`. It compiles
+`fc-issue-manifest.schema.json` and `fc-delegate-manifest.schema.json`
+with the [`jsonschema`](https://crates.io/crates/jsonschema) crate
+(pre-registering `definitions.schema.json` in a
+`referencing::Registry` under its canonical `$id` so `$ref`s resolve
+offline) and runs a handful of manifest fixtures through each
+validator: a minimal well-formed case, a `delegation_constraints[]`-
+populated case, a widening-style constraint case (shape-valid; the
+semantic reject lives in `fc delegate`, not the JSON Schema), and a
+malformed case with an unknown top-level field. The well-formed
+cases MUST validate; the malformed one MUST fail. The minimal
+well-formed case is **also** fed to `fc issue` / `fc delegate` via
+subprocess on the `--manifest -` stdin path, and the resulting
+envelope is asserted to round-trip through
+`fc_artifact::Envelope::parse` — so both the JSON Schema and the
+Rust CLI parser agree on the same fixture. A future edit that lets
+either side drift trips the test.
+
+When the JSON Schemas evolve, update the inline `ISSUE_*` /
+`DELEGATE_*` fixtures at the top of the smoke test to match: the
+minimal fixture should stay minimal (one attribute, no components),
+the `delegation_constraints` fixture should reflect the current
+canonical interface-id + constraint shape, and the malformed fixture
+should still trip whichever rule the schema pins (today: `additional
+Properties: false` on the root). Ownership rules for the fc-cli test
+tree are documented under `runtime/crates/fc-cli/tests/`.
+
 ## Smoke fixture
 
 The following JSON validates against `fc-issue-manifest.schema.json`
