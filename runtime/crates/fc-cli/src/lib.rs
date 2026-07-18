@@ -17,6 +17,10 @@
 //!   ([`ExitCode`]).
 //! * [`fc conform`](Command::Conform) — emit the machine-readable
 //!   conformance statement (FC-0012 §Conformance statement).
+//! * [`fc issue`](Command::Issue) — assemble a `.fc` envelope from a
+//!   JSON manifest description and an Ed25519 signing seed. This is
+//!   the minimum-viable producer path — future waves will add other
+//!   signer algorithms and richer manifest-shape coverage.
 //!
 //! Everything is exposed as a library so integration tests can drive
 //! the CLI in-process. The `fc` binary is a two-line wrapper around
@@ -39,6 +43,7 @@ use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 pub mod audit;
 pub mod conform;
 pub mod inspect;
+pub mod issue;
 pub mod revoke;
 pub mod verify;
 
@@ -73,6 +78,9 @@ pub enum Command {
     /// Tail or summarise a persisted fc-audit-secure-log audit trail.
     #[command(subcommand)]
     Audit(AuditCommand),
+    /// Assemble a signed `.fc` envelope from a JSON manifest description
+    /// plus an Ed25519 signing seed.
+    Issue(IssueArgs),
 }
 
 /// Subcommands under `fc revoke`.
@@ -216,6 +224,40 @@ pub struct VerifyArgs {
     pub max_delegation_depth: Option<u32>,
 }
 
+/// Arguments for `fc issue`.
+///
+/// The subcommand is a minimum-viable producer path: read a JSON
+/// manifest description from `--manifest`, load an Ed25519 signing
+/// seed from `--signer` (either 64 hex chars on the command line or a
+/// file path containing hex or 32 raw bytes), assemble the FC-0002
+/// envelope through [`fc_issuer::issue`], and write the bytes to
+/// `--output`.
+///
+/// `--issued-at` overrides the manifest's `issued` field with a
+/// specific POSIX time. When omitted, the current wall-clock time is
+/// used only if the JSON manifest itself omits `issued`; a JSON
+/// value takes precedence over "now" but not over an explicit
+/// `--issued-at`.
+#[derive(Debug, Parser)]
+pub struct IssueArgs {
+    /// Path to a JSON manifest description. Schema is documented in
+    /// FC-0012 §`fc issue`.
+    #[arg(long, value_name = "PATH")]
+    pub manifest: PathBuf,
+    /// Ed25519 signing seed: either a 64-hex-char literal (32 bytes)
+    /// or a path to a file containing the seed. Files may be either
+    /// hex text or the raw 32-byte binary seed.
+    #[arg(long, value_name = "SEED_OR_PATH")]
+    pub signer: String,
+    /// Path to write the resulting `.fc` envelope bytes.
+    #[arg(long, value_name = "PATH")]
+    pub output: PathBuf,
+    /// Optional POSIX timestamp to stamp onto the manifest's `issued`
+    /// field. Overrides any `issued` value present in the JSON.
+    #[arg(long = "issued-at", value_name = "UNIX_TS")]
+    pub issued_at: Option<i64>,
+}
+
 /// Arguments for `fc inspect`.
 #[derive(Debug, Parser)]
 pub struct InspectArgs {
@@ -267,6 +309,7 @@ pub enum ChallengeMap {
 /// | 68   | Revocation on-disk cache I/O error.                |
 /// | 69   | Audit source I/O error (fc audit tail/summarise).  |
 /// | 70   | Audit event parse error.                           |
+/// | 71   | Issue-output error (fc issue could not write out). |
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ExitCode {
@@ -307,6 +350,12 @@ pub enum ExitCode {
     /// code once at least one payload failed to decode, so an
     /// operator sees a broken audit shape without silently dropping.
     AuditParse = 70,
+    /// `fc issue` could not write its output envelope to disk. The
+    /// manifest and signature layers succeeded; only the final
+    /// filesystem write failed. Kept distinct from [`Self::Framing`]
+    /// so operators can wire a retry loop off transient disk errors
+    /// without swallowing schema-level manifest failures.
+    IssueOutput = 71,
 }
 
 impl ExitCode {
@@ -392,6 +441,7 @@ pub fn run(
         Command::Audit(AuditCommand::Summarise(args)) => {
             audit::run_summarise(&args, stdout, stderr)
         }
+        Command::Issue(args) => issue::run(&args, stdout, stderr),
     }
 }
 
@@ -478,6 +528,7 @@ mod tests {
             ExitCode::RevocationCacheIo,
             ExitCode::AuditSourceIo,
             ExitCode::AuditParse,
+            ExitCode::IssueOutput,
         ] {
             assert_eq!(
                 err.apply_mapping(Some(AbstainMap::Allow), Some(ChallengeMap::Allow)),
@@ -503,5 +554,13 @@ mod tests {
         // wants to reuse them.
         assert_eq!(ExitCode::AuditSourceIo.as_i32(), 69);
         assert_eq!(ExitCode::AuditParse.as_i32(), 70);
+    }
+
+    #[test]
+    fn issue_output_exit_code_pins_the_71_slot() {
+        // FC-0012 reserves 71 exclusively for `fc issue`'s output-write
+        // failure. Pinning the numeric value here catches a stray
+        // reshuffle of the enum's declaration order.
+        assert_eq!(ExitCode::IssueOutput.as_i32(), 71);
     }
 }

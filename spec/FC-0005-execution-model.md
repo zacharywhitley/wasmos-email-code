@@ -196,11 +196,21 @@ component's `provides` and `consumes` lists:
 ## Attribute-bag semantics
 
 - **Immutable within a verification.** Once written, an attribute value
-  is fixed for the remainder of the run.
+  is fixed for the remainder of the run. This write-once (first-writer-
+  wins) rule applies uniformly to every writer within a single
+  verification pass: writes from inside a single component, writes
+  across multiple `verify` components, and writes emitted by Phase 6
+  `produce` role guests as they are merged into
+  `RuntimeResult.produced_attributes`. See FC-0018 § Aggregation
+  semantics for the Phase 6 aggregation surface that mirrors this rule
+  across `produce` guests.
 - **First writer wins is invalid.** If two producers attempt to write
   the same key, this is a `producer-conflict-error` — unlike a manifest
   cycle, this is a runtime error rather than a manifest error, because
-  producers may emit unexpected attributes at runtime.
+  producers may emit unexpected attributes at runtime. The first
+  writer's value remains the only value observable in the attribute
+  bag for the rest of the verification; the second write raises the
+  runtime error rather than silently overwriting.
 - **Attributes are scoped to one verification.** They SHALL NOT persist
   across verifications and SHALL NOT be reachable from a second cookie
   evaluation, even if the runtime memoises component instantiation.

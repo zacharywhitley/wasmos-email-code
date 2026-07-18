@@ -65,6 +65,11 @@ world verifier {
     //   role exports. Each has a distinct return shape (see the
     //   sibling `produce.wit`, `explain.wit`, `delegate.wit` files);
     //   the runtime consumes each role through a dedicated call.
+    // * `authorize` is the FC-0009 authorize role export from the
+    //   `fortunecookie:authorization/authorizer` interface. Guests
+    //   that role return `list<requested-grant>` (or `deny(explanation)`);
+    //   the runtime appends the emitted grants to
+    //   `RuntimeResult.grants`.
     //
     // Every export is declared at the world level so a guest MAY opt
     // into any subset. At runtime the executor checks for each export
@@ -75,6 +80,7 @@ world verifier {
     export produce;
     export explain;
     export delegate;
+    export fortunecookie:authorization/authorizer@0.1.0;
 }
 
 /// The `verifier-verify-only` world is a narrower alias of `verifier`

@@ -423,6 +423,29 @@ impl<'m> Graph<'m> {
             .collect()
     }
 
+    /// Return the nodes whose role is [`ComponentRole::Authorize`] in
+    /// topological order.
+    ///
+    /// The runtime uses this to schedule authorize-role components
+    /// after the Verify pass (FC-0009 § Authorize dispatch): each
+    /// guest that opts into the
+    /// `fortunecookie:authorization/authorizer` export is invoked in
+    /// the returned order, its emitted `requested-grant`s appended to
+    /// the `RuntimeResult::grants` surface.
+    ///
+    /// Distinct from [`Self::verify_order`], which also lists
+    /// `Authorize` nodes because FC-0005 § Decision aggregation treats
+    /// an authorizer's `deny` output as a synthetic verify denial. The
+    /// two helpers cover different pipeline passes and are called by
+    /// the executor independently.
+    pub fn authorize_order(&self) -> Vec<NodeId> {
+        self.topo
+            .iter()
+            .copied()
+            .filter(|id| self.manifest.components[id.usize()].role == ComponentRole::Authorize)
+            .collect()
+    }
+
     /// Look up a node by id.
     ///
     /// # Panics
@@ -1028,8 +1051,8 @@ mod tests {
         // One of every role, plus a second Produce and a second Explain
         // to prove ordering follows topological order (which reduces to
         // manifest declaration order at Kahn level 0 when nothing has
-        // any dependencies). Authorize is present too so we can assert
-        // the new helpers ignore it.
+        // any dependencies). Two Authorize nodes so we can assert
+        // `authorize_order` returns both in declaration order.
         let manifest = base_manifest(vec![
             comp(1, "p1", ComponentRole::Produce, vec![], vec![]),
             comp(2, "v", ComponentRole::Verify, vec![], vec![]),
@@ -1038,15 +1061,17 @@ mod tests {
             comp(5, "p2", ComponentRole::Produce, vec![], vec![]),
             comp(6, "e2", ComponentRole::Explain, vec![], vec![]),
             comp(7, "d2", ComponentRole::Delegate, vec![], vec![]),
-            comp(8, "a", ComponentRole::Authorize, vec![], vec![]),
+            comp(8, "a1", ComponentRole::Authorize, vec![], vec![]),
+            comp(9, "a2", ComponentRole::Authorize, vec![], vec![]),
         ]);
         let g = Graph::build(&manifest).unwrap();
         assert_eq!(names(&g, &g.produce_order()), vec!["p1", "p2"]);
         assert_eq!(names(&g, &g.explain_order()), vec!["e1", "e2"]);
         assert_eq!(names(&g, &g.delegate_order()), vec!["d1", "d2"]);
+        assert_eq!(names(&g, &g.authorize_order()), vec!["a1", "a2"]);
         // verify_order sees Verify + Authorize; the new helpers do not
         // interfere with it.
-        assert_eq!(names(&g, &g.verify_order()), vec!["v", "a"]);
+        assert_eq!(names(&g, &g.verify_order()), vec!["v", "a1", "a2"]);
     }
 
     #[test]

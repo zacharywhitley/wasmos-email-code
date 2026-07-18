@@ -527,9 +527,10 @@ fn verify_trap_surfaces_as_trap_variant() {
 // -------------------------------------------------------------------------
 // Role dispatch — after FC-0005 Phase 6 threading, Produce guests are
 // executed by the pipeline so junk bytes trip the component-parse path
-// rather than a role guard. Authorize components are accepted but not
-// yet dispatched, so a manifest that only carries Authorize aggregates
-// to Abstain (the FC-0005 identity).
+// rather than a role guard. Authorize follows the same pattern after
+// FC-0009 dispatch landed (this wave): junk authorize bytes surface as
+// ComponentParse because the authorize pass now attempts to compile
+// the guest just like every other role.
 // -------------------------------------------------------------------------
 
 #[test]
@@ -552,12 +553,12 @@ fn produce_role_junk_bytes_hit_component_parse() {
 }
 
 #[test]
-fn authorize_role_accepted_and_not_dispatched() {
-    // Authorize components are declared valid by the manifest layer,
-    // accepted by the executor's role gate, and skipped by the Verify
-    // loop (comp.role != Verify -> continue) — the FC-0009 authorize
-    // world binding is still deferred. A manifest that only carries an
-    // Authorize component therefore aggregates to Abstain.
+fn authorize_role_junk_bytes_hit_component_parse() {
+    // The FC-0009 authorize pass now attempts to compile every
+    // authorize guest; junk bytes surface as ComponentParse
+    // (structural error), matching the produce/explain/delegate
+    // pattern. Previously the executor silently skipped authorize
+    // components — that behaviour is gone as of this wave.
     let bytes = b"any bytes will do".to_vec();
     let decl = comp_decl(&bytes, "authz", ComponentRole::Authorize);
     let mut bag = BTreeMap::new();
@@ -565,11 +566,11 @@ fn authorize_role_accepted_and_not_dispatched() {
     let ver = setup_verification(manifest(vec![decl]), bag);
 
     let executor = WasmtimeExecutor::new().expect("engine");
-    let out = executor.execute(&ver).expect("execute");
-    assert_eq!(out.decision, Decision::Abstain);
-    assert!(out.produced_attributes.is_empty());
-    assert!(out.explanations.is_empty());
-    assert!(out.delegations.is_empty());
+    let err = executor.execute(&ver).unwrap_err();
+    assert!(
+        matches!(err, WasmtimeExecutorError::ComponentParse(_)),
+        "expected ComponentParse, got {err:?}",
+    );
 }
 
 #[test]

@@ -557,6 +557,7 @@ pub struct VerifiedGraph {
     produce_order: Vec<NodeId>,
     explain_order: Vec<NodeId>,
     delegate_order: Vec<NodeId>,
+    authorize_order: Vec<NodeId>,
     successors: Vec<Vec<NodeId>>,
     in_degree: Vec<u32>,
 }
@@ -578,6 +579,7 @@ impl VerifiedGraph {
             produce_order: g.produce_order(),
             explain_order: g.explain_order(),
             delegate_order: g.delegate_order(),
+            authorize_order: g.authorize_order(),
             successors,
             in_degree,
         }
@@ -624,6 +626,19 @@ impl VerifiedGraph {
     /// verify pass.
     pub fn delegate_order(&self) -> &[NodeId] {
         &self.delegate_order
+    }
+
+    /// Nodes whose role is `authorize`, in topological order. Mirrors
+    /// [`fc_graph::Graph::authorize_order`]. Used by FC-0009 § Authorize
+    /// dispatch to schedule authorizer components after the verify pass.
+    ///
+    /// Distinct from [`Self::verify_order`], which also lists `authorize`
+    /// nodes because FC-0005 § Decision aggregation treats an authorizer's
+    /// `deny` output as a synthetic verify denial. The two helpers cover
+    /// different pipeline passes and are consumed by the executor
+    /// independently.
+    pub fn authorize_order(&self) -> &[NodeId] {
+        &self.authorize_order
     }
 
     /// Immediate consumers of `id` in manifest declaration order.

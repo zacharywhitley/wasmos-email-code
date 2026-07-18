@@ -784,6 +784,26 @@ world verifier {
 /// helpers. Matches the `world verifier` item at the bottom of that WIT.
 const VERIFIER_WORLD_NAME: &str = "verifier";
 
+/// Absolute path to the canonical FC-0004 `wit/core/` directory,
+/// resolved at compile time from this crate's `CARGO_MANIFEST_DIR`.
+///
+/// `wit/core/` is home to the wide `verifier` world and the narrower
+/// `verifier-verify-only` alias world (see `wit/core/world.wit`).
+/// Building a fixture against the workspace-canonical world tree —
+/// rather than an in-crate WIT copy such as [`VERIFIER_WIT`] or
+/// [`wat_templates::PHASE6_WIT`] — is the guest-facing story for
+/// hand-authored components, so [`Phase6GuestBuilder::verify_only_allow`]
+/// points at it.
+///
+/// The path is embedded at compile time via [`env!`], so it is stable
+/// against `cwd` changes at test time but does depend on the fc-testing
+/// crate living at `runtime/crates/fc-testing/` under the repository
+/// root — the same layout every workspace crate assumes. The tree at
+/// this path must have its `deps/` symlinks materialised via
+/// `make wit-deps-link` (see the `wit-deps-link` Makefile target); a
+/// fresh clone runs `make wit-deps` before `cargo test`.
+pub(crate) const WIT_CORE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../wit/core");
+
 /// A prebuilt WebAssembly Component together with its manifest id.
 ///
 /// # Why this exists
@@ -870,7 +890,7 @@ impl WasmFixture {
         world_name: &str,
     ) -> Result<Self, TestingError> {
         // WAT -> core-module bytes.
-        let mut core_bytes =
+        let core_bytes =
             wat::parse_str(wat_source).map_err(|e| TestingError::Wat(e.to_string()))?;
 
         // WIT text -> a Resolve populated with the caller's package,
@@ -883,13 +903,69 @@ impl WasmFixture {
             .select_world(&[pkg], Some(world_name))
             .map_err(|e| TestingError::Wit(format!("select_world({world_name}): {e}")))?;
 
+        Self::encode(core_bytes, &resolve, world)
+    }
+
+    /// Build a fixture from a raw core-module WAT source and a WIT
+    /// package rooted on disk at `wit_dir`.
+    ///
+    /// * `wat_source` — WebAssembly Text for a core module.
+    /// * `wit_dir` — a directory that holds a `fortunecookie:*` (or any
+    ///   other) WIT package. `wit-parser` recursively parses the
+    ///   directory and any `deps/` subdirectory the same way
+    ///   `wasm-tools component wit <dir>` does, so multi-file trees
+    ///   (`world.wit` + `types.wit` + siblings) resolve exactly as they
+    ///   do for the runtime crate's `wasmtime::component::bindgen!`
+    ///   macro.
+    /// * `world_name` — the world within the root package to target.
+    ///
+    /// This helper exists so fc-testing can reach into the canonical
+    /// `wit/core/` tree — home of the FC-0004 `verifier` and
+    /// `verifier-verify-only` worlds — without vendoring another copy
+    /// of the WIT into the crate. Every consumer that wants to target
+    /// a workspace-canonical world (rather than the fixture-local
+    /// [`wat_templates::PHASE6_WIT`]) should use this method.
+    ///
+    /// Returns [`TestingError::Wat`] if `wat_source` does not parse,
+    /// [`TestingError::Wit`] if the WIT tree at `wit_dir` does not
+    /// parse or the named world is not present, and
+    /// [`TestingError::WitComponent`] if the embed / encode pipeline
+    /// rejects the pair.
+    pub fn from_wat_and_wit_dir(
+        wat_source: &str,
+        wit_dir: &std::path::Path,
+        world_name: &str,
+    ) -> Result<Self, TestingError> {
+        let core_bytes =
+            wat::parse_str(wat_source).map_err(|e| TestingError::Wat(e.to_string()))?;
+
+        let mut resolve = wit_parser::Resolve::default();
+        let (pkg, _sources) = resolve
+            .push_dir(wit_dir)
+            .map_err(|e| TestingError::Wit(format!("push_dir({}): {e}", wit_dir.display())))?;
+        let world = resolve
+            .select_world(&[pkg], Some(world_name))
+            .map_err(|e| TestingError::Wit(format!("select_world({world_name}): {e}")))?;
+
+        Self::encode(core_bytes, &resolve, world)
+    }
+
+    /// Shared tail for [`Self::from_wat_and_wit`] and
+    /// [`Self::from_wat_and_wit_dir`]: embed the world metadata into
+    /// the core module, run the component encoder in validate mode,
+    /// and compute the SHA-256 manifest id off the encoded bytes.
+    fn encode(
+        mut core_bytes: Vec<u8>,
+        resolve: &wit_parser::Resolve,
+        world: wit_parser::WorldId,
+    ) -> Result<Self, TestingError> {
         // Embed the WIT world metadata into the core module, then run
         // it through the component encoder. `validate(true)` catches
         // guest/world mismatches early so downstream failures are
         // localised to fixture construction.
         wit_component::embed_component_metadata(
             &mut core_bytes,
-            &resolve,
+            resolve,
             world,
             wit_component::StringEncoding::UTF8,
         )
@@ -1168,18 +1244,37 @@ impl Phase6GuestBuilder {
     /// Emit a slim `verify` guest whose export always returns
     /// `Decision::Allow`.
     ///
-    /// Uses the narrow `verify-guest` world (declared in
-    /// [`wat_templates::PHASE6_WIT`]) which opts into `verify` alone —
-    /// the widened FC-0004 `verifier` world in `wit/core/world.wit`
-    /// requires exporting all four Phase 6 roles, so a verify-only
-    /// guest under that world would fail `wit-component`'s
-    /// validate pass. If a narrower `verifier-verify-only` world lands
-    /// in `wit/core/world.wit`, prefer that; this helper's public
-    /// signature stays unchanged.
+    /// # Target world
+    ///
+    /// Targets the canonical `verifier-verify-only` world declared in
+    /// `wit/core/world.wit` (`fortunecookie:core@0.1.0`). That world is
+    /// the FC-0004 narrow alias of the wide `verifier` world — it
+    /// carries the same FC-0004 baseline imports (`types`, `context`,
+    /// the FortuneCookie sibling packages, and the WASI subset) but
+    /// exports `verify` alone. Encoding a verify-only guest under this
+    /// world drops the world-level metadata for the three unused Phase 6
+    /// role exports (`produce`, `explain`, `delegate`), keeping the
+    /// resulting component strictly smaller than the same guest wrapped
+    /// under the wide `verifier` world would be. See the
+    /// [`Phase6GuestBuilder`] module tests for a regression guard that
+    /// locks in the direction of that size inequality.
+    ///
+    /// # Migration from the local `verify-guest` world
+    ///
+    /// Earlier revisions targeted the crate-local `verify-guest` world
+    /// in [`wat_templates::PHASE6_WIT`] because the wide `verifier`
+    /// world in `wit/core/world.wit` (four required exports) would fail
+    /// wit-component's validate pass for a verify-only guest. Wave 9
+    /// shipped the `verifier-verify-only` alias world, and this helper
+    /// now points at it — the public signature is unchanged.
     pub fn verify_only_allow() -> Result<Vec<u8>, TestingError> {
         let wat = wat_templates::verify_allow_wat();
-        WasmFixture::from_wat_and_wit(&wat, wat_templates::PHASE6_WIT, "verify-guest")
-            .map(|f| f.bytes)
+        WasmFixture::from_wat_and_wit_dir(
+            &wat,
+            std::path::Path::new(WIT_CORE_DIR),
+            "verifier-verify-only",
+        )
+        .map(|f| f.bytes)
     }
 
     /// Emit a component that exports NONE of the four role exports —
@@ -1896,6 +1991,105 @@ world minimal { export run: func() -> u32; }
         let bytes = Phase6GuestBuilder::verify_only_allow().expect("verify_only_allow builds");
         assert_parses_as_component(&bytes);
         assert_component_exports_role(&bytes, "verify");
+    }
+
+    /// Build a "wide" verifier guest whose core module implements all
+    /// four FC-0005 Phase 6 role exports (`verify`, `produce`, `explain`,
+    /// `delegate`) as trivial `i32.const 0` stubs, then wrap it under
+    /// the wide `verifier` world declared in `wit/core/world.wit`.
+    ///
+    /// This is the counterpart the
+    /// [`phase6_verify_only_allow_component_is_smaller_than_wide_verifier`]
+    /// regression guard compares [`Phase6GuestBuilder::verify_only_allow`]
+    /// against. Kept inline in the test module (rather than exposed as
+    /// a public helper) because the returned component is not actually
+    /// callable at runtime — the stub exports return a bare pointer
+    /// with no valid canonical-ABI payload behind it — and the only
+    /// caller is the size-comparison test below.
+    ///
+    /// wit-component's `validate(true)` pass only checks that the core
+    /// module's export **signatures** match the world's export
+    /// signatures; it does not execute the exports or reason about the
+    /// memory they scribble into. The `(i32) (result i32)` signature is
+    /// what every Phase 6 export lifts to under the canonical ABI, so
+    /// the encoder happily accepts the stubs and emits the wide-world
+    /// component we need for the comparison.
+    fn wide_verifier_all_roles_stub_bytes() -> Vec<u8> {
+        // Every export drops the borrowed ctx handle (canonical-ABI
+        // requirement for `borrow<T>` params) and returns `i32.const 0`
+        // as the return-area pointer. The bytes at offset 0 have no
+        // meaningful layout; wit-component validate only cares about
+        // the signature.
+        let wat = r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (memory (export "memory") 1)
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 65536)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
+    i32.const 0)
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+  (func (export "fortunecookie:core/produce@0.1.0#produce") (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
+    i32.const 0)
+  (func (export "cabi_post_fortunecookie:core/produce@0.1.0#produce") (param i32))
+  (func (export "fortunecookie:core/explain@0.1.0#explain") (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
+    i32.const 0)
+  (func (export "cabi_post_fortunecookie:core/explain@0.1.0#explain") (param i32))
+  (func (export "fortunecookie:core/delegate@0.1.0#delegate") (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
+    i32.const 0)
+  (func (export "cabi_post_fortunecookie:core/delegate@0.1.0#delegate") (param i32))
+  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize") (result i32)
+    i32.const 0)
+  (func (export "cabi_post_fortunecookie:authorization/authorizer@0.1.0#authorize") (param i32))
+)
+"#;
+        WasmFixture::from_wat_and_wit_dir(wat, std::path::Path::new(WIT_CORE_DIR), "verifier")
+            .expect("wide verifier fixture builds")
+            .bytes
+    }
+
+    #[test]
+    fn phase6_verify_only_allow_component_is_smaller_than_wide_verifier() {
+        // The whole point of the `verifier-verify-only` alias world is
+        // that a hand-authored verify-only guest carries strictly less
+        // world-level export metadata than the same guest wrapped under
+        // the wide `verifier` world — the wide world declares four Phase
+        // 6 role exports at the world level, so a component targeting it
+        // pays the metadata cost for all four regardless of which ones
+        // the guest actually implements.
+        //
+        // This test locks in the direction of that inequality. The exact
+        // byte delta will drift as wit-component's encoder changes; only
+        // the sign matters.
+        let narrow_bytes =
+            Phase6GuestBuilder::verify_only_allow().expect("narrow verify-only builds");
+        let wide_bytes = wide_verifier_all_roles_stub_bytes();
+
+        assert!(
+            narrow_bytes.len() < wide_bytes.len(),
+            "verifier-verify-only world component ({} bytes) must be strictly \
+             smaller than the wide verifier world component ({} bytes); delta \
+             = {} bytes",
+            narrow_bytes.len(),
+            wide_bytes.len(),
+            (wide_bytes.len() as isize) - (narrow_bytes.len() as isize),
+        );
+        eprintln!(
+            "phase6_verify_only_allow_component_is_smaller_than_wide_verifier: \
+             narrow={} bytes, wide={} bytes, delta={} bytes",
+            narrow_bytes.len(),
+            wide_bytes.len(),
+            wide_bytes.len() - narrow_bytes.len(),
+        );
     }
 
     #[test]

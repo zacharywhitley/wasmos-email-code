@@ -141,10 +141,12 @@ revoke poll` reuses `66..=68`, `fc audit tail/summarise` reuses
 | 68   | Revocation cache I/O — on-disk cache could not be read or written.  |
 | 69   | Audit source I/O — persistent audit source could not be opened.     |
 | 70   | Audit event parse — at least one audit entry failed to decode.      |
+| 71   | Issue output — `fc issue` failed to write its output envelope.      |
 
 The numeric range `67..=68` is reserved for `fc revoke poll`'s
 transport and cache surfaces and SHALL NOT be reused; the range
-`69..=70` is reserved for `fc audit` per FC-0017 §Exit codes. Every
+`69..=70` is reserved for `fc audit` per FC-0017 §Exit codes; slot
+`71` is reserved for `fc issue`'s output-write failure. Every
 [`ExitCode`](../runtime/crates/fc-cli/src/lib.rs) variant declared by
 `fc-cli` corresponds to exactly one row above.
 
@@ -187,6 +189,7 @@ case $? in
   3) echo "challenge required" ;;
   64|65|66|67|68) echo "verifier error" ;;
   69|70) echo "audit-inspection error" ;;
+  71) echo "issue-output error" ;;
 esac
 ```
 
@@ -227,16 +230,86 @@ side-effects. Exit code `0` on success; `64` on any I/O failure.
 Callers who want a machine-friendly path can pipe through
 `toml2json` or similar.
 
-### `fc issue --manifest <path> --key <key-ref> [--out <path>]`
+### `fc issue --manifest <path> --signer <seed-hex-or-file> --output <path> [--issued-at <unix-ts>]`
 
-Assemble a fresh `.fc` artifact from a manifest description
-(JSON/TOML) plus a signing-key reference. Emits the canonical CBOR
-envelope on stdout or the specified path.
+Assemble a signed `.fc` envelope from a JSON manifest description
+plus an Ed25519 signing seed. The bytes on disk round-trip through
+`fc_artifact::Envelope::parse` and verify under `fc verify` when the
+signer's public key is listed in the trust store — the CLI is a thin
+driver over `fc-issuer::issue` and `fc-signer-software::Ed25519Signer`.
 
-### `fc delegate <parent.fc> --descriptor <descriptor.json> --key <key-ref>`
+- `--manifest` — path to a JSON manifest description (schema below).
+- `--signer` — Ed25519 signing seed. Either a 64-hex-char literal on
+  the command line (32 bytes as hex) or a filesystem path pointing at
+  hex text or the raw 32-byte binary seed. Non-64-char command-line
+  values are treated as paths, so a truncated hex string fails with a
+  clean "path not found" error rather than a silent hex misparse.
+- `--output` — path to write the `.fc` envelope bytes.
+- `--issued-at` — optional POSIX timestamp to stamp onto the
+  manifest's `issued` field, overriding any JSON default.
 
-Issue a delegate cookie against `parent.fc`, following the pipeline
-in FC-0007 §Component-driven issuance. Emits the child envelope.
+Only Ed25519 seeds are accepted in this revision. ES256, ES384, and
+PS256 wait for a follow-up wave; the signer flag will grow a
+`--algorithm` sibling when they land.
+
+**JSON manifest schema.** Every field maps directly to
+`fc_manifest::Manifest`. Missing required fields surface as
+`ExitCode::Framing` with a diagnostic naming the offending field.
+
+```json
+{
+  "issuer":     { "kind": "did-web", "value": "auth.example.com" },
+  "issued":     1789430400,
+  "expires":    1789516800,
+  "attributes": [
+    { "key":   "fc.audience",
+      "value": { "kind": "string", "value": "internal-docs" } }
+  ],
+  "components": [
+    { "id":     "0102…20",
+      "name":   "policy",
+      "role":   "verify",
+      "source": { "kind": "oci", "ref": "oci://registry/example:1.0" } }
+  ],
+  "delegation": { "parent": "…hex…", "depth": 1 },
+  "constraints": []
+}
+```
+
+- `issuer.kind` is one of `did-web`, `did-key`, `spiffe`, `opaque`.
+- `attributes[]` populates the manifest's `metadata` bag. Value kinds
+  are `string`, `integer`, `boolean`, `bytes-hex`, `list-string`.
+- `components[].role` is one of `verify`, `produce`, `explain`,
+  `delegate`, `authorize`.
+- `components[].source` is either `{ "kind": "inline-hex", "data": … }`
+  (bytes ride in the envelope's component bag; the `id` MUST equal the
+  SHA-256 of `data`) or `{ "kind": "oci", "ref": … }`.
+- `components[].id` and `delegation.parent` are 64-hex-char strings.
+- `constraints[]` is accepted for forward compatibility. The runtime
+  does not yet consume this field; a non-empty array is rejected.
+
+Exit codes surfaced by `fc issue`:
+
+- `0` on success.
+- `64` for malformed JSON, unknown `issuer.kind` / `role` /
+  `source.kind`, or an issuer refusal (bag-integrity mismatch,
+  missing embedded bytes, etc.).
+- `65` when the signing seed cannot be loaded (path not found, wrong
+  length, non-hex characters in an inline value).
+- `71` when writing the output envelope fails (e.g. permission denied,
+  disk full).
+
+### `fc delegate` (deferred)
+
+The delegate producer subcommand is aspirational and not yet
+implemented — `fc issue` covers root cookies only. `fc-issuer` already
+exposes `issue_delegate`, so wiring the subcommand is a follow-on.
+
+### `fc cache` (deferred)
+
+The `fc cache gc / warm / stats` subcommands are aspirational and not
+yet implemented. Their design is pinned below (§`fc cache`) so a
+future wave can land them under a stable operator-facing surface.
 
 ### `fc revoke <subcommand>`
 

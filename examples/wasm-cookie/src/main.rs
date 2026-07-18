@@ -368,6 +368,7 @@ fn variant_name(err: &WasmtimeExecutorError) -> &'static str {
         WasmtimeExecutorError::Trap(_) => "Trap",
         WasmtimeExecutorError::MissingComponentBytes(_) => "MissingComponentBytes",
         WasmtimeExecutorError::GuestExplanation(_) => "GuestExplanation",
+        WasmtimeExecutorError::ComponentIdMismatch { .. } => "ComponentIdMismatch",
     }
 }
 

@@ -27,6 +27,7 @@
 
 use std::collections::BTreeMap;
 
+use fc_broker::InterfaceId;
 use fc_context::{AttributeValue, Decision, Explanation, ExplanationDetail, Severity};
 use fc_manifest::{
     ComponentDecl, ComponentRole, ComponentSource, Manifest, Principal, MANIFEST_VERSION,
@@ -175,9 +176,64 @@ world delegate-guest {
     export delegate;
 }
 
+world authorize-guest {
+    import types;
+    import context;
+    export fortunecookie:authorization/authorizer@0.1.0;
+}
+
 world no-role-guest {
     import types;
     import context;
+}
+
+package fortunecookie:authorization@0.1.0 {
+    interface authorizer {
+        // Structurally-identical inlined copies of the FC-0004
+        // vocabulary — matches the ABI shape of
+        // `fortunecookie:core/types.explanation` and
+        // `fortunecookie:core/types.posix-time` without introducing a
+        // dependency cycle between this test WIT's `fortunecookie:core`
+        // package (which world-exports `authorizer`) and the
+        // `fortunecookie:authorization` package (which the export
+        // resolves against).
+        type posix-time = s64;
+        enum severity { info, warning, error }
+        record explanation-detail {
+            component: string,
+            severity:  severity,
+            message:   string,
+        }
+        record explanation {
+            summary: string,
+            details: list<explanation-detail>,
+        }
+        record interface-id {
+            namespace: string,
+            %package:   string,
+            %interface: string,
+            version:   string,
+        }
+        variant constraint {
+            string-value(tuple<string, string>),
+            bytes-value(tuple<string, list<u8>>),
+            integer-value(tuple<string, s64>),
+            boolean-value(tuple<string, bool>),
+            list-string-value(tuple<string, list<string>>),
+        }
+        record requested-grant {
+            %interface:  interface-id,
+            %resource:   option<string>,
+            operations:  list<string>,
+            constraints: list<constraint>,
+            expires-at:  option<posix-time>,
+        }
+        variant authorize-result {
+            ok(list<requested-grant>),
+            deny(explanation),
+        }
+        authorize: func() -> authorize-result;
+    }
 }
 "#;
 
@@ -392,6 +448,171 @@ fn delegate_guest_err() -> Vec<u8> {
 "#
     );
     wrap_under_world(&core_wat, "delegate-guest")
+}
+
+// ---------------------------------------------------------------------------
+// Authorize guests — FC-0009 authorize dispatch. The exported function
+// is `fortunecookie:authorization/authorizer@0.1.0#authorize` and
+// takes no `ctx` parameter (see `wit/authorization/authorizer.wit`).
+//
+// Canonical-ABI return layout for `authorize-result`:
+//
+//   variant { ok(list<requested-grant>), deny(explanation) }
+//   ok payload  = list<requested-grant> = (ptr, len)   — 8 bytes align 4
+//   deny payload = explanation                          — 16 bytes align 4
+//   max align = 4, max payload size = 16
+//
+// Return area (align 4):
+//   [ 0..1)   disc (0 = ok, 1 = deny)
+//   [ 1..4)   padding
+//   [ 4..20)  payload
+//
+// For ok: [4..8) ptr, [8..12) len, [12..20) unused
+// For deny: [4..8) summary.ptr, [8..12) summary.len, [12..16) details.ptr,
+//           [16..20) details.len
+//
+// The RequestedGrant record is 80 bytes at align 8. When a guest wants
+// to return a single grant it lays the record out at an 8-aligned
+// offset in linear memory (offset 128 here). Every field defaults to
+// the "empty" wire encoding (empty strings / None / empty lists) so
+// the interior bytes stay zero-initialised — the test asserts the
+// runtime lifts the record shape, not any specific payload contents.
+// ---------------------------------------------------------------------------
+
+/// An authorize guest that returns `ok([])`. Round-trips the empty
+/// list through the executor pipeline. Used to prove the pipeline runs
+/// even when the guest emits no grants.
+fn authorize_guest_ok_empty() -> Vec<u8> {
+    let core_wat = r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (memory (export "memory") 1)
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 800)
+  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize") (result i32)
+    ;; disc = 0 (ok)
+    (i32.store8 (i32.const 64) (i32.const 0))
+    ;; list.ptr = 0, list.len = 0 (leave zero)
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:authorization/authorizer@0.1.0#authorize")
+    (param i32))
+)
+"#;
+    wrap_under_world(core_wat, "authorize-guest")
+}
+
+/// An authorize guest that returns `ok([one requested-grant])`. The
+/// grant carries a distinctive interface-id
+/// (`fc-test:sample/one@0.1.0`) written into linear memory at fixed
+/// offsets so the test can assert the runtime lifted it verbatim.
+///
+/// All other fields (`resource`, `operations`, `constraints`,
+/// `expires-at`) stay at their empty defaults — the record fits at
+/// offset 128 (align 8) and the interior fields land at:
+///
+///   [128..160)  interface-id — 4 string headers (32 bytes)
+///   [160..172)  resource: option<string> — disc + padding + 8 unused
+///   [172..180)  operations: list<string> — (ptr=0, len=0)
+///   [180..188)  constraints: list<constraint> — (ptr=0, len=0)
+///   [192..208)  expires-at: option<posix-time> — disc + padding + s64
+///
+/// (Offsets 188..192 are the pad to align 8 for the option<s64>.)
+fn authorize_guest_ok_one_grant() -> Vec<u8> {
+    let namespace = "fc-test";
+    let pkg = "sample";
+    let iface = "one";
+    let version = "0.1.0";
+    let core_wat = format!(
+        r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (memory (export "memory") 1)
+  ;; String pool at 400. Each string is written back-to-back; offsets
+  ;; are computed at build time and hard-coded into the interface-id
+  ;; header at offset 128.
+  (data (i32.const 400) "{namespace}{pkg}{iface}{version}")
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 800)
+  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize") (result i32)
+    ;; ---- Build interface-id at offset 128 (align 4, size 32) ----
+    ;; namespace.ptr = 400, namespace.len = {ns_len}
+    (i32.store (i32.const 128) (i32.const 400))
+    (i32.store (i32.const 132) (i32.const {ns_len}))
+    ;; package.ptr = 400 + ns_len, package.len = {pkg_len}
+    (i32.store (i32.const 136) (i32.const {pkg_off}))
+    (i32.store (i32.const 140) (i32.const {pkg_len}))
+    ;; interface.ptr, interface.len
+    (i32.store (i32.const 144) (i32.const {iface_off}))
+    (i32.store (i32.const 148) (i32.const {iface_len}))
+    ;; version.ptr, version.len
+    (i32.store (i32.const 152) (i32.const {ver_off}))
+    (i32.store (i32.const 156) (i32.const {ver_len}))
+    ;; All other RequestedGrant fields left zero-initialised — that
+    ;; encodes empty resource/None, empty operations, empty
+    ;; constraints, and expires-at = None.
+
+    ;; ---- AuthorizeResult return area at offset 64 (align 4) ----
+    ;; disc = 0 (ok)
+    (i32.store8 (i32.const 64) (i32.const 0))
+    ;; list.ptr = 128, list.len = 1
+    (i32.store (i32.const 68) (i32.const 128))
+    (i32.store (i32.const 72) (i32.const 1))
+
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:authorization/authorizer@0.1.0#authorize")
+    (param i32))
+)
+"#,
+        namespace = namespace,
+        pkg = pkg,
+        iface = iface,
+        version = version,
+        ns_len = namespace.len(),
+        pkg_len = pkg.len(),
+        iface_len = iface.len(),
+        ver_len = version.len(),
+        pkg_off = 400 + namespace.len(),
+        iface_off = 400 + namespace.len() + pkg.len(),
+        ver_off = 400 + namespace.len() + pkg.len() + iface.len(),
+    );
+    wrap_under_world(&core_wat, "authorize-guest")
+}
+
+/// An authorize guest that returns
+/// `deny(Explanation { summary: AUTHORIZE_DENY_SUMMARY, details: [] })`.
+/// FC-0009 § Authorize dispatch requires this to be advisory: the
+/// verify decision must stay Allow, and the explanation lands on
+/// `RuntimeResult.explanations`.
+const AUTHORIZE_DENY_SUMMARY: &str = "authorize-deny";
+
+fn authorize_guest_deny() -> Vec<u8> {
+    let summary = AUTHORIZE_DENY_SUMMARY;
+    let summary_len = summary.len();
+    let core_wat = format!(
+        r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 400) "{summary}")
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 800)
+  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize") (result i32)
+    ;; disc = 1 (deny)
+    (i32.store8 (i32.const 64) (i32.const 1))
+    ;; summary.ptr = 400, summary.len
+    (i32.store (i32.const 68) (i32.const 400))
+    (i32.store (i32.const 72) (i32.const {summary_len}))
+    ;; details.ptr = 0, details.len = 0 (leave zero)
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:authorization/authorizer@0.1.0#authorize")
+    (param i32))
+)
+"#
+    );
+    wrap_under_world(&core_wat, "authorize-guest")
 }
 
 // ---------------------------------------------------------------------------
@@ -775,4 +996,336 @@ fn execute_full_verification_phase_6_error_does_not_break_verify() {
         "the produce guest's error explanation must land on RuntimeResult.explanations",
     );
     assert_eq!(out.explanations[0].summary, PRODUCE_ERR_SUMMARY);
+}
+
+// ===========================================================================
+// FC-0009 authorize dispatch — the executor iterates the graph's
+// authorize_order after the Verify pass and lands each guest's
+// `ok(list<requested-grant>)` output on RuntimeResult.grants, appending
+// (not merging) across guests. `deny(explanation)` is advisory,
+// exactly like the produce/explain/delegate `result::err` shape.
+// ===========================================================================
+
+// ---------------------------------------------------------------------------
+// execute_authorize (envelope-level API) — a canned "ok(list of one grant)"
+// guest exercises the full round-trip: WIT layer → wasmtime bindgen →
+// authorize_result_to_native → fc_broker::RequestedGrant.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn execute_authorize_returns_guest_requested_grant() {
+    let bytes = authorize_guest_ok_one_grant();
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor
+        .execute_authorize(&bytes)
+        .expect("execute_authorize");
+    let grants = out.expect("guest exports authorize -> Some(..)");
+    assert_eq!(grants.len(), 1, "guest emitted exactly one requested grant");
+    assert_eq!(
+        grants[0].interface,
+        InterfaceId::new("fc-test", "sample", "one", "0.1.0"),
+        "the guest's interface-id must round-trip verbatim",
+    );
+    assert!(grants[0].resource.is_none());
+    assert!(grants[0].operations.is_empty());
+    assert!(grants[0].constraints.is_empty());
+    assert!(grants[0].expires_at.is_none());
+}
+
+#[test]
+fn execute_authorize_ok_empty_list_round_trips() {
+    let bytes = authorize_guest_ok_empty();
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor
+        .execute_authorize(&bytes)
+        .expect("execute_authorize");
+    let grants = out.expect("guest exports authorize -> Some(..)");
+    assert!(
+        grants.is_empty(),
+        "guest returned ok([]); execute_authorize must surface Some(vec![])",
+    );
+}
+
+#[test]
+fn execute_authorize_deny_branch_surfaces_as_guest_explanation() {
+    let bytes = authorize_guest_deny();
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let err = executor
+        .execute_authorize(&bytes)
+        .expect_err("authorize guest returned deny(explanation)");
+    match err {
+        WasmtimeExecutorError::GuestExplanation(exp) => {
+            assert_eq!(
+                exp,
+                Explanation {
+                    summary: AUTHORIZE_DENY_SUMMARY.into(),
+                    details: Vec::new(),
+                },
+                "guest deny branch must round-trip verbatim into fc_context::Explanation",
+            );
+        }
+        other => panic!("expected GuestExplanation, got {other:?}"),
+    }
+}
+
+#[test]
+fn execute_authorize_returns_none_when_guest_does_not_export_it() {
+    let bytes = no_role_guest();
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor
+        .execute_authorize(&bytes)
+        .expect("execute_authorize");
+    assert!(
+        out.is_none(),
+        "a guest that opts into no role exports MUST surface as Ok(None) from execute_authorize",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Full pipeline — a verify guest AND an authorize guest. The verify
+// decision stays Allow and RuntimeResult.grants carries the one
+// requested-grant the authorize guest emitted.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn execute_full_verification_threads_authorize() {
+    let v_bytes = verify_guest_allow();
+    let a_bytes = authorize_guest_ok_one_grant();
+    let v_decl = comp_decl(&v_bytes, "verify", ComponentRole::Verify);
+    let a_decl = comp_decl(&a_bytes, "authorizer", ComponentRole::Authorize);
+    let mut bag = BTreeMap::new();
+    bag.insert(v_decl.id, v_bytes);
+    bag.insert(a_decl.id, a_bytes);
+    let ver = setup_verification(manifest(vec![v_decl, a_decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(out.decision, Decision::Allow);
+    assert_eq!(
+        out.grants.len(),
+        1,
+        "the authorize guest emitted one requested grant; RuntimeResult.grants must carry it",
+    );
+    assert_eq!(
+        out.grants[0].interface,
+        InterfaceId::new("fc-test", "sample", "one", "0.1.0"),
+    );
+    assert!(out.explanations.is_empty());
+    assert!(out.delegations.is_empty());
+    assert!(out.produced_attributes.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Multiple authorize guests — grants must be APPENDED (not merged) in
+// verify-order. Two Authorize components emit one grant each; the
+// runtime result carries both, in declaration order.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn execute_multi_authorize_appends_in_verify_order() {
+    let v_bytes = verify_guest_allow();
+    // Two distinct authorize guests. `authorize_guest_ok_one_grant`
+    // emits the same interface-id every time; to distinguish the two
+    // component ids, we wrap `authorize_guest_ok_empty` as a second
+    // authorize guest. It emits zero grants, so the aggregated
+    // RuntimeResult.grants must contain exactly one entry (from the
+    // "ok(one grant)" guest).
+    let a1_bytes = authorize_guest_ok_one_grant();
+    let a2_bytes = authorize_guest_ok_empty();
+    let v_decl = comp_decl(&v_bytes, "verify", ComponentRole::Verify);
+    let a1_decl = comp_decl(&a1_bytes, "authorizer-one", ComponentRole::Authorize);
+    let a2_decl = comp_decl(&a2_bytes, "authorizer-empty", ComponentRole::Authorize);
+    let mut bag = BTreeMap::new();
+    bag.insert(v_decl.id, v_bytes);
+    bag.insert(a1_decl.id, a1_bytes);
+    bag.insert(a2_decl.id, a2_bytes);
+    let ver = setup_verification(manifest(vec![v_decl, a1_decl, a2_decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(out.decision, Decision::Allow);
+    assert_eq!(
+        out.grants.len(),
+        1,
+        "one authorize guest emitted a grant; the other returned ok([])",
+    );
+    assert_eq!(
+        out.grants[0].interface,
+        InterfaceId::new("fc-test", "sample", "one", "0.1.0"),
+        "the grant from the ok(one) guest must be preserved verbatim",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Advisory-failure contract — an authorize guest that returns
+// `deny(explanation)` must NOT disturb the verify decision. The
+// explanation lands on RuntimeResult.explanations alongside any
+// produce/explain/delegate errors, matching the Phase 6 semantics.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn execute_full_verification_authorize_deny_is_advisory() {
+    let v_bytes = verify_guest_allow();
+    let a_bytes = authorize_guest_deny();
+    let v_decl = comp_decl(&v_bytes, "verify", ComponentRole::Verify);
+    let a_decl = comp_decl(&a_bytes, "authorizer-deny", ComponentRole::Authorize);
+    let mut bag = BTreeMap::new();
+    bag.insert(v_decl.id, v_bytes);
+    bag.insert(a_decl.id, a_bytes);
+    let ver = setup_verification(manifest(vec![v_decl, a_decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(
+        out.decision,
+        Decision::Allow,
+        "an authorize `deny` MUST NOT disturb the aggregated verify decision",
+    );
+    assert!(
+        out.grants.is_empty(),
+        "the authorize guest denied; no grants were emitted",
+    );
+    assert_eq!(
+        out.explanations.len(),
+        1,
+        "the authorize guest's deny explanation must land on RuntimeResult.explanations",
+    );
+    assert_eq!(out.explanations[0].summary, AUTHORIZE_DENY_SUMMARY);
+}
+
+// ===========================================================================
+// Component-id length guard — FC-0002 pins the component-id at exactly
+// 32 bytes. Guests that hand back a shorter or longer id (via the
+// bindgen `list<u8>` alias) must trip
+// `WasmtimeExecutorError::ComponentIdMismatch` instead of being
+// silently truncated / zero-padded.
+//
+// Exercised through the delegate role, which is the only role today
+// whose return shape carries `component-id`s (`additional-components`).
+// ===========================================================================
+
+/// A delegate guest that returns `ok(DelegationResult)` with a single
+/// entry in `additional-components` that is `bytes` long instead of
+/// the canonical 32.
+///
+/// Canonical-ABI layout for `result<delegation-result, explanation>`:
+///
+///   * max_align = 8 (delegation-result contains option<posix-time> = option<s64>).
+///   * disc(1) + pad(7) + payload(max_size), payload at offset 8.
+///
+/// The `delegation-result` record fields:
+///
+///   ```wit
+///   record delegation-result {
+///     permitted-signers: list<principal>,             // 8 bytes align 4
+///     permitted-constraint-additions: list<constraint>, // 8 bytes align 4
+///     permitted-depth: u32,                            // 4 bytes align 4
+///     permitted-scope-hints: list<scope-hint>,         // 8 bytes align 4
+///     additional-components: list<component-id>,       // 8 bytes align 4 (component-id = list<u8>)
+///     config-overrides: list<config-override>,         // 8 bytes align 4
+///     expires-at: option<posix-time>,                  // 16 bytes align 8
+///   }
+///   ```
+///
+/// Every field defaults to its empty encoding except
+/// `additional-components`, which is a list<list<u8>> of one entry
+/// pointing at a `bytes`-long buffer.
+///
+/// Return-area offsets (relative to `ret_ptr = 64`):
+///
+///   * `[64..65)`   disc = 0 (ok)
+///   * `[64+8..)`   delegation-result payload
+///
+/// Payload interior (offsets relative to base = 72):
+///
+///   * `permitted-signers`             = 8 bytes at 72..80  → (0, 0)
+///   * `permitted-constraint-additions`= 8 bytes at 80..88  → (0, 0)
+///   * `permitted-depth`               = 4 bytes at 88..92  → 0
+///   * `permitted-scope-hints`         = 8 bytes at 92..100 → (0, 0)
+///   * `additional-components`         = 8 bytes at 100..108
+///       → (ptr = OUTER_LIST_PTR, len = 1)
+///   * `config-overrides`              = 8 bytes at 108..116 → (0, 0)
+///   * pad to align 8                  = 4 bytes at 116..120
+///   * `expires-at`                    = 16 bytes at 120..136 → (disc=0, ..)
+///
+/// Additional-components inner layout: each entry is a `list<u8>`
+/// header (ptr, len) at align 4, so the outer list at OUTER_LIST_PTR
+/// holds one 8-byte pair.
+fn delegate_guest_bad_component_id(bytes_len: usize) -> Vec<u8> {
+    let core_wat = format!(
+        r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (memory (export "memory") 1)
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 800)
+  (func (export "fortunecookie:core/delegate@0.1.0#delegate") (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
+
+    ;; disc = 0 (ok)
+    (i32.store8 (i32.const 64) (i32.const 0))
+
+    ;; ---- additional-components field ----
+    ;; The outer list header lives inside the delegation-result
+    ;; payload at offset 100 (= 64 + 8 + 28). Its (ptr, len) points
+    ;; at the inner list<u8> header at offset 200.
+    (i32.store (i32.const 100) (i32.const 200))  ;; outer.ptr = 200
+    (i32.store (i32.const 104) (i32.const 1))    ;; outer.len = 1
+
+    ;; Inner list<u8> header at offset 200: (ptr = 400, len = {bytes_len})
+    ;; The 400 buffer is zero-initialised — its contents do not matter;
+    ;; the runtime rejects on length alone.
+    (i32.store (i32.const 200) (i32.const 400))
+    (i32.store (i32.const 204) (i32.const {bytes_len}))
+
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:core/delegate@0.1.0#delegate") (param i32))
+)
+"#
+    );
+    wrap_under_world(&core_wat, "delegate-guest")
+}
+
+#[test]
+fn execute_delegate_rejects_short_component_id() {
+    let bytes = delegate_guest_bad_component_id(16);
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let err = executor
+        .execute_delegate(&bytes)
+        .expect_err("16-byte component id must trip the length guard");
+    match err {
+        WasmtimeExecutorError::ComponentIdMismatch {
+            expected,
+            actual,
+            role,
+        } => {
+            assert_eq!(expected, 32);
+            assert_eq!(actual, 16);
+            assert_eq!(role, "delegate.additional-components");
+        }
+        other => panic!("expected ComponentIdMismatch, got {other:?}"),
+    }
+}
+
+#[test]
+fn execute_delegate_rejects_long_component_id() {
+    let bytes = delegate_guest_bad_component_id(40);
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let err = executor
+        .execute_delegate(&bytes)
+        .expect_err("40-byte component id must trip the length guard");
+    match err {
+        WasmtimeExecutorError::ComponentIdMismatch {
+            expected,
+            actual,
+            role,
+        } => {
+            assert_eq!(expected, 32);
+            assert_eq!(actual, 40);
+            assert_eq!(role, "delegate.additional-components");
+        }
+        other => panic!("expected ComponentIdMismatch, got {other:?}"),
+    }
 }

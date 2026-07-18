@@ -22,6 +22,8 @@ fc-trust-store      = { path = "../fc-trust-store" }
 fc-revocation       = { path = "../fc-revocation" }
 fc-audit            = { path = "../fc-audit" }
 fc-audit-secure-log = { path = "../fc-audit-secure-log" }
+fc-issuer           = { path = "../fc-issuer" }
+fc-signer-software  = { path = "../fc-signer-software" }
 # secure-log is currently a sibling repository. When it publishes to
 # crates.io the path dep can flip to a version pin. The assumed layout
 # is /path/to/fortunecookie/ and /path/to/secure-log/ side-by-side; if
@@ -38,8 +40,6 @@ clap = { version = "4", features = ["derive"] }
 hex.workspace = true
 
 [dev-dependencies]
-fc-issuer          = { path = "../fc-issuer" }
-fc-signer-software = { path = "../fc-signer-software" }
 assert_cmd = "2"
 predicates = "3"
 toml = "0.8"

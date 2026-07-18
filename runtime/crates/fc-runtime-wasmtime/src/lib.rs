@@ -53,19 +53,23 @@
 //!
 //! ## Scope — what is deliberately NOT here
 //!
-//! * **Phase 6 role exports run advisorily.** After the Verify pass,
-//!   the executor iterates the graph's `produce_order` /
-//!   `explain_order` / `delegate_order` and calls any guest that
-//!   exports the matching `fortunecookie:core/*` interface. Outputs
-//!   land on
-//!   [`fc_runtime::RuntimeResult::produced_attributes`],
-//!   [`fc_runtime::RuntimeResult::explanations`], and
-//!   [`fc_runtime::RuntimeResult::delegations`]. A Phase 6
-//!   `result::err` from a guest is appended to `explanations` — it
-//!   does **not** disturb [`fc_runtime::RuntimeResult::decision`]
-//!   (FC-0005 § Phase 6 is advisory). `Authorize` components are
-//!   accepted in the manifest but not yet dispatched — the FC-0009
-//!   Authorize world binding still lands in a follow-on wave.
+//! * **Phase 6 + FC-0009 role exports run advisorily.** After the
+//!   Verify pass, the executor iterates the graph's `produce_order` /
+//!   `explain_order` / `delegate_order` / `authorize_order` and calls
+//!   any guest that exports the matching `fortunecookie:core/*` or
+//!   `fortunecookie:authorization/authorizer` interface. Outputs land
+//!   on [`fc_runtime::RuntimeResult::produced_attributes`],
+//!   [`fc_runtime::RuntimeResult::explanations`],
+//!   [`fc_runtime::RuntimeResult::delegations`], and
+//!   [`fc_runtime::RuntimeResult::grants`] respectively. A role
+//!   failure — `result::err` from produce/explain/delegate, or
+//!   `authorize-result::deny` from authorize — is appended to
+//!   `explanations` and does **not** disturb
+//!   [`fc_runtime::RuntimeResult::decision`] (FC-0005 § Phase 6 and
+//!   FC-0009 § Authorize dispatch are both advisory at the executor
+//!   layer; a Deny from an `authorize` component still surfaces
+//!   because the aggregation stage projects it onto a synthetic
+//!   verify denial through the `verify_order` filter).
 //! * **No capability materialisation.** FC-0010's broker integration —
 //!   turning [`fc_broker::RequestedGrant`]s into typed host resources
 //!   linked into the guest's import set — is out of scope here.
@@ -120,7 +124,7 @@
 
 use std::sync::Arc;
 
-use fc_broker::{Constraint, EffectiveGrant};
+use fc_broker::{Constraint, EffectiveGrant, InterfaceId, RequestedGrant};
 use fc_broker_registry::BrokerRegistry;
 use fc_context::{
     aggregate_decision, Attribute, AttributeValue, Attributes, Decision, DenyReason, Explanation,
@@ -207,6 +211,7 @@ mod generated {
     });
 }
 
+use generated::exports::fortunecookie::authorization::authorizer as wit_authorizer_export;
 use generated::exports::fortunecookie::core::delegate as wit_delegate_export;
 use generated::exports::fortunecookie::core::explain as wit_explain_export;
 use generated::exports::fortunecookie::core::produce as wit_produce_export;
@@ -1013,15 +1018,36 @@ pub enum WasmtimeExecutorError {
     #[error("component bytes missing for `{0}`")]
     MissingComponentBytes(String),
 
-    /// A guest opted into `produce`, `explain`, or `delegate` and its
-    /// export returned the `Err` branch of its `result<..., explanation>`
-    /// return type. Distinct from [`Self::Wasmtime`] and [`Self::Trap`]
-    /// so callers can tell "the guest structurally failed and told us
-    /// why" (this variant) from "the guest crashed" ([`Self::Trap`])
-    /// or "wasmtime itself failed" ([`Self::Wasmtime`]). The carried
-    /// [`Explanation`] is the exact rationale the guest returned.
+    /// A guest opted into `produce`, `explain`, `delegate`, or
+    /// `authorize` and its export returned the `Err` (or
+    /// `authorize-result::deny`) branch of its return type. Distinct
+    /// from [`Self::Wasmtime`] and [`Self::Trap`] so callers can tell
+    /// "the guest structurally failed and told us why" (this variant)
+    /// from "the guest crashed" ([`Self::Trap`]) or "wasmtime itself
+    /// failed" ([`Self::Wasmtime`]). The carried [`Explanation`] is
+    /// the exact rationale the guest returned.
     #[error("guest returned an explanation: {}", .0.summary)]
     GuestExplanation(Explanation),
+
+    /// A guest returned a `component-id` (surfaced as `list<u8>` at the
+    /// WIT layer) whose length is not the FC-0002 canonical 32 bytes.
+    /// FC-0009 § Component id length pins the SHA-256-shaped id at
+    /// exactly 32 bytes; silently truncating or zero-padding on the
+    /// runtime boundary would erase provenance. The `role` names the
+    /// guest export that produced the malformed id
+    /// (`"delegate.additional-components"` /
+    /// `"authorize.requested-grant"`).
+    #[error(
+        "component id length mismatch in {role}: expected {expected} bytes, got {actual}"
+    )]
+    ComponentIdMismatch {
+        /// Canonical FC-0002 length (currently 32).
+        expected: usize,
+        /// Length the guest actually returned.
+        actual: usize,
+        /// The guest export that surfaced the malformed id.
+        role: &'static str,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -1170,7 +1196,10 @@ impl WasmtimeExecutor {
     /// follows:
     ///
     /// * `decision` — the aggregated decision from the Verify pass.
-    /// * `grants` — always empty (Authorize dispatch not implemented).
+    /// * `grants` — every [`fc_broker::RequestedGrant`] a Phase 6
+    ///   `authorize` guest returned via `authorize-result::ok`, in
+    ///   graph authorize-order. Empty when no `authorize` guest was
+    ///   present. FC-0009 § Authorize dispatch.
     /// * `attributes` — always empty (framing is only surfaced to
     ///   guests through `ctx`, never leaked into the runtime result;
     ///   Phase 6 produce outputs land on `produced_attributes`).
@@ -1180,8 +1209,8 @@ impl WasmtimeExecutor {
     ///   `produce` guest, in graph produce-order.
     /// * `explanations` — one entry per Phase 6 `explain` guest that
     ///   returned a value plus one entry per Phase 6 `produce` /
-    ///   `explain` / `delegate` guest whose export returned
-    ///   `result::err`.
+    ///   `explain` / `delegate` / `authorize` guest whose export
+    ///   returned `result::err` (or `authorize-result::deny`).
     /// * `delegations` — every [`fc_runtime::DelegationResult`] a
     ///   Phase 6 `delegate` guest returned via `result::ok`.
     ///
@@ -1275,11 +1304,13 @@ impl WasmtimeExecutor {
         let final_decision = aggregate_decision(&decisions);
 
         // --------------------------------------------------------------
-        // FC-0005 Phase 6 role exports — after the Verify pass, run any
-        // `produce`, `explain`, or `delegate` guests that opt into the
-        // matching interface. Each pipeline is advisory: a Phase 6
-        // failure (`result::err` from the guest) is appended to
-        // `explanations` without disturbing the verify decision.
+        // FC-0005 Phase 6 + FC-0009 authorize role exports — after the
+        // Verify pass, run any `produce`, `explain`, `delegate`, or
+        // `authorize` guests that opt into the matching interface.
+        // Each pipeline is advisory: a role-export failure (`result::err`
+        // from produce/explain/delegate, or `authorize-result::deny`
+        // from authorize) is appended to `explanations` without
+        // disturbing the verify decision.
         //
         // Iterating each role in its own topological order keeps the
         // outputs deterministic even when the graph declares many of
@@ -1287,11 +1318,12 @@ impl WasmtimeExecutor {
         // MissingComponentBytes — fc-verify's admission contract
         // guarantees every declared id has an entry, so this is a
         // structural error caller-visible on the Result channel, not
-        // something Phase 6 swallows.
+        // something the role passes swallow.
         // --------------------------------------------------------------
         let mut produced_attributes: Vec<Attribute> = Vec::new();
         let mut explanations: Vec<Explanation> = Vec::new();
         let mut delegations: Vec<DelegationResult> = Vec::new();
+        let mut requested_grants: Vec<RequestedGrant> = Vec::new();
 
         for &nid in verification.graph.produce_order() {
             let comp = &verification.manifest.components[nid.index() as usize];
@@ -1359,9 +1391,39 @@ impl WasmtimeExecutor {
             }
         }
 
+        // FC-0009 § Authorize dispatch — run every authorize guest in
+        // graph order. Each guest's `ok(list<requested-grant>)` output
+        // is *appended* (not merged) to `requested_grants`; multiple
+        // authorize guests may contribute grants and the aggregation
+        // stage is downstream. `deny(explanation)` is advisory: the
+        // guest's rationale lands on `explanations` alongside the
+        // other Phase 6 role errors and the verify decision stays
+        // intact.
+        for &nid in verification.graph.authorize_order() {
+            let comp = &verification.manifest.components[nid.index() as usize];
+            let bytes = verification.components.get(&comp.id).ok_or_else(|| {
+                WasmtimeExecutorError::MissingComponentBytes(hex_encode(&comp.id))
+            })?;
+            match self.run_authorize(
+                bytes,
+                comp,
+                verification.cookie_id,
+                framing.clone(),
+                signatures.clone(),
+                verified_signatures.clone(),
+                external_aad.clone(),
+                grants.clone(),
+            ) {
+                Ok(Some(g)) => requested_grants.extend(g),
+                Ok(None) => {}
+                Err(WasmtimeExecutorError::GuestExplanation(exp)) => explanations.push(exp),
+                Err(other) => return Err(other),
+            }
+        }
+
         Ok(RuntimeResult {
             decision: final_decision,
-            grants: Vec::new(),
+            grants: requested_grants,
             attributes: Attributes::default(),
             explanation: None,
             produced_attributes,
@@ -1562,11 +1624,62 @@ impl WasmtimeExecutor {
             .call_delegate(&mut store, ctx_handle)
             .map_err(classify_wasmtime_error)?;
         match call_result {
-            Ok(dr) => Ok(Some(delegation_result_from_wit(dr))),
+            Ok(dr) => Ok(Some(delegation_result_from_wit(dr)?)),
             Err(exp) => Err(WasmtimeExecutorError::GuestExplanation(
                 explanation_from_wit(exp),
             )),
         }
+    }
+
+    /// Full-context variant of [`Self::execute_authorize`]. Mirrors
+    /// [`Self::run_produce`] but calls the guest's `authorize` export
+    /// and projects each returned `requested-grant` into
+    /// [`fc_broker::RequestedGrant`].
+    ///
+    /// The authorize export does not take a `ctx` parameter (see
+    /// `wit/authorization/authorizer.wit`); the ctx handle is still
+    /// pushed into the store's resource table (so `prepare_pre` can
+    /// stay uniform across roles) but never handed to the guest —
+    /// dropping the handle when the store goes out of scope releases
+    /// it cleanly.
+    #[allow(clippy::too_many_arguments)]
+    fn run_authorize(
+        &self,
+        bytes: &[u8],
+        decl: &ComponentDecl,
+        cookie_id: [u8; 32],
+        framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
+        signatures: SignatureTable,
+        verified_signatures: Vec<usize>,
+        external_aad: Vec<u8>,
+        grants: Vec<EffectiveGrant>,
+    ) -> Result<Option<Vec<RequestedGrant>>, WasmtimeExecutorError> {
+        let (mut store, pre, _ctx_handle) = self.prepare_pre(
+            bytes,
+            &decl.name,
+            decl.config.clone(),
+            cookie_id,
+            framing,
+            signatures,
+            verified_signatures,
+            external_aad,
+            grants,
+        )?;
+
+        let indices = match wit_authorizer_export::GuestIndices::new(&pre) {
+            Ok(i) => i,
+            Err(_) => return Ok(None),
+        };
+        let instance = pre
+            .instantiate(&mut store)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let guest = indices
+            .load(&mut store, &instance)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let call_result = guest
+            .call_authorize(&mut store)
+            .map_err(classify_wasmtime_error)?;
+        authorize_result_to_native(call_result).map(Some)
     }
 
     /// Instantiate `bytes` as a component and call its
@@ -1687,11 +1800,65 @@ impl WasmtimeExecutor {
             .call_delegate(&mut store, ctx_handle)
             .map_err(classify_wasmtime_error)?;
         match call_result {
-            Ok(dr) => Ok(Some(delegation_result_from_wit(dr))),
+            Ok(dr) => Ok(Some(delegation_result_from_wit(dr)?)),
             Err(exp) => Err(WasmtimeExecutorError::GuestExplanation(
                 explanation_from_wit(exp),
             )),
         }
+    }
+
+    /// Instantiate `bytes` as a component and call its
+    /// `fortunecookie:authorization/authorizer@0.1.0#authorize` export
+    /// if the guest opts into that role. Semantics match
+    /// [`Self::execute_produce`] with a `Vec<`[`fc_broker::RequestedGrant`]`>`
+    /// payload rather than an attribute list.
+    ///
+    /// The `deny(explanation)` branch of the guest's `authorize-result`
+    /// return surfaces as
+    /// [`WasmtimeExecutorError::GuestExplanation`]; the
+    /// `ok(list<requested-grant>)` branch surfaces as
+    /// `Ok(Some(grants))`.
+    ///
+    /// The FC-0009 `authorize` export takes no `ctx` parameter (see
+    /// `wit/authorization/authorizer.wit`) — the guest emits its
+    /// desired grants purely from its own state — so unlike
+    /// [`Self::execute_produce`] the ctx handle prepared here is never
+    /// passed to the call. It still lives in the resource table so
+    /// [`Self::prepare_pre`] can stay uniform.
+    ///
+    /// # Errors
+    ///
+    /// * [`WasmtimeExecutorError::GuestExplanation`] — the guest's
+    ///   `authorize-result` was `deny(explanation)`.
+    /// * [`WasmtimeExecutorError::ComponentIdMismatch`] — a returned
+    ///   `requested-grant` carries an interface-id whose serialised
+    ///   form is not the FC-0002 canonical shape. (Applied to future
+    ///   fields; the current `requested-grant` shape carries no
+    ///   component-id itself, but the guard is threaded through so
+    ///   subsequent widenings inherit it.)
+    /// * Any other [`WasmtimeExecutorError`] — a wasmtime,
+    ///   component-parse, or trap failure. Same classification
+    ///   [`Self::execute_produce`] uses.
+    pub fn execute_authorize(
+        &self,
+        envelope: &[u8],
+    ) -> Result<Option<Vec<RequestedGrant>>, WasmtimeExecutorError> {
+        let (mut store, pre, _ctx_handle) = self.prepare_pre_minimal(envelope, "authorize")?;
+
+        let indices = match wit_authorizer_export::GuestIndices::new(&pre) {
+            Ok(i) => i,
+            Err(_) => return Ok(None),
+        };
+        let instance = pre
+            .instantiate(&mut store)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let guest = indices
+            .load(&mut store, &instance)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let call_result = guest
+            .call_authorize(&mut store)
+            .map_err(classify_wasmtime_error)?;
+        authorize_result_to_native(call_result).map(Some)
     }
 
     /// Compile `bytes` into a component, set up a fresh Store with a
@@ -1965,8 +2132,23 @@ fn severity_from_wit(s: wit_shared_types::Severity) -> Severity {
 /// This runs on every guest that opts into the `delegate` role so its
 /// output can land in [`fc_runtime::RuntimeResult::delegations`]
 /// without callers needing to reach into this crate's bindgen tree.
-fn delegation_result_from_wit(dr: WitDelegationResult) -> DelegationResult {
-    DelegationResult {
+///
+/// # Errors
+///
+/// [`WasmtimeExecutorError::ComponentIdMismatch`] if any
+/// `additional-components` entry is not exactly
+/// [`COMPONENT_ID_LEN`] bytes long. Delegate guests speak SHA-256-shaped
+/// ids (FC-0002 § Component id length); a shorter or longer id would
+/// erase provenance.
+fn delegation_result_from_wit(
+    dr: WitDelegationResult,
+) -> Result<DelegationResult, WasmtimeExecutorError> {
+    let additional_components = dr
+        .additional_components
+        .into_iter()
+        .map(|id| component_id_from_wit(id, "delegate.additional-components"))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(DelegationResult {
         permitted_signers: dr
             .permitted_signers
             .into_iter()
@@ -1983,18 +2165,14 @@ fn delegation_result_from_wit(dr: WitDelegationResult) -> DelegationResult {
             .into_iter()
             .map(scope_hint_from_wit)
             .collect(),
-        additional_components: dr
-            .additional_components
-            .into_iter()
-            .map(component_id_from_wit)
-            .collect(),
+        additional_components,
         config_overrides: dr
             .config_overrides
             .into_iter()
             .map(config_override_from_wit)
             .collect(),
         expires_at: dr.expires_at,
-    }
+    })
 }
 
 fn delegate_principal_from_wit(p: wit_delegate_export::Principal) -> Principal {
@@ -2027,16 +2205,42 @@ fn scope_hint_from_wit(h: wit_delegate_export::ScopeHint) -> ScopeHint {
     }
 }
 
+/// FC-0002 canonical component-id length in bytes.
+///
+/// Guests hand ids back as `list<u8>` (see the WIT layer, which cannot
+/// declare a fixed-length byte sequence today). FC-0002 pins the
+/// canonical shape at exactly 32 bytes — the SHA-256 of the
+/// component's canonical envelope. [`component_id_from_wit`] enforces
+/// the length; anything shorter or longer surfaces as a
+/// [`WasmtimeExecutorError::ComponentIdMismatch`] rather than being
+/// silently reshaped.
+const COMPONENT_ID_LEN: usize = 32;
+
 /// Lift a bindgen-generated `component-id` (a `list<u8>` alias) into
-/// the runtime's fixed-size 32-byte SHA-256 form. Component ids that
-/// are not exactly 32 bytes are silently truncated / zero-padded — the
-/// WIT layer promises a `list<u8>` but FC-0002 pins the canonical
-/// length at 32.
-fn component_id_from_wit(id: Vec<u8>) -> [u8; 32] {
+/// the runtime's fixed-size 32-byte SHA-256 form.
+///
+/// # Errors
+///
+/// [`WasmtimeExecutorError::ComponentIdMismatch`] if `id.len()` is not
+/// exactly [`COMPONENT_ID_LEN`]. The `role` argument names the guest
+/// export that produced the malformed id so the caller-facing error
+/// message points at the exact contract violation. Previously this
+/// helper silently truncated or zero-padded — a footgun documented in
+/// wave 9 and closed here.
+fn component_id_from_wit(
+    id: Vec<u8>,
+    role: &'static str,
+) -> Result<[u8; 32], WasmtimeExecutorError> {
+    if id.len() != COMPONENT_ID_LEN {
+        return Err(WasmtimeExecutorError::ComponentIdMismatch {
+            expected: COMPONENT_ID_LEN,
+            actual: id.len(),
+            role,
+        });
+    }
     let mut out = [0u8; 32];
-    let n = id.len().min(32);
-    out[..n].copy_from_slice(&id[..n]);
-    out
+    out.copy_from_slice(&id);
+    Ok(out)
 }
 
 fn config_override_from_wit(co: wit_delegate_export::ConfigOverride) -> ConfigOverride {
@@ -2044,6 +2248,81 @@ fn config_override_from_wit(co: wit_delegate_export::ConfigOverride) -> ConfigOv
         component: co.component,
         key: co.key,
         value: attribute_value_from_wit(co.value),
+    }
+}
+
+/// Project a bindgen-generated `authorize-result` into either a native
+/// [`Vec<RequestedGrant>`] (the `ok` branch) or a
+/// [`WasmtimeExecutorError::GuestExplanation`] (the `deny` branch).
+///
+/// FC-0009 § Authorize dispatch treats `deny(explanation)` symmetrically
+/// with the produce/explain/delegate `result::err` shape — it appends
+/// to `RuntimeResult.explanations` without disturbing the aggregated
+/// verify decision. This helper produces the same
+/// [`WasmtimeExecutorError::GuestExplanation`] error variant so the
+/// [`Self::execute`] pipeline can classify authorize failures
+/// alongside the other Phase 6 roles.
+fn authorize_result_to_native(
+    r: wit_authorizer_export::AuthorizeResult,
+) -> Result<Vec<RequestedGrant>, WasmtimeExecutorError> {
+    match r {
+        wit_authorizer_export::AuthorizeResult::Ok(grants) => grants
+            .into_iter()
+            .map(requested_grant_from_wit)
+            .collect::<Result<Vec<_>, _>>(),
+        wit_authorizer_export::AuthorizeResult::Deny(exp) => Err(
+            WasmtimeExecutorError::GuestExplanation(explanation_from_wit(exp)),
+        ),
+    }
+}
+
+/// Lift a bindgen-generated [`wit_authorizer_export::RequestedGrant`]
+/// into the crate-native [`fc_broker::RequestedGrant`] the runtime and
+/// audit surfaces speak. Every field is projected 1:1; the child
+/// records (`interface-id`, `constraint`) delegate to their own
+/// `*_from_wit` helpers.
+///
+/// # Errors
+///
+/// Currently infallible — the `requested-grant` record carries no
+/// component-id-shaped field, so the length guard has nothing to catch
+/// here. The `Result` signature is kept so future widenings can wire
+/// [`WasmtimeExecutorError::ComponentIdMismatch`] through without
+/// breaking callers.
+fn requested_grant_from_wit(
+    g: wit_authorizer_export::RequestedGrant,
+) -> Result<RequestedGrant, WasmtimeExecutorError> {
+    Ok(RequestedGrant {
+        interface: interface_id_from_wit(g.interface),
+        resource: g.resource,
+        operations: g.operations,
+        constraints: g
+            .constraints
+            .into_iter()
+            .map(authorize_constraint_from_wit)
+            .collect(),
+        expires_at: g.expires_at,
+    })
+}
+
+fn interface_id_from_wit(iface: wit_authorizer_export::InterfaceId) -> InterfaceId {
+    InterfaceId {
+        namespace: iface.namespace,
+        package: iface.package,
+        interface: iface.interface,
+        version: iface.version,
+    }
+}
+
+fn authorize_constraint_from_wit(c: wit_authorizer_export::Constraint) -> Constraint {
+    match c {
+        wit_authorizer_export::Constraint::StringValue((k, v)) => Constraint::StringValue(k, v),
+        wit_authorizer_export::Constraint::BytesValue((k, v)) => Constraint::BytesValue(k, v),
+        wit_authorizer_export::Constraint::IntegerValue((k, v)) => Constraint::IntegerValue(k, v),
+        wit_authorizer_export::Constraint::BooleanValue((k, v)) => Constraint::BooleanValue(k, v),
+        wit_authorizer_export::Constraint::ListStringValue((k, v)) => {
+            Constraint::ListStringValue(k, v)
+        }
     }
 }
 

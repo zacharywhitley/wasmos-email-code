@@ -1,0 +1,734 @@
+//! Implementation of `fc issue`.
+//!
+//! `fc issue` is the minimum-viable producer path: it consumes a JSON
+//! manifest description, an Ed25519 signing seed (either inline hex or
+//! a filesystem path pointing to hex or raw bytes), assembles the
+//! FC-0002 envelope via [`fc_issuer::issue`], and writes the envelope
+//! bytes to a caller-chosen path.
+//!
+//! ## JSON manifest schema
+//!
+//! The producer JSON is intentionally a light dressing on top of
+//! [`fc_manifest::Manifest`]. Every field maps directly to its Rust
+//! counterpart; missing required fields surface as
+//! [`ExitCode::Framing`] with a diagnostic naming the offending field.
+//!
+//! ```json
+//! {
+//!   "issuer":     { "kind": "did-web", "value": "auth.example.com" },
+//!   "issued":     1789430400,
+//!   "expires":    1789516800,
+//!   "attributes": [
+//!     { "key": "fc.audience",
+//!       "value": { "kind": "string", "value": "internal-docs" } }
+//!   ],
+//!   "components": [
+//!     { "id":     "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+//!       "name":   "policy",
+//!       "role":   "verify",
+//!       "source": { "kind": "oci", "ref": "oci://registry/example:1.0" } }
+//!   ],
+//!   "delegation": { "parent": "…hex…", "depth": 1 },
+//!   "constraints": []
+//! }
+//! ```
+//!
+//! - `issuer.kind` is one of `did-web`, `did-key`, `spiffe`, or
+//!   `opaque`.
+//! - `attributes[]` populate the manifest's `metadata` bag. Value kinds
+//!   are `string`, `integer`, `boolean`, `bytes-hex`, `list-string`.
+//! - `components[].role` is one of `verify`, `produce`, `explain`,
+//!   `delegate`, `authorize`.
+//! - `components[].source` is either `{ "kind": "inline-hex", "data": … }`
+//!   (bytes ride in the envelope's component bag) or
+//!   `{ "kind": "oci", "ref": … }` (referenced by URL). `components[].id`
+//!   for inline sources MUST equal the SHA-256 of `data`.
+//! - `delegation.parent` and `components[].id` are 64-hex-char strings.
+//! - `constraints[]` is accepted in the JSON so that operators can
+//!   forward-declare it, but the field is not yet wired into the
+//!   manifest schema; a non-empty array is currently rejected.
+//!
+//! ## Exit codes
+//!
+//! - [`ExitCode::Allow`] (0) on success.
+//! - [`ExitCode::Config`] (65) when the signing seed cannot be loaded
+//!   or is malformed.
+//! - [`ExitCode::Framing`] (64) when the JSON manifest is malformed or
+//!   the issuer refuses to sign (schema / bag-integrity failures).
+//! - [`ExitCode::IssueOutput`] (71) when writing the envelope bytes to
+//!   `--output` fails.
+//!
+//! The output path is chosen by the operator; every write goes through
+//! `std::fs::write`, so a directory create-required parent must exist
+//! already.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::Path;
+
+use fc_issuer::IssuerError;
+use fc_manifest::{
+    ComponentDecl, ComponentRole, ComponentSource, DelegationRecord, Manifest,
+    MetadataValue, Principal, COMPONENT_ID_LEN, MANIFEST_VERSION,
+};
+use fc_signer_software::Ed25519Signer;
+use serde::Deserialize;
+use thiserror::Error;
+
+use crate::{ExitCode, IssueArgs};
+
+/// Ed25519 seed length per RFC 8032 §5.1.5 (also the length of a
+/// 32-byte SHA-256 digest, which is why it comes up twice below).
+const ED25519_SEED_LEN: usize = 32;
+
+/// Run `fc issue`. Returns the exit code.
+///
+/// Steps:
+///
+/// 1. Read and parse the JSON manifest description.
+/// 2. Materialise the [`fc_manifest::Manifest`] and the embedded-
+///    component bag from that description.
+/// 3. Apply `--issued-at`, if supplied.
+/// 4. Load the Ed25519 signing seed from `--signer` (hex string or
+///    file path).
+/// 5. Call [`fc_issuer::issue`] to assemble the envelope bytes.
+/// 6. Write the bytes to `--output`.
+pub fn run(
+    args: &IssueArgs,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> ExitCode {
+    // 1 + 2. Load and parse the JSON manifest into an in-memory Manifest.
+    let (mut manifest, bag) = match load_manifest(&args.manifest) {
+        Ok(v) => v,
+        Err(IssueError::Framing(msg)) => {
+            let _ = writeln!(stderr, "fc issue: {msg}");
+            return ExitCode::Framing;
+        }
+        Err(IssueError::Config(msg)) => {
+            let _ = writeln!(stderr, "fc issue: {msg}");
+            return ExitCode::Config;
+        }
+        Err(IssueError::IssueOutput(msg)) => {
+            let _ = writeln!(stderr, "fc issue: {msg}");
+            return ExitCode::IssueOutput;
+        }
+    };
+
+    // 3. Apply --issued-at when set. It's an explicit override; a
+    //    JSON manifest that also supplies `issued` loses.
+    if let Some(ts) = args.issued_at {
+        manifest.issued = ts;
+    }
+
+    // 4. Load the Ed25519 signing seed from --signer.
+    let seed = match load_seed(&args.signer) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = writeln!(stderr, "fc issue: signer: {e}");
+            return ExitCode::Config;
+        }
+    };
+    let signer = Ed25519Signer::from_seed(seed, manifest.issuer.clone());
+
+    // 5. Assemble the envelope through fc_issuer.
+    let bytes = match fc_issuer::issue(&manifest, &bag, &signer) {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = writeln!(stderr, "fc issue: assemble: {e}");
+            return exit_code_for_issuer(&e);
+        }
+    };
+
+    // 6. Write the bytes out. This is a distinct exit code so an
+    //    operator can wire disk-full / permission errors to a
+    //    dedicated retry path.
+    if let Err(e) = std::fs::write(&args.output, &bytes) {
+        let _ = writeln!(
+            stderr,
+            "fc issue: writing output {}: {e}",
+            args.output.display(),
+        );
+        return ExitCode::IssueOutput;
+    }
+
+    let _ = writeln!(
+        stdout,
+        "fc issue: wrote {} bytes to {}",
+        bytes.len(),
+        args.output.display(),
+    );
+    ExitCode::Allow
+}
+
+/// Read and decode the JSON manifest description at `path`.
+///
+/// Returns the [`Manifest`] plus the embedded-component bag ready to
+/// hand to [`fc_issuer::issue`]. A missing required field is surfaced
+/// as [`IssueError::Framing`] with a diagnostic naming the field.
+fn load_manifest(
+    path: &Path,
+) -> Result<(Manifest, BTreeMap<[u8; 32], Vec<u8>>), IssueError> {
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        IssueError::Framing(format!(
+            "reading manifest {}: {e}",
+            path.display()
+        ))
+    })?;
+    let json: JsonManifest = serde_json::from_str(&text)
+        .map_err(|e| IssueError::Framing(format!("parsing manifest JSON: {e}")))?;
+    json.into_manifest()
+}
+
+/// Load an Ed25519 seed from `--signer`.
+///
+/// The argument is interpreted as follows:
+///
+/// * If it is exactly 64 characters and decodes as hex → the bytes are
+///   the seed.
+/// * Otherwise the argument is treated as a filesystem path. The file
+///   contents are read and interpreted as either:
+///   - hex text (leading / trailing whitespace stripped), or
+///   - a raw 32-byte binary seed.
+///
+/// The hex-vs-raw disambiguation is: strip whitespace; if the result
+/// is 64 characters and every char is a valid hex nibble, decode as
+/// hex; otherwise treat the untrimmed file content as raw bytes.
+fn load_seed(signer: &str) -> Result<[u8; ED25519_SEED_LEN], SignerLoadError> {
+    // 1. Inline hex on the command line? 64 chars is exact; anything
+    //    else has to be a path (which may itself be shorter but hex-
+    //    decodes cleanly). Rejecting non-64-char inline strings is
+    //    the friendly behaviour: the user asked for a seed on the
+    //    command line, and a truncated hex string is almost certainly
+    //    a typo.
+    if signer.len() == 64 && signer.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return decode_hex_seed(signer);
+    }
+
+    // 2. Otherwise a filesystem path.
+    let contents = std::fs::read(signer).map_err(|e| SignerLoadError::Io {
+        path: signer.to_string(),
+        source: e,
+    })?;
+    // First try trimmed-hex.
+    let trimmed = std::str::from_utf8(&contents)
+        .map(|s| s.trim())
+        .unwrap_or("");
+    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return decode_hex_seed(trimmed);
+    }
+    // Fall back to raw 32-byte binary.
+    if contents.len() == ED25519_SEED_LEN {
+        let mut out = [0u8; ED25519_SEED_LEN];
+        out.copy_from_slice(&contents);
+        return Ok(out);
+    }
+    Err(SignerLoadError::BadLength(contents.len()))
+}
+
+fn decode_hex_seed(text: &str) -> Result<[u8; ED25519_SEED_LEN], SignerLoadError> {
+    let raw = hex::decode(text).map_err(|e| SignerLoadError::Hex(e.to_string()))?;
+    if raw.len() != ED25519_SEED_LEN {
+        return Err(SignerLoadError::BadLength(raw.len()));
+    }
+    let mut out = [0u8; ED25519_SEED_LEN];
+    out.copy_from_slice(&raw);
+    Ok(out)
+}
+
+/// Error surface for [`load_seed`]. Kept separate from [`IssueError`]
+/// so the caller can print a signer-specific prefix on stderr.
+#[derive(Debug, Error)]
+enum SignerLoadError {
+    #[error("could not read seed file {path}: {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("hex decode: {0}")]
+    Hex(String),
+    #[error(
+        "expected {ED25519_SEED_LEN} bytes of Ed25519 seed material, got {0}"
+    )]
+    BadLength(usize),
+}
+
+/// Bridge an [`IssuerError`] into the corresponding CLI exit code.
+///
+/// Every error the issuer surfaces is either a manifest / bag /
+/// signer failure (all Framing), or a signer backend failure (also
+/// Framing — the seed decoded cleanly, so any downstream signing
+/// failure is a schema-shape issue).
+fn exit_code_for_issuer(_err: &IssuerError) -> ExitCode {
+    ExitCode::Framing
+}
+
+/// Internal error surface for the load-manifest → manifest+bag path.
+///
+/// Every variant is projected onto exactly one [`ExitCode`] by the
+/// top-level `run` dispatcher. Only [`IssueError::Framing`] fires
+/// today; [`IssueError::Config`] and [`IssueError::IssueOutput`] exist
+/// so future validation stages can route those categories through the
+/// same helper without an ABI-shaped break.
+#[derive(Debug, Error)]
+#[allow(dead_code)]
+enum IssueError {
+    #[error("{0}")]
+    Framing(String),
+    #[error("{0}")]
+    Config(String),
+    #[error("{0}")]
+    IssueOutput(String),
+}
+
+// ─── JSON schema ────────────────────────────────────────────────────
+
+/// Top-level JSON manifest description consumed by `fc issue`.
+///
+/// `#[serde(deny_unknown_fields)]` keeps typos loud: an operator who
+/// writes `attribute` for `attributes` gets a hard error rather than a
+/// silently-empty metadata bag.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JsonManifest {
+    issuer: JsonPrincipal,
+    #[serde(default)]
+    issued: Option<i64>,
+    #[serde(default)]
+    expires: Option<i64>,
+    #[serde(default)]
+    attributes: Vec<JsonAttribute>,
+    #[serde(default)]
+    components: Vec<JsonComponent>,
+    #[serde(default)]
+    delegation: Option<JsonDelegation>,
+    #[serde(default)]
+    constraints: Vec<JsonConstraint>,
+}
+
+impl JsonManifest {
+    fn into_manifest(
+        self,
+    ) -> Result<(Manifest, BTreeMap<[u8; 32], Vec<u8>>), IssueError> {
+        // The Manifest struct requires `issued`; if the JSON omits it
+        // AND the caller did not pass --issued-at, we default to
+        // wall-clock time. `run` will still overlay --issued-at after
+        // we return, so `now` here is the last-resort default.
+        let issued = self.issued.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0)
+        });
+
+        let issuer = self.issuer.into_principal()?;
+
+        // Reject constraints[] when non-empty — the runtime does not
+        // yet consume this field, so silently discarding would let an
+        // operator ship a "constrained" cookie that carries no
+        // constraint at all.
+        if !self.constraints.is_empty() {
+            return Err(IssueError::Framing(
+                "constraints[] is not yet supported by `fc issue` (leave the array empty for now)"
+                    .to_string(),
+            ));
+        }
+
+        let (components, bag) = build_components(self.components)?;
+
+        let metadata = build_metadata(self.attributes)?;
+
+        let delegation = match self.delegation {
+            Some(d) => Some(d.into_record()?),
+            None => None,
+        };
+
+        let manifest = Manifest {
+            version: MANIFEST_VERSION,
+            issuer,
+            issued,
+            not_before: None,
+            expires: self.expires,
+            nonce: None,
+            components,
+            graph: None,
+            delegation,
+            metadata,
+        };
+        Ok((manifest, bag))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JsonPrincipal {
+    kind: String,
+    value: String,
+}
+
+impl JsonPrincipal {
+    fn into_principal(self) -> Result<Principal, IssueError> {
+        Ok(match self.kind.as_str() {
+            "did-web" => Principal::DidWeb(self.value),
+            "did-key" => Principal::DidKey(self.value),
+            "spiffe" => Principal::Spiffe(self.value),
+            "opaque" => Principal::Opaque(self.value),
+            other => {
+                return Err(IssueError::Framing(format!(
+                    "unknown issuer.kind `{other}` (expected did-web, did-key, spiffe, or opaque)"
+                )))
+            }
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JsonAttribute {
+    key: String,
+    value: JsonAttrValue,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum JsonAttrValue {
+    String { value: String },
+    Integer { value: i128 },
+    Boolean { value: bool },
+    BytesHex { value: String },
+    ListString { value: Vec<String> },
+}
+
+impl JsonAttrValue {
+    fn into_metadata(self) -> Result<MetadataValue, IssueError> {
+        Ok(match self {
+            JsonAttrValue::String { value } => MetadataValue::Text(value),
+            JsonAttrValue::Integer { value } => MetadataValue::Int(value),
+            JsonAttrValue::Boolean { value } => MetadataValue::Bool(value),
+            JsonAttrValue::BytesHex { value } => {
+                let bytes = hex::decode(&value).map_err(|e| {
+                    IssueError::Framing(format!(
+                        "attribute value bytes-hex decode: {e}"
+                    ))
+                })?;
+                MetadataValue::Bytes(bytes)
+            }
+            JsonAttrValue::ListString { value } => MetadataValue::Array(
+                value.into_iter().map(MetadataValue::Text).collect(),
+            ),
+        })
+    }
+}
+
+fn build_metadata(
+    attrs: Vec<JsonAttribute>,
+) -> Result<BTreeMap<String, MetadataValue>, IssueError> {
+    let mut out: BTreeMap<String, MetadataValue> = BTreeMap::new();
+    for attr in attrs {
+        if out.contains_key(&attr.key) {
+            return Err(IssueError::Framing(format!(
+                "duplicate attribute key `{}`",
+                attr.key,
+            )));
+        }
+        out.insert(attr.key, attr.value.into_metadata()?);
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JsonComponent {
+    id: String,
+    role: String,
+    source: JsonComponentSource,
+    /// Component name for logs / graphs. Required by
+    /// [`ComponentDecl`], so the CLI enforces it — omitting `name`
+    /// surfaces as a Framing error via serde.
+    name: String,
+    #[serde(default)]
+    imports: Vec<String>,
+    #[serde(default)]
+    provides: Vec<String>,
+    #[serde(default)]
+    consumes: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum JsonComponentSource {
+    InlineHex {
+        data: String,
+    },
+    Oci {
+        #[serde(rename = "ref")]
+        reference: String,
+    },
+}
+
+fn build_components(
+    components: Vec<JsonComponent>,
+) -> Result<(Vec<ComponentDecl>, BTreeMap<[u8; 32], Vec<u8>>), IssueError> {
+    let mut decls = Vec::with_capacity(components.len());
+    let mut bag: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();
+    for comp in components {
+        let id = decode_hex_id(&comp.id, "components[].id")?;
+        let role = match comp.role.as_str() {
+            "verify" => ComponentRole::Verify,
+            "produce" => ComponentRole::Produce,
+            "explain" => ComponentRole::Explain,
+            "delegate" => ComponentRole::Delegate,
+            "authorize" => ComponentRole::Authorize,
+            other => {
+                return Err(IssueError::Framing(format!(
+                    "unknown components[].role `{other}`"
+                )))
+            }
+        };
+        let source = match comp.source {
+            JsonComponentSource::InlineHex { data } => {
+                let raw = hex::decode(&data).map_err(|e| {
+                    IssueError::Framing(format!(
+                        "components[].source.data hex decode: {e}"
+                    ))
+                })?;
+                bag.insert(id, raw);
+                ComponentSource::Embedded
+            }
+            JsonComponentSource::Oci { reference } => {
+                ComponentSource::Oci(reference)
+            }
+        };
+        decls.push(ComponentDecl {
+            id,
+            name: comp.name,
+            role,
+            source,
+            imports: comp.imports,
+            provides: comp.provides,
+            consumes: comp.consumes,
+            config: BTreeMap::new(),
+        });
+    }
+    Ok((decls, bag))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JsonDelegation {
+    parent: String,
+    #[serde(default)]
+    depth: Option<u32>,
+}
+
+impl JsonDelegation {
+    fn into_record(self) -> Result<DelegationRecord, IssueError> {
+        let parent = decode_hex_id(&self.parent, "delegation.parent")?;
+        Ok(DelegationRecord {
+            parent,
+            via: Vec::new(),
+            depth: self.depth.map(|d| d as u64),
+        })
+    }
+}
+
+/// Currently unused — `constraints[]` is accepted in JSON for
+/// forward-compatibility but rejected if non-empty.
+#[derive(Debug, Deserialize)]
+struct JsonConstraint {
+    #[allow(dead_code)]
+    interface: String,
+}
+
+fn decode_hex_id(hex_str: &str, field: &'static str) -> Result<[u8; 32], IssueError> {
+    let raw = hex::decode(hex_str).map_err(|e| {
+        IssueError::Framing(format!("{field} hex decode: {e}"))
+    })?;
+    if raw.len() != COMPONENT_ID_LEN {
+        return Err(IssueError::Framing(format!(
+            "{field} must be {COMPONENT_ID_LEN} bytes ({} hex chars), got {} bytes",
+            COMPONENT_ID_LEN * 2,
+            raw.len(),
+        )));
+    }
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&raw);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_hex_seed_accepts_64_chars() {
+        let s = "0".repeat(64);
+        let seed = decode_hex_seed(&s).expect("decode");
+        assert_eq!(seed, [0u8; 32]);
+    }
+
+    #[test]
+    fn decode_hex_seed_rejects_wrong_length() {
+        let s = "aa".repeat(31);
+        let err = decode_hex_seed(&s).unwrap_err();
+        assert!(matches!(err, SignerLoadError::BadLength(31)));
+    }
+
+    #[test]
+    fn load_seed_accepts_inline_64_char_hex() {
+        let hex = "01".repeat(32);
+        let seed = load_seed(&hex).expect("load");
+        assert_eq!(seed, [0x01; 32]);
+    }
+
+    #[test]
+    fn load_seed_rejects_63_char_inline() {
+        // 63 chars is neither 64 (inline hex) nor a valid path in the
+        // fs, so we should surface an I/O error and NOT a hex error —
+        // the load path treats non-64-char values as paths.
+        let hex = "0".repeat(63);
+        let err = load_seed(&hex).unwrap_err();
+        assert!(
+            matches!(err, SignerLoadError::Io { .. }),
+            "expected Io error for 63-char input, got {err:?}",
+        );
+    }
+
+    #[test]
+    fn issuer_kind_projection_covers_all_principals() {
+        let cases = [
+            ("did-web", "a.example.com"),
+            ("did-key", "z6MkExample"),
+            ("spiffe", "spiffe://example.com/x"),
+            ("opaque", "legacy"),
+        ];
+        for (kind, value) in cases {
+            let p = JsonPrincipal {
+                kind: kind.to_string(),
+                value: value.to_string(),
+            }
+            .into_principal()
+            .expect("valid kind");
+            let (returned_kind, returned_value) = match p {
+                Principal::DidWeb(v) => ("did-web", v),
+                Principal::DidKey(v) => ("did-key", v),
+                Principal::Spiffe(v) => ("spiffe", v),
+                Principal::Opaque(v) => ("opaque", v),
+            };
+            assert_eq!(returned_kind, kind);
+            assert_eq!(returned_value, value);
+        }
+    }
+
+    #[test]
+    fn attr_value_projection_covers_all_kinds() {
+        assert!(matches!(
+            JsonAttrValue::String {
+                value: "hi".into()
+            }
+            .into_metadata()
+            .unwrap(),
+            MetadataValue::Text(_),
+        ));
+        assert!(matches!(
+            JsonAttrValue::Integer { value: -7 }.into_metadata().unwrap(),
+            MetadataValue::Int(-7),
+        ));
+        assert!(matches!(
+            JsonAttrValue::Boolean { value: true }.into_metadata().unwrap(),
+            MetadataValue::Bool(true),
+        ));
+        assert!(matches!(
+            JsonAttrValue::BytesHex {
+                value: "deadbeef".into(),
+            }
+            .into_metadata()
+            .unwrap(),
+            MetadataValue::Bytes(_),
+        ));
+        assert!(matches!(
+            JsonAttrValue::ListString {
+                value: vec!["a".into(), "b".into()],
+            }
+            .into_metadata()
+            .unwrap(),
+            MetadataValue::Array(_),
+        ));
+    }
+
+    #[test]
+    fn build_metadata_rejects_duplicate_keys() {
+        let attrs = vec![
+            JsonAttribute {
+                key: "k".into(),
+                value: JsonAttrValue::String { value: "a".into() },
+            },
+            JsonAttribute {
+                key: "k".into(),
+                value: JsonAttrValue::String { value: "b".into() },
+            },
+        ];
+        let err = build_metadata(attrs).unwrap_err();
+        assert!(
+            matches!(err, IssueError::Framing(ref m) if m.contains("duplicate")),
+            "expected duplicate-key framing error, got {err:?}",
+        );
+    }
+
+    #[test]
+    fn constraints_non_empty_is_rejected() {
+        let m = JsonManifest {
+            issuer: JsonPrincipal {
+                kind: "did-web".into(),
+                value: "auth.example.com".into(),
+            },
+            issued: Some(0),
+            expires: None,
+            attributes: vec![],
+            components: vec![],
+            delegation: None,
+            constraints: vec![JsonConstraint {
+                interface: "fortunecookie:core/verify".into(),
+            }],
+        };
+        let err = m.into_manifest().unwrap_err();
+        assert!(
+            matches!(err, IssueError::Framing(ref s) if s.contains("constraints")),
+            "expected constraints-related framing error, got {err:?}",
+        );
+    }
+
+    #[test]
+    fn inline_hex_component_populates_bag() {
+        let comp = JsonComponent {
+            id: hex::encode(fc_artifact::component_id(b"hello")),
+            role: "verify".into(),
+            source: JsonComponentSource::InlineHex {
+                data: hex::encode(b"hello"),
+            },
+            name: "greeter".into(),
+            imports: vec![],
+            provides: vec![],
+            consumes: vec![],
+        };
+        let (decls, bag) = build_components(vec![comp]).expect("build");
+        assert_eq!(decls.len(), 1);
+        assert_eq!(bag.len(), 1);
+        // The bag key is the SHA-256 of the inline bytes.
+        let (k, v) = bag.into_iter().next().unwrap();
+        assert_eq!(v, b"hello".to_vec());
+        assert_eq!(k, fc_artifact::component_id(b"hello"));
+    }
+
+    #[test]
+    fn missing_issuer_field_projects_to_framing() {
+        // serde surfaces the missing field; we want that path to
+        // route through IssueError::Framing rather than panic.
+        let json = "{}";
+        let err = serde_json::from_str::<JsonManifest>(json).unwrap_err();
+        // Just confirm the JSON parse fails — the run path already
+        // wraps this into IssueError::Framing (see load_manifest).
+        assert!(err.to_string().to_lowercase().contains("issuer"));
+    }
+}

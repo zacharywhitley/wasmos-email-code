@@ -1,10 +1,27 @@
 # FC-0018 — Phase 6 Role Exports
 
 - **Status:** Draft
-- **Version:** 0.1
+- **Version:** 0.2
 - **Depends on:** FC-0004, FC-0005, FC-0007, FC-0009
 - **Enables:** Extension APIs for guest-computed attributes and
   structured post-verify diagnostics.
+
+## Change Log
+
+- **0.2** (2026-07-18) — Reconciles the v0.1 open question on
+  `produce` aggregation. The `produced_attributes` surface now follows
+  **first-writer-wins** on duplicate keys, matching FC-0005
+  § Attribute-bag semantics. Prose update to § Aggregation semantics
+  and removal of the corresponding entry from § Open questions. No
+  changes to `RuntimeResult.explanations` or
+  `RuntimeResult.delegations`, and no changes to the advisory-failure
+  contract.
+- **0.1** — Initial draft: `produce`, `explain`, and `delegate` role
+  exports; `execute_produce` / `execute_explain` / `execute_delegate`
+  runtime primitives; `RuntimeResult.produced_attributes`,
+  `RuntimeResult.explanations`, and `RuntimeResult.delegations`
+  aggregation surfaces; advisory-failure semantics and interaction
+  with FC-0007 issuance.
 
 ## Abstract
 
@@ -166,15 +183,17 @@ alongside `decision` and `grants`:
   output, merged into a single ordered attribute list. Merges follow
   the component's position in verify-order. Multiple `produce`
   guests MAY emit the same attribute key; when they do, the
-  **last write wins**. This is a deliberate policy choice for
-  FC-0018 v0.1: it favours composition (a downstream `produce` MAY
-  refine an upstream `produce`'s value) over strict conflict
-  detection. FC-0005 § Attribute-bag semantics keeps the
-  first-writer-wins invariant *within a single verification's
-  attribute bag* — the last-write-wins rule here applies only to the
-  runtime-side aggregation surface that `execute` returns, and only
-  across `produce` guests. Framing attributes and per-guest
-  intra-run writes are unaffected.
+  **first writer wins**. This is the same write-once rule FC-0005
+  § Attribute-bag semantics applies within a single verification's
+  attribute bag, extended here to the runtime-side aggregation
+  surface that `execute` returns: a `produce` guest earlier in
+  verify-order has priority for a given key, and a later guest's
+  attempt to emit the same key is dropped from the aggregated
+  surface. A policy author reading a produced attribute can therefore
+  reason about provenance from graph order alone, without enumerating
+  every downstream contributor. Framing attributes and per-guest
+  intra-run writes are unaffected. See FC-0005 § Attribute-bag
+  semantics for the normative rule.
 - **`RuntimeResult.explanations`** — every guest's `explain` output,
   appended in verify-order. Advisory failures (a `produce`,
   `explain`, or `delegate` guest returning `result::err`) are
@@ -281,12 +300,6 @@ A conforming runtime SHALL propagate advisory failures (a guest's
 
 ## Open questions
 
-- **First-write-wins vs. last-write-wins for `produce`.** FC-0018
-  v0.1 picks last-write-wins across `produce` guests on the
-  aggregation surface; FC-0005 § Attribute-bag semantics keeps
-  first-writer-wins within a single verification's attribute bag.
-  Whether the two surfaces should converge on one rule is a v0.2
-  question.
 - **Streaming Phase 6 output.** Long-running `produce` guests might
   benefit from streaming attributes; today each role is one-shot.
 - **Runtime-wide Phase 6 disable.** A deployment that never runs any
