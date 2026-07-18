@@ -1,0 +1,37 @@
+---
+source: crates/fc-cli/tests/help_snapshots.rs
+expression: "capture_help(&[\"delegate\"])"
+---
+Assemble a signed delegate `.fc` envelope from a parent envelope plus a JSON delegation spec plus a signing key
+
+Usage: fc delegate [OPTIONS] --parent <PATH> --manifest <PATH_OR_DASH> --signer <KEY_OR_PATH> --output <PATH>
+
+Options:
+      --parent <PATH>
+          Path to the parent `.fc` envelope. Loaded via [`fc_artifact::Envelope::parse`]; a framing or manifest-decode failure surfaces as [`ExitCode::Framing`] before the JSON spec is consulted
+
+      --manifest <PATH_OR_DASH>
+          Path to a JSON delegation-spec description. Schema is documented in FC-0012 §`fc delegate`. A bare `-` reads the JSON from stdin until EOF (8 MiB cap); useful for pipelines like `jq -c '.delegate' spec.json | fc delegate --manifest -`
+
+      --algorithm <ALG>
+          COSE algorithm to sign with. Case-insensitive. See [`SignerAlgorithm`] for the accepted values and the encoding each one expects for `--signer`
+
+          Possible values:
+          - eddsa: EdDSA (Ed25519). COSE alg id `-8`. The FC-0012 default
+          - es256: ES256 — ECDSA on P-256 with SHA-256. COSE alg id `-7`
+          - es384: ES384 — ECDSA on P-384 with SHA-384. COSE alg id `-35`
+          - ps256: PS256 — RSA-PSS with SHA-256. COSE alg id `-37`. Modulus width MUST be at least 3072 bits per FC-0006
+          
+          [default: eddsa]
+
+      --signer <KEY_OR_PATH>
+          Signing key material. Interpretation is algorithm-specific; identical to `fc issue --signer`
+
+      --output <PATH>
+          Path to write the resulting delegate `.fc` envelope bytes
+
+      --issued-at <UNIX_TS>
+          Optional POSIX timestamp to stamp onto the manifest's `issued` field. Overrides any `issued` value present in the JSON
+
+  -h, --help
+          Print help (see a summary with '-h')

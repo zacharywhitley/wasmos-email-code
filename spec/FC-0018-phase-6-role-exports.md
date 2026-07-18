@@ -193,7 +193,14 @@ alongside `decision` and `grants`:
   reason about provenance from graph order alone, without enumerating
   every downstream contributor. Framing attributes and per-guest
   intra-run writes are unaffected. See FC-0005 § Attribute-bag
-  semantics for the normative rule.
+  semantics for the normative rule. The legacy
+  `RuntimeResult.attributes` flat bag — retained pre-FC-0018 for
+  runtime-side observation of producer output — is **deprecated as
+  of 2026-07-18** (wave 15 in the reference runtime) and scheduled
+  for removal on the next major version bump. Both executors have
+  left the field empty since wave 15; new consumers MUST read
+  producer output through `produced_attributes` and MUST read
+  manifest-declared attributes through `manifest.attributes`.
 - **`RuntimeResult.explanations`** — every guest's `explain` output,
   appended in verify-order. Advisory failures (a `produce`,
   `explain`, or `delegate` guest returning `result::err`) are

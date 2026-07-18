@@ -1,0 +1,49 @@
+---
+source: crates/fc-cli/tests/help_snapshots.rs
+expression: "capture_help(&[\"verify\"])"
+---
+Verify a `.fc` artifact. Structural-only in this scaffold; the full policy verifier lands with `fc-verify`
+
+Usage: fc verify [OPTIONS] <ARTIFACT>
+
+Arguments:
+  <ARTIFACT>
+          Path to the `.fc` artifact to verify
+
+Options:
+      --json
+          Emit the result as a JSON object on stdout
+
+      --abstain-as <ABSTAIN_AS>
+          Remap the `abstain` outcome for the exit code
+
+          Possible values:
+          - allow:   Remap `abstain` to `allow` (exit 0)
+          - deny:    Remap `abstain` to `deny` (exit 1)
+          - abstain: Keep `abstain` as `abstain` (exit 2). This is the default
+
+      --challenge-as <CHALLENGE_AS>
+          Remap the `challenge` outcome for the exit code
+
+          Possible values:
+          - allow:     Remap `challenge` to `allow` (exit 0)
+          - deny:      Remap `challenge` to `deny` (exit 1)
+          - challenge: Keep `challenge` as `challenge` (exit 3). This is the default
+
+      --trust-config <PATH>
+          Optional path to a `fc-trust-store` TOML file. When set, the verifier's trust posture is *replaced* by the loaded entries and cryptographic verification is required. When unset, the CLI keeps its scaffold auto-trust posture (every signer accepted)
+
+      --parent-envelope <PATH>
+          Parent `.fc` envelope to feed the delegation-chain resolver.
+          
+          Repeatable — every `--parent-envelope` accumulates into a content-addressed in-memory pool (see [`fc_verify::MemoryParentSource`]). When the artifact under verification is a delegate cookie, the verifier walks its `delegation.parent` chain by cookie id against this pool. Non- delegate artifacts ignore the flag.
+          
+          Envelopes are loaded eagerly — a parse or I/O failure surfaces as [`ExitCode::Framing`] before verification runs, keeping operator-facing errors close to their cause.
+
+      --max-delegation-depth <N>
+          Override [`fc_verify::VerifierBuilder::max_delegation_depth`].
+          
+          The default is inherited from `fc-verify` ([`fc_verify::DEFAULT_MAX_DELEGATION_DEPTH`]). Setting `0` rejects every delegate — root cookies (which never carry a delegation record) verify unaffected.
+
+  -h, --help
+          Print help (see a summary with '-h')

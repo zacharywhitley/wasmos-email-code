@@ -164,6 +164,10 @@ fn delegation_result_stub() -> DelegationResult {
 // ---------------------------------------------------------------------------
 
 #[test]
+// Reads the deprecated `RuntimeResult.attributes` field to guard the
+// wave-15 invariant that the flat bag stays empty. Migrating to
+// `produced_attributes` would drop the regression coverage.
+#[allow(deprecated)]
 fn single_produce_closure_round_trips_into_produced_attributes() {
     // producer("token") sits ahead of a trivially-allowing verify so
     // the run reaches the aggregation surface with a real decision.
@@ -394,6 +398,10 @@ fn single_authorize_closure_round_trips_into_grants() {
 // ---------------------------------------------------------------------------
 
 #[test]
+// Reads the deprecated `RuntimeResult.attributes` field to guard the
+// wave-15 empty-bag invariant alongside the first-writer-wins check
+// on `produced_attributes`.
+#[allow(deprecated)]
 fn multi_produce_first_writer_wins() {
     // Two producers whose provides lists diverge (so the graph build
     // accepts both) both emit an attribute keyed "shared". The

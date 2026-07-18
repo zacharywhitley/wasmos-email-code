@@ -51,6 +51,12 @@ wit/deps.lock
 *.fc.tmp
 /.fc-cache/
 
+# `cargo insta` writes pending-review snapshots as `*.snap.new` next to
+# the committed baselines. They should be reviewed and promoted (either
+# by editing the accepted `.snap` or via `cargo insta review`) rather
+# than committed.
+*.snap.new
+
 # Local environment
 .env
 .env.local

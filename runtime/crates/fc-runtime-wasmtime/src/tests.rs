@@ -404,6 +404,9 @@ fn trapping_verify_component() -> Vec<u8> {
 // -------------------------------------------------------------------------
 
 #[test]
+// Reads the deprecated `RuntimeResult.attributes` field to guard the
+// wave-15 empty-bag invariant on the wasmtime executor.
+#[allow(deprecated)]
 fn fc0004_verify_allow() {
     let bytes = constant_verify_component(0);
     let decl = comp_decl(&bytes, "verify-allow", ComponentRole::Verify);

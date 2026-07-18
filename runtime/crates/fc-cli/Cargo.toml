@@ -57,6 +57,16 @@ hex.workspace  = true
 coset.workspace = true
 ciborium.workspace = true
 tempfile.workspace = true
+# `insta` powers the `tests/help_snapshots.rs` snapshot suite. Each test
+# runs `fc <sub> --help` as a subprocess and diffs the captured stdout
+# against a committed `.snap` baseline under `tests/snapshots/`, so any
+# accidental drift in the clap help surface (rename, flag reword, new
+# subcommand) trips a test failure. The dev-dep is scoped to `fc-cli`
+# because no other crate ships a CLI help surface today. Refresh
+# snapshots after an intentional CLI edit with
+# `INSTA_UPDATE=1 cargo test -p fc-cli --test help_snapshots`
+# and commit the regenerated `.snap` files.
+insta = "1.41"
 # PS256 tests embed a compiled-in PKCS#8 DER fixture rather than
 # regenerating one from a seeded RNG at test time — a fresh RSA-3072
 # keygen takes ~2 min in debug mode, badly stalling `cargo test`.

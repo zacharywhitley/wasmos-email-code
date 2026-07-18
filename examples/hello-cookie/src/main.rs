@@ -277,11 +277,14 @@ fn main() {
     // `produced_attributes` instead. The count is printed for parity
     // with the wasmtime executor's runtime result shape; both
     // executors now return `attributes = 0` for a run with no
-    // manifest-declared attributes on the surface.
-    println!(
-        "  attributes          = {}",
-        runtime_result.attributes.entries.len(),
-    );
+    // manifest-declared attributes on the surface. The field is
+    // `#[deprecated]` as of wave 15 (FC-0018 § Aggregation
+    // semantics); the read is preserved verbatim as backward-
+    // compatible observability output and the allow is scoped to the
+    // one binding so any *new* read against the field still warns.
+    #[allow(deprecated)]
+    let attributes_count = runtime_result.attributes.entries.len();
+    println!("  attributes          = {}", attributes_count);
     println!(
         "  produced_attributes = {}",
         runtime_result.produced_attributes.len(),

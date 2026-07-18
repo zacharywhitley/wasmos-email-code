@@ -616,6 +616,10 @@ pub struct RuntimeResult {
     /// kept as an always-empty [`Attributes`] value for API
     /// compatibility with pre-FC-0018 callers and to keep the native
     /// and wasmtime `RuntimeResult` shapes byte-identical.
+    #[deprecated(
+        since = "0.1.0",
+        note = "always empty since wave 15; use produced_attributes for guest outputs and manifest.attributes for declared attributes"
+    )]
     pub attributes: Attributes,
     /// Combined output of every explain component that ran. `None`
     /// when no explain component contributed anything.
@@ -1017,7 +1021,14 @@ impl Executor {
             }
         }
 
-        Ok(RuntimeResult {
+        // The `attributes` field is `#[deprecated]` as of wave 15 and
+        // scheduled for removal on the next major bump. Initialising it
+        // here is still required (the field is part of the public
+        // struct's shape) so this allow keeps the executor
+        // warning-free; every downstream *read* of the field remains
+        // subject to the deprecation diagnostic.
+        #[allow(deprecated)]
+        let result = RuntimeResult {
             decision: final_decision,
             grants,
             // Mirrors `WasmtimeExecutor::execute` — the flat
@@ -1033,7 +1044,8 @@ impl Executor {
             produced_attributes,
             explanations,
             delegations,
-        })
+        };
+        Ok(result)
     }
 
     /// Invoke every Explain component in graph topological order and
@@ -1517,6 +1529,11 @@ mod tests {
     // -----------------------------------------------------------------
 
     #[test]
+    // Regression coverage for the wave-15 invariant that the
+    // `#[deprecated]` flat `attributes` bag stays empty; the assertion
+    // is deliberately reading the deprecated field to guard against
+    // silent re-populations.
+    #[allow(deprecated)]
     fn linear_produce_then_verify_allow() {
         // producer("token") -> verifier(consumes token).
         let (p_decl, p_bytes) =
@@ -1666,6 +1683,9 @@ mod tests {
     // -----------------------------------------------------------------
 
     #[test]
+    // Same rationale as `linear_produce_then_verify_allow` — reads the
+    // deprecated flat `attributes` bag to guard the empty invariant.
+    #[allow(deprecated)]
     fn producer_first_writer_wins_no_conflict() {
         // Two producers whose provides lists diverge (so the graph
         // build accepts both) but whose runtime closures happen to
@@ -2272,6 +2292,9 @@ mod tests {
     }
 
     #[test]
+    // Same rationale as `linear_produce_then_verify_allow` — reads the
+    // deprecated flat `attributes` bag to guard the empty invariant.
+    #[allow(deprecated)]
     fn framing_attributes_are_seeded() {
         // Framing attributes are surfaced to guests through
         // `HostCtx::get`, not through `RuntimeResult.attributes` (the

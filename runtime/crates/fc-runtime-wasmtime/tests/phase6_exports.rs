@@ -19,21 +19,20 @@
 //!    `Ok(None)` — the runtime asks the role for a value; the guest
 //!    does not appear and the executor does not trap.
 //!
-//! Guests for `produce`, `explain`, `delegate`, `verify`, `authorize`,
-//! and the "no-role" case are sourced from
-//! [`fc_testing::Phase6GuestBuilder`], which materialises the
+//! ALL Phase 6 test fixtures — guests for `produce`, `explain`,
+//! `delegate`, `verify`, `authorize`, the "no-role" case, and the two
+//! length-guard variants (FC-0009 `authorize.component-id` and FC-0007
+//! `delegate.additional-components`) — now route through
+//! [`fc_testing::Phase6GuestBuilder`] helpers, which materialise the
 //! canonical-ABI return-area bytes a wit-bindgen guest would produce.
-//! One fixture still hand-rolls its WAT because it needs a
-//! wrong-length `component-id` in a position [`Phase6GuestBuilder`]
-//! cannot express by design — [`RequestedGrantSpec::component_id`] is
-//! typed as `[u8; 32]` — and passes through the `wrap_under_world`
-//! embed step below: the FC-0009 `authorize.component-id` length-guard
-//! fixture. The FC-0007 `delegate.additional-components` length-guard
-//! fixture now flows through
-//! [`Phase6GuestBuilder::delegate_ok`] with a wrong-length entry in
-//! `DelegationResult::additional_components`, which the helper accepts
-//! by construction (`Vec<Vec<u8>>` — no per-entry length pin). Neither
-//! pathway needs a `build.rs` or a pre-built `.wasm` fixture.
+//! The wrong-length `component-id` fixtures use
+//! [`Phase6GuestBuilder::authorize_ok_raw`] (whose
+//! [`RequestedGrantSpecRaw::component`] is `Vec<u8>`, letting callers
+//! emit a wrong-length id at the correct canonical-ABI offset) and
+//! [`Phase6GuestBuilder::delegate_ok`] (whose
+//! [`DelegationResult::additional_components`] is `Vec<Vec<u8>>` — no
+//! per-entry length pin). No fixture in this file needs a `build.rs`
+//! or a pre-built `.wasm`, and no test hand-rolls WAT.
 
 use std::collections::BTreeMap;
 
@@ -45,160 +44,9 @@ use fc_manifest::{
 use fc_runtime_wasmtime::{WasmtimeExecutor, WasmtimeExecutorError};
 use fc_testing::{
     build_signed_envelope, DelegationResult, InterfaceIdSpec, Phase6GuestBuilder,
-    RequestedGrantSpec, StubSigner,
+    RequestedGrantSpec, RequestedGrantSpecRaw, StubSigner,
 };
 use fc_verify::Verification;
-
-// ---------------------------------------------------------------------------
-// Shared WIT — carries the single world the remaining inline-WAT test
-// needs (`authorize-guest` for the FC-0009 `authorize.component-id`
-// length guard). The produce / explain / verify / delegate / no-role
-// guests, and the FC-0007 `delegate.additional-components` length guard,
-// now flow through [`Phase6GuestBuilder`] which carries its own WIT.
-// Redeclares the FC-0004 ctx resource shape structurally in a sibling
-// `authorize-ctx` interface so the wit-component embed step has a
-// self-contained package to resolve against.
-// ---------------------------------------------------------------------------
-
-const EMBED_WIT: &str = r#"
-package fortunecookie:core@0.1.0;
-
-world authorize-guest {
-    // Guests need ctx methods and the ctx resource-drop reachable from
-    // an IMPORTED interface — wit-component rejects a guest that
-    // imports directly from the world's exported interface. The
-    // sibling `authorize-ctx` interface below carries a structural ctx
-    // redeclaration so the world can import it and the guest can
-    // resolve `[method]ctx.*` / `[resource-drop]ctx` without closing
-    // the fortunecookie:core → fortunecookie:authorization package
-    // cycle that a `use fortunecookie:core/context.{ctx}` in
-    // authorizer would trigger.
-    import fortunecookie:authorization/authorize-ctx@0.1.0;
-    export fortunecookie:authorization/authorizer@0.1.0;
-}
-
-package fortunecookie:authorization@0.1.0 {
-    // Sibling interface that redeclares the FC-0004 ctx resource
-    // structurally so the exported `authorizer` interface can take
-    // `borrow<ctx>` without either
-    //   * pulling `use fortunecookie:core/context.{ctx}` — which
-    //     closes the `fortunecookie:core → fortunecookie:authorization
-    //     → fortunecookie:core` package cycle wit-parser rejects, or
-    //   * declaring the resource inline inside `authorizer` — which
-    //     wit-component rejects at guest-embed time because the guest
-    //     would then be importing from the world's exported interface.
-    // The resource shape mirrors `wit/types/context.wit`; the runtime
-    // linker aliases the same host-side [`Ctx`] under this instance
-    // path (see `register_ctx_alias`).
-    interface authorize-ctx {
-        type name = string;
-        type attribute-key = string;
-        type component-id = list<u8>;
-        type posix-time = s64;
-        variant attribute-value {
-            boolean(bool),
-            integer(s64),
-            %string(string),
-            bytes(list<u8>),
-            list-string(list<string>),
-        }
-        record attribute { key: attribute-key, value: attribute-value }
-        record attributes { entries: list<attribute> }
-        enum severity { info, warning, error }
-        resource ctx {
-            self-name: func() -> name;
-            cookie-id: func() -> component-id;
-            now: func() -> posix-time;
-            get: func(key: attribute-key) -> option<attribute-value>;
-            all: func() -> attributes;
-            config: func(key: string) -> option<attribute-value>;
-            log: func(severity: severity, message: string);
-        }
-    }
-
-    interface authorizer {
-        // Structurally-identical inlined copies of the FC-0004
-        // vocabulary — matches the ABI shape of
-        // `fortunecookie:core/types.explanation` and
-        // `fortunecookie:core/types.posix-time` without introducing a
-        // dependency cycle between this test WIT's `fortunecookie:core`
-        // package (which world-exports `authorizer`) and the
-        // `fortunecookie:authorization` package (which the export
-        // resolves against).
-        use authorize-ctx.{ctx, component-id};
-        type posix-time = s64;
-        enum severity { info, warning, error }
-        record explanation-detail {
-            component: string,
-            severity:  severity,
-            message:   string,
-        }
-        record explanation {
-            summary: string,
-            details: list<explanation-detail>,
-        }
-        record interface-id {
-            namespace: string,
-            %package:   string,
-            %interface: string,
-            version:   string,
-        }
-        variant constraint {
-            string-value(tuple<string, string>),
-            bytes-value(tuple<string, list<u8>>),
-            integer-value(tuple<string, s64>),
-            boolean-value(tuple<string, bool>),
-            list-string-value(tuple<string, list<string>>),
-        }
-        record requested-grant {
-            component-id: component-id,
-            %interface:  interface-id,
-            %resource:   option<string>,
-            operations:  list<string>,
-            constraints: list<constraint>,
-            expires-at:  option<posix-time>,
-        }
-        variant authorize-result {
-            ok(list<requested-grant>),
-            deny(explanation),
-        }
-        authorize: func(c: borrow<ctx>) -> authorize-result;
-    }
-}
-"#;
-
-// ---------------------------------------------------------------------------
-// wit-component wrappers — one per narrow world. Each takes a core-WAT
-// string and returns a valid component wrapping it under the given
-// single-role world.
-// ---------------------------------------------------------------------------
-
-fn wrap_under_world(core_wat: &str, world_name: &str) -> Vec<u8> {
-    let mut core_bytes = wat::parse_str(core_wat)
-        .unwrap_or_else(|e| panic!("core WAT parse failed:\n{core_wat}\n{e}"));
-
-    let mut resolve = wit_parser::Resolve::default();
-    let pkg = resolve
-        .push_str("phase6.wit", EMBED_WIT)
-        .expect("push wit");
-    let world = resolve
-        .select_world(&[pkg], Some(world_name))
-        .unwrap_or_else(|e| panic!("select world `{world_name}`: {e}"));
-
-    wit_component::embed_component_metadata(
-        &mut core_bytes,
-        &resolve,
-        world,
-        wit_component::StringEncoding::UTF8,
-    )
-    .expect("embed metadata");
-
-    let mut encoder = wit_component::ComponentEncoder::default()
-        .validate(true)
-        .module(&core_bytes)
-        .expect("encoder module");
-    encoder.encode().expect("encode component")
-}
 
 // ---------------------------------------------------------------------------
 // Produce guest — returns `Ok(list<attribute>)` with exactly one entry:
@@ -255,10 +103,12 @@ fn delegate_guest_err() -> Vec<u8> {
 // [`Phase6GuestBuilder::authorize_ok`] and
 // [`Phase6GuestBuilder::authorize_deny`], which materialise the
 // canonical-ABI return-area bytes a wit-bindgen guest would produce.
-// Only the wrong-length component-id fixture below still hand-rolls
-// its WAT — the helpers enforce the canonical 32-byte shape, so a
-// wrong-length component-id can only be constructed by writing the
-// bad `list<u8>` header directly.
+// The wrong-length component-id fixtures — which the canonical helpers
+// cannot express because [`RequestedGrantSpec::component_id`] is typed
+// as `[u8; 32]` — are sourced from
+// [`Phase6GuestBuilder::authorize_ok_raw`], whose
+// [`RequestedGrantSpecRaw::component`] field is `Vec<u8>` and lets
+// tests emit a wrong-length id at the correct canonical-ABI offset.
 // ---------------------------------------------------------------------------
 
 /// Distinctive byte used to fill the canonical 32-byte component-id in
@@ -286,54 +136,6 @@ fn sample_grant_spec() -> RequestedGrantSpec {
         constraints: Vec::new(),
         expires_at: None,
     }
-}
-
-/// An authorize guest that emits a grant whose `component-id` is
-/// `bytes_len` bytes long instead of the canonical FC-0002 32. The
-/// runtime's [`component_id_from_wit`] guard in
-/// `authorize.component-id` must trip
-/// [`WasmtimeExecutorError::ComponentIdMismatch`]. Mirrors the
-/// pattern the delegate export uses for `additional-components`.
-///
-/// The rest of the record is zero-initialised: with `component-id`
-/// length mismatched the runtime rejects during lift before the
-/// interface-id / operations / constraints values are read.
-fn authorize_guest_bad_component_id(bytes_len: usize) -> Vec<u8> {
-    let core_wat = format!(
-        r#"
-(module
-  (import "fortunecookie:authorization/authorize-ctx@0.1.0" "[resource-drop]ctx"
-    (func $drop-ctx (param i32)))
-  (memory (export "memory") 1)
-  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
-    i32.const 900)
-  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize")
-    (param i32) (result i32)
-    local.get 0
-    call $drop-ctx
-
-    ;; ---- Grant record at offset 128 ----
-    ;; component-id: (ptr = 800, len = {bytes_len}) — wrong length.
-    ;; The buffer at 800 is zero-initialised; its contents do not
-    ;; matter — the runtime rejects on length alone.
-    (i32.store (i32.const 128) (i32.const 800))
-    (i32.store (i32.const 132) (i32.const {bytes_len}))
-    ;; interface-id at [136..168) — four (ptr=0, len=0) string
-    ;; headers keep the lift consistent even though it never
-    ;; observes them.
-
-    ;; ---- AuthorizeResult return area at offset 64 ----
-    (i32.store8 (i32.const 64) (i32.const 0))
-    (i32.store (i32.const 68) (i32.const 128))
-    (i32.store (i32.const 72) (i32.const 1))
-
-    i32.const 64)
-  (func (export "cabi_post_fortunecookie:authorization/authorizer@0.1.0#authorize")
-    (param i32))
-)
-"#
-    );
-    wrap_under_world(&core_wat, "authorize-guest")
 }
 
 // ---------------------------------------------------------------------------
@@ -966,7 +768,14 @@ fn execute_authorize_reads_ctx_and_round_trips_component_id() {
 
 #[test]
 fn execute_authorize_rejects_short_component_id() {
-    let bytes = authorize_guest_bad_component_id(16);
+    // Fill byte 0xab is distinct from the long-variant's 0xcd so a
+    // regression that silently truncates or zero-pads produces a
+    // specific non-zero pattern instead of coincidental zeros.
+    let bytes = Phase6GuestBuilder::authorize_ok_raw(&[RequestedGrantSpecRaw {
+        component: vec![0xab; 16],
+        ..RequestedGrantSpecRaw::default()
+    }])
+    .expect("authorize guest builds");
     let executor = WasmtimeExecutor::new().expect("engine");
     let err = executor
         .execute_authorize(&bytes)
@@ -987,7 +796,13 @@ fn execute_authorize_rejects_short_component_id() {
 
 #[test]
 fn execute_authorize_rejects_long_component_id() {
-    let bytes = authorize_guest_bad_component_id(40);
+    // Fill byte 0xcd differs from the short variant's 0xab (see
+    // above) — same regression-visibility rationale.
+    let bytes = Phase6GuestBuilder::authorize_ok_raw(&[RequestedGrantSpecRaw {
+        component: vec![0xcd; 40],
+        ..RequestedGrantSpecRaw::default()
+    }])
+    .expect("authorize guest builds");
     let executor = WasmtimeExecutor::new().expect("engine");
     let err = executor
         .execute_authorize(&bytes)

@@ -45,6 +45,11 @@ fn signer_principal() -> Principal {
 }
 
 #[test]
+// Cross-executor parity test — reads the deprecated
+// `RuntimeResult.attributes` field on both executors to guard the
+// wave-15 empty-bag invariant. The deprecated reads are load-bearing
+// regression coverage, not code that should migrate.
+#[allow(deprecated)]
 fn native_and_wasmtime_executors_agree_on_verify_allow_plus_produce() {
     // -----------------------------------------------------------------
     // Guest byte fixtures — the wasmtime executor consumes these

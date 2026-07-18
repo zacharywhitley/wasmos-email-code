@@ -1,0 +1,21 @@
+---
+source: crates/fc-cli/tests/help_snapshots.rs
+expression: "capture_help(&[])"
+---
+FortuneCookie CLI — inspect, verify, and report conformance for .fc artifacts (FC-0012 §CLI).
+
+Usage: fc <COMMAND>
+
+Commands:
+  verify    Verify a `.fc` artifact. Structural-only in this scaffold; the full policy verifier lands with `fc-verify`
+  inspect   Parse and dump a `.fc` artifact for human inspection
+  conform   Emit the reference runtime's conformance statement
+  revoke    Poll a revocation URL or inspect a persisted cache
+  audit     Tail or summarise a persisted fc-audit-secure-log audit trail
+  issue     Assemble a signed `.fc` envelope from a JSON manifest description plus an Ed25519 signing seed
+  delegate  Assemble a signed delegate `.fc` envelope from a parent envelope plus a JSON delegation spec plus a signing key
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version

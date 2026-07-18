@@ -10,7 +10,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | RFC     | Title                                                                                | Status  |
 | ------- | ------------------------------------------------------------------------------------ | ------- |
 | FC-0001 | [Architecture Overview](./FC-0001-architecture.md)                                   | Draft   |
-| FC-0002 | [Artifact Format (`.fc`)](./FC-0002-artifact-format.md)                              | Draft   |
+| FC-0002 | [Artifact Format (`.fc`)](./FC-0002-artifact-format.md) — machine-readable CDDL companion at [`FC-0002/schemas/`](./FC-0002/schemas/) | Draft   |
 | FC-0003 | [Manifest Schema](./FC-0003-manifest-schema.md)                                      | Draft   |
 | FC-0004 | [Standard WIT Interfaces](./FC-0004-standard-wit-interfaces.md)                      | Draft   |
 | FC-0005 | [Execution Model](./FC-0005-execution-model.md)                                      | Draft   |

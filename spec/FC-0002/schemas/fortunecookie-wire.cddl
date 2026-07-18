@@ -1,0 +1,399 @@
+; ============================================================================
+; FortuneCookie canonical CBOR wire schema (CDDL).
+;
+; This file is a machine-readable companion to the FortuneCookie
+; RFC family. It formalises the canonical CBOR wire types defined by:
+;
+;   FC-0002 - Artifact Format (.fc envelope, canonical CBOR rules)
+;   FC-0003 - Manifest Schema (manifest, principal, components, ...)
+;   FC-0006 - Signature and Evidence Model (COSE_Sign_Tagged, headers)
+;   FC-0009 - Capability Grant Model (delegation-constraints wire form)
+;   FC-0014 - WIT -> Canonical CBOR Mapping (variant / record layout)
+;
+; Normative status: the RFC prose (FC-000{2,3,6,9,14}.md) is authoritative.
+; This file MUST match the prose; if it diverges, the RFC prose wins and
+; this file is updated to match. Third-party tooling that pins to this
+; file SHOULD track the FC-0002 change log.
+;
+; Reference: RFC 8949 (CBOR), RFC 8610 (CDDL), RFC 9052 (COSE).
+; ============================================================================
+
+; ────────────────────────────────────────────────────────────────────────────
+; File-level layout (FC-0002 §File signature and version, §Envelope).
+;
+; A .fc file on disk is *not* a single CBOR item. It is:
+;
+;   bytes 0..3   4-byte magic:            0x00 0x66 0x63 0x01  ("\0fc\x01")
+;   byte  4      1-byte envelope-version: 0x01 in this document
+;   bytes 5..end CBOR sequence of exactly TWO top-level items:
+;                  (1) COSE_Sign_Tagged  (RFC 9052 §4.1, CBOR tag 98)
+;                  (2) component-bag     (map<bstr, bstr>)
+;
+; CDDL describes CBOR items, so `fortunecookie-file` below is documentary:
+; it names the constant header bytes for reference. `envelope-body` is
+; the encodable rule that describes the two CBOR items that follow the
+; raw 5-byte header on the wire.
+; ────────────────────────────────────────────────────────────────────────────
+
+; The raw 5-byte prefix as a byte-string constant. Informative: not itself
+; encoded as CBOR, but pinned here so tooling can validate the on-disk
+; prefix separately (FC-0002 §File signature and version).
+fortunecookie-magic-header = bstr .size 5
+
+; The 4-byte magic bytes. FC-0002 fixes this across every envelope
+; version; only byte 4 (envelope-version) varies.
+magic = bstr .size 4
+
+; The 1-byte envelope-version. FC-0002 defines version 0x01; future
+; envelope revisions may redefine this file's rules from `envelope-body`
+; onwards.
+envelope-version = uint .size 1
+
+; The CBOR portion of the .fc file. Two top-level items in order:
+;   1. signed-manifest — COSE_Sign_Tagged whose payload is the canonical
+;      CBOR encoding of the `manifest` rule below.
+;   2. component-bag   — CBOR map from component-id byte string to raw
+;      component bytes.
+;
+; CDDL groups (parenthesised) express a CBOR sequence — two items
+; concatenated at the top level, not wrapped in an array.
+envelope-body = (
+    signed-manifest,
+    component-bag,
+)
+
+; ────────────────────────────────────────────────────────────────────────────
+; COSE_Sign_Tagged (FC-0002 §Signed manifest, FC-0006 §Signature table).
+;
+; This is the untagged COSE_Sign structure from RFC 9052 §4.1, wrapped in
+; CBOR tag 98 (`COSE_Sign_Tagged`). The payload is the canonical CBOR
+; encoding of a `manifest`. Signatures cover the manifest bytes plus the
+; envelope's 5-byte header carried as `external_aad` (FC-0002 §External
+; AAD binds the envelope, FC-0006 §Envelope binding via external_aad).
+; ────────────────────────────────────────────────────────────────────────────
+
+; RFC 9052 §4.1: COSE_Sign_Tagged = #6.98(COSE_Sign)
+signed-manifest = #6.98(cose-sign)
+
+; RFC 9052 §4.1: COSE_Sign = [Headers, payload, [+ COSE_Signature]]
+;
+; `payload` is the canonical CBOR encoding of the `manifest` rule. It is
+; carried as an opaque CBOR byte string per RFC 9052 (the outer COSE
+; layer does not decode it). The COSE `nil` payload variant is not used
+; by FortuneCookie — every artifact carries a manifest.
+cose-sign = [
+    body-protected: empty-or-serialized-map,
+    body-unprotected: header-map,
+    payload:          bstr,                   ; canonical CBOR `manifest`
+    signatures:       [+ cose-signature],
+]
+
+; RFC 9052 §4.1: COSE_Signature = [Headers, signature]
+cose-signature = [
+    sig-protected:   empty-or-serialized-map, ; carries FC-0006 headers
+    sig-unprotected: header-map,              ; advisory only
+    signature:       bstr,
+]
+
+; RFC 9052 §3: Headers = (protected, unprotected)
+;
+; The protected header is serialised as a CBOR byte string containing a
+; CBOR-encoded map (`empty-or-serialized-map`). The unprotected header
+; is a plain map. Both accept the FC-0006 protected-header entries in
+; §cose-header-map below.
+
+empty-or-serialized-map = bstr .cbor cose-header-map / bstr .size 0
+
+header-map = cose-header-map
+
+; A COSE header map — RFC 9052 labels (integer or text) mapped to values.
+; FC-0006 §Signature table adds four FortuneCookie-specific labels:
+;
+;   alg           (int label  1)   COSE algorithm id                  REQUIRED
+;   kid           (int label  4)   opaque key identifier              OPTIONAL
+;   fc.signer     (text label)     signer principal (see §fc-signer)  REQUIRED (per-signature)
+;   fc.issued-at  (text label)     POSIX time of the signature (uint) OPTIONAL
+;
+; FC-0006 §Signature table Registered algorithms constrains `alg` to
+; EdDSA (-8), ES256 (-7), ES384 (-35), PS256 (-37), and reserves the
+; ML-DSA-65 slot. Any other alg is a Framing-class rejection at Stage 1
+; (FC-0006 §Two-stage verification).
+;
+; FC-0006 also reserves three private-use integer labels for optional
+; per-signature evidence:
+;
+;   33      RFC 9360 x5chain — array of DER-encoded X.509 certificates
+;   -65537  Rekor / Sigstore inclusion proof
+;   -65538  TPM attestation blob
+;
+; These are advisory and travel with the protected header; they cannot
+; override host admission (FC-0006 §Stage 1).
+cose-header-map = {
+    ? 1  => cose-algorithm,                   ; alg
+    ? 4  => bstr,                             ; kid
+    ? 33 => cose-x5chain,                     ; RFC 9360 x5chain
+    ? -65537 => any,                          ; Rekor inclusion proof
+    ? -65538 => any,                          ; TPM attestation blob
+    ? "fc.signer"    => fc-signer-principal,  ; FC-0006 §Signer identification
+    ? "fc.issued-at" => uint,                 ; POSIX time of the signature
+    * cose-header-label => any,               ; forward-compatible labels
+}
+
+cose-header-label = int / tstr
+
+; FC-0006 §Registered algorithms. Producers SHALL emit only these values;
+; verifiers SHALL reject anything else at Stage 1 (Framing).
+cose-algorithm = -8    ; EdDSA (Ed25519), recommended default
+               / -7    ; ES256 (ECDSA P-256 / SHA-256)
+               / -35   ; ES384 (ECDSA P-384 / SHA-384)
+               / -37   ; PS256 (RSASSA-PSS + SHA-256)
+
+; RFC 9360 x5chain: an ordered chain of DER-encoded X.509 certificates,
+; end-entity first. A single certificate MAY be encoded as a raw byte
+; string; a chain MUST be encoded as an array of byte strings.
+cose-x5chain = bstr / [+ bstr]
+
+; FC-0006 §Signer identification. The signer principal shape reuses the
+; FC-0003 `principal` variant vocabulary (`did-web`, `did-key`, `spiffe`,
+; `opaque`); the `type` and `value` fields follow FC-0014 §variant. The
+; signer principal is *not* authoritative on its own — the runtime's
+; trust configuration decides whether it is trusted.
+fc-signer-principal = principal
+
+; ────────────────────────────────────────────────────────────────────────────
+; Component bag (FC-0002 §Component bag).
+;
+; A CBOR map from component identity (32-byte SHA-256 digest, byte
+; string) to raw component bytes. The map SHALL NOT contain duplicate
+; keys and SHALL NOT contain entries the manifest does not reference.
+; An artifact with no embedded components carries the empty map (0xa0).
+; ────────────────────────────────────────────────────────────────────────────
+
+component-bag = { * component-id => bstr }
+
+; ────────────────────────────────────────────────────────────────────────────
+; Manifest (FC-0003, wire encoding per FC-0014).
+;
+; The manifest is a canonical CBOR map. Every FC-0003 field is listed
+; below; optional fields are omitted from the on-wire map when absent
+; (FC-0014 §option). Wire key ordering is canonical CBOR (RFC 8949
+; §4.2.1: bytewise-lex on the encoded keys); CDDL does not order rules.
+; ────────────────────────────────────────────────────────────────────────────
+
+manifest = {
+    "version":    schema-version,             ; FC-0003 §version
+    "issuer":     principal,                  ; FC-0003 §issuer
+    "issued":     posix-time,                 ; FC-0003 §Time
+    ? "not-before": posix-time,               ; FC-0003 §Time
+    ? "expires":    posix-time,               ; FC-0003 §Time
+    ? "nonce":      nonce,                    ; FC-0003 §nonce
+    "components": [ * component-decl ],       ; FC-0003 §components
+    ? "graph":      execution-graph,          ; FC-0003 §graph
+    ? "delegation": delegation-record,        ; FC-0003 §delegation
+    ? "metadata":   { * metadata-key => metadata-value },
+                                              ; FC-0003 §metadata
+    ? "delegation-constraints":
+        { * interface-id => [ * constraint ] },
+                                              ; FC-0009 §Storage
+}
+
+; ────────────────────────────────────────────────────────────────────────────
+; Manifest primitives (FC-0003 §version, §Time, §nonce, §cookie-identity).
+; ────────────────────────────────────────────────────────────────────────────
+
+; FC-0003 §version. Version 1 is the only value defined by this
+; document. A verifier that receives any other value SHALL reject the
+; artifact before signature verification enters the policy path.
+schema-version = 1
+
+; FC-0003 §Time. POSIX seconds since 1970-01-01T00:00:00Z, no leap
+; seconds. WIT alias `posix-time` is `s64`.
+posix-time = int
+
+; FC-0003 §nonce. Optional replay-mitigation nonce; when present, 8..64
+; bytes inclusive. Encoded as a CBOR byte string per FC-0014 (@wire:
+; bytes on `option<list<u8>>`).
+nonce = bstr .size (8..64)
+
+; FC-0003 §Cookie identity. Cookie ids (and component ids) are the
+; SHA-256 digest of a canonical CBOR encoding. Exactly 32 bytes on the
+; wire per FC-0014 (@wire: bytes).
+cookie-id     = bstr .size 32
+component-id  = bstr .size 32
+
+; ────────────────────────────────────────────────────────────────────────────
+; Principal (FC-0003 §Principals).
+;
+; A CBOR map `{"type": <case-name>, "value": <payload>}` per FC-0014
+; §variant. Case names are the verbatim WIT identifiers: "did-web",
+; "did-key", "spiffe", "opaque" (kebab-case retained; no `:` in the
+; kebab form). The same shape is reused as `fc-signer-principal` in
+; the COSE protected header per FC-0006 §Signer identification.
+; ────────────────────────────────────────────────────────────────────────────
+
+principal = { "type": principal-kind, "value": tstr }
+
+principal-kind = "did-web"     ; FC-0003 §Principals: did:web identifier
+               / "did-key"     ; FC-0003 §Principals: did:key identifier
+               / "spiffe"      ; FC-0003 §Principals: SPIFFE ID
+               / "opaque"      ; FC-0003 §Principals: runtime-specific fallback
+
+; ────────────────────────────────────────────────────────────────────────────
+; Component declarations (FC-0003 §components, §component-source, FC-0004
+; §Roles).
+;
+; Field-level constraints:
+;   name — 1..64 UTF-8 bytes, unique within the manifest
+;   id   — 32-byte SHA-256 digest (byte string per @wire: bytes)
+;
+; The optional list-typed fields (`imports`, `provides`, `consumes`,
+; `config`) are omitted from the on-wire map when empty / none, per
+; FC-0014 §option.
+; ────────────────────────────────────────────────────────────────────────────
+
+component-decl = {
+    "id":       component-id,
+    "name":     component-name,
+    "role":     component-role,
+    "source":   component-source,
+    ? "imports":  [ * tstr ],
+    ? "provides": [ * tstr ],
+    ? "consumes": [ * tstr ],
+    ? "config":   { * tstr => config-value },
+}
+
+component-name = tstr .size (1..64)
+
+; FC-0003 §components; FC-0014 §enum encoding — a text string of the
+; case name.
+component-role = "verify"      ; fortunecookie:core/verify
+               / "produce"     ; fortunecookie:core/produce
+               / "authorize"   ; fortunecookie:authorization/authorizer
+               / "explain"     ; fortunecookie:core/explain
+               / "delegate"    ; fortunecookie:core/delegate
+
+; FC-0003 §component-source. FC-0014 §variant: `embedded` is a unit case
+; and encodes as `{"type": "embedded"}`; the reference cases carry an
+; opaque string payload.
+component-source =
+      { "type": "embedded" }
+    / { "type": "oci",   "value": tstr }
+    / { "type": "https", "value": tstr }
+    / { "type": "cas",   "value": tstr }
+
+; ────────────────────────────────────────────────────────────────────────────
+; Execution graph (FC-0003 §graph, §attribute-import).
+;
+; Optional. When absent the runtime constructs an implicit graph from
+; each component's `provides` / `consumes` fields (FC-0005). Every
+; sub-field is optional per FC-0014 §option.
+; ────────────────────────────────────────────────────────────────────────────
+
+execution-graph = {
+    ? "edges":   [ * graph-edge ],
+    ? "verify":  [ * tstr ],
+    ? "imports": [ * attribute-import ],
+}
+
+; FC-0003 §graph. Two endpoint names, both must appear in
+; `manifest.components[].name`. The WIT `%from` field encodes on the
+; wire as the literal string "from" per FC-0014 §record (the `%` is
+; the WIT lexer escape for the reserved word `from`).
+graph-edge = {
+    "from": tstr,
+    "to":   tstr,
+}
+
+; FC-0003 §attribute-import. Valid iff the enclosing manifest carries a
+; `delegation` record. The optional `as` field is a local rename; when
+; absent the imported attribute defaults to
+; `<hex(from)[..12]>::<key>` in the delegate's namespace.
+attribute-import = {
+    "from": cookie-id,
+    "key":  tstr,
+    ? "as": tstr,
+}
+
+; ────────────────────────────────────────────────────────────────────────────
+; Delegation record (FC-0003 §delegation, FC-0007).
+;
+; Present iff this cookie is a delegate of another cookie. Semantics
+; (union with parent, effective constraints, etc.) live in FC-0007.
+; ────────────────────────────────────────────────────────────────────────────
+
+delegation-record = {
+    "parent":  cookie-id,                     ; SHA-256 of parent manifest
+    ? "via":   [ * cookie-id ],               ; ancestry chain, root-first
+    ? "depth": uint,                          ; length incl. this cookie
+}
+
+; ────────────────────────────────────────────────────────────────────────────
+; Metadata and component config values (FC-0003 §metadata, §config).
+;
+; `metadata` and `component-decl.config` are open-keyed maps (see
+; package.wit §Open-keyed maps): the WIT `list<metadata-entry>` is
+; wire-encoded as a CBOR map keyed by `metadata-entry.key`. Values are
+; the `metadata-value` variant.
+;
+; `metadata-value` deliberately has NO float case (FC-0002 prohibits
+; floats in the signed payload). Nested maps are projected as canonical
+; CBOR bytes carried inside the `map` case (WIT value types cannot
+; recurse); consumers unwrap the payload and re-decode as another
+; `list<metadata-entry>`.
+;
+; `config-value` is structurally identical to `metadata-value` and is
+; declared as a separate rule so the two universes can diverge in a
+; future FC-0003 revision without a source rename.
+; ────────────────────────────────────────────────────────────────────────────
+
+metadata-key = tstr                           ; open-keyed map key
+
+metadata-value =
+      { "type": "boolean",     "value": bool }
+    / { "type": "integer",     "value": int }         ; s64 range
+    / { "type": "string",      "value": tstr }
+    / { "type": "bytes",       "value": bstr }        ; @wire: bytes
+    / { "type": "list-string", "value": [ * tstr ] }
+    / { "type": "map",         "value": bstr }        ; canonical CBOR bytes of
+                                                      ; { * metadata-key => metadata-value }
+
+; FC-0003 §config. Same shape as `metadata-value` per FC-0003 prose.
+config-value = metadata-value
+
+; ────────────────────────────────────────────────────────────────────────────
+; Delegation-constraints wire shape (FC-0009 §Storage, §Layer semantics).
+;
+; Attached to the top-level manifest as the optional
+; "delegation-constraints" field. A canonical CBOR map keyed by the
+; canonical interface-id text string:
+;
+;   interface-id = "<namespace>:<package>/<interface>@<version>"
+;
+; Every value is a definite-length array of `constraint` entries; each
+; constraint is a three-element definite-length array
+; `[kind, key, value]`, where `kind` is the kebab-case case name from
+; FC-0011's constraint vocabulary. FC-0011 defines the per-kind
+; narrowing predicate; the wire schema is variant-agnostic.
+; ────────────────────────────────────────────────────────────────────────────
+
+; FC-0009 §Interface identity. Canonical WIT reference, one text string.
+interface-id = tstr
+
+; FC-0009 §Constraints; FC-0011 §Constraint vocabulary. Three-element
+; array [kind, key, value]. The kind determines the value type:
+;
+;   "string-value"       key: tstr, value: tstr
+;   "bytes-value"        key: tstr, value: bstr
+;   "integer-value"      key: tstr, value: int          (i64 range)
+;   "boolean-value"      key: tstr, value: bool
+;   "list-string-value"  key: tstr, value: [ * tstr ]
+constraint =
+      [ "string-value",       tstr, tstr ]
+    / [ "bytes-value",        tstr, bstr ]
+    / [ "integer-value",      tstr, int ]
+    / [ "boolean-value",      tstr, bool ]
+    / [ "list-string-value",  tstr, [ * tstr ] ]
+
+; ────────────────────────────────────────────────────────────────────────────
+; End of file.
+; ────────────────────────────────────────────────────────────────────────────

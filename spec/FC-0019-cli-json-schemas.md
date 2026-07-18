@@ -570,9 +570,13 @@ runtime CLI surface.
   Schema mirrors of the root and delegation schemas ship under
   `spec/FC-0019/schemas/` (see § References). The prose here remains
   the authoritative source; the schema files must match it and are
-  updated if they diverge. A CDDL artefact is still open — deferred to
-  a wave that lands a canonical CBOR mirror alongside the CBOR wire
-  format defined in FC-0002.
+  updated if they diverge. The companion CDDL artefact for the CBOR
+  wire side is also resolved: `spec/FC-0002/schemas/fortunecookie-
+  wire.cddl` formalises the FC-0002/FC-0003/FC-0006/FC-0009/FC-0014
+  wire types (see [FC-0002 §Machine-readable wire schema](./FC-0002-artifact-format.md#machine-readable-wire-schema)).
+  Third-party tools that produce or validate `.fc` envelopes without
+  reading Rust source can now pin to that file rather than mirroring
+  the RFC prose by hand.
 - **Signer-key envelope.** Some operators would prefer a single
   self-contained JSON blob that carries both the manifest and a
   reference to the signing key (e.g. a KMS URI). Deferred: it would

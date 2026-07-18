@@ -333,11 +333,20 @@ fn run_step(step: &Step<'_>) -> StepOutcome {
         .with_now(NOW);
 
     let execute = match executor.execute(&verification) {
-        Ok(result) => ExecuteOutcome::Ok {
-            decision: result.decision,
-            grants: result.grants.len(),
-            attributes: result.attributes.entries.len(),
-        },
+        Ok(result) => {
+            // `RuntimeResult.attributes` is `#[deprecated]` as of wave
+            // 15 (FC-0018 § Aggregation semantics); the read is
+            // preserved as backward-compatible observability output
+            // and the allow is scoped to the one binding so any *new*
+            // read still warns.
+            #[allow(deprecated)]
+            let attributes_count = result.attributes.entries.len();
+            ExecuteOutcome::Ok {
+                decision: result.decision,
+                grants: result.grants.len(),
+                attributes: attributes_count,
+            }
+        }
         Err(err) => ExecuteOutcome::Err {
             variant: variant_name(&err),
             display: err.to_string(),
