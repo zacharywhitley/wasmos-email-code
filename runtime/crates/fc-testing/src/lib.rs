@@ -2022,7 +2022,7 @@ world minimal { export run: func() -> u32; }
         // the signature.
         let wat = r#"
 (module
-  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+  (import "fortunecookie:types/context@0.1.0" "[resource-drop]ctx"
     (func $drop-ctx (param i32)))
   (memory (export "memory") 1)
   (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
@@ -2047,7 +2047,13 @@ world minimal { export run: func() -> u32; }
     call $drop-ctx
     i32.const 0)
   (func (export "cabi_post_fortunecookie:core/delegate@0.1.0#delegate") (param i32))
-  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize") (result i32)
+  ;; FC-0009 wave-10 widening — authorize now takes `borrow<ctx>` in
+  ;; the same shape the other role exports do; drop the borrowed
+  ;; handle before returning to satisfy the canonical-ABI ownership
+  ;; rule for `borrow<T>`.
+  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize") (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
     i32.const 0)
   (func (export "cabi_post_fortunecookie:authorization/authorizer@0.1.0#authorize") (param i32))
 )

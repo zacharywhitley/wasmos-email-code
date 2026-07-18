@@ -18,9 +18,10 @@
 //! * [`fc conform`](Command::Conform) — emit the machine-readable
 //!   conformance statement (FC-0012 §Conformance statement).
 //! * [`fc issue`](Command::Issue) — assemble a `.fc` envelope from a
-//!   JSON manifest description and an Ed25519 signing seed. This is
-//!   the minimum-viable producer path — future waves will add other
-//!   signer algorithms and richer manifest-shape coverage.
+//!   JSON manifest description plus a signing key. Ed25519 (the
+//!   FC-0006 default) is selected out of the box; the same subcommand
+//!   also accepts `--algorithm es256`, `es384`, or `ps256` for the
+//!   other FC-0006 registered algorithms.
 //!
 //! Everything is exposed as a library so integration tests can drive
 //! the CLI in-process. The `fc` binary is a two-line wrapper around
@@ -226,28 +227,48 @@ pub struct VerifyArgs {
 
 /// Arguments for `fc issue`.
 ///
-/// The subcommand is a minimum-viable producer path: read a JSON
-/// manifest description from `--manifest`, load an Ed25519 signing
-/// seed from `--signer` (either 64 hex chars on the command line or a
-/// file path containing hex or 32 raw bytes), assemble the FC-0002
-/// envelope through [`fc_issuer::issue`], and write the bytes to
-/// `--output`.
+/// The subcommand is the reference producer path: read a JSON
+/// manifest description from `--manifest`, load a signing key from
+/// `--signer` (either hex on the command line or a file path pointing
+/// at hex text or raw bytes), assemble the FC-0002 envelope through
+/// [`fc_issuer::issue`], and write the bytes to `--output`.
 ///
-/// `--issued-at` overrides the manifest's `issued` field with a
-/// specific POSIX time. When omitted, the current wall-clock time is
-/// used only if the JSON manifest itself omits `issued`; a JSON
-/// value takes precedence over "now" but not over an explicit
-/// `--issued-at`.
+/// `--algorithm` picks the FC-0006 registered algorithm to sign with;
+/// the encoding accepted for `--signer` depends on the algorithm (see
+/// [`SignerAlgorithm`]). `--issued-at` overrides the manifest's
+/// `issued` field with a specific POSIX time. When omitted, the
+/// current wall-clock time is used only if the JSON manifest itself
+/// omits `issued`; a JSON value takes precedence over "now" but not
+/// over an explicit `--issued-at`.
 #[derive(Debug, Parser)]
 pub struct IssueArgs {
     /// Path to a JSON manifest description. Schema is documented in
     /// FC-0012 §`fc issue`.
     #[arg(long, value_name = "PATH")]
     pub manifest: PathBuf,
-    /// Ed25519 signing seed: either a 64-hex-char literal (32 bytes)
-    /// or a path to a file containing the seed. Files may be either
-    /// hex text or the raw 32-byte binary seed.
-    #[arg(long, value_name = "SEED_OR_PATH")]
+    /// COSE algorithm to sign with. Case-insensitive. See
+    /// [`SignerAlgorithm`] for the accepted values and the encoding
+    /// each one expects for `--signer`.
+    #[arg(
+        long,
+        value_name = "ALG",
+        value_enum,
+        default_value_t = SignerAlgorithm::Eddsa,
+        ignore_case = true,
+    )]
+    pub algorithm: SignerAlgorithm,
+    /// Signing key material. The interpretation is algorithm-specific:
+    ///
+    /// * `eddsa` — a 32-byte Ed25519 seed as 64 hex chars inline or as
+    ///   a file (hex text or 32 raw bytes).
+    /// * `es256` — a PKCS#8 DER-encoded P-256 private key (hex inline
+    ///   or in a file) or a 32-byte raw scalar (hex inline or in a
+    ///   file).
+    /// * `es384` — a PKCS#8 DER-encoded P-384 private key or a 48-byte
+    ///   raw scalar, either form as above.
+    /// * `ps256` — a PKCS#8 DER-encoded RSA private key of at least
+    ///   3072 bits (FC-0006 §Registered algorithms).
+    #[arg(long, value_name = "KEY_OR_PATH")]
     pub signer: String,
     /// Path to write the resulting `.fc` envelope bytes.
     #[arg(long, value_name = "PATH")]
@@ -256,6 +277,57 @@ pub struct IssueArgs {
     /// field. Overrides any `issued` value present in the JSON.
     #[arg(long = "issued-at", value_name = "UNIX_TS")]
     pub issued_at: Option<i64>,
+}
+
+/// FC-0006 registered algorithm chosen by `--algorithm`.
+///
+/// The FC-0006 registered set at revision 0.1 is exactly these four
+/// entries. The `clap` parse is case-insensitive; the canonical form
+/// on the wire (and in help text) is lowercase for consistency with
+/// how the CLI writes other enum-shaped flags. `--algorithm` defaults
+/// to [`SignerAlgorithm::Eddsa`] to preserve the pre-existing
+/// `fc issue` behaviour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SignerAlgorithm {
+    /// EdDSA (Ed25519). COSE alg id `-8`. The FC-0012 default.
+    #[value(name = "eddsa", alias = "ed25519")]
+    Eddsa,
+    /// ES256 — ECDSA on P-256 with SHA-256. COSE alg id `-7`.
+    #[value(name = "es256")]
+    Es256,
+    /// ES384 — ECDSA on P-384 with SHA-384. COSE alg id `-35`.
+    #[value(name = "es384")]
+    Es384,
+    /// PS256 — RSA-PSS with SHA-256. COSE alg id `-37`. Modulus width
+    /// MUST be at least 3072 bits per FC-0006.
+    #[value(name = "ps256")]
+    Ps256,
+}
+
+impl SignerAlgorithm {
+    /// Lower-case canonical name suitable for stderr diagnostics and
+    /// the enumerated list [`issue::run`] emits when a caller supplies
+    /// an unknown value. Kept as a method rather than a `Display` impl
+    /// so callers can format around it without pulling in `Display`.
+    pub fn canonical_name(self) -> &'static str {
+        match self {
+            SignerAlgorithm::Eddsa => "eddsa",
+            SignerAlgorithm::Es256 => "es256",
+            SignerAlgorithm::Es384 => "es384",
+            SignerAlgorithm::Ps256 => "ps256",
+        }
+    }
+
+    /// The exhaustive list of accepted `--algorithm` values, in the
+    /// canonical order the CLI's help text prints them. Consumed by
+    /// [`issue::run`]'s error message when a caller passes an unknown
+    /// value.
+    pub const ALL: &'static [SignerAlgorithm] = &[
+        SignerAlgorithm::Eddsa,
+        SignerAlgorithm::Es256,
+        SignerAlgorithm::Es384,
+        SignerAlgorithm::Ps256,
+    ];
 }
 
 /// Arguments for `fc inspect`.

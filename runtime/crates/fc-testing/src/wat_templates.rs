@@ -882,7 +882,7 @@ pub(crate) fn verify_allow_wat() -> String {
     format!(
         r#"
 (module
-  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+  (import "fortunecookie:types/context@0.1.0" "[resource-drop]ctx"
     (func $drop-ctx (param i32)))
   (memory (export "memory") 1)
   (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)

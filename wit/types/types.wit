@@ -20,6 +20,13 @@ interface types {
     /// SHA-256 digest identifying a component or a cookie. 32 raw bytes.
     type component-id = list<u8>;
 
+    /// UTF-8 label attached to a component instance. Sits in this shared
+    /// package (rather than only in `fortunecookie:core/types`) so the
+    /// sibling `context` interface — which returns a `name` from
+    /// `ctx.self-name()` — can live in this package and be re-exported
+    /// from `fortunecookie:core/context` without cross-package cycles.
+    type name = string;
+
     /// Wall-clock time in unix seconds. Sourced only through the `clock`
     /// capability (fortunecookie:capabilities/clock).
     type posix-time = s64;

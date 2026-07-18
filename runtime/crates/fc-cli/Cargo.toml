@@ -38,6 +38,15 @@ serde_json.workspace = true
 thiserror.workspace  = true
 clap = { version = "4", features = ["derive"] }
 hex.workspace = true
+# Elliptic-curve and RSA crates are pulled in here so `fc issue --algorithm`
+# can decode PKCS#8 DER private keys (via `p256::SecretKey::from_pkcs8_der`,
+# `p384::SecretKey::from_pkcs8_der`, and `rsa::RsaPrivateKey::from_pkcs8_der`)
+# before handing the material to fc-signer-software's per-algorithm signer
+# constructors. Feature parity with fc-signature keeps the workspace lock
+# dedup-friendly: same version pins, same disabled defaults.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+rsa  = { version = "0.9", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 assert_cmd = "2"
@@ -48,3 +57,8 @@ hex.workspace  = true
 coset.workspace = true
 ciborium.workspace = true
 tempfile.workspace = true
+# PS256 tests embed a compiled-in PKCS#8 DER fixture rather than
+# regenerating one from a seeded RNG at test time — a fresh RSA-3072
+# keygen takes ~2 min in debug mode, badly stalling `cargo test`.
+# ES256 / ES384 fixtures are cheap to build in-process from the raw
+# scalar so they stay inline in the test.

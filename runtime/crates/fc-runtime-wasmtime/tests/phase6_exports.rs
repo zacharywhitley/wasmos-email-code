@@ -179,6 +179,16 @@ world delegate-guest {
 world authorize-guest {
     import types;
     import context;
+    // Guests need ctx methods and the ctx resource-drop reachable from
+    // an IMPORTED interface — wit-component rejects a guest that
+    // imports directly from the world's exported interface. The
+    // sibling `authorize-ctx` interface below carries a structural ctx
+    // redeclaration so the world can import it and the guest can
+    // resolve `[method]ctx.*` / `[resource-drop]ctx` without closing
+    // the fortunecookie:core → fortunecookie:authorization package
+    // cycle that a `use fortunecookie:core/context.{ctx}` in
+    // authorizer would trigger.
+    import fortunecookie:authorization/authorize-ctx@0.1.0;
     export fortunecookie:authorization/authorizer@0.1.0;
 }
 
@@ -188,6 +198,44 @@ world no-role-guest {
 }
 
 package fortunecookie:authorization@0.1.0 {
+    // Sibling interface that redeclares the FC-0004 ctx resource
+    // structurally so the exported `authorizer` interface can take
+    // `borrow<ctx>` without either
+    //   * pulling `use fortunecookie:core/context.{ctx}` — which
+    //     closes the `fortunecookie:core → fortunecookie:authorization
+    //     → fortunecookie:core` package cycle wit-parser rejects, or
+    //   * declaring the resource inline inside `authorizer` — which
+    //     wit-component rejects at guest-embed time because the guest
+    //     would then be importing from the world's exported interface.
+    // The resource shape mirrors `wit/types/context.wit`; the runtime
+    // linker aliases the same host-side [`Ctx`] under this instance
+    // path (see `register_ctx_alias`).
+    interface authorize-ctx {
+        type name = string;
+        type attribute-key = string;
+        type component-id = list<u8>;
+        type posix-time = s64;
+        variant attribute-value {
+            boolean(bool),
+            integer(s64),
+            %string(string),
+            bytes(list<u8>),
+            list-string(list<string>),
+        }
+        record attribute { key: attribute-key, value: attribute-value }
+        record attributes { entries: list<attribute> }
+        enum severity { info, warning, error }
+        resource ctx {
+            self-name: func() -> name;
+            cookie-id: func() -> component-id;
+            now: func() -> posix-time;
+            get: func(key: attribute-key) -> option<attribute-value>;
+            all: func() -> attributes;
+            config: func(key: string) -> option<attribute-value>;
+            log: func(severity: severity, message: string);
+        }
+    }
+
     interface authorizer {
         // Structurally-identical inlined copies of the FC-0004
         // vocabulary — matches the ABI shape of
@@ -197,6 +245,7 @@ package fortunecookie:authorization@0.1.0 {
         // package (which world-exports `authorizer`) and the
         // `fortunecookie:authorization` package (which the export
         // resolves against).
+        use authorize-ctx.{ctx, component-id};
         type posix-time = s64;
         enum severity { info, warning, error }
         record explanation-detail {
@@ -222,6 +271,7 @@ package fortunecookie:authorization@0.1.0 {
             list-string-value(tuple<string, list<string>>),
         }
         record requested-grant {
+            component-id: component-id,
             %interface:  interface-id,
             %resource:   option<string>,
             operations:  list<string>,
@@ -232,7 +282,7 @@ package fortunecookie:authorization@0.1.0 {
             ok(list<requested-grant>),
             deny(explanation),
         }
-        authorize: func() -> authorize-result;
+        authorize: func(c: borrow<ctx>) -> authorize-result;
     }
 }
 "#;
@@ -482,15 +532,25 @@ fn delegate_guest_err() -> Vec<u8> {
 /// An authorize guest that returns `ok([])`. Round-trips the empty
 /// list through the executor pipeline. Used to prove the pipeline runs
 /// even when the guest emits no grants.
+///
+/// The wave-10 widening added `borrow<ctx>` to the authorize signature,
+/// and the EMBED_WIT redeclares the ctx resource locally inside the
+/// authorizer interface — the ctx methods and resource-drop the guest
+/// imports come from the `fortunecookie:authorization/authorizer@0.1.0`
+/// instance path, aliased under the same host [`Ctx`] type by the
+/// runtime linker.
 fn authorize_guest_ok_empty() -> Vec<u8> {
     let core_wat = r#"
 (module
-  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+  (import "fortunecookie:authorization/authorize-ctx@0.1.0" "[resource-drop]ctx"
     (func $drop-ctx (param i32)))
   (memory (export "memory") 1)
   (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
     i32.const 800)
-  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize") (result i32)
+  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize")
+    (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
     ;; disc = 0 (ok)
     (i32.store8 (i32.const 64) (i32.const 0))
     ;; list.ptr = 0, list.len = 0 (leave zero)
@@ -505,50 +565,114 @@ fn authorize_guest_ok_empty() -> Vec<u8> {
 /// An authorize guest that returns `ok([one requested-grant])`. The
 /// grant carries a distinctive interface-id
 /// (`fc-test:sample/one@0.1.0`) written into linear memory at fixed
-/// offsets so the test can assert the runtime lifted it verbatim.
+/// offsets so the test can assert the runtime lifted it verbatim, plus
+/// a canonical FC-0002 32-byte component-id (all `0xa5`).
 ///
-/// All other fields (`resource`, `operations`, `constraints`,
-/// `expires-at`) stay at their empty defaults — the record fits at
-/// offset 128 (align 8) and the interior fields land at:
+/// The wave-10 widening added `component-id` as the first field of
+/// `requested-grant` — every offset inside the record shifts by 8
+/// bytes because `component-id` (a `list<u8>` header) is 8 bytes at
+/// align 4. All other fields (`resource`, `operations`, `constraints`,
+/// `expires-at`) stay at their empty defaults; the record fits at
+/// offset 128 (align 8) and its interior lands at:
 ///
-///   [128..160)  interface-id — 4 string headers (32 bytes)
-///   [160..172)  resource: option<string> — disc + padding + 8 unused
-///   [172..180)  operations: list<string> — (ptr=0, len=0)
-///   [180..188)  constraints: list<constraint> — (ptr=0, len=0)
-///   [192..208)  expires-at: option<posix-time> — disc + padding + s64
+///   [128..136)  component-id: list<u8> — (ptr=800, len=32)
+///   [136..168)  interface-id — 4 string headers (32 bytes)
+///   [168..180)  resource: option<string> — disc + padding + 8 unused
+///   [180..188)  operations: list<string> — (ptr=0, len=0)
+///   [188..196)  constraints: list<constraint> — (ptr=0, len=0)
+///   [200..216)  expires-at: option<posix-time> — disc + padding + s64
 ///
-/// (Offsets 188..192 are the pad to align 8 for the option<s64>.)
+/// (Offsets 196..200 are the pad to align 8 for the option<s64>.)
+///
+/// The 32-byte component-id buffer sits at offset 800; the WAT writes
+/// all 32 bytes explicitly so the runtime's length guard sees exactly
+/// COMPONENT_ID_LEN — a shorter or longer buffer is exercised by
+/// [`authorize_guest_bad_component_id`] below.
+///
+/// The authorize signature now takes `borrow<ctx>` — the guest drops
+/// the incoming handle before returning; the grant does not read from
+/// the ctx.
+pub(crate) const AUTHORIZE_GUEST_COMPONENT_BYTE: u8 = 0xa5;
+
 fn authorize_guest_ok_one_grant() -> Vec<u8> {
     let namespace = "fc-test";
     let pkg = "sample";
     let iface = "one";
     let version = "0.1.0";
+    let byte = AUTHORIZE_GUEST_COMPONENT_BYTE;
     let core_wat = format!(
         r#"
 (module
-  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+  (import "fortunecookie:authorization/authorize-ctx@0.1.0" "[resource-drop]ctx"
     (func $drop-ctx (param i32)))
   (memory (export "memory") 1)
   ;; String pool at 400. Each string is written back-to-back; offsets
   ;; are computed at build time and hard-coded into the interface-id
-  ;; header at offset 128.
+  ;; header at offset 136 (post-widening shift).
   (data (i32.const 400) "{namespace}{pkg}{iface}{version}")
   (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
-    i32.const 800)
-  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize") (result i32)
-    ;; ---- Build interface-id at offset 128 (align 4, size 32) ----
+    i32.const 900)
+  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize")
+    (param i32) (result i32)
+    ;; Drop the borrowed ctx handle — this guest does not read from it.
+    local.get 0
+    call $drop-ctx
+
+    ;; ---- Component-id buffer at offset 800 (32 bytes of `byte`) ----
+    ;; The runtime enforces the FC-0002 canonical 32-byte length via
+    ;; component_id_from_wit at authorize.component-id; a
+    ;; wrong-length buffer trips ComponentIdMismatch (see the shorter/
+    ;; longer variants in `authorize_guest_bad_component_id`).
+    (i32.store8 (i32.const 800) (i32.const {byte}))
+    (i32.store8 (i32.const 801) (i32.const {byte}))
+    (i32.store8 (i32.const 802) (i32.const {byte}))
+    (i32.store8 (i32.const 803) (i32.const {byte}))
+    (i32.store8 (i32.const 804) (i32.const {byte}))
+    (i32.store8 (i32.const 805) (i32.const {byte}))
+    (i32.store8 (i32.const 806) (i32.const {byte}))
+    (i32.store8 (i32.const 807) (i32.const {byte}))
+    (i32.store8 (i32.const 808) (i32.const {byte}))
+    (i32.store8 (i32.const 809) (i32.const {byte}))
+    (i32.store8 (i32.const 810) (i32.const {byte}))
+    (i32.store8 (i32.const 811) (i32.const {byte}))
+    (i32.store8 (i32.const 812) (i32.const {byte}))
+    (i32.store8 (i32.const 813) (i32.const {byte}))
+    (i32.store8 (i32.const 814) (i32.const {byte}))
+    (i32.store8 (i32.const 815) (i32.const {byte}))
+    (i32.store8 (i32.const 816) (i32.const {byte}))
+    (i32.store8 (i32.const 817) (i32.const {byte}))
+    (i32.store8 (i32.const 818) (i32.const {byte}))
+    (i32.store8 (i32.const 819) (i32.const {byte}))
+    (i32.store8 (i32.const 820) (i32.const {byte}))
+    (i32.store8 (i32.const 821) (i32.const {byte}))
+    (i32.store8 (i32.const 822) (i32.const {byte}))
+    (i32.store8 (i32.const 823) (i32.const {byte}))
+    (i32.store8 (i32.const 824) (i32.const {byte}))
+    (i32.store8 (i32.const 825) (i32.const {byte}))
+    (i32.store8 (i32.const 826) (i32.const {byte}))
+    (i32.store8 (i32.const 827) (i32.const {byte}))
+    (i32.store8 (i32.const 828) (i32.const {byte}))
+    (i32.store8 (i32.const 829) (i32.const {byte}))
+    (i32.store8 (i32.const 830) (i32.const {byte}))
+    (i32.store8 (i32.const 831) (i32.const {byte}))
+
+    ;; ---- Grant record at offset 128 (align 8, size 216-128 = 88) ----
+    ;; component-id: (ptr = 800, len = 32)
+    (i32.store (i32.const 128) (i32.const 800))
+    (i32.store (i32.const 132) (i32.const 32))
+    ;; interface-id at [136..168) — 4 string headers (32 bytes)
     ;; namespace.ptr = 400, namespace.len = {ns_len}
-    (i32.store (i32.const 128) (i32.const 400))
-    (i32.store (i32.const 132) (i32.const {ns_len}))
-    ;; package.ptr = 400 + ns_len, package.len = {pkg_len}
-    (i32.store (i32.const 136) (i32.const {pkg_off}))
-    (i32.store (i32.const 140) (i32.const {pkg_len}))
+    (i32.store (i32.const 136) (i32.const 400))
+    (i32.store (i32.const 140) (i32.const {ns_len}))
+    ;; package.ptr, package.len
+    (i32.store (i32.const 144) (i32.const {pkg_off}))
+    (i32.store (i32.const 148) (i32.const {pkg_len}))
     ;; interface.ptr, interface.len
-    (i32.store (i32.const 144) (i32.const {iface_off}))
-    (i32.store (i32.const 148) (i32.const {iface_len}))
+    (i32.store (i32.const 152) (i32.const {iface_off}))
+    (i32.store (i32.const 156) (i32.const {iface_len}))
     ;; version.ptr, version.len
-    (i32.store (i32.const 152) (i32.const {ver_off}))
-    (i32.store (i32.const 156) (i32.const {ver_len}))
+    (i32.store (i32.const 160) (i32.const {ver_off}))
+    (i32.store (i32.const 164) (i32.const {ver_len}))
     ;; All other RequestedGrant fields left zero-initialised — that
     ;; encodes empty resource/None, empty operations, empty
     ;; constraints, and expires-at = None.
@@ -576,6 +700,7 @@ fn authorize_guest_ok_one_grant() -> Vec<u8> {
         pkg_off = 400 + namespace.len(),
         iface_off = 400 + namespace.len() + pkg.len(),
         ver_off = 400 + namespace.len() + pkg.len() + iface.len(),
+        byte = byte,
     );
     wrap_under_world(&core_wat, "authorize-guest")
 }
@@ -593,19 +718,153 @@ fn authorize_guest_deny() -> Vec<u8> {
     let core_wat = format!(
         r#"
 (module
-  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+  (import "fortunecookie:authorization/authorize-ctx@0.1.0" "[resource-drop]ctx"
     (func $drop-ctx (param i32)))
   (memory (export "memory") 1)
   (data (i32.const 400) "{summary}")
   (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
     i32.const 800)
-  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize") (result i32)
+  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize")
+    (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
     ;; disc = 1 (deny)
     (i32.store8 (i32.const 64) (i32.const 1))
     ;; summary.ptr = 400, summary.len
     (i32.store (i32.const 68) (i32.const 400))
     (i32.store (i32.const 72) (i32.const {summary_len}))
     ;; details.ptr = 0, details.len = 0 (leave zero)
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:authorization/authorizer@0.1.0#authorize")
+    (param i32))
+)
+"#
+    );
+    wrap_under_world(&core_wat, "authorize-guest")
+}
+
+/// An authorize guest that calls `ctx.cookie-id()` and uses the
+/// returned bytes as the grant's `component-id`. Exercises the
+/// wave-10 widening end-to-end: `authorize` reads from the ctx it was
+/// handed, and the requested-grant's `component-id` field survives
+/// the round-trip through the WIT boundary verbatim.
+///
+/// The runtime's [`WasmtimeExecutor::execute_authorize`] (envelope-level
+/// API) builds a minimal ctx whose `cookie-id` defaults to 32 zero
+/// bytes — so the round-trip asserts against `[0u8; 32]`.
+fn authorize_guest_reads_cookie_id() -> Vec<u8> {
+    let namespace = "fc-test";
+    let pkg = "sample";
+    let iface = "two";
+    let version = "0.1.0";
+    let core_wat = format!(
+        r#"
+(module
+  (import "fortunecookie:authorization/authorize-ctx@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (import "fortunecookie:authorization/authorize-ctx@0.1.0" "[method]ctx.cookie-id"
+    (func $cookie-id (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 400) "{namespace}{pkg}{iface}{version}")
+  ;; cabi_realloc is called by the host once — to allocate space for
+  ;; the 32-byte cookie-id bytes it materialises into guest memory.
+  ;; Pin that allocation at offset 900 so the (ptr, len) header the
+  ;; host writes at offset 0 is deterministic across runs.
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 900)
+  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize")
+    (param i32) (result i32)
+    ;; Ask the ctx for the caller's cookie-id — writes (ptr, len)
+    ;; at offset 0. Wasmtime's canonical-ABI marshalling allocates
+    ;; the bytes via cabi_realloc (pinned at 900) and copies them in.
+    local.get 0
+    i32.const 0
+    call $cookie-id
+    ;; Drop the borrowed ctx now that we've read from it.
+    local.get 0
+    call $drop-ctx
+
+    ;; ---- Grant record at offset 128 (align 8) ----
+    ;; component-id: reuse the (ptr, len) header the ctx.cookie-id
+    ;; call landed at offset 0. Zero-copy alias into the same buffer.
+    (i32.store (i32.const 128) (i32.load (i32.const 0)))
+    (i32.store (i32.const 132) (i32.load (i32.const 4)))
+    ;; interface-id at [136..168): four string headers.
+    (i32.store (i32.const 136) (i32.const 400))
+    (i32.store (i32.const 140) (i32.const {ns_len}))
+    (i32.store (i32.const 144) (i32.const {pkg_off}))
+    (i32.store (i32.const 148) (i32.const {pkg_len}))
+    (i32.store (i32.const 152) (i32.const {iface_off}))
+    (i32.store (i32.const 156) (i32.const {iface_len}))
+    (i32.store (i32.const 160) (i32.const {ver_off}))
+    (i32.store (i32.const 164) (i32.const {ver_len}))
+    ;; resource / operations / constraints / expires-at all stay at
+    ;; their zero-initialised empty encodings.
+
+    ;; ---- AuthorizeResult return area at offset 64 ----
+    (i32.store8 (i32.const 64) (i32.const 0))
+    (i32.store (i32.const 68) (i32.const 128))
+    (i32.store (i32.const 72) (i32.const 1))
+
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:authorization/authorizer@0.1.0#authorize")
+    (param i32))
+)
+"#,
+        namespace = namespace,
+        pkg = pkg,
+        iface = iface,
+        version = version,
+        ns_len = namespace.len(),
+        pkg_len = pkg.len(),
+        iface_len = iface.len(),
+        ver_len = version.len(),
+        pkg_off = 400 + namespace.len(),
+        iface_off = 400 + namespace.len() + pkg.len(),
+        ver_off = 400 + namespace.len() + pkg.len() + iface.len(),
+    );
+    wrap_under_world(&core_wat, "authorize-guest")
+}
+
+/// An authorize guest that emits a grant whose `component-id` is
+/// `bytes_len` bytes long instead of the canonical FC-0002 32. The
+/// runtime's [`component_id_from_wit`] guard in
+/// `authorize.component-id` must trip
+/// [`WasmtimeExecutorError::ComponentIdMismatch`]. Mirrors the
+/// pattern the delegate export uses for `additional-components`.
+///
+/// The rest of the record is zero-initialised: with `component-id`
+/// length mismatched the runtime rejects during lift before the
+/// interface-id / operations / constraints values are read.
+fn authorize_guest_bad_component_id(bytes_len: usize) -> Vec<u8> {
+    let core_wat = format!(
+        r#"
+(module
+  (import "fortunecookie:authorization/authorize-ctx@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (memory (export "memory") 1)
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 900)
+  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize")
+    (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
+
+    ;; ---- Grant record at offset 128 ----
+    ;; component-id: (ptr = 800, len = {bytes_len}) — wrong length.
+    ;; The buffer at 800 is zero-initialised; its contents do not
+    ;; matter — the runtime rejects on length alone.
+    (i32.store (i32.const 128) (i32.const 800))
+    (i32.store (i32.const 132) (i32.const {bytes_len}))
+    ;; interface-id at [136..168) — four (ptr=0, len=0) string
+    ;; headers keep the lift consistent even though it never
+    ;; observes them.
+
+    ;; ---- AuthorizeResult return area at offset 64 ----
+    (i32.store8 (i32.const 64) (i32.const 0))
+    (i32.store (i32.const 68) (i32.const 128))
+    (i32.store (i32.const 72) (i32.const 1))
+
     i32.const 64)
   (func (export "cabi_post_fortunecookie:authorization/authorizer@0.1.0#authorize")
     (param i32))
@@ -1026,6 +1285,11 @@ fn execute_authorize_returns_guest_requested_grant() {
         InterfaceId::new("fc-test", "sample", "one", "0.1.0"),
         "the guest's interface-id must round-trip verbatim",
     );
+    assert_eq!(
+        grants[0].component,
+        [AUTHORIZE_GUEST_COMPONENT_BYTE; 32],
+        "the guest's canonical 32-byte component-id must round-trip verbatim",
+    );
     assert!(grants[0].resource.is_none());
     assert!(grants[0].operations.is_empty());
     assert!(grants[0].constraints.is_empty());
@@ -1193,6 +1457,83 @@ fn execute_full_verification_authorize_deny_is_advisory() {
     assert_eq!(out.explanations[0].summary, AUTHORIZE_DENY_SUMMARY);
 }
 
+// ---------------------------------------------------------------------------
+// Wave-10 widening — authorize takes `borrow<ctx>` and requested-grant
+// carries a `component-id`. The two tests below exercise the round trip:
+// a guest that reads the ctx and names the caller's cookie-id as the
+// grant's target component, and the length-guard cascade — the same
+// `component_id_from_wit(_, "authorize.component-id")` check the
+// delegate export runs on `additional-components`.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn execute_authorize_reads_ctx_and_round_trips_component_id() {
+    let bytes = authorize_guest_reads_cookie_id();
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor
+        .execute_authorize(&bytes)
+        .expect("execute_authorize");
+    let grants = out.expect("guest exports authorize -> Some(..)");
+    assert_eq!(grants.len(), 1, "guest emitted exactly one requested grant");
+    // The `execute_authorize` envelope-level API builds a minimal ctx
+    // whose cookie-id defaults to 32 zero bytes (see
+    // `prepare_pre_minimal`); the guest reads that value via
+    // `ctx.cookie-id()` and copies it into the grant's `component-id`
+    // field. The round-trip must land as an all-zero component id.
+    assert_eq!(
+        grants[0].component,
+        [0u8; 32],
+        "the guest emitted the ctx.cookie-id() bytes as the grant's component-id; \
+         they must round-trip through the WIT boundary verbatim",
+    );
+    assert_eq!(
+        grants[0].interface,
+        InterfaceId::new("fc-test", "sample", "two", "0.1.0"),
+    );
+}
+
+#[test]
+fn execute_authorize_rejects_short_component_id() {
+    let bytes = authorize_guest_bad_component_id(16);
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let err = executor
+        .execute_authorize(&bytes)
+        .expect_err("16-byte component id must trip the length guard");
+    match err {
+        WasmtimeExecutorError::ComponentIdMismatch {
+            expected,
+            actual,
+            role,
+        } => {
+            assert_eq!(expected, 32);
+            assert_eq!(actual, 16);
+            assert_eq!(role, "authorize.component-id");
+        }
+        other => panic!("expected ComponentIdMismatch, got {other:?}"),
+    }
+}
+
+#[test]
+fn execute_authorize_rejects_long_component_id() {
+    let bytes = authorize_guest_bad_component_id(40);
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let err = executor
+        .execute_authorize(&bytes)
+        .expect_err("40-byte component id must trip the length guard");
+    match err {
+        WasmtimeExecutorError::ComponentIdMismatch {
+            expected,
+            actual,
+            role,
+        } => {
+            assert_eq!(expected, 32);
+            assert_eq!(actual, 40);
+            assert_eq!(role, "authorize.component-id");
+        }
+        other => panic!("expected ComponentIdMismatch, got {other:?}"),
+    }
+}
+
 // ===========================================================================
 // Component-id length guard — FC-0002 pins the component-id at exactly
 // 32 bytes. Guests that hand back a shorter or longer id (via the
@@ -1200,8 +1541,9 @@ fn execute_full_verification_authorize_deny_is_advisory() {
 // `WasmtimeExecutorError::ComponentIdMismatch` instead of being
 // silently truncated / zero-padded.
 //
-// Exercised through the delegate role, which is the only role today
-// whose return shape carries `component-id`s (`additional-components`).
+// Exercised through both the delegate role
+// (`delegate.additional-components`) and the FC-0009 authorize role
+// (`authorize.component-id` — see the wave-10 pair above).
 // ===========================================================================
 
 /// A delegate guest that returns `ok(DelegationResult)` with a single

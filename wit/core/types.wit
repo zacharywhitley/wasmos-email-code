@@ -22,6 +22,7 @@ interface types {
     // through this interface without change.
     use fortunecookie:types/types@0.1.0.{
         component-id,
+        name,
         posix-time,
         severity,
         explanation-detail,
@@ -31,9 +32,6 @@ interface types {
         attribute,
         attributes,
     };
-
-    /// UTF-8 label attached to a component instance.
-    type name = string;
 
     /// Output of `verify`.
     variant decision {

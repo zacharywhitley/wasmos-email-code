@@ -26,16 +26,24 @@ interface authorizer {
     // `fortunecookie:core` imports the sibling `grants` interface in
     // this package, so `fortunecookie:core` cannot itself be a
     // dependency here.
-    use fortunecookie:types/types@0.1.0.{explanation, posix-time};
+    use fortunecookie:types/types@0.1.0.{component-id, explanation, posix-time};
+    use fortunecookie:types/context@0.1.0.{ctx};
     use grants.{interface-id, constraint};
 
     /// A grant description emitted by a component's `authorize` output.
     /// Names the desired interface, resource, operations, and
     /// constraints; provenance is populated by the runtime downstream.
     ///
+    /// `component-id` identifies WHICH component instance in the
+    /// executing manifest the grant applies to — an authorize guest
+    /// emitting a grant MUST name the component the grant authorises.
+    /// The runtime enforces the FC-0002 32-byte length invariant when
+    /// lifting this field.
+    ///
     /// FC-0014 encoding: `resource` and `expires-at` are omitted from
     /// the CBOR map when none.
     record requested-grant {
+        component-id: component-id,
         %interface:   interface-id,
         %resource:    option<string>,
         operations:  list<string>,
@@ -48,5 +56,5 @@ interface authorizer {
         deny(explanation),
     }
 
-    authorize: func() -> authorize-result;
+    authorize: func(c: borrow<ctx>) -> authorize-result;
 }

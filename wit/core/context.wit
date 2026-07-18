@@ -1,42 +1,20 @@
 package fortunecookie:core@0.1.0;
 
-/// Execution context provided by the runtime to every component
-/// invocation.
+/// Thin re-export shim for the shared `ctx` resource that now lives in
+/// `fortunecookie:types@0.1.0` (see `wit/types/context.wit`). The move
+/// broke what would otherwise be a package-level cycle: the FC-0004
+/// verifier world in `fortunecookie:core` world-exports
+/// `fortunecookie:authorization/authorizer@0.1.0`, and the authorizer
+/// interface now takes a `borrow<ctx>` — if `ctx` still lived here,
+/// authorization would need to reach into core to reach ctx, closing
+/// the cycle.
 ///
-/// Components receive a `borrow<ctx>` and MUST NOT retain the handle
-/// beyond the call.
+/// Every downstream `use context.{ctx}` inside `wit/core/` continues to
+/// select the same resource type because WIT re-exports preserve
+/// resource identity: this interface's `ctx` alias points at the same
+/// resource `fortunecookie:types/context` declares.
 ///
 /// Normative reference: FC-0004 § Context resource.
 interface context {
-    use types.{name, attribute-key, attribute-value, attributes, posix-time, component-id, severity};
-
-    resource ctx {
-        /// This component's declared name (from the manifest).
-        self-name: func() -> name;
-
-        /// SHA-256 of the manifest for the cookie under verification.
-        cookie-id: func() -> component-id;
-
-        /// Runtime clock at the start of verification. Fixed for the
-        /// lifetime of one verification so constraint components are
-        /// deterministic across a single evaluation.
-        now: func() -> posix-time;
-
-        /// Read an attribute produced by an earlier component. Returns
-        /// `none` if the attribute is not present. Attributes are
-        /// immutable within a single verification.
-        get: func(key: attribute-key) -> option<attribute-value>;
-
-        /// Snapshot the full attribute bag.
-        all: func() -> attributes;
-
-        /// Read a per-component config value (as declared in the
-        /// manifest `component-decl.config`).
-        config: func(key: string) -> option<attribute-value>;
-
-        /// Structured logging. Advisory; runtimes MAY discard, MAY
-        /// route to an audit pipeline. MUST NOT influence the
-        /// authorization decision.
-        log: func(severity: severity, message: string);
-    }
+    use fortunecookie:types/context@0.1.0.{ctx};
 }

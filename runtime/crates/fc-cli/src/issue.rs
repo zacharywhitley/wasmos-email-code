@@ -1,10 +1,42 @@
 //! Implementation of `fc issue`.
 //!
-//! `fc issue` is the minimum-viable producer path: it consumes a JSON
-//! manifest description, an Ed25519 signing seed (either inline hex or
-//! a filesystem path pointing to hex or raw bytes), assembles the
-//! FC-0002 envelope via [`fc_issuer::issue`], and writes the envelope
-//! bytes to a caller-chosen path.
+//! `fc issue` is the reference producer path: it consumes a JSON
+//! manifest description, a signing key chosen by `--algorithm`
+//! (Ed25519 by default; ES256, ES384, or PS256 also accepted),
+//! assembles the FC-0002 envelope via [`fc_issuer::issue`], and writes
+//! the envelope bytes to a caller-chosen path.
+//!
+//! ## Algorithms
+//!
+//! FC-0006 §Registered algorithms names the four COSE algorithms this
+//! subcommand accepts on `--algorithm`. Match is case-insensitive; the
+//! canonical form is lower-case.
+//!
+//! | `--algorithm` | Backend                                      | `--signer` accepts                             |
+//! |---------------|----------------------------------------------|------------------------------------------------|
+//! | `eddsa`       | [`fc_signer_software::Ed25519Signer`]        | 32-byte Ed25519 seed (RFC 8032 §5.1.5).        |
+//! | `es256`       | [`fc_signer_software::Es256Signer`]          | PKCS#8 DER P-256 private key, or 32-byte scalar. |
+//! | `es384`       | [`fc_signer_software::Es384Signer`]          | PKCS#8 DER P-384 private key, or 48-byte scalar. |
+//! | `ps256`       | [`fc_signer_software::RsaPssSigner`]         | PKCS#8 DER RSA private key ≥ 3072 bits.        |
+//!
+//! Every algorithm accepts its material in three shapes:
+//!
+//! 1. **Inline hex on the command line** — the `--signer` argument
+//!    is entirely composed of hex nibbles (even length) and does not
+//!    resolve to a file on disk. Decoded to bytes and then handed to
+//!    the per-algorithm parser.
+//! 2. **A path to a hex-encoded file** — the file's UTF-8 contents
+//!    are trimmed and decoded as hex.
+//! 3. **A path to a raw-bytes file** — the file's bytes are handed
+//!    directly to the per-algorithm parser. Used for the raw
+//!    Ed25519 seed and raw ECDSA scalar forms.
+//!
+//! For ES256 / ES384 the decoded bytes are first tried against
+//! `SecretKey::from_pkcs8_der` (the canonical form); if that fails
+//! and the byte length matches the raw-scalar size, the bytes are
+//! interpreted as a big-endian scalar. This mirrors the Ed25519
+//! raw-seed path and makes small deterministic test vectors easy to
+//! write.
 //!
 //! ## JSON manifest schema
 //!
@@ -51,8 +83,11 @@
 //! ## Exit codes
 //!
 //! - [`ExitCode::Allow`] (0) on success.
-//! - [`ExitCode::Config`] (65) when the signing seed cannot be loaded
-//!   or is malformed.
+//! - [`ExitCode::Config`] (65) when the signing key cannot be loaded
+//!   or is malformed for the selected algorithm. This includes an
+//!   unknown / unsupported `--algorithm` value (surfaced through clap
+//!   as exit 2, or through the loader as `Config` if the enum ever
+//!   accepts a value the loader cannot map).
 //! - [`ExitCode::Framing`] (64) when the JSON manifest is malformed or
 //!   the issuer refuses to sign (schema / bag-integrity failures).
 //! - [`ExitCode::IssueOutput`] (71) when writing the envelope bytes to
@@ -66,20 +101,34 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
-use fc_issuer::IssuerError;
+use fc_issuer::{IssuerError, Signer};
 use fc_manifest::{
     ComponentDecl, ComponentRole, ComponentSource, DelegationRecord, Manifest,
     MetadataValue, Principal, COMPONENT_ID_LEN, MANIFEST_VERSION,
 };
-use fc_signer_software::Ed25519Signer;
+use fc_signer_software::{Ed25519Signer, Es256Signer, Es384Signer, RsaPssSigner};
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::{ExitCode, IssueArgs};
+use crate::{ExitCode, IssueArgs, SignerAlgorithm};
 
 /// Ed25519 seed length per RFC 8032 §5.1.5 (also the length of a
 /// 32-byte SHA-256 digest, which is why it comes up twice below).
 const ED25519_SEED_LEN: usize = 32;
+
+/// P-256 private-scalar length in bytes (big-endian). Matches the
+/// `p256::SecretKey::to_bytes` fixed-width output.
+const P256_SCALAR_LEN: usize = 32;
+
+/// P-384 private-scalar length in bytes (big-endian). Matches the
+/// `p384::SecretKey::to_bytes` fixed-width output.
+const P384_SCALAR_LEN: usize = 48;
+
+/// Minimum RSA modulus width accepted for PS256, per FC-0006
+/// §Registered algorithms. `fc-signature`'s verifier accepts 2048 too,
+/// but the producer path deliberately refuses to mint anything weaker
+/// than 3072 bits so operators cannot silently downgrade themselves.
+const RSA_MIN_MODULUS_BITS: usize = 3072;
 
 /// Run `fc issue`. Returns the exit code.
 ///
@@ -89,8 +138,7 @@ const ED25519_SEED_LEN: usize = 32;
 /// 2. Materialise the [`fc_manifest::Manifest`] and the embedded-
 ///    component bag from that description.
 /// 3. Apply `--issued-at`, if supplied.
-/// 4. Load the Ed25519 signing seed from `--signer` (hex string or
-///    file path).
+/// 4. Load the signing key from `--signer` according to `--algorithm`.
 /// 5. Call [`fc_issuer::issue`] to assemble the envelope bytes.
 /// 6. Write the bytes to `--output`.
 pub fn run(
@@ -121,18 +169,19 @@ pub fn run(
         manifest.issued = ts;
     }
 
-    // 4. Load the Ed25519 signing seed from --signer.
-    let seed = match load_seed(&args.signer) {
+    // 4. Load the signing key from --signer. The dispatch is one
+    //    step out of `run` so the top-level function stays a flat
+    //    six-step outline.
+    let signer = match load_signer(args.algorithm, &args.signer, manifest.issuer.clone()) {
         Ok(s) => s,
         Err(e) => {
             let _ = writeln!(stderr, "fc issue: signer: {e}");
             return ExitCode::Config;
         }
     };
-    let signer = Ed25519Signer::from_seed(seed, manifest.issuer.clone());
 
     // 5. Assemble the envelope through fc_issuer.
-    let bytes = match fc_issuer::issue(&manifest, &bag, &signer) {
+    let bytes = match fc_issuer::issue(&manifest, &bag, signer.as_ref()) {
         Ok(b) => b,
         Err(e) => {
             let _ = writeln!(stderr, "fc issue: assemble: {e}");
@@ -180,34 +229,105 @@ fn load_manifest(
     json.into_manifest()
 }
 
-/// Load an Ed25519 seed from `--signer`.
+// ─── Signer loading ─────────────────────────────────────────────────
+//
+// The load path is intentionally narrow: read raw bytes from the
+// `--signer` argument (inline hex or a file), then dispatch to a
+// per-algorithm parser that decides whether those bytes are PKCS#8
+// DER, a raw scalar, or an Ed25519 seed. Every downstream failure
+// funnels through [`SignerLoadError`] so `run` can report a stable
+// exit code without knowing which algorithm was in play.
+
+/// Dispatch to the algorithm-specific loader. The signer is returned
+/// as a [`Box<dyn Signer>`] so [`fc_issuer::issue`] can drive it
+/// polymorphically.
+fn load_signer(
+    alg: SignerAlgorithm,
+    signer_arg: &str,
+    principal: Principal,
+) -> Result<Box<dyn Signer>, SignerLoadError> {
+    match alg {
+        SignerAlgorithm::Eddsa => load_ed25519_signer(signer_arg, principal),
+        SignerAlgorithm::Es256 => load_es256_signer(signer_arg, principal),
+        SignerAlgorithm::Es384 => load_es384_signer(signer_arg, principal),
+        SignerAlgorithm::Ps256 => load_ps256_signer(signer_arg, principal),
+    }
+}
+
+/// Read the raw bytes the `--signer` argument refers to.
 ///
-/// The argument is interpreted as follows:
+/// The disambiguation between "inline hex" and "path" is deterministic:
 ///
-/// * If it is exactly 64 characters and decodes as hex → the bytes are
-///   the seed.
-/// * Otherwise the argument is treated as a filesystem path. The file
-///   contents are read and interpreted as either:
-///   - hex text (leading / trailing whitespace stripped), or
-///   - a raw 32-byte binary seed.
+/// 1. If the argument is non-empty, of even length, and every byte is
+///    an ASCII hex digit, **and** no file exists at that path, treat
+///    it as inline hex.
+/// 2. Otherwise, read the path from disk. If the file's bytes decode
+///    as UTF-8 whose trimmed form is even-length ASCII hex, hex-decode
+///    them; otherwise return the raw bytes verbatim.
 ///
-/// The hex-vs-raw disambiguation is: strip whitespace; if the result
-/// is 64 characters and every char is a valid hex nibble, decode as
-/// hex; otherwise treat the untrimmed file content as raw bytes.
-fn load_seed(signer: &str) -> Result<[u8; ED25519_SEED_LEN], SignerLoadError> {
+/// The "does not exist as a file" fallback in step 1 lets a caller
+/// name a file whose stem happens to be pure hex (e.g. `abcd`) — the
+/// file wins over the hex reading.
+fn read_signer_material(signer_arg: &str) -> Result<Vec<u8>, SignerLoadError> {
+    let looks_like_hex = !signer_arg.is_empty()
+        && signer_arg.len() % 2 == 0
+        && signer_arg.bytes().all(|b| b.is_ascii_hexdigit());
+    if looks_like_hex && !Path::new(signer_arg).exists() {
+        return hex::decode(signer_arg)
+            .map_err(|e| SignerLoadError::Hex(e.to_string()));
+    }
+
+    let contents = std::fs::read(signer_arg).map_err(|e| SignerLoadError::Io {
+        path: signer_arg.to_string(),
+        source: e,
+    })?;
+    if let Ok(text) = std::str::from_utf8(&contents) {
+        let trimmed = text.trim();
+        if !trimmed.is_empty()
+            && trimmed.len() % 2 == 0
+            && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return hex::decode(trimmed)
+                .map_err(|e| SignerLoadError::Hex(e.to_string()));
+        }
+    }
+    Ok(contents)
+}
+
+/// Legacy Ed25519 loader. Preserves the wave-10 behaviour: 64-char
+/// inline hex, hex-text file, or raw 32-byte binary file.
+///
+/// Ed25519 seeds are a *fixed* 32 bytes with no PKCS#8 alternative on
+/// the CLI, so we stay with the existing tight-length check rather
+/// than routing through [`read_signer_material`]'s hex-with-fallback
+/// path. The unit test `load_seed_rejects_63_char_inline` locks the
+/// "63-char inline is a path" behaviour that shell scripts already
+/// depend on.
+fn load_ed25519_signer(
+    signer_arg: &str,
+    principal: Principal,
+) -> Result<Box<dyn Signer>, SignerLoadError> {
+    let seed = load_ed25519_seed(signer_arg)?;
+    Ok(Box::new(Ed25519Signer::from_seed(seed, principal)))
+}
+
+/// The exact byte-for-byte decoder used by [`load_ed25519_signer`],
+/// factored out so the unit tests below can drive it without wiring a
+/// full [`Signer`] trait object.
+fn load_ed25519_seed(signer_arg: &str) -> Result<[u8; ED25519_SEED_LEN], SignerLoadError> {
     // 1. Inline hex on the command line? 64 chars is exact; anything
     //    else has to be a path (which may itself be shorter but hex-
     //    decodes cleanly). Rejecting non-64-char inline strings is
     //    the friendly behaviour: the user asked for a seed on the
     //    command line, and a truncated hex string is almost certainly
     //    a typo.
-    if signer.len() == 64 && signer.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return decode_hex_seed(signer);
+    if signer_arg.len() == 64 && signer_arg.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return decode_hex_seed(signer_arg);
     }
 
     // 2. Otherwise a filesystem path.
-    let contents = std::fs::read(signer).map_err(|e| SignerLoadError::Io {
-        path: signer.to_string(),
+    let contents = std::fs::read(signer_arg).map_err(|e| SignerLoadError::Io {
+        path: signer_arg.to_string(),
         source: e,
     })?;
     // First try trimmed-hex.
@@ -236,11 +356,151 @@ fn decode_hex_seed(text: &str) -> Result<[u8; ED25519_SEED_LEN], SignerLoadError
     Ok(out)
 }
 
-/// Error surface for [`load_seed`]. Kept separate from [`IssueError`]
-/// so the caller can print a signer-specific prefix on stderr.
+/// ES256 loader. Accepts either a PKCS#8 DER-encoded P-256 private
+/// key or a 32-byte raw scalar, in either the inline or the file
+/// shape.
+///
+/// The PKCS#8 branch is tried first because it is the canonical form
+/// most external tooling (openssl, OpenSSH) emits. Only if the bytes
+/// fail the PKCS#8 parse *and* their length matches
+/// [`P256_SCALAR_LEN`] do we fall through to the raw-scalar path.
+fn load_es256_signer(
+    signer_arg: &str,
+    principal: Principal,
+) -> Result<Box<dyn Signer>, SignerLoadError> {
+    use p256::pkcs8::DecodePrivateKey;
+    let bytes = read_signer_material(signer_arg)?;
+
+    // Try PKCS#8 DER first.
+    if let Ok(secret) = p256::SecretKey::from_pkcs8_der(&bytes) {
+        let scalar_bytes = secret.to_bytes();
+        let mut arr = [0u8; P256_SCALAR_LEN];
+        arr.copy_from_slice(&scalar_bytes);
+        return Es256Signer::from_scalar(arr, principal)
+            .map(|s| Box::new(s) as Box<dyn Signer>)
+            .map_err(|e| SignerLoadError::BadKey {
+                alg: SignerAlgorithm::Es256,
+                detail: e.to_string(),
+            });
+    }
+
+    // Fall back to raw big-endian scalar.
+    if bytes.len() == P256_SCALAR_LEN {
+        let mut arr = [0u8; P256_SCALAR_LEN];
+        arr.copy_from_slice(&bytes);
+        return Es256Signer::from_scalar(arr, principal)
+            .map(|s| Box::new(s) as Box<dyn Signer>)
+            .map_err(|e| SignerLoadError::BadKey {
+                alg: SignerAlgorithm::Es256,
+                detail: e.to_string(),
+            });
+    }
+
+    Err(SignerLoadError::BadKey {
+        alg: SignerAlgorithm::Es256,
+        detail: format!(
+            "expected PKCS#8 DER P-256 private key or {P256_SCALAR_LEN}-byte raw scalar; got {} bytes that matched neither",
+            bytes.len(),
+        ),
+    })
+}
+
+/// ES384 loader. Same shape as [`load_es256_signer`] but for P-384
+/// (48-byte scalar).
+fn load_es384_signer(
+    signer_arg: &str,
+    principal: Principal,
+) -> Result<Box<dyn Signer>, SignerLoadError> {
+    use p384::pkcs8::DecodePrivateKey;
+    let bytes = read_signer_material(signer_arg)?;
+
+    if let Ok(secret) = p384::SecretKey::from_pkcs8_der(&bytes) {
+        let scalar_bytes = secret.to_bytes();
+        let mut arr = [0u8; P384_SCALAR_LEN];
+        arr.copy_from_slice(&scalar_bytes);
+        return Es384Signer::from_scalar(arr, principal)
+            .map(|s| Box::new(s) as Box<dyn Signer>)
+            .map_err(|e| SignerLoadError::BadKey {
+                alg: SignerAlgorithm::Es384,
+                detail: e.to_string(),
+            });
+    }
+
+    if bytes.len() == P384_SCALAR_LEN {
+        let mut arr = [0u8; P384_SCALAR_LEN];
+        arr.copy_from_slice(&bytes);
+        return Es384Signer::from_scalar(arr, principal)
+            .map(|s| Box::new(s) as Box<dyn Signer>)
+            .map_err(|e| SignerLoadError::BadKey {
+                alg: SignerAlgorithm::Es384,
+                detail: e.to_string(),
+            });
+    }
+
+    Err(SignerLoadError::BadKey {
+        alg: SignerAlgorithm::Es384,
+        detail: format!(
+            "expected PKCS#8 DER P-384 private key or {P384_SCALAR_LEN}-byte raw scalar; got {} bytes that matched neither",
+            bytes.len(),
+        ),
+    })
+}
+
+/// PS256 loader. Accepts only a PKCS#8 DER-encoded RSA private key.
+///
+/// The modulus width must be at least [`RSA_MIN_MODULUS_BITS`] bits;
+/// weaker keys are refused up-front so an operator cannot silently
+/// mint envelopes below FC-0006's minimum. The parsed
+/// `rsa::RsaPrivateKey` is re-encoded to PKCS#1 DER (a round-trip via
+/// `rsa::pkcs1::EncodeRsaPrivateKey`) so we can reuse the existing
+/// [`RsaPssSigner::from_pkcs1_der`] constructor without duplicating
+/// the width-inference logic.
+fn load_ps256_signer(
+    signer_arg: &str,
+    principal: Principal,
+) -> Result<Box<dyn Signer>, SignerLoadError> {
+    use rsa::pkcs1::EncodeRsaPrivateKey;
+    use rsa::pkcs8::DecodePrivateKey;
+    use rsa::traits::PublicKeyParts;
+
+    let bytes = read_signer_material(signer_arg)?;
+    let key = rsa::RsaPrivateKey::from_pkcs8_der(&bytes).map_err(|e| {
+        SignerLoadError::BadKey {
+            alg: SignerAlgorithm::Ps256,
+            detail: format!("PKCS#8 DER decode: {e}"),
+        }
+    })?;
+
+    let bits = key.n().bits();
+    if bits < RSA_MIN_MODULUS_BITS {
+        return Err(SignerLoadError::WeakKey {
+            alg: SignerAlgorithm::Ps256,
+            actual_bits: bits,
+            minimum_bits: RSA_MIN_MODULUS_BITS,
+        });
+    }
+
+    // Route through PKCS#1 DER so RsaPssSigner's existing width
+    // inference does the heavy lifting; the double encode-decode
+    // cost is dwarfed by the actual RSA signing operation.
+    let pkcs1_der = key.to_pkcs1_der().map_err(|e| SignerLoadError::BadKey {
+        alg: SignerAlgorithm::Ps256,
+        detail: format!("PKCS#1 re-encode: {e}"),
+    })?;
+    RsaPssSigner::from_pkcs1_der(pkcs1_der.as_bytes(), principal, Vec::new())
+        .map(|s| Box::new(s) as Box<dyn Signer>)
+        .map_err(|e| SignerLoadError::BadKey {
+            alg: SignerAlgorithm::Ps256,
+            detail: e.to_string(),
+        })
+}
+
+/// Error surface for the per-algorithm signer loaders. Kept separate
+/// from [`IssueError`] so the caller can print a signer-specific
+/// prefix on stderr.
 #[derive(Debug, Error)]
 enum SignerLoadError {
-    #[error("could not read seed file {path}: {source}")]
+    #[error("could not read key file {path}: {source}")]
     Io {
         path: String,
         #[source]
@@ -252,6 +512,23 @@ enum SignerLoadError {
         "expected {ED25519_SEED_LEN} bytes of Ed25519 seed material, got {0}"
     )]
     BadLength(usize),
+    #[error(
+        "{alg} private key parse failed: {detail}",
+        alg = alg.canonical_name(),
+    )]
+    BadKey {
+        alg: SignerAlgorithm,
+        detail: String,
+    },
+    #[error(
+        "{alg} modulus width {actual_bits} bits is below the FC-0006 minimum of {minimum_bits} bits",
+        alg = alg.canonical_name(),
+    )]
+    WeakKey {
+        alg: SignerAlgorithm,
+        actual_bits: usize,
+        minimum_bits: usize,
+    },
 }
 
 /// Bridge an [`IssuerError`] into the corresponding CLI exit code.
@@ -576,19 +853,19 @@ mod tests {
     }
 
     #[test]
-    fn load_seed_accepts_inline_64_char_hex() {
+    fn load_ed25519_seed_accepts_inline_64_char_hex() {
         let hex = "01".repeat(32);
-        let seed = load_seed(&hex).expect("load");
+        let seed = load_ed25519_seed(&hex).expect("load");
         assert_eq!(seed, [0x01; 32]);
     }
 
     #[test]
-    fn load_seed_rejects_63_char_inline() {
+    fn load_ed25519_seed_rejects_63_char_inline() {
         // 63 chars is neither 64 (inline hex) nor a valid path in the
         // fs, so we should surface an I/O error and NOT a hex error —
         // the load path treats non-64-char values as paths.
         let hex = "0".repeat(63);
-        let err = load_seed(&hex).unwrap_err();
+        let err = load_ed25519_seed(&hex).unwrap_err();
         assert!(
             matches!(err, SignerLoadError::Io { .. }),
             "expected Io error for 63-char input, got {err:?}",
@@ -730,5 +1007,23 @@ mod tests {
         // Just confirm the JSON parse fails — the run path already
         // wraps this into IssueError::Framing (see load_manifest).
         assert!(err.to_string().to_lowercase().contains("issuer"));
+    }
+
+    #[test]
+    fn read_signer_material_prefers_inline_hex() {
+        // A 64-char inline hex value does not exist as a file on
+        // disk, so the reader hex-decodes it inline.
+        let hex = "aa".repeat(32);
+        let raw = read_signer_material(&hex).expect("inline hex");
+        assert_eq!(raw, vec![0xaa; 32]);
+    }
+
+    #[test]
+    fn read_signer_material_falls_back_to_file() {
+        // A path that is not entirely hex-chars falls through to the
+        // filesystem read. Missing files surface as `Io`.
+        let missing = "./this-file-really-should-not-exist-42.der";
+        let err = read_signer_material(missing).unwrap_err();
+        assert!(matches!(err, SignerLoadError::Io { .. }), "got {err:?}");
     }
 }

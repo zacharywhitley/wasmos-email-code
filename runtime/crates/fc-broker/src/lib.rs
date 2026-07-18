@@ -285,6 +285,11 @@ pub struct GrantProvenance {
 /// `wit/authorization/authorizer.wit`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestedGrant {
+    /// SHA-256 identifying which component instance in the executing
+    /// manifest the grant applies to. FC-0002 pins the shape at exactly
+    /// 32 bytes; the wasmtime executor rejects any other length at the
+    /// WIT boundary (`authorize.component-id`).
+    pub component: [u8; COOKIE_ID_LEN],
     /// The WIT interface the grant covers.
     pub interface: InterfaceId,
     /// Optional resource class within the interface (see FC-0009
@@ -569,6 +574,7 @@ mod tests {
 
     fn requested_grant_fs() -> RequestedGrant {
         RequestedGrant {
+            component: [0u8; COOKIE_ID_LEN],
             interface: iface_fs(),
             resource: Some("/var/data".into()),
             operations: vec!["read".into(), "stat".into()],
@@ -867,6 +873,7 @@ mod tests {
     fn serde_roundtrip_requested_grant() {
         json_roundtrip(&requested_grant_fs());
         json_roundtrip(&RequestedGrant {
+            component: [0u8; COOKIE_ID_LEN],
             interface: iface_http(),
             resource: None,
             operations: vec![],

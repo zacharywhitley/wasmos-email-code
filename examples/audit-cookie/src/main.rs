@@ -178,6 +178,7 @@ fn main() {
         authorizer_id,
         ComponentBehaviour::Authorize(Box::new(|_ctx| {
             AuthorizeOutput::Ok(vec![RequestedGrant {
+                component: [0u8; 32],
                 interface: InterfaceId {
                     namespace: "wasi".into(),
                     package: "filesystem".into(),

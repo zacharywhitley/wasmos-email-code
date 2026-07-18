@@ -230,27 +230,43 @@ side-effects. Exit code `0` on success; `64` on any I/O failure.
 Callers who want a machine-friendly path can pipe through
 `toml2json` or similar.
 
-### `fc issue --manifest <path> --signer <seed-hex-or-file> --output <path> [--issued-at <unix-ts>]`
+### `fc issue --manifest <path> [--algorithm <alg>] --signer <key-hex-or-file> --output <path> [--issued-at <unix-ts>]`
 
 Assemble a signed `.fc` envelope from a JSON manifest description
-plus an Ed25519 signing seed. The bytes on disk round-trip through
+plus a signing key. The bytes on disk round-trip through
 `fc_artifact::Envelope::parse` and verify under `fc verify` when the
 signer's public key is listed in the trust store — the CLI is a thin
-driver over `fc-issuer::issue` and `fc-signer-software::Ed25519Signer`.
+driver over `fc-issuer::issue` and the algorithm-specific
+`fc-signer-software::*Signer` constructors.
 
 - `--manifest` — path to a JSON manifest description (schema below).
-- `--signer` — Ed25519 signing seed. Either a 64-hex-char literal on
-  the command line (32 bytes as hex) or a filesystem path pointing at
-  hex text or the raw 32-byte binary seed. Non-64-char command-line
-  values are treated as paths, so a truncated hex string fails with a
-  clean "path not found" error rather than a silent hex misparse.
+- `--algorithm` — FC-0006 registered algorithm to sign with. One of
+  `eddsa` (the default), `es256`, `es384`, or `ps256`. Match is
+  case-insensitive; the canonical form is lower-case. See FC-0006
+  §Registered algorithms for the wire-level identifiers. An unknown
+  value is rejected by clap's own argument parser (usage exit `2`);
+  the error text enumerates the accepted set.
+- `--signer` — algorithm-specific signing key material. Every form
+  accepts either an inline hex literal on the command line or a
+  filesystem path pointing at hex text or the raw bytes:
+  - `eddsa` — a 32-byte Ed25519 seed (64 hex chars) per RFC 8032
+    §5.1.5. A non-64-char command-line value is treated as a path,
+    so a truncated hex string fails with a clean "path not found"
+    error rather than a silent hex misparse.
+  - `es256` — a PKCS#8 DER-encoded P-256 private key (validated with
+    `p256::SecretKey::from_pkcs8_der`), or a 32-byte raw big-endian
+    scalar as an alternative for symmetry with the Ed25519 raw-seed
+    path.
+  - `es384` — a PKCS#8 DER-encoded P-384 private key or a 48-byte
+    raw big-endian scalar, same treatment as `es256`.
+  - `ps256` — a PKCS#8 DER-encoded RSA private key (via
+    `rsa::pkcs8::DecodePrivateKey`). The modulus width MUST be at
+    least 3072 bits per FC-0006 §Registered algorithms; weaker keys
+    are rejected up-front so an operator cannot silently mint
+    envelopes below the specified minimum.
 - `--output` — path to write the `.fc` envelope bytes.
 - `--issued-at` — optional POSIX timestamp to stamp onto the
   manifest's `issued` field, overriding any JSON default.
-
-Only Ed25519 seeds are accepted in this revision. ES256, ES384, and
-PS256 wait for a follow-up wave; the signer flag will grow a
-`--algorithm` sibling when they land.
 
 **JSON manifest schema.** Every field maps directly to
 `fc_manifest::Manifest`. Missing required fields surface as
@@ -294,8 +310,10 @@ Exit codes surfaced by `fc issue`:
 - `64` for malformed JSON, unknown `issuer.kind` / `role` /
   `source.kind`, or an issuer refusal (bag-integrity mismatch,
   missing embedded bytes, etc.).
-- `65` when the signing seed cannot be loaded (path not found, wrong
-  length, non-hex characters in an inline value).
+- `65` when the signing key cannot be loaded (path not found, wrong
+  length or unrecognised encoding for the selected algorithm, RSA
+  modulus below 3072 bits for `ps256`, or non-hex characters in an
+  inline value).
 - `71` when writing the output envelope fails (e.g. permission denied,
   disk full).
 

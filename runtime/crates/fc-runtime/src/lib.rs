@@ -30,10 +30,13 @@
 //!    in Kahn order. Within a batch, invoke every [`ComponentBehaviour::Produce`]
 //!    node first, then every [`ComponentBehaviour::Verify`] /
 //!    [`ComponentBehaviour::Authorize`] node.
-//! 3. `produce` outputs merge into the bag. A second producer writing a
-//!    key an earlier producer already wrote is a
-//!    [`RuntimeError::ProducerConflict`] — FC-0005's
-//!    `producer-conflict-error`.
+//! 3. `produce` outputs merge into the bag and append to
+//!    [`RuntimeResult::produced_attributes`]. Both surfaces follow
+//!    FC-0018 v0.2's first-writer-wins rule for duplicate keys — a
+//!    second producer writing an existing key is silently dropped
+//!    rather than raising a runtime error. [`RuntimeError::ProducerConflict`]
+//!    stays on the enum for pre-FC-0018 API compatibility but is no
+//!    longer emitted by this executor.
 //! 4. `verify` outputs accumulate into a decision list. `authorize`
 //!    outputs project (`Ok` → [`fc_context::Decision::Allow`], `Deny` →
 //!    synthetic verify `deny(fc.authz.authorizer-denied)`) and append to
@@ -43,14 +46,18 @@
 //!    them). Produce nodes continue to fire so the final attribute bag
 //!    is populated for post-decision explain nodes.
 //! 5. After all batches, [`fc_context::aggregate_decision`] collapses
-//!    the list into the final [`fc_context::Decision`]. Grants from
-//!    `authorize::Ok` outputs are kept only if the final decision is
-//!    [`fc_context::Decision::Allow`]; on `Deny`, `Abstain`, or
-//!    `Challenge`, the grant vector is emptied per FC-0005 § Grant
-//!    integration.
+//!    the list into the final [`fc_context::Decision`]. Under
+//!    FC-0018 v0.2 grants are append-only: every `authorize::Ok`
+//!    output survives on [`RuntimeResult::grants`] regardless of the
+//!    aggregated decision. Audit materialisation stays gated on
+//!    [`fc_context::Decision::Allow`], mirroring the pre-FC-0018 § Grant
+//!    integration constraint for the audit surface only.
 //! 6. Explain nodes run last (Phase 7 tail), in graph topological order,
 //!    against the completed attribute bag. Their summaries are joined
-//!    with `"; "` and their details concatenated.
+//!    with `"; "` for [`RuntimeResult::explanation`] and each
+//!    per-component [`Explanation`] is appended to
+//!    [`RuntimeResult::explanations`] (FC-0018 v0.2 § Aggregation
+//!    semantics).
 //! 7. If configured with an [`fc_audit::AuditSink`], one
 //!    [`fc_audit::EventKind::Materialised`] event is emitted per
 //!    granted [`fc_broker::RequestedGrant`]. `instance` names the
@@ -71,9 +78,13 @@
 //!   batches" name refers to Kahn-level independence, not the executor
 //!   parallelising. FC-0005 explicitly permits sequential execution
 //!   (§ Determinism).
-//! * No `delegate` components. Nodes with [`fc_manifest::ComponentRole::Delegate`]
-//!   are silently skipped; delegation is invoked on a different path
-//!   (FC-0005 § Interaction with delegation).
+//! * No child-cookie issuance. Nodes with
+//!   [`fc_manifest::ComponentRole::Delegate`] fire their registered
+//!   [`ComponentBehaviour::Delegate`] closure and land the returned
+//!   [`DelegationResult`] on [`RuntimeResult::delegations`], but
+//!   minting the attenuated child cookie is out of scope here (see
+//!   FC-0018 § Interaction with FC-0007 and FC-0005 § Interaction with
+//!   delegation).
 //!
 //! ## Framing attribute injection
 //!
@@ -336,7 +347,7 @@ impl std::fmt::Debug for AuthorizeOutput {
 /// | [`ComponentRole::Verify`]    | [`ComponentBehaviour::Verify`]    |
 /// | [`ComponentRole::Authorize`] | [`ComponentBehaviour::Authorize`] |
 /// | [`ComponentRole::Explain`]   | [`ComponentBehaviour::Explain`]   |
-/// | [`ComponentRole::Delegate`]  | (no variant — delegate is out of scope, see module docs) |
+/// | [`ComponentRole::Delegate`]  | [`ComponentBehaviour::Delegate`]  |
 ///
 /// A mismatch is a [`RuntimeError::RoleMismatch`].
 ///
@@ -347,8 +358,9 @@ impl std::fmt::Debug for AuthorizeOutput {
 /// behave as pure functions of their inputs).
 pub enum ComponentBehaviour {
     /// Attribute producer (FC-0005 role `produce`). The returned
-    /// [`Attributes`] is merged into the bag; duplicate keys across
-    /// producers are a [`RuntimeError::ProducerConflict`].
+    /// [`Attributes`] is merged into the bag and appended to
+    /// [`RuntimeResult::produced_attributes`] with first-writer-wins
+    /// on duplicate keys (FC-0018 v0.2 § Aggregation semantics).
     Produce(Box<dyn Fn(&HostCtx) -> Attributes + Send + Sync>),
     /// Verify component (FC-0005 role `verify`). Contributes a
     /// [`Decision`] to the aggregation stream.
@@ -361,6 +373,16 @@ pub enum ComponentBehaviour {
     /// final decision, in graph topological order, against the
     /// completed attribute bag.
     Explain(Box<dyn Fn(&HostCtx) -> Explanation + Send + Sync>),
+    /// Delegate component (FC-0005 role `delegate` / FC-0007). The
+    /// closure returns a [`Result`] so guests can signal an advisory
+    /// failure via `Err(explanation)` per FC-0018 § Advisory failures;
+    /// the `Ok(DelegationResult)` branch appends to
+    /// [`RuntimeResult::delegations`], the `Err(Explanation)` branch
+    /// appends to [`RuntimeResult::explanations`], and neither branch
+    /// mutates the aggregated [`Decision`].
+    Delegate(
+        Box<dyn Fn(&HostCtx) -> Result<DelegationResult, Explanation> + Send + Sync>,
+    ),
 }
 
 impl ComponentBehaviour {
@@ -370,6 +392,7 @@ impl ComponentBehaviour {
             Self::Verify(_) => "verify",
             Self::Authorize(_) => "authorize",
             Self::Explain(_) => "explain",
+            Self::Delegate(_) => "delegate",
         }
     }
 }
@@ -470,9 +493,10 @@ pub enum RuntimeError {
         registered: String,
     },
 
-    /// Two producers wrote the same attribute key. FC-0005's
-    /// `producer-conflict-error` — one of the two runtime errors the
-    /// spec calls out for the strict-mode default.
+    /// Two producers wrote the same attribute key. Retained for API
+    /// compatibility with pre-FC-0018 callers; under FC-0018 v0.2 the
+    /// aggregation surface follows first-writer-wins (silent drop) so
+    /// this variant is no longer produced by [`Executor::execute`].
     #[error("producer conflict: attribute `{key}` written by both `{a}` and `{b}`")]
     ProducerConflict {
         /// The offending attribute key.
@@ -485,7 +509,28 @@ pub enum RuntimeError {
         /// triggered the conflict.
         b: String,
     },
+
+    /// A [`ComponentBehaviour::Delegate`] closure returned
+    /// `Err(explanation)`. Surfaces on the per-role
+    /// [`Executor::execute_delegate`] entry point; the
+    /// [`Executor::execute`] aggregation pipeline consumes this variant
+    /// internally and appends the carried [`Explanation`] to
+    /// [`RuntimeResult::explanations`] without disturbing the aggregated
+    /// [`Decision`] (FC-0018 v0.2 § Advisory failures).
+    #[error("guest returned an explanation: {}", .0.summary)]
+    GuestExplanation(Explanation),
 }
+
+/// Alias used by the FC-0018 v0.2 per-role entry points
+/// ([`Executor::execute_produce`], [`Executor::execute_explain`],
+/// [`Executor::execute_delegate`], [`Executor::execute_authorize`]).
+///
+/// Kept as an alias — rather than a distinct enum — so [`Executor::execute`]
+/// can continue to surface the same error type from every entry point
+/// on the executor. The `GuestExplanation` variant is only produced by
+/// the per-role entry points; [`Executor::execute`] catches it
+/// internally and re-projects it onto [`RuntimeResult::explanations`].
+pub type ExecutorError = RuntimeError;
 
 /// FC-0007 delegation-descriptor projected into a native Rust shape.
 ///
@@ -552,9 +597,11 @@ pub struct RuntimeResult {
     /// The aggregated decision per FC-0005 § Decision aggregation.
     pub decision: Decision,
     /// Grants from every [`AuthorizeOutput::Ok`] output, in the order
-    /// the executor observed them. Empty when
-    /// [`Self::decision`] is not [`Decision::Allow`], per FC-0005
-    /// § Grant integration.
+    /// the executor observed them. FC-0018 v0.2 § Aggregation semantics
+    /// treats this surface as append-only; on a non-Allow decision the
+    /// grants remain visible for diagnostic purposes but the native
+    /// executor still gates audit materialisation on
+    /// [`Decision::Allow`].
     pub grants: Vec<RequestedGrant>,
     /// Snapshot of the final attribute bag (framing + producer
     /// outputs), ordered by key.
@@ -563,15 +610,16 @@ pub struct RuntimeResult {
     /// when no explain component contributed anything.
     pub explanation: Option<Explanation>,
     /// Attributes emitted by every FC-0005 Phase 6 `produce` guest, in
-    /// verify-order. Populated by the wasmtime executor; empty when no
-    /// `produce` guest was present (the native executor merges
-    /// produce outputs into [`Self::attributes`] instead).
+    /// verify-order. Populated by both the wasmtime and native
+    /// executors; duplicates are dropped under FC-0018 v0.2's
+    /// first-writer-wins rule.
     pub produced_attributes: Vec<Attribute>,
     /// Individual explanations appended by FC-0005 Phase 6 `explain`
-    /// and `produce`/`delegate` guests whose exports returned the
-    /// `result::err` branch. The wasmtime executor treats a Phase 6
-    /// error as advisory — it appends the guest's [`Explanation`] here
-    /// and continues the run rather than short-circuiting.
+    /// guests as well as advisory-failure `Err(explanation)` outputs
+    /// from `produce` / `delegate` / `authorize` closures. The
+    /// executor treats a Phase 6 error as advisory — it appends the
+    /// guest's [`Explanation`] here and continues the run rather than
+    /// short-circuiting.
     pub explanations: Vec<Explanation>,
     /// Delegation descriptors emitted by every FC-0005 Phase 6
     /// `delegate` guest, in verify-order. Empty when no `delegate`
@@ -659,15 +707,13 @@ impl Executor {
         registry: &ComponentRegistry,
     ) -> Result<RuntimeResult, RuntimeError> {
         // -----------------------------------------------------------------
-        // 0. Validate registry entries for every non-delegate component
-        //    up-front so downstream code can trust the lookup.
+        // 0. Validate registry entries for every component up-front so
+        //    downstream code can trust the lookup. Under FC-0018 v0.2
+        //    the native executor drives every declared role — including
+        //    `delegate` — so the registry MUST carry a matching
+        //    behaviour for each `component-decl.id`.
         // -----------------------------------------------------------------
         for comp in &verification.manifest.components {
-            if comp.role == ComponentRole::Delegate {
-                // Delegate components ride on a separate pipeline
-                // (FC-0005 § Interaction with delegation). Not our job.
-                continue;
-            }
             let behaviour = registry.get(&comp.id).ok_or_else(|| {
                 RuntimeError::MissingComponent(hex_encode(&comp.id))
             })?;
@@ -711,6 +757,15 @@ impl Executor {
         // component even though RuntimeResult.grants is a flat
         // Vec<RequestedGrant>.
         let mut grants_with_origin: Vec<(RequestedGrant, String)> = Vec::new();
+        // FC-0018 v0.2 § Aggregation semantics — Phase 6 per-role
+        // aggregation surfaces. `produced_keys` tracks which attribute
+        // keys have already been seen so the first-writer-wins rule
+        // silently drops later duplicates.
+        let mut produced_attributes: Vec<Attribute> = Vec::new();
+        let mut produced_keys: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut explanations: Vec<Explanation> = Vec::new();
+        let mut delegations: Vec<DelegationResult> = Vec::new();
         let mut denied = false;
 
         for batch in verification.graph.concurrent_batches() {
@@ -744,35 +799,41 @@ impl Executor {
                 };
                 let attrs = f(&ctx);
                 for attr in attrs.entries {
+                    // FC-0018 v0.2 § Aggregation semantics — the
+                    // produced-attributes surface is first-writer-wins
+                    // on duplicate keys. Track the key set separately
+                    // so a later producer's write is silently dropped
+                    // from the aggregation vector without touching the
+                    // earlier writer's entry.
+                    if !produced_keys.contains(&attr.key) {
+                        produced_keys.insert(attr.key.clone());
+                        produced_attributes.push(Attribute {
+                            key: attr.key.clone(),
+                            value: attr.value.clone(),
+                        });
+                    }
+                    // The bag mirrors the same first-writer-wins rule
+                    // (FC-0005 § Attribute-bag semantics — the write-
+                    // once invariant); a second producer writing the
+                    // same key is silently dropped rather than
+                    // over-writing the earlier value or raising an
+                    // error. The `producer_of` map only tracks the
+                    // successful first writer for diagnostic surfaces
+                    // that inspect provenance later.
                     match bag.put(attr.key.clone(), attr.value) {
                         Ok(()) => {
                             producer_of.insert(attr.key, comp.name.clone());
                         }
-                        Err(BagError::DuplicateKey(k)) => {
-                            let previous = producer_of
-                                .get(&k)
-                                .cloned()
-                                .unwrap_or_else(|| "<framing>".to_string());
-                            return Err(RuntimeError::ProducerConflict {
-                                key: k,
-                                a: previous,
-                                b: comp.name.clone(),
-                            });
+                        Err(BagError::DuplicateKey(_)) => {
+                            // First-writer-wins — nothing to do.
                         }
                     }
                 }
             }
 
-            // Verify / Authorize pass.
+            // Verify / Authorize / Delegate pass.
             for &nid in batch {
                 let comp = &verification.manifest.components[nid.index() as usize];
-                match comp.role {
-                    ComponentRole::Verify | ComponentRole::Authorize => {}
-                    _ => continue,
-                }
-                if denied {
-                    continue;
-                }
                 let behaviour = registry
                     .get(&comp.id)
                     .expect("validated in the up-front pass");
@@ -783,39 +844,70 @@ impl Executor {
                     now: self.now,
                     self_name: &comp.name,
                 };
-                match behaviour {
-                    ComponentBehaviour::Verify(f) => {
-                        let d = f(&ctx);
-                        if matches!(d, Decision::Deny(_)) {
-                            denied = true;
+                match comp.role {
+                    ComponentRole::Verify | ComponentRole::Authorize => {
+                        if denied {
+                            continue;
                         }
-                        decisions.push(d);
-                    }
-                    ComponentBehaviour::Authorize(f) => match f(&ctx) {
-                        AuthorizeOutput::Ok(gs) => {
-                            for g in gs {
-                                grants_with_origin.push((g, comp.name.clone()));
+                        match behaviour {
+                            ComponentBehaviour::Verify(f) => {
+                                let d = f(&ctx);
+                                if matches!(d, Decision::Deny(_)) {
+                                    denied = true;
+                                }
+                                decisions.push(d);
                             }
-                            // FC-0005 § Decision aggregation: an
-                            // authorize component that emits grants
-                            // implicitly agrees to the operation — its
-                            // projected contribution is Allow. Only
-                            // Deny outputs project onto synthetic
-                            // verify Deny; Ok outputs project onto
-                            // Allow so a lone Authorize::Ok run can
-                            // still yield a final Allow decision.
-                            decisions.push(Decision::Allow);
+                            ComponentBehaviour::Authorize(f) => match f(&ctx) {
+                                AuthorizeOutput::Ok(gs) => {
+                                    for g in gs {
+                                        grants_with_origin.push((g, comp.name.clone()));
+                                    }
+                                    // FC-0005 § Decision aggregation: an
+                                    // authorize component that emits
+                                    // grants implicitly agrees to the
+                                    // operation — its projected
+                                    // contribution is Allow.
+                                    decisions.push(Decision::Allow);
+                                }
+                                AuthorizeOutput::Deny(explanation) => {
+                                    // FC-0005 § Decision aggregation
+                                    // projects an authorize::Deny onto
+                                    // a synthetic verify Deny with the
+                                    // AUTHORIZER_DENIED_CODE. FC-0018
+                                    // v0.2 additionally requires the
+                                    // guest's rationale to land on the
+                                    // explanations aggregation surface
+                                    // so operators see it alongside
+                                    // Phase 6 advisory failures.
+                                    explanations.push(explanation.clone());
+                                    decisions.push(Decision::Deny(DenyReason {
+                                        code: AUTHORIZER_DENIED_CODE.to_string(),
+                                        message: explanation.summary,
+                                    }));
+                                    denied = true;
+                                }
+                            },
+                            _ => unreachable!("role validated"),
                         }
-                        AuthorizeOutput::Deny(explanation) => {
-                            decisions.push(Decision::Deny(DenyReason {
-                                code: AUTHORIZER_DENIED_CODE.to_string(),
-                                message: explanation.summary,
-                            }));
-                            denied = true;
+                    }
+                    ComponentRole::Delegate => {
+                        // FC-0018 § Advisory failures — delegate is
+                        // advisory: Ok(dr) appends to
+                        // RuntimeResult.delegations, Err(exp) appends
+                        // to RuntimeResult.explanations, and neither
+                        // branch mutates the aggregated Decision.
+                        let ComponentBehaviour::Delegate(f) = behaviour else {
+                            unreachable!("role validated");
+                        };
+                        match f(&ctx) {
+                            Ok(dr) => delegations.push(dr),
+                            Err(exp) => explanations.push(exp),
                         }
-                    },
-                    ComponentBehaviour::Produce(_) | ComponentBehaviour::Explain(_) => {
-                        unreachable!("role validated")
+                    }
+                    ComponentRole::Produce | ComponentRole::Explain => {
+                        // Produce ran in the pass above; Explain runs
+                        // after the batch loop against the completed
+                        // attribute bag.
                     }
                 }
             }
@@ -827,39 +919,49 @@ impl Executor {
         let final_decision = aggregate_decision(&decisions);
 
         // -----------------------------------------------------------------
-        // 4. Grant integration: FC-0005 § Grant integration keeps
-        //    grants only on Allow. On Deny / Challenge / Abstain we
-        //    drop everything the authorizers requested.
+        // 4. Grant integration: FC-0018 v0.2 § Aggregation semantics
+        //    treats `grants` as append-only across every
+        //    Authorize::Ok, mirroring the wasmtime executor. The
+        //    Allow-only filter FC-0005 § Grant integration described
+        //    now lives on the audit-emission path below so a Deny run
+        //    still surfaces the (advisory) grants but does not
+        //    materialise any of them into audit events.
         // -----------------------------------------------------------------
         let (grants, granting_origins): (Vec<RequestedGrant>, Vec<String>) =
-            if matches!(final_decision, Decision::Allow) {
-                grants_with_origin.into_iter().unzip()
-            } else {
-                (Vec::new(), Vec::new())
-            };
+            grants_with_origin.into_iter().unzip();
 
         // -----------------------------------------------------------------
         // 5. Explain pass — post-aggregation, in graph topological
-        //    order, against the completed attribute bag. Summaries are
-        //    joined with "; " so a single-explain run round-trips
-        //    verbatim while a multi-explain run remains parseable.
+        //    order, against the completed attribute bag. Populates both
+        //    the flat `explanation` collapse (backward compat) and the
+        //    FC-0018 v0.2 `explanations` aggregation surface.
         // -----------------------------------------------------------------
-        let explanation = self.run_explain(verification, registry, &bag);
+        let explanation = self.run_explain(
+            verification,
+            registry,
+            &bag,
+            &mut explanations,
+        );
 
         // -----------------------------------------------------------------
         // 6. Audit — one Materialised event per granted RequestedGrant.
         //    Fire-and-forget: AuditSink::emit is infallible by contract;
-        //    delivery-loss is observable via sink.dropped().
+        //    delivery-loss is observable via sink.dropped(). Gated on
+        //    Decision::Allow so a non-Allow run stays audit-silent
+        //    even though `grants` now surfaces the advisory Ok outputs
+        //    the authorize components emitted.
         // -----------------------------------------------------------------
         if let Some(sink) = &self.audit_sink {
-            for (grant, origin) in grants.iter().zip(granting_origins.iter()) {
-                let event = build_materialised_event(
-                    self.now,
-                    verification.cookie_id,
-                    origin,
-                    grant,
-                );
-                sink.emit(&event);
+            if matches!(final_decision, Decision::Allow) {
+                for (grant, origin) in grants.iter().zip(granting_origins.iter()) {
+                    let event = build_materialised_event(
+                        self.now,
+                        verification.cookie_id,
+                        origin,
+                        grant,
+                    );
+                    sink.emit(&event);
+                }
             }
         }
 
@@ -868,25 +970,23 @@ impl Executor {
             grants,
             attributes: bag.snapshot(),
             explanation,
-            // The native executor merges produce outputs into `attributes`
-            // and collapses explain outputs into `explanation`; the Phase 6
-            // per-guest surfaces stay empty here. `delegate` role components
-            // are silently skipped by this executor (see the module docs)
-            // so `delegations` is empty too.
-            produced_attributes: Vec::new(),
-            explanations: Vec::new(),
-            delegations: Vec::new(),
+            produced_attributes,
+            explanations,
+            delegations,
         })
     }
 
     /// Invoke every Explain component in graph topological order and
-    /// collapse their outputs into a single [`Explanation`]. Returns
-    /// [`None`] iff no Explain component contributed anything.
+    /// collapse their outputs into a single [`Explanation`] while also
+    /// appending each per-component [`Explanation`] to `explanations`
+    /// (FC-0018 v0.2 § Aggregation semantics). Returns [`None`] iff no
+    /// Explain component contributed anything.
     fn run_explain(
         &self,
         verification: &Verification,
         registry: &ComponentRegistry,
         bag: &AttributeBag,
+        explanations: &mut Vec<Explanation>,
     ) -> Option<Explanation> {
         let mut summaries: Vec<String> = Vec::new();
         let mut details = Vec::new();
@@ -909,6 +1009,10 @@ impl Executor {
                 self_name: &comp.name,
             };
             let expl = f(&ctx);
+            // FC-0018 v0.2 — populate the per-guest aggregation surface
+            // alongside the flat collapse so downstream consumers see
+            // both shapes without a second Explain pass.
+            explanations.push(expl.clone());
             if !expl.summary.is_empty() {
                 summaries.push(expl.summary);
             }
@@ -922,6 +1026,161 @@ impl Executor {
                 details,
             })
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // FC-0018 v0.2 per-role entry points
+    // ---------------------------------------------------------------------
+
+    /// Invoke `comp`'s registered [`ComponentBehaviour::Produce`] closure
+    /// once and return the emitted attributes.
+    ///
+    /// Mirrors [`WasmtimeExecutor::execute_produce`] on the wasmtime
+    /// side: the runtime asks the registry for the specific role, and
+    /// the closure returns either an attribute list or nothing. There
+    /// is no in-scope failure surface here — the native
+    /// [`ComponentBehaviour::Produce`] signature carries no `Err`
+    /// branch, so this method never yields [`ExecutorError::GuestExplanation`].
+    ///
+    /// Returns:
+    /// * `Ok(None)` — no behaviour is registered under `comp.id`, or the
+    ///   registered behaviour is for a different role. The role-mismatch
+    ///   is silently reported as opt-out to align with the wasmtime
+    ///   "guest does not export the interface" contract.
+    /// * `Ok(Some(attrs))` — the closure fired and returned `attrs`.
+    ///
+    /// [`WasmtimeExecutor::execute_produce`]: (external — see fc-runtime-wasmtime)
+    pub fn execute_produce(
+        &self,
+        verification: &Verification,
+        registry: &ComponentRegistry,
+        comp: &fc_manifest::ComponentDecl,
+    ) -> Result<Option<Vec<Attribute>>, ExecutorError> {
+        let Some(ComponentBehaviour::Produce(f)) = registry.get(&comp.id) else {
+            return Ok(None);
+        };
+        let bag = self.seed_bag(verification);
+        let ctx = HostCtx {
+            bag: &bag,
+            config: &comp.config,
+            cookie_id: verification.cookie_id,
+            now: self.now,
+            self_name: &comp.name,
+        };
+        let attrs = f(&ctx);
+        Ok(Some(attrs.entries))
+    }
+
+    /// Invoke `comp`'s registered [`ComponentBehaviour::Explain`] closure
+    /// once and return the emitted [`Explanation`].
+    ///
+    /// Mirrors [`WasmtimeExecutor::execute_explain`]. The native
+    /// [`ComponentBehaviour::Explain`] signature carries no `Err`
+    /// branch so this method never yields
+    /// [`ExecutorError::GuestExplanation`].
+    ///
+    /// Returns:
+    /// * `Ok(None)` — no `Explain` behaviour is registered for `comp.id`.
+    /// * `Ok(Some(explanation))` — the closure fired and returned an
+    ///   [`Explanation`].
+    pub fn execute_explain(
+        &self,
+        verification: &Verification,
+        registry: &ComponentRegistry,
+        comp: &fc_manifest::ComponentDecl,
+    ) -> Result<Option<Explanation>, ExecutorError> {
+        let Some(ComponentBehaviour::Explain(f)) = registry.get(&comp.id) else {
+            return Ok(None);
+        };
+        let bag = self.seed_bag(verification);
+        let ctx = HostCtx {
+            bag: &bag,
+            config: &comp.config,
+            cookie_id: verification.cookie_id,
+            now: self.now,
+            self_name: &comp.name,
+        };
+        Ok(Some(f(&ctx)))
+    }
+
+    /// Invoke `comp`'s registered [`ComponentBehaviour::Delegate`] closure
+    /// once. The closure's `Result` return threads directly into this
+    /// method's `Result`: `Ok(dr)` → `Ok(Some(dr))`, and
+    /// `Err(explanation)` → [`ExecutorError::GuestExplanation`].
+    ///
+    /// Mirrors [`WasmtimeExecutor::execute_delegate`]. The advisory-
+    /// failure contract (FC-0018 § Advisory failures) is realised on
+    /// the [`Executor::execute`] side: it consumes the
+    /// `GuestExplanation` variant here and appends the carried
+    /// [`Explanation`] to [`RuntimeResult::explanations`] without
+    /// disturbing the aggregated [`Decision`].
+    pub fn execute_delegate(
+        &self,
+        verification: &Verification,
+        registry: &ComponentRegistry,
+        comp: &fc_manifest::ComponentDecl,
+    ) -> Result<Option<DelegationResult>, ExecutorError> {
+        let Some(ComponentBehaviour::Delegate(f)) = registry.get(&comp.id) else {
+            return Ok(None);
+        };
+        let bag = self.seed_bag(verification);
+        let ctx = HostCtx {
+            bag: &bag,
+            config: &comp.config,
+            cookie_id: verification.cookie_id,
+            now: self.now,
+            self_name: &comp.name,
+        };
+        match f(&ctx) {
+            Ok(dr) => Ok(Some(dr)),
+            Err(exp) => Err(ExecutorError::GuestExplanation(exp)),
+        }
+    }
+
+    /// Invoke `comp`'s registered [`ComponentBehaviour::Authorize`]
+    /// closure once and project the returned [`AuthorizeOutput`] onto
+    /// this method's `Result` shape.
+    ///
+    /// Mirrors [`WasmtimeExecutor::execute_authorize`]. The FC-0009
+    /// `authorize-result::ok(list<requested-grant>)` branch surfaces as
+    /// `Ok(Some(grants))`; the `deny(explanation)` branch surfaces as
+    /// [`ExecutorError::GuestExplanation`]. [`Executor::execute`]
+    /// consumes both branches internally: the `Ok` branch appends
+    /// grants to [`RuntimeResult::grants`], and the `Deny` branch keeps
+    /// FC-0005 § Decision aggregation's projection onto a synthetic
+    /// verify `Deny` (via [`AUTHORIZER_DENIED_CODE`]).
+    pub fn execute_authorize(
+        &self,
+        verification: &Verification,
+        registry: &ComponentRegistry,
+        comp: &fc_manifest::ComponentDecl,
+    ) -> Result<Option<Vec<RequestedGrant>>, ExecutorError> {
+        let Some(ComponentBehaviour::Authorize(f)) = registry.get(&comp.id) else {
+            return Ok(None);
+        };
+        let bag = self.seed_bag(verification);
+        let ctx = HostCtx {
+            bag: &bag,
+            config: &comp.config,
+            cookie_id: verification.cookie_id,
+            now: self.now,
+            self_name: &comp.name,
+        };
+        match f(&ctx) {
+            AuthorizeOutput::Ok(gs) => Ok(Some(gs)),
+            AuthorizeOutput::Deny(exp) => Err(ExecutorError::GuestExplanation(exp)),
+        }
+    }
+
+    /// Seed a fresh [`AttributeBag`] with the framing attributes the
+    /// per-role entry points hand to their closures. Kept private so
+    /// [`Executor::execute`]'s in-line seed and the per-role entry
+    /// points stay in lock-step on the framing values.
+    fn seed_bag(&self, verification: &Verification) -> AttributeBag {
+        let mut bag = AttributeBag::new();
+        let mut producer_of: BTreeMap<String, String> = BTreeMap::new();
+        seed_framing(&mut bag, &mut producer_of, verification);
+        bag
     }
 }
 
@@ -1114,6 +1373,12 @@ mod tests {
 
     fn requested_grant(iface: &str) -> RequestedGrant {
         RequestedGrant {
+            // Wave-10 widening — the fc_broker record now carries a
+            // FC-0002-shaped 32-byte `component` alongside the
+            // interface / resource / operations fields. The test
+            // exercises grant aggregation, not id routing, so a zero
+            // id is sufficient.
+            component: [0u8; 32],
             interface: InterfaceId::new("wasi", iface, "types", "0.2.3"),
             resource: Some("/tmp".into()),
             operations: vec!["read".into()],
@@ -1255,18 +1520,23 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // producer_conflict_detected
+    // producer_first_writer_wins_no_conflict
+    //
+    // Under FC-0018 v0.2 § Aggregation semantics the produced-attribute
+    // surface — and the underlying bag — are first-writer-wins on
+    // duplicate keys. The pre-FC-0018 behaviour that raised
+    // [`RuntimeError::ProducerConflict`] here has been replaced with a
+    // silent drop; the earlier writer's value survives on both surfaces
+    // and the executor returns Ok, not Err.
     // -----------------------------------------------------------------
 
     #[test]
-    fn producer_conflict_detected() {
-        // Two producers of "x" would already fail at graph-build time
-        // (fc-graph enforces provides-uniqueness). To exercise the
-        // *runtime* conflict path we let the graph believe each
-        // producer emits a distinct attribute, then have the closures
-        // write the same key at runtime — exactly the case FC-0005
-        // calls out as a runtime error (as opposed to the manifest
-        // error path).
+    fn producer_first_writer_wins_no_conflict() {
+        // Two producers whose provides lists diverge (so the graph
+        // build accepts both) but whose runtime closures happen to
+        // write the same attribute key. Under FC-0018 v0.2 the
+        // executor silently drops the second write instead of raising
+        // ProducerConflict.
         let (p1_decl, p1_bytes) =
             comp_decl("p1", "p1", ComponentRole::Produce, &["a"], &[]);
         let (p2_decl, p2_bytes) =
@@ -1278,7 +1548,6 @@ mod tests {
         let ver = setup_verification(m, bag);
 
         let mut reg = ComponentRegistry::new();
-        // Both closures write the same runtime attribute.
         reg.register(
             p1_decl.id,
             ComponentBehaviour::Produce(Box::new(|_| {
@@ -1292,15 +1561,23 @@ mod tests {
             })),
         );
 
-        let err = Executor::new().execute(&ver, &reg).unwrap_err();
-        match err {
-            RuntimeError::ProducerConflict { key, a, b } => {
-                assert_eq!(key, "shared");
-                assert_eq!(a, "p1");
-                assert_eq!(b, "p2");
-            }
-            other => panic!("expected ProducerConflict, got {other:?}"),
-        }
+        let out = Executor::new().execute(&ver, &reg).expect("execute");
+        // First writer wins on the aggregation surface.
+        let shared = out
+            .produced_attributes
+            .iter()
+            .filter(|a| a.key == "shared")
+            .collect::<Vec<_>>();
+        assert_eq!(shared.len(), 1, "duplicate produced_attribute entry");
+        assert_eq!(shared[0].value, AttributeValue::Integer(1));
+        // First writer wins on the flat attribute bag too.
+        let bag_shared = out
+            .attributes
+            .entries
+            .iter()
+            .find(|a| a.key == "shared")
+            .expect("shared attribute present in bag");
+        assert_eq!(bag_shared.value, AttributeValue::Integer(1));
     }
 
     // -----------------------------------------------------------------
@@ -1607,8 +1884,17 @@ mod tests {
             .execute(&ver, &reg)
             .expect("execute");
         assert!(matches!(out.decision, Decision::Deny(_)));
-        assert!(out.grants.is_empty());
-        assert!(sink.snapshot().is_empty(), "no grants → no audit events");
+        // FC-0018 v0.2 § Aggregation semantics — grants is append-only,
+        // so authz's advisory Ok grant survives on the RuntimeResult
+        // even though the aggregated Decision is Deny.
+        assert_eq!(out.grants.len(), 1, "grants are append-only on Deny");
+        // Audit materialisation stays gated on Decision::Allow — a
+        // Deny run emits zero events regardless of what advisory
+        // grants surfaced on RuntimeResult.grants.
+        assert!(
+            sink.snapshot().is_empty(),
+            "audit materialisation is gated on Decision::Allow",
+        );
     }
 
     // -----------------------------------------------------------------

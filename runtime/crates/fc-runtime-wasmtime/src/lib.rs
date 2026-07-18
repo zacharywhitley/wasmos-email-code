@@ -182,7 +182,18 @@ mod generated {
             // The bindgen `with` walker (see
             // `wasmtime_wit_bindgen::lookup_keys`) renders resource keys
             // as `<ns>:<pkg>/<interface>[@<version>].<resource>`.
-            "fortunecookie:core/context@0.1.0.ctx": super::Ctx,
+            //
+            // The `ctx` resource now lives in the shared
+            // `fortunecookie:types@0.1.0` sibling package (see
+            // `wit/types/context.wit`). `fortunecookie:core/context`
+            // remains as a re-export shim so downstream `use context.{ctx}`
+            // calls under `wit/core/` still resolve — but the owning
+            // interface (and thus the bindgen key) is the one in the
+            // shared package. Placing `ctx` here was what previously
+            // held the FC-0009 authorize interface from taking a
+            // `borrow<ctx>`: authorization couldn't reach into core
+            // without closing a package-level dependency cycle.
+            "fortunecookie:types/context@0.1.0.ctx": super::Ctx,
             // Reuse wasmtime-wasi's canonical bindings for the widened
             // WASI baseline imports declared in the `verifier` world
             // (FC-0004 § World). The `Host` traits are implemented on
@@ -220,6 +231,12 @@ use generated::fortunecookie::authorization::grants as wit_grants;
 use generated::fortunecookie::broker::registry as wit_registry;
 use generated::fortunecookie::core::{context as wit_context, types as wit_types};
 use generated::fortunecookie::evidence::signatures as wit_signatures;
+// The `ctx` resource now sits in the shared `fortunecookie:types`
+// sibling package (see `wit/types/context.wit` and the module-level
+// comment on the bindgen `with` mapping). `wit_context` (above) is the
+// re-export shim in `fortunecookie:core/context` and carries no `HostCtx`
+// trait — that lives on the owning interface bindgen path aliased here.
+use generated::fortunecookie::types::context as wit_shared_context;
 // `fortunecookie:types@0.1.0` is the shared FC-0004 vocabulary
 // (`component-id`, `posix-time`, `severity`, `explanation-detail`,
 // `explanation`). `fortunecookie:core/types` `use`-imports the same
@@ -378,6 +395,11 @@ impl wit_types::Host for WasmtimeHost {}
 impl wit_shared_types::Host for WasmtimeHost {}
 
 impl wit_context::Host for WasmtimeHost {}
+
+// The owning interface for the `ctx` resource lives in
+// `fortunecookie:types/context`; bindgen requires a marker `Host` impl
+// for it in addition to the empty core-side re-export shim above.
+impl wit_shared_context::Host for WasmtimeHost {}
 
 // Delegate the widened FC-0004 `wasi:random/random@0.2.3` import onto
 // wasmtime-wasi's own `WasiRandomCtx` implementation, sourced from the
@@ -832,7 +854,7 @@ fn constraint_to_wit(c: &Constraint) -> wit_grants::Constraint {
     }
 }
 
-impl wit_context::HostCtx for WasmtimeHost {
+impl wit_shared_context::HostCtx for WasmtimeHost {
     fn self_name(&mut self, this: Resource<Ctx>) -> wasmtime::Result<String> {
         let ctx = self.table.get(&this)?;
         Ok(ctx.component_name.clone())
@@ -891,6 +913,137 @@ impl wit_context::HostCtx for WasmtimeHost {
         let _ = self.table.delete(this)?;
         Ok(())
     }
+}
+
+/// Register the ctx resource and every ctx method under the
+/// `fortunecookie:core/context@0.1.0` shim path. The wave-10 WIT move
+/// put the ctx resource in `fortunecookie:types/context@0.1.0` so the
+/// FC-0009 authorize export could take `borrow<ctx>` without closing a
+/// package-level cycle; the `wit/core/context.wit` shim still
+/// re-exports the resource so downstream `use context.{ctx}` in
+/// `wit/core/` keeps resolving, but bindgen only registers the
+/// resource-drop and ctx methods under the owning types-package path.
+///
+/// Guest components — including the hand-authored WAT fixtures in this
+/// crate's tests, the wave-9 `wasm-fs-cookie` example, and any earlier
+/// build authored against the pre-move WIT — still import
+/// `[resource-drop]ctx` and every `[method]ctx.*` func from the shim
+/// path. Aliasing them under the shim's linker instance keeps both
+/// spellings resolvable while `ResourceType::host::<Ctx>()` guarantees
+/// a shared type identity so a handle handed to a guest is
+/// method-callable through either import path. Each alias forwards to
+/// the same `wit_shared_context::HostCtx` impl the owning-path
+/// registration would call.
+fn register_ctx_alias(linker: &mut Linker<WasmtimeHost>) -> wasmtime::Result<()> {
+    register_ctx_at(linker, "fortunecookie:core/context@0.1.0")?;
+    // FC-0009 authorize test guests import ctx methods and the ctx
+    // resource-drop from a dedicated `fortunecookie:authorization/
+    // authorize-ctx@0.1.0` interface: the exported `authorizer`
+    // interface cannot itself declare or import ctx (wit-component
+    // rejects a guest that imports from an exported interface, and
+    // pulling `use fortunecookie:core/context.{ctx}` would close a
+    // package cycle wit-parser rejects). Alias the same host-side
+    // [`Ctx`] under that instance so the widened FC-0009 signature
+    // `authorize: func(c: borrow<ctx>)` still links.
+    register_ctx_at(linker, "fortunecookie:authorization/authorize-ctx@0.1.0")?;
+    Ok(())
+}
+
+fn register_ctx_at(
+    linker: &mut Linker<WasmtimeHost>,
+    instance: &'static str,
+) -> wasmtime::Result<()> {
+    let mut inst = linker.instance(instance)?;
+    inst.resource(
+        "ctx",
+        wasmtime::component::ResourceType::host::<Ctx>(),
+        |mut store, rep| -> wasmtime::Result<()> {
+            let resource = Resource::<Ctx>::new_own(rep);
+            <WasmtimeHost as wit_shared_context::HostCtx>::drop(store.data_mut(), resource)
+        },
+    )?;
+    inst.func_wrap(
+        "[method]ctx.self-name",
+        |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
+         (this,): (Resource<Ctx>,)|
+         -> wasmtime::Result<(String,)> {
+            let r = <WasmtimeHost as wit_shared_context::HostCtx>::self_name(
+                caller.data_mut(),
+                this,
+            )?;
+            Ok((r,))
+        },
+    )?;
+    inst.func_wrap(
+        "[method]ctx.cookie-id",
+        |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
+         (this,): (Resource<Ctx>,)|
+         -> wasmtime::Result<(Vec<u8>,)> {
+            let r = <WasmtimeHost as wit_shared_context::HostCtx>::cookie_id(
+                caller.data_mut(),
+                this,
+            )?;
+            Ok((r,))
+        },
+    )?;
+    inst.func_wrap(
+        "[method]ctx.now",
+        |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
+         (this,): (Resource<Ctx>,)|
+         -> wasmtime::Result<(i64,)> {
+            let r = <WasmtimeHost as wit_shared_context::HostCtx>::now(caller.data_mut(), this)?;
+            Ok((r,))
+        },
+    )?;
+    inst.func_wrap(
+        "[method]ctx.get",
+        |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
+         (this, key): (Resource<Ctx>, String)|
+         -> wasmtime::Result<(Option<wit_shared_types::AttributeValue>,)> {
+            let r = <WasmtimeHost as wit_shared_context::HostCtx>::get(
+                caller.data_mut(),
+                this,
+                key,
+            )?;
+            Ok((r,))
+        },
+    )?;
+    inst.func_wrap(
+        "[method]ctx.all",
+        |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
+         (this,): (Resource<Ctx>,)|
+         -> wasmtime::Result<(wit_shared_types::Attributes,)> {
+            let r = <WasmtimeHost as wit_shared_context::HostCtx>::all(caller.data_mut(), this)?;
+            Ok((r,))
+        },
+    )?;
+    inst.func_wrap(
+        "[method]ctx.config",
+        |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
+         (this, key): (Resource<Ctx>, String)|
+         -> wasmtime::Result<(Option<wit_shared_types::AttributeValue>,)> {
+            let r = <WasmtimeHost as wit_shared_context::HostCtx>::config(
+                caller.data_mut(),
+                this,
+                key,
+            )?;
+            Ok((r,))
+        },
+    )?;
+    inst.func_wrap(
+        "[method]ctx.log",
+        |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
+         (this, severity, message): (Resource<Ctx>, wit_shared_types::Severity, String)|
+         -> wasmtime::Result<()> {
+            <WasmtimeHost as wit_shared_context::HostCtx>::log(
+                caller.data_mut(),
+                this,
+                severity,
+                message,
+            )
+        },
+    )?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1636,12 +1789,13 @@ impl WasmtimeExecutor {
     /// and projects each returned `requested-grant` into
     /// [`fc_broker::RequestedGrant`].
     ///
-    /// The authorize export does not take a `ctx` parameter (see
-    /// `wit/authorization/authorizer.wit`); the ctx handle is still
-    /// pushed into the store's resource table (so `prepare_pre` can
-    /// stay uniform across roles) but never handed to the guest —
-    /// dropping the handle when the store goes out of scope releases
-    /// it cleanly.
+    /// The authorize export takes a `borrow<ctx>` (see
+    /// `wit/authorization/authorizer.wit`) — guests read the ctx to
+    /// decide which grants to emit and to name the component instance
+    /// each grant applies to. The ctx handle produced by
+    /// `prepare_pre` is threaded into the guest call verbatim, matching
+    /// how the produce / explain / delegate paths hand off their own
+    /// borrow.
     #[allow(clippy::too_many_arguments)]
     fn run_authorize(
         &self,
@@ -1654,7 +1808,7 @@ impl WasmtimeExecutor {
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
     ) -> Result<Option<Vec<RequestedGrant>>, WasmtimeExecutorError> {
-        let (mut store, pre, _ctx_handle) = self.prepare_pre(
+        let (mut store, pre, ctx_handle) = self.prepare_pre(
             bytes,
             &decl.name,
             decl.config.clone(),
@@ -1677,7 +1831,7 @@ impl WasmtimeExecutor {
             .load(&mut store, &instance)
             .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
         let call_result = guest
-            .call_authorize(&mut store)
+            .call_authorize(&mut store, ctx_handle)
             .map_err(classify_wasmtime_error)?;
         authorize_result_to_native(call_result).map(Some)
     }
@@ -1819,23 +1973,21 @@ impl WasmtimeExecutor {
     /// `ok(list<requested-grant>)` branch surfaces as
     /// `Ok(Some(grants))`.
     ///
-    /// The FC-0009 `authorize` export takes no `ctx` parameter (see
-    /// `wit/authorization/authorizer.wit`) — the guest emits its
-    /// desired grants purely from its own state — so unlike
-    /// [`Self::execute_produce`] the ctx handle prepared here is never
-    /// passed to the call. It still lives in the resource table so
-    /// [`Self::prepare_pre`] can stay uniform.
+    /// The FC-0009 `authorize` export takes a `borrow<ctx>` (see
+    /// `wit/authorization/authorizer.wit`) — guests read the ctx to
+    /// pick which grants to emit and to name the component instance
+    /// each grant applies to. The ctx handle produced by
+    /// `prepare_pre_minimal` is threaded straight into the call.
     ///
     /// # Errors
     ///
     /// * [`WasmtimeExecutorError::GuestExplanation`] — the guest's
     ///   `authorize-result` was `deny(explanation)`.
     /// * [`WasmtimeExecutorError::ComponentIdMismatch`] — a returned
-    ///   `requested-grant` carries an interface-id whose serialised
-    ///   form is not the FC-0002 canonical shape. (Applied to future
-    ///   fields; the current `requested-grant` shape carries no
-    ///   component-id itself, but the guard is threaded through so
-    ///   subsequent widenings inherit it.)
+    ///   `requested-grant` carries a `component-id` field whose
+    ///   serialised form is not the FC-0002 canonical 32 bytes. This
+    ///   is the same length guard applied to
+    ///   `delegate.additional-components`.
     /// * Any other [`WasmtimeExecutorError`] — a wasmtime,
     ///   component-parse, or trap failure. Same classification
     ///   [`Self::execute_produce`] uses.
@@ -1843,7 +1995,7 @@ impl WasmtimeExecutor {
         &self,
         envelope: &[u8],
     ) -> Result<Option<Vec<RequestedGrant>>, WasmtimeExecutorError> {
-        let (mut store, pre, _ctx_handle) = self.prepare_pre_minimal(envelope, "authorize")?;
+        let (mut store, pre, ctx_handle) = self.prepare_pre_minimal(envelope, "authorize")?;
 
         let indices = match wit_authorizer_export::GuestIndices::new(&pre) {
             Ok(i) => i,
@@ -1856,7 +2008,7 @@ impl WasmtimeExecutor {
             .load(&mut store, &instance)
             .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
         let call_result = guest
-            .call_authorize(&mut store)
+            .call_authorize(&mut store, ctx_handle)
             .map_err(classify_wasmtime_error)?;
         authorize_result_to_native(call_result).map(Some)
     }
@@ -1921,6 +2073,19 @@ impl WasmtimeExecutor {
         // opts into a subset of role exports is not required to
         // implement every export the wide `verifier` world declares.
         Verifier::add_to_linker::<_, wasmtime::component::HasSelf<_>>(&mut linker, |s| s)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        // Compatibility alias — the `wit/core/context.wit` shim now
+        // re-exports `ctx` from `wit/types/context.wit` (see the
+        // module-level comment on the bindgen `with` mapping). Guests
+        // built against the shim path still import `[resource-drop]ctx`
+        // and the ctx methods from `fortunecookie:core/context@0.1.0`;
+        // bindgen only registers those under the owning
+        // `fortunecookie:types/context@0.1.0` instance. Duplicate the
+        // registration under the shim's path so guests that spell the
+        // resource either way link cleanly. Both spellings point at the
+        // same host `Ctx` (identity is carried by `ResourceType::host`),
+        // so the two aliases share one table entry per handle.
+        register_ctx_alias(&mut linker)
             .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
         // Link the WASI baseline. Guests that never import any wasi
         // interface are unaffected; guests that do get a working
@@ -2284,15 +2449,18 @@ fn authorize_result_to_native(
 ///
 /// # Errors
 ///
-/// Currently infallible — the `requested-grant` record carries no
-/// component-id-shaped field, so the length guard has nothing to catch
-/// here. The `Result` signature is kept so future widenings can wire
-/// [`WasmtimeExecutorError::ComponentIdMismatch`] through without
-/// breaking callers.
+/// [`WasmtimeExecutorError::ComponentIdMismatch`] if the `component-id`
+/// field the guest returns is not exactly [`COMPONENT_ID_LEN`] bytes.
+/// Mirrors the wave-10 guard the delegate export applies to
+/// `additional-components`; the FC-0002 § Component id length invariant
+/// is enforced identically on every path so silent truncation cannot
+/// erase provenance.
 fn requested_grant_from_wit(
     g: wit_authorizer_export::RequestedGrant,
 ) -> Result<RequestedGrant, WasmtimeExecutorError> {
+    let component = component_id_from_wit(g.component_id, "authorize.component-id")?;
     Ok(RequestedGrant {
+        component,
         interface: interface_id_from_wit(g.interface),
         resource: g.resource,
         operations: g.operations,
