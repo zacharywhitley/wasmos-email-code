@@ -53,12 +53,19 @@
 //!
 //! ## Scope — what is deliberately NOT here
 //!
-//! * **Only `Verify` is implemented.** A manifest containing
-//!   [`fc_manifest::ComponentRole::Produce`],
-//!   [`fc_manifest::ComponentRole::Authorize`], or
-//!   [`fc_manifest::ComponentRole::Explain`] components fails fast with
-//!   [`WasmtimeExecutorError::UnsupportedRole`]. `Delegate` is silently
-//!   skipped (matching [`fc_runtime::Executor`]).
+//! * **Phase 6 role exports run advisorily.** After the Verify pass,
+//!   the executor iterates the graph's `produce_order` /
+//!   `explain_order` / `delegate_order` and calls any guest that
+//!   exports the matching `fortunecookie:core/*` interface. Outputs
+//!   land on
+//!   [`fc_runtime::RuntimeResult::produced_attributes`],
+//!   [`fc_runtime::RuntimeResult::explanations`], and
+//!   [`fc_runtime::RuntimeResult::delegations`]. A Phase 6
+//!   `result::err` from a guest is appended to `explanations` — it
+//!   does **not** disturb [`fc_runtime::RuntimeResult::decision`]
+//!   (FC-0005 § Phase 6 is advisory). `Authorize` components are
+//!   accepted in the manifest but not yet dispatched — the FC-0009
+//!   Authorize world binding still lands in a follow-on wave.
 //! * **No capability materialisation.** FC-0010's broker integration —
 //!   turning [`fc_broker::RequestedGrant`]s into typed host resources
 //!   linked into the guest's import set — is out of scope here.
@@ -120,7 +127,9 @@ use fc_context::{
     ExplanationDetail, Severity,
 };
 use fc_manifest::{ComponentDecl, ComponentRole, Manifest, Principal};
-use fc_runtime::{EmptyGrantProvider, GrantProvider, RuntimeResult};
+use fc_runtime::{
+    ConfigOverride, DelegationResult, EmptyGrantProvider, GrantProvider, RuntimeResult, ScopeHint,
+};
 use fc_signature::{Algorithm, SignatureTable};
 use fc_verify::Verification;
 use sha2::{Digest, Sha256, Sha384, Sha512};
@@ -216,14 +225,14 @@ use generated::fortunecookie::evidence::signatures as wit_signatures;
 use generated::fortunecookie::types::types as wit_shared_types;
 use generated::Verifier;
 
-/// FC-0005 Phase 6 delegate-role return shape, re-exported from the
-/// bindgen-generated `fortunecookie:core/delegate` interface. Callers
-/// receive one of these from [`WasmtimeExecutor::execute_delegate`]
-/// when a guest opts into the `delegate` role.
-///
-/// Re-exported so callers do not need to reach into this crate's
-/// otherwise-private `generated` module tree to name the type.
-pub type DelegationResult = wit_delegate_export::DelegationResult;
+/// Internal alias for the bindgen-generated delegation-result shape
+/// returned across the guest ABI. The public
+/// [`WasmtimeExecutor::execute_delegate`] and the
+/// [`fc_runtime::RuntimeResult::delegations`] surface both project this
+/// through [`delegation_result_from_wit`] into the native
+/// [`fc_runtime::DelegationResult`], so callers never observe the
+/// bindgen type directly.
+type WitDelegationResult = wit_delegate_export::DelegationResult;
 
 /// Host-owned state for a single `fortunecookie:core/context.ctx`
 /// resource handle. The runtime constructs one per Verify invocation and
@@ -1152,20 +1161,29 @@ impl WasmtimeExecutor {
 
     /// Execute the verification's graph.
     ///
-    /// See the module docs § Scope for role coverage. Produce /
-    /// Authorize / Explain fail fast with
-    /// [`WasmtimeExecutorError::UnsupportedRole`]; Delegate is
-    /// silently skipped.
+    /// See the module docs § Scope for role coverage. The Verify pass
+    /// runs first, followed by FC-0005 Phase 6 iteration over the
+    /// graph's produce / explain / delegate orders. Authorize
+    /// components are accepted in the manifest but not dispatched.
     ///
     /// The returned [`fc_runtime::RuntimeResult`] is populated as
     /// follows:
     ///
-    /// * `decision` — the aggregated decision.
-    /// * `grants` — always empty (no Authorize support).
-    /// * `attributes` — always empty (no Produce support and no
-    ///   framing return leak — framing is only surfaced to guests
-    ///   through `ctx`, not through the runtime result).
-    /// * `explanation` — always `None` (no Explain support).
+    /// * `decision` — the aggregated decision from the Verify pass.
+    /// * `grants` — always empty (Authorize dispatch not implemented).
+    /// * `attributes` — always empty (framing is only surfaced to
+    ///   guests through `ctx`, never leaked into the runtime result;
+    ///   Phase 6 produce outputs land on `produced_attributes`).
+    /// * `explanation` — always `None` (Phase 6 `explain` outputs land
+    ///   on `explanations` instead).
+    /// * `produced_attributes` — every `Attribute` emitted by a Phase 6
+    ///   `produce` guest, in graph produce-order.
+    /// * `explanations` — one entry per Phase 6 `explain` guest that
+    ///   returned a value plus one entry per Phase 6 `produce` /
+    ///   `explain` / `delegate` guest whose export returned
+    ///   `result::err`.
+    /// * `delegations` — every [`fc_runtime::DelegationResult`] a
+    ///   Phase 6 `delegate` guest returned via `result::ok`.
     ///
     /// # Errors
     ///
@@ -1178,18 +1196,6 @@ impl WasmtimeExecutor {
         &self,
         verification: &Verification,
     ) -> Result<RuntimeResult, WasmtimeExecutorError> {
-        // 0. Validate every non-delegate component role up front so
-        //    downstream code never has to think about mixed-role
-        //    manifests.
-        for comp in &verification.manifest.components {
-            match comp.role {
-                ComponentRole::Verify | ComponentRole::Delegate => {}
-                ComponentRole::Produce | ComponentRole::Authorize | ComponentRole::Explain => {
-                    return Err(WasmtimeExecutorError::UnsupportedRole(comp.name.clone()));
-                }
-            }
-        }
-
         // FC-0015 § Migration path step 4 — emit a single start-up log
         // line naming every registered broker interface. Kept at
         // `info` so operators tuning `RUST_LOG=info` see the roster
@@ -1268,11 +1274,99 @@ impl WasmtimeExecutor {
 
         let final_decision = aggregate_decision(&decisions);
 
+        // --------------------------------------------------------------
+        // FC-0005 Phase 6 role exports — after the Verify pass, run any
+        // `produce`, `explain`, or `delegate` guests that opt into the
+        // matching interface. Each pipeline is advisory: a Phase 6
+        // failure (`result::err` from the guest) is appended to
+        // `explanations` without disturbing the verify decision.
+        //
+        // Iterating each role in its own topological order keeps the
+        // outputs deterministic even when the graph declares many of
+        // them at once. Missing per-guest bytes still surface as
+        // MissingComponentBytes — fc-verify's admission contract
+        // guarantees every declared id has an entry, so this is a
+        // structural error caller-visible on the Result channel, not
+        // something Phase 6 swallows.
+        // --------------------------------------------------------------
+        let mut produced_attributes: Vec<Attribute> = Vec::new();
+        let mut explanations: Vec<Explanation> = Vec::new();
+        let mut delegations: Vec<DelegationResult> = Vec::new();
+
+        for &nid in verification.graph.produce_order() {
+            let comp = &verification.manifest.components[nid.index() as usize];
+            let bytes = verification.components.get(&comp.id).ok_or_else(|| {
+                WasmtimeExecutorError::MissingComponentBytes(hex_encode(&comp.id))
+            })?;
+            match self.run_produce(
+                bytes,
+                comp,
+                verification.cookie_id,
+                framing.clone(),
+                signatures.clone(),
+                verified_signatures.clone(),
+                external_aad.clone(),
+                grants.clone(),
+            ) {
+                Ok(Some(attrs)) => produced_attributes.extend(attrs),
+                Ok(None) => {}
+                Err(WasmtimeExecutorError::GuestExplanation(exp)) => explanations.push(exp),
+                Err(other) => return Err(other),
+            }
+        }
+
+        for &nid in verification.graph.explain_order() {
+            let comp = &verification.manifest.components[nid.index() as usize];
+            let bytes = verification.components.get(&comp.id).ok_or_else(|| {
+                WasmtimeExecutorError::MissingComponentBytes(hex_encode(&comp.id))
+            })?;
+            match self.run_explain_role(
+                bytes,
+                comp,
+                verification.cookie_id,
+                framing.clone(),
+                signatures.clone(),
+                verified_signatures.clone(),
+                external_aad.clone(),
+                grants.clone(),
+            ) {
+                Ok(Some(exp)) => explanations.push(exp),
+                Ok(None) => {}
+                Err(WasmtimeExecutorError::GuestExplanation(exp)) => explanations.push(exp),
+                Err(other) => return Err(other),
+            }
+        }
+
+        for &nid in verification.graph.delegate_order() {
+            let comp = &verification.manifest.components[nid.index() as usize];
+            let bytes = verification.components.get(&comp.id).ok_or_else(|| {
+                WasmtimeExecutorError::MissingComponentBytes(hex_encode(&comp.id))
+            })?;
+            match self.run_delegate(
+                bytes,
+                comp,
+                verification.cookie_id,
+                framing.clone(),
+                signatures.clone(),
+                verified_signatures.clone(),
+                external_aad.clone(),
+                grants.clone(),
+            ) {
+                Ok(Some(dr)) => delegations.push(dr),
+                Ok(None) => {}
+                Err(WasmtimeExecutorError::GuestExplanation(exp)) => explanations.push(exp),
+                Err(other) => return Err(other),
+            }
+        }
+
         Ok(RuntimeResult {
             decision: final_decision,
             grants: Vec::new(),
             attributes: Attributes::default(),
             explanation: None,
+            produced_attributes,
+            explanations,
+            delegations,
         })
     }
 
@@ -1321,6 +1415,158 @@ impl WasmtimeExecutor {
             .map_err(classify_wasmtime_error)?;
 
         Ok(decision_from_wit(decision))
+    }
+
+    /// Full-context variant of [`Self::execute_produce`]. Used by the
+    /// [`Self::execute`] pipeline to invoke a produce-role guest with
+    /// the same ctx (cookie id, framing, signatures, grants) the
+    /// Verify pass observed. Returns:
+    ///
+    /// * `Ok(None)` — the guest is registered as a `produce` component
+    ///   but did not actually export the interface (opt-out).
+    /// * `Ok(Some(attrs))` — the guest exported `produce` and returned
+    ///   `result::ok`.
+    /// * `Err(GuestExplanation)` — the guest returned `result::err`.
+    /// * Other `Err` — wasmtime / component-parse / trap failure.
+    #[allow(clippy::too_many_arguments)]
+    fn run_produce(
+        &self,
+        bytes: &[u8],
+        decl: &ComponentDecl,
+        cookie_id: [u8; 32],
+        framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
+        signatures: SignatureTable,
+        verified_signatures: Vec<usize>,
+        external_aad: Vec<u8>,
+        grants: Vec<EffectiveGrant>,
+    ) -> Result<Option<Vec<Attribute>>, WasmtimeExecutorError> {
+        let (mut store, pre, ctx_handle) = self.prepare_pre(
+            bytes,
+            &decl.name,
+            decl.config.clone(),
+            cookie_id,
+            framing,
+            signatures,
+            verified_signatures,
+            external_aad,
+            grants,
+        )?;
+
+        let indices = match wit_produce_export::GuestIndices::new(&pre) {
+            Ok(i) => i,
+            Err(_) => return Ok(None),
+        };
+        let instance = pre
+            .instantiate(&mut store)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let guest = indices
+            .load(&mut store, &instance)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let call_result = guest
+            .call_produce(&mut store, ctx_handle)
+            .map_err(classify_wasmtime_error)?;
+        match call_result {
+            Ok(attrs) => Ok(Some(attrs.into_iter().map(attribute_from_wit).collect())),
+            Err(explanation) => Err(WasmtimeExecutorError::GuestExplanation(
+                explanation_from_wit(explanation),
+            )),
+        }
+    }
+
+    /// Full-context variant of [`Self::execute_explain`]. Mirrors
+    /// [`Self::run_produce`] but calls the guest's `explain` export.
+    #[allow(clippy::too_many_arguments)]
+    fn run_explain_role(
+        &self,
+        bytes: &[u8],
+        decl: &ComponentDecl,
+        cookie_id: [u8; 32],
+        framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
+        signatures: SignatureTable,
+        verified_signatures: Vec<usize>,
+        external_aad: Vec<u8>,
+        grants: Vec<EffectiveGrant>,
+    ) -> Result<Option<Explanation>, WasmtimeExecutorError> {
+        let (mut store, pre, ctx_handle) = self.prepare_pre(
+            bytes,
+            &decl.name,
+            decl.config.clone(),
+            cookie_id,
+            framing,
+            signatures,
+            verified_signatures,
+            external_aad,
+            grants,
+        )?;
+
+        let indices = match wit_explain_export::GuestIndices::new(&pre) {
+            Ok(i) => i,
+            Err(_) => return Ok(None),
+        };
+        let instance = pre
+            .instantiate(&mut store)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let guest = indices
+            .load(&mut store, &instance)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let call_result = guest
+            .call_explain(&mut store, ctx_handle)
+            .map_err(classify_wasmtime_error)?;
+        match call_result {
+            Ok(exp) => Ok(Some(explanation_from_wit(exp))),
+            Err(exp) => Err(WasmtimeExecutorError::GuestExplanation(
+                explanation_from_wit(exp),
+            )),
+        }
+    }
+
+    /// Full-context variant of [`Self::execute_delegate`]. Mirrors
+    /// [`Self::run_produce`] but calls the guest's `delegate` export
+    /// and projects the returned WIT record into
+    /// [`fc_runtime::DelegationResult`].
+    #[allow(clippy::too_many_arguments)]
+    fn run_delegate(
+        &self,
+        bytes: &[u8],
+        decl: &ComponentDecl,
+        cookie_id: [u8; 32],
+        framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
+        signatures: SignatureTable,
+        verified_signatures: Vec<usize>,
+        external_aad: Vec<u8>,
+        grants: Vec<EffectiveGrant>,
+    ) -> Result<Option<DelegationResult>, WasmtimeExecutorError> {
+        let (mut store, pre, ctx_handle) = self.prepare_pre(
+            bytes,
+            &decl.name,
+            decl.config.clone(),
+            cookie_id,
+            framing,
+            signatures,
+            verified_signatures,
+            external_aad,
+            grants,
+        )?;
+
+        let indices = match wit_delegate_export::GuestIndices::new(&pre) {
+            Ok(i) => i,
+            Err(_) => return Ok(None),
+        };
+        let instance = pre
+            .instantiate(&mut store)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let guest = indices
+            .load(&mut store, &instance)
+            .map_err(|e| WasmtimeExecutorError::Wasmtime(e.to_string()))?;
+        let call_result = guest
+            .call_delegate(&mut store, ctx_handle)
+            .map_err(classify_wasmtime_error)?;
+        match call_result {
+            Ok(dr) => Ok(Some(delegation_result_from_wit(dr))),
+            Err(exp) => Err(WasmtimeExecutorError::GuestExplanation(
+                explanation_from_wit(exp),
+            )),
+        }
     }
 
     /// Instantiate `bytes` as a component and call its
@@ -1413,10 +1659,9 @@ impl WasmtimeExecutor {
     /// Instantiate `bytes` as a component and call its
     /// `fortunecookie:core/delegate@0.1.0#delegate` export if the
     /// guest opts into that role. Semantics match
-    /// [`Self::execute_produce`] with a [`DelegationResult`] payload
-    /// (re-exported from the bindgen-generated
-    /// `fortunecookie:core/delegate` interface) rather than an
-    /// attribute list.
+    /// [`Self::execute_produce`] with a [`fc_runtime::DelegationResult`]
+    /// payload — projected out of the bindgen-generated ABI shape by
+    /// [`delegation_result_from_wit`] — rather than an attribute list.
     ///
     /// The `err` branch of the guest's
     /// `result<delegation-result, explanation>` return surfaces as
@@ -1442,7 +1687,7 @@ impl WasmtimeExecutor {
             .call_delegate(&mut store, ctx_handle)
             .map_err(classify_wasmtime_error)?;
         match call_result {
-            Ok(dr) => Ok(Some(dr)),
+            Ok(dr) => Ok(Some(delegation_result_from_wit(dr))),
             Err(exp) => Err(WasmtimeExecutorError::GuestExplanation(
                 explanation_from_wit(exp),
             )),
@@ -1709,6 +1954,96 @@ fn severity_from_wit(s: wit_shared_types::Severity) -> Severity {
         wit_shared_types::Severity::Info => Severity::Info,
         wit_shared_types::Severity::Warning => Severity::Warning,
         wit_shared_types::Severity::Error => Severity::Error,
+    }
+}
+
+/// Lift the bindgen-generated `delegation-result` record into the
+/// native [`fc_runtime::DelegationResult`]. Every field is projected
+/// 1:1; the child variants (`principal`, `constraint`, `scope-hint`)
+/// pass through their own `*_from_wit` helpers.
+///
+/// This runs on every guest that opts into the `delegate` role so its
+/// output can land in [`fc_runtime::RuntimeResult::delegations`]
+/// without callers needing to reach into this crate's bindgen tree.
+fn delegation_result_from_wit(dr: WitDelegationResult) -> DelegationResult {
+    DelegationResult {
+        permitted_signers: dr
+            .permitted_signers
+            .into_iter()
+            .map(delegate_principal_from_wit)
+            .collect(),
+        permitted_constraint_additions: dr
+            .permitted_constraint_additions
+            .into_iter()
+            .map(delegate_constraint_from_wit)
+            .collect(),
+        permitted_depth: dr.permitted_depth,
+        permitted_scope_hints: dr
+            .permitted_scope_hints
+            .into_iter()
+            .map(scope_hint_from_wit)
+            .collect(),
+        additional_components: dr
+            .additional_components
+            .into_iter()
+            .map(component_id_from_wit)
+            .collect(),
+        config_overrides: dr
+            .config_overrides
+            .into_iter()
+            .map(config_override_from_wit)
+            .collect(),
+        expires_at: dr.expires_at,
+    }
+}
+
+fn delegate_principal_from_wit(p: wit_delegate_export::Principal) -> Principal {
+    match p {
+        wit_delegate_export::Principal::DidWeb(s) => Principal::DidWeb(s),
+        wit_delegate_export::Principal::DidKey(s) => Principal::DidKey(s),
+        wit_delegate_export::Principal::Spiffe(s) => Principal::Spiffe(s),
+        wit_delegate_export::Principal::Opaque(s) => Principal::Opaque(s),
+    }
+}
+
+fn delegate_constraint_from_wit(c: wit_delegate_export::Constraint) -> Constraint {
+    match c {
+        wit_delegate_export::Constraint::StringValue((k, v)) => Constraint::StringValue(k, v),
+        wit_delegate_export::Constraint::BytesValue((k, v)) => Constraint::BytesValue(k, v),
+        wit_delegate_export::Constraint::IntegerValue((k, v)) => Constraint::IntegerValue(k, v),
+        wit_delegate_export::Constraint::BooleanValue((k, v)) => Constraint::BooleanValue(k, v),
+        wit_delegate_export::Constraint::ListStringValue((k, v)) => {
+            Constraint::ListStringValue(k, v)
+        }
+    }
+}
+
+fn scope_hint_from_wit(h: wit_delegate_export::ScopeHint) -> ScopeHint {
+    match h {
+        wit_delegate_export::ScopeHint::InGraph => ScopeHint::InGraph,
+        wit_delegate_export::ScopeHint::SameHost => ScopeHint::SameHost,
+        wit_delegate_export::ScopeHint::CrossHost => ScopeHint::CrossHost,
+        wit_delegate_export::ScopeHint::Offline => ScopeHint::Offline,
+    }
+}
+
+/// Lift a bindgen-generated `component-id` (a `list<u8>` alias) into
+/// the runtime's fixed-size 32-byte SHA-256 form. Component ids that
+/// are not exactly 32 bytes are silently truncated / zero-padded — the
+/// WIT layer promises a `list<u8>` but FC-0002 pins the canonical
+/// length at 32.
+fn component_id_from_wit(id: Vec<u8>) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    let n = id.len().min(32);
+    out[..n].copy_from_slice(&id[..n]);
+    out
+}
+
+fn config_override_from_wit(co: wit_delegate_export::ConfigOverride) -> ConfigOverride {
+    ConfigOverride {
+        component: co.component,
+        key: co.key,
+        value: attribute_value_from_wit(co.value),
     }
 }
 

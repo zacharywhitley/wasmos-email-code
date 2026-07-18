@@ -63,12 +63,19 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use fc_artifact::component_id;
+use fc_context::{AttributeValue, Explanation, ExplanationDetail};
 use fc_manifest::{
     ComponentDecl, ComponentRole, ComponentSource, ExecutionGraph, Manifest, MetadataValue,
     Principal, MANIFEST_VERSION,
 };
 use fc_signature::Algorithm;
 use fc_signer_software::Ed25519Signer;
+
+mod wat_templates;
+
+pub use wat_templates::{
+    DelegationResult, GuestConfigOverride, GuestConstraint, GuestPrincipal, GuestScopeHint,
+};
 
 /// Errors surfaced by test-fixture helpers.
 #[derive(Debug, Error)]
@@ -1002,6 +1009,190 @@ impl WasmFixture {
     }
 }
 
+// ─── FC-0005 Phase 6 guest fixture builder ─────────────────────────────
+
+/// FC-0005 Phase 6 guest fixture builder.
+///
+/// Consolidates the WAT + `wit-component` embed / encode pipeline that
+/// `runtime/crates/fc-runtime-wasmtime/tests/phase6_exports.rs`
+/// currently hand-rolls into a single, argument-parameterised API.
+/// Every helper returns owned `Vec<u8>` component bytes — the same
+/// shape a wit-bindgen-authored guest would produce — so callers can
+/// hand the result straight to `fc-issuer`'s embedded-component bag or
+/// to a wasmtime linker without further ceremony.
+///
+/// # What lives here
+///
+/// * [`Self::produce`] / [`Self::produce_err`] — guests that opt into
+///   the `fortunecookie:core/produce@0.1.0#produce` export and return
+///   respectively `Ok(list<attribute>)` and `Err(explanation)`.
+/// * [`Self::explain_ok`] / [`Self::explain_err`] — guests that opt
+///   into the `fortunecookie:core/explain@0.1.0#explain` export and
+///   return respectively `Ok(explanation)` and `Err(explanation)`.
+///   `explain_ok` takes an optional [`ExplanationDetail`] so callers
+///   can exercise both the empty-details and the one-detail branches
+///   without redundant helpers.
+/// * [`Self::delegate_ok`] / [`Self::delegate_err`] — guests that opt
+///   into the `fortunecookie:core/delegate@0.1.0#delegate` export.
+///   The `ok` branch takes a fully-populated [`DelegationResult`]
+///   (fc-testing's own mirror of the WIT record — see
+///   [`wat_templates`] for the field-by-field mapping) so tests can
+///   exercise the delegate role with any shape a wit-bindgen guest
+///   would emit.
+/// * [`Self::verify_only_allow`] — a slim `verify` guest that always
+///   returns `Decision::Allow`. Uses a narrow `verify-guest` world so
+///   the produced component opts into no other role exports; this is
+///   the "least invasive" Phase 6 guest a caller can hand to the
+///   runtime.
+/// * [`Self::no_role_guest`] — a component that exports NONE of the
+///   four role exports. The complementary "opt-out demonstration"
+///   fixture that lets tests exercise
+///   `WasmtimeExecutor::execute_produce` / `execute_explain` /
+///   `execute_delegate`'s `Ok(None)` branch.
+///
+/// # Determinism
+///
+/// Every helper is byte-deterministic: two calls with structurally
+/// identical inputs return byte-identical component bytes. Both
+/// `wit-component`'s encoder and `wat`'s parser are pinned and
+/// timestamp-free (see this crate's `Cargo.toml`), so downstream
+/// regression suites can use exact-equality comparisons over the
+/// returned bytes.
+///
+/// # Non-goals
+///
+/// * `Phase6GuestBuilder` does not link, instantiate, or otherwise
+///   execute the components it emits — those steps live in
+///   `fc-runtime-wasmtime`. See this crate's
+///   `tests/phase6_integration.rs` for an end-to-end example that
+///   drives a produce guest through the runtime.
+/// * It does not vendor a `DelegationResult`-mirror conversion into
+///   the runtime's bindgen types — that conversion lives in the
+///   integration test (dev-dep) and is intentionally kept out of the
+///   fc-testing library so the crate stays wasmtime-free.
+///
+/// # Examples
+///
+/// ```
+/// # fn ok() -> Result<(), fc_testing::TestingError> {
+/// use fc_context::AttributeValue;
+/// use fc_testing::Phase6GuestBuilder;
+///
+/// let bytes = Phase6GuestBuilder::produce(&[
+///     ("phase-6.produce", AttributeValue::Boolean(true)),
+/// ])?;
+/// assert!(!bytes.is_empty());
+/// # Ok(()) }
+/// # ok().unwrap();
+/// ```
+pub struct Phase6GuestBuilder;
+
+impl Phase6GuestBuilder {
+    /// Emit a component that exports `produce` and returns
+    /// `Ok(attributes)` verbatim.
+    ///
+    /// `attributes` is an ordered slice of `(key, value)` pairs whose
+    /// order is preserved on the wire — a wit-bindgen host will
+    /// observe the same order in the resulting `list<attribute>`.
+    pub fn produce(attributes: &[(&str, AttributeValue)]) -> Result<Vec<u8>, TestingError> {
+        let layout = wat_templates::produce_ok_layout(attributes);
+        let wat = wat_templates::role_module_wat("produce", &layout);
+        WasmFixture::from_wat_and_wit(&wat, wat_templates::PHASE6_WIT, "produce-guest")
+            .map(|f| f.bytes)
+    }
+
+    /// Emit a component that exports `produce` and returns
+    /// `Err(explanation)`.
+    pub fn produce_err(explanation: Explanation) -> Result<Vec<u8>, TestingError> {
+        let layout = wat_templates::err_layout_align_4(&explanation);
+        let wat = wat_templates::role_module_wat("produce", &layout);
+        WasmFixture::from_wat_and_wit(&wat, wat_templates::PHASE6_WIT, "produce-guest")
+            .map(|f| f.bytes)
+    }
+
+    /// Emit a component that exports `explain` and returns
+    /// `Ok(explanation)` with the supplied summary and (optionally)
+    /// one detail line.
+    ///
+    /// # Why `Option<ExplanationDetail>` rather than
+    /// `Vec<ExplanationDetail>`
+    ///
+    /// The runtime's Phase 6 explain surface accepts an arbitrary
+    /// number of details, but every downstream fixture author who
+    /// reached for this helper in practice wanted either "no details"
+    /// or "exactly one detail". Restricting the surface to `Option`
+    /// keeps the API narrow. Tests that need N details should call
+    /// [`WasmFixture::from_wat_and_wit`] directly and supply their
+    /// own layout — the value is in the shortcut, not the ceiling.
+    pub fn explain_ok(
+        summary: &str,
+        detail: Option<ExplanationDetail>,
+    ) -> Result<Vec<u8>, TestingError> {
+        let layout = wat_templates::explain_ok_layout(summary, detail);
+        let wat = wat_templates::role_module_wat("explain", &layout);
+        WasmFixture::from_wat_and_wit(&wat, wat_templates::PHASE6_WIT, "explain-guest")
+            .map(|f| f.bytes)
+    }
+
+    /// Emit a component that exports `explain` and returns
+    /// `Err(explanation)`.
+    pub fn explain_err(explanation: Explanation) -> Result<Vec<u8>, TestingError> {
+        let layout = wat_templates::err_layout_align_4(&explanation);
+        let wat = wat_templates::role_module_wat("explain", &layout);
+        WasmFixture::from_wat_and_wit(&wat, wat_templates::PHASE6_WIT, "explain-guest")
+            .map(|f| f.bytes)
+    }
+
+    /// Emit a component that exports `delegate` and returns
+    /// `Ok(delegation_result)`. `result` is fc-testing's own mirror
+    /// of the WIT `delegation-result` record — see [`DelegationResult`]
+    /// for the field-by-field mapping and defaults.
+    pub fn delegate_ok(result: DelegationResult) -> Result<Vec<u8>, TestingError> {
+        let layout = wat_templates::delegate_ok_layout(&result);
+        let wat = wat_templates::role_module_wat("delegate", &layout);
+        WasmFixture::from_wat_and_wit(&wat, wat_templates::PHASE6_WIT, "delegate-guest")
+            .map(|f| f.bytes)
+    }
+
+    /// Emit a component that exports `delegate` and returns
+    /// `Err(explanation)`. Mirrors the `delegate_guest_err` fixture
+    /// `runtime/crates/fc-runtime-wasmtime/tests/phase6_exports.rs`
+    /// currently hand-rolls.
+    pub fn delegate_err(explanation: Explanation) -> Result<Vec<u8>, TestingError> {
+        let layout = wat_templates::delegate_err_layout(&explanation);
+        let wat = wat_templates::role_module_wat("delegate", &layout);
+        WasmFixture::from_wat_and_wit(&wat, wat_templates::PHASE6_WIT, "delegate-guest")
+            .map(|f| f.bytes)
+    }
+
+    /// Emit a slim `verify` guest whose export always returns
+    /// `Decision::Allow`.
+    ///
+    /// Uses the narrow `verify-guest` world (declared in
+    /// [`wat_templates::PHASE6_WIT`]) which opts into `verify` alone —
+    /// the widened FC-0004 `verifier` world in `wit/core/world.wit`
+    /// requires exporting all four Phase 6 roles, so a verify-only
+    /// guest under that world would fail `wit-component`'s
+    /// validate pass. If a narrower `verifier-verify-only` world lands
+    /// in `wit/core/world.wit`, prefer that; this helper's public
+    /// signature stays unchanged.
+    pub fn verify_only_allow() -> Result<Vec<u8>, TestingError> {
+        let wat = wat_templates::verify_allow_wat();
+        WasmFixture::from_wat_and_wit(&wat, wat_templates::PHASE6_WIT, "verify-guest")
+            .map(|f| f.bytes)
+    }
+
+    /// Emit a component that exports NONE of the four role exports —
+    /// the "opt-out demonstration" fixture. `execute_produce`,
+    /// `execute_explain`, and `execute_delegate` all surface this as
+    /// `Ok(None)` rather than trapping.
+    pub fn no_role_guest() -> Result<Vec<u8>, TestingError> {
+        let wat = wat_templates::no_role_wat();
+        WasmFixture::from_wat_and_wit(&wat, wat_templates::PHASE6_WIT, "no-role-guest")
+            .map(|f| f.bytes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1493,5 +1684,272 @@ world minimal { export run: func() -> u32; }
             manifest.delegation.is_none(),
             "the depth-zero chain root is a root cookie, not a delegate"
         );
+    }
+
+    // ── Phase6GuestBuilder ─────────────────────────────────────────
+
+    /// Cheap component-shape validator: run the bytes through
+    /// `wasmparser::Parser::new(0).parse_all(...)` and assert every
+    /// payload parses without error. This exercises the framing +
+    /// section boundaries a wasmtime compile would exercise, without
+    /// paying the cranelift + module-instantiation cost.
+    fn assert_parses_as_component(bytes: &[u8]) {
+        // Bit 12 of byte 4 in the leading module header identifies a
+        // component (`\0asm\x0d\0\x01\0` for components vs.
+        // `\0asm\x01\0\0\0` for core modules). Verify that shape
+        // before handing the bytes to wasmparser so a WAT-only shortcut
+        // surfaces here rather than as a downstream lift failure.
+        assert!(
+            bytes.len() >= 8,
+            "component bytes must have a full 8-byte header"
+        );
+        assert_eq!(&bytes[..4], b"\0asm", "leading magic must be \\0asm");
+        let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+        // Component-Model preview 2 header carries the layer bit set.
+        assert_ne!(
+            version & 0x0001_0000,
+            0,
+            "component header must have layer=1 (found {version:#010x})"
+        );
+
+        let parser = wasmparser::Parser::new(0);
+        for payload in parser.parse_all(bytes) {
+            payload.expect("component bytes must parse cleanly under wasmparser");
+        }
+    }
+
+    /// Assert that the emitted component's ONLY Phase 6 export is the
+    /// interface for the given role. Poking the raw sections keeps this
+    /// helper free of wasmtime instantiation while still confirming the
+    /// world matches the intent.
+    fn assert_component_exports_role(bytes: &[u8], expected_role: &str) {
+        let parser = wasmparser::Parser::new(0);
+        let mut found: Vec<String> = Vec::new();
+        for payload in parser.parse_all(bytes) {
+            let payload = payload.expect("component parses");
+            if let wasmparser::Payload::ComponentExportSection(reader) = payload {
+                for export in reader {
+                    let export = export.expect("component export parses");
+                    found.push(export.name.name.to_string());
+                }
+            }
+        }
+        let expected_name =
+            format!("fortunecookie:core/{expected_role}@0.1.0");
+        let phase6_roles = ["verify", "produce", "explain", "delegate"];
+        assert!(
+            found.iter().any(|n| n == &expected_name),
+            "expected export `{expected_name}` in {found:?}",
+        );
+        for role in phase6_roles {
+            if role == expected_role {
+                continue;
+            }
+            let name = format!("fortunecookie:core/{role}@0.1.0");
+            assert!(
+                !found.iter().any(|n| n == &name),
+                "did not expect role export `{name}` in {found:?}",
+            );
+        }
+    }
+
+    /// Same as [`assert_component_exports_role`] but for the no-role
+    /// guest — asserts NO Phase 6 role export appears.
+    fn assert_component_exports_no_roles(bytes: &[u8]) {
+        let parser = wasmparser::Parser::new(0);
+        let mut found: Vec<String> = Vec::new();
+        for payload in parser.parse_all(bytes) {
+            let payload = payload.expect("component parses");
+            if let wasmparser::Payload::ComponentExportSection(reader) = payload {
+                for export in reader {
+                    let export = export.expect("component export parses");
+                    found.push(export.name.name.to_string());
+                }
+            }
+        }
+        for role in ["verify", "produce", "explain", "delegate"] {
+            let name = format!("fortunecookie:core/{role}@0.1.0");
+            assert!(
+                !found.iter().any(|n| n == &name),
+                "no-role guest MUST NOT export {name}; found {found:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn phase6_produce_ok_parses_and_exports_produce() {
+        let bytes = Phase6GuestBuilder::produce(&[
+            ("phase-6.produce", AttributeValue::Boolean(true)),
+            ("phase-6.count", AttributeValue::Integer(42)),
+        ])
+        .expect("produce guest builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_role(&bytes, "produce");
+    }
+
+    #[test]
+    fn phase6_produce_ok_is_byte_deterministic() {
+        let a = Phase6GuestBuilder::produce(&[(
+            "phase-6.produce",
+            AttributeValue::Boolean(true),
+        )])
+        .expect("build a");
+        let b = Phase6GuestBuilder::produce(&[(
+            "phase-6.produce",
+            AttributeValue::Boolean(true),
+        )])
+        .expect("build b");
+        assert_eq!(
+            a, b,
+            "byte-identical inputs must produce byte-identical component bytes"
+        );
+    }
+
+    #[test]
+    fn phase6_produce_err_parses_and_exports_produce() {
+        let bytes = Phase6GuestBuilder::produce_err(Explanation {
+            summary: "produce failed".into(),
+            details: Vec::new(),
+        })
+        .expect("produce_err guest builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_role(&bytes, "produce");
+    }
+
+    #[test]
+    fn phase6_explain_ok_parses_and_exports_explain() {
+        let bytes = Phase6GuestBuilder::explain_ok(
+            "phase-6-explain-ok",
+            Some(ExplanationDetail {
+                component: "verifier".into(),
+                severity: fc_context::Severity::Info,
+                message: "hello".into(),
+            }),
+        )
+        .expect("explain_ok builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_role(&bytes, "explain");
+    }
+
+    #[test]
+    fn phase6_explain_ok_no_details_parses() {
+        let bytes = Phase6GuestBuilder::explain_ok("empty-details", None)
+            .expect("explain_ok with no detail builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_role(&bytes, "explain");
+    }
+
+    #[test]
+    fn phase6_explain_err_parses_and_exports_explain() {
+        let bytes = Phase6GuestBuilder::explain_err(Explanation {
+            summary: "explain failed".into(),
+            details: Vec::new(),
+        })
+        .expect("explain_err builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_role(&bytes, "explain");
+    }
+
+    #[test]
+    fn phase6_delegate_ok_empty_parses_and_exports_delegate() {
+        // The "empty" DelegationResult is the canonical
+        // parent-not-permitted baseline — permitted-signers = [] and
+        // every other list empty. Locking in that the layout writer
+        // handles the all-zero case unlocks the same shape as the
+        // other role helpers.
+        let bytes = Phase6GuestBuilder::delegate_ok(DelegationResult::default())
+            .expect("delegate_ok builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_role(&bytes, "delegate");
+    }
+
+    #[test]
+    fn phase6_delegate_ok_populated_parses() {
+        // A representative non-empty DelegationResult — one signer,
+        // depth = 2, expires-at set. Exercises every non-trivial
+        // layout writer (variant with string payload, u32, option<s64>)
+        // without stressing every collection.
+        let bytes = Phase6GuestBuilder::delegate_ok(DelegationResult {
+            permitted_signers: vec![GuestPrincipal::DidWeb("child.example.com".into())],
+            permitted_depth: 2,
+            expires_at: Some(1_800_000_000),
+            ..DelegationResult::default()
+        })
+        .expect("delegate_ok populated builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_role(&bytes, "delegate");
+    }
+
+    #[test]
+    fn phase6_delegate_err_parses_and_exports_delegate() {
+        let bytes = Phase6GuestBuilder::delegate_err(Explanation {
+            summary: "delegate failed".into(),
+            details: Vec::new(),
+        })
+        .expect("delegate_err builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_role(&bytes, "delegate");
+    }
+
+    #[test]
+    fn phase6_verify_only_allow_parses_and_exports_verify() {
+        let bytes = Phase6GuestBuilder::verify_only_allow().expect("verify_only_allow builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_role(&bytes, "verify");
+    }
+
+    #[test]
+    fn phase6_no_role_guest_parses_and_exports_nothing() {
+        let bytes = Phase6GuestBuilder::no_role_guest().expect("no_role_guest builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_no_roles(&bytes);
+    }
+
+    #[test]
+    fn phase6_all_helpers_are_byte_deterministic() {
+        // Determinism holds across every helper — locking this in
+        // guards against wit-component / wat / wit-parser injecting
+        // timestamps or nondeterministic ordering in a future minor
+        // bump.
+        let cases: Vec<(&str, Vec<u8>, Vec<u8>)> = vec![
+            (
+                "produce_err",
+                Phase6GuestBuilder::produce_err(Explanation::default()).unwrap(),
+                Phase6GuestBuilder::produce_err(Explanation::default()).unwrap(),
+            ),
+            (
+                "explain_ok",
+                Phase6GuestBuilder::explain_ok("sum", None).unwrap(),
+                Phase6GuestBuilder::explain_ok("sum", None).unwrap(),
+            ),
+            (
+                "explain_err",
+                Phase6GuestBuilder::explain_err(Explanation::default()).unwrap(),
+                Phase6GuestBuilder::explain_err(Explanation::default()).unwrap(),
+            ),
+            (
+                "delegate_ok",
+                Phase6GuestBuilder::delegate_ok(DelegationResult::default()).unwrap(),
+                Phase6GuestBuilder::delegate_ok(DelegationResult::default()).unwrap(),
+            ),
+            (
+                "delegate_err",
+                Phase6GuestBuilder::delegate_err(Explanation::default()).unwrap(),
+                Phase6GuestBuilder::delegate_err(Explanation::default()).unwrap(),
+            ),
+            (
+                "verify_only_allow",
+                Phase6GuestBuilder::verify_only_allow().unwrap(),
+                Phase6GuestBuilder::verify_only_allow().unwrap(),
+            ),
+            (
+                "no_role_guest",
+                Phase6GuestBuilder::no_role_guest().unwrap(),
+                Phase6GuestBuilder::no_role_guest().unwrap(),
+            ),
+        ];
+        for (name, a, b) in cases {
+            assert_eq!(a, b, "{name} must be byte-deterministic");
+        }
     }
 }

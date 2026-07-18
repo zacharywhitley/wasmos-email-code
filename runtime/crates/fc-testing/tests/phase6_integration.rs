@@ -1,0 +1,118 @@
+//! End-to-end verification that `Phase6GuestBuilder`'s output drives
+//! cleanly through the real wasmtime executor.
+//!
+//! The build side of `Phase6GuestBuilder` is already covered by unit
+//! tests in `fc-testing/src/lib.rs` — bytes parse cleanly as a wasm
+//! component, and the emitted world matches the intent. This test
+//! closes the loop by handing a `produce` guest to
+//! `fc_runtime_wasmtime::WasmtimeExecutor::execute_produce` and
+//! asserting the attribute list the guest emitted round-trips verbatim
+//! through the canonical-ABI lift path.
+//!
+//! `fc-testing` depends on `fc-runtime-wasmtime` as a dev-dep purely
+//! to drive this test. `fc-runtime-wasmtime` already depends on
+//! `fc-testing` as a dev-dep; dev-dependency cycles are permitted by
+//! cargo (they never participate in the library build graph) so both
+//! coexist cleanly.
+
+use fc_context::AttributeValue;
+use fc_runtime_wasmtime::{WasmtimeExecutor, WasmtimeExecutorError};
+use fc_testing::{DelegationResult, GuestPrincipal, Phase6GuestBuilder};
+
+#[test]
+fn produce_guest_round_trips_attribute_list_through_execute_produce() {
+    // Two attributes chosen to exercise:
+    //   * Boolean: the smallest variant (1-byte payload).
+    //   * Integer: the align-8 variant (widest payload alignment).
+    // Getting both back verbatim across the canonical ABI is the
+    // strongest single check for the layout writers in
+    // `wat_templates::produce_ok_layout`.
+    let input: &[(&str, AttributeValue)] = &[
+        ("phase-6.boolean", AttributeValue::Boolean(true)),
+        ("phase-6.count", AttributeValue::Integer(-1234)),
+    ];
+
+    let bytes = Phase6GuestBuilder::produce(input).expect("build produce guest");
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor
+        .execute_produce(&bytes)
+        .expect("execute_produce succeeds");
+    let attrs = out.expect(
+        "guest opts into the produce role, so execute_produce returns Ok(Some(..)); \
+         got Ok(None) which would indicate the world / export wiring drifted",
+    );
+
+    assert_eq!(attrs.len(), input.len(), "attribute count round-trips");
+    for (i, (expected_key, expected_value)) in input.iter().enumerate() {
+        assert_eq!(&attrs[i].key, expected_key, "attr {i} key round-trips");
+        assert_eq!(&attrs[i].value, expected_value, "attr {i} value round-trips");
+    }
+}
+
+#[test]
+fn delegate_err_guest_round_trips_explanation_through_execute_delegate() {
+    // The delegate role's err() branch is what
+    // `runtime/crates/fc-runtime-wasmtime/tests/phase6_exports.rs`
+    // (`delegate_guest_err`) hand-rolls today. Driving the fc-testing
+    // helper through the same execute_delegate entry point confirms
+    // the byte layout `delegate_err_layout` writes matches the shape
+    // wit-bindgen lift sees — the same invariant the hand-rolled
+    // fixture proved.
+    let bytes = Phase6GuestBuilder::delegate_err(fc_context::Explanation {
+        summary: "delegate refused".into(),
+        details: Vec::new(),
+    })
+    .expect("build delegate_err guest");
+    let executor = WasmtimeExecutor::new().expect("engine");
+    match executor.execute_delegate(&bytes) {
+        Err(WasmtimeExecutorError::GuestExplanation(exp)) => {
+            assert_eq!(exp.summary, "delegate refused");
+            assert!(exp.details.is_empty());
+        }
+        other => panic!("expected GuestExplanation, got {other:?}"),
+    }
+}
+
+#[test]
+fn delegate_ok_populated_result_round_trips_through_execute_delegate() {
+    // The delegate role's ok() branch is the most fiddly canonical-ABI
+    // layout in the Phase 6 surface: `delegation-result` mixes an
+    // align-4 list<principal>, an align-8 option<s64>, and a u32.
+    // Driving a fully-populated fixture through `execute_delegate`
+    // confirms `delegate_ok_layout` writes bytes wit-bindgen lift can
+    // recover — the strongest single check for the layout writer.
+    let bytes = Phase6GuestBuilder::delegate_ok(DelegationResult {
+        permitted_signers: vec![
+            GuestPrincipal::DidWeb("child.example.com".into()),
+            GuestPrincipal::DidKey("z6MkExample".into()),
+        ],
+        permitted_depth: 3,
+        expires_at: Some(1_800_000_000),
+        ..DelegationResult::default()
+    })
+    .expect("build delegate_ok guest");
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor
+        .execute_delegate(&bytes)
+        .expect("execute_delegate succeeds");
+    let dr = out.expect("delegate guest opts into role so Ok(Some(..))");
+    assert_eq!(dr.permitted_depth, 3);
+    assert_eq!(dr.expires_at, Some(1_800_000_000));
+    assert_eq!(dr.permitted_signers.len(), 2);
+}
+
+#[test]
+fn no_role_guest_surfaces_as_ok_none_in_execute_produce() {
+    // The complementary path — a guest that opts into no role exports
+    // surfaces as Ok(None) rather than a trap. Locks in the
+    // opt-out contract for Phase 6 helpers.
+    let bytes = Phase6GuestBuilder::no_role_guest().expect("build no-role guest");
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor
+        .execute_produce(&bytes)
+        .expect("execute_produce succeeds");
+    assert!(
+        out.is_none(),
+        "no-role guest MUST surface as Ok(None) from execute_produce",
+    );
+}

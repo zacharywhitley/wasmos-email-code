@@ -375,6 +375,54 @@ impl<'m> Graph<'m> {
             .collect()
     }
 
+    /// Return the nodes whose role is [`ComponentRole::Produce`] in
+    /// topological order.
+    ///
+    /// The runtime uses this to schedule attribute-producing components
+    /// after the Verify pass (FC-0005 Phase 6): each guest that opts
+    /// into the `fortunecookie:core/produce` export is invoked in the
+    /// returned order, its emitted attributes appended to the
+    /// `RuntimeResult::produced_attributes` surface.
+    pub fn produce_order(&self) -> Vec<NodeId> {
+        self.topo
+            .iter()
+            .copied()
+            .filter(|id| self.manifest.components[id.usize()].role == ComponentRole::Produce)
+            .collect()
+    }
+
+    /// Return the nodes whose role is [`ComponentRole::Explain`] in
+    /// topological order.
+    ///
+    /// The runtime uses this to schedule explanation-emitting
+    /// components after the Verify pass (FC-0005 Phase 6): each guest
+    /// that opts into the `fortunecookie:core/explain` export is
+    /// invoked in the returned order, its emitted rationale appended
+    /// to the `RuntimeResult::explanations` surface.
+    pub fn explain_order(&self) -> Vec<NodeId> {
+        self.topo
+            .iter()
+            .copied()
+            .filter(|id| self.manifest.components[id.usize()].role == ComponentRole::Explain)
+            .collect()
+    }
+
+    /// Return the nodes whose role is [`ComponentRole::Delegate`] in
+    /// topological order.
+    ///
+    /// The runtime uses this to schedule delegation-descriptor
+    /// components after the Verify pass (FC-0005 Phase 6): each guest
+    /// that opts into the `fortunecookie:core/delegate` export is
+    /// invoked in the returned order, its emitted descriptor appended
+    /// to the `RuntimeResult::delegations` surface.
+    pub fn delegate_order(&self) -> Vec<NodeId> {
+        self.topo
+            .iter()
+            .copied()
+            .filter(|id| self.manifest.components[id.usize()].role == ComponentRole::Delegate)
+            .collect()
+    }
+
     /// Look up a node by id.
     ///
     /// # Panics
@@ -973,6 +1021,67 @@ mod tests {
             vec!["third", "first", "second"],
         );
         assert_eq!(g.concurrent_batches().len(), 1);
+    }
+
+    #[test]
+    fn produce_explain_delegate_orders_filter_by_role() {
+        // One of every role, plus a second Produce and a second Explain
+        // to prove ordering follows topological order (which reduces to
+        // manifest declaration order at Kahn level 0 when nothing has
+        // any dependencies). Authorize is present too so we can assert
+        // the new helpers ignore it.
+        let manifest = base_manifest(vec![
+            comp(1, "p1", ComponentRole::Produce, vec![], vec![]),
+            comp(2, "v", ComponentRole::Verify, vec![], vec![]),
+            comp(3, "e1", ComponentRole::Explain, vec![], vec![]),
+            comp(4, "d1", ComponentRole::Delegate, vec![], vec![]),
+            comp(5, "p2", ComponentRole::Produce, vec![], vec![]),
+            comp(6, "e2", ComponentRole::Explain, vec![], vec![]),
+            comp(7, "d2", ComponentRole::Delegate, vec![], vec![]),
+            comp(8, "a", ComponentRole::Authorize, vec![], vec![]),
+        ]);
+        let g = Graph::build(&manifest).unwrap();
+        assert_eq!(names(&g, &g.produce_order()), vec!["p1", "p2"]);
+        assert_eq!(names(&g, &g.explain_order()), vec!["e1", "e2"]);
+        assert_eq!(names(&g, &g.delegate_order()), vec!["d1", "d2"]);
+        // verify_order sees Verify + Authorize; the new helpers do not
+        // interfere with it.
+        assert_eq!(names(&g, &g.verify_order()), vec!["v", "a"]);
+    }
+
+    #[test]
+    fn produce_explain_delegate_orders_respect_edges() {
+        // producer("x") -> produce-consumer(consumes x) -> verifier(consumes y);
+        // producer_two("y") is independent. The explain / delegate
+        // roles hang off producer_two so they run in the second Kahn
+        // batch (after producer_two runs), proving the helpers walk
+        // topological order — not manifest declaration order alone.
+        let manifest = base_manifest(vec![
+            comp(1, "producer", ComponentRole::Produce, vec!["x"], vec![]),
+            comp(2, "producer_two", ComponentRole::Produce, vec!["y"], vec![]),
+            comp(
+                3,
+                "producer_consumer",
+                ComponentRole::Produce,
+                vec!["z"],
+                vec!["x"],
+            ),
+            comp(4, "e", ComponentRole::Explain, vec![], vec!["y"]),
+            comp(5, "d", ComponentRole::Delegate, vec![], vec!["y"]),
+            comp(6, "v", ComponentRole::Verify, vec![], vec!["z"]),
+        ]);
+        let g = Graph::build(&manifest).unwrap();
+        // Producer / producer_two are level 0 (declaration order); the
+        // producer_consumer is level 1 alongside e and d. So the produce
+        // helper sees producer, producer_two, producer_consumer.
+        assert_eq!(
+            names(&g, &g.produce_order()),
+            vec!["producer", "producer_two", "producer_consumer"],
+        );
+        // e and d come after producer_two in declaration order at the
+        // same Kahn level so both appear.
+        assert_eq!(names(&g, &g.explain_order()), vec!["e"]);
+        assert_eq!(names(&g, &g.delegate_order()), vec!["d"]);
     }
 
     #[test]

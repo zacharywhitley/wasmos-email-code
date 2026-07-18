@@ -119,10 +119,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use fc_audit::AuditSink;
-use fc_broker::{EffectiveGrant, RequestedGrant};
+use fc_broker::{Constraint, EffectiveGrant, RequestedGrant};
 use fc_context::{
-    aggregate_decision, AttributeBag, AttributeValue, Attributes, BagError, Decision, DenyReason,
-    Explanation,
+    aggregate_decision, Attribute, AttributeBag, AttributeValue, Attributes, BagError, Decision,
+    DenyReason, Explanation,
 };
 use fc_manifest::{ComponentRole, MetadataValue, Principal};
 use fc_verify::Verification;
@@ -487,6 +487,61 @@ pub enum RuntimeError {
     },
 }
 
+/// FC-0007 delegation-descriptor projected into a native Rust shape.
+///
+/// Mirrors the `fortunecookie:core/delegate.delegation-result` WIT
+/// record so the wasmtime executor can hand callers a value that does
+/// not require reaching into `fc-runtime-wasmtime`'s bindgen-generated
+/// tree. Every field corresponds 1:1 to a field on the WIT record; see
+/// FC-0007 § Delegation-result record for the field-by-field rationale.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegationResult {
+    /// Downstream signer identities the parent authorises.
+    pub permitted_signers: Vec<Principal>,
+    /// Extra narrowing constraints the parent authorises the runtime
+    /// to add to the child.
+    pub permitted_constraint_additions: Vec<Constraint>,
+    /// Maximum additional delegation depth the parent permits below
+    /// itself.
+    pub permitted_depth: u32,
+    /// Attenuation strategies the parent authorises for the child.
+    pub permitted_scope_hints: Vec<ScopeHint>,
+    /// Additional components (by content-addressed id) to include in
+    /// the child cookie.
+    pub additional_components: Vec<[u8; 32]>,
+    /// Additional constraint config for the child cookie's components.
+    pub config_overrides: Vec<ConfigOverride>,
+    /// Optional stricter `expires` for the child cookie (POSIX seconds).
+    pub expires_at: Option<i64>,
+}
+
+/// Per-component config override carried inside a [`DelegationResult`].
+/// Mirrors `fortunecookie:core/delegate.config-override`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigOverride {
+    /// Name of the target component.
+    pub component: String,
+    /// Config key being overridden.
+    pub key: String,
+    /// New value for the config key.
+    pub value: AttributeValue,
+}
+
+/// Attenuation strategy hint carried inside a [`DelegationResult`].
+/// Mirrors `fortunecookie:core/delegate.scope-hint`; see FC-0007 for
+/// the case semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeHint {
+    /// Sub-tool executes within the same execution graph as the caller.
+    InGraph,
+    /// Sibling cell on the same host.
+    SameHost,
+    /// Sibling cell on a different host.
+    CrossHost,
+    /// Cookie will be stored, transported, or used out-of-band.
+    Offline,
+}
+
 /// The output of a successful [`Executor::execute`] call.
 ///
 /// Every field is owned so callers can hand [`RuntimeResult`] straight
@@ -507,6 +562,21 @@ pub struct RuntimeResult {
     /// Combined output of every explain component that ran. `None`
     /// when no explain component contributed anything.
     pub explanation: Option<Explanation>,
+    /// Attributes emitted by every FC-0005 Phase 6 `produce` guest, in
+    /// verify-order. Populated by the wasmtime executor; empty when no
+    /// `produce` guest was present (the native executor merges
+    /// produce outputs into [`Self::attributes`] instead).
+    pub produced_attributes: Vec<Attribute>,
+    /// Individual explanations appended by FC-0005 Phase 6 `explain`
+    /// and `produce`/`delegate` guests whose exports returned the
+    /// `result::err` branch. The wasmtime executor treats a Phase 6
+    /// error as advisory — it appends the guest's [`Explanation`] here
+    /// and continues the run rather than short-circuiting.
+    pub explanations: Vec<Explanation>,
+    /// Delegation descriptors emitted by every FC-0005 Phase 6
+    /// `delegate` guest, in verify-order. Empty when no `delegate`
+    /// guest was present.
+    pub delegations: Vec<DelegationResult>,
 }
 
 // ---------------------------------------------------------------------------
@@ -798,6 +868,14 @@ impl Executor {
             grants,
             attributes: bag.snapshot(),
             explanation,
+            // The native executor merges produce outputs into `attributes`
+            // and collapses explain outputs into `explanation`; the Phase 6
+            // per-guest surfaces stay empty here. `delegate` role components
+            // are silently skipped by this executor (see the module docs)
+            // so `delegations` is empty too.
+            produced_attributes: Vec::new(),
+            explanations: Vec::new(),
+            delegations: Vec::new(),
         })
     }
 

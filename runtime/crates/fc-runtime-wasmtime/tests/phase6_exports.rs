@@ -25,8 +25,15 @@
 //! expects. This mirrors the byte-for-byte encoding a wit-bindgen guest
 //! would produce, without a `build.rs` or a pre-built `.wasm` fixture.
 
-use fc_context::{AttributeValue, Explanation, ExplanationDetail, Severity};
+use std::collections::BTreeMap;
+
+use fc_context::{AttributeValue, Decision, Explanation, ExplanationDetail, Severity};
+use fc_manifest::{
+    ComponentDecl, ComponentRole, ComponentSource, Manifest, Principal, MANIFEST_VERSION,
+};
 use fc_runtime_wasmtime::{WasmtimeExecutor, WasmtimeExecutorError};
+use fc_testing::{build_signed_envelope, StubSigner};
+use fc_verify::Verification;
 
 // ---------------------------------------------------------------------------
 // Shared WIT — every guest world redeclares the FC-0004 vocabulary
@@ -92,6 +99,12 @@ interface context {
     }
 }
 
+interface verify {
+    use types.{decision};
+    use context.{ctx};
+    verify: func(c: borrow<ctx>) -> decision;
+}
+
 interface produce {
     use types.{attribute, explanation};
     use context.{ctx};
@@ -136,6 +149,12 @@ interface delegate {
     }
     enum scope-hint { in-graph, same-host, cross-host, offline }
     delegate: func(c: borrow<ctx>) -> result<delegation-result, explanation>;
+}
+
+world verify-guest {
+    import types;
+    import context;
+    export verify;
 }
 
 world produce-guest {
@@ -475,4 +494,285 @@ fn execute_delegate_returns_none_when_guest_does_not_export_it() {
     let executor = WasmtimeExecutor::new().expect("engine");
     let out = executor.execute_delegate(&bytes).expect("execute_delegate");
     assert!(out.is_none());
+}
+
+// ===========================================================================
+// FC-0005 Phase 6 threading — the executor iterates the graph's
+// produce/explain/delegate orders after the Verify pass and lands the
+// per-guest outputs on RuntimeResult.produced_attributes /
+// .explanations / .delegations.
+//
+// These tests exercise the full pipeline: a manifest carrying a Verify
+// guest AND one or more Phase 6 guests, packed into a signed envelope,
+// verified end-to-end, and inspected on the RuntimeResult surface.
+// ===========================================================================
+
+// ---------------------------------------------------------------------------
+// A verify guest that always returns Decision::Allow. The core WAT
+// pattern mirrors src/tests.rs::constant_verify_component but is
+// redeclared here so the tests file stays self-contained (fc-testing
+// exposure kept minimal — only the manifest signer helpers cross the
+// boundary).
+// ---------------------------------------------------------------------------
+
+fn verify_guest_allow() -> Vec<u8> {
+    let core_wat = r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (memory (export "memory") 1)
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 128)
+  (func (export "fortunecookie:core/verify@0.1.0#verify") (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
+    (i32.store8 (i32.const 64) (i32.const 0))
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:core/verify@0.1.0#verify") (param i32))
+)
+"#;
+    wrap_under_world(core_wat, "verify-guest")
+}
+
+// ---------------------------------------------------------------------------
+// A produce guest that returns Err(Explanation{summary: PRODUCE_ERR_SUMMARY,
+// details: []}). Exercises the "Phase 6 error becomes an advisory
+// explanation" branch — the Verify decision must still stand.
+//
+// Layout mirrors `explain_guest_ok` (result<..., explanation>). The err
+// branch's payload is an explanation record — 4 bytes summary.ptr + 4
+// bytes summary.len + 4 bytes details.ptr + 4 bytes details.len = 16
+// bytes at align 4. Discriminant + padding = 4 bytes → payload starts
+// at offset 4. Result total 20 bytes at align 4.
+// ---------------------------------------------------------------------------
+
+const PRODUCE_ERR_SUMMARY: &str = "phase-6-produce-err";
+
+fn produce_guest_err() -> Vec<u8> {
+    let summary = PRODUCE_ERR_SUMMARY;
+    let summary_len = summary.len();
+    let core_wat = format!(
+        r#"
+(module
+  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 400) "{summary}")
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 800)
+  (func (export "fortunecookie:core/produce@0.1.0#produce") (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
+
+    ;; disc = 1 (err)
+    (i32.store8 (i32.const 64) (i32.const 1))
+    ;; err.summary.ptr = 400, err.summary.len
+    (i32.store (i32.const 68) (i32.const 400))
+    (i32.store (i32.const 72) (i32.const {summary_len}))
+    ;; err.details.ptr = 0, err.details.len = 0 (leave zero)
+
+    i32.const 64)
+  (func (export "cabi_post_fortunecookie:core/produce@0.1.0#produce") (param i32))
+)
+"#
+    );
+    wrap_under_world(&core_wat, "produce-guest")
+}
+
+// ---------------------------------------------------------------------------
+// Manifest / verification plumbing — build a signed envelope carrying
+// arbitrary components and re-parse it through fc-verify so the
+// executor sees a full [`Verification`] with signatures, framing, and
+// graph already assembled.
+// ---------------------------------------------------------------------------
+
+fn test_issuer_principal() -> Principal {
+    Principal::DidWeb("auth.example.com".into())
+}
+
+fn test_signer_principal() -> Principal {
+    Principal::DidWeb("signer.example.com".into())
+}
+
+fn comp_decl(bytes: &[u8], name: &str, role: ComponentRole) -> ComponentDecl {
+    ComponentDecl {
+        id: fc_artifact::component_id(bytes),
+        name: name.into(),
+        role,
+        source: ComponentSource::Embedded,
+        imports: Vec::new(),
+        provides: Vec::new(),
+        consumes: Vec::new(),
+        config: BTreeMap::new(),
+    }
+}
+
+fn manifest(components: Vec<ComponentDecl>) -> Manifest {
+    Manifest {
+        version: MANIFEST_VERSION,
+        issuer: test_issuer_principal(),
+        issued: 1_800_000_000,
+        not_before: None,
+        expires: Some(1_800_003_600),
+        nonce: None,
+        components,
+        graph: None,
+        delegation: None,
+        metadata: BTreeMap::new(),
+    }
+}
+
+fn setup_verification(m: Manifest, bag: BTreeMap<[u8; 32], Vec<u8>>) -> Verification {
+    let signer = StubSigner::ed25519(test_signer_principal());
+    let (envelope_bytes, _) = build_signed_envelope(&m, bag, &signer).expect("issue");
+    let verifier = fc_verify::Verifier::builder()
+        .trusted_signer(test_signer_principal())
+        .now(1_800_000_100)
+        .build()
+        .unwrap();
+    verifier.verify(&envelope_bytes).expect("verify")
+}
+
+// ---------------------------------------------------------------------------
+// Test 1: a verify guest AND a produce guest — Decision must stay Allow
+// (verify succeeded) and RuntimeResult.produced_attributes must carry
+// the attribute the produce guest emitted.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn execute_full_verification_threads_phase_6() {
+    let v_bytes = verify_guest_allow();
+    let p_bytes = produce_guest_one_attr();
+    let v_decl = comp_decl(&v_bytes, "verify", ComponentRole::Verify);
+    let p_decl = comp_decl(&p_bytes, "producer", ComponentRole::Produce);
+    let mut bag = BTreeMap::new();
+    bag.insert(v_decl.id, v_bytes);
+    bag.insert(p_decl.id, p_bytes);
+    let ver = setup_verification(manifest(vec![v_decl, p_decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(out.decision, Decision::Allow);
+    assert!(
+        out.explanation.is_none(),
+        "verify pass did not run any explain component; RuntimeResult.explanation must stay None",
+    );
+    assert_eq!(
+        out.produced_attributes.len(),
+        1,
+        "the produce guest emits exactly one attribute",
+    );
+    assert_eq!(out.produced_attributes[0].key, "phase-6.produce");
+    assert_eq!(
+        out.produced_attributes[0].value,
+        AttributeValue::Boolean(true)
+    );
+    assert!(
+        out.explanations.is_empty(),
+        "no Phase 6 explain guest ran and no produce guest returned err",
+    );
+    assert!(out.delegations.is_empty(), "no delegate guest present");
+}
+
+// ---------------------------------------------------------------------------
+// Test 2: a manifest with all four roles opted in — verify + produce +
+// explain + delegate. Every Phase 6 surface must carry its guest's
+// output.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn execute_full_verification_threads_all_four_roles() {
+    let v_bytes = verify_guest_allow();
+    let p_bytes = produce_guest_one_attr();
+    let e_bytes = explain_guest_ok();
+    let d_bytes = delegate_guest_err();
+    let v_decl = comp_decl(&v_bytes, "verify", ComponentRole::Verify);
+    let p_decl = comp_decl(&p_bytes, "producer", ComponentRole::Produce);
+    let e_decl = comp_decl(&e_bytes, "explainer", ComponentRole::Explain);
+    let d_decl = comp_decl(&d_bytes, "delegator", ComponentRole::Delegate);
+    let mut bag = BTreeMap::new();
+    bag.insert(v_decl.id, v_bytes);
+    bag.insert(p_decl.id, p_bytes);
+    bag.insert(e_decl.id, e_bytes);
+    bag.insert(d_decl.id, d_bytes);
+    let ver = setup_verification(
+        manifest(vec![v_decl, p_decl, e_decl, d_decl]),
+        bag,
+    );
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(out.decision, Decision::Allow);
+
+    // Produce → produced_attributes.
+    assert_eq!(out.produced_attributes.len(), 1);
+    assert_eq!(out.produced_attributes[0].key, "phase-6.produce");
+
+    // Explain(ok) → explanations. Delegate(err) also lands on
+    // explanations (per the task's advisory-error rule): the delegate
+    // guest here returns Err(explanation) so it never contributes a
+    // delegation descriptor — its explanation is appended alongside
+    // the explain guest's own.
+    assert_eq!(
+        out.explanations.len(),
+        2,
+        "one Explain::Ok explanation plus one Delegate::Err explanation",
+    );
+    let summaries: Vec<&str> = out.explanations.iter().map(|e| e.summary.as_str()).collect();
+    assert!(
+        summaries.contains(&EXPLAIN_OK_SUMMARY),
+        "explain guest's ok summary must appear; got: {summaries:?}",
+    );
+    assert!(
+        summaries.contains(&DELEGATE_ERR_SUMMARY),
+        "delegate guest's err summary must appear; got: {summaries:?}",
+    );
+
+    // Delegate(err) → no descriptor lands on delegations.
+    assert!(
+        out.delegations.is_empty(),
+        "delegate guest returned err; RuntimeResult.delegations must stay empty",
+    );
+
+    // Silence the ExplanationDetail / Severity imports that would
+    // otherwise go unused when the ok branch has no details.
+    let _ = Severity::Info;
+    let _: Vec<ExplanationDetail> = Vec::new();
+}
+
+// ---------------------------------------------------------------------------
+// Test 3: a produce guest that returns result::err. The verify decision
+// must still stand (Allow), and the error explanation must appear on
+// RuntimeResult.explanations. FC-0005 § Phase 6 is advisory — a Phase 6
+// failure MUST NOT disturb the aggregated verify decision.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn execute_full_verification_phase_6_error_does_not_break_verify() {
+    let v_bytes = verify_guest_allow();
+    let p_bytes = produce_guest_err();
+    let v_decl = comp_decl(&v_bytes, "verify", ComponentRole::Verify);
+    let p_decl = comp_decl(&p_bytes, "producer-err", ComponentRole::Produce);
+    let mut bag = BTreeMap::new();
+    bag.insert(v_decl.id, v_bytes);
+    bag.insert(p_decl.id, p_bytes);
+    let ver = setup_verification(manifest(vec![v_decl, p_decl]), bag);
+
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(
+        out.decision,
+        Decision::Allow,
+        "a Phase 6 error MUST NOT disturb the aggregated verify decision",
+    );
+    assert!(
+        out.produced_attributes.is_empty(),
+        "the produce guest returned err; no attributes were emitted",
+    );
+    assert_eq!(
+        out.explanations.len(),
+        1,
+        "the produce guest's error explanation must land on RuntimeResult.explanations",
+    );
+    assert_eq!(out.explanations[0].summary, PRODUCE_ERR_SUMMARY);
 }

@@ -124,6 +124,10 @@ application-specific namespaces.
 
 ### Phase 6 — Execute the authorization graph
 
+See also: FC-0018 — Phase 6 Role Exports, which formalises the opt-in
+`produce`, `explain`, and `delegate` role exports and their advisory
+aggregation surfaces on the runtime result.
+
 The runtime executes components according to the graph derived from
 either the manifest's explicit `graph` field or the implicit
 provides/consumes inference (see §Graph construction). The runtime MAY

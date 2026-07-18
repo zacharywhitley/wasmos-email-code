@@ -26,6 +26,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0015 | [Broker Registry](./FC-0015-broker-registry.md)                                      | Draft   |
 | FC-0016 | [Broker Registry Reflection](./FC-0016-broker-registry-reflection.md)                | Draft   |
 | FC-0017 | [CLI Audit Subcommands](./FC-0017-cli-audit.md)                                      | Draft   |
+| FC-0018 | [Phase 6 Role Exports](./FC-0018-phase-6-role-exports.md)                            | Draft   |
 
 ## Statuses
 

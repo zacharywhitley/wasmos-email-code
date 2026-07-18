@@ -554,6 +554,9 @@ pub struct VerifiedGraph {
     topological_order: Vec<NodeId>,
     concurrent_batches: Vec<Vec<NodeId>>,
     verify_order: Vec<NodeId>,
+    produce_order: Vec<NodeId>,
+    explain_order: Vec<NodeId>,
+    delegate_order: Vec<NodeId>,
     successors: Vec<Vec<NodeId>>,
     in_degree: Vec<u32>,
 }
@@ -572,6 +575,9 @@ impl VerifiedGraph {
             topological_order: g.topological_order(),
             concurrent_batches: g.concurrent_batches(),
             verify_order: g.verify_order(),
+            produce_order: g.produce_order(),
+            explain_order: g.explain_order(),
+            delegate_order: g.delegate_order(),
             successors,
             in_degree,
         }
@@ -594,6 +600,30 @@ impl VerifiedGraph {
     /// [`fc_graph::Graph::verify_order`].
     pub fn verify_order(&self) -> &[NodeId] {
         &self.verify_order
+    }
+
+    /// Nodes whose role is `produce`, in topological order. Mirrors
+    /// [`fc_graph::Graph::produce_order`]. Used by FC-0005 Phase 6
+    /// executors to schedule attribute-producing components after the
+    /// verify pass.
+    pub fn produce_order(&self) -> &[NodeId] {
+        &self.produce_order
+    }
+
+    /// Nodes whose role is `explain`, in topological order. Mirrors
+    /// [`fc_graph::Graph::explain_order`]. Used by FC-0005 Phase 6
+    /// executors to schedule explanation-emitting components after the
+    /// verify pass.
+    pub fn explain_order(&self) -> &[NodeId] {
+        &self.explain_order
+    }
+
+    /// Nodes whose role is `delegate`, in topological order. Mirrors
+    /// [`fc_graph::Graph::delegate_order`]. Used by FC-0005 Phase 6
+    /// executors to schedule delegation-descriptor components after the
+    /// verify pass.
+    pub fn delegate_order(&self) -> &[NodeId] {
+        &self.delegate_order
     }
 
     /// Immediate consumers of `id` in manifest declaration order.
