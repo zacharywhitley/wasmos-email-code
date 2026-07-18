@@ -811,6 +811,183 @@ fn issue_with_delegation_constraints_round_trips() {
     let _ = std::fs::remove_dir(&dir);
 }
 
+// ─── `--manifest -` reads JSON from stdin ────────────────────────────
+//
+// FC-0012 §fc issue documents `-` as the stdin sentinel: a producer
+// like `terraform show -json …` can hand the manifest off through a
+// pipe without touching disk. The payload is capped at 8 MiB
+// (fc-cli/src/signing_common.rs::STDIN_MANIFEST_CAP); anything larger
+// is refused as Framing (64) with a diagnostic naming the cap.
+
+/// Positive: `fc issue --manifest -` reads a valid JSON manifest from
+/// stdin and produces an envelope that round-trips through
+/// `fc verify`. Locks in the pipeline shape the wave-15 UX improvement
+/// unlocks.
+#[test]
+fn issue_stdin_dash_reads_from_pipe() {
+    let dir = tempdir("fc-cli-issue-stdin-dash");
+    let output = dir.join("cookie.fc");
+    let trust_store = dir.join("trust-store.toml");
+
+    // The same minimal manifest the on-disk round-trip test uses,
+    // handed to the CLI via stdin instead of `--manifest <path>`.
+    let manifest_json = r#"{
+        "issuer": { "kind": "did-web", "value": "issuer.example.com" },
+        "issued": 0,
+        "attributes": [
+            { "key": "fc.audience",
+              "value": { "kind": "string", "value": "internal-docs" } }
+        ],
+        "components": []
+    }"#;
+
+    let seed_hex = hex::encode(TEST_SEED);
+    let assert = Command::cargo_bin("fc")
+        .unwrap()
+        .arg("issue")
+        .arg("--manifest")
+        .arg("-")
+        .arg("--signer")
+        .arg(&seed_hex)
+        .arg("--output")
+        .arg(&output)
+        .write_stdin(manifest_json)
+        .assert()
+        .code(0);
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    assert!(
+        stdout.contains("wrote"),
+        "expected envelope-size line on stdout, got:\n{stdout}",
+    );
+
+    // Round-trip the envelope through the same fc verify path the
+    // disk-based test exercises. Same trust-store shape; the key
+    // material is the deterministic TEST_SEED.
+    let bytes = std::fs::read(&output).expect("issued envelope readable");
+    let envelope = Envelope::parse(&bytes).expect("envelope parses");
+    let table =
+        SignatureTable::parse(&envelope.cose_sign_bytes).expect("cose parses");
+    let manifest =
+        Manifest::parse_canonical(&table.payload).expect("manifest canonical");
+    assert_eq!(
+        manifest.issuer,
+        ManifestPrincipal::DidWeb("issuer.example.com".into()),
+    );
+    assert_eq!(manifest.issued, 0);
+
+    let signer = Ed25519Signer::from_seed(
+        TEST_SEED,
+        ManifestPrincipal::DidWeb("issuer.example.com".into()),
+    );
+    let pubkey_hex = hex::encode(signer.public_key_bytes());
+    write_file(
+        &trust_store,
+        &trust_store_toml("issuer.example.com", &pubkey_hex),
+    );
+
+    Command::cargo_bin("fc")
+        .unwrap()
+        .arg("verify")
+        .arg("--trust-config")
+        .arg(&trust_store)
+        .arg(&output)
+        .assert()
+        .code(0);
+
+    let _ = std::fs::remove_file(&output);
+    let _ = std::fs::remove_file(&trust_store);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+/// Negative: piping more than the 8 MiB cap surfaces as Framing (64)
+/// with a diagnostic that names the cap so the operator knows why the
+/// pipeline was refused and how much room is left.
+#[test]
+fn issue_stdin_too_large_returns_framing() {
+    let dir = tempdir("fc-cli-issue-stdin-too-large");
+    let output = dir.join("cookie.fc");
+
+    // Build a payload just over the 8 MiB cap. The exact bytes are
+    // uninteresting — the reader bails before any JSON parse runs.
+    // A JSON-shaped prefix keeps the diagnostic honest: even if the
+    // reader accidentally started parsing, it would still be rejected
+    // as Framing.
+    let cap = 8 * 1024 * 1024;
+    let padding_len = cap + 128;
+    let mut payload = String::with_capacity(padding_len + 128);
+    payload.push_str(r#"{ "issuer": { "kind": "did-web", "value": ""#);
+    payload.push_str(&"a".repeat(padding_len));
+    payload.push_str(r#"" }, "issued": 0, "components": [] }"#);
+    assert!(payload.len() > cap);
+
+    let seed_hex = hex::encode(TEST_SEED);
+    let assert = Command::cargo_bin("fc")
+        .unwrap()
+        .arg("issue")
+        .arg("--manifest")
+        .arg("-")
+        .arg("--signer")
+        .arg(&seed_hex)
+        .arg("--output")
+        .arg(&output)
+        .write_stdin(payload)
+        .assert()
+        .code(64);
+    let stderr = String::from_utf8(assert.get_output().stderr.clone()).unwrap();
+    assert!(
+        stderr.contains("cap") || stderr.contains("exceeded"),
+        "expected cap diagnostic on stderr, got:\n{stderr}",
+    );
+    assert!(
+        stderr.contains(&format!("{cap}")),
+        "expected explicit cap byte count in stderr, got:\n{stderr}",
+    );
+    // The output envelope must not have been produced.
+    assert!(!output.exists(), "envelope must not be written on failure");
+
+    let _ = std::fs::remove_dir(&dir);
+}
+
+/// Negative: an empty stdin (the writer closed without sending
+/// anything) surfaces as Framing (64) with a diagnostic that names
+/// stdin as the source, so the operator learns which end of the
+/// pipeline is broken. Mirrors the same shape a `: | fc issue
+/// --manifest -` accident would produce at the shell.
+#[test]
+fn issue_stdin_empty_returns_framing() {
+    let dir = tempdir("fc-cli-issue-stdin-empty");
+    let output = dir.join("cookie.fc");
+
+    let seed_hex = hex::encode(TEST_SEED);
+    let assert = Command::cargo_bin("fc")
+        .unwrap()
+        .arg("issue")
+        .arg("--manifest")
+        .arg("-")
+        .arg("--signer")
+        .arg(&seed_hex)
+        .arg("--output")
+        .arg(&output)
+        .write_stdin("") // nothing on the pipe.
+        .assert()
+        .code(64);
+    let stderr = String::from_utf8(assert.get_output().stderr.clone()).unwrap();
+    assert!(
+        stderr.contains("stdin"),
+        "expected stdin in diagnostic, got:\n{stderr}",
+    );
+    assert!(
+        stderr.contains("empty"),
+        "expected `empty` diagnostic on stderr, got:\n{stderr}",
+    );
+    assert!(
+        !output.exists(),
+        "envelope must not be written when stdin is empty",
+    );
+
+    let _ = std::fs::remove_dir(&dir);
+}
+
 /// Negative: a `delegation_constraints[]` entry whose `interface` field
 /// is not in the canonical `namespace:package/interface@version` form
 /// is rejected as Framing (exit 64) by `fc issue`.

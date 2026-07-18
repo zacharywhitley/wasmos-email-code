@@ -262,6 +262,13 @@ Unknown `kind` values are Framing-class rejections.
 The `--manifest` input to `fc issue` is a single JSON object with the
 following shape. Field types are defined in § Shared sub-schemas.
 
+A machine-readable JSON Schema (Draft 2020-12) mirror of this section
+lives at `spec/FC-0019/schemas/fc-issue-manifest.schema.json`, sharing
+its sub-schemas with the delegation schema through
+`spec/FC-0019/schemas/definitions.schema.json`. The schema files are
+normative in the sense that they MUST match FC-0019 prose; if they
+diverge, this document wins and the schemas are updated.
+
 ```text
 root-manifest := {
   "issuer":                 <issuer>,
@@ -344,6 +351,13 @@ Example (matches the FC-0012 § `fc issue` documentation example):
 
 The `--manifest` input to `fc delegate` is a single JSON object with
 the following shape.
+
+A machine-readable JSON Schema (Draft 2020-12) mirror of this section
+lives at `spec/FC-0019/schemas/fc-delegate-manifest.schema.json` and
+references the same shared sub-schemas as the root schema through
+`spec/FC-0019/schemas/definitions.schema.json`. The schema files are
+normative in the sense that they MUST match FC-0019 prose; if they
+diverge, this document wins and the schemas are updated.
 
 ```text
 delegate-manifest := {
@@ -552,11 +566,13 @@ runtime CLI surface.
 
 ## Open questions
 
-- **Machine-readable schema artefact.** FC-0019 defines the shape in
-  prose; a JSON Schema (Draft 2020-12) or CDDL artefact checked into
-  the repository would let third-party tooling validate mechanically.
-  Deferred to a follow-on wave because the vocabulary is small enough
-  to hand-implement and the prose here is the authoritative source.
+- **Machine-readable schema artefact.** Resolved. Draft 2020-12 JSON
+  Schema mirrors of the root and delegation schemas ship under
+  `spec/FC-0019/schemas/` (see § References). The prose here remains
+  the authoritative source; the schema files must match it and are
+  updated if they diverge. A CDDL artefact is still open — deferred to
+  a wave that lands a canonical CBOR mirror alongside the CBOR wire
+  format defined in FC-0002.
 - **Signer-key envelope.** Some operators would prefer a single
   self-contained JSON blob that carries both the manifest and a
   reference to the signing key (e.g. a KMS URI). Deferred: it would
@@ -585,3 +601,9 @@ runtime CLI surface.
 - Reference implementation: `runtime/crates/fc-cli/src/issue.rs`,
   `runtime/crates/fc-cli/src/delegate.rs`, and
   `runtime/crates/fc-cli/src/json_constraints.rs`.
+- Machine-readable schema artefacts: `spec/FC-0019/schemas/` —
+  `fc-issue-manifest.schema.json`, `fc-delegate-manifest.schema.json`,
+  and the shared `definitions.schema.json`, together with a `README.md`
+  describing how to consume them (ajv, jsonschema, cue, Rust
+  `jsonschema` crate). The schemas are normative in the sense that
+  they must match this document; if they diverge, this document wins.

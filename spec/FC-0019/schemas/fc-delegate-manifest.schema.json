@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fortunecookie.dev/schemas/fc-0019/fc-delegate-manifest.schema.json",
+  "title": "FC-0019 delegation manifest for `fc delegate`",
+  "description": "JSON Schema for the --manifest input of `fc delegate` per FC-0019 § Delegation schema. Normative source is FC-0019; if this file diverges from FC-0019 prose, FC-0019 prose wins.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["issuer", "depth"],
+  "properties": {
+    "issuer": {
+      "$ref": "definitions.schema.json#/$defs/issuer",
+      "description": "The FC-0006 principal that will sign the child envelope."
+    },
+    "issued": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Optional POSIX timestamp for the child manifest's 'issued' field. Same override rules as root schema."
+    },
+    "expires": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Optional POSIX timestamp for the child manifest's 'expires' field. When set and greater than the parent envelope's 'expires', fc delegate errors as Framing per FC-0007 § Delegation timing. Equal values are accepted."
+    },
+    "attributes": {
+      "type": "array",
+      "description": "Same shape as root schema.",
+      "items": { "$ref": "definitions.schema.json#/$defs/attribute" }
+    },
+    "components": {
+      "type": "array",
+      "description": "Same shape as root schema.",
+      "items": { "$ref": "definitions.schema.json#/$defs/component" }
+    },
+    "depth": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295,
+      "description": "Delegation depth for the child. Root's depth is 0; a direct delegate of a root is 1; each additional hop + 1. fc_issuer::issue_delegate rejects depth == 0 at sign time, so a spec that stamps zero surfaces as Framing."
+    },
+    "delegation_constraints": {
+      "$ref": "definitions.schema.json#/$defs/delegation-constraints",
+      "description": "Per-interface narrowing constraints that ride on the child manifest. fc delegate intersects this vector with the parent envelope's already-merged set per FC-0009 § Narrowing constraints. Widening is rejected as Framing."
+    }
+  }
+}

@@ -24,7 +24,7 @@ use fc_manifest::{
 use fc_runtime_wasmtime::{WasmtimeExecutor, WasmtimeExecutorError};
 use fc_testing::{
     build_signed_envelope, DelegationResult, GuestPrincipal, InterfaceIdSpec, ManifestBuilder,
-    Phase6GuestBuilder, RequestedGrantSpec, StubSigner,
+    Phase6GuestBuilder, RequestedGrantSpec, RequestedGrantSpecRaw, StubSigner,
 };
 
 #[test]
@@ -188,6 +188,56 @@ fn authorize_ok_guest_round_trips_grant_through_execute_authorize() {
     assert_eq!(
         grants[0].component, spec.component_id,
         "the guest's canonical 32-byte component-id must round-trip verbatim",
+    );
+    assert_eq!(
+        grants[0].interface.canonical(),
+        "wasi:filesystem/types@0.2.3",
+        "the guest's interface-id must round-trip verbatim",
+    );
+    assert_eq!(grants[0].resource.as_deref(), Some("descriptor"));
+    assert_eq!(grants[0].operations, spec.operations);
+    assert!(grants[0].constraints.is_empty());
+    assert_eq!(grants[0].expires_at, spec.expires_at);
+}
+
+#[test]
+fn authorize_ok_raw_guest_with_canonical_component_round_trips_through_execute_authorize() {
+    // The RAW variant of the authorize_ok round-trip. When the caller
+    // supplies exactly 32 canonical bytes for `component`, the raw
+    // helper's layout is byte-identical (at the header) to what
+    // `authorize_ok` emits — the runtime's length guard passes and the
+    // grant lifts back to the host with the caller's bytes verbatim.
+    //
+    // This test proves two things at once:
+    //   * `authorize_ok_raw`'s layout writer places the `component-id`
+    //     list<u8> header at the right canonical-ABI offset (or the
+    //     runtime lift would recover garbage bytes).
+    //   * a 32-byte fill lifts cleanly — the raw helper is not "guard
+    //     tests only" in the sense of being unable to represent a
+    //     canonical grant.
+    let spec = RequestedGrantSpecRaw {
+        component: vec![0xa5u8; 32],
+        interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.3"),
+        resource: Some("descriptor".into()),
+        operations: vec!["read".into(), "stat".into()],
+        constraints: Vec::new(),
+        expires_at: Some(1_800_003_600),
+    };
+    let bytes = Phase6GuestBuilder::authorize_ok_raw(&[spec.clone()])
+        .expect("build authorize_ok_raw guest");
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor
+        .execute_authorize(&bytes)
+        .expect("execute_authorize succeeds — canonical 32-byte component passes the guard");
+    let grants = out.expect(
+        "guest opts into the authorize role, so execute_authorize returns Ok(Some(..))",
+    );
+
+    assert_eq!(grants.len(), 1, "guest emitted exactly one requested grant");
+    assert_eq!(
+        grants[0].component,
+        [0xa5u8; 32],
+        "the guest's 32 caller-supplied bytes must round-trip verbatim",
     );
     assert_eq!(
         grants[0].interface.canonical(),

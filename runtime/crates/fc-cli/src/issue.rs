@@ -38,6 +38,18 @@
 //! raw-seed path and makes small deterministic test vectors easy to
 //! write.
 //!
+//! ## Manifest source
+//!
+//! `--manifest <path>` reads the JSON payload off disk. A bare
+//! `--manifest -` reads the payload from stdin until EOF, capped at
+//! 8 MiB so a runaway producer cannot exhaust the CLI's address space.
+//! The stdin path unlocks pipelines like
+//! `terraform show -json … | fc issue --manifest -` without requiring
+//! the producer to write to a temporary file. An empty stdin (the
+//! writer closed without sending anything) surfaces as
+//! [`ExitCode::Framing`] with a diagnostic pointing at the producer
+//! half of the pipe.
+//!
 //! ## JSON manifest schema
 //!
 //! The producer JSON is intentionally a light dressing on top of
@@ -119,7 +131,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::json_constraints::{build_delegation_constraints, JsonDelegationConstraint};
-use crate::signing_common::load_signer;
+use crate::signing_common::{load_signer, read_manifest_bytes};
 use crate::{ExitCode, IssueArgs};
 
 /// Run `fc issue`. Returns the exit code.
@@ -204,19 +216,22 @@ pub fn run(
 
 /// Read and decode the JSON manifest description at `path`.
 ///
+/// `path` accepts the same `-`-means-stdin convention every UNIX tool
+/// uses; the shared reader in [`crate::signing_common::read_manifest_bytes`]
+/// enforces the 8 MiB stdin cap and surfaces the "empty stdin" case as
+/// a Framing diagnostic so pipelines like
+/// `terraform show -json … | fc issue --manifest -` fail with a
+/// human-readable message rather than a silent zero-length JSON parse.
+///
 /// Returns the [`Manifest`] plus the embedded-component bag ready to
 /// hand to [`fc_issuer::issue`]. A missing required field is surfaced
 /// as [`IssueError::Framing`] with a diagnostic naming the field.
 fn load_manifest(
     path: &Path,
 ) -> Result<(Manifest, BTreeMap<[u8; 32], Vec<u8>>), IssueError> {
-    let text = std::fs::read_to_string(path).map_err(|e| {
-        IssueError::Framing(format!(
-            "reading manifest {}: {e}",
-            path.display()
-        ))
-    })?;
-    let json: JsonManifest = serde_json::from_str(&text)
+    let bytes = read_manifest_bytes(path)
+        .map_err(|e| IssueError::Framing(e.to_string()))?;
+    let json: JsonManifest = serde_json::from_slice(&bytes)
         .map_err(|e| IssueError::Framing(format!("parsing manifest JSON: {e}")))?;
     json.into_manifest()
 }

@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fortunecookie.dev/schemas/fc-0019/fc-issue-manifest.schema.json",
+  "title": "FC-0019 root manifest for `fc issue`",
+  "description": "JSON Schema for the --manifest input of `fc issue` per FC-0019 § Root schema. Normative source is FC-0019; if this file diverges from FC-0019 prose, FC-0019 prose wins.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["issuer"],
+  "properties": {
+    "issuer": {
+      "$ref": "definitions.schema.json#/$defs/issuer",
+      "description": "The FC-0006 principal that will sign the envelope."
+    },
+    "issued": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Optional POSIX timestamp stamped onto the manifest's 'issued' field. When omitted, fc issue uses --issued-at if passed, or the process wall clock. When both 'issued' and --issued-at are present, --issued-at wins."
+    },
+    "expires": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Optional POSIX timestamp for the manifest's 'expires' field. When omitted, the manifest carries no expiry."
+    },
+    "attributes": {
+      "type": "array",
+      "description": "Populates the manifest's metadata bag. Duplicate keys are Framing-class rejections (enforced at the CLI).",
+      "items": { "$ref": "definitions.schema.json#/$defs/attribute" }
+    },
+    "components": {
+      "type": "array",
+      "description": "The manifest's components declaration. Each entry follows the component sub-schema.",
+      "items": { "$ref": "definitions.schema.json#/$defs/component" }
+    },
+    "delegation": {
+      "description": "Root cookies typically omit this field. When present, points at a parent cookie id and MAY carry a depth field. Non-null values are only meaningful when re-signing a synthetic delegate.",
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["parent"],
+          "properties": {
+            "parent": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "Parent cookie id (32-byte hex)."
+            },
+            "depth": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          }
+        }
+      ]
+    },
+    "constraints": {
+      "type": "array",
+      "description": "Accepted for forward compatibility, MUST be empty. Reserved for a future FC amendment; a non-empty array is rejected by fc issue as Framing.",
+      "maxItems": 0
+    },
+    "delegation_constraints": {
+      "$ref": "definitions.schema.json#/$defs/delegation-constraints",
+      "description": "Per-interface narrowing constraints attached to a root cookie. fc issue enforces only the schema shape (canonical interface id, no duplicate interfaces, no duplicate keys within an interface); the intersection algorithm defined in FC-0009 § Narrowing constraints is applied downstream by any subsequent fc delegate run against the resulting envelope."
+    }
+  }
+}

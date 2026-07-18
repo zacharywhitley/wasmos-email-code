@@ -34,6 +34,7 @@
 //!    directly to the per-algorithm parser. Used for the raw Ed25519
 //!    seed and raw ECDSA scalar forms.
 
+use std::io::Read;
 use std::path::Path;
 
 use fc_issuer::Signer;
@@ -42,6 +43,75 @@ use fc_signer_software::{Ed25519Signer, Es256Signer, Es384Signer, RsaPssSigner};
 use thiserror::Error;
 
 use crate::SignerAlgorithm;
+
+/// Upper bound on the number of bytes the CLI will accept from stdin
+/// when `--manifest -` is used.
+///
+/// A manifest is small — every field is either a short string, a
+/// tagged JSON value, or a component list bounded by the producer's
+/// own graph. 8 MiB is comfortably above every realistic real-world
+/// manifest (the largest fixture in the repo weighs in below 64 KiB)
+/// while still small enough that a runaway `terraform show -json |
+/// fc issue --manifest -` pipeline hits a friendly Framing error
+/// rather than exhausting the CLI's address space.
+pub(crate) const STDIN_MANIFEST_CAP: usize = 8 * 1024 * 1024;
+
+/// Sentinel value the CLI recognises on `--manifest` to mean "read the
+/// JSON payload from stdin". Kept as a bare hyphen — the standard
+/// UNIX convention — so `terraform show -json … | fc issue --manifest -`
+/// reads naturally at the shell.
+pub(crate) const STDIN_SENTINEL: &str = "-";
+
+/// Read the JSON manifest bytes for `--manifest <path-or-dash>`.
+///
+/// * `path` equal to `-` reads from stdin until EOF. The whole payload
+///   is buffered in memory before parsing (manifests are small; there
+///   is no need for incremental JSON parsing) and the buffer is capped
+///   at [`STDIN_MANIFEST_CAP`] bytes.
+/// * Any other `path` is read straight off disk.
+///
+/// Errors surface through [`ManifestReadError`], which each subcommand
+/// projects onto `ExitCode::Framing` (64) with a diagnostic prefixed by
+/// the subcommand name.
+pub(crate) fn read_manifest_bytes(path: &Path) -> Result<Vec<u8>, ManifestReadError> {
+    if path.as_os_str() == STDIN_SENTINEL {
+        return read_stdin_capped(&mut std::io::stdin().lock(), STDIN_MANIFEST_CAP);
+    }
+    std::fs::read(path).map_err(|source| ManifestReadError::Io {
+        path: path.display().to_string(),
+        source,
+    })
+}
+
+/// Read at most `cap` bytes from `reader`; if `reader` still has bytes
+/// after `cap` have been consumed, surface [`ManifestReadError::TooLarge`]
+/// so the operator learns why the pipeline was refused.
+///
+/// Split out from [`read_manifest_bytes`] so the unit tests can drive
+/// the cap logic against an in-memory `Cursor` without touching the
+/// process's real stdin.
+fn read_stdin_capped<R: Read>(
+    reader: &mut R,
+    cap: usize,
+) -> Result<Vec<u8>, ManifestReadError> {
+    // Read cap + 1 bytes so we can distinguish "exactly cap" (accept)
+    // from "cap plus at least one more byte" (reject). `Read::take`
+    // caps the underlying stream; the extra byte pushes past the cap
+    // exactly once so we can bail without buffering the whole tail.
+    let extended_cap = (cap as u64).saturating_add(1);
+    let mut limited = reader.take(extended_cap);
+    let mut buf = Vec::with_capacity(std::cmp::min(cap, 64 * 1024));
+    limited
+        .read_to_end(&mut buf)
+        .map_err(|e| ManifestReadError::Stdin(e.to_string()))?;
+    if buf.len() > cap {
+        return Err(ManifestReadError::TooLarge { cap });
+    }
+    if buf.is_empty() {
+        return Err(ManifestReadError::EmptyStdin);
+    }
+    Ok(buf)
+}
 
 /// Ed25519 seed length per RFC 8032 §5.1.5 (also the length of a
 /// 32-byte SHA-256 digest, which is why it comes up twice below).
@@ -322,6 +392,50 @@ fn load_ps256_signer(
         })
 }
 
+/// Error surface for [`read_manifest_bytes`]. Kept as an enum so each
+/// subcommand's error prefix (`fc issue: …` / `fc delegate: …`) can
+/// be spliced in with a single `writeln!`. Every variant maps onto
+/// [`crate::ExitCode::Framing`] — either the payload never arrived, or
+/// it did but was too large / unreadable — so the diagnostic is the
+/// only interesting projection.
+#[derive(Debug, Error)]
+pub(crate) enum ManifestReadError {
+    /// Reading `path` off disk failed. `path` is the operator-supplied
+    /// value verbatim so the diagnostic points at exactly what they
+    /// typed on the command line.
+    #[error("reading manifest {path}: {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    /// Reading from stdin returned an I/O error before EOF. Rare in
+    /// practice — a closed writer surfaces as EOF, not error — but a
+    /// broken pipe on the reader half of the `dup2()`d fd can still
+    /// arrive here.
+    #[error("reading manifest from stdin: {0}")]
+    Stdin(String),
+    /// The stdin payload exceeded [`STDIN_MANIFEST_CAP`]. The
+    /// diagnostic names the cap so an operator can reshape the
+    /// pipeline (or file a bug asking for a higher one) without
+    /// spelunking through the source.
+    #[error(
+        "manifest read from stdin exceeded the {cap} byte cap (a manifest is small; pipe a smaller payload or write it to a file and pass --manifest <path>)"
+    )]
+    TooLarge {
+        /// The cap that was exceeded, in bytes.
+        cap: usize,
+    },
+    /// Stdin closed without producing any bytes. Typically indicates a
+    /// broken producer or a command like `: | fc issue --manifest -`
+    /// where nothing writes to the pipe; the diagnostic points at the
+    /// producer half so the operator knows where to look.
+    #[error(
+        "manifest read from stdin was empty (--manifest - reads the JSON manifest from stdin; check that the producer of the pipe wrote something)"
+    )]
+    EmptyStdin,
+}
+
 /// Error surface for the per-algorithm signer loaders. Kept separate
 /// from each subcommand's local error enum so both `fc issue` and `fc
 /// delegate` can print a signer-specific prefix on stderr and route
@@ -413,5 +527,78 @@ mod tests {
         let missing = "./this-file-really-should-not-exist-42.der";
         let err = read_signer_material(missing).unwrap_err();
         assert!(matches!(err, SignerLoadError::Io { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn read_stdin_capped_accepts_short_payload() {
+        let mut src = std::io::Cursor::new(b"{\"issuer\":\"x\"}");
+        let buf = read_stdin_capped(&mut src, 1024).expect("short payload accepted");
+        assert_eq!(buf, b"{\"issuer\":\"x\"}");
+    }
+
+    #[test]
+    fn read_stdin_capped_accepts_exactly_cap() {
+        // Boundary: exactly `cap` bytes is accepted; the cap describes
+        // the largest payload the CLI *keeps*, not the largest one
+        // that fits inclusive of the sentinel byte the reader draws
+        // past it.
+        let cap = 128;
+        let payload = vec![b'a'; cap];
+        let mut src = std::io::Cursor::new(payload.clone());
+        let buf = read_stdin_capped(&mut src, cap).expect("cap-sized payload accepted");
+        assert_eq!(buf, payload);
+    }
+
+    #[test]
+    fn read_stdin_capped_rejects_over_cap() {
+        // One byte past the cap: rejected with a TooLarge error whose
+        // display carries the cap so the operator learns the limit.
+        let cap = 32;
+        let payload = vec![b'b'; cap + 1];
+        let mut src = std::io::Cursor::new(payload);
+        let err = read_stdin_capped(&mut src, cap).unwrap_err();
+        match err {
+            ManifestReadError::TooLarge { cap: reported } => {
+                assert_eq!(reported, cap);
+            }
+            other => panic!("expected TooLarge, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn read_stdin_capped_rejects_empty() {
+        let mut src = std::io::Cursor::new(Vec::<u8>::new());
+        let err = read_stdin_capped(&mut src, 1024).unwrap_err();
+        assert!(matches!(err, ManifestReadError::EmptyStdin), "got {err:?}");
+        // Diagnostic should mention `stdin` so the operator learns
+        // where the missing payload was supposed to come from.
+        let msg = err.to_string();
+        assert!(msg.contains("stdin"), "expected stdin in message, got: {msg}");
+    }
+
+    #[test]
+    fn read_manifest_bytes_reads_from_disk() {
+        // A concrete path (not `-`) round-trips through the filesystem
+        // branch. Uses the process's temp dir so the test is
+        // hermetic on any OS.
+        let mut dir = std::env::temp_dir();
+        dir.push(format!(
+            "fc-cli-read-manifest-bytes-{}",
+            std::process::id(),
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("manifest.json");
+        std::fs::write(&file, br#"{"issuer":"x"}"#).unwrap();
+        let bytes = read_manifest_bytes(&file).expect("disk read succeeds");
+        assert_eq!(bytes, br#"{"issuer":"x"}"#.to_vec());
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn read_manifest_bytes_missing_path_is_io_error() {
+        let missing = Path::new("./fc-cli-manifest-that-should-not-exist");
+        let err = read_manifest_bytes(missing).unwrap_err();
+        assert!(matches!(err, ManifestReadError::Io { .. }), "got {err:?}");
     }
 }

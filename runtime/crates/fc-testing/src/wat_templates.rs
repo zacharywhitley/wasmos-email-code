@@ -456,6 +456,55 @@ impl Default for RequestedGrantSpec {
     }
 }
 
+/// FC-0009 wave-11 `requested-grant` record — the RAW guard-test variant.
+///
+/// Structurally identical to [`RequestedGrantSpec`] but with `component`
+/// stored as a `Vec<u8>` so callers can hand the layout writer bytes of
+/// ANY length — including the wrong-length payloads the runtime's
+/// `component_id_from_wit(_, "authorize.component-id")` guard is supposed
+/// to reject.
+///
+/// # For GUARD tests only
+///
+/// Production authorize guests must emit canonical FC-0002 32-byte
+/// component ids and should reach for [`RequestedGrantSpec`] +
+/// [`crate::Phase6GuestBuilder::authorize_ok`]. This raw form exists so
+/// tests that pin the runtime's length-guard behaviour can build guests
+/// whose grants declare a 16-byte, 40-byte, or otherwise-non-canonical
+/// component id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestedGrantSpecRaw {
+    /// Raw bytes emitted verbatim as the `component-id: list<u8>` field.
+    /// Whatever length the caller supplies is what the guest emits — no
+    /// runtime clamp, no padding. A production authorize guest should use
+    /// [`RequestedGrantSpec::component_id`] instead; this field exists so
+    /// tests can trip the runtime's length guard.
+    pub component: Vec<u8>,
+    /// The WIT interface the grant covers.
+    pub interface: InterfaceIdSpec,
+    /// Optional resource class within the interface.
+    pub resource: Option<String>,
+    /// Operations authorised by this grant, e.g. `["read", "stat"]`.
+    pub operations: Vec<String>,
+    /// Constraints narrowing the grant.
+    pub constraints: Vec<GuestConstraint>,
+    /// Optional POSIX-time expiry.
+    pub expires_at: Option<i64>,
+}
+
+impl Default for RequestedGrantSpecRaw {
+    fn default() -> Self {
+        Self {
+            component: Vec::new(),
+            interface: InterfaceIdSpec::default(),
+            resource: None,
+            operations: Vec::new(),
+            constraints: Vec::new(),
+            expires_at: None,
+        }
+    }
+}
+
 /// FC-0007 v0.2 `delegation-result` record — the payload a
 /// `delegate`-role guest returns on the `ok` branch.
 ///
@@ -1191,6 +1240,124 @@ pub(crate) fn authorize_ok_layout(grants: &[RequestedGrantSpec]) -> MemLayout {
         mem.write_u32_at(ret + 8, grants.len() as u32);
         for (i, g) in grants.iter().enumerate() {
             write_requested_grant(&mut mem, arr + (i as u32) * REQUESTED_GRANT_SIZE, g);
+        }
+    }
+    mem
+}
+
+/// Write the full `requested-grant` record at absolute offset `off` from
+/// a [`RequestedGrantSpecRaw`] whose `component` field may be ANY length.
+///
+/// The layout is byte-identical to [`write_requested_grant`] except that
+/// the leading `component-id: list<u8>` header points at a slab of
+/// exactly `g.component.len()` raw bytes rather than the canonical 32.
+/// A short slab drives the runtime's `component_id_from_wit(_,
+/// "authorize.component-id")` guard down the `Err` branch; a long slab
+/// does the same on the opposite side of the boundary. Everything past
+/// the `component-id` list header (interface, resource, operations,
+/// constraints, expires-at) lives at the exact same canonical-ABI
+/// offsets [`write_requested_grant`] uses, so a well-formed grant with a
+/// misshapen component id still lifts up to the point the guard fires.
+fn write_requested_grant_raw(mem: &mut MemLayout, off: u32, g: &RequestedGrantSpecRaw) {
+    // component-id: list<u8> at offset 0 — WHATEVER length the caller
+    // supplied. The runtime's `component_id_from_wit(_,
+    // "authorize.component-id")` guard rejects anything but 32 bytes;
+    // this helper is the only path callers have to drive that guard from
+    // fc-testing.
+    let (cid_ptr, cid_len) = mem.write_bytes(&g.component);
+    mem.write_u32_at(off, cid_ptr);
+    mem.write_u32_at(off + 4, cid_len);
+
+    // interface: interface-id at offset 8, 32 bytes.
+    write_interface_id(mem, off + 8, &g.interface);
+
+    // resource: option<string> at offset 40, 12 bytes.
+    match &g.resource {
+        None => {
+            mem.write_u8_at(off + 40, 0);
+        }
+        Some(s) => {
+            mem.write_u8_at(off + 40, 1);
+            let (p, l) = mem.write_str(s);
+            mem.write_u32_at(off + 44, p);
+            mem.write_u32_at(off + 48, l);
+        }
+    }
+
+    // operations: list<string> at offset 52, 8 bytes.
+    if g.operations.is_empty() {
+        mem.write_u32_at(off + 52, 0);
+        mem.write_u32_at(off + 56, 0);
+    } else {
+        let slots = mem.alloc(g.operations.len() * 8, 4);
+        mem.write_u32_at(off + 52, slots);
+        mem.write_u32_at(off + 56, g.operations.len() as u32);
+        for (i, op) in g.operations.iter().enumerate() {
+            let (p, l) = mem.write_str(op);
+            mem.write_u32_at(slots + (i as u32) * 8, p);
+            mem.write_u32_at(slots + (i as u32) * 8 + 4, l);
+        }
+    }
+
+    // constraints: list<constraint> at offset 60, 8 bytes.
+    if g.constraints.is_empty() {
+        mem.write_u32_at(off + 60, 0);
+        mem.write_u32_at(off + 64, 0);
+    } else {
+        let arr = mem.alloc(
+            g.constraints.len() * CONSTRAINT_SIZE as usize,
+            CONSTRAINT_ALIGN,
+        );
+        mem.write_u32_at(off + 60, arr);
+        mem.write_u32_at(off + 64, g.constraints.len() as u32);
+        for (i, c) in g.constraints.iter().enumerate() {
+            write_constraint(mem, arr + (i as u32) * CONSTRAINT_SIZE, c);
+        }
+    }
+
+    // padding at offset 68..72 stays zero.
+
+    // expires-at: option<s64> at offset 72, 16 bytes at align 8.
+    match g.expires_at {
+        None => {
+            mem.write_u8_at(off + 72, 0);
+        }
+        Some(t) => {
+            mem.write_u8_at(off + 72, 1);
+            mem.write_i64_at(off + 80, t);
+        }
+    }
+}
+
+/// Lay out the return area for `authorize`'s `ok(list<requested-grant>)`
+/// branch using [`RequestedGrantSpecRaw`] entries — the RAW guard-test
+/// variant of [`authorize_ok_layout`].
+///
+/// The list header and each grant's non-`component-id` fields land at
+/// the exact same canonical-ABI offsets as [`authorize_ok_layout`]; only
+/// the leading `component-id: list<u8>` payload length varies with the
+/// caller-supplied `component` bytes. This is deliberate: the runtime's
+/// bindgen lift path reads the header at the fixed offset, and only the
+/// runtime's downstream `component_id_from_wit(_,
+/// "authorize.component-id")` guard cares whether the reported length is
+/// 32.
+pub(crate) fn authorize_ok_layout_raw(grants: &[RequestedGrantSpecRaw]) -> MemLayout {
+    let mut mem = MemLayout::new();
+    let ret = mem.alloc(20, 4);
+    debug_assert_eq!(ret as usize, RETURN_AREA_BASE);
+    mem.write_u8_at(ret, 0); // disc = ok
+    if grants.is_empty() {
+        mem.write_u32_at(ret + 4, 0);
+        mem.write_u32_at(ret + 8, 0);
+    } else {
+        let arr = mem.alloc(
+            grants.len() * REQUESTED_GRANT_SIZE as usize,
+            REQUESTED_GRANT_ALIGN,
+        );
+        mem.write_u32_at(ret + 4, arr);
+        mem.write_u32_at(ret + 8, grants.len() as u32);
+        for (i, g) in grants.iter().enumerate() {
+            write_requested_grant_raw(&mut mem, arr + (i as u32) * REQUESTED_GRANT_SIZE, g);
         }
     }
     mem

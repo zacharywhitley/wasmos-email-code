@@ -5,18 +5,21 @@
 //! [`fc_runtime::Executor`] and the wasmtime-backed
 //! [`fc_runtime_wasmtime::WasmtimeExecutor`], then asserts that the
 //! two [`fc_runtime::RuntimeResult`]s agree on every field both
-//! executors are supposed to populate.
+//! executors populate.
 //!
-//! # Known native-vs-wasmtime asymmetry
+//! # Wave-13 asymmetry closed
 //!
-//! The native [`fc_runtime::Executor`] still writes producer outputs
-//! into [`fc_runtime::RuntimeResult::attributes`] (the wave-9 flat
-//! bag) in addition to the per-role
-//! [`fc_runtime::RuntimeResult::produced_attributes`] surface;
-//! [`fc_runtime_wasmtime::WasmtimeExecutor`] writes producer outputs
-//! into [`fc_runtime::RuntimeResult::produced_attributes`] only. That
-//! is a deliberate wave-9 deferral, not a parity bug — the assertions
-//! below only cover the fields both executors populate.
+//! The wave-9 asymmetry — native [`fc_runtime::Executor`] used to
+//! write producer outputs into [`fc_runtime::RuntimeResult::attributes`]
+//! (the flat wave-8 bag) in addition to the per-role
+//! [`fc_runtime::RuntimeResult::produced_attributes`] surface, while
+//! [`fc_runtime_wasmtime::WasmtimeExecutor`] only wrote to
+//! `produced_attributes` — has been closed. Both executors now leave
+//! [`fc_runtime::RuntimeResult::attributes`] empty (framing is only
+//! surfaced to guests through `HostCtx` / the guest-visible `ctx`
+//! resource, never leaked onto the runtime result), and this parity
+//! test now asserts equality on `attributes` alongside every other
+//! field on the runtime result.
 
 use std::collections::BTreeMap;
 
@@ -167,6 +170,27 @@ fn native_and_wasmtime_executors_agree_on_verify_allow_plus_produce() {
     assert_eq!(
         native_result.produced_attributes, wasmtime_result.produced_attributes,
         "cross-executor produced_attributes parity",
+    );
+
+    // -----------------------------------------------------------------
+    // attributes parity — both executors leave the flat wave-8
+    // attributes bag empty post wave-13. Framing attributes still
+    // reach guests through the runtime-supplied ctx, but they are
+    // never surfaced onto RuntimeResult.attributes.
+    // -----------------------------------------------------------------
+    assert!(
+        native_result.attributes.entries.is_empty(),
+        "native executor flat attributes bag must be empty, got {:?}",
+        native_result.attributes,
+    );
+    assert!(
+        wasmtime_result.attributes.entries.is_empty(),
+        "wasmtime executor flat attributes bag must be empty, got {:?}",
+        wasmtime_result.attributes,
+    );
+    assert_eq!(
+        native_result.attributes, wasmtime_result.attributes,
+        "cross-executor attributes parity",
     );
 
     // -----------------------------------------------------------------

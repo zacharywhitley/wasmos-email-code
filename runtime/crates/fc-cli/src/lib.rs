@@ -249,8 +249,10 @@ pub struct VerifyArgs {
 #[derive(Debug, Parser)]
 pub struct IssueArgs {
     /// Path to a JSON manifest description. Schema is documented in
-    /// FC-0012 §`fc issue`.
-    #[arg(long, value_name = "PATH")]
+    /// FC-0012 §`fc issue`. A bare `-` reads the JSON from stdin
+    /// until EOF (8 MiB cap); useful for pipelines like
+    /// `terraform show -json … | fc issue --manifest -`.
+    #[arg(long, value_name = "PATH_OR_DASH")]
     pub manifest: PathBuf,
     /// COSE algorithm to sign with. Case-insensitive. See
     /// [`SignerAlgorithm`] for the accepted values and the encoding
@@ -302,8 +304,10 @@ pub struct DelegateArgs {
     #[arg(long, value_name = "PATH")]
     pub parent: std::path::PathBuf,
     /// Path to a JSON delegation-spec description. Schema is documented
-    /// in FC-0012 §`fc delegate`.
-    #[arg(long, value_name = "PATH")]
+    /// in FC-0012 §`fc delegate`. A bare `-` reads the JSON from stdin
+    /// until EOF (8 MiB cap); useful for pipelines like
+    /// `jq -c '.delegate' spec.json | fc delegate --manifest -`.
+    #[arg(long, value_name = "PATH_OR_DASH")]
     pub manifest: PathBuf,
     /// COSE algorithm to sign with. Case-insensitive. See
     /// [`SignerAlgorithm`] for the accepted values and the encoding

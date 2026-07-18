@@ -30,13 +30,18 @@
 //!    in Kahn order. Within a batch, invoke every [`ComponentBehaviour::Produce`]
 //!    node first, then every [`ComponentBehaviour::Verify`] /
 //!    [`ComponentBehaviour::Authorize`] node.
-//! 3. `produce` outputs merge into the bag and append to
-//!    [`RuntimeResult::produced_attributes`]. Both surfaces follow
-//!    FC-0018 v0.2's first-writer-wins rule for duplicate keys — a
-//!    second producer writing an existing key is silently dropped
-//!    rather than raising a runtime error. [`RuntimeError::ProducerConflict`]
-//!    stays on the enum for pre-FC-0018 API compatibility but is no
-//!    longer emitted by this executor.
+//! 3. `produce` outputs merge into the internal attribute bag so
+//!    downstream [`HostCtx::get`] calls can observe them, and append
+//!    to [`RuntimeResult::produced_attributes`] for callers. The
+//!    internal bag is deliberately not surfaced on
+//!    [`RuntimeResult::attributes`] — that field is always empty,
+//!    mirroring [`fc_runtime_wasmtime::WasmtimeExecutor`]. Both the
+//!    bag and the produced-attributes surface follow FC-0018 v0.2's
+//!    first-writer-wins rule for duplicate keys — a second producer
+//!    writing an existing key is silently dropped rather than raising
+//!    a runtime error. [`RuntimeError::ProducerConflict`] stays on the
+//!    enum for pre-FC-0018 API compatibility but is no longer emitted
+//!    by this executor.
 //! 4. `verify` outputs accumulate into a decision list. `authorize`
 //!    outputs project (`Ok` → [`fc_context::Decision::Allow`], `Deny` →
 //!    synthetic verify `deny(fc.authz.authorizer-denied)`) and append to
@@ -603,8 +608,14 @@ pub struct RuntimeResult {
     /// executor still gates audit materialisation on
     /// [`Decision::Allow`].
     pub grants: Vec<RequestedGrant>,
-    /// Snapshot of the final attribute bag (framing + producer
-    /// outputs), ordered by key.
+    /// Legacy flat attribute bag. Always empty — framing attributes
+    /// are surfaced to guests through the [`HostCtx`] handle (native)
+    /// and the guest-visible `ctx` resource (wasmtime), never leaked
+    /// onto the runtime result; Phase 6 `produce` outputs land on
+    /// [`RuntimeResult::produced_attributes`] instead. The field is
+    /// kept as an always-empty [`Attributes`] value for API
+    /// compatibility with pre-FC-0018 callers and to keep the native
+    /// and wasmtime `RuntimeResult` shapes byte-identical.
     pub attributes: Attributes,
     /// Combined output of every explain component that ran. `None`
     /// when no explain component contributed anything.
@@ -1009,7 +1020,15 @@ impl Executor {
         Ok(RuntimeResult {
             decision: final_decision,
             grants,
-            attributes: bag.snapshot(),
+            // Mirrors `WasmtimeExecutor::execute` — the flat
+            // `attributes` surface is always empty. Producer outputs
+            // land on `produced_attributes` and framing attributes are
+            // surfaced only to guests through `HostCtx` / the `ctx`
+            // resource. The internal `bag` still carries every write
+            // for the duration of this run so `HostCtx::get` calls
+            // observe them; it just does not leak onto the runtime
+            // result. See the module docs for the wave-13 rationale.
+            attributes: Attributes::default(),
             explanation,
             produced_attributes,
             explanations,
@@ -1539,11 +1558,21 @@ mod tests {
         assert_eq!(out.decision, Decision::Allow);
         assert!(out.grants.is_empty());
         assert!(out.explanation.is_none());
-        // Attributes include the framing pair plus the produce output.
-        let keys: Vec<&str> = out.attributes.entries.iter().map(|a| a.key.as_str()).collect();
-        assert!(keys.contains(&FRAMING_COOKIE_ID));
-        assert!(keys.contains(&FRAMING_ISSUER));
-        assert!(keys.contains(&"token"));
+        // Producer outputs land on the produced_attributes surface;
+        // the flat `attributes` bag is always empty on both the native
+        // and wasmtime executors (framing is only surfaced to guests
+        // through `HostCtx`, and the verify closure observed `token`
+        // via `ctx.get` which is the only reason it returned Allow).
+        assert!(
+            out.attributes.entries.is_empty(),
+            "flat attributes bag is always empty post wave-13",
+        );
+        let produced_keys: Vec<&str> = out
+            .produced_attributes
+            .iter()
+            .map(|a| a.key.as_str())
+            .collect();
+        assert!(produced_keys.contains(&"token"));
     }
 
     // -----------------------------------------------------------------
@@ -1676,14 +1705,12 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(shared.len(), 1, "duplicate produced_attribute entry");
         assert_eq!(shared[0].value, AttributeValue::Integer(1));
-        // First writer wins on the flat attribute bag too.
-        let bag_shared = out
-            .attributes
-            .entries
-            .iter()
-            .find(|a| a.key == "shared")
-            .expect("shared attribute present in bag");
-        assert_eq!(bag_shared.value, AttributeValue::Integer(1));
+        // The flat attribute bag is always empty post wave-13 —
+        // producer outputs land only on `produced_attributes` now.
+        assert!(
+            out.attributes.entries.is_empty(),
+            "flat attributes bag is always empty post wave-13",
+        );
     }
 
     // -----------------------------------------------------------------
@@ -2246,19 +2273,60 @@ mod tests {
 
     #[test]
     fn framing_attributes_are_seeded() {
-        // Trivial no-component manifest is enough to observe the
-        // framing seed.
-        let m = manifest(vec![]);
-        let ver = setup_verification(m, BTreeMap::new());
-        let reg = ComponentRegistry::new();
+        // Framing attributes are surfaced to guests through
+        // `HostCtx::get`, not through `RuntimeResult.attributes` (the
+        // flat bag is always empty post wave-13). Wire a Produce
+        // closure that echoes each framing key back through
+        // `produced_attributes` so the test can inspect what the guest
+        // observed.
+        let (p_decl, p_bytes) = comp_decl(
+            "framing-probe",
+            "probe",
+            ComponentRole::Produce,
+            &["fc.cookie.id.echo", "fc.cookie.issuer.echo"],
+            &[],
+        );
+        let mut bytes_bag = BTreeMap::new();
+        bytes_bag.insert(p_decl.id, p_bytes);
+        let m = manifest(vec![p_decl.clone()]);
+        let ver = setup_verification(m, bytes_bag);
+
+        let mut reg = ComponentRegistry::new();
+        reg.register(
+            p_decl.id,
+            ComponentBehaviour::Produce(Box::new(|ctx| {
+                let mut entries = Vec::new();
+                if let Some(v) = ctx.get(FRAMING_COOKIE_ID) {
+                    entries.push(Attribute {
+                        key: "fc.cookie.id.echo".into(),
+                        value: v.clone(),
+                    });
+                }
+                if let Some(v) = ctx.get(FRAMING_ISSUER) {
+                    entries.push(Attribute {
+                        key: "fc.cookie.issuer.echo".into(),
+                        value: v.clone(),
+                    });
+                }
+                Attributes { entries }
+            })),
+        );
+
         let out = Executor::new().execute(&ver, &reg).expect("execute");
         assert_eq!(out.decision, Decision::Abstain);
+        // Wave-13 semantic — the flat attribute bag stays empty even
+        // when framing is seeded on the internal bag.
+        assert!(
+            out.attributes.entries.is_empty(),
+            "flat attributes bag is always empty post wave-13",
+        );
+        // The producer observed both framing keys via `HostCtx::get`,
+        // so they surface (echoed) on `produced_attributes`.
         let cookie_hex = out
-            .attributes
-            .entries
+            .produced_attributes
             .iter()
-            .find(|a| a.key == FRAMING_COOKIE_ID)
-            .expect("cookie framing attribute present");
+            .find(|a| a.key == "fc.cookie.id.echo")
+            .expect("producer observed framing cookie id");
         match &cookie_hex.value {
             AttributeValue::String(s) => {
                 assert_eq!(s.len(), 64, "cookie id hex is 64 chars");
@@ -2267,11 +2335,10 @@ mod tests {
             other => panic!("unexpected framing type: {other:?}"),
         }
         let issuer = out
-            .attributes
-            .entries
+            .produced_attributes
             .iter()
-            .find(|a| a.key == FRAMING_ISSUER)
-            .expect("issuer framing attribute present");
+            .find(|a| a.key == "fc.cookie.issuer.echo")
+            .expect("producer observed framing issuer");
         assert_eq!(
             issuer.value,
             AttributeValue::String("did:web:auth.example.com".into()),

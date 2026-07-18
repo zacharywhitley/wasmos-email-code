@@ -827,3 +827,182 @@ fn delegate_ps256_roundtrips_through_fc_verify() {
     let _ = std::fs::remove_file(&signer_file);
     let _ = std::fs::remove_dir(&dir);
 }
+
+// ─── `--manifest -` reads JSON from stdin ────────────────────────────
+//
+// FC-0012 §fc delegate documents `-` as the stdin sentinel — the same
+// UX improvement the wave-15 landing added to `fc issue`, applied to
+// the delegate producer path. The payload is capped at 8 MiB
+// (fc-cli/src/signing_common.rs::STDIN_MANIFEST_CAP); anything larger
+// is refused as Framing (64).
+
+/// Positive: `fc delegate --manifest -` reads the JSON delegation
+/// spec from stdin and produces a delegate envelope that round-trips
+/// through `fc verify --parent-envelope <parent>`.
+#[test]
+fn delegate_stdin_dash_reads_from_pipe() {
+    let dir = tempdir("fc-cli-delegate-stdin-dash");
+    let parent_path = dir.join("parent.fc");
+    let output = dir.join("delegate.fc");
+    let trust_store = dir.join("trust-store.toml");
+
+    let parent_signer =
+        Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
+    let parent_bytes = build_parent_envelope(&parent_signer, None);
+    std::fs::write(&parent_path, &parent_bytes).unwrap();
+
+    // Delegation spec handed to the CLI via stdin instead of
+    // `--manifest <path>`. Minimal shape: no attributes, no
+    // components, depth 1.
+    let manifest_json = r#"{
+        "issuer": { "kind": "did-web", "value": "delegate.example.com" },
+        "issued": 0,
+        "components": [],
+        "depth": 1
+    }"#;
+
+    let seed_hex = hex::encode(DELEGATE_SEED);
+    let assert = Command::cargo_bin("fc")
+        .unwrap()
+        .arg("delegate")
+        .arg("--parent")
+        .arg(&parent_path)
+        .arg("--manifest")
+        .arg("-")
+        .arg("--signer")
+        .arg(&seed_hex)
+        .arg("--output")
+        .arg(&output)
+        .write_stdin(manifest_json)
+        .assert()
+        .code(0);
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    assert!(
+        stdout.contains("wrote"),
+        "expected envelope-size line on stdout, got:\n{stdout}",
+    );
+
+    // The delegate envelope must round-trip through `fc verify` with
+    // the parent envelope handed in; identical trust posture to the
+    // on-disk round-trip test.
+    let parent_pk_hex = hex::encode(parent_signer.public_key_bytes());
+    let delegate_signer =
+        Ed25519Signer::from_seed(DELEGATE_SEED, delegate_principal());
+    let delegate_pk_hex = hex::encode(delegate_signer.public_key_bytes());
+    write_file(
+        &trust_store,
+        &two_row_trust_config_toml(&parent_pk_hex, &delegate_pk_hex),
+    );
+
+    Command::cargo_bin("fc")
+        .unwrap()
+        .arg("verify")
+        .arg("--trust-config")
+        .arg(&trust_store)
+        .arg("--parent-envelope")
+        .arg(&parent_path)
+        .arg(&output)
+        .assert()
+        .code(0);
+
+    let _ = std::fs::remove_file(&output);
+    let _ = std::fs::remove_file(&parent_path);
+    let _ = std::fs::remove_file(&trust_store);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+/// Negative: piping more than the 8 MiB cap surfaces as Framing (64)
+/// with a diagnostic that names the cap byte count. Locks the same
+/// UX contract as the `fc issue` counterpart.
+#[test]
+fn delegate_stdin_too_large_returns_framing() {
+    let dir = tempdir("fc-cli-delegate-stdin-too-large");
+    let parent_path = dir.join("parent.fc");
+    let output = dir.join("delegate.fc");
+
+    let parent_signer =
+        Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
+    let parent_bytes = build_parent_envelope(&parent_signer, None);
+    std::fs::write(&parent_path, &parent_bytes).unwrap();
+
+    let cap = 8 * 1024 * 1024;
+    let padding_len = cap + 128;
+    let mut payload = String::with_capacity(padding_len + 128);
+    payload.push_str(r#"{ "issuer": { "kind": "did-web", "value": ""#);
+    payload.push_str(&"a".repeat(padding_len));
+    payload.push_str(r#"" }, "issued": 0, "components": [], "depth": 1 }"#);
+    assert!(payload.len() > cap);
+
+    let seed_hex = hex::encode(DELEGATE_SEED);
+    let assert = Command::cargo_bin("fc")
+        .unwrap()
+        .arg("delegate")
+        .arg("--parent")
+        .arg(&parent_path)
+        .arg("--manifest")
+        .arg("-")
+        .arg("--signer")
+        .arg(&seed_hex)
+        .arg("--output")
+        .arg(&output)
+        .write_stdin(payload)
+        .assert()
+        .code(64);
+    let stderr = String::from_utf8(assert.get_output().stderr.clone()).unwrap();
+    assert!(
+        stderr.contains("cap") || stderr.contains("exceeded"),
+        "expected cap diagnostic on stderr, got:\n{stderr}",
+    );
+    assert!(
+        stderr.contains(&format!("{cap}")),
+        "expected explicit cap byte count in stderr, got:\n{stderr}",
+    );
+    assert!(!output.exists(), "delegate must not be written on failure");
+
+    let _ = std::fs::remove_file(&parent_path);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+/// Negative: an empty stdin (writer closed without sending anything)
+/// surfaces as Framing (64) with a diagnostic that names stdin, so
+/// the operator learns which half of the pipeline is broken.
+#[test]
+fn delegate_stdin_empty_returns_framing() {
+    let dir = tempdir("fc-cli-delegate-stdin-empty");
+    let parent_path = dir.join("parent.fc");
+    let output = dir.join("delegate.fc");
+
+    let parent_signer =
+        Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
+    let parent_bytes = build_parent_envelope(&parent_signer, None);
+    std::fs::write(&parent_path, &parent_bytes).unwrap();
+
+    let seed_hex = hex::encode(DELEGATE_SEED);
+    let assert = Command::cargo_bin("fc")
+        .unwrap()
+        .arg("delegate")
+        .arg("--parent")
+        .arg(&parent_path)
+        .arg("--manifest")
+        .arg("-")
+        .arg("--signer")
+        .arg(&seed_hex)
+        .arg("--output")
+        .arg(&output)
+        .write_stdin("")
+        .assert()
+        .code(64);
+    let stderr = String::from_utf8(assert.get_output().stderr.clone()).unwrap();
+    assert!(
+        stderr.contains("stdin"),
+        "expected stdin in diagnostic, got:\n{stderr}",
+    );
+    assert!(
+        stderr.contains("empty"),
+        "expected `empty` diagnostic on stderr, got:\n{stderr}",
+    );
+    assert!(!output.exists(), "delegate must not be written on empty stdin");
+
+    let _ = std::fs::remove_file(&parent_path);
+    let _ = std::fs::remove_dir(&dir);
+}

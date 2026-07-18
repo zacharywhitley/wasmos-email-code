@@ -16,6 +16,18 @@
 //! the FC-0007 attenuation checks that the CLI enforces at build time
 //! (parent cookie id lookup, `expires` narrowing).
 //!
+//! ## Manifest source
+//!
+//! `--manifest <path>` reads the JSON payload off disk. A bare
+//! `--manifest -` reads the payload from stdin until EOF, capped at
+//! 8 MiB so a runaway producer cannot exhaust the CLI's address
+//! space. The stdin path unlocks pipelines like
+//! `jq -c '.delegate' spec.json | fc delegate --manifest -` without
+//! requiring the producer to write to a temporary file. An empty
+//! stdin (the writer closed without sending anything) surfaces as
+//! [`ExitCode::Framing`] with a diagnostic pointing at the producer
+//! half of the pipe.
+//!
 //! ## JSON delegation-spec schema
 //!
 //! ```json
@@ -90,7 +102,7 @@ use crate::issue::{
     JsonPrincipal,
 };
 use crate::json_constraints::{build_delegation_constraints, JsonDelegationConstraint};
-use crate::signing_common::load_signer;
+use crate::signing_common::{load_signer, read_manifest_bytes};
 use crate::{DelegateArgs, ExitCode};
 
 /// Run `fc delegate`. Returns the exit code.
@@ -271,19 +283,23 @@ fn load_parent_info(parent_bytes: &[u8]) -> Result<ParentInfo, String> {
 
 /// Read and decode the JSON delegation spec at `path`.
 ///
+/// `path` accepts the same `-`-means-stdin convention every UNIX tool
+/// uses; the shared reader in [`crate::signing_common::read_manifest_bytes`]
+/// enforces the 8 MiB stdin cap and surfaces the "empty stdin" case as
+/// a Framing diagnostic so pipelines like
+/// `jq -c '.delegate' spec.json | fc delegate --manifest -` fail with
+/// a human-readable message rather than a silent zero-length JSON
+/// parse.
+///
 /// Returns the child [`Manifest`] plus the embedded-component bag
 /// ready to hand to [`fc_issuer::issue_delegate`].
 fn load_delegation_spec(
     path: &Path,
     parent_info: &ParentInfo,
 ) -> Result<(Manifest, BTreeMap<[u8; 32], Vec<u8>>), IssueError> {
-    let text = std::fs::read_to_string(path).map_err(|e| {
-        IssueError::Framing(format!(
-            "reading manifest {}: {e}",
-            path.display(),
-        ))
-    })?;
-    let json: JsonDelegationSpec = serde_json::from_str(&text)
+    let bytes = read_manifest_bytes(path)
+        .map_err(|e| IssueError::Framing(e.to_string()))?;
+    let json: JsonDelegationSpec = serde_json::from_slice(&bytes)
         .map_err(|e| IssueError::Framing(format!("parsing delegation spec JSON: {e}")))?;
     json.into_manifest(parent_info)
 }

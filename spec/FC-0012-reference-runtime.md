@@ -412,19 +412,31 @@ wire-level formalisation consumed by third-party tooling.
   additional hop `+ 1`. See FC-0007 §Delegation encoding.
   `fc_issuer::issue_delegate` rejects `depth == 0` at sign time so a
   spec that stamps zero surfaces as an issuer failure (Framing).
-- `delegation_constraints[]` is accepted in the JSON for
-  forward-compatibility with FC-0009 §Narrowing constraints. The
-  manifest schema does not yet carry a slot to encode it, so the CLI
-  rejects a non-empty array as `ExitCode::Framing` rather than
-  silently discarding it.
+- `delegation_constraints[]` is accepted. A non-empty set is
+  intersected with the parent envelope's existing
+  `delegation_constraints` map by `fc_issuer::issue_delegate` via the
+  FC-0011 per-kind narrowing predicates, and any child entry that
+  widens the parent's for the same `(interface_id, key)` — or that
+  changes the constraint kind on that key — is rejected as
+  `ExitCode::Framing` rather than silently narrowing or accepted. The
+  wire shape is identical to the root `delegation_constraints[]` field
+  documented under §`fc issue` (canonical
+  `namespace:package/interface@version` interface id plus a list of
+  typed `(key, value)` constraints, value kinds `string`, `integer`,
+  `boolean`, `bytes-hex`, `list-string`). See FC-0009 §Narrowing
+  constraints for the intersection algorithm, FC-0019 §Delegation
+  schema for the wire-level formalisation, and FC-0019 §Layer
+  semantics for the normative statement of the intersection.
 
 Exit codes surfaced by `fc delegate`:
 
 - `0` on success.
 - `64` (Framing) when the parent envelope fails to parse, the JSON
   delegation spec is malformed, the requested `expires` exceeds the
-  parent's, `delegation_constraints[]` is non-empty, or the issuer
-  refuses to sign (parent-cookie-id / depth invariants,
+  parent's, a `delegation_constraints[]` entry widens the parent's for
+  the same `(interface_id, key)` or changes the constraint kind on
+  that key (FC-0009 §Narrowing constraints; FC-0019 §Layer semantics),
+  or the issuer refuses to sign (parent-cookie-id / depth invariants,
   bag-integrity, embedded-component checks).
 - `65` (Config) when the signing key cannot be loaded (path not
   found, wrong length or unrecognised encoding for the selected

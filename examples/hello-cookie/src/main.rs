@@ -271,9 +271,20 @@ fn main() {
         .expect("phase 6 executor accepts a well-formed verification");
     println!("  decision            = {:?}", runtime_result.decision);
     println!("  grants              = {}", runtime_result.grants.len());
+    // `RuntimeResult.attributes` is always empty post wave-13 —
+    // framing attributes reach guests through `HostCtx` / the `ctx`
+    // resource, and Phase 6 producer outputs land on
+    // `produced_attributes` instead. The count is printed for parity
+    // with the wasmtime executor's runtime result shape; both
+    // executors now return `attributes = 0` for a run with no
+    // manifest-declared attributes on the surface.
     println!(
         "  attributes          = {}",
         runtime_result.attributes.entries.len(),
+    );
+    println!(
+        "  produced_attributes = {}",
+        runtime_result.produced_attributes.len(),
     );
     match &runtime_result.explanation {
         Some(exp) => println!(

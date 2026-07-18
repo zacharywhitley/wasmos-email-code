@@ -115,9 +115,11 @@ output.
    aggregates the resulting decisions (Phase 7), and returns a
    `RuntimeResult`. The demo prints the decision, the grant count
    (0 — no `authorize` component in the manifest), the size of the
-   final attribute bag (2, both framing attributes), and the
-   explanation (`None` — no `explain` component), then asserts the
-   decision is `Allow`.
+   flat `attributes` bag (0 — always empty post wave-13; framing
+   reaches guests through the runtime-supplied `ctx`, not through
+   the runtime result), the size of `produced_attributes` (0 — no
+   `produce` component), and the explanation (`None` — no `explain`
+   component), then asserts the decision is `Allow`.
 
 ## Expected output
 
@@ -165,7 +167,8 @@ hello-cookie — an end-to-end FortuneCookie demo
 ## 8. Execute Phase 6 via fc-runtime
   decision            = Allow
   grants              = 0
-  attributes          = 2
+  attributes          = 0
+  produced_attributes = 0
   explanation         = (none)
 
 All steps completed — hello-cookie demo done.

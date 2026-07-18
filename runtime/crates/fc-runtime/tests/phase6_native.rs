@@ -6,8 +6,10 @@
 //!
 //! * `single_produce_closure_round_trips_into_produced_attributes` — a
 //!   registered [`ComponentBehaviour::Produce`] closure's output lands
-//!   on [`RuntimeResult::produced_attributes`] alongside the framing
-//!   attributes in [`RuntimeResult::attributes`].
+//!   on [`RuntimeResult::produced_attributes`]. Framing attributes are
+//!   surfaced to the closure through [`HostCtx`] but are not leaked
+//!   onto [`RuntimeResult::attributes`], which stays empty post
+//!   wave-13 (mirrors [`fc_runtime_wasmtime::WasmtimeExecutor`]).
 //! * `single_explain_closure_round_trips_into_explanations` — an
 //!   [`ComponentBehaviour::Explain`] closure's [`Explanation`] appends
 //!   to [`RuntimeResult::explanations`] (in addition to collapsing into
@@ -46,7 +48,7 @@ use fc_manifest::{
 };
 use fc_runtime::{
     AuthorizeOutput, ComponentBehaviour, ComponentRegistry, ConfigOverride,
-    DelegationResult, Executor, ExecutorError, ScopeHint, FRAMING_COOKIE_ID,
+    DelegationResult, Executor, ExecutorError, ScopeHint,
 };
 use fc_testing::{build_signed_envelope, StubSigner};
 
@@ -217,13 +219,13 @@ fn single_produce_closure_round_trips_into_produced_attributes() {
         .find(|a| a.key == "token")
         .expect("produced_attributes has token");
     assert_eq!(token.value, AttributeValue::String("t42".into()));
-    // The framing attributes still land on the flat bag.
+    // The flat attributes surface is always empty post wave-13 —
+    // framing attributes reach guests through `HostCtx` and producer
+    // outputs land on `produced_attributes`, mirroring the wasmtime
+    // executor's contract.
     assert!(
-        out.attributes
-            .entries
-            .iter()
-            .any(|a| a.key == FRAMING_COOKIE_ID),
-        "framing attribute still populated",
+        out.attributes.entries.is_empty(),
+        "flat attributes bag is always empty post wave-13",
     );
 }
 
@@ -489,14 +491,15 @@ fn multi_produce_first_writer_wins() {
         .expect("beta present");
     assert_eq!(beta.value, AttributeValue::Integer(2));
 
-    // The bag mirrors the same first-writer-wins rule.
-    let bag_shared = out
-        .attributes
-        .entries
-        .iter()
-        .find(|a| a.key == "shared")
-        .expect("shared in bag");
-    assert_eq!(bag_shared.value, AttributeValue::Integer(1));
+    // The flat attributes surface is always empty post wave-13 —
+    // producer outputs land only on `produced_attributes`. The
+    // internal bag still applies first-writer-wins for downstream
+    // `HostCtx::get` reads, but that surface is not observable on
+    // the runtime result.
+    assert!(
+        out.attributes.entries.is_empty(),
+        "flat attributes bag is always empty post wave-13",
+    );
 }
 
 // ---------------------------------------------------------------------------

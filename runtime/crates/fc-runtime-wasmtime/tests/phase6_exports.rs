@@ -889,38 +889,77 @@ fn execute_full_verification_authorize_deny_is_advisory() {
 
 #[test]
 fn execute_authorize_reads_ctx_and_round_trips_component_id() {
-    // Retrofitted from a bespoke inline-WAT guest that called
-    // `ctx.cookie-id()` and copied the result into the grant's
-    // component-id. [`Phase6GuestBuilder::authorize_ok`] writes the
-    // grant's `component-id` directly from the spec, so the guest no
-    // longer exercises the ctx-read path — but the RuntimeResult
-    // assertion (all-zero component-id, `fc-test:sample/two@0.1.0`
-    // interface) is preserved verbatim, matching what the executor
-    // observes when its minimal ctx defaults `cookie-id` to 32 zeros.
-    // See `deferred_or_followons` — a dedicated ctx-read regression
-    // fixture belongs in fc-testing.
-    let bytes = Phase6GuestBuilder::authorize_ok(&[RequestedGrantSpec {
-        component_id: [0u8; 32],
+    // Retrofitted onto [`Phase6GuestBuilder::authorize_ok_uses_cookie_id`]
+    // — the wave-14 helper that emits an authorize guest that calls
+    // `ctx.cookie-id()` and copies the 32-byte result into the grant's
+    // `component-id` field before returning `Ok(vec![the grant])`.
+    // This is the regression coverage for the wave-11 `borrow<ctx>`
+    // plumbing that the wave-13 retrofit onto plain
+    // [`Phase6GuestBuilder::authorize_ok`] silently stripped
+    // (`authorize_ok` writes the grant's `component-id` verbatim from
+    // the spec, so the guest never touches the ctx).
+    //
+    // The full pipeline is what makes the assertion meaningful:
+    // [`WasmtimeExecutor::execute_authorize`]'s minimal ctx defaults
+    // `cookie-id` to 32 zeros (see `prepare_pre_minimal`), so a
+    // guest reading ctx.cookie-id() there would return a
+    // [`0u8; 32`] that also happens to match a helper that never
+    // called ctx at all. Driving the guest through
+    // [`WasmtimeExecutor::execute`] against a signed envelope threads
+    // the envelope's real SHA-256 cookie id into the ctx, and the
+    // assertion `RuntimeResult.grants[0].component == verification.cookie_id`
+    // can only pass if the guest actually read the ctx.
+    //
+    // The `RequestedGrantSpec::component_id` the helper reads is a
+    // placeholder — the emitted guest ignores it. The sentinel below
+    // is a distinctive "would-have-been" value; the `assert_ne!`
+    // guard catches a future regression that stops overwriting the
+    // field (which would let the sentinel leak into the grant).
+    let stub_component_id = [0xaa; 32];
+    let a_bytes = Phase6GuestBuilder::authorize_ok_uses_cookie_id(&RequestedGrantSpec {
+        // Ignored by the helper: the emitted guest overwrites the
+        // grant's `component-id` with `ctx.cookie-id()` before
+        // returning. The sentinel value is what makes the
+        // `assert_ne!` below meaningful.
+        component_id: stub_component_id,
         interface: InterfaceIdSpec::new("fc-test", "sample", "two", "0.1.0"),
         resource: None,
         operations: Vec::new(),
         constraints: Vec::new(),
         expires_at: None,
-    }])
+    })
     .expect("authorize guest builds");
+    let v_bytes = verify_guest_allow();
+    let v_decl = comp_decl(&v_bytes, "verify", ComponentRole::Verify);
+    let a_decl = comp_decl(&a_bytes, "authorizer", ComponentRole::Authorize);
+    let mut bag = BTreeMap::new();
+    bag.insert(v_decl.id, v_bytes);
+    bag.insert(a_decl.id, a_bytes);
+    let ver = setup_verification(manifest(vec![v_decl, a_decl]), bag);
+
     let executor = WasmtimeExecutor::new().expect("engine");
-    let out = executor
-        .execute_authorize(&bytes)
-        .expect("execute_authorize");
-    let grants = out.expect("guest exports authorize -> Some(..)");
-    assert_eq!(grants.len(), 1, "guest emitted exactly one requested grant");
+    let out = executor.execute(&ver).expect("execute");
+    assert_eq!(out.decision, Decision::Allow);
     assert_eq!(
-        grants[0].component,
-        [0u8; 32],
-        "the grant's component-id must round-trip through the WIT boundary verbatim",
+        out.grants.len(),
+        1,
+        "guest emitted exactly one requested grant",
     );
     assert_eq!(
-        grants[0].interface,
+        out.grants[0].component, ver.cookie_id,
+        "the guest called ctx.cookie-id() and copied the result into the \
+         grant's component-id; RuntimeResult.grants[0].component MUST equal \
+         the envelope's cookie id",
+    );
+    assert_ne!(
+        out.grants[0].component, stub_component_id,
+        "the caller's RequestedGrantSpec.component_id sentinel must have \
+         been overwritten by ctx.cookie-id() — if a future regression stops \
+         copying, the sentinel would leak into the grant and this assertion \
+         would trip",
+    );
+    assert_eq!(
+        out.grants[0].interface,
         InterfaceId::new("fc-test", "sample", "two", "0.1.0"),
     );
 }

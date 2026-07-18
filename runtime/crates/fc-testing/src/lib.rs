@@ -75,7 +75,7 @@ mod wat_templates;
 
 pub use wat_templates::{
     DelegationResult, GuestConfigOverride, GuestConstraint, GuestPrincipal, GuestScopeHint,
-    InterfaceIdSpec, RequestedGrantSpec,
+    InterfaceIdSpec, RequestedGrantSpec, RequestedGrantSpecRaw,
 };
 
 /// Errors surfaced by test-fixture helpers.
@@ -1437,6 +1437,70 @@ impl Phase6GuestBuilder {
     }
 
     /// Emit a component that exports `authorize` and returns
+    /// `Ok(list<requested-grant>)` whose leading `component-id: list<u8>`
+    /// field carries the caller-supplied bytes **verbatim**, including
+    /// non-canonical lengths.
+    ///
+    /// # For GUARD tests only
+    ///
+    /// Production authorize guests must emit canonical FC-0002 32-byte
+    /// component ids and should use [`Self::authorize_ok`]. This raw
+    /// helper exists so tests that pin the runtime's
+    /// `component_id_from_wit(_, "authorize.component-id")` length
+    /// guard can hand the layout writer 16-byte, 40-byte, or otherwise
+    /// non-32-byte payloads. The emitted component still parses cleanly
+    /// as a wasm component and exports the wave-11 `authorizer`
+    /// interface — only the `component-id` payload length differs from
+    /// what `authorize_ok` would emit.
+    ///
+    /// The emitted WAT lays out the caller's raw bytes at the correct
+    /// canonical-ABI offset for the `component-id: list<u8>` field: a
+    /// `(ptr, len)` header at offset 0 inside each `requested-grant`
+    /// record points at the raw byte payload. Every other field —
+    /// `interface`, `resource`, `operations`, `constraints`,
+    /// `expires-at` — matches the layout [`Self::authorize_ok`]
+    /// produces, so a well-formed grant carrying a misshapen
+    /// `component-id` still lifts up to the point the runtime's length
+    /// guard fires.
+    ///
+    /// # Byte determinism
+    ///
+    /// Same contract as [`Self::authorize_ok`]: byte-identical inputs
+    /// produce byte-identical component bytes.
+    ///
+    /// # Doctest — trip the length guard with a 16-byte fill
+    ///
+    /// A 16-byte `component` fills the WIT list<u8> header the runtime
+    /// would then reject via `component_id_from_wit(_,
+    /// "authorize.component-id")`. The helper still emits a well-formed
+    /// component:
+    ///
+    /// ```
+    /// # fn ok() -> Result<(), fc_testing::TestingError> {
+    /// use fc_testing::{
+    ///     InterfaceIdSpec, Phase6GuestBuilder, RequestedGrantSpecRaw,
+    /// };
+    ///
+    /// let short = RequestedGrantSpecRaw {
+    ///     component: vec![0xa5u8; 16], // WRONG length — will trip the runtime guard
+    ///     interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.3"),
+    ///     ..RequestedGrantSpecRaw::default()
+    /// };
+    /// let bytes = Phase6GuestBuilder::authorize_ok_raw(&[short])?;
+    /// assert!(!bytes.is_empty());
+    /// # Ok(()) }
+    /// # ok().unwrap();
+    /// ```
+    pub fn authorize_ok_raw(
+        grants: &[RequestedGrantSpecRaw],
+    ) -> Result<Vec<u8>, TestingError> {
+        let layout = wat_templates::authorize_ok_layout_raw(grants);
+        let wat = wat_templates::authorize_module_wat(&layout);
+        WasmFixture::from_wat_and_wit(&wat, wat_templates::PHASE6_WIT, "authorize-guest")
+            .map(|f| f.bytes)
+    }
+
+    /// Emit a component that exports `authorize` and returns
     /// `Err(explanation)`.
     ///
     /// The wave-11 FC-0009 widening applies — see [`Self::authorize_ok`]
@@ -2493,6 +2557,91 @@ world minimal { export run: func() -> u32; }
         let b = Phase6GuestBuilder::authorize_deny(Explanation::default())
             .expect("build b");
         assert_eq!(a, b, "authorize_deny must be byte-deterministic");
+    }
+
+    /// A canned [`RequestedGrantSpecRaw`] used by several of the
+    /// authorize_ok_raw tests below. Every field but `component` is
+    /// populated so the layout writer's non-component-id offsets are
+    /// exercised too.
+    fn sample_grant_spec_raw() -> RequestedGrantSpecRaw {
+        RequestedGrantSpecRaw {
+            component: vec![0xA5u8; 32],
+            interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.3"),
+            resource: Some("descriptor".into()),
+            operations: vec!["read".into(), "stat".into()],
+            constraints: Vec::new(),
+            expires_at: Some(1_800_003_600),
+        }
+    }
+
+    #[test]
+    fn phase6_authorize_ok_raw_short_component_id_parses_and_exports_authorizer() {
+        // A 16-byte component id — half the FC-0002 canonical width. The
+        // runtime's `component_id_from_wit(_, "authorize.component-id")`
+        // guard will reject it downstream, but the emitted component
+        // MUST still parse cleanly and declare exactly the wave-11
+        // `authorizer` export. That is the whole point of the raw
+        // helper: put a well-formed component on the wire whose only
+        // defect is a wrong-length component-id, so guard-tests can
+        // observe the guard firing rather than a parse failure.
+        let mut spec = sample_grant_spec_raw();
+        spec.component = vec![0xA5u8; 16];
+        let bytes = Phase6GuestBuilder::authorize_ok_raw(&[spec])
+            .expect("authorize_ok_raw(short) builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_authorize(&bytes);
+    }
+
+    #[test]
+    fn phase6_authorize_ok_raw_canonical_component_id_parses_and_exports_authorizer() {
+        // Canonical 32-byte width — the raw helper MUST accept the
+        // canonical case too. Otherwise callers who want to mix
+        // canonical and non-canonical grants in one guest could not
+        // reach for authorize_ok_raw without also fabricating a
+        // separate authorize_ok call.
+        let bytes = Phase6GuestBuilder::authorize_ok_raw(&[sample_grant_spec_raw()])
+            .expect("authorize_ok_raw(canonical) builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_authorize(&bytes);
+    }
+
+    #[test]
+    fn phase6_authorize_ok_raw_long_component_id_parses_and_exports_authorizer() {
+        // A 40-byte component id — 8 bytes past canonical. Trips the
+        // runtime's length guard on the OPPOSITE side of the 32-byte
+        // boundary from the 16-byte short case above. The emitted
+        // component MUST still parse and declare the authorizer export.
+        let mut spec = sample_grant_spec_raw();
+        spec.component = vec![0xA5u8; 40];
+        let bytes = Phase6GuestBuilder::authorize_ok_raw(&[spec])
+            .expect("authorize_ok_raw(long) builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_authorize(&bytes);
+    }
+
+    #[test]
+    fn phase6_authorize_ok_raw_is_byte_deterministic() {
+        // Same contract as authorize_ok: byte-identical raw inputs must
+        // produce byte-identical component bytes.
+        let a = Phase6GuestBuilder::authorize_ok_raw(&[sample_grant_spec_raw()])
+            .expect("build a");
+        let b = Phase6GuestBuilder::authorize_ok_raw(&[sample_grant_spec_raw()])
+            .expect("build b");
+        assert_eq!(
+            a, b,
+            "byte-identical raw inputs must produce byte-identical component bytes",
+        );
+    }
+
+    #[test]
+    fn phase6_authorize_ok_raw_empty_parses_and_exports_authorizer() {
+        // The empty grant list is the canonical baseline — the raw
+        // helper must handle the `list.ptr = 0, len = 0` encoding the
+        // same way authorize_ok does.
+        let bytes = Phase6GuestBuilder::authorize_ok_raw(&[])
+            .expect("authorize_ok_raw(empty) builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_authorize(&bytes);
     }
 
     #[test]
