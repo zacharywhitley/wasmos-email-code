@@ -126,14 +126,14 @@
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use fc_audit::AuditSink;
-use fc_broker::{Constraint, EffectiveGrant, RequestedGrant};
+use fc_broker::{Constraint, EffectiveGrant, RequestedGrant, COOKIE_ID_LEN};
 use fc_context::{
     aggregate_decision, Attribute, AttributeBag, AttributeValue, Attributes, BagError, Decision,
-    DenyReason, Explanation,
+    DenyReason, Explanation, ExplanationDetail, Severity,
 };
 use fc_manifest::{ComponentRole, MetadataValue, Principal};
 use fc_verify::Verification;
@@ -751,6 +751,24 @@ impl Executor {
         // the graph; authorize(deny) is projected onto verify(deny) for
         // the same purpose). Produce closures still run so post-decision
         // explain nodes see the full attribute bag.
+        //
+        // Wave 11 grant routing (FC-0018 v0.2 + FC-0002 § Component id
+        // invariant): an authorize component may target a grant at a
+        // specific component in the manifest via
+        // [`RequestedGrant::component`]. The all-zeros sentinel means
+        // "applies to any component" (backward-compat / wildcard). Any
+        // other id MUST match some
+        // [`fc_manifest::ComponentDecl::id`] in this manifest — a guest
+        // that emits a grant for an unknown id has its grant dropped
+        // and the drop is surfaced as an advisory
+        // [`Explanation`] on [`RuntimeResult::explanations`].
+        let manifest_component_ids: HashSet<[u8; COOKIE_ID_LEN]> = verification
+            .manifest
+            .components
+            .iter()
+            .map(|c| c.id)
+            .collect();
+
         let mut decisions: Vec<Decision> = Vec::new();
         // Grants + the authorize component that emitted them, kept in
         // parallel so we can attribute audit events to the right
@@ -860,7 +878,30 @@ impl Executor {
                             ComponentBehaviour::Authorize(f) => match f(&ctx) {
                                 AuthorizeOutput::Ok(gs) => {
                                     for g in gs {
-                                        grants_with_origin.push((g, comp.name.clone()));
+                                        if grant_targets_known_component(
+                                            &g,
+                                            &manifest_component_ids,
+                                        ) {
+                                            grants_with_origin
+                                                .push((g, comp.name.clone()));
+                                        } else {
+                                            // Wave 11 grant routing —
+                                            // the guest named a
+                                            // component id that does
+                                            // not appear in this
+                                            // manifest. Drop the grant
+                                            // and surface the drop as
+                                            // an advisory Explanation
+                                            // so operators can see the
+                                            // misconfiguration in
+                                            // RuntimeResult.explanations.
+                                            explanations.push(
+                                                unknown_component_explanation(
+                                                    &comp.name,
+                                                    &g.component,
+                                                ),
+                                            );
+                                        }
                                     }
                                     // FC-0005 § Decision aggregation: an
                                     // authorize component that emits
@@ -1167,7 +1208,27 @@ impl Executor {
             self_name: &comp.name,
         };
         match f(&ctx) {
-            AuthorizeOutput::Ok(gs) => Ok(Some(gs)),
+            AuthorizeOutput::Ok(gs) => {
+                // Wave 11 grant routing — filter grants whose
+                // `component` field does not name any component in the
+                // manifest. Mirrors the full-pipeline path in
+                // [`Executor::execute`]. The per-role entry point does
+                // not have an explanations aggregation surface to
+                // surface the drop, so the drop is silent here; the
+                // full-pipeline path is authoritative for diagnostic
+                // rendering.
+                let manifest_ids: HashSet<[u8; COOKIE_ID_LEN]> = verification
+                    .manifest
+                    .components
+                    .iter()
+                    .map(|c| c.id)
+                    .collect();
+                let filtered: Vec<RequestedGrant> = gs
+                    .into_iter()
+                    .filter(|g| grant_targets_known_component(g, &manifest_ids))
+                    .collect();
+                Ok(Some(filtered))
+            }
             AuthorizeOutput::Deny(exp) => Err(ExecutorError::GuestExplanation(exp)),
         }
     }
@@ -1240,6 +1301,50 @@ fn seed_framing(
     )
     .expect("fresh bag cannot conflict on fc.cookie.issuer");
     producer_of.insert(FRAMING_ISSUER.to_string(), "<framing>".to_string());
+}
+
+/// Wave 11 grant routing predicate — a [`RequestedGrant`] survives
+/// grant integration iff its `component` field is either the all-zeros
+/// wildcard or matches a [`fc_manifest::ComponentDecl::id`] in the
+/// current manifest.
+///
+/// The all-zeros sentinel is preserved for backward compatibility with
+/// guests that predate FC-0002's `component-id` widening — see the
+/// module docs' Wave 11 note.
+fn grant_targets_known_component(
+    grant: &RequestedGrant,
+    manifest_component_ids: &HashSet<[u8; COOKIE_ID_LEN]>,
+) -> bool {
+    grant.component == [0u8; COOKIE_ID_LEN]
+        || manifest_component_ids.contains(&grant.component)
+}
+
+/// Build the advisory [`Explanation`] a Wave 11 grant-routing drop
+/// surfaces on [`RuntimeResult::explanations`]. The summary names the
+/// offending component id in lowercase hex so operators can grep the
+/// manifest for it; the per-detail [`ExplanationDetail::component`]
+/// carries the authorize guest that emitted the grant.
+fn unknown_component_explanation(
+    authorizer: &str,
+    unknown_id: &[u8; COOKIE_ID_LEN],
+) -> Explanation {
+    let hex_id = hex_encode(unknown_id);
+    Explanation {
+        summary: format!(
+            "authorize `{}` targeted unknown component id {}; grant dropped",
+            authorizer, hex_id,
+        ),
+        details: vec![ExplanationDetail {
+            component: authorizer.to_string(),
+            severity: Severity::Warning,
+            message: format!(
+                "requested grant referenced component id {} which does not \
+                 appear in the manifest; the grant was dropped without \
+                 disturbing the aggregated decision",
+                hex_id,
+            ),
+        }],
+    }
 }
 
 fn build_materialised_event(
@@ -2169,6 +2274,174 @@ mod tests {
         assert_eq!(
             issuer.value,
             AttributeValue::String("did:web:auth.example.com".into()),
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // Wave 11 grant routing — RequestedGrant.component field.
+    //
+    // Three cases, matching FC-0002 § Component id invariant plus the
+    // FC-0018 v0.2 append-only grants surface:
+    //
+    // 1. `grant_component_matching_manifest_id_survives` — an authorize
+    //    guest that targets a real manifest component by id lands the
+    //    grant on RuntimeResult.grants and leaves the advisory
+    //    explanations vector empty.
+    // 2. `grant_component_unknown_id_is_dropped_with_explanation` — a
+    //    grant that names an id absent from the manifest is dropped
+    //    and RuntimeResult.explanations grows by exactly one advisory
+    //    entry naming the offending authorizer.
+    // 3. `grant_component_zero_id_is_wildcard_and_survives` — the
+    //    all-zeros sentinel is the pre-widening default and MUST
+    //    continue to land on grants unchanged.
+    // -----------------------------------------------------------------
+
+    fn requested_grant_targeting(
+        iface: &str,
+        component: [u8; 32],
+    ) -> RequestedGrant {
+        RequestedGrant {
+            component,
+            interface: InterfaceId::new("wasi", iface, "types", "0.2.3"),
+            resource: Some("/tmp".into()),
+            operations: vec!["read".into()],
+            constraints: vec![Constraint::BooleanValue("fc.fs.read-only".into(), true)],
+            expires_at: Some(1_800_003_600),
+        }
+    }
+
+    #[test]
+    fn grant_component_matching_manifest_id_survives() {
+        // The authorize guest emits a grant whose `component` field
+        // names a real component in the manifest (its verify sibling).
+        // The grant must land on RuntimeResult.grants verbatim and
+        // NOT produce an advisory drop explanation.
+        let (a_decl, a_bytes) =
+            comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
+        let (v_decl, v_bytes) =
+            comp_decl("v", "verify-target", ComponentRole::Verify, &[], &[]);
+        let mut bag = BTreeMap::new();
+        bag.insert(a_decl.id, a_bytes);
+        bag.insert(v_decl.id, v_bytes);
+        let m = manifest(vec![a_decl.clone(), v_decl.clone()]);
+        let ver = setup_verification(m, bag);
+
+        let target_id = v_decl.id;
+        let mut reg = ComponentRegistry::new();
+        reg.register(
+            a_decl.id,
+            ComponentBehaviour::Authorize(Box::new(move |_| {
+                AuthorizeOutput::Ok(vec![requested_grant_targeting(
+                    "filesystem",
+                    target_id,
+                )])
+            })),
+        );
+        reg.register(
+            v_decl.id,
+            ComponentBehaviour::Verify(Box::new(|_| Decision::Allow)),
+        );
+
+        let out = Executor::new().execute(&ver, &reg).expect("execute");
+        assert_eq!(out.decision, Decision::Allow);
+        assert_eq!(out.grants.len(), 1, "grant with matching id survives");
+        assert_eq!(out.grants[0].component, target_id);
+        assert!(
+            out.explanations.is_empty(),
+            "no advisory drop explanation on match",
+        );
+    }
+
+    #[test]
+    fn grant_component_unknown_id_is_dropped_with_explanation() {
+        // The authorize guest names a component id that is not in the
+        // manifest. The grant must be dropped and RuntimeResult
+        // .explanations must grow by exactly one advisory entry naming
+        // the authorizer.
+        let (a_decl, a_bytes) =
+            comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
+        let mut bag = BTreeMap::new();
+        bag.insert(a_decl.id, a_bytes);
+        let m = manifest(vec![a_decl.clone()]);
+        let ver = setup_verification(m, bag);
+
+        // A non-zero id that will not appear in the manifest.
+        let unknown_id: [u8; 32] = [0xAB; 32];
+
+        let mut reg = ComponentRegistry::new();
+        reg.register(
+            a_decl.id,
+            ComponentBehaviour::Authorize(Box::new(move |_| {
+                AuthorizeOutput::Ok(vec![
+                    requested_grant_targeting("filesystem", unknown_id),
+                ])
+            })),
+        );
+
+        let out = Executor::new().execute(&ver, &reg).expect("execute");
+        // Aggregation is still Allow — the authorize said "yes".
+        assert_eq!(out.decision, Decision::Allow);
+        // Grant dropped.
+        assert!(
+            out.grants.is_empty(),
+            "grant with unknown component id must be dropped",
+        );
+        // One advisory explanation appended, naming the offending
+        // authorizer and the unknown id in hex.
+        assert_eq!(out.explanations.len(), 1, "one drop explanation");
+        let exp = &out.explanations[0];
+        assert!(
+            exp.summary.contains("authz"),
+            "advisory summary names the authorizer, got {:?}",
+            exp.summary,
+        );
+        let hex_id = hex_encode(&unknown_id);
+        assert!(
+            exp.summary.contains(&hex_id),
+            "advisory summary carries the unknown id in hex, got {:?}",
+            exp.summary,
+        );
+        assert_eq!(exp.details.len(), 1);
+        assert_eq!(exp.details[0].component, "authz");
+        assert_eq!(exp.details[0].severity, Severity::Warning);
+    }
+
+    #[test]
+    fn grant_component_zero_id_is_wildcard_and_survives() {
+        // The pre-widening default — an authorize guest that emits a
+        // grant with `component = [0; 32]` MUST have that grant land
+        // on RuntimeResult.grants unchanged (wildcard / "applies to any
+        // component"). This is the backward-compat path every wave-10
+        // test relies on.
+        let (a_decl, a_bytes) =
+            comp_decl("a", "authz", ComponentRole::Authorize, &[], &[]);
+        let mut bag = BTreeMap::new();
+        bag.insert(a_decl.id, a_bytes);
+        let m = manifest(vec![a_decl.clone()]);
+        let ver = setup_verification(m, bag);
+
+        let mut reg = ComponentRegistry::new();
+        reg.register(
+            a_decl.id,
+            ComponentBehaviour::Authorize(Box::new(|_| {
+                AuthorizeOutput::Ok(vec![requested_grant_targeting(
+                    "filesystem",
+                    [0u8; 32],
+                )])
+            })),
+        );
+
+        let out = Executor::new().execute(&ver, &reg).expect("execute");
+        assert_eq!(out.decision, Decision::Allow);
+        assert_eq!(
+            out.grants.len(),
+            1,
+            "zero-id wildcard grant survives verbatim",
+        );
+        assert_eq!(out.grants[0].component, [0u8; 32]);
+        assert!(
+            out.explanations.is_empty(),
+            "wildcard grant does not surface an advisory drop",
         );
     }
 }

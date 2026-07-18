@@ -202,6 +202,114 @@ world no-role-guest {
     import types;
     import context;
 }
+
+/// The wave-11 widened FC-0009 `authorize` role. `authorize` now takes
+/// `borrow<ctx>` (matching every other role export), and
+/// `requested-grant` grew a leading `component-id` field naming which
+/// component instance in the executing manifest the grant applies to.
+///
+/// The world imports a sibling `authorize-ctx` interface that declares
+/// the ctx resource structurally so the exported `authorizer` interface
+/// can take `borrow<ctx>` without either (a) importing the world's
+/// exported interface directly — which wit-component rejects at
+/// guest-embed time — or (b) closing a `fortunecookie:core →
+/// fortunecookie:authorization → fortunecookie:core` cycle. This mirrors
+/// the pattern `runtime/crates/fc-runtime-wasmtime/tests/phase6_exports.rs`
+/// uses for its own inline authorize-guest world.
+world authorize-guest {
+    import types;
+    import context;
+    import fortunecookie:authorization/authorize-ctx@0.1.0;
+    export fortunecookie:authorization/authorizer@0.1.0;
+}
+
+package fortunecookie:authorization@0.1.0 {
+    /// Sibling interface that redeclares the FC-0004 ctx resource
+    /// structurally so the exported `authorizer` interface can take
+    /// `borrow<ctx>` without pulling `use fortunecookie:core/context.{ctx}`
+    /// (which would close the fortunecookie:core → fortunecookie:authorization
+    /// package cycle wit-parser rejects). The resource shape mirrors
+    /// the FC-0004 ctx; the runtime linker aliases the same host-side
+    /// [`Ctx`] under this instance path.
+    interface authorize-ctx {
+        type name = string;
+        type attribute-key = string;
+        type component-id = list<u8>;
+        type posix-time = s64;
+        variant attribute-value {
+            boolean(bool),
+            integer(s64),
+            %string(string),
+            bytes(list<u8>),
+            list-string(list<string>),
+        }
+        record attribute { key: attribute-key, value: attribute-value }
+        record attributes { entries: list<attribute> }
+        enum severity { info, warning, error }
+        resource ctx {
+            self-name: func() -> name;
+            cookie-id: func() -> component-id;
+            now: func() -> posix-time;
+            get: func(key: attribute-key) -> option<attribute-value>;
+            all: func() -> attributes;
+            config: func(key: string) -> option<attribute-value>;
+            log: func(severity: severity, message: string);
+        }
+    }
+
+    interface authorizer {
+        // Structurally-identical inlined copies of the FC-0004 vocabulary
+        // — matches the ABI shape of `fortunecookie:core/types.explanation`
+        // and `fortunecookie:core/types.posix-time` without introducing
+        // a dependency cycle between this WIT's `fortunecookie:core`
+        // package (which world-exports `authorizer`) and the
+        // `fortunecookie:authorization` package (which the export
+        // resolves against).
+        use authorize-ctx.{ctx, component-id};
+        type posix-time = s64;
+        enum severity { info, warning, error }
+        record explanation-detail {
+            component: string,
+            severity:  severity,
+            message:   string,
+        }
+        record explanation {
+            summary: string,
+            details: list<explanation-detail>,
+        }
+        record interface-id {
+            namespace: string,
+            %package:   string,
+            %interface: string,
+            version:   string,
+        }
+        variant constraint {
+            string-value(tuple<string, string>),
+            bytes-value(tuple<string, list<u8>>),
+            integer-value(tuple<string, s64>),
+            boolean-value(tuple<string, bool>),
+            list-string-value(tuple<string, list<string>>),
+        }
+        /// Wave-11 widened shape: `component-id` leads, naming the
+        /// component the grant applies to; every prior field shifts
+        /// forward by the 8-byte `list<u8>` header.
+        record requested-grant {
+            component-id: component-id,
+            %interface:  interface-id,
+            %resource:   option<string>,
+            operations:  list<string>,
+            constraints: list<constraint>,
+            expires-at:  option<posix-time>,
+        }
+        variant authorize-result {
+            ok(list<requested-grant>),
+            deny(explanation),
+        }
+        /// Wave-11 widened signature — `borrow<ctx>` matches every
+        /// other role export.
+        authorize: func(c: borrow<ctx>) -> authorize-result;
+    }
+}
 "#;
 
 // ─── Delegation-result mirror types ─────────────────────────────────────
@@ -267,6 +375,85 @@ pub struct GuestConfigOverride {
     pub key: String,
     /// Config value to write.
     pub value: AttributeValue,
+}
+
+// ─── Authorize-result mirror types ──────────────────────────────────────
+
+/// Canonical WIT identity of an interface — mirror of the `interface-id`
+/// record in [`PHASE6_WIT`]'s `authorizer` interface (`namespace`,
+/// `package`, `interface`, `version`).
+///
+/// The four fields concatenate into the canonical
+/// `namespace:package/interface@version` form (see
+/// [`fc_broker::InterfaceId::canonical`]). Owned by fc-testing so the
+/// authorize-fixture surface does not depend on `fc-broker`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InterfaceIdSpec {
+    /// e.g. `"wasi"`.
+    pub namespace: String,
+    /// e.g. `"filesystem"`.
+    pub package: String,
+    /// e.g. `"types"`.
+    pub interface: String,
+    /// e.g. `"0.2.3"`.
+    pub version: String,
+}
+
+impl InterfaceIdSpec {
+    /// Construct an [`InterfaceIdSpec`] from four string slices — matches
+    /// the [`fc_broker::InterfaceId::new`] ergonomics.
+    pub fn new(namespace: &str, package: &str, interface: &str, version: &str) -> Self {
+        Self {
+            namespace: namespace.to_string(),
+            package: package.to_string(),
+            interface: interface.to_string(),
+            version: version.to_string(),
+        }
+    }
+}
+
+/// FC-0009 wave-11 `requested-grant` record — the payload one entry of
+/// an `authorize`-role guest's `ok(list<requested-grant>)` branch.
+///
+/// Mirror of the WIT `requested-grant` record in [`PHASE6_WIT`]'s
+/// `authorizer` interface. Every field maps one-to-one to the WIT
+/// counterpart. Owned by fc-testing so `authorize_ok` has a stable
+/// public input type without pulling `fc-broker` into the dependency
+/// graph.
+///
+/// The wave-11 widening added [`Self::component_id`] as the first
+/// field — an FC-0002 canonical 32-byte component id naming WHICH
+/// component instance in the executing manifest the grant applies to.
+/// The runtime's `component_id_from_wit(_, "authorize.component-id")`
+/// guard rejects any other length.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestedGrantSpec {
+    /// FC-0002 canonical 32-byte component id naming the component the
+    /// grant applies to.
+    pub component_id: [u8; 32],
+    /// The WIT interface the grant covers.
+    pub interface: InterfaceIdSpec,
+    /// Optional resource class within the interface.
+    pub resource: Option<String>,
+    /// Operations authorised by this grant, e.g. `["read", "stat"]`.
+    pub operations: Vec<String>,
+    /// Constraints narrowing the grant.
+    pub constraints: Vec<GuestConstraint>,
+    /// Optional POSIX-time expiry.
+    pub expires_at: Option<i64>,
+}
+
+impl Default for RequestedGrantSpec {
+    fn default() -> Self {
+        Self {
+            component_id: [0u8; 32],
+            interface: InterfaceIdSpec::default(),
+            resource: None,
+            operations: Vec::new(),
+            constraints: Vec::new(),
+            expires_at: None,
+        }
+    }
 }
 
 /// FC-0007 v0.2 `delegation-result` record — the payload a
@@ -838,6 +1025,159 @@ pub(crate) fn delegate_err_layout(explanation: &Explanation) -> MemLayout {
     mem
 }
 
+// ─── requested-grant + authorize-result writers ─────────────────────────
+
+/// Write an `interface-id` record (four inlined `string` headers) at
+/// absolute offset `off`. The record is 32 bytes at align 4.
+fn write_interface_id(mem: &mut MemLayout, off: u32, iface: &InterfaceIdSpec) {
+    let (ns_p, ns_l) = mem.write_str(&iface.namespace);
+    mem.write_u32_at(off, ns_p);
+    mem.write_u32_at(off + 4, ns_l);
+    let (pk_p, pk_l) = mem.write_str(&iface.package);
+    mem.write_u32_at(off + 8, pk_p);
+    mem.write_u32_at(off + 12, pk_l);
+    let (if_p, if_l) = mem.write_str(&iface.interface);
+    mem.write_u32_at(off + 16, if_p);
+    mem.write_u32_at(off + 20, if_l);
+    let (v_p, v_l) = mem.write_str(&iface.version);
+    mem.write_u32_at(off + 24, v_p);
+    mem.write_u32_at(off + 28, v_l);
+}
+
+/// Size of the `requested-grant` record, in bytes. Align is 8 because
+/// the trailing `expires-at: option<posix-time>` field brings an align-8
+/// payload.
+///
+/// Layout (per FC-0009 wave-11 widened WIT):
+///
+/// | offset | field                          | size |
+/// | ------ | ------------------------------ | ---- |
+/// |   0    | `component-id: list<u8>`       | 8    |
+/// |   8    | `interface: interface-id`      | 32   |
+/// |  40    | `resource: option<string>`     | 12   |
+/// |  52    | `operations: list<string>`     | 8    |
+/// |  60    | `constraints: list<constraint>`| 8    |
+/// |  68    | padding to align 8             | 4    |
+/// |  72    | `expires-at: option<s64>`      | 16   |
+///
+/// Total: 88 bytes at align 8.
+const REQUESTED_GRANT_SIZE: u32 = 88;
+const REQUESTED_GRANT_ALIGN: usize = 8;
+
+/// Write the full `requested-grant` record at absolute offset `off`.
+fn write_requested_grant(mem: &mut MemLayout, off: u32, g: &RequestedGrantSpec) {
+    // component-id: list<u8> at offset 0 — every FC-0002 id is exactly
+    // 32 bytes so the runtime's `component_id_from_wit(_,
+    // "authorize.component-id")` guard passes for any spec produced by
+    // this helper. Callers who want to exercise the length-guard path
+    // should reach for `WasmFixture::from_wat_and_wit` directly.
+    let (cid_ptr, cid_len) = mem.write_bytes(&g.component_id);
+    mem.write_u32_at(off, cid_ptr);
+    mem.write_u32_at(off + 4, cid_len);
+
+    // interface: interface-id at offset 8, 32 bytes.
+    write_interface_id(mem, off + 8, &g.interface);
+
+    // resource: option<string> at offset 40, 12 bytes.
+    match &g.resource {
+        None => {
+            mem.write_u8_at(off + 40, 0);
+            // payload zeroed
+        }
+        Some(s) => {
+            mem.write_u8_at(off + 40, 1);
+            let (p, l) = mem.write_str(s);
+            mem.write_u32_at(off + 44, p);
+            mem.write_u32_at(off + 48, l);
+        }
+    }
+
+    // operations: list<string> at offset 52, 8 bytes.
+    if g.operations.is_empty() {
+        mem.write_u32_at(off + 52, 0);
+        mem.write_u32_at(off + 56, 0);
+    } else {
+        // Each `string` header is 8 bytes at align 4.
+        let slots = mem.alloc(g.operations.len() * 8, 4);
+        mem.write_u32_at(off + 52, slots);
+        mem.write_u32_at(off + 56, g.operations.len() as u32);
+        for (i, op) in g.operations.iter().enumerate() {
+            let (p, l) = mem.write_str(op);
+            mem.write_u32_at(slots + (i as u32) * 8, p);
+            mem.write_u32_at(slots + (i as u32) * 8 + 4, l);
+        }
+    }
+
+    // constraints: list<constraint> at offset 60, 8 bytes.
+    if g.constraints.is_empty() {
+        mem.write_u32_at(off + 60, 0);
+        mem.write_u32_at(off + 64, 0);
+    } else {
+        let arr = mem.alloc(
+            g.constraints.len() * CONSTRAINT_SIZE as usize,
+            CONSTRAINT_ALIGN,
+        );
+        mem.write_u32_at(off + 60, arr);
+        mem.write_u32_at(off + 64, g.constraints.len() as u32);
+        for (i, c) in g.constraints.iter().enumerate() {
+            write_constraint(mem, arr + (i as u32) * CONSTRAINT_SIZE, c);
+        }
+    }
+
+    // padding at offset 68..72 stays zero.
+
+    // expires-at: option<s64> at offset 72, 16 bytes at align 8.
+    match g.expires_at {
+        None => {
+            mem.write_u8_at(off + 72, 0);
+        }
+        Some(t) => {
+            mem.write_u8_at(off + 72, 1);
+            mem.write_i64_at(off + 80, t);
+        }
+    }
+}
+
+/// Lay out the return area for `authorize`'s `ok(list<requested-grant>)`
+/// branch. `grants` is written out contiguously as an array of
+/// `requested-grant` records at align 8.
+///
+/// Result total = disc(1) + pad(3) + payload(16) = 20 bytes at align 4
+/// (the payload's `list<requested-grant>` header is 8 bytes at align 4;
+/// the `deny(explanation)` sibling is 16 bytes at align 4, which sets
+/// the payload max size).
+pub(crate) fn authorize_ok_layout(grants: &[RequestedGrantSpec]) -> MemLayout {
+    let mut mem = MemLayout::new();
+    let ret = mem.alloc(20, 4);
+    debug_assert_eq!(ret as usize, RETURN_AREA_BASE);
+    mem.write_u8_at(ret, 0); // disc = ok
+    if grants.is_empty() {
+        mem.write_u32_at(ret + 4, 0);
+        mem.write_u32_at(ret + 8, 0);
+    } else {
+        let arr = mem.alloc(
+            grants.len() * REQUESTED_GRANT_SIZE as usize,
+            REQUESTED_GRANT_ALIGN,
+        );
+        mem.write_u32_at(ret + 4, arr);
+        mem.write_u32_at(ret + 8, grants.len() as u32);
+        for (i, g) in grants.iter().enumerate() {
+            write_requested_grant(&mut mem, arr + (i as u32) * REQUESTED_GRANT_SIZE, g);
+        }
+    }
+    mem
+}
+
+/// Lay out the return area for `authorize`'s `deny(explanation)` branch.
+pub(crate) fn authorize_deny_layout(explanation: &Explanation) -> MemLayout {
+    let mut mem = MemLayout::new();
+    // disc(1) + pad(3) + payload(16) = 20 bytes at align 4.
+    let ret = mem.alloc(20, 4);
+    mem.write_u8_at(ret, 1); // disc = deny
+    write_explanation(&mut mem, ret + 4, explanation);
+    mem
+}
+
 // ─── Core WAT scaffolds ─────────────────────────────────────────────────
 
 /// Build the core-module WAT for a Phase 6 role guest.
@@ -869,6 +1209,48 @@ pub(crate) fn role_module_wat(interface_name: &str, layout: &MemLayout) -> Strin
 "#,
         data = data_literal,
         iface = interface_name,
+        ret = RETURN_AREA_BASE,
+    )
+}
+
+/// Build the core-module WAT for a Phase 6 authorize-role guest.
+///
+/// The wave-11 widened FC-0009 signature:
+///
+/// * takes `borrow<ctx>` — canonical ABI lowers to `(param i32)` and
+///   the guest MUST drop the handle via `[resource-drop]ctx` before
+///   returning, matching every other role export.
+/// * exports `fortunecookie:authorization/authorizer@0.1.0#authorize`
+///   (the exported interface name lives in the authorization package,
+///   not `fortunecookie:core`, so this scaffold cannot piggy-back on
+///   [`role_module_wat`]).
+///
+/// The `[resource-drop]ctx` import comes from
+/// `fortunecookie:authorization/authorize-ctx@0.1.0` — the sibling
+/// interface [`PHASE6_WIT`]'s `authorize-guest` world imports for the
+/// same "no reaching into the world's exported interface" reason
+/// documented on the world declaration.
+pub(crate) fn authorize_module_wat(layout: &MemLayout) -> String {
+    let data_literal = layout.wat_data_literal();
+    format!(
+        r#"
+(module
+  (import "fortunecookie:authorization/authorize-ctx@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{data}")
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    i32.const 65536)
+  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize")
+    (param i32) (result i32)
+    local.get 0
+    call $drop-ctx
+    i32.const {ret})
+  (func (export "cabi_post_fortunecookie:authorization/authorizer@0.1.0#authorize")
+    (param i32))
+)
+"#,
+        data = data_literal,
         ret = RETURN_AREA_BASE,
     )
 }

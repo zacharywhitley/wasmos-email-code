@@ -75,6 +75,7 @@ mod wat_templates;
 
 pub use wat_templates::{
     DelegationResult, GuestConfigOverride, GuestConstraint, GuestPrincipal, GuestScopeHint,
+    InterfaceIdSpec, RequestedGrantSpec,
 };
 
 /// Errors surfaced by test-fixture helpers.
@@ -1286,6 +1287,57 @@ impl Phase6GuestBuilder {
         WasmFixture::from_wat_and_wit(&wat, wat_templates::PHASE6_WIT, "no-role-guest")
             .map(|f| f.bytes)
     }
+
+    /// Emit a component that exports `authorize` and returns
+    /// `Ok(list<requested-grant>)` with the supplied specs verbatim.
+    ///
+    /// The wave-11 FC-0009 widening applies:
+    ///
+    /// * the emitted export signature is `(param i32) (result i32)` —
+    ///   `borrow<ctx>` under canonical ABI. The core WAT drops the
+    ///   borrowed handle via `[resource-drop]ctx` before returning.
+    /// * the leading `component-id` field is populated from each
+    ///   [`RequestedGrantSpec::component_id`] (32 canonical bytes),
+    ///   satisfying the runtime's `component_id_from_wit(_,
+    ///   "authorize.component-id")` length guard.
+    ///
+    /// # Target world
+    ///
+    /// Targets the crate-local `authorize-guest` world declared in
+    /// [`wat_templates::PHASE6_WIT`]. That world imports a sibling
+    /// `fortunecookie:authorization/authorize-ctx@0.1.0` interface for
+    /// the ctx resource-drop and exports
+    /// `fortunecookie:authorization/authorizer@0.1.0` — the wave-11
+    /// authorizer interface.
+    ///
+    /// # Byte determinism
+    ///
+    /// Identical to the other `Phase6GuestBuilder` helpers: two calls
+    /// with structurally-identical `grants` produce byte-identical
+    /// component bytes. The layout writer lives in
+    /// [`wat_templates::authorize_ok_layout`].
+    pub fn authorize_ok(grants: &[RequestedGrantSpec]) -> Result<Vec<u8>, TestingError> {
+        let layout = wat_templates::authorize_ok_layout(grants);
+        let wat = wat_templates::authorize_module_wat(&layout);
+        WasmFixture::from_wat_and_wit(&wat, wat_templates::PHASE6_WIT, "authorize-guest")
+            .map(|f| f.bytes)
+    }
+
+    /// Emit a component that exports `authorize` and returns
+    /// `Err(explanation)`.
+    ///
+    /// The wave-11 FC-0009 widening applies — see [`Self::authorize_ok`]
+    /// for the ctx-drop and world-selection details. The runtime treats
+    /// this branch as advisory (FC-0009 § Authorize dispatch): the
+    /// aggregated verify decision must stay unchanged and the
+    /// explanation lands on
+    /// [`fc_runtime::RuntimeResult::explanations`].
+    pub fn authorize_deny(explanation: Explanation) -> Result<Vec<u8>, TestingError> {
+        let layout = wat_templates::authorize_deny_layout(&explanation);
+        let wat = wat_templates::authorize_module_wat(&layout);
+        WasmFixture::from_wat_and_wit(&wat, wat_templates::PHASE6_WIT, "authorize-guest")
+            .map(|f| f.bytes)
+    }
 }
 
 #[cfg(test)]
@@ -1848,6 +1900,38 @@ world minimal { export run: func() -> u32; }
         }
     }
 
+    /// Assert that the emitted component's ONLY Phase 6 export is the
+    /// FC-0009 `authorizer` interface. Locks in the world selection
+    /// [`Phase6GuestBuilder::authorize_ok`] /
+    /// [`Phase6GuestBuilder::authorize_deny`] performs — the resulting
+    /// component MUST export `authorizer` and MUST NOT export any of
+    /// the four `fortunecookie:core/*` role interfaces.
+    fn assert_component_exports_authorize(bytes: &[u8]) {
+        let parser = wasmparser::Parser::new(0);
+        let mut found: Vec<String> = Vec::new();
+        for payload in parser.parse_all(bytes) {
+            let payload = payload.expect("component parses");
+            if let wasmparser::Payload::ComponentExportSection(reader) = payload {
+                for export in reader {
+                    let export = export.expect("component export parses");
+                    found.push(export.name.name.to_string());
+                }
+            }
+        }
+        let expected_name = "fortunecookie:authorization/authorizer@0.1.0".to_string();
+        assert!(
+            found.iter().any(|n| n == &expected_name),
+            "expected export `{expected_name}` in {found:?}",
+        );
+        for role in ["verify", "produce", "explain", "delegate"] {
+            let name = format!("fortunecookie:core/{role}@0.1.0");
+            assert!(
+                !found.iter().any(|n| n == &name),
+                "authorize-only guest MUST NOT export `{name}`; found {found:?}",
+            );
+        }
+    }
+
     /// Same as [`assert_component_exports_role`] but for the no-role
     /// guest — asserts NO Phase 6 role export appears.
     fn assert_component_exports_no_roles(bytes: &[u8]) {
@@ -2105,6 +2189,96 @@ world minimal { export run: func() -> u32; }
         assert_component_exports_no_roles(&bytes);
     }
 
+    // ── Phase6GuestBuilder authorize helpers ────────────────────────
+
+    /// A canned `RequestedGrantSpec` used by several of the authorize
+    /// tests below. Distinct-enough component id + interface id +
+    /// operations set that a downstream `execute_authorize` round-trip
+    /// can assert every field independently.
+    fn sample_grant_spec() -> RequestedGrantSpec {
+        RequestedGrantSpec {
+            component_id: [0xA5u8; 32],
+            interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.3"),
+            resource: Some("descriptor".into()),
+            operations: vec!["read".into(), "stat".into()],
+            constraints: Vec::new(),
+            expires_at: Some(1_800_003_600),
+        }
+    }
+
+    #[test]
+    fn phase6_authorize_ok_empty_parses_and_exports_authorizer() {
+        // The empty grant list is the canonical baseline — locks in
+        // that the layout writer handles the `list.ptr = 0, len = 0`
+        // encoding without any array-slot allocations.
+        let bytes = Phase6GuestBuilder::authorize_ok(&[])
+            .expect("authorize_ok(empty) builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_authorize(&bytes);
+    }
+
+    #[test]
+    fn phase6_authorize_ok_one_grant_parses_and_exports_authorizer() {
+        // A representative single-grant fixture. Exercises every field
+        // in the wave-11 widened `requested-grant` record:
+        // component-id (list<u8> of exactly 32), interface-id (four
+        // string headers), resource = Some (option<string> = some),
+        // operations = non-empty list<string>, and expires-at = Some
+        // (option<posix-time> = some).
+        let bytes = Phase6GuestBuilder::authorize_ok(&[sample_grant_spec()])
+            .expect("authorize_ok(one) builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_authorize(&bytes);
+    }
+
+    #[test]
+    fn phase6_authorize_ok_multiple_grants_parses() {
+        // Two grants back-to-back exercises the array stride at
+        // REQUESTED_GRANT_SIZE * i and the deterministic ordering guest
+        // callers rely on. The two specs differ in operations so a
+        // downstream lift can distinguish them without extra hashing.
+        let a = sample_grant_spec();
+        let mut b = sample_grant_spec();
+        b.operations = vec!["read".into()];
+        b.component_id = [0x5Au8; 32];
+        let bytes = Phase6GuestBuilder::authorize_ok(&[a, b])
+            .expect("authorize_ok(two) builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_authorize(&bytes);
+    }
+
+    #[test]
+    fn phase6_authorize_ok_is_byte_deterministic() {
+        let a = Phase6GuestBuilder::authorize_ok(&[sample_grant_spec()])
+            .expect("build a");
+        let b = Phase6GuestBuilder::authorize_ok(&[sample_grant_spec()])
+            .expect("build b");
+        assert_eq!(
+            a, b,
+            "byte-identical inputs must produce byte-identical component bytes",
+        );
+    }
+
+    #[test]
+    fn phase6_authorize_deny_parses_and_exports_authorizer() {
+        let bytes = Phase6GuestBuilder::authorize_deny(Explanation {
+            summary: "authorize refused".into(),
+            details: Vec::new(),
+        })
+        .expect("authorize_deny builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_authorize(&bytes);
+    }
+
+    #[test]
+    fn phase6_authorize_deny_is_byte_deterministic() {
+        let a = Phase6GuestBuilder::authorize_deny(Explanation::default())
+            .expect("build a");
+        let b = Phase6GuestBuilder::authorize_deny(Explanation::default())
+            .expect("build b");
+        assert_eq!(a, b, "authorize_deny must be byte-deterministic");
+    }
+
     #[test]
     fn phase6_all_helpers_are_byte_deterministic() {
         // Determinism holds across every helper — locking this in
@@ -2146,6 +2320,21 @@ world minimal { export run: func() -> u32; }
                 "no_role_guest",
                 Phase6GuestBuilder::no_role_guest().unwrap(),
                 Phase6GuestBuilder::no_role_guest().unwrap(),
+            ),
+            (
+                "authorize_ok_empty",
+                Phase6GuestBuilder::authorize_ok(&[]).unwrap(),
+                Phase6GuestBuilder::authorize_ok(&[]).unwrap(),
+            ),
+            (
+                "authorize_ok_one",
+                Phase6GuestBuilder::authorize_ok(&[sample_grant_spec()]).unwrap(),
+                Phase6GuestBuilder::authorize_ok(&[sample_grant_spec()]).unwrap(),
+            ),
+            (
+                "authorize_deny",
+                Phase6GuestBuilder::authorize_deny(Explanation::default()).unwrap(),
+                Phase6GuestBuilder::authorize_deny(Explanation::default()).unwrap(),
             ),
         ];
         for (name, a, b) in cases {

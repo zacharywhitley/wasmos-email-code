@@ -43,9 +43,11 @@ use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 
 pub mod audit;
 pub mod conform;
+pub mod delegate;
 pub mod inspect;
 pub mod issue;
 pub mod revoke;
+mod signing_common;
 pub mod verify;
 
 /// Top-level CLI parser.
@@ -82,6 +84,9 @@ pub enum Command {
     /// Assemble a signed `.fc` envelope from a JSON manifest description
     /// plus an Ed25519 signing seed.
     Issue(IssueArgs),
+    /// Assemble a signed delegate `.fc` envelope from a parent envelope
+    /// plus a JSON delegation spec plus a signing key.
+    Delegate(DelegateArgs),
 }
 
 /// Subcommands under `fc revoke`.
@@ -279,6 +284,50 @@ pub struct IssueArgs {
     pub issued_at: Option<i64>,
 }
 
+/// Arguments for `fc delegate`.
+///
+/// Mirrors [`IssueArgs`] flag-for-flag so an operator learning one
+/// producer subcommand learns the other. The added `--parent` flag
+/// points at the parent `.fc` envelope whose cookie id the delegate
+/// attenuates; every other flag has the identical meaning it does on
+/// `fc issue`. See [`crate::delegate`] for the JSON delegation-spec
+/// schema.
+#[derive(Debug, Parser)]
+pub struct DelegateArgs {
+    /// Path to the parent `.fc` envelope. Loaded via
+    /// [`fc_artifact::Envelope::parse`]; a framing or manifest-decode
+    /// failure surfaces as [`ExitCode::Framing`] before the JSON spec
+    /// is consulted.
+    #[arg(long, value_name = "PATH")]
+    pub parent: std::path::PathBuf,
+    /// Path to a JSON delegation-spec description. Schema is documented
+    /// in FC-0012 §`fc delegate`.
+    #[arg(long, value_name = "PATH")]
+    pub manifest: PathBuf,
+    /// COSE algorithm to sign with. Case-insensitive. See
+    /// [`SignerAlgorithm`] for the accepted values and the encoding
+    /// each one expects for `--signer`.
+    #[arg(
+        long,
+        value_name = "ALG",
+        value_enum,
+        default_value_t = SignerAlgorithm::Eddsa,
+        ignore_case = true,
+    )]
+    pub algorithm: SignerAlgorithm,
+    /// Signing key material. Interpretation is algorithm-specific;
+    /// identical to `fc issue --signer`.
+    #[arg(long, value_name = "KEY_OR_PATH")]
+    pub signer: String,
+    /// Path to write the resulting delegate `.fc` envelope bytes.
+    #[arg(long, value_name = "PATH")]
+    pub output: PathBuf,
+    /// Optional POSIX timestamp to stamp onto the manifest's `issued`
+    /// field. Overrides any `issued` value present in the JSON.
+    #[arg(long = "issued-at", value_name = "UNIX_TS")]
+    pub issued_at: Option<i64>,
+}
+
 /// FC-0006 registered algorithm chosen by `--algorithm`.
 ///
 /// The FC-0006 registered set at revision 0.1 is exactly these four
@@ -382,6 +431,7 @@ pub enum ChallengeMap {
 /// | 69   | Audit source I/O error (fc audit tail/summarise).  |
 /// | 70   | Audit event parse error.                           |
 /// | 71   | Issue-output error (fc issue could not write out). |
+/// | 72   | Delegate-output error (fc delegate could not write out). |
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ExitCode {
@@ -428,6 +478,13 @@ pub enum ExitCode {
     /// so operators can wire a retry loop off transient disk errors
     /// without swallowing schema-level manifest failures.
     IssueOutput = 71,
+    /// `fc delegate` could not write its output envelope to disk. The
+    /// parent parse, manifest schema, attenuation check, and signing
+    /// layer all succeeded; only the final filesystem write failed.
+    /// Kept distinct from [`Self::IssueOutput`] so a shell wrapper can
+    /// tell the two producer subcommands apart when they fail on the
+    /// same class of transient disk error.
+    DelegateOutput = 72,
 }
 
 impl ExitCode {
@@ -514,6 +571,7 @@ pub fn run(
             audit::run_summarise(&args, stdout, stderr)
         }
         Command::Issue(args) => issue::run(&args, stdout, stderr),
+        Command::Delegate(args) => delegate::run(&args, stdout, stderr),
     }
 }
 
@@ -601,6 +659,7 @@ mod tests {
             ExitCode::AuditSourceIo,
             ExitCode::AuditParse,
             ExitCode::IssueOutput,
+            ExitCode::DelegateOutput,
         ] {
             assert_eq!(
                 err.apply_mapping(Some(AbstainMap::Allow), Some(ChallengeMap::Allow)),
@@ -634,5 +693,14 @@ mod tests {
         // failure. Pinning the numeric value here catches a stray
         // reshuffle of the enum's declaration order.
         assert_eq!(ExitCode::IssueOutput.as_i32(), 71);
+    }
+
+    #[test]
+    fn delegate_output_exit_code_pins_the_72_slot() {
+        // FC-0012 reserves 72 exclusively for `fc delegate`'s output-
+        // write failure. Kept adjacent to `IssueOutput` so a future
+        // spec revision that shifts the producer surface stays visible
+        // as a single-slot move rather than two independent renames.
+        assert_eq!(ExitCode::DelegateOutput.as_i32(), 72);
     }
 }

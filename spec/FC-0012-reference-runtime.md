@@ -142,11 +142,13 @@ revoke poll` reuses `66..=68`, `fc audit tail/summarise` reuses
 | 69   | Audit source I/O — persistent audit source could not be opened.     |
 | 70   | Audit event parse — at least one audit entry failed to decode.      |
 | 71   | Issue output — `fc issue` failed to write its output envelope.      |
+| 72   | Delegate output — `fc delegate` failed to write its output envelope. |
 
 The numeric range `67..=68` is reserved for `fc revoke poll`'s
 transport and cache surfaces and SHALL NOT be reused; the range
 `69..=70` is reserved for `fc audit` per FC-0017 §Exit codes; slot
-`71` is reserved for `fc issue`'s output-write failure. Every
+`71` is reserved for `fc issue`'s output-write failure; slot `72` is
+reserved for `fc delegate`'s output-write failure. Every
 [`ExitCode`](../runtime/crates/fc-cli/src/lib.rs) variant declared by
 `fc-cli` corresponds to exactly one row above.
 
@@ -317,11 +319,98 @@ Exit codes surfaced by `fc issue`:
 - `71` when writing the output envelope fails (e.g. permission denied,
   disk full).
 
-### `fc delegate` (deferred)
+### `fc delegate --parent <PATH> --manifest <PATH> --algorithm <ALG> --signer <KEY_OR_PATH> --output <PATH> [--issued-at <UNIX_TS>]`
 
-The delegate producer subcommand is aspirational and not yet
-implemented — `fc issue` covers root cookies only. `fc-issuer` already
-exposes `issue_delegate`, so wiring the subcommand is a follow-on.
+Assemble a signed **delegate** `.fc` envelope from a parent envelope
+plus a JSON delegation-spec description plus a signing key. Mirrors
+`fc issue` flag-for-flag — the same `--algorithm` / `--signer`
+handling covers Ed25519 (the default) and the ES256, ES384, and PS256
+FC-0006 registered algorithms — with one additional `--parent` flag
+that points at the parent `.fc` envelope whose cookie id the child
+attenuates. Routes through `fc_issuer::issue_delegate`, which enforces
+the FC-0007 parent-cookie-id and depth invariants.
+
+- `--parent` — path to the parent `.fc` envelope. Parsed with
+  `fc_artifact::Envelope::parse`; a framing or canonical-decode failure
+  surfaces as `ExitCode::Framing` before the JSON delegation spec is
+  consulted.
+- `--manifest` — path to a JSON delegation-spec description (schema
+  below).
+- `--algorithm` — identical to `fc issue --algorithm`. One of `eddsa`
+  (the default), `es256`, `es384`, or `ps256`; case-insensitive. An
+  unknown value is rejected by clap's own argument parser (usage exit
+  `2`); the error text enumerates the accepted set.
+- `--signer` — algorithm-specific signing key material. The encoding
+  rules and disambiguation between "inline hex" and "file path" are
+  identical to `fc issue --signer` — see §`fc issue` for the per-
+  algorithm table. A single shared loader (`fc-cli/src/signing_common.rs`)
+  drives both subcommands so an operator learning one learns the other.
+- `--output` — path to write the delegate `.fc` envelope bytes.
+- `--issued-at` — optional POSIX timestamp to stamp onto the child
+  manifest's `issued` field, overriding any JSON default.
+
+**JSON delegation-spec schema.** Every field maps directly to
+`fc_manifest::Manifest`, with `delegation.parent` and `delegation.depth`
+supplied by the CLI from the `--parent` envelope and the JSON `depth`
+field respectively.
+
+```json
+{
+  "issuer":     { "kind": "did-web", "value": "delegate.example.com" },
+  "issued":     1789430400,
+  "expires":    1789516800,
+  "attributes": [
+    { "key":   "fc.audience",
+      "value": { "kind": "string", "value": "internal-docs" } }
+  ],
+  "components": [],
+  "depth": 1,
+  "delegation_constraints": []
+}
+```
+
+- `issuer.kind` is one of `did-web`, `did-key`, `spiffe`, `opaque` —
+  same enumeration as `fc issue`.
+- `issued` is an optional POSIX timestamp; when omitted, the process
+  wall clock is used unless `--issued-at` overrides.
+- `expires` is optional. When set, it is clamped against the parent
+  envelope's `expires` per FC-0007 §Delegation timing — if the
+  requested value is **greater than** the parent's, the CLI errors
+  out with `ExitCode::Framing` rather than silently narrowing. Equal
+  values are accepted (the boundary case is not widening).
+- `attributes[]` populate the child manifest's `metadata` bag with the
+  same value-kind vocabulary (`string`, `integer`, `boolean`,
+  `bytes-hex`, `list-string`) `fc issue` uses.
+- `components[]` follow the same schema as `fc issue` — `inline-hex`
+  (bytes ride in the envelope's component bag; the `id` MUST equal the
+  SHA-256 of `data`) or `oci` (referenced by URL).
+- `depth` (required, `u32`) is the delegation depth for the child.
+  Root's depth is `0`; a direct delegate of a root is `1`; each
+  additional hop `+ 1`. See FC-0007 §Delegation encoding.
+  `fc_issuer::issue_delegate` rejects `depth == 0` at sign time so a
+  spec that stamps zero surfaces as an issuer failure (Framing).
+- `delegation_constraints[]` is accepted in the JSON for
+  forward-compatibility with FC-0009 §Narrowing constraints. The
+  manifest schema does not yet carry a slot to encode it, so the CLI
+  rejects a non-empty array as `ExitCode::Framing` rather than
+  silently discarding it.
+
+Exit codes surfaced by `fc delegate`:
+
+- `0` on success.
+- `64` (Framing) when the parent envelope fails to parse, the JSON
+  delegation spec is malformed, the requested `expires` exceeds the
+  parent's, `delegation_constraints[]` is non-empty, or the issuer
+  refuses to sign (parent-cookie-id / depth invariants,
+  bag-integrity, embedded-component checks).
+- `65` (Config) when the signing key cannot be loaded (path not
+  found, wrong length or unrecognised encoding for the selected
+  algorithm, RSA modulus below 3072 bits for `ps256`, or non-hex
+  characters in an inline value).
+- `72` (DelegateOutput) when writing the output envelope fails (e.g.
+  permission denied, disk full). Kept distinct from `71` so a shell
+  wrapper can tell the two producer subcommands apart when they fail
+  on the same class of transient disk error.
 
 ### `fc cache` (deferred)
 

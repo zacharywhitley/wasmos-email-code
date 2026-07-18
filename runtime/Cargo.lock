@@ -1245,9 +1245,14 @@ dependencies = [
 name = "fc-trust-store"
 version = "0.1.0"
 dependencies = [
+ "fc-issuer",
  "fc-manifest",
  "fc-signature",
+ "fc-signer-software",
+ "fc-verify",
  "hex",
+ "rand_chacha",
+ "rsa",
  "serde",
  "thiserror 1.0.69",
  "toml",

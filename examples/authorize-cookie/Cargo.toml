@@ -1,0 +1,25 @@
+[package]
+name        = "authorize-cookie"
+version     = "0.1.0"
+edition     = "2021"
+publish     = false
+description = "FC-0009 wave-11 authorize dispatch demo: a Verify guest and an authorize guest emit a canned wasi:filesystem/types grant that materialises into a RestrictedDirectory, then a sibling authorize_deny guest demonstrates the advisory-failure semantics."
+
+[dependencies]
+fc-manifest        = { path = "../../runtime/crates/fc-manifest" }
+fc-artifact        = { path = "../../runtime/crates/fc-artifact" }
+fc-signature       = { path = "../../runtime/crates/fc-signature" }
+fc-issuer          = { path = "../../runtime/crates/fc-issuer" }
+fc-signer-software = { path = "../../runtime/crates/fc-signer-software" }
+# `fc-testing` is where the wave-11 `Phase6GuestBuilder::authorize_ok` /
+# `authorize_deny` helpers live. This example is the primary consumer
+# outside the crate's own tests.
+fc-testing         = { path = "../../runtime/crates/fc-testing" }
+fc-verify          = { path = "../../runtime/crates/fc-verify" }
+fc-context         = { path = "../../runtime/crates/fc-context" }
+fc-broker          = { path = "../../runtime/crates/fc-broker" }
+fc-broker-fs       = { path = "../../runtime/crates/fc-broker-fs" }
+fc-runtime         = { path = "../../runtime/crates/fc-runtime" }
+fc-runtime-wasmtime = { path = "../../runtime/crates/fc-runtime-wasmtime" }
+hex                = "0.4"
+tempfile           = "3"

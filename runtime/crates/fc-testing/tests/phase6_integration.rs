@@ -17,7 +17,9 @@
 
 use fc_context::AttributeValue;
 use fc_runtime_wasmtime::{WasmtimeExecutor, WasmtimeExecutorError};
-use fc_testing::{DelegationResult, GuestPrincipal, Phase6GuestBuilder};
+use fc_testing::{
+    DelegationResult, GuestPrincipal, InterfaceIdSpec, Phase6GuestBuilder, RequestedGrantSpec,
+};
 
 #[test]
 fn produce_guest_round_trips_attribute_list_through_execute_produce() {
@@ -99,6 +101,72 @@ fn delegate_ok_populated_result_round_trips_through_execute_delegate() {
     assert_eq!(dr.permitted_depth, 3);
     assert_eq!(dr.expires_at, Some(1_800_000_000));
     assert_eq!(dr.permitted_signers.len(), 2);
+}
+
+#[test]
+fn authorize_ok_guest_round_trips_grant_through_execute_authorize() {
+    // The FC-0009 wave-11 `authorize` widened its signature to
+    // `borrow<ctx>` and added `component-id` to `requested-grant`.
+    // Driving `Phase6GuestBuilder::authorize_ok` through
+    // `execute_authorize` confirms the fc-testing layout writer emits
+    // bytes wit-bindgen's lift path recovers — the same round-trip the
+    // hand-rolled `authorize_guest_ok_one_grant` fixture in
+    // `fc-runtime-wasmtime`'s phase6_exports.rs test asserts, but via
+    // the shared fc-testing helper.
+    let spec = RequestedGrantSpec {
+        component_id: [0xA5u8; 32],
+        interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.3"),
+        resource: Some("descriptor".into()),
+        operations: vec!["read".into(), "stat".into()],
+        constraints: Vec::new(),
+        expires_at: Some(1_800_003_600),
+    };
+    let bytes = Phase6GuestBuilder::authorize_ok(&[spec.clone()])
+        .expect("build authorize_ok guest");
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let out = executor
+        .execute_authorize(&bytes)
+        .expect("execute_authorize succeeds");
+    let grants = out.expect(
+        "guest opts into the authorize role, so execute_authorize returns Ok(Some(..)); \
+         got Ok(None) which would indicate the world / export wiring drifted",
+    );
+
+    assert_eq!(grants.len(), 1, "guest emitted exactly one requested grant");
+    assert_eq!(
+        grants[0].component, spec.component_id,
+        "the guest's canonical 32-byte component-id must round-trip verbatim",
+    );
+    assert_eq!(
+        grants[0].interface.canonical(),
+        "wasi:filesystem/types@0.2.3",
+        "the guest's interface-id must round-trip verbatim",
+    );
+    assert_eq!(grants[0].resource.as_deref(), Some("descriptor"));
+    assert_eq!(grants[0].operations, spec.operations);
+    assert!(grants[0].constraints.is_empty());
+    assert_eq!(grants[0].expires_at, spec.expires_at);
+}
+
+#[test]
+fn authorize_deny_guest_round_trips_explanation_through_execute_authorize() {
+    // The `deny(explanation)` branch surfaces to callers as
+    // `WasmtimeExecutorError::GuestExplanation`. Locks in that the
+    // fc-testing helper's layout writer matches the wit-bindgen lift
+    // shape end-to-end.
+    let bytes = Phase6GuestBuilder::authorize_deny(fc_context::Explanation {
+        summary: "authorize refused".into(),
+        details: Vec::new(),
+    })
+    .expect("build authorize_deny guest");
+    let executor = WasmtimeExecutor::new().expect("engine");
+    match executor.execute_authorize(&bytes) {
+        Err(WasmtimeExecutorError::GuestExplanation(exp)) => {
+            assert_eq!(exp.summary, "authorize refused");
+            assert!(exp.details.is_empty());
+        }
+        other => panic!("expected GuestExplanation, got {other:?}"),
+    }
 }
 
 #[test]

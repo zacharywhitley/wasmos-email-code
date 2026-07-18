@@ -28,7 +28,7 @@
 //! [[signer]]
 //! label     = "auth.example.com"
 //! principal = { type = "did-web", value = "auth.example.com" }
-//! algorithm = "EdDSA"                # EdDSA | ES256 | ES384
+//! algorithm = "EdDSA"                # EdDSA | ES256 | ES384 | PS256
 //! key       = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
 //!
 //! [[signer]]
@@ -36,6 +36,13 @@
 //! principal = { type = "spiffe", value = "spiffe://example.com/sre" }
 //! algorithm = "ES256"
 //! key       = "04.."               # SEC1 uncompressed (65 bytes = 130 hex chars)
+//!
+//! [[signer]]
+//! label     = "rsa.example.com"
+//! principal = { type = "did-web", value = "rsa.example.com" }
+//! algorithm = "PS256"              # RSASSA-PSS with SHA-256
+//! modulus   = "c1a0..."            # big-endian modulus, hex (>= 384 bytes)
+//! exponent  = "010001"             # big-endian public exponent, hex
 //! ```
 //!
 //! Fields:
@@ -44,11 +51,20 @@
 //!   [`TrustEntry::label`] for logging.
 //! * `principal.type` — one of `did-web`, `did-key`, `spiffe`, `opaque`.
 //! * `principal.value` — the string body of the principal.
-//! * `algorithm` — one of `EdDSA`, `ES256`, `ES384`. Chooses which
-//!   [`fc_signature::PublicKey`] variant to build.
+//! * `algorithm` — one of `EdDSA`, `ES256`, `ES384`, `PS256`. Chooses
+//!   which [`fc_signature::PublicKey`] variant to build.
 //! * `key` — hex-encoded raw public-key bytes. Lengths are enforced:
 //!   32 bytes (64 hex chars) for `EdDSA`, 65 bytes (130 hex chars) for
-//!   `ES256`, 97 bytes (194 hex chars) for `ES384`.
+//!   `ES256`, 97 bytes (194 hex chars) for `ES384`. Ignored (and
+//!   forbidden) for `PS256`.
+//! * `modulus`, `exponent` — required for `PS256`, forbidden for the
+//!   other algorithms. Both are hex-encoded big-endian byte strings.
+//!   The modulus is passed through the `rsa` crate to determine its
+//!   bit-width; modulus widths of 2048 bits or narrower are rejected
+//!   as [`TrustStoreError::ModulusTooShort`] (see
+//!   [`MIN_RSA_MODULUS_BITS`]), and widths outside {3072, 4096} are
+//!   rejected as [`TrustStoreError::UnsupportedRsaWidth`] because
+//!   [`fc_signature::PublicKey`] has no variant for them.
 //!
 //! ## Round-trip contract
 //!
@@ -74,6 +90,15 @@ pub const ED25519_KEY_LEN: usize = 32;
 pub const P256_KEY_LEN: usize = 65;
 /// P-384 SEC1 uncompressed point length in bytes (`0x04 || X || Y`, 97).
 pub const P384_KEY_LEN: usize = 97;
+
+/// Minimum RSA modulus width (bits) accepted for PS256 trust entries.
+///
+/// The 3072-bit floor matches the shape [`fc_signature::PublicKey`]
+/// exposes: it carries `Rsa3072Pss` and `Rsa4096Pss` variants but no
+/// 2048-bit variant on the trust-store admission path. Operators who
+/// need to load a 2048-bit key are steered to the fc-signature layer
+/// directly; the trust store refuses to admit one.
+pub const MIN_RSA_MODULUS_BITS: usize = 3072;
 
 /// A single entry in the trust store.
 ///
@@ -195,7 +220,7 @@ pub enum TrustStoreError {
 
     /// The `algorithm` field at the given 0-based index named a value
     /// this crate does not recognise. The permitted values are `EdDSA`,
-    /// `ES256`, and `ES384`.
+    /// `ES256`, `ES384`, and `PS256`.
     #[error("invalid algorithm at index {0}: {1}")]
     UnknownAlgorithm(usize, String),
 
@@ -212,6 +237,52 @@ pub enum TrustStoreError {
         /// Bytes actually decoded.
         actual: usize,
     },
+
+    /// The declared algorithm required an RSA-PSS shape
+    /// (`modulus` + `exponent`) but one of those fields was missing at
+    /// the given 0-based index, or an EdDSA/ES256/ES384 row provided
+    /// them alongside `key`. Every algorithm has exactly one accepted
+    /// shape; mixing is rejected up-front so operators cannot ship a
+    /// row whose `key` silently wins over their `modulus`.
+    #[error("invalid RSA-PSS shape at index {0}: {1}")]
+    InvalidRsaShape(usize, String),
+
+    /// The RSA modulus at the given 0-based index is shorter than
+    /// [`MIN_RSA_MODULUS_BITS`] bits. The trust store refuses to admit
+    /// keys narrower than the 3072-bit floor
+    /// [`fc_signature::PublicKey`] exposes on its RSA variants.
+    #[error(
+        "RSA modulus at index {index} is too narrow: {actual_bits} bits < {minimum_bits}"
+    )]
+    ModulusTooShort {
+        /// 0-based signer index in the TOML file.
+        index: usize,
+        /// Bit-width of the modulus the operator supplied.
+        actual_bits: usize,
+        /// Minimum bit-width the trust store admits.
+        minimum_bits: usize,
+    },
+
+    /// The RSA modulus at the given 0-based index has a bit-width the
+    /// [`fc_signature::PublicKey`] enum has no variant for. Widths
+    /// exactly equal to 3072 or 4096 bits are the only supported
+    /// choices — anything else (e.g. an unusual 3584-bit key) is
+    /// rejected up-front.
+    #[error(
+        "RSA modulus at index {index} has unsupported width {actual_bits}; supported widths are 3072 and 4096"
+    )]
+    UnsupportedRsaWidth {
+        /// 0-based signer index in the TOML file.
+        index: usize,
+        /// Bit-width of the modulus the operator supplied.
+        actual_bits: usize,
+    },
+
+    /// The RSA modulus / exponent pair at the given 0-based index was
+    /// rejected by the `rsa` crate (e.g. an even modulus, or an
+    /// exponent that could not be validated against the modulus).
+    #[error("RSA key rejected at index {0}: {1}")]
+    InvalidRsaKey(usize, String),
 }
 
 // ─── Raw TOML shape ──────────────────────────────────────────────────
@@ -231,7 +302,17 @@ struct RawSigner {
     label: Option<String>,
     principal: RawPrincipal,
     algorithm: String,
-    key: String,
+    // `key` is optional at the serde layer because the PS256 shape
+    // splits the key into `modulus` + `exponent`. `build_entry`
+    // enforces the per-algorithm shape invariant — an EdDSA row
+    // without `key` is rejected, and a PS256 row with `key` is
+    // rejected.
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    modulus: Option<String>,
+    #[serde(default)]
+    exponent: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -243,7 +324,13 @@ struct RawPrincipal {
 
 fn build_entry(index: usize, raw: RawSigner) -> Result<TrustEntry, TrustStoreError> {
     let principal = decode_principal(index, &raw.principal)?;
-    let key = decode_key(index, &raw.algorithm, &raw.key)?;
+    let key = decode_key(
+        index,
+        &raw.algorithm,
+        raw.key.as_deref(),
+        raw.modulus.as_deref(),
+        raw.exponent.as_deref(),
+    )?;
     Ok(TrustEntry {
         principal,
         key,
@@ -271,47 +358,208 @@ fn decode_principal(index: usize, raw: &RawPrincipal) -> Result<Principal, Trust
 fn decode_key(
     index: usize,
     algorithm: &str,
-    hex_body: &str,
+    key_hex: Option<&str>,
+    modulus_hex: Option<&str>,
+    exponent_hex: Option<&str>,
 ) -> Result<PublicKey, TrustStoreError> {
-    let raw = hex::decode(hex_body).map_err(|e| TrustStoreError::HexDecode(e, index))?;
+    // Enforce per-algorithm shape invariants up-front: EdDSA/ES256/
+    // ES384 require exactly `key`, PS256 requires exactly `modulus`
+    // + `exponent`. Mixing shapes at the same row is rejected so an
+    // operator cannot ship a config where `key` silently wins over
+    // `modulus` (or vice versa) after a copy-paste edit.
     match algorithm {
-        "EdDSA" => {
-            if raw.len() != ED25519_KEY_LEN {
-                return Err(TrustStoreError::WrongKeyLength {
+        "EdDSA" | "ES256" | "ES384" => {
+            if modulus_hex.is_some() || exponent_hex.is_some() {
+                return Err(TrustStoreError::InvalidRsaShape(
                     index,
-                    expected: ED25519_KEY_LEN,
-                    actual: raw.len(),
-                });
+                    format!(
+                        "algorithm `{algorithm}` does not accept `modulus`/`exponent`; use `key`",
+                    ),
+                ));
             }
-            let mut arr = [0u8; ED25519_KEY_LEN];
-            arr.copy_from_slice(&raw);
-            Ok(PublicKey::Ed25519(arr))
-        }
-        "ES256" => {
-            if raw.len() != P256_KEY_LEN {
-                return Err(TrustStoreError::WrongKeyLength {
+            let hex_body = key_hex.ok_or_else(|| {
+                TrustStoreError::InvalidRsaShape(
                     index,
-                    expected: P256_KEY_LEN,
-                    actual: raw.len(),
-                });
+                    format!("algorithm `{algorithm}` requires `key`"),
+                )
+            })?;
+            let raw = hex::decode(hex_body)
+                .map_err(|e| TrustStoreError::HexDecode(e, index))?;
+            match algorithm {
+                "EdDSA" => {
+                    if raw.len() != ED25519_KEY_LEN {
+                        return Err(TrustStoreError::WrongKeyLength {
+                            index,
+                            expected: ED25519_KEY_LEN,
+                            actual: raw.len(),
+                        });
+                    }
+                    let mut arr = [0u8; ED25519_KEY_LEN];
+                    arr.copy_from_slice(&raw);
+                    Ok(PublicKey::Ed25519(arr))
+                }
+                "ES256" => {
+                    if raw.len() != P256_KEY_LEN {
+                        return Err(TrustStoreError::WrongKeyLength {
+                            index,
+                            expected: P256_KEY_LEN,
+                            actual: raw.len(),
+                        });
+                    }
+                    Ok(PublicKey::P256(raw))
+                }
+                "ES384" => {
+                    if raw.len() != P384_KEY_LEN {
+                        return Err(TrustStoreError::WrongKeyLength {
+                            index,
+                            expected: P384_KEY_LEN,
+                            actual: raw.len(),
+                        });
+                    }
+                    Ok(PublicKey::P384(raw))
+                }
+                _ => unreachable!("matched the outer arm"),
             }
-            Ok(PublicKey::P256(raw))
         }
-        "ES384" => {
-            if raw.len() != P384_KEY_LEN {
-                return Err(TrustStoreError::WrongKeyLength {
-                    index,
-                    expected: P384_KEY_LEN,
-                    actual: raw.len(),
-                });
-            }
-            Ok(PublicKey::P384(raw))
-        }
+        "PS256" => decode_ps256_key(index, key_hex, modulus_hex, exponent_hex),
         other => Err(TrustStoreError::UnknownAlgorithm(
             index,
             other.to_string(),
         )),
     }
+}
+
+/// Parse a PS256 (RSASSA-PSS with SHA-256) trust entry into
+/// [`PublicKey::Rsa3072Pss`] or [`PublicKey::Rsa4096Pss`]. Enforces:
+///
+/// * `key` is not set (PS256 uses `modulus` + `exponent`).
+/// * `modulus` and `exponent` are both present and valid hex.
+/// * The modulus decodes to at least [`MIN_RSA_MODULUS_BITS`] bits (via
+///   the `rsa` crate's `BigUint::bits`, which trims leading zero bytes
+///   before counting).
+/// * The modulus width matches one of the supported
+///   [`fc_signature::PublicKey`] RSA variants (3072 or 4096 bits).
+/// * The `rsa` crate accepts the `(n, e)` pair (rejects even moduli,
+///   invalid exponents, etc.).
+fn decode_ps256_key(
+    index: usize,
+    key_hex: Option<&str>,
+    modulus_hex: Option<&str>,
+    exponent_hex: Option<&str>,
+) -> Result<PublicKey, TrustStoreError> {
+    if key_hex.is_some() {
+        return Err(TrustStoreError::InvalidRsaShape(
+            index,
+            "algorithm `PS256` uses `modulus`/`exponent`; `key` must not be set".to_string(),
+        ));
+    }
+    let modulus_hex = modulus_hex.ok_or_else(|| {
+        TrustStoreError::InvalidRsaShape(
+            index,
+            "algorithm `PS256` requires `modulus`".to_string(),
+        )
+    })?;
+    let exponent_hex = exponent_hex.ok_or_else(|| {
+        TrustStoreError::InvalidRsaShape(
+            index,
+            "algorithm `PS256` requires `exponent`".to_string(),
+        )
+    })?;
+
+    let n_be = hex::decode(modulus_hex)
+        .map_err(|e| TrustStoreError::HexDecode(e, index))?;
+    let e_be = hex::decode(exponent_hex)
+        .map_err(|e| TrustStoreError::HexDecode(e, index))?;
+
+    // Route the modulus through the `rsa` crate. This validates the
+    // `(n, e)` pair (rejects even moduli, e < 2, etc.) and gives us
+    // the authoritative bit-width via `BigUint::bits()` — which trims
+    // leading zero bytes before counting, so a caller that hex-encoded
+    // with an extra 0x00 pad still lands on the correct width.
+    let n = rsa::BigUint::from_bytes_be(&n_be);
+    let e = rsa::BigUint::from_bytes_be(&e_be);
+    let bits: usize = n.bits();
+    if bits < MIN_RSA_MODULUS_BITS {
+        return Err(TrustStoreError::ModulusTooShort {
+            index,
+            actual_bits: bits,
+            minimum_bits: MIN_RSA_MODULUS_BITS,
+        });
+    }
+    // `fc_signature::PublicKey` only carries Rsa3072Pss and
+    // Rsa4096Pss on the trust-store path; anything else is rejected
+    // now rather than at verify time so operators get the diagnostic
+    // right at config load.
+    let (rsa_variant, expected_bytes) = match bits {
+        3072 => (RsaWidth::W3072, 384usize),
+        4096 => (RsaWidth::W4096, 512usize),
+        other => {
+            return Err(TrustStoreError::UnsupportedRsaWidth {
+                index,
+                actual_bits: other,
+            });
+        }
+    };
+    // Validate the `(n, e)` pair with the `rsa` crate. This catches
+    // even moduli and out-of-range exponents that would otherwise
+    // surface only at verify time.
+    rsa::RsaPublicKey::new(n, e)
+        .map_err(|err| TrustStoreError::InvalidRsaKey(index, err.to_string()))?;
+
+    // Normalise the modulus to exactly `expected_bytes` before
+    // handing it to fc-signature. The `rsa` crate accepts leading
+    // zero padding on the wire but fc-signature's `verify_ps256`
+    // enforces an exact byte length matching the declared width, so
+    // we strip any leading zero pad (or zero-extend if the caller
+    // wrote a shorter buffer whose leading byte happens to have the
+    // top bit clear).
+    let n_normalised = normalise_modulus_to_width(&n_be, expected_bytes);
+
+    Ok(match rsa_variant {
+        RsaWidth::W3072 => PublicKey::Rsa3072Pss {
+            n_be: n_normalised,
+            e: e_be,
+        },
+        RsaWidth::W4096 => PublicKey::Rsa4096Pss {
+            n_be: n_normalised,
+            e: e_be,
+        },
+    })
+}
+
+/// Which of the supported [`fc_signature::PublicKey`] RSA variants a
+/// modulus falls into.
+#[derive(Debug, Clone, Copy)]
+enum RsaWidth {
+    W3072,
+    W4096,
+}
+
+/// Normalise a big-endian modulus buffer to exactly `width` bytes.
+///
+/// Strips leading zero bytes if the buffer is longer than `width`, or
+/// zero-extends on the left if it is shorter. The caller has already
+/// validated the modulus's bit-width via [`rsa::BigUint::bits`], so
+/// this function only performs the pad / trim needed to match
+/// fc-signature's exact-width contract on
+/// [`fc_signature::PublicKey::Rsa3072Pss`] and
+/// [`fc_signature::PublicKey::Rsa4096Pss`].
+fn normalise_modulus_to_width(n_be: &[u8], width: usize) -> Vec<u8> {
+    if n_be.len() == width {
+        return n_be.to_vec();
+    }
+    if n_be.len() > width {
+        // Trim the leading zero padding operators sometimes add for
+        // symmetry with fixed-width DER encodings.
+        let extra = n_be.len() - width;
+        return n_be[extra..].to_vec();
+    }
+    // Shorter buffer — zero-extend on the left. The rsa crate's
+    // `bits()` call already confirmed the modulus fits in `width * 8`
+    // bits, so the missing bytes are all zeros.
+    let mut out = vec![0u8; width];
+    out[width - n_be.len()..].copy_from_slice(n_be);
+    out
 }
 
 #[cfg(test)]
@@ -643,5 +891,357 @@ mod tests {
     fn default_store_is_empty() {
         let store = TrustStore::default();
         assert!(store.is_empty());
+    }
+
+    // ---------------------------------------------------------------
+    // PS256 (RSA-PSS) trust-entry tests.
+    //
+    // RSA-3072 key generation costs ~1-2 s per key on x86_64, so we
+    // embed a deterministic PKCS#1 DER hex fixture rather than
+    // regenerating a keypair at test time. The seed `[0xC3u8; 32]`
+    // matches the seed fc-cli's PS256 fixture uses, so anyone
+    // cross-referencing test cases sees identical key material.
+    // Hex-decode of ~3.4 kB is milliseconds even in debug mode.
+    // ---------------------------------------------------------------
+
+    const TEST_PS256_PKCS1_DER_HEX: &str = concat!(
+        "308206e30201000282018100deb432249e80ca9dd61eefcfd43f79c7842227f13cf6f7d",
+        "5c4e4d1cc58e8a4fcb958a975f20ae377ec32caac2b1d4454f5b9bc13f48bc0b0e5f651",
+        "0957ebe6500c7064225826f30129afb241dee089ca51ed61e4a54b5c85d3021cc12080",
+        "73098f9f79acbcb521f695ff4c230ec8c0b9b3f9a20554c8cae7c4709304405f47a9d9",
+        "4391784ce3a4f3f27397bf4468be360a7cec456d893367ba0424e02ba246695dc5d443",
+        "896dc5abdb0eee6045897697933faf4857bac05371c14dfca0b2d69e8e30729fff2398",
+        "80f4f7c3b99878fa5b8c960dedc3fcc1c6fc5592d87e8e264ff3ac2d7f3a4646dac865",
+        "c08420aa07085b19af79d5e1fec9075d2f63ba45303d28959b1aea7c9382e05763227f",
+        "b26ccaca4ee83974aee62eb8834a1a993527e8545320260e1ca4a0b56521f7027d1c59",
+        "3a7ad5731920a04b470086ee91da0019b922a19ab2930a17b0d48c9316487a6cf5ed73",
+        "98eae56dd4f24816bdc64f5aac0a778b8bf5e47c94bc77f7c32567247e39a18221dee8",
+        "06cd849f430a654ecc7302030100010282018017d14bbf90d8135358100cf3bc2e61b6",
+        "cdd1dd55b6806f37048cb8475386e60645484f2f570885155144895a6a6e01ddd83dd9",
+        "f88461e1e4c963537d5d52d459e14aafdae074a1ee90e7c277baff669d25afee95467c",
+        "4dd3de224eb2f4e7e7e5b0df8c62c5f7d53f0b01b7c1d415f24eaa09dba3185335281e",
+        "612fc7f79e790a983adab6f3fa30ad0a540479a7365089750bb13527a6d1c1992a524b",
+        "4b3f5aaa7025f53297e30e8df7aa9c21ddadfae9f10c91917a1875f336aa46cdeaddd5",
+        "8802646a03c25ae3c7b733bd0cc79b01d0c498dd17a666377b7868fd889150bd7fb28f",
+        "fc665533803e5a0396466bf2398ea68e3e33578b16019fc07fa1a3b37ada80559b431c",
+        "c927a514ad015afab61f7c4758ecca22c936132669c5cb28c3b81d6ec0ff38c750f76d",
+        "a14df5252605237a9f114dbdb89f78313532c75b44c30336d7494dde1b564ab3bf47d1",
+        "e8477d87f26337ce866d4f7e2c70fc96360568975da7aad129b3cf863af37f64a22416",
+        "840f65ec1dd185bbbad6fa3eacc3ade5e7f90281c100e1f3b74294394fb139a1b4cf1d",
+        "e240813b85dfdc43a3878b462a06d96e7ad9532be589046b2840994f13b037a4a175dd",
+        "52e585737a1c451298e5e5a4e02395f96790c443d3c82d02c1543d1bdc38d354d8c1e9",
+        "18f3d30b8ab7c7d6e51e2ce8961d7e25c4c1479b456f56241ee2ef908d2a5324bd4cca",
+        "530cb19368bd2af58f68f40c9a5d7520b7e0d4fef7007e62ef5b950836728a83e222a3",
+        "0853392831d956492417547d8bae7df6ebb2a244e1173a8909d23021c6ac96e16ea075",
+        "9b1f67950281c100fc51e6b68f73d4a43b567cc33a46e796f3517f3e55e01ddd7b7eb7",
+        "1328223efb894b4cfdf24be20763fe1556bd637e9e433b2f8e21193346d251c370a41b",
+        "723c0a5b2949432e85c1be703ef90333af36f1e8984ef10344e08ae838b2feabbc3ab2",
+        "7cf478a7f85419af7bb5603517846d8de959992fad3c99e16f249e9b1356a766bcf081",
+        "8886bca529cb184a42a7cd08b7577f2d77de83c5ead7a0112d7cea557636e5e5fc27c9",
+        "a6f195782b8d680f501bd899c981549ca0274fca45371dc1e70281c011d0743f648e4c",
+        "312dd908f75764d22f1e3144e009d927c39c498df6b09630f234c0c917b7171a58bbfa",
+        "526760ac762d77eeaea1d71bc97a58e1af445b8392bc7224e0c4743b11096992a9aabb",
+        "a7234a4a38a797170a299bcb378f42cb2941412c9c188035b8de8e0fe41bbeefa7719f",
+        "1f9a248864388369b9ca64749da174a812adb7b1ec9d22c23028d5f28d0461d8b79c49",
+        "26a8b3132e25ea6f1d4f84f69cadf1918150d0a5763af48445f4e6463d90365d02fc76",
+        "bc7ebcd14b075aae942d0281c100b310b4b92ec937496e4b0cb3c831f5bd2ce4d376bb",
+        "9f17d2cd07ba893fdc3df269172586bb639aff3fb95c0f78cc99595bc12f18a0e8af79",
+        "3d5d8563f532fd391ae8633e790d1523d030fc9fdfe3d81f1842c7848e8a9161017398",
+        "797f3f05906a873f40398484bacdccef855d6859351e97525ce2770120fbd9d29534dc",
+        "de8c62df079805fa08faf5d40a62f936f8cd8cbfeda3a90423645c2bb68f3a47024eb0",
+        "5c797f641a2083f7c2e9cb8ec920c4eb5e2695d8d0e16ecf37530717fc68550281c072",
+        "bce850e304a1e96e1a3fb34c6b6effa701119a2bf7fc192b88a7819b742629fca8a926",
+        "f5cbbdc4c1df6db5b1bb4548e3718ec258ac1e599005531473f980b2183fe82083b822",
+        "58c335c71b7af316bbe8b349e8fd8db41fcab6263674f6acd94a8befcb694aa545c518",
+        "90dafb9d4bb3a2c6da28ffae2bbb2cd7d27aef165a7f2e063860beaba9529b70a5a645",
+        "a6533ad5d2fd08dcfce7b148238e34920f3fdcc1223b85fe19ff4db9a47cb87e4208c5",
+        "92affca172011b6deb308fdc3ddfe162",
+    );
+
+    fn rsa_3072_test_key() -> &'static rsa::RsaPrivateKey {
+        static KEY: std::sync::OnceLock<rsa::RsaPrivateKey> = std::sync::OnceLock::new();
+        KEY.get_or_init(|| {
+            use rsa::pkcs1::DecodeRsaPrivateKey;
+            let der = hex::decode(TEST_PS256_PKCS1_DER_HEX).expect("hex fixture");
+            rsa::RsaPrivateKey::from_pkcs1_der(&der).expect("PKCS#1 fixture parses")
+        })
+    }
+
+    /// Modulus + exponent hex for the cached RSA-3072 test key, padded
+    /// to exactly 384 bytes for the modulus so the fixture matches the
+    /// wire shape fc-signature enforces on `PublicKey::Rsa3072Pss`.
+    fn rsa_3072_public_hex() -> (String, String) {
+        use rsa::traits::PublicKeyParts;
+        let key = rsa_3072_test_key();
+        let mut n_be = key.n().to_bytes_be();
+        while n_be.len() < 384 {
+            n_be.insert(0, 0);
+        }
+        let e_be = key.e().to_bytes_be();
+        (hex::encode(&n_be), hex::encode(&e_be))
+    }
+
+    #[test]
+    fn ps256_rsa3072_signer_parses_into_rsa3072pss_public_key() {
+        // Golden path — a well-formed PS256 entry with a 3072-bit
+        // modulus lands as PublicKey::Rsa3072Pss with the exact
+        // 384-byte modulus fc-signature expects on the wire.
+        let (n_hex, e_hex) = rsa_3072_public_hex();
+        let toml = format!(
+            r#"
+            [[signer]]
+            label     = "rsa.example.com"
+            principal = {{ type = "did-web", value = "rsa.example.com" }}
+            algorithm = "PS256"
+            modulus   = "{n_hex}"
+            exponent  = "{e_hex}"
+            "#,
+        );
+        let store = TrustStore::from_toml_str(&toml).expect("parse");
+        assert_eq!(store.len(), 1);
+        let entry = &store.entries()[0];
+        assert_eq!(entry.label.as_deref(), Some("rsa.example.com"));
+        match &entry.key {
+            PublicKey::Rsa3072Pss { n_be, e } => {
+                assert_eq!(n_be.len(), 384, "3072-bit modulus is exactly 384 bytes");
+                assert_eq!(hex::encode(e), e_hex);
+            }
+            other => panic!("expected Rsa3072Pss, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ps256_leading_zero_padded_modulus_normalises_to_exact_width() {
+        // Some operators zero-pad their modulus for symmetry with
+        // fixed-width DER. The trust store trims the leading pad so
+        // the resulting `PublicKey::Rsa3072Pss` still carries exactly
+        // 384 bytes.
+        let (n_hex, e_hex) = rsa_3072_public_hex();
+        let padded_hex = format!("00{n_hex}");
+        let toml = format!(
+            r#"
+            [[signer]]
+            principal = {{ type = "did-web", value = "rsa.example.com" }}
+            algorithm = "PS256"
+            modulus   = "{padded_hex}"
+            exponent  = "{e_hex}"
+            "#,
+        );
+        let store = TrustStore::from_toml_str(&toml).expect("parse");
+        match &store.entries()[0].key {
+            PublicKey::Rsa3072Pss { n_be, .. } => assert_eq!(n_be.len(), 384),
+            other => panic!("expected Rsa3072Pss, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ps256_missing_modulus_is_invalid_rsa_shape() {
+        let toml = r#"
+            [[signer]]
+            principal = { type = "did-web", value = "rsa.example.com" }
+            algorithm = "PS256"
+            exponent  = "010001"
+        "#;
+        match TrustStore::from_toml_str(toml).unwrap_err() {
+            TrustStoreError::InvalidRsaShape(0, msg) => {
+                assert!(msg.contains("modulus"), "message names modulus: {msg}");
+            }
+            other => panic!("expected InvalidRsaShape, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ps256_missing_exponent_is_invalid_rsa_shape() {
+        let (n_hex, _) = rsa_3072_public_hex();
+        let toml = format!(
+            r#"
+            [[signer]]
+            principal = {{ type = "did-web", value = "rsa.example.com" }}
+            algorithm = "PS256"
+            modulus   = "{n_hex}"
+            "#,
+        );
+        match TrustStore::from_toml_str(&toml).unwrap_err() {
+            TrustStoreError::InvalidRsaShape(0, msg) => {
+                assert!(msg.contains("exponent"), "message names exponent: {msg}");
+            }
+            other => panic!("expected InvalidRsaShape, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ps256_with_key_field_is_invalid_rsa_shape() {
+        // Mixing shapes — `key` alongside `modulus`/`exponent` is
+        // rejected up-front so operators never ship a config where
+        // one silently wins.
+        let (n_hex, e_hex) = rsa_3072_public_hex();
+        let toml = format!(
+            r#"
+            [[signer]]
+            principal = {{ type = "did-web", value = "rsa.example.com" }}
+            algorithm = "PS256"
+            key       = "{ED25519_HEX}"
+            modulus   = "{n_hex}"
+            exponent  = "{e_hex}"
+            "#,
+        );
+        match TrustStore::from_toml_str(&toml).unwrap_err() {
+            TrustStoreError::InvalidRsaShape(0, msg) => {
+                assert!(msg.contains("key"), "message names key: {msg}");
+            }
+            other => panic!("expected InvalidRsaShape, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn eddsa_with_modulus_field_is_invalid_rsa_shape() {
+        // The reverse mixing check — an EdDSA row that also carries
+        // `modulus`/`exponent` is rejected so a copy-paste that leaves
+        // stale PS256 fields on an Ed25519 row surfaces at load, not
+        // at first verify.
+        let toml = format!(
+            r#"
+            [[signer]]
+            principal = {{ type = "did-web", value = "a.example.com" }}
+            algorithm = "EdDSA"
+            key       = "{ED25519_HEX}"
+            modulus   = "cafebabe"
+            "#,
+        );
+        match TrustStore::from_toml_str(&toml).unwrap_err() {
+            TrustStoreError::InvalidRsaShape(0, msg) => {
+                assert!(msg.contains("modulus"), "message names modulus: {msg}");
+            }
+            other => panic!("expected InvalidRsaShape, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ps256_2048_bit_modulus_is_modulus_too_short() {
+        // Deterministic RSA-2048 key so the reject path is
+        // exercised. 2048-bit is exactly at the floor's boundary
+        // (MIN_RSA_MODULUS_BITS = 3072), so the error must fire.
+        use rand_chacha::rand_core::SeedableRng;
+        use rsa::traits::PublicKeyParts;
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x11u8; 32]);
+        let key = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("keygen");
+        let n_hex = hex::encode(key.n().to_bytes_be());
+        let e_hex = hex::encode(key.e().to_bytes_be());
+        let toml = format!(
+            r#"
+            [[signer]]
+            principal = {{ type = "did-web", value = "rsa.example.com" }}
+            algorithm = "PS256"
+            modulus   = "{n_hex}"
+            exponent  = "{e_hex}"
+            "#,
+        );
+        match TrustStore::from_toml_str(&toml).unwrap_err() {
+            TrustStoreError::ModulusTooShort {
+                index,
+                actual_bits,
+                minimum_bits,
+            } => {
+                assert_eq!(index, 0);
+                assert_eq!(actual_bits, 2048);
+                assert_eq!(minimum_bits, MIN_RSA_MODULUS_BITS);
+            }
+            other => panic!("expected ModulusTooShort, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ps256_signed_envelope_verifies_via_trust_store_public_key() {
+        // End-to-end round-trip: sign an envelope with an RSA-3072
+        // PS256 signer, spell the same signer's public key into a
+        // TOML trust store, load the store, and wire the resulting
+        // PublicKey through fc-verify. The verifier must accept the
+        // envelope and mark the entry as cryptographically verified.
+        use fc_signer_software::{RsaPssSigner, RsaPssWidth};
+        use fc_manifest::{Manifest, Principal as ManifestPrincipal, MANIFEST_VERSION};
+        use rsa::pkcs1::EncodeRsaPrivateKey;
+        use std::collections::BTreeMap as StdBTreeMap;
+
+        // Build a signer from the cached RSA-3072 key. We route
+        // through PKCS#1 DER so the signer helper can infer the width
+        // — exactly what the fc-cli PS256 test does.
+        let host = "rsa.example.com";
+        let pkcs1_der = rsa_3072_test_key()
+            .to_pkcs1_der()
+            .expect("PKCS#1 DER encode");
+        let signer = RsaPssSigner::from_pkcs1_der(
+            pkcs1_der.as_bytes(),
+            ManifestPrincipal::DidWeb(host.into()),
+            Vec::new(),
+        )
+        .expect("RsaPssSigner from cached key");
+        assert_eq!(signer.width(), RsaPssWidth::Rsa3072);
+
+        // Manifest — issuer and signer principal align on the same
+        // did:web host, matching the fc-cli PS256 shape.
+        let manifest = Manifest {
+            version: MANIFEST_VERSION,
+            issuer: ManifestPrincipal::DidWeb(host.into()),
+            issued: 0,
+            not_before: None,
+            expires: None,
+            nonce: None,
+            components: vec![],
+            graph: None,
+            delegation: None,
+            metadata: StdBTreeMap::new(),
+        };
+        let envelope_bytes = fc_issuer::issue(&manifest, &StdBTreeMap::new(), &signer)
+            .expect("issue signed envelope");
+
+        // Serialise the signer's public key into TOML the trust store
+        // will accept.
+        let (n_be, e_be) = signer.public_key_components();
+        let n_hex = hex::encode(&n_be);
+        let e_hex = hex::encode(&e_be);
+        let toml = format!(
+            r#"
+            [[signer]]
+            label     = "rsa.example.com"
+            principal = {{ type = "did-web", value = "rsa.example.com" }}
+            algorithm = "PS256"
+            modulus   = "{n_hex}"
+            exponent  = "{e_hex}"
+            "#,
+        );
+
+        // Round-trip through the loader — the resulting entry must
+        // be a Rsa3072Pss whose bytes match the signer's public key
+        // exactly. If either side padded differently we'd fail
+        // fc-signature's exact-width check on verify.
+        let store = TrustStore::from_toml_str(&toml).expect("trust store parses");
+        let entry = &store.entries()[0];
+        let PublicKey::Rsa3072Pss { n_be: store_n, e: store_e } = &entry.key else {
+            panic!("expected Rsa3072Pss, got {:?}", entry.key);
+        };
+        assert_eq!(store_n, &n_be, "modulus round-trips byte-identical");
+        assert_eq!(store_e, &e_be, "exponent round-trips byte-identical");
+
+        // Wire the parsed key through fc-verify. Non-crypto (structural
+        // trust only) would ignore the key, so we install it via
+        // `trusted_signer_key` — the path fc verify --trust-config
+        // uses in fc-cli.
+        let verifier = fc_verify::Verifier::builder()
+            .trusted_signer(entry.principal.clone())
+            .trusted_signer_key(entry.principal.clone(), entry.key.clone())
+            .now(1_800_000_100)
+            .build()
+            .expect("verifier builds");
+        let verification = verifier
+            .verify(&envelope_bytes)
+            .expect("PS256 envelope verifies via trust-store key");
+        // Cryptographic verification took place — the entry landed on
+        // `verified_signatures` (subset of `trusted_signers`).
+        assert_eq!(
+            verification.verified_signatures.len(),
+            1,
+            "the PS256 entry was cryptographically verified",
+        );
+        assert_eq!(verification.trusted_signers.len(), 1);
     }
 }
