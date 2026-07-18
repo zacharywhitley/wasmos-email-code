@@ -273,6 +273,8 @@ driver over `fc-issuer::issue` and the algorithm-specific
 **JSON manifest schema.** Every field maps directly to
 `fc_manifest::Manifest`. Missing required fields surface as
 `ExitCode::Framing` with a diagnostic naming the offending field.
+See also: FC-0019 § Root schema for the wire-level formalisation
+consumed by third-party tooling.
 
 ```json
 {
@@ -372,7 +374,8 @@ the FC-0007 parent-cookie-id and depth invariants.
 **JSON delegation-spec schema.** Every field maps directly to
 `fc_manifest::Manifest`, with `delegation.parent` and `delegation.depth`
 supplied by the CLI from the `--parent` envelope and the JSON `depth`
-field respectively.
+field respectively. See also: FC-0019 § Delegation schema for the
+wire-level formalisation consumed by third-party tooling.
 
 ```json
 {
