@@ -79,6 +79,15 @@
 //! - `constraints[]` is accepted in the JSON so that operators can
 //!   forward-declare it, but the field is not yet wired into the
 //!   manifest schema; a non-empty array is currently rejected.
+//! - `delegation_constraints[]` attaches per-interface FC-0009
+//!   §Narrowing constraints to a **root** cookie. The same shape
+//!   `fc delegate` accepts — each entry names a canonical WIT interface
+//!   (`namespace:package/interface@version`) and a list of typed
+//!   `(key, value)` constraints. Value kinds are `string`, `integer`,
+//!   `boolean`, `bytes-hex`, `list-string`. Root cookies have no parent
+//!   to narrow from, so `fc issue` only enforces schema shape; a
+//!   downstream `fc delegate` step intersects this set with any
+//!   additional narrowing the delegate declares.
 //!
 //! ## Exit codes
 //!
@@ -109,6 +118,7 @@ use fc_manifest::{
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::json_constraints::{build_delegation_constraints, JsonDelegationConstraint};
 use crate::signing_common::load_signer;
 use crate::{ExitCode, IssueArgs};
 
@@ -267,6 +277,12 @@ struct JsonManifest {
     delegation: Option<JsonDelegation>,
     #[serde(default)]
     constraints: Vec<JsonConstraint>,
+    /// Per-interface FC-0009 narrowing constraints attached to a root
+    /// cookie. Same JSON shape `fc delegate` accepts; the CLI only
+    /// enforces schema shape here (no widening check exists for a root
+    /// cookie because there is no parent to widen against).
+    #[serde(default, rename = "delegation_constraints")]
+    delegation_constraints: Vec<JsonDelegationConstraint>,
 }
 
 impl JsonManifest {
@@ -306,6 +322,13 @@ impl JsonManifest {
             None => None,
         };
 
+        // Root cookies can ship pre-narrowed by declaring
+        // `delegation_constraints[]` up front. Because there is no
+        // parent to widen from, the CLI only enforces schema shape;
+        // downstream `fc delegate` runs then intersect these with any
+        // additional narrowing per FC-0009 §Narrowing constraints.
+        let delegation_constraints = build_delegation_constraints(self.delegation_constraints)?;
+
         let manifest = Manifest {
             version: MANIFEST_VERSION,
             issuer,
@@ -317,10 +340,7 @@ impl JsonManifest {
             graph: None,
             delegation,
             metadata,
-            // `fc issue` does not yet expose delegation-constraints in
-            // the JSON schema — `fc delegate` is the entry point for
-            // narrowing. Root cookies always leave this empty.
-            delegation_constraints: BTreeMap::new(),
+            delegation_constraints,
         };
         Ok((manifest, bag))
     }
@@ -626,11 +646,83 @@ mod tests {
             constraints: vec![JsonConstraint {
                 interface: "fortunecookie:core/verify".into(),
             }],
+            delegation_constraints: vec![],
         };
         let err = m.into_manifest().unwrap_err();
         assert!(
             matches!(err, IssueError::Framing(ref s) if s.contains("constraints")),
             "expected constraints-related framing error, got {err:?}",
+        );
+    }
+
+    #[test]
+    fn delegation_constraints_on_root_manifest_are_projected() {
+        // Root cookies ship pre-narrowed by supplying
+        // `delegation_constraints[]` on the JSON input. The CLI only
+        // enforces schema shape here; no widening check runs because
+        // there is no parent to widen against.
+        use crate::json_constraints::{
+            JsonConstraintValue, JsonInterfaceConstraint,
+        };
+        use fc_manifest::{Constraint, InterfaceId};
+
+        let m = JsonManifest {
+            issuer: JsonPrincipal {
+                kind: "did-web".into(),
+                value: "auth.example.com".into(),
+            },
+            issued: Some(0),
+            expires: None,
+            attributes: vec![],
+            components: vec![],
+            delegation: None,
+            constraints: vec![],
+            delegation_constraints: vec![JsonDelegationConstraint {
+                interface: "wasi:filesystem/types@0.2.3".into(),
+                constraints: vec![JsonInterfaceConstraint {
+                    key: "root".into(),
+                    value: JsonConstraintValue::String {
+                        value: "/allowed".into(),
+                    },
+                }],
+            }],
+        };
+        let (manifest, _) = m.into_manifest().unwrap();
+        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+        let list = manifest
+            .delegation_constraints
+            .get(&iface)
+            .expect("root manifest carries the interface");
+        assert!(list
+            .iter()
+            .any(|c| matches!(c, Constraint::StringValue(k, v) if k == "root" && v == "/allowed")));
+    }
+
+    #[test]
+    fn malformed_delegation_constraints_interface_is_framing() {
+        // A malformed interface id — no `:` separator, no `/`, no `@`
+        // — surfaces as IssueError::Framing (mapped to exit 64 by the
+        // top-level `run` dispatcher).
+        let m = JsonManifest {
+            issuer: JsonPrincipal {
+                kind: "did-web".into(),
+                value: "auth.example.com".into(),
+            },
+            issued: Some(0),
+            expires: None,
+            attributes: vec![],
+            components: vec![],
+            delegation: None,
+            constraints: vec![],
+            delegation_constraints: vec![JsonDelegationConstraint {
+                interface: "not-canonical".into(),
+                constraints: vec![],
+            }],
+        };
+        let err = m.into_manifest().unwrap_err();
+        assert!(
+            matches!(err, IssueError::Framing(ref s) if s.contains("interface")),
+            "expected interface-parse framing error, got {err:?}",
         );
     }
 

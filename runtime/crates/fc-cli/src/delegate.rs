@@ -82,15 +82,14 @@ use std::io::Write;
 use std::path::Path;
 
 use fc_issuer::IssuerError;
-use fc_manifest::{
-    Constraint, DelegationRecord, InterfaceId, Manifest, MANIFEST_VERSION,
-};
+use fc_manifest::{DelegationRecord, Manifest, MANIFEST_VERSION};
 use serde::Deserialize;
 
 use crate::issue::{
     build_components, build_metadata, IssueError, JsonAttribute, JsonComponent,
     JsonPrincipal,
 };
+use crate::json_constraints::{build_delegation_constraints, JsonDelegationConstraint};
 use crate::signing_common::load_signer;
 use crate::{DelegateArgs, ExitCode};
 
@@ -382,101 +381,11 @@ impl JsonDelegationSpec {
     }
 }
 
-/// Delegation narrowing constraint description parsed from JSON.
-/// `interface` is the canonical `namespace:package/interface@version`
-/// string; `constraints[]` is a list of typed (key, value) pairs.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JsonDelegationConstraint {
-    interface: String,
-    #[serde(default)]
-    constraints: Vec<JsonInterfaceConstraint>,
-}
-
-/// One typed (key, value) constraint under a JsonDelegationConstraint.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JsonInterfaceConstraint {
-    key: String,
-    value: JsonConstraintValue,
-}
-
-/// The typed value carried by a JsonInterfaceConstraint. Mirrors the
-/// `JsonAttrValue` shape `fc issue` uses for attribute values so an
-/// operator learns one JSON schema and reuses it for both surfaces.
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum JsonConstraintValue {
-    String { value: String },
-    Integer { value: i64 },
-    Boolean { value: bool },
-    BytesHex { value: String },
-    ListString { value: Vec<String> },
-}
-
-impl JsonConstraintValue {
-    fn into_constraint(self, key: String) -> Result<Constraint, IssueError> {
-        Ok(match self {
-            JsonConstraintValue::String { value } => Constraint::StringValue(key, value),
-            JsonConstraintValue::Integer { value } => Constraint::IntegerValue(key, value),
-            JsonConstraintValue::Boolean { value } => Constraint::BooleanValue(key, value),
-            JsonConstraintValue::BytesHex { value } => {
-                let bytes = hex::decode(&value).map_err(|e| {
-                    IssueError::Framing(format!(
-                        "delegation_constraints[].constraints[].value bytes-hex decode: {e}",
-                    ))
-                })?;
-                Constraint::BytesValue(key, bytes)
-            }
-            JsonConstraintValue::ListString { value } => Constraint::ListStringValue(key, value),
-        })
-    }
-}
-
-/// Translate the JSON `delegation_constraints[]` array into the
-/// [`Manifest::delegation_constraints`] shape.
-///
-/// Every entry MUST parse to a canonical interface id, and every
-/// constraint key MUST be unique within its interface. Duplicate
-/// interfaces and duplicate keys are both Framing-class rejections
-/// so operator typos surface at the CLI boundary rather than as
-/// silent overrides.
-fn build_delegation_constraints(
-    input: Vec<JsonDelegationConstraint>,
-) -> Result<BTreeMap<InterfaceId, Vec<Constraint>>, IssueError> {
-    let mut out: BTreeMap<InterfaceId, Vec<Constraint>> = BTreeMap::new();
-    for entry in input {
-        let iface = InterfaceId::parse(&entry.interface).map_err(|e| {
-            IssueError::Framing(format!(
-                "delegation_constraints[].interface `{}`: {e}",
-                entry.interface,
-            ))
-        })?;
-        let mut constraints: Vec<Constraint> = Vec::with_capacity(entry.constraints.len());
-        let mut seen_keys: BTreeMap<String, ()> = BTreeMap::new();
-        for c in entry.constraints {
-            if seen_keys.insert(c.key.clone(), ()).is_some() {
-                return Err(IssueError::Framing(format!(
-                    "delegation_constraints[interface=`{}`] has duplicate key `{}`",
-                    entry.interface, c.key,
-                )));
-            }
-            let key = c.key;
-            constraints.push(c.value.into_constraint(key)?);
-        }
-        if out.insert(iface, constraints).is_some() {
-            return Err(IssueError::Framing(format!(
-                "delegation_constraints[] has duplicate interface `{}`",
-                entry.interface,
-            )));
-        }
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::json_constraints::{JsonConstraintValue, JsonInterfaceConstraint};
+    use fc_manifest::{Constraint, InterfaceId};
 
     fn dummy_parent_info() -> ParentInfo {
         ParentInfo {

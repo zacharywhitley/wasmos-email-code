@@ -46,6 +46,7 @@ pub mod conform;
 pub mod delegate;
 pub mod inspect;
 pub mod issue;
+mod json_constraints;
 pub mod revoke;
 mod signing_common;
 pub mod verify;

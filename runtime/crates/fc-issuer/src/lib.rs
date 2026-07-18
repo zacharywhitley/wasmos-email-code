@@ -537,13 +537,6 @@ pub fn issue_delegate(
     issue(manifest_ref, embedded_components, signer)
 }
 
-/// FC-0011 constraint key naming the anchor-path variant of
-/// `string-value` — the one string-typed key whose narrowing is a
-/// subpath relation rather than exact equality. Matches
-/// `fc_constraints::ROOT_KEY` and keeps the FC-0011 catalogue's
-/// filesystem-vocabulary entry consistent across the workspace.
-const ROOT_CONSTRAINT_KEY: &str = "root";
-
 /// Intersect a parent's [`Manifest::delegation_constraints`] with a
 /// child's proposed additions, returning the merged set or a widening
 /// error.
@@ -561,8 +554,12 @@ const ROOT_CONSTRAINT_KEY: &str = "root";
 ///   narrows an otherwise-unbounded dimension.
 ///
 /// Widenings produce [`IssuerError::DelegationConstraintWidens`]. The
-/// narrowing predicates mirror `fc_constraints`' FC-0011 dispatcher
-/// applied to the manifest-level [`Constraint`] variants.
+/// per-kind predicates are dispatched through
+/// [`fc_constraints::constraint_narrows`] after mapping each
+/// `fc_manifest::Constraint` to the broker-side variant via
+/// `impl From<&fc_manifest::Constraint> for fc_broker::Constraint`; the
+/// resulting `NarrowingError` is translated back into the issuer error
+/// surface by [`constraint_narrows_or_err`].
 fn intersect_delegation_constraints(
     parent: &BTreeMap<InterfaceId, Vec<Constraint>>,
     child: &BTreeMap<InterfaceId, Vec<Constraint>>,
@@ -617,106 +614,80 @@ fn intersect_delegation_constraints(
     Ok(merged)
 }
 
-/// Wrap the per-variant FC-0011 narrowing predicate as a returning
-/// [`IssuerError::DelegationConstraintWidens`] on failure.
+/// Prove that `child` is a valid FC-0011 narrowing of `parent`, or
+/// return the appropriate [`IssuerError`] variant.
 ///
-/// The predicate table mirrors `fc-constraints`'s dispatcher, applied
-/// to the manifest-level [`Constraint`] variants:
+/// The predicate table lives in `fc-constraints` — one implementation
+/// shared across every crate that needs to prove monotone attenuation
+/// (brokers via [`fc_constraints::constraint_narrows`] over
+/// [`fc_broker::Constraint`], and this crate via the manifest→broker
+/// [`From`] impl in `fc-broker`).
 ///
-/// | Variant             | Predicate                                              |
-/// |---------------------|--------------------------------------------------------|
-/// | `StringValue` (`root`) | `child` is a subpath of `parent` (prefix-string)    |
-/// | `StringValue`       | `child == parent` (exact equality)                     |
-/// | `BytesValue`        | `child == parent` byte-for-byte                        |
-/// | `IntegerValue`      | `child <= parent` (max-cap tightening)                 |
-/// | `BooleanValue`      | `child == parent` or `parent=true, child=false`        |
-/// | `ListStringValue`   | `child ⊆ parent` (order-agnostic subset)               |
+/// The dispatcher returns [`fc_constraints::NarrowingError`]; this
+/// wrapper translates it back to the issuer's public error surface so
+/// the widening / kind-mismatch variants stay stable.
 fn constraint_narrows_or_err(
     iface: &InterfaceId,
     parent: &Constraint,
     child: &Constraint,
 ) -> Result<(), IssuerError> {
-    let widens = |detail: String| IssuerError::DelegationConstraintWidens {
-        interface: iface.canonical(),
-        key: child.key().to_string(),
-        detail,
-    };
-    match (parent, child) {
-        (Constraint::StringValue(pk, pv), Constraint::StringValue(_, cv)) => {
-            let ok = if pk == ROOT_CONSTRAINT_KEY {
-                root_path_is_subpath(pv, cv)
-            } else {
-                pv == cv
-            };
-            if ok {
-                Ok(())
-            } else {
-                Err(widens(format!(
-                    "parent = `{pv}`, child = `{cv}` (string-value narrowing failed)"
-                )))
-            }
-        }
-        (Constraint::BytesValue(_, pv), Constraint::BytesValue(_, cv)) => {
-            if pv == cv {
-                Ok(())
-            } else {
-                Err(widens("bytes-value differs from parent".to_string()))
-            }
-        }
-        (Constraint::IntegerValue(_, pv), Constraint::IntegerValue(_, cv)) => {
-            if cv <= pv {
-                Ok(())
-            } else {
-                Err(widens(format!(
-                    "parent cap = {pv}, child cap = {cv} (integer-value widens)"
-                )))
-            }
-        }
-        (Constraint::BooleanValue(_, pv), Constraint::BooleanValue(_, cv)) => {
-            // Narrowing table: parent=true admits both; parent=false
-            // admits only child=false.
-            if *pv || !*cv {
-                Ok(())
-            } else {
-                Err(widens(
-                    "boolean-value widens (parent=false, child=true)".to_string(),
-                ))
-            }
-        }
-        (Constraint::ListStringValue(_, pv), Constraint::ListStringValue(_, cv)) => {
-            let added: Vec<String> =
-                cv.iter().filter(|it| !pv.contains(it)).cloned().collect();
-            if added.is_empty() {
-                Ok(())
-            } else {
-                Err(widens(format!(
-                    "list-string-value adds {added:?} not in parent"
-                )))
-            }
-        }
-        (p, c) => Err(IssuerError::DelegationConstraintKindMismatch {
-            interface: iface.canonical(),
-            key: child.key().to_string(),
-            parent_kind: p.kind_str(),
-            child_kind: c.kind_str(),
-        }),
-    }
+    let parent_bk = fc_broker::Constraint::from(parent);
+    let child_bk = fc_broker::Constraint::from(child);
+    fc_constraints::constraint_narrows(&parent_bk, &child_bk)
+        .map_err(|err| narrowing_error_to_issuer(iface, child.key(), err))
 }
 
-/// Test whether `child` is a lexical subpath of `parent`, with
-/// trailing-separator normalisation so `/anchor` and `/anchor/` are
-/// treated as the same anchor. Duplicates the semantics of
-/// `fc_constraints::root_path_is_subpath` so this crate does not have
-/// to pull in `fc-constraints` for a single predicate.
-fn root_path_is_subpath(parent: &str, child: &str) -> bool {
-    let parent = parent.trim_end_matches('/');
-    let child = child.trim_end_matches('/');
-    if child == parent {
-        return true;
-    }
-    match child.strip_prefix(parent) {
-        Some(rest) => rest.starts_with('/'),
-        None => false,
+/// Translate a [`fc_constraints::NarrowingError`] into the corresponding
+/// [`IssuerError`] variant. `child_key` is the constraint's key on the
+/// manifest side (used for `RootEscape`, which does not carry the key).
+fn narrowing_error_to_issuer(
+    iface: &InterfaceId,
+    child_key: &str,
+    err: fc_constraints::NarrowingError,
+) -> IssuerError {
+    use fc_constraints::NarrowingError as NE;
+    let interface = iface.canonical();
+    let (key, detail) = match err {
+        NE::TagMismatch { key, expected, got } => {
+            return IssuerError::DelegationConstraintKindMismatch {
+                interface,
+                key,
+                parent_kind: expected,
+                child_kind: got,
+            };
+        }
+        NE::RootEscape { parent, child } => (
+            child_key.to_string(),
+            format!("root path `{child}` escapes parent anchor `{parent}`"),
+        ),
+        NE::StringWidens { key, parent, child } => (
+            key,
+            format!(
+                "string-value widens: parent = `{parent}`, child = `{child}`"
+            ),
+        ),
+        NE::BytesDiffer { key } => {
+            (key, "bytes-value differs from parent".to_string())
+        }
+        NE::IntegerWidens { key, parent, child } => (
+            key,
+            format!(
+                "integer-value widens: parent cap = {parent}, child cap = {child}"
+            ),
+        ),
+        NE::BooleanWidens { key } => (
+            key,
+            "boolean-value widens (parent=false, child=true)".to_string(),
+        ),
+        NE::ListStringWidens { key, added } => (
+            key,
+            format!("list-string-value adds {added:?} not in parent"),
+        ),
+    };
+    IssuerError::DelegationConstraintWidens {
+        interface,
+        key,
+        detail,
     }
 }
 
@@ -1362,5 +1333,188 @@ mod tests {
         let record = round.delegation.expect("B carries delegation");
         assert_eq!(record.parent, a_id);
         assert_eq!(record.depth, Some(2));
+    }
+
+    #[test]
+    fn issue_delegate_widening_root_path_surfaces_delegation_constraint_widens() {
+        // Wave-13 wire test: verify that the manifest-side predicate
+        // dispatch actually routes through fc_constraints. Parent pins
+        // `root = /allowed`; child asks for `root = /other` — a
+        // sibling, not a subpath. fc_constraints reports a
+        // NarrowingError::RootEscape, and the issuer must translate it
+        // to IssuerError::DelegationConstraintWidens (the public
+        // surface the wave-13 IssuerError variants stabilised).
+        let iface = fc_manifest::InterfaceId::new(
+            "wasi", "filesystem", "types", "0.2.3",
+        );
+
+        // Build a parent envelope that already carries the anchor
+        // constraint so `intersect_delegation_constraints` sees the
+        // parent bound.
+        let signer = StubSigner::new();
+        let mut parent_constraints: BTreeMap<InterfaceId, Vec<Constraint>> =
+            BTreeMap::new();
+        parent_constraints.insert(
+            iface.clone(),
+            vec![Constraint::StringValue(
+                "root".into(),
+                "/allowed".into(),
+            )],
+        );
+        let parent_manifest = Manifest {
+            version: MANIFEST_VERSION,
+            issuer: Principal::DidWeb("parent.example.com".into()),
+            issued: 1_789_430_400,
+            not_before: None,
+            expires: None,
+            nonce: None,
+            components: vec![],
+            graph: None,
+            delegation: None,
+            metadata: BTreeMap::new(),
+            delegation_constraints: parent_constraints,
+        };
+        let parent_id = parent_manifest.cookie_id();
+        let parent_bytes = issue(&parent_manifest, &BTreeMap::new(), &signer)
+            .expect("issue parent");
+
+        // Child requests `root = /other` — an entirely different
+        // anchor; the fc_constraints subpath predicate must reject it.
+        let mut child_constraints: BTreeMap<InterfaceId, Vec<Constraint>> =
+            BTreeMap::new();
+        child_constraints.insert(
+            iface.clone(),
+            vec![Constraint::StringValue(
+                "root".into(),
+                "/other".into(),
+            )],
+        );
+        let child_manifest = Manifest {
+            version: MANIFEST_VERSION,
+            issuer: Principal::DidWeb("delegate.example.com".into()),
+            issued: 1_789_430_500,
+            not_before: None,
+            expires: None,
+            nonce: None,
+            components: vec![],
+            graph: None,
+            delegation: Some(DelegationRecord {
+                parent: parent_id,
+                via: vec![],
+                depth: Some(1),
+            }),
+            metadata: BTreeMap::new(),
+            delegation_constraints: child_constraints,
+        };
+
+        let err =
+            issue_delegate(&parent_bytes, &child_manifest, &BTreeMap::new(), &signer)
+                .expect_err("delegation widening must be rejected");
+        match err {
+            IssuerError::DelegationConstraintWidens {
+                interface,
+                key,
+                detail,
+            } => {
+                assert_eq!(interface, iface.canonical());
+                assert_eq!(key, "root");
+                // Message came from fc_constraints via the wrapper
+                // (RootEscape → widens detail). Detail should mention
+                // both anchors so operators can debug the rejection.
+                assert!(
+                    detail.contains("/allowed") && detail.contains("/other"),
+                    "detail should mention both anchor paths, got {detail:?}"
+                );
+            }
+            other => panic!(
+                "expected DelegationConstraintWidens, got {other:?}"
+            ),
+        }
+    }
+
+    #[test]
+    fn issue_delegate_kind_mismatch_surfaces_delegation_constraint_kind_mismatch() {
+        // Parent's constraint on `follow-symlinks` is a boolean; child
+        // supplies the same key as a string. fc_constraints reports
+        // NarrowingError::TagMismatch, and the issuer maps that to
+        // DelegationConstraintKindMismatch — the other wave-13 error
+        // this refactor must preserve.
+        let iface = fc_manifest::InterfaceId::new(
+            "wasi", "filesystem", "types", "0.2.3",
+        );
+
+        let signer = StubSigner::new();
+        let mut parent_constraints: BTreeMap<InterfaceId, Vec<Constraint>> =
+            BTreeMap::new();
+        parent_constraints.insert(
+            iface.clone(),
+            vec![Constraint::BooleanValue(
+                "follow-symlinks".into(),
+                false,
+            )],
+        );
+        let parent_manifest = Manifest {
+            version: MANIFEST_VERSION,
+            issuer: Principal::DidWeb("parent.example.com".into()),
+            issued: 1_789_430_400,
+            not_before: None,
+            expires: None,
+            nonce: None,
+            components: vec![],
+            graph: None,
+            delegation: None,
+            metadata: BTreeMap::new(),
+            delegation_constraints: parent_constraints,
+        };
+        let parent_id = parent_manifest.cookie_id();
+        let parent_bytes = issue(&parent_manifest, &BTreeMap::new(), &signer)
+            .expect("issue parent");
+
+        let mut child_constraints: BTreeMap<InterfaceId, Vec<Constraint>> =
+            BTreeMap::new();
+        child_constraints.insert(
+            iface.clone(),
+            vec![Constraint::StringValue(
+                "follow-symlinks".into(),
+                "never".into(),
+            )],
+        );
+        let child_manifest = Manifest {
+            version: MANIFEST_VERSION,
+            issuer: Principal::DidWeb("delegate.example.com".into()),
+            issued: 1_789_430_500,
+            not_before: None,
+            expires: None,
+            nonce: None,
+            components: vec![],
+            graph: None,
+            delegation: Some(DelegationRecord {
+                parent: parent_id,
+                via: vec![],
+                depth: Some(1),
+            }),
+            metadata: BTreeMap::new(),
+            delegation_constraints: child_constraints,
+        };
+
+        let err =
+            issue_delegate(&parent_bytes, &child_manifest, &BTreeMap::new(), &signer)
+                .expect_err("delegation kind mismatch must be rejected");
+        match err {
+            IssuerError::DelegationConstraintKindMismatch {
+                interface,
+                key,
+                parent_kind,
+                child_kind,
+            } => {
+                assert_eq!(interface, iface.canonical());
+                assert_eq!(key, "follow-symlinks");
+                assert_eq!(parent_kind, "boolean-value");
+                assert_eq!(child_kind, "string-value");
+            }
+            other => panic!(
+                "expected DelegationConstraintKindMismatch, got {other:?}"
+            ),
+        }
     }
 }

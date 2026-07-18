@@ -562,6 +562,19 @@ impl MemLayout {
         self.write_at(off, &[v]);
     }
 
+    /// Read a little-endian u32 back from the built image at absolute
+    /// offset `off`. Used by the `authorize_ok_uses_cookie_id` fixture
+    /// path to discover where the layout writer parked the first
+    /// grant's `component-id` payload — the guest WAT then overwrites
+    /// exactly that region at runtime with the bytes it read from
+    /// `ctx.cookie-id()`.
+    pub(crate) fn read_u32_at(&self, off: u32) -> u32 {
+        let off = off as usize;
+        let mut buf = [0u8; 4];
+        buf.copy_from_slice(&self.bytes[off..off + 4]);
+        u32::from_le_bytes(buf)
+    }
+
     /// Copy a byte slice into memory, returning `(ptr, len)`. Uses
     /// align 1 — every string / bytes payload lives at byte alignment
     /// in the canonical ABI.
@@ -1268,6 +1281,107 @@ pub(crate) fn authorize_module_wat(layout: &MemLayout) -> String {
         data = data_literal,
         ret = RETURN_AREA_BASE,
     )
+}
+
+/// Build the core-module WAT for an `authorize` guest that calls
+/// `ctx.cookie-id()` and overwrites the emitted grant's `component-id`
+/// field with the returned 32 bytes.
+///
+/// * `layout` — a pre-built [`authorize_ok_layout`] image whose FIRST
+///   (and only) grant's `component-id` list header lives at `arr + 0`
+///   and points at [`cid_ptr`]. The layout image is installed via a
+///   `data` directive; at runtime the guest overwrites the 32 bytes at
+///   `cid_ptr` in linear memory with the `ctx.cookie-id()` payload.
+/// * `cid_ptr` — the absolute linear-memory offset the caller wants
+///   the guest to copy 32 bytes into. Discovered by peeking at the
+///   built layout image via [`MemLayout::read_u32_at`] — the pointer
+///   the layout writer stashed at the grant's `component-id` list
+///   header.
+///
+/// # ABI layout
+///
+/// The guest calls `ctx.cookie-id()` with an out-pointer at scratch
+/// offset 32 (in the zero-filled prefix below [`RETURN_AREA_BASE`], so
+/// the write does not corrupt the layout image). The host writes
+/// `(payload_ptr, 32)` at offset 32; the payload bytes themselves land
+/// at whatever address the bump `cabi_realloc` handed out. The guest
+/// then bulk-copies 32 bytes from `payload_ptr` to `cid_ptr` via
+/// `memory.copy`.
+pub(crate) fn authorize_module_wat_uses_cookie_id(
+    layout: &MemLayout,
+    cid_ptr: u32,
+) -> String {
+    let data_literal = layout.wat_data_literal();
+    format!(
+        r#"
+(module
+  (import "fortunecookie:authorization/authorize-ctx@0.1.0" "[resource-drop]ctx"
+    (func $drop-ctx (param i32)))
+  (import "fortunecookie:authorization/authorize-ctx@0.1.0" "[method]ctx.cookie-id"
+    (func $cookie-id (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{data}")
+  ;; Bump allocator for `cabi_realloc`. Starts well past the data
+  ;; section end so cookie-id's 32-byte payload allocation cannot
+  ;; collide with the pre-baked return-area image.
+  (global $bump (mut i32) (i32.const 4096))
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $ret i32)
+    global.get $bump
+    local.set $ret
+    global.get $bump
+    local.get 3    ;; new_size
+    i32.add
+    global.set $bump
+    local.get $ret)
+  (func (export "fortunecookie:authorization/authorizer@0.1.0#authorize")
+    (param i32) (result i32)
+    ;; Ask ctx.cookie-id() to write (payload_ptr, len) at scratch offset
+    ;; 32 (well inside the zero-filled prefix below RETURN_AREA_BASE=64,
+    ;; so nothing in the pre-baked layout image is clobbered).
+    local.get 0
+    i32.const 32
+    call $cookie-id
+    ;; Copy 32 bytes from payload_ptr into the emitted grant's
+    ;; component-id area at `cid_ptr`. `payload_ptr` lives in the u32
+    ;; the host just wrote at offset 32.
+    (memory.copy
+      (i32.const {cid_ptr})              ;; dest — grant.component-id area
+      (i32.load (i32.const 32))          ;; src  — payload_ptr the host wrote
+      (i32.const 32))                    ;; len  — FC-0002 cookie id width
+    ;; Drop the borrowed ctx handle per canonical-ABI ownership rules
+    ;; for `borrow<T>` params, then return the pre-baked return-area
+    ;; pointer.
+    local.get 0
+    call $drop-ctx
+    i32.const {ret})
+  (func (export "cabi_post_fortunecookie:authorization/authorizer@0.1.0#authorize")
+    (param i32))
+)
+"#,
+        data = data_literal,
+        ret = RETURN_AREA_BASE,
+        cid_ptr = cid_ptr,
+    )
+}
+
+/// Discover the absolute linear-memory offset where
+/// [`authorize_ok_layout`] parked the first grant's `component-id`
+/// payload bytes.
+///
+/// The layout writer allocates the grant array at `ret + 4`'s
+/// destination, and within each grant the leading `component-id`
+/// list header points at a separately-allocated 32-byte slab.
+/// `authorize_ok_uses_cookie_id`'s guest needs that slab's address
+/// so it can overwrite the bytes in place at runtime.
+pub(crate) fn first_grant_component_id_ptr(mem: &MemLayout) -> u32 {
+    // result-variant discriminant lives at RETURN_AREA_BASE; ok's
+    // payload (list<requested-grant> header) starts at
+    // RETURN_AREA_BASE + 4 → (arr_ptr, arr_len).
+    let arr = mem.read_u32_at(RETURN_AREA_BASE as u32 + 4);
+    // First grant's component-id list header is at arr + 0 →
+    // (cid_ptr, cid_len).
+    mem.read_u32_at(arr)
 }
 
 /// Emit a core WAT for a `verify` guest whose export always returns

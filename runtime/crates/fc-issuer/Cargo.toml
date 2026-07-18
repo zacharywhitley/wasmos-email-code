@@ -9,9 +9,11 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-fc-artifact  = { path = "../fc-artifact" }
-fc-manifest  = { path = "../fc-manifest" }
-fc-signature = { path = "../fc-signature" }
+fc-artifact    = { path = "../fc-artifact" }
+fc-broker      = { path = "../fc-broker" }
+fc-constraints = { path = "../fc-constraints" }
+fc-manifest    = { path = "../fc-manifest" }
+fc-signature   = { path = "../fc-signature" }
 ciborium.workspace  = true
 coset.workspace     = true
 sha2.workspace      = true

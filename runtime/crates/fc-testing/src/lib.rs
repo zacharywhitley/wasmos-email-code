@@ -65,8 +65,8 @@ use thiserror::Error;
 use fc_artifact::component_id;
 use fc_context::{AttributeValue, Explanation, ExplanationDetail};
 use fc_manifest::{
-    ComponentDecl, ComponentRole, ComponentSource, ExecutionGraph, Manifest, MetadataValue,
-    Principal, MANIFEST_VERSION,
+    ComponentDecl, ComponentRole, ComponentSource, Constraint, ExecutionGraph, InterfaceId,
+    Manifest, MetadataValue, Principal, MANIFEST_VERSION,
 };
 use fc_signature::Algorithm;
 use fc_signer_software::Ed25519Signer;
@@ -225,6 +225,7 @@ pub struct ManifestBuilder {
     components: Vec<ComponentDecl>,
     verify_order: Option<Vec<String>>,
     metadata: BTreeMap<String, MetadataValue>,
+    delegation_constraints: BTreeMap<InterfaceId, Vec<Constraint>>,
 }
 
 impl ManifestBuilder {
@@ -242,6 +243,7 @@ impl ManifestBuilder {
             components: Vec::new(),
             verify_order: None,
             metadata: BTreeMap::new(),
+            delegation_constraints: BTreeMap::new(),
         }
     }
 
@@ -319,6 +321,64 @@ impl ManifestBuilder {
         self
     }
 
+    /// Append one FC-0009 delegation narrowing [`Constraint`] under
+    /// `interface` in the builder's `delegation_constraints` map (wave
+    /// 13). Callers may chain the setter to accumulate several
+    /// constraints for the same interface; the order they are appended
+    /// in matches insertion order into the interface's inner `Vec`.
+    /// Canonical CBOR encoding of the map is deterministic regardless
+    /// of insertion order (see
+    /// [`fc_manifest::Manifest::write`]).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fc_manifest::{Constraint, InterfaceId, Principal};
+    /// use fc_testing::ManifestBuilder;
+    ///
+    /// let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+    /// let manifest = ManifestBuilder::new(Principal::DidWeb("auth.example.com".into()))
+    ///     .with_delegation_constraint(
+    ///         iface.clone(),
+    ///         Constraint::StringValue("root".into(), "/allowed".into()),
+    ///     )
+    ///     .build();
+    /// assert_eq!(manifest.delegation_constraints.get(&iface).unwrap().len(), 1);
+    /// ```
+    pub fn with_delegation_constraint(
+        mut self,
+        interface: InterfaceId,
+        constraint: Constraint,
+    ) -> Self {
+        self.delegation_constraints
+            .entry(interface)
+            .or_default()
+            .push(constraint);
+        self
+    }
+
+    /// Batch setter for [`Manifest::delegation_constraints`]. Every
+    /// `(interface, constraints)` pair in `entries` overwrites any
+    /// existing bucket for that interface — call
+    /// [`Self::with_delegation_constraint`] instead if you want to
+    /// append to an existing bucket.
+    ///
+    /// Convenient when a test wants to pin a many-interface map in one
+    /// shot rather than chaining a call per constraint. The insertion
+    /// order into the map does not affect the canonical CBOR bytes
+    /// (see [`fc_manifest::Manifest::write`]); tests that care about
+    /// wire equality only need to agree on the `(interface,
+    /// constraints)` pairs, not their input order.
+    pub fn delegation_constraints(
+        mut self,
+        entries: Vec<(InterfaceId, Vec<Constraint>)>,
+    ) -> Self {
+        for (interface, constraints) in entries {
+            self.delegation_constraints.insert(interface, constraints);
+        }
+        self
+    }
+
     /// Consume the builder and produce a [`Manifest`].
     pub fn build(self) -> Manifest {
         let graph = self.verify_order.map(|verify| ExecutionGraph {
@@ -337,11 +397,12 @@ impl ManifestBuilder {
             graph,
             delegation: None,
             metadata: self.metadata,
-            // FC-0009 §Narrowing constraints. The builder does not yet
-            // expose a setter for this map — a follow-on wave (owning
-            // fc-testing) will add `with_delegation_constraint`. Root
-            // manifests always leave it empty.
-            delegation_constraints: BTreeMap::new(),
+            // FC-0009 § Narrowing constraints. Populated via
+            // [`Self::with_delegation_constraint`] /
+            // [`Self::delegation_constraints`]; callers that never touch
+            // either setter fall through here with an empty map, matching
+            // the pre-wave-13 default.
+            delegation_constraints: self.delegation_constraints,
         }
     }
 }
@@ -1390,6 +1451,63 @@ impl Phase6GuestBuilder {
         WasmFixture::from_wat_and_wit(&wat, wat_templates::PHASE6_WIT, "authorize-guest")
             .map(|f| f.bytes)
     }
+
+    /// Emit a component that exports `authorize`, reads
+    /// `ctx.cookie-id()` at call time, and returns a single grant whose
+    /// `component-id` field carries the 32 bytes the host just returned.
+    ///
+    /// # `grant.component_id` is IGNORED at runtime
+    ///
+    /// This helper covers the ctx-read regression [wave 13 flagged had
+    /// gone missing after the FC-0009 authorize retrofit landed](). The
+    /// guest *overwrites* the grant's `component-id` in linear memory
+    /// with the bytes it just read from `ctx.cookie-id()`, so whatever
+    /// value the caller passed in [`RequestedGrantSpec::component_id`]
+    /// is discarded before the grant is lifted back to the host. That
+    /// field's only role in this helper is as an "expected" value the
+    /// caller can assert on: build the fixture against a canned 32-byte
+    /// id, drive the guest through
+    /// [`fc_runtime_wasmtime::WasmtimeExecutor::execute`], and check
+    /// that `RuntimeResult.grants[0].component` equals the envelope's
+    /// cookie id.
+    ///
+    /// The other fields on [`RequestedGrantSpec`]
+    /// (`interface`, `resource`, `operations`, `constraints`,
+    /// `expires_at`) ARE honoured verbatim — the layout writer bakes
+    /// them into the return-area image the guest returns as-is. Only
+    /// `component_id` is overwritten.
+    ///
+    /// A cleaner surface would be a new type without a
+    /// `component_id` field, but wave 13 keeps
+    /// [`RequestedGrantSpec`] backward-compatible so existing fixtures
+    /// (and the existing [`Self::authorize_ok`] helper) keep working.
+    ///
+    /// # ctx read semantics
+    ///
+    /// * Signature — `borrow<ctx>` in, `list<requested-grant>` out, per
+    ///   the wave-11 widened FC-0009 authorize world.
+    /// * Call — `ctx.cookie-id()` returns a 32-byte canonical FC-0002
+    ///   id (the cookie the runtime is currently verifying).
+    /// * Copy — `memory.copy` moves the 32-byte payload into the
+    ///   already-allocated `component-id` slab inside the return area.
+    /// * Drop — the borrowed ctx handle is dropped before the guest
+    ///   returns, satisfying the canonical-ABI ownership rule for
+    ///   `borrow<T>` params.
+    ///
+    /// # Byte determinism
+    ///
+    /// The emitted component bytes depend only on `grant`; two calls
+    /// with byte-identical specs return byte-identical component
+    /// bytes.
+    pub fn authorize_ok_uses_cookie_id(
+        grant: &RequestedGrantSpec,
+    ) -> Result<Vec<u8>, TestingError> {
+        let layout = wat_templates::authorize_ok_layout(std::slice::from_ref(grant));
+        let cid_ptr = wat_templates::first_grant_component_id_ptr(&layout);
+        let wat = wat_templates::authorize_module_wat_uses_cookie_id(&layout, cid_ptr);
+        WasmFixture::from_wat_and_wit(&wat, wat_templates::PHASE6_WIT, "authorize-guest")
+            .map(|f| f.bytes)
+    }
 }
 
 #[cfg(test)]
@@ -2375,6 +2493,155 @@ world minimal { export run: func() -> u32; }
         let b = Phase6GuestBuilder::authorize_deny(Explanation::default())
             .expect("build b");
         assert_eq!(a, b, "authorize_deny must be byte-deterministic");
+    }
+
+    #[test]
+    fn phase6_authorize_ok_uses_cookie_id_parses_and_exports_authorizer() {
+        // Builds a guest that will copy ctx.cookie-id() over the
+        // baked-in component-id. The bytes must (a) parse as a valid
+        // component and (b) declare exactly the wave-11 authorizer
+        // export. The runtime round-trip lives in
+        // `tests/phase6_integration.rs`.
+        let bytes = Phase6GuestBuilder::authorize_ok_uses_cookie_id(&sample_grant_spec())
+            .expect("authorize_ok_uses_cookie_id builds");
+        assert_parses_as_component(&bytes);
+        assert_component_exports_authorize(&bytes);
+    }
+
+    #[test]
+    fn phase6_authorize_ok_uses_cookie_id_is_byte_deterministic() {
+        let a = Phase6GuestBuilder::authorize_ok_uses_cookie_id(&sample_grant_spec())
+            .expect("build a");
+        let b = Phase6GuestBuilder::authorize_ok_uses_cookie_id(&sample_grant_spec())
+            .expect("build b");
+        assert_eq!(
+            a, b,
+            "authorize_ok_uses_cookie_id must be byte-deterministic",
+        );
+    }
+
+    // ── ManifestBuilder delegation_constraints (wave 13 FC-0009) ────
+
+    #[test]
+    fn manifest_builder_with_delegation_constraint_appends_under_interface() {
+        // The wave-13 `with_delegation_constraint` setter appends a
+        // single narrowing constraint under `wasi:filesystem/types@0.2.3`
+        // — the canonical single-constraint fixture the task calls out
+        // (root = /allowed). The manifest's `delegation_constraints`
+        // must round-trip through canonical CBOR unchanged.
+        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+        let manifest = ManifestBuilder::new(test_issuer())
+            .issued(1_800_000_000)
+            .with_delegation_constraint(
+                iface.clone(),
+                Constraint::StringValue("root".into(), "/allowed".into()),
+            )
+            .build();
+
+        // Structural: the map has exactly one interface, with exactly
+        // one constraint under it.
+        assert_eq!(manifest.delegation_constraints.len(), 1);
+        assert_eq!(
+            manifest.delegation_constraints.get(&iface).map(Vec::len),
+            Some(1),
+        );
+        assert_eq!(
+            manifest.delegation_constraints.get(&iface).unwrap()[0],
+            Constraint::StringValue("root".into(), "/allowed".into()),
+        );
+
+        // Wire: canonical CBOR round-trip preserves the field. Compare
+        // the map exactly — a single constraint under a single interface
+        // trivially matches the encode-side (kind, key) sort order.
+        let bytes = manifest.write().expect("canonical encode");
+        let round = Manifest::parse_canonical(&bytes).expect("canonical decode");
+        assert_eq!(
+            manifest.delegation_constraints, round.delegation_constraints,
+            "delegation_constraints must survive canonical CBOR round-trip",
+        );
+        // And a second encode is byte-identical — the sort at encode
+        // time is deterministic regardless of input Vec order.
+        let bytes2 = round.write().expect("re-encode");
+        assert_eq!(bytes, bytes2, "canonical CBOR must be byte-stable");
+    }
+
+    #[test]
+    fn manifest_builder_with_delegation_constraint_chains_under_same_interface() {
+        // Chaining `with_delegation_constraint` twice under the same
+        // interface appends into the same bucket rather than
+        // overwriting. Locks in the "append, don't replace" contract
+        // documented on the setter.
+        let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+        let manifest = ManifestBuilder::new(test_issuer())
+            .with_delegation_constraint(
+                iface.clone(),
+                Constraint::StringValue("root".into(), "/allowed".into()),
+            )
+            .with_delegation_constraint(
+                iface.clone(),
+                Constraint::BooleanValue("follow-symlinks".into(), false),
+            )
+            .build();
+        let bucket = manifest
+            .delegation_constraints
+            .get(&iface)
+            .expect("interface bucket present");
+        assert_eq!(bucket.len(), 2, "both chained constraints must be present");
+        assert_eq!(
+            bucket[0],
+            Constraint::StringValue("root".into(), "/allowed".into()),
+        );
+        assert_eq!(
+            bucket[1],
+            Constraint::BooleanValue("follow-symlinks".into(), false),
+        );
+    }
+
+    #[test]
+    fn manifest_builder_delegation_constraints_batch_setter_installs_all_entries() {
+        // The `delegation_constraints(entries)` batch setter is the
+        // many-at-once path for tests that want to pin a map in one
+        // shot. Locks in that every entry lands under its interface and
+        // survives canonical round-trip.
+        let fs_iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
+        let http_iface = InterfaceId::new("wasi", "http", "types", "0.2.3");
+        let manifest = ManifestBuilder::new(test_issuer())
+            .delegation_constraints(vec![
+                (
+                    fs_iface.clone(),
+                    vec![Constraint::StringValue("root".into(), "/allowed".into())],
+                ),
+                (
+                    http_iface.clone(),
+                    vec![Constraint::IntegerValue("max-body-bytes".into(), 4_096)],
+                ),
+            ])
+            .build();
+        assert_eq!(manifest.delegation_constraints.len(), 2);
+        assert_eq!(
+            manifest.delegation_constraints.get(&fs_iface).map(Vec::len),
+            Some(1),
+        );
+        assert_eq!(
+            manifest.delegation_constraints.get(&http_iface).map(Vec::len),
+            Some(1),
+        );
+
+        let bytes = manifest.write().expect("canonical encode");
+        let round = Manifest::parse_canonical(&bytes).expect("canonical decode");
+        assert_eq!(manifest.delegation_constraints, round.delegation_constraints);
+    }
+
+    #[test]
+    fn manifest_builder_default_delegation_constraints_are_empty() {
+        // Backward-compat: a manifest built without touching either
+        // setter still has an empty map, matching every ManifestBuilder
+        // caller that landed before wave 13.
+        let manifest = ManifestBuilder::new(test_issuer()).build();
+        assert!(
+            manifest.delegation_constraints.is_empty(),
+            "default manifest MUST have an empty delegation_constraints map",
+        );
     }
 
     #[test]

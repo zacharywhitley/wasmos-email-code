@@ -23,13 +23,17 @@
 //! and the "no-role" case are sourced from
 //! [`fc_testing::Phase6GuestBuilder`], which materialises the
 //! canonical-ABI return-area bytes a wit-bindgen guest would produce.
-//! Two fixtures still hand-roll their WAT because they need a
-//! wrong-length `component-id` — a shape [`Phase6GuestBuilder`] cannot
-//! express by design — and pass through the `wrap_under_world` embed
-//! step below: the FC-0009 `authorize.component-id` length-guard
-//! fixture and the FC-0007 `delegate.additional-components` length-guard
-//! fixture. Neither pathway needs a `build.rs` or a pre-built `.wasm`
-//! fixture.
+//! One fixture still hand-rolls its WAT because it needs a
+//! wrong-length `component-id` in a position [`Phase6GuestBuilder`]
+//! cannot express by design — [`RequestedGrantSpec::component_id`] is
+//! typed as `[u8; 32]` — and passes through the `wrap_under_world`
+//! embed step below: the FC-0009 `authorize.component-id` length-guard
+//! fixture. The FC-0007 `delegate.additional-components` length-guard
+//! fixture now flows through
+//! [`Phase6GuestBuilder::delegate_ok`] with a wrong-length entry in
+//! `DelegationResult::additional_components`, which the helper accepts
+//! by construction (`Vec<Vec<u8>>` — no per-entry length pin). Neither
+//! pathway needs a `build.rs` or a pre-built `.wasm` fixture.
 
 use std::collections::BTreeMap;
 
@@ -40,119 +44,26 @@ use fc_manifest::{
 };
 use fc_runtime_wasmtime::{WasmtimeExecutor, WasmtimeExecutorError};
 use fc_testing::{
-    build_signed_envelope, InterfaceIdSpec, Phase6GuestBuilder, RequestedGrantSpec, StubSigner,
+    build_signed_envelope, DelegationResult, InterfaceIdSpec, Phase6GuestBuilder,
+    RequestedGrantSpec, StubSigner,
 };
 use fc_verify::Verification;
 
 // ---------------------------------------------------------------------------
-// Shared WIT — only the two worlds the remaining inline-WAT tests still
-// need (`delegate-guest` for the delegate component-id length guard and
-// `authorize-guest` for the FC-0009 authorize fixtures). The produce /
-// explain / verify / no-role guests now flow through
-// [`Phase6GuestBuilder`], which carries its own WIT. Each guest world
-// below redeclares the FC-0004 vocabulary plus the ctx resource so the
-// wit-component embed step has a self-contained package to resolve
-// against.
+// Shared WIT — carries the single world the remaining inline-WAT test
+// needs (`authorize-guest` for the FC-0009 `authorize.component-id`
+// length guard). The produce / explain / verify / delegate / no-role
+// guests, and the FC-0007 `delegate.additional-components` length guard,
+// now flow through [`Phase6GuestBuilder`] which carries its own WIT.
+// Redeclares the FC-0004 ctx resource shape structurally in a sibling
+// `authorize-ctx` interface so the wit-component embed step has a
+// self-contained package to resolve against.
 // ---------------------------------------------------------------------------
 
 const EMBED_WIT: &str = r#"
 package fortunecookie:core@0.1.0;
 
-interface types {
-    type name = string;
-    type attribute-key = string;
-    type component-id = list<u8>;
-    type posix-time = s64;
-
-    variant attribute-value {
-        boolean(bool),
-        integer(s64),
-        %string(string),
-        bytes(list<u8>),
-        list-string(list<string>),
-    }
-    record attribute { key: attribute-key, value: attribute-value }
-    record attributes { entries: list<attribute> }
-    variant decision {
-        allow,
-        deny(deny-reason),
-        abstain,
-        challenge(challenge-request),
-    }
-    record deny-reason { code: string, message: string }
-    record challenge-request {
-        code: string,
-        message: string,
-        params: list<attribute>,
-    }
-    enum severity { info, warning, error }
-    record explanation-detail {
-        component: string,
-        severity:  severity,
-        message:   string,
-    }
-    record explanation {
-        summary: string,
-        details: list<explanation-detail>,
-    }
-}
-
-interface context {
-    use types.{name, attribute-key, attribute-value, attributes, posix-time, component-id, severity};
-    resource ctx {
-        self-name: func() -> name;
-        cookie-id: func() -> component-id;
-        now: func() -> posix-time;
-        get: func(key: attribute-key) -> option<attribute-value>;
-        all: func() -> attributes;
-        config: func(key: string) -> option<attribute-value>;
-        log: func(severity: severity, message: string);
-    }
-}
-
-interface delegate {
-    use types.{explanation, component-id, attribute-value, posix-time};
-    use context.{ctx};
-    record delegation-result {
-        permitted-signers: list<principal>,
-        permitted-constraint-additions: list<constraint>,
-        permitted-depth: u32,
-        permitted-scope-hints: list<scope-hint>,
-        additional-components: list<component-id>,
-        config-overrides: list<config-override>,
-        expires-at: option<posix-time>,
-    }
-    record config-override {
-        component: string,
-        key:       string,
-        value:     attribute-value,
-    }
-    variant principal {
-        did-web(string),
-        did-key(string),
-        spiffe(string),
-        opaque(string),
-    }
-    variant constraint {
-        string-value(tuple<string, string>),
-        bytes-value(tuple<string, list<u8>>),
-        integer-value(tuple<string, s64>),
-        boolean-value(tuple<string, bool>),
-        list-string-value(tuple<string, list<string>>),
-    }
-    enum scope-hint { in-graph, same-host, cross-host, offline }
-    delegate: func(c: borrow<ctx>) -> result<delegation-result, explanation>;
-}
-
-world delegate-guest {
-    import types;
-    import context;
-    export delegate;
-}
-
 world authorize-guest {
-    import types;
-    import context;
     // Guests need ctx methods and the ctx resource-drop reachable from
     // an IMPORTED interface — wit-component rejects a guest that
     // imports directly from the world's exported interface. The
@@ -1069,72 +980,40 @@ fn execute_authorize_rejects_long_component_id() {
 // ===========================================================================
 
 /// A delegate guest that returns `ok(DelegationResult)` with a single
-/// entry in `additional-components` that is `bytes` long instead of
-/// the canonical 32.
+/// entry in `additional-components` that is `bytes_len` bytes long
+/// instead of the canonical 32.
 ///
-/// Kept as inline WAT because the corresponding fc-testing helper
-/// [`Phase6GuestBuilder::delegate_ok`] currently mis-lays out the
-/// `delegation-result` record — see the note in [`deferred_or_followons`]
-/// for the offset shift — and the mismatch surfaces here because
-/// non-empty `additional-components` is exactly the branch that
-/// triggers the layout drift. Once the fc-testing layout writer is
-/// realigned this helper can consume `Phase6GuestBuilder::delegate_ok`
-/// with `additional_components: vec![vec![0u8; bytes_len]]`.
+/// Retrofitted onto [`Phase6GuestBuilder::delegate_ok`] after wave 13
+/// realigned the helper's `delegation-result` layout writer on the
+/// non-empty `additional-components` branch. The helper's
+/// [`DelegationResult::additional_components`] is a `Vec<Vec<u8>>`
+/// (per-entry length is unconstrained), so a wrong-length id survives
+/// verbatim into the emitted return area, and the runtime's
+/// `component_id_from_wit(_, "delegate.additional-components")` guard
+/// trips on the lift — the same code path the previous hand-rolled
+/// WAT drove.
 ///
-/// Canonical-ABI layout for `result<delegation-result, explanation>`:
-///
-///   * max_align = 8 (delegation-result contains option<posix-time> = option<s64>).
-///   * disc(1) + pad(7) + payload(max_size), payload at offset 8.
-///
-/// The `delegation-result` record fields:
-///
-///   ```wit
-///   record delegation-result {
-///     permitted-signers: list<principal>,             // 8 bytes align 4
-///     permitted-constraint-additions: list<constraint>, // 8 bytes align 4
-///     permitted-depth: u32,                            // 4 bytes align 4
-///     permitted-scope-hints: list<scope-hint>,         // 8 bytes align 4
-///     additional-components: list<component-id>,       // 8 bytes align 4 (component-id = list<u8>)
-///     config-overrides: list<config-override>,         // 8 bytes align 4
-///     expires-at: option<posix-time>,                  // 16 bytes align 8
-///   }
-///   ```
+/// The filler byte is distinctive but otherwise irrelevant: the guard
+/// rejects on length alone before the bytes are inspected.
 fn delegate_guest_bad_component_id(bytes_len: usize) -> Vec<u8> {
-    let core_wat = format!(
-        r#"
-(module
-  (import "fortunecookie:core/context@0.1.0" "[resource-drop]ctx"
-    (func $drop-ctx (param i32)))
-  (memory (export "memory") 1)
-  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
-    i32.const 800)
-  (func (export "fortunecookie:core/delegate@0.1.0#delegate") (param i32) (result i32)
-    local.get 0
-    call $drop-ctx
-
-    ;; disc = 0 (ok)
-    (i32.store8 (i32.const 64) (i32.const 0))
-
-    ;; ---- additional-components field ----
-    ;; The outer list header lives inside the delegation-result
-    ;; payload at offset 100 (= 64 + 8 + 28). Its (ptr, len) points
-    ;; at the inner list<u8> header at offset 200.
-    (i32.store (i32.const 100) (i32.const 200))  ;; outer.ptr = 200
-    (i32.store (i32.const 104) (i32.const 1))    ;; outer.len = 1
-
-    ;; Inner list<u8> header at offset 200: (ptr = 400, len = {bytes_len})
-    ;; The 400 buffer is zero-initialised — its contents do not matter;
-    ;; the runtime rejects on length alone.
-    (i32.store (i32.const 200) (i32.const 400))
-    (i32.store (i32.const 204) (i32.const {bytes_len}))
-
-    i32.const 64)
-  (func (export "cabi_post_fortunecookie:core/delegate@0.1.0#delegate") (param i32))
-)
-"#
-    );
-    wrap_under_world(&core_wat, "delegate-guest")
+    // Fill byte differs between the short and long variants so a
+    // regression that silently truncates or zero-pads would show up
+    // as a specific non-zero pattern in the resulting `ComponentId`
+    // rather than as coincidental zeros.
+    let fill = if bytes_len < COMPONENT_ID_LEN { 0xab } else { 0xcd };
+    Phase6GuestBuilder::delegate_ok(DelegationResult {
+        additional_components: vec![vec![fill; bytes_len]],
+        ..DelegationResult::default()
+    })
+    .expect("delegate guest builds")
 }
+
+/// FC-0002 canonical component-id length in bytes — mirrors
+/// [`fc_runtime_wasmtime`]'s internal `COMPONENT_ID_LEN` so the
+/// [`delegate_guest_bad_component_id`] helper can pick a distinctive
+/// fill byte based on whether it is producing the short or long
+/// variant.
+const COMPONENT_ID_LEN: usize = 32;
 
 #[test]
 fn execute_delegate_rejects_short_component_id() {

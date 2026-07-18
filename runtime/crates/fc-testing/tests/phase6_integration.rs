@@ -15,10 +15,16 @@
 //! cargo (they never participate in the library build graph) so both
 //! coexist cleanly.
 
+use std::collections::BTreeMap;
+
 use fc_context::AttributeValue;
+use fc_manifest::{
+    ComponentDecl, ComponentRole, ComponentSource, Principal,
+};
 use fc_runtime_wasmtime::{WasmtimeExecutor, WasmtimeExecutorError};
 use fc_testing::{
-    DelegationResult, GuestPrincipal, InterfaceIdSpec, Phase6GuestBuilder, RequestedGrantSpec,
+    build_signed_envelope, DelegationResult, GuestPrincipal, InterfaceIdSpec, ManifestBuilder,
+    Phase6GuestBuilder, RequestedGrantSpec, StubSigner,
 };
 
 #[test]
@@ -213,6 +219,115 @@ fn authorize_deny_guest_round_trips_explanation_through_execute_authorize() {
         }
         other => panic!("expected GuestExplanation, got {other:?}"),
     }
+}
+
+#[test]
+fn authorize_ok_uses_cookie_id_drives_through_execute_and_lands_on_grants() {
+    // Wave 13 wired the FC-0009 authorize path through
+    // `WasmtimeExecutor::execute` end-to-end but the wave-11 regression
+    // test that exercised `ctx.cookie-id()` inside the authorize retrofit
+    // lost its bespoke fixture. `Phase6GuestBuilder::authorize_ok_uses_cookie_id`
+    // rebuilds that ctx-read coverage as a shared helper: the emitted
+    // guest calls `ctx.cookie-id()`, overwrites the grant's `component-id`
+    // in place, and returns `Ok(vec![the grant])`.
+    //
+    // The end-to-end assertion is `RuntimeResult.grants[0].component ==
+    // verification.cookie_id`. The caller's canned
+    // `RequestedGrantSpec::component_id` is a "would-have-been" value
+    // the guest discards; the assertion `assert_ne!` below locks that
+    // in so a future regression that stops overwriting the field would
+    // fail the test rather than silently return the caller's stub.
+
+    // The canned "expected" value the caller passes in. Distinct from
+    // the envelope's cookie-id (a SHA-256 hash — statistically no chance
+    // of collision with all-0x42) so the assert_ne! guard below has
+    // teeth.
+    let caller_stub_component_id = [0x42u8; 32];
+    let spec = RequestedGrantSpec {
+        component_id: caller_stub_component_id,
+        interface: InterfaceIdSpec::new("wasi", "filesystem", "types", "0.2.3"),
+        resource: Some("descriptor".into()),
+        operations: vec!["read".into(), "stat".into()],
+        constraints: Vec::new(),
+        expires_at: Some(1_800_003_600),
+    };
+    let bytes = Phase6GuestBuilder::authorize_ok_uses_cookie_id(&spec)
+        .expect("build authorize_ok_uses_cookie_id");
+    let guest_id = fc_artifact::component_id(&bytes);
+
+    // Assemble a manifest carrying the authorize guest. The FC-0009
+    // aggregate execute path picks it up from `graph.authorize_order()`,
+    // dispatches it as an authorize role, and appends its
+    // `ok(list<requested-grant>)` output to `RuntimeResult.grants`.
+    let issuer = Principal::DidWeb("auth.example.com".into());
+    let signer_principal = Principal::DidWeb("signer.example.com".into());
+    let manifest = ManifestBuilder::new(issuer)
+        .issued(1_800_000_000)
+        .expires(1_800_003_600)
+        .component(ComponentDecl {
+            id: guest_id,
+            name: "authorizer".into(),
+            role: ComponentRole::Authorize,
+            source: ComponentSource::Embedded,
+            imports: Vec::new(),
+            provides: Vec::new(),
+            consumes: Vec::new(),
+            config: BTreeMap::new(),
+        })
+        .build();
+
+    let mut bag: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();
+    bag.insert(guest_id, bytes);
+    let signer = StubSigner::ed25519(signer_principal.clone());
+    let (envelope_bytes, _cookie_id) =
+        build_signed_envelope(&manifest, bag, &signer).expect("issue");
+
+    let verifier = fc_verify::Verifier::builder()
+        .trusted_signer(signer_principal)
+        .now(1_800_000_100)
+        .build()
+        .expect("verifier builds");
+    let verification = verifier.verify(&envelope_bytes).expect("verify");
+
+    // Drive the whole verification through the FC-0009 aggregate path.
+    let executor = WasmtimeExecutor::new().expect("engine");
+    let result = executor
+        .execute(&verification)
+        .expect("execute succeeds — the authorize guest returns ok(...)");
+
+    assert_eq!(
+        result.grants.len(),
+        1,
+        "the authorize guest emitted exactly one requested grant",
+    );
+    // The main assertion — the guest copied ctx.cookie-id() over the
+    // grant's `component-id` field, so the grant that lands on
+    // RuntimeResult must carry the envelope's canonical cookie id.
+    assert_eq!(
+        result.grants[0].component, verification.cookie_id,
+        "grant.component MUST equal the envelope's cookie id (the guest \
+         reads ctx.cookie-id() and writes it into the grant's component-id \
+         field before returning)",
+    );
+    // Belt-and-braces: the caller's stub value MUST have been discarded.
+    // If a future regression skips the ctx.cookie-id() copy, the fixture
+    // would return the caller's baked-in stub instead — this assert
+    // catches that regression.
+    assert_ne!(
+        result.grants[0].component, caller_stub_component_id,
+        "the caller-supplied RequestedGrantSpec.component_id ({:02x?}) \
+         must have been overwritten by ctx.cookie-id()",
+        caller_stub_component_id,
+    );
+    // And the non-component-id fields flow through unchanged.
+    assert_eq!(
+        result.grants[0].interface.canonical(),
+        "wasi:filesystem/types@0.2.3",
+    );
+    assert_eq!(result.grants[0].resource.as_deref(), Some("descriptor"));
+    assert_eq!(result.grants[0].operations, spec.operations);
+    assert!(result.grants[0].constraints.is_empty());
+    assert_eq!(result.grants[0].expires_at, spec.expires_at);
 }
 
 #[test]

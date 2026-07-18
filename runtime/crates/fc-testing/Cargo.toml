@@ -48,3 +48,10 @@ wasmparser = "0.251"
 # fc-runtime-wasmtime → fc-testing (dev-dep) and fc-testing →
 # fc-runtime-wasmtime (dev-dep) coexist cleanly.
 fc-runtime-wasmtime = { path = "../fc-runtime-wasmtime" }
+# `fc-verify` is a dev-dep for the
+# `authorize_ok_uses_cookie_id_drives_through_execute_and_lands_on_grants`
+# integration test, which builds a signed envelope through the issuer,
+# verifies it via fc-verify's `Verifier`, and drives the resulting
+# `Verification` through `WasmtimeExecutor::execute`. The library
+# surface never reaches for fc-verify.
+fc-verify = { path = "../fc-verify" }

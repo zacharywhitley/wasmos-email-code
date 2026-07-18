@@ -290,7 +290,15 @@ driver over `fc-issuer::issue` and the algorithm-specific
       "source": { "kind": "oci", "ref": "oci://registry/example:1.0" } }
   ],
   "delegation": { "parent": "…hex…", "depth": 1 },
-  "constraints": []
+  "constraints": [],
+  "delegation_constraints": [
+    {
+      "interface": "wasi:filesystem/types@0.2.3",
+      "constraints": [
+        { "key": "root", "value": { "kind": "string", "value": "/allowed" } }
+      ]
+    }
+  ]
 }
 ```
 
@@ -305,6 +313,18 @@ driver over `fc-issuer::issue` and the algorithm-specific
 - `components[].id` and `delegation.parent` are 64-hex-char strings.
 - `constraints[]` is accepted for forward compatibility. The runtime
   does not yet consume this field; a non-empty array is rejected.
+- `delegation_constraints[]` attaches per-interface FC-0009 §Narrowing
+  constraints to a **root** cookie so operators can ship pre-narrowed.
+  The shape is identical to the `delegation_constraints[]` field
+  documented under §`fc delegate` below (canonical
+  `namespace:package/interface@version` interface id plus a list of
+  typed `(key, value)` constraints, value kinds `string`, `integer`,
+  `boolean`, `bytes-hex`, `list-string`). Root cookies have no parent
+  to narrow from, so `fc issue` only enforces schema shape — a
+  malformed interface id, duplicate interface, or duplicate key within
+  an interface is `ExitCode::Framing`; a well-formed set survives the
+  canonical CBOR round-trip and is intersected downstream by a
+  subsequent `fc delegate` run per FC-0009 §Narrowing constraints.
 
 Exit codes surfaced by `fc issue`:
 

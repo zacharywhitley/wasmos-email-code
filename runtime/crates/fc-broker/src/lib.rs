@@ -212,6 +212,53 @@ impl Constraint {
     }
 }
 
+/// Convert a manifest-level [`fc_manifest::Constraint`] into a broker-
+/// level [`Constraint`] variant-for-variant.
+///
+/// The two enums have the same variant shapes (FC-0009 is the shared
+/// vocabulary) but live in different crates because the manifest crate
+/// is upstream of the broker crate in the dependency graph. This impl
+/// lets crates that already speak in `fc_manifest::Constraint` (the
+/// issuer, in particular) route through the shared
+/// [`fc_constraints`](../fc_constraints/index.html) narrowing predicates
+/// without duplicating the dispatcher.
+///
+/// The impl lives in `fc-broker` (not `fc-manifest`) because
+/// `fc-broker` already depends on `fc-manifest`; putting the impl in
+/// `fc-manifest` would require a reverse dependency and create a cycle.
+///
+/// # Examples
+///
+/// ```
+/// use fc_broker::Constraint as BrokerConstraint;
+/// use fc_manifest::Constraint as ManifestConstraint;
+///
+/// let m = ManifestConstraint::StringValue("root".into(), "/allowed".into());
+/// let b: BrokerConstraint = (&m).into();
+/// assert!(matches!(b, BrokerConstraint::StringValue(k, v) if k == "root" && v == "/allowed"));
+/// ```
+impl From<&fc_manifest::Constraint> for Constraint {
+    fn from(value: &fc_manifest::Constraint) -> Self {
+        match value {
+            fc_manifest::Constraint::StringValue(k, v) => {
+                Constraint::StringValue(k.clone(), v.clone())
+            }
+            fc_manifest::Constraint::BytesValue(k, v) => {
+                Constraint::BytesValue(k.clone(), v.clone())
+            }
+            fc_manifest::Constraint::IntegerValue(k, v) => {
+                Constraint::IntegerValue(k.clone(), *v)
+            }
+            fc_manifest::Constraint::BooleanValue(k, v) => {
+                Constraint::BooleanValue(k.clone(), *v)
+            }
+            fc_manifest::Constraint::ListStringValue(k, v) => {
+                Constraint::ListStringValue(k.clone(), v.clone())
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Provenance
 // ---------------------------------------------------------------------------
