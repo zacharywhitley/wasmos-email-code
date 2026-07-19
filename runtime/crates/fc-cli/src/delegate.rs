@@ -20,8 +20,10 @@
 //!
 //! `--manifest <path>` reads the JSON payload off disk. A bare
 //! `--manifest -` reads the payload from stdin until EOF, capped at
-//! 8 MiB so a runaway producer cannot exhaust the CLI's address
-//! space. The stdin path unlocks pipelines like
+//! 8 MiB by default so a runaway producer cannot exhaust the CLI's
+//! address space. `--manifest-cap <BYTES>` overrides that default
+//! (valid range: `0 < cap <= 1 GiB`); out-of-range values surface as
+//! [`ExitCode::Config`]. The stdin path unlocks pipelines like
 //! `jq -c '.delegate' spec.json | fc delegate --manifest -` without
 //! requiring the producer to write to a temporary file. An empty
 //! stdin (the writer closed without sending anything) surfaces as
@@ -102,7 +104,7 @@ use crate::issue::{
     JsonPrincipal,
 };
 use crate::json_constraints::{build_delegation_constraints, JsonDelegationConstraint};
-use crate::signing_common::{load_signer, read_manifest_bytes};
+use crate::signing_common::{load_signer, read_manifest_bytes, resolve_manifest_cap};
 use crate::{DelegateArgs, ExitCode};
 
 /// Run `fc delegate`. Returns the exit code.
@@ -122,6 +124,19 @@ pub fn run(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> ExitCode {
+    // 0. Resolve the effective stdin manifest cap. Same up-front
+    //    validation `fc issue` runs — an out-of-range `--manifest-cap`
+    //    fails loudly before the parent envelope is even opened so
+    //    the operator's diagnostic surface stays close to the offending
+    //    flag.
+    let manifest_cap = match resolve_manifest_cap(args.manifest_cap) {
+        Ok(cap) => cap,
+        Err(e) => {
+            let _ = writeln!(stderr, "fc delegate: {e}");
+            return ExitCode::Config;
+        }
+    };
+
     // 1. Load parent envelope bytes and extract the (cookie id,
     //    depth, expires) triple the CLI needs.
     let parent_bytes = match std::fs::read(&args.parent) {
@@ -145,7 +160,7 @@ pub fn run(
 
     // 2 + 3. Load and materialise the delegation spec.
     let (mut manifest, bag) =
-        match load_delegation_spec(&args.manifest, &parent_info) {
+        match load_delegation_spec(&args.manifest, manifest_cap, &parent_info) {
             Ok(v) => v,
             Err(IssueError::Framing(msg)) => {
                 let _ = writeln!(stderr, "fc delegate: {msg}");
@@ -285,8 +300,9 @@ fn load_parent_info(parent_bytes: &[u8]) -> Result<ParentInfo, String> {
 ///
 /// `path` accepts the same `-`-means-stdin convention every UNIX tool
 /// uses; the shared reader in [`crate::signing_common::read_manifest_bytes`]
-/// enforces the 8 MiB stdin cap and surfaces the "empty stdin" case as
-/// a Framing diagnostic so pipelines like
+/// enforces the stdin cap (`cap` — the caller-resolved
+/// `--manifest-cap` value or the 8 MiB default) and surfaces the
+/// "empty stdin" case as a Framing diagnostic so pipelines like
 /// `jq -c '.delegate' spec.json | fc delegate --manifest -` fail with
 /// a human-readable message rather than a silent zero-length JSON
 /// parse.
@@ -295,9 +311,10 @@ fn load_parent_info(parent_bytes: &[u8]) -> Result<ParentInfo, String> {
 /// ready to hand to [`fc_issuer::issue_delegate`].
 fn load_delegation_spec(
     path: &Path,
+    cap: usize,
     parent_info: &ParentInfo,
 ) -> Result<(Manifest, BTreeMap<[u8; 32], Vec<u8>>), IssueError> {
-    let bytes = read_manifest_bytes(path)
+    let bytes = read_manifest_bytes(path, cap)
         .map_err(|e| IssueError::Framing(e.to_string()))?;
     let json: JsonDelegationSpec = serde_json::from_slice(&bytes)
         .map_err(|e| IssueError::Framing(format!("parsing delegation spec JSON: {e}")))?;

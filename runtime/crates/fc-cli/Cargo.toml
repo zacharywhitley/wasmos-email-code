@@ -92,3 +92,14 @@ jsonschema = { version = "0.48", default-features = false }
 # `cddl` crate for a full rule-by-rule validation is deferred until the
 # shipped CDDL and wire format's principal-kind spellings are
 # reconciled (see the smoke test's module docstring for the drift).
+#
+# `tests/manifest_stdin_props.rs` uses `proptest` to round out the
+# wave-16 `--manifest -` example-based tests with generated-input
+# properties: any well-formed <=1 MiB JSON exits 0, any >8 MiB payload
+# exits Framing (64) or Config (65), empty stdin exits Framing, any
+# JSON with an unknown top-level field exits Framing, and binary
+# garbage exits Framing. Default features stay on so the regex-based
+# string strategies (`"[a-z]{…}"`) resolve through proptest's built-in
+# `regex-syntax` support and the property harness keeps its per-test
+# timeout / fork protection.
+proptest = "1"

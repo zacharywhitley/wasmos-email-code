@@ -11,7 +11,10 @@ Options:
           Path to the parent `.fc` envelope. Loaded via [`fc_artifact::Envelope::parse`]; a framing or manifest-decode failure surfaces as [`ExitCode::Framing`] before the JSON spec is consulted
 
       --manifest <PATH_OR_DASH>
-          Path to a JSON delegation-spec description. Schema is documented in FC-0012 §`fc delegate`. A bare `-` reads the JSON from stdin until EOF (8 MiB cap); useful for pipelines like `jq -c '.delegate' spec.json | fc delegate --manifest -`
+          Path to a JSON delegation-spec description. Schema is documented in FC-0012 §`fc delegate`. A bare `-` reads the JSON from stdin until EOF (8 MiB default cap; override with `--manifest-cap`); useful for pipelines like `jq -c '.delegate' spec.json | fc delegate --manifest -`
+
+      --manifest-cap <BYTES>
+          Override the stdin manifest cap, in bytes. Applies only when `--manifest` is `-`; ignored when `--manifest` is a filesystem path. Valid range: `0 < cap <= 1 GiB` (1_073_741_824 bytes). Out-of-range values surface as `ExitCode::Config` (65). When omitted, the default cap of 8 MiB applies. See FC-0020 §The 8 MiB payload cap for the rationale
 
       --algorithm <ALG>
           COSE algorithm to sign with. Case-insensitive. See [`SignerAlgorithm`] for the accepted values and the encoding each one expects for `--signer`

@@ -912,8 +912,9 @@ fn delegate_stdin_dash_reads_from_pipe() {
 }
 
 /// Negative: piping more than the 8 MiB cap surfaces as Framing (64)
-/// with a diagnostic that names the cap byte count. Locks the same
-/// UX contract as the `fc issue` counterpart.
+/// with a diagnostic that names the cap AND the observed byte count
+/// (`seen`). Locks the same UX contract as the `fc issue` counterpart
+/// per FC-0020 §The `ManifestReadError` enum.
 #[test]
 fn delegate_stdin_too_large_returns_framing() {
     let dir = tempdir("fc-cli-delegate-stdin-too-large");
@@ -956,6 +957,18 @@ fn delegate_stdin_too_large_returns_framing() {
     assert!(
         stderr.contains(&format!("{cap}")),
         "expected explicit cap byte count in stderr, got:\n{stderr}",
+    );
+    // FC-0020 v0.2 pins the `seen` field on the diagnostic: with a
+    // Read::take(cap + 1) sentinel the observed byte count lands at
+    // cap + 1, so the diagnostic must spell out that specific value.
+    let seen = cap + 1;
+    assert!(
+        stderr.contains(&format!("{seen}")),
+        "expected seen byte-count ({seen}) in stderr, got:\n{stderr}",
+    );
+    assert!(
+        stderr.contains("seen"),
+        "expected `seen` label in stderr, got:\n{stderr}",
     );
     assert!(!output.exists(), "delegate must not be written on failure");
 
@@ -1002,6 +1015,179 @@ fn delegate_stdin_empty_returns_framing() {
         "expected `empty` diagnostic on stderr, got:\n{stderr}",
     );
     assert!(!output.exists(), "delegate must not be written on empty stdin");
+
+    let _ = std::fs::remove_file(&parent_path);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+// ─── `--manifest-cap` overrides the 8 MiB default ────────────────────
+//
+// FC-0020 v0.2 §The 8 MiB payload cap documents the flag: a positive
+// integer number of bytes, valid range (0, 1 GiB], out-of-range values
+// project onto `ExitCode::Config` (65). Mirror of the `fc issue`
+// trio — kept in step so an operator learning one subcommand's
+// override behaviour learns both.
+
+/// Positive: a `--manifest-cap 16777216` (16 MiB) lets `fc delegate`
+/// accept a 12 MiB stdin payload that would otherwise trip the 8 MiB
+/// default. The delegate envelope is written successfully.
+#[test]
+fn delegate_stdin_manifest_cap_override_accepts_larger_payload() {
+    let dir = tempdir("fc-cli-delegate-manifest-cap-override");
+    let parent_path = dir.join("parent.fc");
+    let output = dir.join("delegate.fc");
+
+    let parent_signer =
+        Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
+    let parent_bytes = build_parent_envelope(&parent_signer, None);
+    std::fs::write(&parent_path, &parent_bytes).unwrap();
+
+    // 12 MiB of padding on a delegation spec. Same shape as the
+    // `fc issue` override test but with the extra `depth: 1` field
+    // FC-0019 §Delegation schema requires.
+    let padding_len = 12 * 1024 * 1024;
+    let mut payload = String::with_capacity(padding_len + 256);
+    payload.push_str(
+        r#"{ "issuer": { "kind": "did-web", "value": "delegate.example.com" },
+             "issued": 0,
+             "attributes": [
+               { "key": "fc.padding",
+                 "value": { "kind": "string", "value": ""#,
+    );
+    payload.push_str(&"a".repeat(padding_len));
+    payload.push_str(
+        r#"" } }
+             ],
+             "components": [],
+             "depth": 1 }"#,
+    );
+    let default_cap = 8 * 1024 * 1024;
+    assert!(
+        payload.len() > default_cap,
+        "test payload must exceed the default cap to be meaningful",
+    );
+
+    let seed_hex = hex::encode(DELEGATE_SEED);
+    let assert = Command::cargo_bin("fc")
+        .unwrap()
+        .arg("delegate")
+        .arg("--parent")
+        .arg(&parent_path)
+        .arg("--manifest")
+        .arg("-")
+        .arg("--manifest-cap")
+        .arg("16777216") // 16 MiB
+        .arg("--signer")
+        .arg(&seed_hex)
+        .arg("--output")
+        .arg(&output)
+        .write_stdin(payload)
+        .assert()
+        .code(0);
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    assert!(
+        stdout.contains("wrote"),
+        "expected envelope-size line on stdout, got:\n{stdout}",
+    );
+    assert!(output.exists(), "delegate must be written when payload fits");
+
+    let _ = std::fs::remove_file(&output);
+    let _ = std::fs::remove_file(&parent_path);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+/// Negative: `--manifest-cap 0` is a floor violation and surfaces as
+/// `ExitCode::Config` (65). The range check runs before the parent
+/// envelope is even opened.
+#[test]
+fn delegate_stdin_manifest_cap_zero_returns_config() {
+    let dir = tempdir("fc-cli-delegate-manifest-cap-zero");
+    let parent_path = dir.join("parent.fc");
+    let output = dir.join("delegate.fc");
+
+    let parent_signer =
+        Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
+    let parent_bytes = build_parent_envelope(&parent_signer, None);
+    std::fs::write(&parent_path, &parent_bytes).unwrap();
+
+    let seed_hex = hex::encode(DELEGATE_SEED);
+    let assert = Command::cargo_bin("fc")
+        .unwrap()
+        .arg("delegate")
+        .arg("--parent")
+        .arg(&parent_path)
+        .arg("--manifest")
+        .arg("-")
+        .arg("--manifest-cap")
+        .arg("0")
+        .arg("--signer")
+        .arg(&seed_hex)
+        .arg("--output")
+        .arg(&output)
+        .write_stdin("{}")
+        .assert()
+        .code(65);
+    let stderr = String::from_utf8(assert.get_output().stderr.clone()).unwrap();
+    assert!(
+        stderr.contains("--manifest-cap"),
+        "expected --manifest-cap in diagnostic, got:\n{stderr}",
+    );
+    assert!(
+        stderr.contains("greater than 0"),
+        "expected floor-violation diagnostic, got:\n{stderr}",
+    );
+    assert!(!output.exists(), "delegate must not be written on Config failure");
+
+    let _ = std::fs::remove_file(&parent_path);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+/// Negative: `--manifest-cap 1073741825` (1 GiB + 1) is over the
+/// FC-0020 sanity ceiling and surfaces as `ExitCode::Config` (65).
+#[test]
+fn delegate_stdin_manifest_cap_too_large_returns_config() {
+    let dir = tempdir("fc-cli-delegate-manifest-cap-too-large");
+    let parent_path = dir.join("parent.fc");
+    let output = dir.join("delegate.fc");
+
+    let parent_signer =
+        Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
+    let parent_bytes = build_parent_envelope(&parent_signer, None);
+    std::fs::write(&parent_path, &parent_bytes).unwrap();
+
+    let seed_hex = hex::encode(DELEGATE_SEED);
+    let over = 1024_usize * 1024 * 1024 + 1; // 1 GiB + 1.
+    let assert = Command::cargo_bin("fc")
+        .unwrap()
+        .arg("delegate")
+        .arg("--parent")
+        .arg(&parent_path)
+        .arg("--manifest")
+        .arg("-")
+        .arg("--manifest-cap")
+        .arg(&over.to_string())
+        .arg("--signer")
+        .arg(&seed_hex)
+        .arg("--output")
+        .arg(&output)
+        .write_stdin("{}")
+        .assert()
+        .code(65);
+    let stderr = String::from_utf8(assert.get_output().stderr.clone()).unwrap();
+    assert!(
+        stderr.contains("--manifest-cap"),
+        "expected --manifest-cap in diagnostic, got:\n{stderr}",
+    );
+    assert!(
+        stderr.contains(&over.to_string()),
+        "expected offending value in diagnostic, got:\n{stderr}",
+    );
+    let ceiling = 1024_usize * 1024 * 1024;
+    assert!(
+        stderr.contains(&ceiling.to_string()),
+        "expected ceiling ({ceiling}) in diagnostic, got:\n{stderr}",
+    );
+    assert!(!output.exists(), "delegate must not be written on Config failure");
 
     let _ = std::fs::remove_file(&parent_path);
     let _ = std::fs::remove_dir(&dir);

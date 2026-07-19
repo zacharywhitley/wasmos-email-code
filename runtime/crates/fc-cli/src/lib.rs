@@ -250,10 +250,20 @@ pub struct VerifyArgs {
 pub struct IssueArgs {
     /// Path to a JSON manifest description. Schema is documented in
     /// FC-0012 §`fc issue`. A bare `-` reads the JSON from stdin
-    /// until EOF (8 MiB cap); useful for pipelines like
+    /// until EOF (8 MiB default cap; override with `--manifest-cap`);
+    /// useful for pipelines like
     /// `terraform show -json … | fc issue --manifest -`.
     #[arg(long, value_name = "PATH_OR_DASH")]
     pub manifest: PathBuf,
+    /// Override the stdin manifest cap, in bytes. Applies only when
+    /// `--manifest` is `-`; ignored when `--manifest` is a filesystem
+    /// path (the OS's own file-size limits already gate that branch).
+    /// Valid range: `0 < cap <= 1 GiB` (1_073_741_824 bytes). Out-of-
+    /// range values surface as `ExitCode::Config` (65). When omitted,
+    /// the default cap of 8 MiB applies. See FC-0020 §The 8 MiB
+    /// payload cap for the rationale.
+    #[arg(long = "manifest-cap", value_name = "BYTES")]
+    pub manifest_cap: Option<usize>,
     /// COSE algorithm to sign with. Case-insensitive. See
     /// [`SignerAlgorithm`] for the accepted values and the encoding
     /// each one expects for `--signer`.
@@ -305,10 +315,19 @@ pub struct DelegateArgs {
     pub parent: std::path::PathBuf,
     /// Path to a JSON delegation-spec description. Schema is documented
     /// in FC-0012 §`fc delegate`. A bare `-` reads the JSON from stdin
-    /// until EOF (8 MiB cap); useful for pipelines like
+    /// until EOF (8 MiB default cap; override with `--manifest-cap`);
+    /// useful for pipelines like
     /// `jq -c '.delegate' spec.json | fc delegate --manifest -`.
     #[arg(long, value_name = "PATH_OR_DASH")]
     pub manifest: PathBuf,
+    /// Override the stdin manifest cap, in bytes. Applies only when
+    /// `--manifest` is `-`; ignored when `--manifest` is a filesystem
+    /// path. Valid range: `0 < cap <= 1 GiB` (1_073_741_824 bytes).
+    /// Out-of-range values surface as `ExitCode::Config` (65). When
+    /// omitted, the default cap of 8 MiB applies. See FC-0020 §The 8
+    /// MiB payload cap for the rationale.
+    #[arg(long = "manifest-cap", value_name = "BYTES")]
+    pub manifest_cap: Option<usize>,
     /// COSE algorithm to sign with. Case-insensitive. See
     /// [`SignerAlgorithm`] for the accepted values and the encoding
     /// each one expects for `--signer`.

@@ -1,9 +1,22 @@
 # FC-0020 — CLI Stream Ergonomics for `fc issue` and `fc delegate`
 
 - **Status:** Draft
-- **Version:** 0.1
+- **Version:** 0.2
 - **Depends on:** FC-0012 (Reference Runtime), FC-0019 (CLI JSON Schemas)
 - **Enables:** —
+
+## Change Log
+
+- **0.2** — Close two of v0.1's open questions:
+  - Add `--manifest-cap <BYTES>` on `fc issue` and `fc delegate` to
+    override the 8 MiB default stdin cap. Valid range `(0, 1 GiB]`;
+    out-of-range values project onto `ExitCode::Config` (`65`). See
+    § The 8 MiB payload cap.
+  - Add `seen: usize` to `ManifestReadError::TooLarge` so the cap
+    diagnostic names both the effective limit and the byte count the
+    reader observed before bailing. See § The `ManifestReadError`
+    enum.
+- **0.1** — Initial draft.
 
 ## Abstract
 
@@ -17,10 +30,13 @@ subcommands (`fc issue`, `fc delegate`):
   reaches for eventually; codifying it here means a third-party
   producer can rely on it not being renamed to `--stdin` or
   `--manifest-stdin` in a later `fc-cli` point release.
-- **The 8 MiB stdin payload cap.** The stdin path buffers the whole
-  payload in memory before handing it to the JSON parser and refuses
-  a payload larger than `8 * 1024 * 1024` bytes. The cap keeps a
-  runaway producer from OOM-ing the CLI while still accommodating
+- **The 8 MiB stdin payload cap (with a `--manifest-cap` override).**
+  The stdin path buffers the whole payload in memory before handing
+  it to the JSON parser and refuses a payload larger than the
+  effective cap. The default cap is `8 * 1024 * 1024` bytes; both
+  producer subcommands accept a `--manifest-cap <BYTES>` flag that
+  overrides the default within the range `(0, 1 GiB]`. The cap keeps
+  a runaway producer from OOM-ing the CLI while still accommodating
   every realistic manifest the reference runtime has fixtures for.
 
 A single `ManifestReadError` enum captures the failure modes of the
@@ -140,7 +156,8 @@ that there is no need for incremental parsing, but a memory-resident
 buffer needs an upper bound so a stuck producer cannot consume an
 unbounded amount of the CLI's address space.
 
-The cap is **8 MiB (`8 * 1024 * 1024` bytes)**. Rationale:
+The **default** cap is **8 MiB (`8 * 1024 * 1024` bytes)**, overridable
+per invocation via the `--manifest-cap <BYTES>` flag. Rationale:
 
 - **Manifests are small.** Every FC-0019 field is either a short
   string, a tagged JSON scalar, an interface-id string, or a
@@ -155,36 +172,60 @@ The cap is **8 MiB (`8 * 1024 * 1024` bytes)**. Rationale:
   pipeline; the operator learns why the pipeline was refused
   without spelunking through the source.
 - **A tighter cap is compliant; a laxer one is not automatic.** A
-  conforming runtime SHALL cap the stdin payload at 8 MiB or higher.
-  A stricter cap MAY be enforced (a resource-constrained embedded
-  build might sensibly refuse anything over 1 MiB) but MUST be
-  documented in the runtime's own help text so operators are not
-  surprised.
+  conforming runtime SHALL default the stdin payload cap to 8 MiB
+  or higher. A stricter default MAY be enforced (a resource-
+  constrained embedded build might sensibly refuse anything over 1
+  MiB) but MUST be documented in the runtime's own help text so
+  operators are not surprised.
 
 ### Behaviour when the cap is exceeded
 
-When more than 8 MiB is read from stdin the CLI surfaces
-`ManifestReadError::TooLarge { cap: 8 * 1024 * 1024 }` (see § The
+When more than the effective cap is read from stdin the CLI surfaces
+`ManifestReadError::TooLarge { limit, seen }` (see § The
 `ManifestReadError` enum) which projects onto `ExitCode::Framing`
-(`64`). The diagnostic names the cap by number so an operator
-learns the limit without having to read the source. The observed
-byte count is **not** carried on the enum today: the reader stops
-buffering as soon as the cap is exceeded, and the diagnostic
-deliberately reports the limit rather than an estimate of the total
-payload. A future amendment MAY extend the variant to carry a
-`seen: usize` estimate; that extension is deferred (see § Open
-questions).
+(`64`). The diagnostic names both the effective cap (`limit`) and the
+byte count the reader observed before bailing (`seen`) so an operator
+learns both the limit and how far past it their producer got from a
+single glance at stderr.
+
+`seen` is a **lower bound** on the producer's actual payload size,
+not an exact count. The reference reader uses a `Read::take(limit +
+1)` sentinel and stops as soon as the extra byte materialises, so
+`seen == limit + 1` on the typical stdin path; an implementation that
+consumes a larger chunk before noticing the take-limit MAY report a
+higher `seen`. A conforming runtime SHALL emit a `seen` value that
+is at least `limit + 1` and at most the total number of bytes the
+reader actually buffered.
 
 ### Runtime-configurable cap
 
-The cap is a `pub(crate) const` in the reference implementation
-today; there is no CLI flag or environment variable exposing it. A
-future revision of FC-0020 MAY introduce a runtime knob (a
-`FC_STDIN_CAP` environment variable, a `--manifest-cap` flag) but
-FC-0020 v0.1 pins the cap at 8 MiB and defers configurability to a
-later wave. Producers SHOULD assume they have 8 MiB to work with,
-and a conforming runtime SHALL NOT expose a cap below 8 MiB without
-loud documentation in `--help`.
+Both producer subcommands accept a `--manifest-cap <BYTES>` flag that
+overrides the default cap for the duration of a single invocation.
+
+- The flag accepts a plain integer number of bytes (no `K` / `Ki`
+  suffix; the reference clap parse is `usize`).
+- The flag applies **only** when `--manifest` is the `-` sentinel.
+  When `--manifest` names a filesystem path the flag is ignored (the
+  operating system already caps the file read and the downstream
+  JSON parser gates the payload).
+- Valid range is the half-open interval `(0, 1 GiB]`. `0` and any
+  value above `1 * 1024 * 1024 * 1024` bytes are rejected as
+  `ExitCode::Config` (`65`) with a diagnostic that names both the
+  offending value and the accepted range. The range check runs
+  up-front — before any manifest read — so an out-of-range flag
+  surfaces even when the invocation happens to use a filesystem
+  path, keeping the diagnostic close to the flag rather than
+  deferring it to a later `-` invocation.
+- A conforming runtime SHALL implement a `--manifest-cap` flag with
+  the same semantics. Runtimes MAY additionally accept an
+  environment-variable form (e.g. `FC_STDIN_CAP`) but MUST document
+  it in `--help`; the reference CLI ships only the flag.
+- A conforming runtime SHALL NOT expose a cap below the 8 MiB
+  default without loud documentation in `--help`. The ceiling
+  (`1 GiB`) is a sanity guardrail against typos rather than a policy
+  control; runtimes needing genuine memory-limit isolation SHOULD
+  wrap the CLI in a container with a memory cgroup, not tighten this
+  ceiling.
 
 ## The `ManifestReadError` enum
 
@@ -197,7 +238,7 @@ right diagnostic in with a single `writeln!`.
 enum ManifestReadError {
     Io          { path: String, source: io::Error },
     Stdin       (String),
-    TooLarge    { cap: usize },
+    TooLarge    { limit: usize, seen: usize },
     EmptyStdin,
 }
 ```
@@ -215,11 +256,17 @@ Semantic categories:
   surfaces as EOF, not as an error, but a broken pipe on the reader
   half of a `dup2()`d fd can still arrive here. Corresponds to the
   "StdinIo" category.
-- **`TooLarge { cap }` — payload cap exceeded.** More than `cap`
-  bytes were read from stdin. The variant carries the cap (`8 *
-  1024 * 1024` in the reference CLI) so the diagnostic can name
-  the limit. A `seen` estimate is deferred to a future amendment
-  (see § Open questions). Corresponds to the "OverCap" category.
+- **`TooLarge { limit, seen }` — payload cap exceeded.** More than
+  `limit` bytes were read from stdin. The variant carries both the
+  effective cap (`limit` — the default `8 * 1024 * 1024`, or the
+  operator-supplied `--manifest-cap` override) and a `seen`
+  byte-count estimate — the number of bytes the reader buffered
+  before bailing. `seen` is a lower bound on the producer's actual
+  payload size: the reference reader uses a `Read::take(limit + 1)`
+  sentinel and stops as soon as the extra byte materialises, so
+  `seen == limit + 1` on the typical stdin path; a reader that
+  consumed a larger chunk before noticing the take-limit MAY report
+  a higher value. Corresponds to the "OverCap" category.
 - **`EmptyStdin` — stdin closed without producing any bytes.** The
   writer end of the pipe closed without sending anything (a broken
   producer, a `: | fc issue --manifest -` typo). Zero-byte JSON is
@@ -252,18 +299,22 @@ observable behaviour.
 Signature (reference implementation):
 
 ```text
-fn read_manifest_bytes(source: &Path) -> Result<Vec<u8>, ManifestReadError>
+fn read_manifest_bytes(source: &Path, cap: usize) -> Result<Vec<u8>, ManifestReadError>
 ```
 
 Semantics:
 
 1. **Stdin selection.** If `source == Path::new("-")`, the function
    reads from stdin until EOF and returns the buffered bytes,
-   subject to the 8 MiB cap defined in § The 8 MiB payload cap.
+   subject to the `cap` argument. The caller resolves `cap` from
+   the `--manifest-cap` flag (or the default 8 MiB) per § The 8 MiB
+   payload cap.
 2. **Filesystem read.** Otherwise, the function reads the file at
    `source` and returns the file bytes verbatim. Read failures
    surface as `ManifestReadError::Io { path, source }` with `path`
-   set to the display form of the operator-supplied argument.
+   set to the display form of the operator-supplied argument. The
+   `cap` argument is ignored on this branch (the OS's own file-size
+   limits and the downstream JSON parser gate the payload).
 3. **Byte-only return.** The function returns the raw bytes; JSON
    parsing is the caller's concern. This keeps `read_manifest_bytes`
    free of FC-0019 schema coupling and lets the same reader serve
@@ -276,12 +327,14 @@ Semantics:
    parse error that does not mention stdin; the enum variant
    preserves the "the pipe was empty" signal so the caller's
    diagnostic can point at the producer half.
-5. **Cap projection.** A stdin payload that exceeds the 8 MiB cap
-   surfaces as `ManifestReadError::TooLarge { cap: 8 * 1024 * 1024
-   }`. The reader MAY implement the cap check with a
-   `Read::take(cap + 1)` sentinel (as the reference CLI does), or
-   with an incremental `read_to_end` that bails on the first byte
-   past the cap; the observable behaviour is identical.
+5. **Cap projection.** A stdin payload that exceeds the effective
+   cap surfaces as `ManifestReadError::TooLarge { limit: cap, seen }`
+   with `seen` being a lower bound on the observed byte count. The
+   reader MAY implement the cap check with a `Read::take(cap + 1)`
+   sentinel (as the reference CLI does), or with an incremental
+   `read_to_end` that bails on the first byte past the cap; the
+   observable behaviour is identical modulo the exact `seen` value
+   (which the reader chooses per its buffering strategy).
 
 Third-party runtimes replacing `fc-cli` SHALL provide a
 semantically equivalent read step. Concretely a conforming
@@ -346,9 +399,16 @@ A conforming runtime SHALL implement the following:
   `fc delegate`. SHALL NOT treat `stdin`, `/dev/stdin`, or the
   empty string as synonyms unless documented as extensions in
   `--help`.
-- **8 MiB cap.** SHALL cap the stdin path at 8 MiB or higher. A
-  stricter cap MAY be enforced but MUST be documented in the
-  runtime's own help text so operators are not surprised.
+- **8 MiB default cap.** SHALL default the stdin path cap to 8 MiB
+  or higher. A stricter default MAY be enforced but MUST be
+  documented in the runtime's own help text so operators are not
+  surprised.
+- **`--manifest-cap` override.** SHALL accept a `--manifest-cap
+  <BYTES>` flag on `fc issue` and `fc delegate` that overrides the
+  default cap within the range `(0, 1 GiB]`. Out-of-range values
+  SHALL surface as `ExitCode::Config` (`65`) with a diagnostic that
+  names both the offending value and the accepted range. The flag
+  SHALL be ignored on filesystem-sourced manifests.
 - **Failure projection.** SHALL project every failure of the read
   step onto `ExitCode::Framing` (`64`) with a distinct diagnostic
   for each of the four semantic categories (filesystem I/O, stdin
@@ -408,20 +468,6 @@ full.
 
 ## Open questions
 
-- **Runtime-configurable cap.** The 8 MiB cap is a `pub(crate)`
-  constant today. A future wave could expose it as a CLI flag
-  (`--manifest-cap`) or an environment variable (`FC_STDIN_CAP`).
-  Deferred: the current cap has not yet had a legitimate
-  overflow in practice, and adding a knob before there is a
-  demonstrated need is speculative. If exposed, the knob's floor
-  MUST remain 8 MiB per the conformance clause above.
-- **`seen: usize` on `TooLarge`.** The current variant carries only
-  the cap; a future revision could add a `seen: usize` estimate of
-  the observed bytes (necessarily a lower bound, since the reader
-  stops buffering past the cap). Deferred because the "how far past
-  the cap did we get?" number is more useful as a hint than as a
-  contract, and pinning it here would force every conforming
-  runtime to compute it identically.
 - **Structured stdin format.** Some operators would prefer to pipe a
   self-describing envelope (e.g. `{ "manifest": …, "signer_ref":
   … }`) rather than a bare JSON manifest. Deferred: it would couple

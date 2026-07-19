@@ -69,11 +69,17 @@ tightening without a producer update — trips the smoke test at
 
 The smoke test currently takes the lighter "ciborium structural
 check" path described in the wave-17 task brief; upgrading to a full
-`cddl`-crate validation pass is a follow-on item once the CDDL and
-the wire form agree on the principal case spelling (`did-web` vs
-`did:web`, tracked as a follow-on). If you edit the CDDL rules that
-govern the envelope, the signed manifest, the component bag, or a
-required manifest field, refresh the fixture:
+`cddl`-crate validation pass is a follow-on item. The prior
+open reconciliation between the CDDL and the on-wire producer over
+the principal case spelling (`did-web` vs `did:web`) is now closed:
+the wire form emitted by `fc-manifest` uses the W3C DID Method
+colon convention (`did:web`, `did:key`) and the CDDL rule
+`principal-kind` mirrors it exactly. FC-0006 §Signer identification
+is the normative source for the four principal spellings, and
+FC-0014 §Variant carries the documented deviation from the
+"WIT case names verbatim" mapping rule. If you edit the CDDL
+rules that govern the envelope, the signed manifest, the component
+bag, or a required manifest field, refresh the fixture:
 
 - The JSON manifest lives in the test source as an inline string; add
   or remove fields there to exercise the new rule.
@@ -98,8 +104,9 @@ Reading order for the file:
 4. **Manifest** — top-level record with every FC-0003 field.
 5. **Manifest primitives** — `schema-version`, `posix-time`, `nonce`,
    `cookie-id`, `component-id`.
-6. **`principal`** — variant with four cases (`did-web`, `did-key`,
-   `spiffe`, `opaque`).
+6. **`principal`** — variant with four cases (`did:web`, `did:key`,
+   `spiffe`, `opaque`); DID methods use the W3C colon convention on
+   the wire per FC-0006 §Signer identification and FC-0014 §Variant.
 7. **Components** — `component-decl`, `component-role`,
    `component-source`.
 8. **Execution graph** — `execution-graph`, `graph-edge`,
@@ -196,7 +203,7 @@ manifest that validates against the `manifest` rule in this CDDL:
 
 ```text
 a4 66 69 73 73 75 65 64 1a 6a a8 8a 80 66 69 73 73 75 65 72 a2 64
-74 79 70 65 67 64 69 64 2d 77 65 62 65 76 61 6c 75 65 70 61 75 74
+74 79 70 65 67 64 69 64 3a 77 65 62 65 76 61 6c 75 65 70 61 75 74
 68 2e 65 78 61 6d 70 6c 65 2e 63 6f 6d 67 76 65 72 73 69 6f 6e 01
 6a 63 6f 6d 70 6f 6e 65 6e 74 73 81 a4 62 69 64 58 20 01 02 03 04
 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10 11 12 13 14 15 16 17 18 19 1a
@@ -210,7 +217,7 @@ Decoded (CBOR diagnostic notation):
 ```text
 {
     "issued":     1789430400,
-    "issuer":     { "type": "did-web", "value": "auth.example.com" },
+    "issuer":     { "type": "did:web", "value": "auth.example.com" },
     "version":    1,
     "components": [
         {
@@ -246,7 +253,7 @@ def canonicalize(v):
 
 manifest = {
     "version":  1,
-    "issuer":   {"type": "did-web", "value": "auth.example.com"},
+    "issuer":   {"type": "did:web", "value": "auth.example.com"},
     "issued":   1789430400,
     "components": [{
         "id":     bytes.fromhex("01" + "".join(f"{b:02x}" for b in range(2, 33))),

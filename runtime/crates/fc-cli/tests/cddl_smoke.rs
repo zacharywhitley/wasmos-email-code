@@ -79,15 +79,9 @@ use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
 use ciborium::Value;
-use fc_artifact::{Envelope, HEADER_LEN, MAGIC, ENVELOPE_VERSION_1};
+use fc_artifact::{Envelope, COSE_SIGN_TAG, ENVELOPE_VERSION_1, HEADER_LEN, MAGIC};
 use fc_signature::SignatureTable;
 use sha2::{Digest, Sha256};
-
-/// The CBOR tag reserved for `COSE_Sign_Tagged` per RFC 9052. Pinned
-/// separately here (rather than reused from `fc_artifact`) because the
-/// constant is `pub(crate)` in that crate — we assert on the same
-/// number the CDDL rule `signed-manifest = #6.98(cose-sign)` names.
-const COSE_SIGN_TAGGED_TAG: u64 = 98;
 
 /// Length of a component identity, in bytes (SHA-256 digest). Pinned
 /// here to mirror the CDDL `component-id = bstr .size 32` rule.
@@ -257,8 +251,8 @@ fn issued_envelope_conforms_to_fortunecookie_wire_cddl() {
         ),
     };
     assert_eq!(
-        tag, COSE_SIGN_TAGGED_TAG,
-        "signed-manifest tag: expected {COSE_SIGN_TAGGED_TAG} (CBOR tag 98, COSE_Sign_Tagged)",
+        tag, COSE_SIGN_TAG,
+        "signed-manifest tag: expected {COSE_SIGN_TAG} (CBOR tag 98, COSE_Sign_Tagged)",
     );
     let cose_arr = match cose_sign {
         Value::Array(a) => a,

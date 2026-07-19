@@ -42,8 +42,10 @@
 //!
 //! `--manifest <path>` reads the JSON payload off disk. A bare
 //! `--manifest -` reads the payload from stdin until EOF, capped at
-//! 8 MiB so a runaway producer cannot exhaust the CLI's address space.
-//! The stdin path unlocks pipelines like
+//! 8 MiB by default so a runaway producer cannot exhaust the CLI's
+//! address space. `--manifest-cap <BYTES>` overrides that default
+//! (valid range: `0 < cap <= 1 GiB`); out-of-range values surface as
+//! [`ExitCode::Config`]. The stdin path unlocks pipelines like
 //! `terraform show -json … | fc issue --manifest -` without requiring
 //! the producer to write to a temporary file. An empty stdin (the
 //! writer closed without sending anything) surfaces as
@@ -131,7 +133,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::json_constraints::{build_delegation_constraints, JsonDelegationConstraint};
-use crate::signing_common::{load_signer, read_manifest_bytes};
+use crate::signing_common::{load_signer, read_manifest_bytes, resolve_manifest_cap};
 use crate::{ExitCode, IssueArgs};
 
 /// Run `fc issue`. Returns the exit code.
@@ -150,8 +152,22 @@ pub fn run(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> ExitCode {
+    // 0. Resolve the effective stdin manifest cap. The check runs
+    //    before any manifest read so an out-of-range `--manifest-cap`
+    //    fails loudly even when `--manifest` is a filesystem path (the
+    //    flag is ignored on that branch, but the range check surfaces
+    //    a typo up-front rather than deferring it to the next `-`
+    //    invocation).
+    let manifest_cap = match resolve_manifest_cap(args.manifest_cap) {
+        Ok(cap) => cap,
+        Err(e) => {
+            let _ = writeln!(stderr, "fc issue: {e}");
+            return ExitCode::Config;
+        }
+    };
+
     // 1 + 2. Load and parse the JSON manifest into an in-memory Manifest.
-    let (mut manifest, bag) = match load_manifest(&args.manifest) {
+    let (mut manifest, bag) = match load_manifest(&args.manifest, manifest_cap) {
         Ok(v) => v,
         Err(IssueError::Framing(msg)) => {
             let _ = writeln!(stderr, "fc issue: {msg}");
@@ -218,8 +234,9 @@ pub fn run(
 ///
 /// `path` accepts the same `-`-means-stdin convention every UNIX tool
 /// uses; the shared reader in [`crate::signing_common::read_manifest_bytes`]
-/// enforces the 8 MiB stdin cap and surfaces the "empty stdin" case as
-/// a Framing diagnostic so pipelines like
+/// enforces the stdin cap (`cap` — the caller-resolved
+/// `--manifest-cap` value or the 8 MiB default) and surfaces the
+/// "empty stdin" case as a Framing diagnostic so pipelines like
 /// `terraform show -json … | fc issue --manifest -` fail with a
 /// human-readable message rather than a silent zero-length JSON parse.
 ///
@@ -228,8 +245,9 @@ pub fn run(
 /// as [`IssueError::Framing`] with a diagnostic naming the field.
 fn load_manifest(
     path: &Path,
+    cap: usize,
 ) -> Result<(Manifest, BTreeMap<[u8; 32], Vec<u8>>), IssueError> {
-    let bytes = read_manifest_bytes(path)
+    let bytes = read_manifest_bytes(path, cap)
         .map_err(|e| IssueError::Framing(e.to_string()))?;
     let json: JsonManifest = serde_json::from_slice(&bytes)
         .map_err(|e| IssueError::Framing(format!("parsing manifest JSON: {e}")))?;

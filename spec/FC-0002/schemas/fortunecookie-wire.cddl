@@ -154,7 +154,7 @@ cose-algorithm = -8    ; EdDSA (Ed25519), recommended default
 cose-x5chain = bstr / [+ bstr]
 
 ; FC-0006 §Signer identification. The signer principal shape reuses the
-; FC-0003 `principal` variant vocabulary (`did-web`, `did-key`, `spiffe`,
+; FC-0003 `principal` variant vocabulary (`did:web`, `did:key`, `spiffe`,
 ; `opaque`); the `type` and `value` fields follow FC-0014 §variant. The
 ; signer principal is *not* authoritative on its own — the runtime's
 ; trust configuration decides whether it is trusted.
@@ -222,21 +222,26 @@ cookie-id     = bstr .size 32
 component-id  = bstr .size 32
 
 ; ────────────────────────────────────────────────────────────────────────────
-; Principal (FC-0003 §Principals).
+; Principal (FC-0006 §Signer identification — normative source for the
+; wire spelling; FC-0003 §Principals for the manifest-side vocabulary).
 ;
 ; A CBOR map `{"type": <case-name>, "value": <payload>}` per FC-0014
-; §variant. Case names are the verbatim WIT identifiers: "did-web",
-; "did-key", "spiffe", "opaque" (kebab-case retained; no `:` in the
-; kebab form). The same shape is reused as `fc-signer-principal` in
-; the COSE protected header per FC-0006 §Signer identification.
+; §variant. The DID case names use the W3C DID Method colon convention
+; ("did:web", "did:key") rather than the WIT kebab spelling ("did-web",
+; "did-key"); this is a documented deviation from the general FC-0014
+; §variant rule that WIT case names map verbatim to the wire "type"
+; field. See FC-0014 §variant note and FC-0006 §Signer identification.
+; The reference producer `fc-manifest` emits these exact spellings; the
+; same shape is reused as `fc-signer-principal` in the COSE protected
+; header per FC-0006 §Signer identification.
 ; ────────────────────────────────────────────────────────────────────────────
 
 principal = { "type": principal-kind, "value": tstr }
 
-principal-kind = "did-web"     ; FC-0003 §Principals: did:web identifier
-               / "did-key"     ; FC-0003 §Principals: did:key identifier
-               / "spiffe"      ; FC-0003 §Principals: SPIFFE ID
-               / "opaque"      ; FC-0003 §Principals: runtime-specific fallback
+principal-kind = "did:web"     ; FC-0006 §Signer identification: did:web
+               / "did:key"     ; FC-0006 §Signer identification: did:key
+               / "spiffe"      ; FC-0006 §Signer identification: SPIFFE ID
+               / "opaque"      ; FC-0006 §Signer identification: fallback
 
 ; ────────────────────────────────────────────────────────────────────────────
 ; Component declarations (FC-0003 §components, §component-source, FC-0004

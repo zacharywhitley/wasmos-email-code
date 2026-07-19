@@ -265,6 +265,21 @@ SHALL be one of the principal shapes defined in FC-0003:
 - `spiffe` — SPIFFE workload identity.
 - `opaque` — runtime-specific fallback (discouraged).
 
+### Wire spelling of DID method case names
+
+The case-name text carried on the CBOR variant `type` field uses the
+colon convention verbatim: `did:web`, `did:key`, `spiffe`, `opaque`.
+This is the exact string the reference producer `fc-manifest` emits
+on the wire, and the CDDL at `spec/FC-0002/schemas/fortunecookie-wire.cddl`
+mirrors it in the `principal-kind` rule. The colon spelling is a
+documented deviation from the FC-0014 §Variant rule that WIT case
+names map verbatim into the CBOR "type" field: the wire preserves the
+W3C DID Method natural form (`did:web`, `did:key`) rather than the WIT
+kebab spelling (`did-web`, `did-key`). Producers, verifiers, and
+third-party CBOR tooling MUST accept and emit the colon form; the
+kebab form is not on the wire. See FC-0014 §Variant for the general
+mapping rule and its DID-method exception.
+
 The signer principal is **not** authoritative on its own — the runtime's
 trust configuration determines whether that principal is trusted. Two
 distinct signers MAY assert the same principal (e.g. a rotating fleet of

@@ -37,8 +37,13 @@ pub const HEADER_LEN: usize = 5;
 /// Length of a component identity, in bytes (SHA-256 digest).
 pub const COMPONENT_ID_LEN: usize = 32;
 
-/// The CBOR tag reserved for `COSE_Sign_Tagged` per RFC 9052.
-const COSE_SIGN_TAG: u64 = 98;
+/// The CBOR tag reserved for `COSE_Sign_Tagged` per RFC 9052 §4.1.
+///
+/// A `.fc` envelope's first CBOR item is a `COSE_Sign` structure
+/// prefixed with this tag (major type 6, tag number 98). Exposed as a
+/// canonical, workspace-wide source of the number so wire-schema smoke
+/// tests and external tooling do not each re-pin their own copy.
+pub const COSE_SIGN_TAG: u64 = 98;
 
 /// A parsed FortuneCookie envelope.
 ///

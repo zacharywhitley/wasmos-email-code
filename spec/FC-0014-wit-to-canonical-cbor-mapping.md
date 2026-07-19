@@ -274,8 +274,21 @@ variant principal {
 A value `principal::did-web("auth.example.com")` encodes as:
 
 ```
-{"type": "did-web", "value": "auth.example.com"}
+{"type": "did:web", "value": "auth.example.com"}
 ```
+
+**Note — DID method spelling exception.** The `principal` variant is
+the one documented deviation from the "case names verbatim" rule
+above. Its DID-method case names carry the W3C DID Method natural
+form on the CBOR "type" field (`did:web`, `did:key`) rather than the
+WIT kebab spelling (`did-web`, `did-key`). This is the wire form the
+reference producer `fc-manifest` emits and the form the CDDL rule
+`principal-kind` in `spec/FC-0002/schemas/fortunecookie-wire.cddl`
+accepts. Producers of new WIT variants SHOULD NOT introduce
+additional exceptions; the DID-method spelling is grandfathered in
+because W3C DID Method identifiers are colon-shaped by definition
+and the wire form pre-dates this RFC. FC-0006 §Signer identification
+is the normative source for the four principal spellings.
 
 ### `enum`
 

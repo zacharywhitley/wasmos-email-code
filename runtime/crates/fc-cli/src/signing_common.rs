@@ -45,7 +45,8 @@ use thiserror::Error;
 use crate::SignerAlgorithm;
 
 /// Upper bound on the number of bytes the CLI will accept from stdin
-/// when `--manifest -` is used.
+/// when `--manifest -` is used and the caller has not supplied a
+/// per-invocation `--manifest-cap` override.
 ///
 /// A manifest is small — every field is either a short string, a
 /// tagged JSON value, or a component list bounded by the producer's
@@ -55,6 +56,20 @@ use crate::SignerAlgorithm;
 /// fc issue --manifest -` pipeline hits a friendly Framing error
 /// rather than exhausting the CLI's address space.
 pub(crate) const STDIN_MANIFEST_CAP: usize = 8 * 1024 * 1024;
+
+/// Sanity ceiling for the `--manifest-cap` override. A value beyond
+/// this ceiling is refused as [`crate::ExitCode::Config`] (65) so an
+/// operator asking for gigabytes of stdin buffering gets a loud
+/// rejection rather than silently allocating a runaway address-space
+/// slot.
+///
+/// The ceiling is deliberately generous: 1 GiB is two orders of
+/// magnitude above the default 8 MiB cap, which is itself two orders
+/// of magnitude above any realistic manifest. Nothing under this
+/// ceiling represents a plausible manifest shape; the ceiling is a
+/// guardrail against operator typos (`--manifest-cap 10737418240` —
+/// 10 GiB, an obvious slip) rather than a policy control.
+pub(crate) const MANIFEST_CAP_MAX: usize = 1024 * 1024 * 1024;
 
 /// Sentinel value the CLI recognises on `--manifest` to mean "read the
 /// JSON payload from stdin". Kept as a bare hyphen — the standard
@@ -67,15 +82,26 @@ pub(crate) const STDIN_SENTINEL: &str = "-";
 /// * `path` equal to `-` reads from stdin until EOF. The whole payload
 ///   is buffered in memory before parsing (manifests are small; there
 ///   is no need for incremental JSON parsing) and the buffer is capped
-///   at [`STDIN_MANIFEST_CAP`] bytes.
-/// * Any other `path` is read straight off disk.
+///   at `cap` bytes.
+/// * Any other `path` is read straight off disk. The `cap` argument is
+///   ignored on the filesystem branch — the operating system already
+///   caps a file read to whatever the filesystem allows and each
+///   subcommand's downstream JSON parser is the natural gate for
+///   oversize on-disk payloads.
+///
+/// The `cap` argument comes from [`resolve_manifest_cap`], which
+/// projects an optional `--manifest-cap` flag onto either the operator-
+/// supplied override or the default [`STDIN_MANIFEST_CAP`].
 ///
 /// Errors surface through [`ManifestReadError`], which each subcommand
 /// projects onto `ExitCode::Framing` (64) with a diagnostic prefixed by
 /// the subcommand name.
-pub(crate) fn read_manifest_bytes(path: &Path) -> Result<Vec<u8>, ManifestReadError> {
+pub(crate) fn read_manifest_bytes(
+    path: &Path,
+    cap: usize,
+) -> Result<Vec<u8>, ManifestReadError> {
     if path.as_os_str() == STDIN_SENTINEL {
-        return read_stdin_capped(&mut std::io::stdin().lock(), STDIN_MANIFEST_CAP);
+        return read_stdin_capped(&mut std::io::stdin().lock(), cap);
     }
     std::fs::read(path).map_err(|source| ManifestReadError::Io {
         path: path.display().to_string(),
@@ -83,34 +109,79 @@ pub(crate) fn read_manifest_bytes(path: &Path) -> Result<Vec<u8>, ManifestReadEr
     })
 }
 
-/// Read at most `cap` bytes from `reader`; if `reader` still has bytes
-/// after `cap` have been consumed, surface [`ManifestReadError::TooLarge`]
-/// so the operator learns why the pipeline was refused.
+/// Read at most `limit` bytes from `reader`; if `reader` still has
+/// bytes after `limit` have been consumed, surface
+/// [`ManifestReadError::TooLarge`] so the operator learns why the
+/// pipeline was refused.
+///
+/// The `TooLarge` variant carries both the effective cap (`limit`) and
+/// a `seen` byte-count estimate — the number of bytes the reader
+/// buffered before bailing. Because the reader stops as soon as it
+/// sees one byte past the cap (`Read::take(limit + 1)`), `seen` is
+/// typically exactly `limit + 1`; it could be larger if the underlying
+/// reader hands us a chunk that pushes the cursor further before it
+/// notices the take-limit. `seen` is therefore a lower bound on the
+/// producer's actual payload size, not an exact count.
 ///
 /// Split out from [`read_manifest_bytes`] so the unit tests can drive
 /// the cap logic against an in-memory `Cursor` without touching the
 /// process's real stdin.
 fn read_stdin_capped<R: Read>(
     reader: &mut R,
-    cap: usize,
+    limit: usize,
 ) -> Result<Vec<u8>, ManifestReadError> {
-    // Read cap + 1 bytes so we can distinguish "exactly cap" (accept)
-    // from "cap plus at least one more byte" (reject). `Read::take`
+    // Read limit + 1 bytes so we can distinguish "exactly limit" (accept)
+    // from "limit plus at least one more byte" (reject). `Read::take`
     // caps the underlying stream; the extra byte pushes past the cap
     // exactly once so we can bail without buffering the whole tail.
-    let extended_cap = (cap as u64).saturating_add(1);
+    let extended_cap = (limit as u64).saturating_add(1);
     let mut limited = reader.take(extended_cap);
-    let mut buf = Vec::with_capacity(std::cmp::min(cap, 64 * 1024));
+    let mut buf = Vec::with_capacity(std::cmp::min(limit, 64 * 1024));
     limited
         .read_to_end(&mut buf)
         .map_err(|e| ManifestReadError::Stdin(e.to_string()))?;
-    if buf.len() > cap {
-        return Err(ManifestReadError::TooLarge { cap });
+    if buf.len() > limit {
+        return Err(ManifestReadError::TooLarge {
+            limit,
+            seen: buf.len(),
+        });
     }
     if buf.is_empty() {
         return Err(ManifestReadError::EmptyStdin);
     }
     Ok(buf)
+}
+
+/// Project an optional `--manifest-cap <BYTES>` flag onto the effective
+/// stdin manifest cap.
+///
+/// When the flag is unset the default [`STDIN_MANIFEST_CAP`] applies.
+/// When set the value MUST fall in the half-open range `(0,
+/// MANIFEST_CAP_MAX]` — anything outside that range surfaces as
+/// [`ManifestCapError`], which each subcommand projects onto
+/// [`crate::ExitCode::Config`] (65) with a diagnostic that names both
+/// the offending value and the accepted range.
+///
+/// The range check runs even when `--manifest` is a filesystem path
+/// (the flag is ignored on that branch): a `--manifest-cap 0` on the
+/// command line is a typo whether or not the manifest is going to come
+/// off stdin, and refusing it up-front keeps the diagnostic close to
+/// the flag rather than deferring it to a later invocation that happens
+/// to use `-`.
+pub(crate) fn resolve_manifest_cap(
+    flag: Option<usize>,
+) -> Result<usize, ManifestCapError> {
+    match flag {
+        None => Ok(STDIN_MANIFEST_CAP),
+        Some(0) => Err(ManifestCapError::Zero),
+        Some(value) if value > MANIFEST_CAP_MAX => {
+            Err(ManifestCapError::TooLarge {
+                value,
+                max: MANIFEST_CAP_MAX,
+            })
+        }
+        Some(value) => Ok(value),
+    }
 }
 
 /// Ed25519 seed length per RFC 8032 §5.1.5 (also the length of a
@@ -415,16 +486,26 @@ pub(crate) enum ManifestReadError {
     /// arrive here.
     #[error("reading manifest from stdin: {0}")]
     Stdin(String),
-    /// The stdin payload exceeded [`STDIN_MANIFEST_CAP`]. The
-    /// diagnostic names the cap so an operator can reshape the
-    /// pipeline (or file a bug asking for a higher one) without
-    /// spelunking through the source.
+    /// The stdin payload exceeded the effective cap (the default
+    /// [`STDIN_MANIFEST_CAP`] or the operator-supplied `--manifest-cap`
+    /// override). The diagnostic names the cap so an operator can
+    /// reshape the pipeline (or raise `--manifest-cap`) without
+    /// spelunking through the source; `seen` reports the byte count
+    /// the reader observed before bailing, which is a lower bound on
+    /// the producer's total payload size (see [`read_stdin_capped`]
+    /// for why the exact value is not knowable).
     #[error(
-        "manifest read from stdin exceeded the {cap} byte cap (a manifest is small; pipe a smaller payload or write it to a file and pass --manifest <path>)"
+        "stdin manifest exceeded {limit}-byte cap (seen {seen} bytes) — a manifest is small; pipe a smaller payload, raise --manifest-cap, or write the payload to a file and pass --manifest <path>"
     )]
     TooLarge {
         /// The cap that was exceeded, in bytes.
-        cap: usize,
+        limit: usize,
+        /// Lower bound on the number of bytes the reader saw before
+        /// bailing. Typically `limit + 1` (the reader stops one byte
+        /// past the cap); may be larger if the underlying reader
+        /// handed us a chunk that pushed the cursor further before the
+        /// take-limit fired.
+        seen: usize,
     },
     /// Stdin closed without producing any bytes. Typically indicates a
     /// broken producer or a command like `: | fc issue --manifest -`
@@ -434,6 +515,39 @@ pub(crate) enum ManifestReadError {
         "manifest read from stdin was empty (--manifest - reads the JSON manifest from stdin; check that the producer of the pipe wrote something)"
     )]
     EmptyStdin,
+}
+
+/// Error surface for [`resolve_manifest_cap`]. Both variants project
+/// onto [`crate::ExitCode::Config`] (65) — an out-of-range
+/// `--manifest-cap` is an operator-supplied configuration failure, not
+/// a framing-class error on the manifest bytes themselves.
+///
+/// The diagnostic on each variant names the accepted range so an
+/// operator learns the boundaries from a single failed invocation.
+#[derive(Debug, Error)]
+pub(crate) enum ManifestCapError {
+    /// `--manifest-cap 0` was supplied. Zero is not a useful cap:
+    /// every stdin payload is at least one byte, so the reader would
+    /// reject the pipeline before ever consulting the JSON parser.
+    #[error(
+        "--manifest-cap must be greater than 0 (a zero-byte cap refuses every stdin payload)"
+    )]
+    Zero,
+    /// `--manifest-cap` exceeded [`MANIFEST_CAP_MAX`]. The ceiling is
+    /// a guardrail against operator typos rather than a policy control
+    /// (see the constant's docstring); the diagnostic names the offending
+    /// value and the ceiling so the operator can either shrink the flag
+    /// or file a change request against FC-0020 explaining why they need
+    /// more.
+    #[error(
+        "--manifest-cap {value} bytes exceeds the {max}-byte sanity ceiling (raise the flag to at most {max} or move the payload to a file with --manifest <path>)"
+    )]
+    TooLarge {
+        /// The out-of-range value the operator supplied, in bytes.
+        value: usize,
+        /// The sanity ceiling ([`MANIFEST_CAP_MAX`]), in bytes.
+        max: usize,
+    },
 }
 
 /// Error surface for the per-algorithm signer loaders. Kept separate
@@ -552,14 +666,80 @@ mod tests {
     #[test]
     fn read_stdin_capped_rejects_over_cap() {
         // One byte past the cap: rejected with a TooLarge error whose
-        // display carries the cap so the operator learns the limit.
+        // display carries the cap AND the observed byte-count so the
+        // operator learns both the limit and how far past it the
+        // producer got before the reader bailed.
         let cap = 32;
         let payload = vec![b'b'; cap + 1];
         let mut src = std::io::Cursor::new(payload);
         let err = read_stdin_capped(&mut src, cap).unwrap_err();
         match err {
-            ManifestReadError::TooLarge { cap: reported } => {
-                assert_eq!(reported, cap);
+            ManifestReadError::TooLarge { limit, seen } => {
+                assert_eq!(limit, cap);
+                // The take-limit is cap + 1; a Cursor hands out exactly
+                // that many bytes when there is enough source to
+                // consume, so `seen` lands at cap + 1 on this fixture.
+                assert_eq!(seen, cap + 1);
+            }
+            other => panic!("expected TooLarge, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn too_large_display_names_both_limit_and_seen() {
+        // The display impl is the operator-facing surface: it MUST
+        // spell out both the effective cap and the observed byte
+        // count so an operator learns "how much room was I given"
+        // and "how far past it did I get" from a single glance at
+        // stderr.
+        let err = ManifestReadError::TooLarge { limit: 32, seen: 33 };
+        let msg = err.to_string();
+        assert!(msg.contains("32"), "expected limit in message, got: {msg}");
+        assert!(msg.contains("33"), "expected seen in message, got: {msg}");
+        assert!(
+            msg.contains("--manifest-cap"),
+            "expected --manifest-cap hint in message, got: {msg}",
+        );
+    }
+
+    #[test]
+    fn resolve_manifest_cap_defaults_when_flag_omitted() {
+        assert_eq!(
+            resolve_manifest_cap(None).unwrap(),
+            STDIN_MANIFEST_CAP,
+        );
+    }
+
+    #[test]
+    fn resolve_manifest_cap_accepts_a_value_in_range() {
+        let cap = 16 * 1024 * 1024;
+        assert_eq!(resolve_manifest_cap(Some(cap)).unwrap(), cap);
+        // Boundary: 1 byte and MANIFEST_CAP_MAX are both valid.
+        assert_eq!(resolve_manifest_cap(Some(1)).unwrap(), 1);
+        assert_eq!(
+            resolve_manifest_cap(Some(MANIFEST_CAP_MAX)).unwrap(),
+            MANIFEST_CAP_MAX,
+        );
+    }
+
+    #[test]
+    fn resolve_manifest_cap_rejects_zero() {
+        let err = resolve_manifest_cap(Some(0)).unwrap_err();
+        assert!(matches!(err, ManifestCapError::Zero), "got {err:?}");
+        assert!(
+            err.to_string().contains("greater than 0"),
+            "expected zero diagnostic, got: {err}",
+        );
+    }
+
+    #[test]
+    fn resolve_manifest_cap_rejects_over_ceiling() {
+        let over = MANIFEST_CAP_MAX + 1;
+        let err = resolve_manifest_cap(Some(over)).unwrap_err();
+        match err {
+            ManifestCapError::TooLarge { value, max } => {
+                assert_eq!(value, over);
+                assert_eq!(max, MANIFEST_CAP_MAX);
             }
             other => panic!("expected TooLarge, got {other:?}"),
         }
@@ -589,7 +769,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("manifest.json");
         std::fs::write(&file, br#"{"issuer":"x"}"#).unwrap();
-        let bytes = read_manifest_bytes(&file).expect("disk read succeeds");
+        let bytes = read_manifest_bytes(&file, STDIN_MANIFEST_CAP)
+            .expect("disk read succeeds");
         assert_eq!(bytes, br#"{"issuer":"x"}"#.to_vec());
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir(&dir);
@@ -598,7 +779,7 @@ mod tests {
     #[test]
     fn read_manifest_bytes_missing_path_is_io_error() {
         let missing = Path::new("./fc-cli-manifest-that-should-not-exist");
-        let err = read_manifest_bytes(missing).unwrap_err();
+        let err = read_manifest_bytes(missing, STDIN_MANIFEST_CAP).unwrap_err();
         assert!(matches!(err, ManifestReadError::Io { .. }), "got {err:?}");
     }
 }
