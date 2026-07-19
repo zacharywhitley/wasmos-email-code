@@ -1,0 +1,3 @@
+[error]
+kind = "EmptySignatureTable"
+reason = "envelope carries a COSE_Sign with an empty signature list"

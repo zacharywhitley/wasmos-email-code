@@ -1,0 +1,64 @@
+[package]
+name        = "fc-conformance"
+version     = "0.1.0"
+description = "FortuneCookie conformance suite (FC-0023) — runtime-agnostic harness that drives any ConformanceRuntime against a directory of .fc + .expected.toml fixtures. Includes deterministic fixture generators and a reference wasmtime-backed integration test."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# Runner API — envelope framing + trust snapshot + observation projection.
+fc-artifact  = { path = "../fc-artifact" }
+fc-signature = { path = "../fc-signature" }
+fc-verify    = { path = "../fc-verify" }
+fc-runtime   = { path = "../fc-runtime" }
+fc-manifest  = { path = "../fc-manifest" }
+fc-context   = { path = "../fc-context" }
+fc-broker    = { path = "../fc-broker" }
+
+# Fixture assembly used by the generator binaries.
+fc-issuer          = { path = "../fc-issuer" }
+fc-signer-software = { path = "../fc-signer-software" }
+fc-testing         = { path = "../fc-testing" }
+
+serde       = { workspace = true, features = ["derive"] }
+serde_derive = "1"
+thiserror.workspace = true
+hex.workspace       = true
+sha2.workspace      = true
+ciborium.workspace  = true
+coset.workspace     = true
+toml = "0.8"
+
+# Deterministic keygen + signing for the signatures generator.
+rand_chacha   = "0.3"
+rand_core     = "0.6"
+rsa           = { version = "0.9", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "rand_core"] }
+p256          = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+p384          = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+signature     = "2"
+
+[dev-dependencies]
+# Reference-impl integration test — the shipping wasmtime runtime driven
+# against every fixture in spec/conformance/fixtures/.
+fc-runtime-wasmtime = { path = "../fc-runtime-wasmtime" }
+# Same deterministic-key helpers as the signatures generator, needed by
+# the verify_crypto sanity test.
+sha2         = "0.10"
+rand_chacha  = "0.3"
+rsa          = { version = "0.9", default-features = false, features = ["std"] }
+
+[[bin]]
+name = "gen_signatures"
+path = "src/bin/gen_signatures.rs"
+
+[[bin]]
+name = "gen_delegation_phase6"
+path = "src/bin/gen_delegation_phase6.rs"
+
+[[bin]]
+name = "gen_grants_constraints_attributes"
+path = "src/bin/gen_grants_constraints_attributes.rs"

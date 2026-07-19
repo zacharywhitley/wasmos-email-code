@@ -1,0 +1,11 @@
+[verification]
+decision = "Allow"
+trusted_signature_count = 1
+verified_signature_count = 1
+
+[[explanations]]
+summary = "parity-check advisory explanation"
+severity = "info"
+
+[parity]
+assert_explanations = true

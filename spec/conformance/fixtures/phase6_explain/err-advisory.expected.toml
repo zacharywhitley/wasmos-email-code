@@ -1,0 +1,8 @@
+[verification]
+decision = "Allow"
+trusted_signature_count = 1
+verified_signature_count = 0
+
+[[explanations]]
+summary = "explain guest advisory failure"
+severity = "info"

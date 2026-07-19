@@ -31,6 +31,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0020 | [CLI Stream Ergonomics for `fc issue` and `fc delegate`](./FC-0020-cli-stream-ergonomics.md) | Pending |
 | FC-0021 | [Principal Scheme Registry](./FC-0021-principal-scheme-registry.md) — v0.4           | Pending |
 | FC-0022 | [PKCS#11 Trust Anchors and Chain of Trust](./FC-0022-pkcs11-trust-anchors-and-chain-of-trust.md) — v0.3 | Pending |
+| FC-0023 | [Conformance Suite](./FC-0023-conformance-suite.md) — v0.1                           | Pending |
 
 ## Statuses
 

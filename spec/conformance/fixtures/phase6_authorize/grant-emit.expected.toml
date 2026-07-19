@@ -1,0 +1,8 @@
+[verification]
+decision = "Allow"
+trusted_signature_count = 1
+verified_signature_count = 0
+
+[[grants]]
+interface = "wasi:filesystem/types@0.2.3"
+operations = ["read"]

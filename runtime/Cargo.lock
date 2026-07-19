@@ -1122,6 +1122,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-conformance"
+version = "0.1.0"
+dependencies = [
+ "ciborium",
+ "coset",
+ "ed25519-dalek",
+ "fc-artifact",
+ "fc-broker",
+ "fc-context",
+ "fc-issuer",
+ "fc-manifest",
+ "fc-runtime",
+ "fc-runtime-wasmtime",
+ "fc-signature",
+ "fc-signer-software",
+ "fc-testing",
+ "fc-verify",
+ "hex",
+ "p256",
+ "p384",
+ "rand_chacha 0.3.1",
+ "rand_core 0.6.4",
+ "rsa",
+ "serde",
+ "serde_derive",
+ "sha2",
+ "signature",
+ "thiserror 1.0.69",
+ "toml",
+]
+
+[[package]]
 name = "fc-constraints"
 version = "0.1.0"
 dependencies = [
