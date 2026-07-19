@@ -1,42 +1,45 @@
 # FC-0022 — PKCS#11 Trust Anchors and Chain of Trust
 
-- **Status:** Draft, pending real-user validation (see [spec/README.md § RFC status designations](README.md#rfc-status-designations))
-- **Version:** 0.3
-- **Depends on:** FC-0006 (Signature and Evidence Model — chain-metadata
-  evidence lives on the evidence surface), FC-0011 (Standard Capability
-  Vocabulary — chain-policy expressions), FC-0021 (Principal Scheme
-  Registry — `pkcs11` is one `PrincipalResolver` implementation).
+- **Status:** Reference (see [spec/README.md § RFC status designations](README.md#reference))
+- **Version:** 0.4
+- **Depends on:** FC-0021 (Principal Scheme Registry — `pkcs11` is one
+  `PrincipalResolver` implementation).
 - **Enables:** Hardware-backed signer identities without relying on
   inline public keys carried in the trust store.
 
+## Scope
+
+This document is a **Reference** RFC. It describes one implementation
+of a `PrincipalResolver`: the `fc-principal-resolver-pkcs11` crate that
+resolves `pkcs11:`-scheme principals against an HSM by validating an
+X.509 chain up to a configured trust anchor. FortuneCookie's normative
+resolver surface is the `PrincipalResolver` trait (FC-0021) — how a
+particular resolver implements that trait, whether it walks an X.509
+chain or fetches a DID document or reads a SPIFFE bundle, is an
+implementation detail of that resolver. Nothing in this document is
+required of another `pkcs11:` resolver implementation as long as it
+honours the `PrincipalResolver` contract.
+
 ## Change Log
 
+- **0.4** — Reclassify as **Reference**. The chain shape a `pkcs11:`
+  resolver walks is not part of the FC-wide surface: no consumer
+  reads it, no FC-0011 constraint kind matches on it, and the runtime
+  is authoritative on chain accept/reject. Deleted § Chain metadata
+  evidence, the `EVIDENCE_CERT_CHAIN_*` constants, the
+  `ResolveMetadata::chain` field on the abstract resolver interface,
+  and the `Pkcs11Config::anchor_ders` root-fingerprint plumbing.
+  The resolver still walks the chain; it just stops reaching into
+  FC-wide crates to advertise what it walked.
 - **0.3** — Add § CertFetcher bundle format. Wave 25
   (`fc-principal-resolver-pkcs11` `Pkcs11Resolver::resolve`) landed a
   fetcher-bytes convention where the `CertFetcher` callback MAY return
   either a single leaf DER or a DER concatenation of
   `leaf || intermediates... || root`; the resolver auto-detects,
   parses the tail iteratively, and passes it to
-  `x509_path::validate_chain` as intermediates. The new subsection
-  pins the two accepted shapes, the root-fingerprint derivation
-  (wave-26 `Pkcs11Config.anchor_ders` preferred; fetcher-bundle
-  fallback; `[0u8; 32]` placeholder as final fallback), and the
-  embedder-fetcher recommendation (process fetchers SHOULD return
-  the concatenated form; stub fetchers MAY return leaf-only for
-  smoke tests). Additive text only; no existing section is
-  restructured.
+  `x509_path::validate_chain` as intermediates.
 - **0.2** — Reconcile with implementation landings. Wave 23
-  (`fc-principal-resolver-pkcs11` crate, `ResolveMetadata::chain`
-  vocabulary on the resolver surface, `fc_signature`
-  `EVIDENCE_CERT_CHAIN_*` constants, `fc-trust-store` inline-key
-  deprecation with `key_ref` migration path, FC-0006 evidence-label
-  registry cross-references) landed as commit `250d457`. Wave 24
-  (in progress) threads the `cert-chain-*` evidence entries into
-  the FC-0004 `get-evidence` Host call via `fc-runtime-wasmtime`;
-  cite the landing commit in § Chain metadata evidence when it
-  merges. Mark the `--trust-config` schema open question resolved:
-  wave 23 nailed down the TOML shape and wave 24 wires it through
-  the CLI.
+  (`fc-principal-resolver-pkcs11` crate) landed as commit `250d457`.
 - **0.1** — Initial draft.
 
 ## Abstract
@@ -48,17 +51,9 @@ URI via an injected callback (embedders plug in `pkcs11-bridge`,
 `pkcs11-wasm-host`, or a native `cryptoki` binding), validates the
 chain against a configured set of trust anchors and an optional
 revocation set using `pkcs11-x509` semantics, extracts the leaf
-public key, and returns a `ResolvedPrincipal` carrying that key plus
-five chain-metadata evidence entries.
-
-The runtime remains authoritative on the verification pass/fail
-decision. Guest components see the **shape** of the chain (leaf
-subject DN, leaf issuer DN, root fingerprint, chain length, and a
-marker attesting that the chain was validated) via the FC-0006
-evidence surface, but they never receive the raw leaf, intermediate,
-or root DER. This is a deliberate Design C: substance stays with
-the runtime, shape is advertised to guests, and the two never
-compete for authority over verification.
+public key, and returns a `ResolvedPrincipal` carrying that key.
+The chain walk is what makes the leaf key trustworthy; nothing about
+the shape of the walk is surfaced onward.
 
 ## Motivation
 
@@ -175,63 +170,18 @@ into one or more further certificates is concatenated. The callback
 signature is unchanged from wave 23; only the interpretation of the
 returned bytes is extended.
 
-### Root fingerprint derivation
-
-The `cert-chain-root-fingerprint` evidence entry (§ Chain metadata
-evidence) is a SHA-256 hash of the root certificate DER. The
-resolver derives the DER to hash in the following order, stopping at
-the first source that yields it:
-
-1. **`Pkcs11Config.anchor_ders`** *(wave 26)*. The embedder-supplied
-   trust anchors carried on the resolver's configuration expose the
-   DER for every configured root. The resolver looks up the anchor
-   whose `Subject` DN matches `Validated::anchor_subject` (the anchor
-   `x509-path` validated the chain against) and hashes that DER.
-   This is the preferred source: it works even when the fetcher
-   returned a leaf-only bundle.
-2. **Fetcher bundle scan.** If `Pkcs11Config.anchor_ders` does not
-   contain a matching anchor (or is empty), the resolver scans the
-   parsed fetcher bundle for a certificate whose `Subject` DN matches
-   `Validated::anchor_subject`. If one is found, the resolver hashes
-   that DER. This is the reason the concatenated form is
-   recommended for production fetchers — it lets the resolver
-   populate the fingerprint even without an explicit `anchor_ders`
-   configuration.
-3. **Placeholder.** If neither source yields the root DER, the
-   resolver populates the entry with `[0u8; 32]`. This is a
-   documented placeholder, not a hash of empty input: it indicates
-   the resolver could not obtain the root DER, and downstream
-   policy that matches on `cert-chain-root-fingerprint` SHOULD treat
-   the all-zero value as "unknown" rather than as a real fingerprint
-   match.
-
-The verification decision itself does not depend on the root
-fingerprint being present — `x509-path` returns `Validated::_` on
-the strength of anchor-matched signature verification alone, not on
-whether the resolver can reproduce the anchor DER. The fingerprint
-is evidence-surface shape data (Design C, § Chain metadata evidence),
-so its absence degrades chain-of-trust policy expressiveness but
-does not invert the pass/fail verdict.
-
 ### Recommendations for embedder fetchers
 
 - **Process fetchers SHOULD return the concatenated form.** A
   fetcher that shells out to a signing agent, a `pkcs11-tool`
   wrapper, or a `cryptoki`-linked helper typically has access to
   the full chain the token issued the leaf under. Returning the
-  concatenated `leaf || intermediates... || root` bundle lets the
-  resolver populate `cert-chain-root-fingerprint` via the fetcher-
-  bundle scan even when `Pkcs11Config.anchor_ders` is not populated,
-  which in turn keeps FC-0011 chain-of-trust policies working
-  end-to-end.
-- **Stub fetchers MAY return leaf-only.** Smoke tests, deterministic
-  unit fixtures, and CLI stubs that only need to exercise the
-  leaf-key extraction path (not the fingerprint match) are allowed
-  to return single-cert bundles. The resolver falls back to
-  `[0u8; 32]` for the fingerprint, and tests that do not assert on
-  the fingerprint entry keep passing. Tests that DO assert on the
-  fingerprint SHOULD arrange for the anchor DER to reach the
-  resolver via `Pkcs11Config.anchor_ders`, not via the fetcher.
+  concatenated `leaf || intermediates... || root` bundle lets
+  `x509-path` walk every link the token issued the leaf under.
+- **Stub fetchers MAY return leaf-only.** Smoke tests,
+  deterministic unit fixtures, and CLI stubs that only need to
+  exercise the leaf-key extraction path are allowed to return
+  single-cert bundles.
 
 ## Chain-validation contract
 
@@ -265,65 +215,19 @@ invariant that trust configuration is an operator concern, not a
 signer concern — a signer cannot expand the trust surface by
 shipping a bigger envelope.
 
-## Chain metadata evidence
+## Chain metadata surface
 
-On successful validation the `pkcs11`-scheme resolver populates
-five evidence entries on the returned `ResolvedPrincipal`. Guests
-inspect these via the FC-0004 `get-evidence` Host call.
+The resolver walks the chain and either accepts or rejects the leaf's
+public key. Nothing else about the chain is surfaced onward: no
+evidence entries, no `ResolveMetadata` fields carrying the leaf DN,
+no fingerprint of the root the chain terminated at. The runtime is
+authoritative on the walk; the walk's shape stops at the resolver
+boundary.
 
-**Implementation status.** Wave 23 (commit `250d457`) shipped the
-vocabulary end of this contract: `fc_signature` exports the five
-`EVIDENCE_CERT_CHAIN_*` label constants, and
-`fc_principal_resolver::ResolveMetadata` carries the optional
-`chain: Option<ChainMetadata>` payload chain-validating resolvers
-populate. Wave 24 (in progress, `fc-runtime-wasmtime`) is the
-landing that translates a resolver-supplied `ChainMetadata` into
-the five entries the FC-0004 `get-evidence` Host call returns;
-until it merges, the entries are populated on the resolver side
-but not yet plumbed through the guest-visible evidence surface.
-Cite the landing commit here once it lands.
-
-| Kind                          | Type      | Value                                                        |
-| ----------------------------- | --------- | ------------------------------------------------------------ |
-| `cert-chain-verified`         | marker    | single-byte `[0x01]` sentinel                                |
-| `cert-chain-leaf-subject`     | text      | leaf `Subject` DN in RFC 4514 form                           |
-| `cert-chain-leaf-issuer`      | text      | leaf `Issuer` DN in RFC 4514 form                            |
-| `cert-chain-root-fingerprint` | 32 bytes  | SHA-256 of the root cert DER                                 |
-| `cert-chain-length`           | u32       | total number of certs in the chain including leaf and root   |
-
-Design intent — **Design C: shape, not substance**:
-
-- `cert-chain-verified` is a marker: its presence attests that the
-  runtime validated the chain. Its value is intentionally minimal
-  (`[0x01]`) so a policy check reduces to "is the marker present?"
-  rather than "does the payload match?" A guest cannot forge the
-  marker because guests never write to the evidence surface — only
-  the runtime resolver does.
-- `cert-chain-leaf-subject` and `cert-chain-leaf-issuer` let audit
-  logs record the signer identity in a human-legible form without
-  giving the guest access to the raw DER. RFC 4514 form is chosen
-  for stability across X.509 libraries.
-- `cert-chain-root-fingerprint` is the primary hook for
-  chain-of-trust policy expressed via FC-0011 constraint vocabulary:
-  a policy of "signer must chain to root X" reduces to a byte
-  compare against this entry.
-- `cert-chain-length` supports policies that care about intermediate
-  count — e.g. rejecting single-cert self-issued chains or capping
-  intermediate depth.
-
-**Not surfaced:** the raw leaf, intermediate, or root DER. Guests
-receive shape data; substance stays with the runtime, which is
-authoritative on validation. This asymmetry is intentional. If a
-guest could obtain the raw DER, it could re-implement validation
-and disagree with the runtime — and the runtime would then have no
-principled way to reconcile the two verdicts. Keeping DER out of
-the evidence surface keeps the runtime's decision the only decision.
-
-A future FC amendment MAY add a `get-cert-chain-der` Host method if
-a genuine use case surfaces (browser-side attestation display, for
-example). FC-0022 explicitly does not ship it today: the shape
-data covers the known policy and audit use cases, and adding a Host
-method later is easier than removing one already shipped.
+If a real consumer asks for chain shape later — an audit guest that
+wants the leaf subject text, an FC-0011 constraint kind that matches
+on a root fingerprint — it can be added as an evidence kind at that
+point, without needing to be reserved on the wire today.
 
 ## Inline-key deprecation timeline
 
@@ -401,31 +305,6 @@ on. The `pkcs11` scheme's only distinction is that its resolver is
 maintained inside the FortuneCookie source tree; the extension
 mechanism itself is unchanged.
 
-## Interaction with FC-0006
-
-FC-0006 defines the evidence surface (the CBOR shape of the
-`evidence` sequence and the FC-0004 `get-evidence` Host call).
-FC-0022 populates the new chain-metadata entry kinds on that
-surface without changing its wire form: each entry is one more
-`(kind, value)` tuple in the sequence, indistinguishable
-structurally from existing entries.
-
-The evidence kinds `cert-chain-verified`,
-`cert-chain-leaf-subject`, `cert-chain-leaf-issuer`,
-`cert-chain-root-fingerprint`, and `cert-chain-length` are declared
-in FC-0022 § Chain metadata evidence and imported into FC-0006 by
-reference. When FC-0006's evidence-kind vocabulary is next amended,
-the amendment SHOULD carry a see-also pointer to this section so
-readers arriving via FC-0006 find the semantics without a spec
-hop-search.
-
-The runtime remains the sole authority on evidence-entry writes.
-Guests read the surface via `get-evidence`; they do not write to
-it, and they cannot invalidate a `cert-chain-verified` marker by
-observing its absence — the resolver populates all five entries
-atomically as part of `ResolvedPrincipal` construction on the
-`Ok(_)` path.
-
 ## Security considerations
 
 - **Token I/O is a network-ish operation.** PKCS#11 tokens sit
@@ -454,14 +333,6 @@ atomically as part of `ResolvedPrincipal` construction on the
   resolver. FC-0022 does not opinionate on the anchor set; it
   makes the mechanism explicit so the operator can reason about
   it.
-- **Guest visibility into chain shape does not authorise
-  override.** A guest can read
-  `cert-chain-root-fingerprint` and decide it does not like the
-  root — but its recourse is to refuse the operation, not to
-  admit an operation the runtime refused. Chain metadata is
-  advisory shape data on the FC-0006 evidence surface; the
-  runtime's pass/fail on the envelope signature is the only
-  admission decision.
 - **PINs in URIs.** As noted in § pkcs11: URI syntax, the
   `pin-value` attribute SHOULD NOT appear in shipped trust-store
   entries. A PIN in TOML is a leak vector on par with an inline

@@ -64,7 +64,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use der::{Decode, Encode, Reader};
 use fc_manifest::Principal;
 use fc_principal_resolver::{
-    ChainMetadata, PrincipalResolver, ResolveError, ResolveMetadata,
+    PrincipalResolver, ResolveError, ResolveMetadata,
     ResolvedPrincipal,
 };
 use fc_signature::PublicKey;
@@ -165,24 +165,6 @@ pub struct Pkcs11Config {
     /// forcing every embedder to allocate an empty set at construction
     /// time.
     pub dbx: Option<x509_path::Revocations>,
-    /// Raw DER bytes of every trust anchor cert configured for this
-    /// resolver — the same DERs that populated [`Self::trust_anchors`],
-    /// kept as hashable byte vectors alongside the `x509_path`
-    /// parsed-store shape.
-    ///
-    /// When non-empty, the resolver's [`ChainMetadata::root_fingerprint`]
-    /// is computed by finding the entry whose parsed Subject DN matches
-    /// [`x509_path::Validated::anchor_subject`] and hashing that DER —
-    /// so the fingerprint is well-defined even if the fetcher's bundle
-    /// only carried the leaf. When empty, the resolver falls back to the
-    /// wave-25 behaviour: scan the fetcher bundle for a cert whose
-    /// Subject matches the walked anchor, or use the all-zero
-    /// placeholder if none does.
-    ///
-    /// Empty (`Vec::new()`) is a valid value — embedders that do not want
-    /// the resolver to derive the fingerprint locally can leave this
-    /// empty and rely on the fetcher-bundle scan.
-    pub anchor_ders: Vec<Vec<u8>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -198,7 +180,6 @@ pub struct Pkcs11Resolver {
     fetcher: CertFetcher,
     trust_anchors: x509_path::TrustStore,
     dbx: Option<x509_path::Revocations>,
-    anchor_ders: Vec<Vec<u8>>,
 }
 
 impl Pkcs11Resolver {
@@ -212,7 +193,6 @@ impl Pkcs11Resolver {
             fetcher,
             trust_anchors: config.trust_anchors,
             dbx: config.dbx,
-            anchor_ders: config.anchor_ders,
         }
     }
 }
@@ -284,10 +264,8 @@ impl PrincipalResolver for Pkcs11Resolver {
 
         // `x509-path` handles issuer/subject chaining, per-link
         // signature verification, validity windows, and revocation —
-        // everything except EKU / name-constraints. `Validated` carries
-        // the anchor DN we picked and the link count we walked; the
-        // chain-metadata step below folds both into `ChainMetadata`.
-        let validated = x509_path::validate_chain(
+        // everything except EKU / name-constraints.
+        let _validated = x509_path::validate_chain(
             &leaf,
             &intermediates,
             &self.trust_anchors,
@@ -313,35 +291,6 @@ impl PrincipalResolver for Pkcs11Resolver {
         let not_before = validity.not_before.to_unix_duration().as_secs() as i64;
         let not_after = validity.not_after.to_unix_duration().as_secs() as i64;
 
-        // 5. Chain-of-trust summary. `x509_cert::Name` implements
-        //    `Display` per RFC 4514 § 2 so `to_string()` gives us the
-        //    audit-log form directly — no manual name-attribute
-        //    formatting needed. The chain length is one more than the
-        //    walker's link count: a leaf directly signed by an anchor
-        //    reports `chain_len = 1` (one link), i.e. two certificates
-        //    total (leaf + root), and each intermediate the walker
-        //    climbed through adds one more link and one more cert.
-        let leaf_subject =
-            leaf.certificate().tbs_certificate.subject.to_string();
-        let leaf_issuer =
-            leaf.certificate().tbs_certificate.issuer.to_string();
-        let chain_length = (validated.chain_len as u32).saturating_add(1);
-        // Prefer hashing the configured anchor DER directly. The
-        // `anchor_ders` shape lets an embedder (typically `fc-cli`) hand
-        // us the DERs it already loaded when building the trust store —
-        // when non-empty, we get an audit-quality `root_fingerprint`
-        // regardless of what the fetcher's bundle contained. If none of
-        // the configured anchors match the walked anchor Subject we
-        // fall through to the wave-25 fetcher-bundle scan; if that also
-        // fails we fall through to the documented `[0u8; 32]` placeholder.
-        let root_fingerprint = root_fingerprint_from_anchor_ders(
-            &self.anchor_ders,
-            &validated.anchor_subject,
-        )
-        .unwrap_or_else(|| {
-            root_fingerprint_from_bundle(&bundle_ders, &validated.anchor_subject)
-        });
-
         Ok(ResolvedPrincipal {
             principal: Principal {
                 scheme: SCHEME.to_string(),
@@ -353,17 +302,6 @@ impl PrincipalResolver for Pkcs11Resolver {
                 fingerprint: Some(fingerprint),
                 not_before: Some(not_before),
                 not_after: Some(not_after),
-                chain: Some(ChainMetadata {
-                    // `validate_chain` returned `Ok(...)` — every link
-                    // from the leaf to the anchor verified against the
-                    // configured trust store, so the resolver's own
-                    // walk is definitely `verified`.
-                    verified: true,
-                    leaf_subject,
-                    leaf_issuer,
-                    root_fingerprint,
-                    chain_length,
-                }),
             },
         })
     }
@@ -408,60 +346,6 @@ fn parse_cert_bundle(bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
         return Err("cert bundle is empty".to_string());
     }
     Ok(ders)
-}
-
-/// SHA-256 the DER of the configured trust-anchor cert whose Subject DN
-/// matches the walked anchor DN (as returned by
-/// [`x509_path::Validated::anchor_subject`]).
-///
-/// This is the primary [`ChainMetadata::root_fingerprint`] source when
-/// [`Pkcs11Config::anchor_ders`] is populated: the embedder already loaded
-/// every trust-anchor cert to build the store, so hashing the matching
-/// entry gives an audit-quality fingerprint independent of what the
-/// fetcher returned. Returns `None` when `anchor_ders` is empty or when
-/// no entry parses / matches — the caller falls through to the
-/// bundle-scan path in that case.
-fn root_fingerprint_from_anchor_ders(
-    anchor_ders: &[Vec<u8>],
-    anchor_subject: &str,
-) -> Option<[u8; 32]> {
-    for der in anchor_ders {
-        let Ok(cert) = x509_cert::Certificate::from_der(der) else {
-            continue;
-        };
-        if cert.tbs_certificate.subject.to_string() == anchor_subject {
-            let mut h = Sha256::new();
-            h.update(der);
-            return Some(h.finalize().into());
-        }
-    }
-    None
-}
-
-/// SHA-256 the DER of the bundle cert whose Subject DN matches the
-/// walked anchor DN (as returned by [`x509_path::Validated::anchor_subject`]).
-///
-/// The fetcher's bundle format lets embedders include the root cert
-/// alongside the leaf so the resolver can produce an audit-quality
-/// `root_fingerprint`. When the fetcher only returned the leaf — no
-/// root in the bundle — we fall back to the all-zero placeholder; that
-/// signals "root wasn't hashable" to downstream policy without
-/// blocking the resolve.
-fn root_fingerprint_from_bundle(
-    bundle_ders: &[Vec<u8>],
-    anchor_subject: &str,
-) -> [u8; 32] {
-    for der in bundle_ders {
-        let Ok(cert) = x509_cert::Certificate::from_der(der) else {
-            continue;
-        };
-        if cert.tbs_certificate.subject.to_string() == anchor_subject {
-            let mut h = Sha256::new();
-            h.update(der);
-            return h.finalize().into();
-        }
-    }
-    [0u8; 32]
 }
 
 // ---------------------------------------------------------------------------
@@ -693,21 +577,6 @@ mod tests {
             ])
             .expect("build TrustStore"),
             dbx: None,
-            anchor_ders: Vec::new(),
-        }
-    }
-
-    /// Same as [`config_for`], but also populates `anchor_ders` with the
-    /// CA's raw DER so the resolver can derive `root_fingerprint`
-    /// without depending on the fetcher bundle.
-    fn config_for_with_anchor_ders(ca: &Issued) -> Pkcs11Config {
-        Pkcs11Config {
-            trust_anchors: x509_path::TrustStore::from_ders([
-                der_of(&ca.cert).as_slice(),
-            ])
-            .expect("build TrustStore"),
-            dbx: None,
-            anchor_ders: vec![der_of(&ca.cert)],
         }
     }
 
@@ -744,7 +613,6 @@ mod tests {
             Pkcs11Config {
                 trust_anchors: x509_path::TrustStore::new(),
                 dbx: None,
-                anchor_ders: Vec::new(),
             },
         );
         assert_eq!(r.scheme(), "pkcs11");
@@ -756,12 +624,6 @@ mod tests {
     fn resolves_ed25519_leaf_signed_by_trusted_ca() {
         let root = ca("Root CA");
         let signer = leaf("signer", &root);
-        // Fetcher returns the leaf + root bundle so the resolver can
-        // hash the trailing anchor for `ChainMetadata::root_fingerprint`.
-        // The leaf-only variant is exercised in
-        // `resolves_leaf_only_bundle_falls_back_to_zero_root_fingerprint`
-        // below.
-        let leaf_only_der = der_of(&signer.cert);
         let leaf_plus_root = bundle(&[&signer, &root]);
 
         let resolver = Pkcs11Resolver::new(
@@ -772,7 +634,6 @@ mod tests {
             .resolve("token=Prod%20HSM;object=signer;type=cert")
             .expect("chain must validate");
 
-        // Principal is round-tripped verbatim.
         assert_eq!(resolved.principal.scheme, "pkcs11");
         assert_eq!(
             resolved.principal.value,
@@ -780,145 +641,18 @@ mod tests {
         );
         assert_eq!(resolved.metadata.source_scheme, "pkcs11");
 
-        // Public key survives extraction as a 32-byte Ed25519 blob.
         let raw = ed25519_pubkey(resolved.key);
         assert_eq!(raw.len(), 32);
 
-        // Fingerprint is deterministic — SHA-256 over the SPKI DER.
-        // We just assert it is present; the round-trip check below
-        // pins the exact bytes.
         assert!(resolved.metadata.fingerprint.is_some());
 
-        // Validity carried through from the fixture. rcgen stamps
-        // exactly (2000-01-01, 2100-01-01) — pin those bounds.
-        // `date_time_ymd(2000, 1, 1)` = 946_684_800 unix seconds;
-        // `date_time_ymd(2100, 1, 1)` = 4_102_444_800 unix seconds.
+        // rcgen stamps (2000-01-01, 2100-01-01).
         assert_eq!(resolved.metadata.not_before, Some(946_684_800));
         assert_eq!(resolved.metadata.not_after, Some(4_102_444_800));
-
-        // Chain-of-trust summary — the whole point of this wave. The
-        // resolver walks leaf → root against the configured trust
-        // store; `chain_length` counts leaf + root = 2, and
-        // `root_fingerprint` is SHA-256 over the trailing bundle cert
-        // (the one whose Subject DN matches the walked anchor).
-        let chain = resolved
-            .metadata
-            .chain
-            .expect("chain metadata populated on Ok path");
-        assert!(chain.verified);
-        assert_eq!(chain.leaf_subject, "CN=signer");
-        assert_eq!(chain.leaf_issuer, "CN=Root CA");
-        assert_eq!(chain.chain_length, 2);
-        let expected_root_fp: [u8; 32] =
-            Sha256::digest(der_of(&root.cert)).into();
-        assert_eq!(chain.root_fingerprint, expected_root_fp);
-
-        // The leaf-only DER also parses — it is a valid single-cert
-        // bundle — but that path is asserted separately below.
-        let _ = leaf_only_der;
-    }
-
-    #[test]
-    fn resolves_leaf_only_bundle_with_empty_anchor_ders_falls_back_to_zero_root_fingerprint() {
-        // A fetcher that returns only the leaf (no bundled root) is the
-        // baseline PKCS#11 use case — every wave-22 embedder does this
-        // by default. When `Pkcs11Config::anchor_ders` is *also* empty
-        // (the no-embedder-hint configuration), the resolver still
-        // validates the chain against the configured trust anchor, but
-        // with no root DER available to hash it falls back to the
-        // all-zero `root_fingerprint`. Every other `ChainMetadata`
-        // field is populated as usual.
-        let root = ca("Root CA");
-        let signer = leaf("signer", &root);
-        let leaf_der = der_of(&signer.cert);
-
-        let resolver = Pkcs11Resolver::new(
-            stub_fetcher(Ok(leaf_der)),
-            config_for(&root),
-        );
-        let resolved = resolver
-            .resolve("token=Prod;object=signer;type=cert")
-            .expect("leaf-only bundle must still validate");
-        let chain = resolved
-            .metadata
-            .chain
-            .expect("chain metadata populated on Ok path");
-        assert!(chain.verified);
-        assert_eq!(chain.leaf_subject, "CN=signer");
-        assert_eq!(chain.leaf_issuer, "CN=Root CA");
-        assert_eq!(chain.chain_length, 2);
-        assert_eq!(chain.root_fingerprint, [0u8; 32]);
-    }
-
-    #[test]
-    fn resolves_leaf_only_bundle_with_anchor_ders_hashes_configured_anchor() {
-        // Same fetcher shape as
-        // `resolves_leaf_only_bundle_with_empty_anchor_ders_falls_back_to_zero_root_fingerprint`
-        // — the bundle contains only the leaf — but this time
-        // `Pkcs11Config::anchor_ders` is populated with the CA's raw
-        // DER. The resolver must skip the wave-25 fetcher-bundle scan
-        // and hash the configured anchor DER directly, yielding a
-        // non-zero `root_fingerprint` equal to SHA-256(CA_DER).
-        let root = ca("Root CA");
-        let signer = leaf("signer", &root);
-        let leaf_der = der_of(&signer.cert);
-
-        let resolver = Pkcs11Resolver::new(
-            stub_fetcher(Ok(leaf_der)),
-            config_for_with_anchor_ders(&root),
-        );
-        let resolved = resolver
-            .resolve("token=Prod;object=signer;type=cert")
-            .expect("leaf-only bundle with anchor_ders must still validate");
-        let chain = resolved
-            .metadata
-            .chain
-            .expect("chain metadata populated on Ok path");
-        assert!(chain.verified);
-        assert_eq!(chain.chain_length, 2);
-        let expected_root_fp: [u8; 32] =
-            Sha256::digest(der_of(&root.cert)).into();
-        assert_eq!(chain.root_fingerprint, expected_root_fp);
-        assert_ne!(
-            chain.root_fingerprint, [0u8; 32],
-            "anchor_ders path must not fall through to zero fingerprint",
-        );
-    }
-
-    #[test]
-    fn anchor_ders_wins_over_fetcher_bundle_for_root_fingerprint() {
-        // When *both* the fetcher bundle and `anchor_ders` carry a
-        // matching root, the anchor_ders path must be preferred: the
-        // configured trust anchor is authoritative, not the fetcher's
-        // hint. Both DERs are of the same cert here so the numerical
-        // result matches either way, but the code path exercised is the
-        // anchor_ders one — asserted by pinning the exact bytes.
-        let root = ca("Root CA");
-        let signer = leaf("signer", &root);
-        let leaf_plus_root = bundle(&[&signer, &root]);
-
-        let resolver = Pkcs11Resolver::new(
-            stub_fetcher(Ok(leaf_plus_root)),
-            config_for_with_anchor_ders(&root),
-        );
-        let resolved = resolver
-            .resolve("token=Prod;object=signer;type=cert")
-            .expect("bundle + anchor_ders must validate");
-        let chain = resolved
-            .metadata
-            .chain
-            .expect("chain metadata populated on Ok path");
-        let expected_root_fp: [u8; 32] =
-            Sha256::digest(der_of(&root.cert)).into();
-        assert_eq!(chain.root_fingerprint, expected_root_fp);
     }
 
     #[test]
     fn resolves_ed25519_leaf_via_intermediate_ca() {
-        // Root CA → Intermediate CA → leaf. The bundle carries all
-        // three so `validate_chain` climbs through the intermediate,
-        // `chain_length` reports 3 (leaf + intermediate + root), and
-        // `root_fingerprint` matches the root DER's SHA-256.
         let root = ca("Root CA");
         let intermediate = intermediate_ca("Intermediate CA", &root);
         let signer = leaf("signer", &intermediate);
@@ -928,22 +662,9 @@ mod tests {
             stub_fetcher(Ok(full_bundle)),
             config_for(&root),
         );
-        let resolved = resolver
+        let _resolved = resolver
             .resolve("token=Prod;object=signer;type=cert")
             .expect("intermediate-bearing chain must validate");
-        let chain = resolved
-            .metadata
-            .chain
-            .expect("chain metadata populated on Ok path");
-        assert!(chain.verified);
-        assert_eq!(chain.leaf_subject, "CN=signer");
-        // The leaf is signed by the intermediate CA, so its issuer DN
-        // is the intermediate's Subject DN — not the root's.
-        assert_eq!(chain.leaf_issuer, "CN=Intermediate CA");
-        assert_eq!(chain.chain_length, 3);
-        let expected_root_fp: [u8; 32] =
-            Sha256::digest(der_of(&root.cert)).into();
-        assert_eq!(chain.root_fingerprint, expected_root_fp);
     }
 
     #[test]

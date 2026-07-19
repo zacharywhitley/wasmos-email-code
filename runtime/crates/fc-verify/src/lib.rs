@@ -168,7 +168,7 @@ use thiserror::Error;
 
 use fc_graph::{Graph, NodeId};
 use fc_manifest::{ComponentSource, Manifest, Principal};
-use fc_principal_resolver::{ChainMetadata, PrincipalResolverRegistry};
+use fc_principal_resolver::PrincipalResolverRegistry;
 use fc_registry::{Registry, RegistryError};
 use fc_signature::{PublicKey, SignatureEntry, SignatureTable};
 
@@ -552,28 +552,6 @@ pub struct Verification {
     /// case verification runs structurally only, and every entry in
     /// [`Self::trusted_signers`] is treated as "trusted, not verified".
     pub verified_signatures: Vec<usize>,
-    /// Per-signature chain-of-trust summary carried by a
-    /// [`ChainMetadata`]-producing resolver (FC-0006 §Registered
-    /// evidence labels, FC-0022 § Chain-of-trust output).
-    ///
-    /// Indexed 1:1 with [`SignatureTable::entries`]:
-    ///
-    /// * `chain_metadata[i] = None` — the entry was admitted via the
-    ///   PRIMARY pinned-key path
-    ///   ([`VerifierBuilder::trusted_signer_key`]) or via a resolver
-    ///   whose [`fc_principal_resolver::ResolveMetadata`] carried
-    ///   no chain summary. This is the wave 22 baseline.
-    /// * `chain_metadata[i] = Some(_)` — the entry was admitted via
-    ///   the SECONDARY resolver path
-    ///   ([`VerifierBuilder::with_principal_resolver_registry`]) AND
-    ///   the resolver returned a
-    ///   [`fc_principal_resolver::ResolveMetadata::chain`]. Downstream
-    ///   runtimes (see `fc_runtime_wasmtime`) surface the shape as
-    ///   the FC-0006 `cert-chain-*` evidence entries.
-    ///
-    /// Cheaply cloneable; the runtime consumes this by index at the
-    /// same call site it already consumes [`Self::verified_signatures`].
-    pub chain_metadata: Vec<Option<ChainMetadata>>,
     /// Owned projection of the executable graph. See
     /// [`VerifiedGraph`] and § Graph ownership.
     pub graph: VerifiedGraph,
@@ -1082,15 +1060,6 @@ impl Verifier {
             !self.trusted_signer_keys.is_empty() || registry_configured;
         let mut verified_signatures: Vec<usize> = Vec::new();
         let mut last_resolver_error: Option<(Principal, String)> = None;
-        // Parallel with `signatures.entries`: populated when the
-        // resolver fallback admits an entry and the resolver's
-        // [`ResolveMetadata::chain`] is Some. Left `None` for entries
-        // admitted via the pinned-key path or via a resolver whose
-        // metadata carried no chain summary. Downstream consumers
-        // (see `fc_runtime_wasmtime`) surface this as the five
-        // FC-0006 `cert-chain-*` evidence entries.
-        let mut chain_metadata: Vec<Option<ChainMetadata>> =
-            vec![None; signatures.entries.len()];
 
         if crypto_required {
             let external_aad = fc_artifact::external_aad(envelope.version);
@@ -1163,14 +1132,6 @@ impl Verifier {
                             if !trusted_signers.contains(&i) {
                                 trusted_signers.push(i);
                             }
-                            // Carry the resolver's chain summary — if
-                            // any — into the per-signature slot the
-                            // runtime consumes. Resolvers that do not
-                            // walk an X.509 chain (did:web, did:key,
-                            // spiffe, opaque) leave this `None`; the
-                            // PKCS#11-backed resolver from FC-0022
-                            // populates it.
-                            chain_metadata[i] = resolved.metadata.chain.clone();
                         }
                     }
                     Err(e) => {
@@ -1247,15 +1208,6 @@ impl Verifier {
             )?,
         };
 
-        // The pinned-key path never populates a chain summary, so the
-        // vector was already initialised to `None` for those entries.
-        // Ensure the length matches [`SignatureTable::entries`] as a
-        // defensive invariant even in the (rare) case where a caller
-        // extends the entries list between the crypto pass and the
-        // return — length equality is a load-bearing contract for
-        // downstream consumers that index the two arrays in lock-step.
-        debug_assert_eq!(chain_metadata.len(), signatures.entries.len());
-
         Ok(Verification {
             envelope,
             manifest,
@@ -1263,7 +1215,6 @@ impl Verifier {
             signatures,
             trusted_signers,
             verified_signatures,
-            chain_metadata,
             graph: verified_graph,
             components,
             delegation_chain,
@@ -2950,7 +2901,6 @@ mod tests {
                         fingerprint: None,
                         not_before: None,
                         not_after: None,
-                        chain: None,
                     },
                 })
             }

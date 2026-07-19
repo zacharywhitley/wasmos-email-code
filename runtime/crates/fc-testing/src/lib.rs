@@ -75,7 +75,7 @@ mod principal_resolver;
 mod wat_templates;
 
 pub use principal_resolver::{
-    fixture_chain_metadata, fixture_did_key_principal, fixture_did_web_principal,
+    fixture_did_key_principal, fixture_did_web_principal,
     fixture_ed25519_resolved_principal, fixture_pkcs11_principal, MockPrincipalResolver,
     PrincipalResolverRegistryBuilder,
 };

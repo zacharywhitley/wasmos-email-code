@@ -30,7 +30,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0019 | [CLI JSON Schemas for `fc issue` and `fc delegate`](./FC-0019-cli-json-schemas.md) — v0.3 | Reference |
 | FC-0020 | [CLI Stream Ergonomics for `fc issue` and `fc delegate`](./FC-0020-cli-stream-ergonomics.md) | Pending |
 | FC-0021 | [Principal Scheme Registry](./FC-0021-principal-scheme-registry.md) — v0.4           | Pending |
-| FC-0022 | [PKCS#11 Trust Anchors and Chain of Trust](./FC-0022-pkcs11-trust-anchors-and-chain-of-trust.md) — v0.3 | Pending |
+| FC-0022 | [PKCS#11 Trust Anchors and Chain of Trust](./FC-0022-pkcs11-trust-anchors-and-chain-of-trust.md) — v0.4 | Reference |
 | FC-0023 | [Conformance Suite](./FC-0023-conformance-suite.md) — v0.1                           | Pending |
 
 ## Statuses
@@ -57,8 +57,9 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 describe the reference implementation's chosen surface — the on-wire
 encoding of `.fc` envelopes (FC-0002), the WIT-to-CBOR mapping the wire
 encoding relies on (FC-0014), the JSON manifest surface the reference CLI
-accepts (FC-0019), and the reference runtime's crate layout, CLI, and
-observability (FC-0012).
+accepts (FC-0019), the reference runtime's crate layout, CLI, and
+observability (FC-0012), or one particular `PrincipalResolver`
+implementation such as the PKCS#11 chain-walking resolver (FC-0022).
 
 The **normative** FortuneCookie surface is the WIT interfaces in FC-0004
 plus the semantics pinned by FC-0005 / FC-0006 / FC-0007 / FC-0009 /

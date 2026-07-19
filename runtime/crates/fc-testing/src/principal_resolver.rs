@@ -42,18 +42,11 @@
 //!   `respond_ok(...)` call on [`MockPrincipalResolver`] without having
 //!   to construct a `ResolvedPrincipal` themselves.
 //!
-//! * [`fixture_chain_metadata`] — a canned [`ChainMetadata`] with
-//!   `verified = true`, RFC 4514 subject/issuer text, a fixed 32-byte
-//!   root fingerprint, and `chain_length = 3` (leaf → intermediate →
-//!   root). Downstream tests that want to assert a resolver populated
-//!   a chain summary get a stable reference value without dragging in a
-//!   real X.509 stack.
-//!
 //! ## Determinism
 //!
 //! Every fixture in this module is byte-deterministic: two callers who
 //! build structurally-identical fixtures produce byte-identical
-//! `ResolvedPrincipal` / `ChainMetadata` / `Principal` values.
+//! `ResolvedPrincipal` / `Principal` values.
 //!
 //! ## Non-goals
 //!
@@ -69,7 +62,7 @@ use std::sync::Arc;
 
 use fc_manifest::Principal;
 use fc_principal_resolver::{
-    ChainMetadata, PrincipalResolver, PrincipalResolverRegistry, ResolveError,
+    PrincipalResolver, PrincipalResolverRegistry, ResolveError,
     ResolveMetadata, ResolvedPrincipal,
 };
 use fc_signature::PublicKey;
@@ -381,17 +374,6 @@ impl Default for PrincipalResolverRegistryBuilder {
 /// the all-zeros key `fc-principal-resolver`'s own tests use.
 const FIXTURE_ED25519_KEY: [u8; 32] = [0xE1; 32];
 
-/// The 32-byte root-certificate fingerprint carried on
-/// [`fixture_chain_metadata`]. Every byte is `0xC0` — chosen to be
-/// visibly-recognisable in a test log so a chain-metadata assertion
-/// failure points straight at the fixture.
-const FIXTURE_ROOT_FINGERPRINT: [u8; 32] = [0xC0; 32];
-
-/// The chain length carried on [`fixture_chain_metadata`]. `3`
-/// corresponds to a leaf → intermediate → root chain — the canonical
-/// PKCS#11 shape wave-N FC-0022 targets.
-const FIXTURE_CHAIN_LENGTH: u32 = 3;
-
 /// Canonical `did:web` principal fixture: `did:web:auth.example.com`.
 ///
 /// Kept as a function (rather than a `const`) so callers who want to
@@ -440,7 +422,7 @@ pub fn fixture_pkcs11_principal() -> Principal {
 /// [`FIXTURE_ED25519_KEY`] (32 bytes of `0xE1`). The metadata carries a
 /// SHA-256 fingerprint of the key bytes, `not_before` = `1_700_000_000`
 /// and `not_after` = `1_800_000_000` (both stable seconds-of-epoch
-/// values), and [`fixture_chain_metadata`] under `chain`.
+/// values).
 ///
 /// Downstream tests that want a canned "resolver returned a valid
 /// principal" response should hand this to
@@ -454,25 +436,7 @@ pub fn fixture_ed25519_resolved_principal() -> ResolvedPrincipal {
             fingerprint: Some(sha256(&FIXTURE_ED25519_KEY)),
             not_before: Some(1_700_000_000),
             not_after: Some(1_800_000_000),
-            chain: Some(fixture_chain_metadata()),
         },
-    }
-}
-
-/// A canned [`ChainMetadata`] value with `verified = true`, a leaf
-/// subject/issuer text pair, a fixed 32-byte root fingerprint, and
-/// `chain_length = 3` (leaf → intermediate → root).
-///
-/// The RFC 4514 text below matches the shape FC-0022 exemplifies for
-/// PKCS#11-backed resolvers — the specific values are visibly-canonical
-/// so downstream tests can assert on them by exact equality.
-pub fn fixture_chain_metadata() -> ChainMetadata {
-    ChainMetadata {
-        verified: true,
-        leaf_subject: "CN=svc.example.com,O=Example,C=US".to_string(),
-        leaf_issuer: "CN=Example Intermediate CA,O=Example,C=US".to_string(),
-        root_fingerprint: FIXTURE_ROOT_FINGERPRINT,
-        chain_length: FIXTURE_CHAIN_LENGTH,
     }
 }
 
@@ -679,22 +643,7 @@ mod tests {
         );
         assert_eq!(r.metadata.not_before, Some(1_700_000_000));
         assert_eq!(r.metadata.not_after, Some(1_800_000_000));
-        assert!(r.metadata.chain.is_some(), "chain metadata must be populated");
         assert_eq!(r.principal, fixture_did_web_principal());
-    }
-
-    #[test]
-    fn fixture_chain_metadata_carries_expected_length() {
-        // Locks in the canonical shape: verified true, subject/issuer
-        // are the documented RFC 4514 text, fingerprint is the
-        // documented 0xC0-filled 32 bytes, chain_length is 3.
-        let c = fixture_chain_metadata();
-        assert!(c.verified);
-        assert_eq!(c.leaf_subject, "CN=svc.example.com,O=Example,C=US");
-        assert_eq!(c.leaf_issuer, "CN=Example Intermediate CA,O=Example,C=US");
-        assert_eq!(c.root_fingerprint, FIXTURE_ROOT_FINGERPRINT);
-        assert_eq!(c.chain_length, FIXTURE_CHAIN_LENGTH);
-        assert_eq!(c.chain_length, 3);
     }
 
     #[test]

@@ -66,57 +66,6 @@ pub const EVIDENCE_KIND_REKOR: &str = "rekor-inclusion";
 /// `EvidenceEntry::kind` for a TPM attestation.
 pub const EVIDENCE_KIND_TPM: &str = "tpm-attestation";
 
-/// `EvidenceEntry::kind` marking that a chain-validating principal
-/// resolver (e.g. the PKCS#11-backed resolver from FC-0022) walked
-/// the certificate chain during `resolve()` and every signature from
-/// the leaf up to the configured trust anchor verified.
-///
-/// Populated by chain-validating resolvers; surfaced to guests via
-/// `fortunecookie:evidence` `get-evidence`. Informational only — the
-/// runtime is authoritative on verification pass/fail; a guest MUST
-/// NOT treat presence of this entry as a substitute for the
-/// runtime's own admission decision.
-pub const EVIDENCE_CERT_CHAIN_VERIFIED: &str = "cert-chain-verified";
-
-/// `EvidenceEntry::kind` carrying the leaf certificate Subject DN as
-/// RFC 4514 text (e.g. `"CN=svc.example.com,O=Example,C=US"`).
-///
-/// Populated by chain-validating resolvers (e.g. the PKCS#11-backed
-/// resolver from FC-0022); surfaced to guests via
-/// `fortunecookie:evidence` `get-evidence`. Informational only — the
-/// runtime is authoritative on verification pass/fail.
-pub const EVIDENCE_CERT_CHAIN_LEAF_SUBJECT: &str = "cert-chain-leaf-subject";
-
-/// `EvidenceEntry::kind` carrying the leaf certificate Issuer DN as
-/// RFC 4514 text.
-///
-/// Populated by chain-validating resolvers (e.g. the PKCS#11-backed
-/// resolver from FC-0022); surfaced to guests via
-/// `fortunecookie:evidence` `get-evidence`. Informational only — the
-/// runtime is authoritative on verification pass/fail.
-pub const EVIDENCE_CERT_CHAIN_LEAF_ISSUER: &str = "cert-chain-leaf-issuer";
-
-/// `EvidenceEntry::kind` carrying the SHA-256 fingerprint of the
-/// root certificate the chain terminated at (the trust anchor).
-///
-/// Populated by chain-validating resolvers (e.g. the PKCS#11-backed
-/// resolver from FC-0022); surfaced to guests via
-/// `fortunecookie:evidence` `get-evidence`. Informational only — the
-/// runtime is authoritative on verification pass/fail; a guest MAY
-/// use the fingerprint to compare against a locally-pinned root set,
-/// but SHOULD NOT treat matching as an authorization decision on its
-/// own.
-pub const EVIDENCE_CERT_CHAIN_ROOT_FINGERPRINT: &str = "cert-chain-root-fingerprint";
-
-/// `EvidenceEntry::kind` carrying the total certificate count in the
-/// validated chain, including both the leaf and the root.
-///
-/// Populated by chain-validating resolvers (e.g. the PKCS#11-backed
-/// resolver from FC-0022); surfaced to guests via
-/// `fortunecookie:evidence` `get-evidence`. Informational only — the
-/// runtime is authoritative on verification pass/fail.
-pub const EVIDENCE_CERT_CHAIN_LENGTH: &str = "cert-chain-length";
-
 /// A parsed signature table extracted from a `COSE_Sign_Tagged` blob.
 ///
 /// The [`entries`](Self::entries) field preserves the on-wire order —
