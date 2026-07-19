@@ -1,0 +1,6 @@
+/target
+Cargo.lock
+
+# Local dev symlink to ../tpm-wit; use `git submodule add` to establish
+# the proper submodule before publishing.
+/tpm-wit
