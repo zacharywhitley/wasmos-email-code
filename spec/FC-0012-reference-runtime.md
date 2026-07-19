@@ -114,7 +114,14 @@ execution-graph construction.
 
 - `--trust-config <path>` — replace the scaffold auto-trust posture
   with the entries in an `fc-trust-store` TOML file. Cryptographic
-  signature verification is required in this mode.
+  signature verification is required in this mode. See
+  [`spec/FC-0012/schemas/trust-config.schema.json`](./FC-0012/schemas/trust-config.schema.json)
+  for a machine-readable Draft 2020-12 JSON Schema mirror of the
+  `[[trusted_signer]]` / `[[principal_resolver]]` / `[[signer]]` array
+  shapes; third-party tooling that wants to validate a trust-config
+  file without invoking `fc verify` converts the TOML to JSON (via
+  `toml2json`, `taplo`, or an editor extension) and validates the
+  JSON against that schema.
 - `--parent-envelope <path>` — accumulate a parent envelope into the
   in-memory content-addressed pool used to resolve delegation
   chains. Repeatable. Ignored for non-delegate artifacts.

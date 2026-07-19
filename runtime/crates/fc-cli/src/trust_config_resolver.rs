@@ -405,6 +405,14 @@ fn build_pkcs11_x509(
         Pkcs11Config {
             trust_anchors: anchors,
             dbx,
+            // Hand the raw anchor DERs to the resolver so it can produce
+            // an audit-quality `ChainMetadata::root_fingerprint` without
+            // depending on the fetcher's bundle carrying the root. The
+            // wave-25 fetcher-bundle scan stays as a fallback for the
+            // (unlikely) case where the walked anchor Subject does not
+            // match any configured DER — e.g. an anchor imported without
+            // going through this path.
+            anchor_ders,
         },
     ))
 }

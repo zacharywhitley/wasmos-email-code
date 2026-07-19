@@ -1,7 +1,7 @@
 # FC-0022 — PKCS#11 Trust Anchors and Chain of Trust
 
 - **Status:** Draft
-- **Version:** 0.2
+- **Version:** 0.3
 - **Depends on:** FC-0006 (Signature and Evidence Model — chain-metadata
   evidence lives on the evidence surface), FC-0011 (Standard Capability
   Vocabulary — chain-policy expressions), FC-0021 (Principal Scheme
@@ -11,6 +11,20 @@
 
 ## Change Log
 
+- **0.3** — Add § CertFetcher bundle format. Wave 25
+  (`fc-principal-resolver-pkcs11` `Pkcs11Resolver::resolve`) landed a
+  fetcher-bytes convention where the `CertFetcher` callback MAY return
+  either a single leaf DER or a DER concatenation of
+  `leaf || intermediates... || root`; the resolver auto-detects,
+  parses the tail iteratively, and passes it to
+  `x509_path::validate_chain` as intermediates. The new subsection
+  pins the two accepted shapes, the root-fingerprint derivation
+  (wave-26 `Pkcs11Config.anchor_ders` preferred; fetcher-bundle
+  fallback; `[0u8; 32]` placeholder as final fallback), and the
+  embedder-fetcher recommendation (process fetchers SHOULD return
+  the concatenated form; stub fetchers MAY return leaf-only for
+  smoke tests). Additive text only; no existing section is
+  restructured.
 - **0.2** — Reconcile with implementation landings. Wave 23
   (`fc-principal-resolver-pkcs11` crate, `ResolveMetadata::chain`
   vocabulary on the resolver surface, `fc_signature`
@@ -125,6 +139,99 @@ FC-0022 does not enumerate those variants — they are embedder
 concerns per § Interaction with FC-0021 — but reserves the attribute
 name so a future embedder using it does not collide with a later
 FortuneCookie standardisation.
+
+## CertFetcher bundle format
+
+The `CertFetcher` callback signature returns `Vec<u8>`. The wave-25
+`Pkcs11Resolver` accepts two byte-shapes on that return, and
+auto-detects which one it received:
+
+- **Single-cert.** The bytes are the leaf X.509 certificate DER
+  and nothing else. No intermediates, no root. This is the shape
+  the wave-23 fetcher contract implicitly pinned; wave 25 keeps it
+  valid for stub fetchers and for deployments where the leaf alone
+  is sufficient (see the root-fingerprint fallback below).
+- **Concatenated.** The bytes are a DER concatenation of the whole
+  chain, in leaf-to-root order:
+
+  ```
+  leaf DER || intermediate-1 DER || intermediate-2 DER || ... || root DER
+  ```
+
+  Each element is a bare `Certificate` DER (an ASN.1 `SEQUENCE`); no
+  outer wrapper, no length prefix, no separator. The resolver parses
+  the buffer as an ASN.1 `SEQUENCE`, extracts the first certificate as
+  the leaf, then iteratively parses the tail as additional
+  certificates and passes them to `x509_path::validate_chain` as
+  intermediates. Chain order matters — the resolver does not
+  reorder — so a mis-ordered concatenation fails chain validation the
+  same way a mis-issued intermediate would.
+
+Auto-detection is byte-driven: the resolver parses one ASN.1
+`SEQUENCE` at the head, treats the parsed bytes as the leaf, and
+then walks forward from the end offset. A buffer that decodes to
+exactly one certificate is single-cert; a buffer whose tail parses
+into one or more further certificates is concatenated. The callback
+signature is unchanged from wave 23; only the interpretation of the
+returned bytes is extended.
+
+### Root fingerprint derivation
+
+The `cert-chain-root-fingerprint` evidence entry (§ Chain metadata
+evidence) is a SHA-256 hash of the root certificate DER. The
+resolver derives the DER to hash in the following order, stopping at
+the first source that yields it:
+
+1. **`Pkcs11Config.anchor_ders`** *(wave 26)*. The embedder-supplied
+   trust anchors carried on the resolver's configuration expose the
+   DER for every configured root. The resolver looks up the anchor
+   whose `Subject` DN matches `Validated::anchor_subject` (the anchor
+   `x509-path` validated the chain against) and hashes that DER.
+   This is the preferred source: it works even when the fetcher
+   returned a leaf-only bundle.
+2. **Fetcher bundle scan.** If `Pkcs11Config.anchor_ders` does not
+   contain a matching anchor (or is empty), the resolver scans the
+   parsed fetcher bundle for a certificate whose `Subject` DN matches
+   `Validated::anchor_subject`. If one is found, the resolver hashes
+   that DER. This is the reason the concatenated form is
+   recommended for production fetchers — it lets the resolver
+   populate the fingerprint even without an explicit `anchor_ders`
+   configuration.
+3. **Placeholder.** If neither source yields the root DER, the
+   resolver populates the entry with `[0u8; 32]`. This is a
+   documented placeholder, not a hash of empty input: it indicates
+   the resolver could not obtain the root DER, and downstream
+   policy that matches on `cert-chain-root-fingerprint` SHOULD treat
+   the all-zero value as "unknown" rather than as a real fingerprint
+   match.
+
+The verification decision itself does not depend on the root
+fingerprint being present — `x509-path` returns `Validated::_` on
+the strength of anchor-matched signature verification alone, not on
+whether the resolver can reproduce the anchor DER. The fingerprint
+is evidence-surface shape data (Design C, § Chain metadata evidence),
+so its absence degrades chain-of-trust policy expressiveness but
+does not invert the pass/fail verdict.
+
+### Recommendations for embedder fetchers
+
+- **Process fetchers SHOULD return the concatenated form.** A
+  fetcher that shells out to a signing agent, a `pkcs11-tool`
+  wrapper, or a `cryptoki`-linked helper typically has access to
+  the full chain the token issued the leaf under. Returning the
+  concatenated `leaf || intermediates... || root` bundle lets the
+  resolver populate `cert-chain-root-fingerprint` via the fetcher-
+  bundle scan even when `Pkcs11Config.anchor_ders` is not populated,
+  which in turn keeps FC-0011 chain-of-trust policies working
+  end-to-end.
+- **Stub fetchers MAY return leaf-only.** Smoke tests, deterministic
+  unit fixtures, and CLI stubs that only need to exercise the
+  leaf-key extraction path (not the fingerprint match) are allowed
+  to return single-cert bundles. The resolver falls back to
+  `[0u8; 32]` for the fingerprint, and tests that do not assert on
+  the fingerprint entry keep passing. Tests that DO assert on the
+  fingerprint SHOULD arrange for the anchor DER to reach the
+  resolver via `Pkcs11Config.anchor_ders`, not via the fetcher.
 
 ## Chain-validation contract
 

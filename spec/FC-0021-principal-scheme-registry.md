@@ -1,12 +1,22 @@
 # FC-0021 — Principal Scheme Registry
 
 - **Status:** Draft
-- **Version:** 0.3
+- **Version:** 0.4
 - **Depends on:** FC-0006 (Signature and Evidence Model), FC-0014 (WIT → Canonical CBOR Mapping), FC-0015 (Broker Registry — reference for the registry pattern)
 - **Enables:** Non-DID identity vocabularies without a further FC-0006 amendment.
 
 ## Change Log
 
+- **0.4** — Align § Concrete examples with wave-25 fc-cli shipped
+  code. The `[[principal_resolver]]` `did-web` transport `type` is
+  documented as `"blocking-https"` (library-agnostic; the wave-25
+  fc-cli backend under the hood is `ureq`). The previous wave-24
+  `type = "reqwest"` spelling that landed in code but was never
+  operator-visible is no longer accepted; the TOML keyword was
+  renamed before any operator had a chance to depend on it, so no
+  backward-compat alias is kept (see `fc-cli` unit test
+  `did_web_with_reqwest_transport_no_longer_parses`). Additive text
+  only; no existing section is restructured.
 - **0.3** (wave-24 completion cite) — Mark wave 24 (CLI `--trust-config` schema end-to-end, start-up seam threading `PrincipalResolverRegistry` through `fc-runtime-wasmtime`, `get-evidence` population of the five `cert-chain-*` entries) complete in § Migration plan with commit `45d1b2a`. No prose or contract change beyond the completion marker.
 - **0.3** — Reconcile with implementation landings. Mark wave 23
   (`fc-principal-resolver-pkcs11` crate, chain-metadata vocabulary on
@@ -496,6 +506,52 @@ This is what makes third-party schemes usable end-to-end: the
 resolver registers the scheme at start-up, the trust-store carries
 static entries for it, and `Verifier` routes to the resolver only
 for `(scheme, value)` pairs the trust-store does not pin.
+
+### CLI `[[principal_resolver]]` did-web transport (wave-25)
+
+The wave-24 `fc-cli --trust-config` schema accepts
+`[[principal_resolver]]` blocks that register a resolver for a given
+scheme; each block declares a `scheme` (the
+`PrincipalResolver::scheme` key the registry dispatches on) and a
+`type` (the resolver kind). The `did-web` kind takes a nested
+`transport = { type = "…", … }` sub-table naming the transport the
+resolver uses to fetch DID documents:
+
+```toml
+[[principal_resolver]]
+scheme = "did:web"
+type = "did-web"
+transport = { type = "blocking-https", user_agent = "fc/0.1", timeout_ms = 5000 }
+```
+
+The transport `type` keyword is deliberately **library-agnostic**.
+The wave-25 fc-cli ships a `ureq`-backed implementation under the
+hood — a small blocking HTTPS client that keeps the CLI free of the
+`tokio + hyper + rustls-native-certs` surface a `reqwest` dependency
+would drag in — but the TOML keyword names the *shape* (a blocking
+HTTPS transport) rather than the *library*. A future backend swap
+(e.g. to a differently-tuned blocking client) does not force
+operators to re-edit their trust-config files.
+
+Transport-configuration fields:
+
+- `user_agent` — sent as the `User-Agent` HTTP header on every
+  fetch. Operators SHOULD set a value that identifies their
+  deployment for audit logs on the DID-document server.
+- `timeout_ms` — per-request timeout in milliseconds, applied
+  uniformly to connect and response phases. A request exceeding
+  the timeout surfaces to `DidWebResolver` as a `NetworkError` and
+  fails closed.
+
+A wave-24-shape spelling of `transport = { type = "reqwest", … }`
+is no longer accepted. Wave 24 landed the `reqwest` spelling as a
+parse-only shape (the closure returned "reqwest transport not yet
+wired" at resolve time), and wave 25 renamed the TOML keyword to
+`blocking-https` **before any operator had a chance to depend on
+the older spelling**. No backward-compatibility alias is kept; the
+migration is pinned by the `fc-cli` unit test
+`did_web_with_reqwest_transport_no_longer_parses`, which fails
+loudly if the `reqwest` keyword ever comes back.
 
 ## Trust configuration
 

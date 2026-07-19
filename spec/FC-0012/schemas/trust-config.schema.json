@@ -1,0 +1,365 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fortunecookie.dev/schemas/fc-0012/trust-config.schema.json",
+  "title": "FC-0012 fc-cli --trust-config TOML shape (as JSON)",
+  "description": "JSON Schema for the `fc verify --trust-config <path>` TOML file consumed by `fc-cli` per FC-0012 § `fc verify`. Operators write the file in TOML; third-party tooling that wants JSON Schema-level validation converts TOML to JSON first (e.g. `toml2json` or an editor extension) and then validates the resulting JSON against this schema. Normative source is FC-0021 § Extension model, FC-0022 § Inline-key deprecation timeline, and the wave-24 `[[principal_resolver]]` shape shipped in `fc-cli`'s `trust_config_resolver.rs`; if this file diverges from those, the RFC prose plus the shipped crate wins and this schema is updated to match.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "trusted_signer": {
+      "type": "array",
+      "description": "FC-0022 § Inline-key deprecation timeline flat shape: `[[trusted_signer]]` blocks with a top-level `type` / `value` and optional key material. Operators writing the wave-24 `fc-trust-store` shape should use `[[signer]]` instead; this array is accepted for FC-0022 migration-guidance-compatible fixtures.",
+      "items": { "$ref": "#/$defs/trusted-signer" }
+    },
+    "principal_resolver": {
+      "type": "array",
+      "description": "Wave-23/24 `[[principal_resolver]]` blocks. Each block registers one `PrincipalResolver` (FC-0021 § Extension model) against the `PrincipalResolverRegistry` that `fc-cli` threads through the verifier at start-up.",
+      "items": { "$ref": "#/$defs/principal-resolver" }
+    },
+    "signer": {
+      "type": "array",
+      "description": "Wave-22/23 `[[signer]]` blocks — the primary `(principal, public-key)` trust-anchor rows loaded by `fc-trust-store` and handed to `fc_verify::VerifierBuilder::trusted_signer_key`. Every row carries an explicit `principal` sub-table plus algorithm-tagged key material. Inline `key` / `modulus` / `exponent` shapes are `#[deprecated]` per FC-0022 § Inline-key deprecation timeline; new deployments should use `key_ref` to point at a registered resolver.",
+      "items": { "$ref": "#/$defs/signer" }
+    }
+  },
+  "$defs": {
+    "scheme": {
+      "type": "string",
+      "description": "Scheme string identifying a principal or resolver kind. Same shape as FC-0019 v0.2 § `issuer.kind`: an RFC-3986-ish lower-case ASCII token, optionally split by a single colon into `<family>:<subscheme>`. The four FC-0006 defaults (`did-web`, `did-key`, `spiffe`, `opaque`) validate verbatim, as do the DID-method colon spellings (`did:web`, `did:key`) and third-party schemes registered against a `PrincipalResolverRegistry` (`pkcs11`, `corp:employee-id`, etc.).",
+      "pattern": "^[a-z][a-z0-9+.-]*(?::[a-z0-9+.-]*)?$"
+    },
+    "hex-string": {
+      "type": "string",
+      "description": "Lower-case hex string. The wave-24 loader accepts arbitrary lengths at the parse layer and enforces per-algorithm width (Ed25519 32 bytes / 64 hex chars, ES256 65 bytes / 130 hex chars, ES384 97 bytes / 194 hex chars, PS256 3072/4096-bit RSA moduli) at the crypto layer. This schema pins the character set only.",
+      "pattern": "^[0-9a-f]*$"
+    },
+    "algorithm": {
+      "type": "string",
+      "description": "FC-0006 registered signature algorithm. `fc-trust-store` accepts these four literal spellings; anything else is rejected as `UnknownAlgorithm` at load time.",
+      "enum": ["EdDSA", "ES256", "ES384", "PS256"]
+    },
+    "key-ref": {
+      "type": "object",
+      "description": "Resolver-backed public-key reference introduced by FC-0022 as the migration target for the deprecated inline `key = \"<hex>\"` shape. `type` names the resolver scheme (`pkcs11` for `Pkcs11Resolver`); `value` carries the scheme-specific identifier (a `pkcs11:` URI for PKCS#11-backed trust).",
+      "additionalProperties": false,
+      "required": ["type", "value"],
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/scheme",
+          "description": "Resolver scheme discriminator — must match the `scheme()` of a `PrincipalResolver` registered against the verifier's `PrincipalResolverRegistry`."
+        },
+        "value": {
+          "type": "string",
+          "description": "Opaque scheme-specific value (e.g. `pkcs11:object=hsm-signer-1`)."
+        }
+      }
+    },
+
+    "trusted-signer": {
+      "type": "object",
+      "description": "One `[[trusted_signer]]` entry per FC-0022 § Inline-key deprecation timeline. The flat `type` / `value` shape is what the migration guidance in FC-0022 uses; the wave-24 `fc-trust-store` crate uses the richer `[[signer]]` shape (see `#/$defs/signer`). Both are accepted so an operator following FC-0022 verbatim and an operator following the crate documentation both land on a valid file.",
+      "additionalProperties": false,
+      "required": ["type", "value"],
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/scheme",
+          "description": "Signer scheme (`did:web`, `did:key`, `spiffe`, `opaque`, `pkcs11`, or a third-party scheme registered against the verifier's `PrincipalResolverRegistry`)."
+        },
+        "value": {
+          "type": "string",
+          "description": "Scheme-specific principal value (DNS name for `did:web`, `pkcs11:` URI for `pkcs11`, etc.)."
+        },
+        "key": {
+          "$ref": "#/$defs/hex-string",
+          "description": "Deprecated inline hex-encoded raw public-key bytes. Length depends on the associated algorithm; see FC-0006 § Registered algorithms. Mutually exclusive with `modulus`/`exponent` and `key_ref`."
+        },
+        "modulus": {
+          "$ref": "#/$defs/hex-string",
+          "description": "Deprecated RSA modulus (big-endian, hex). Paired with `exponent` for RSA-PSS keys. Mutually exclusive with `key` and `key_ref`."
+        },
+        "exponent": {
+          "$ref": "#/$defs/hex-string",
+          "description": "Deprecated RSA public exponent (big-endian, hex). Paired with `modulus`. Mutually exclusive with `key` and `key_ref`."
+        },
+        "key_ref": {
+          "$ref": "#/$defs/key-ref",
+          "description": "Wave-23 canonical shape — resolver-backed reference to the public-key material. Mutually exclusive with the inline `key` and `modulus`/`exponent` fields."
+        }
+      },
+      "oneOf": [
+        {
+          "description": "No inline key material — the resolver named by `type` supplies the key at verify time (e.g. an `[[trusted_signer]]` block whose `type = \"pkcs11\"` and whose `value` is a `pkcs11:` URI).",
+          "not": {
+            "anyOf": [
+              { "required": ["key"] },
+              { "required": ["modulus"] },
+              { "required": ["exponent"] },
+              { "required": ["key_ref"] }
+            ]
+          }
+        },
+        {
+          "description": "Inline hex-encoded raw public-key bytes.",
+          "required": ["key"],
+          "not": {
+            "anyOf": [
+              { "required": ["modulus"] },
+              { "required": ["exponent"] },
+              { "required": ["key_ref"] }
+            ]
+          }
+        },
+        {
+          "description": "Inline RSA `(modulus, exponent)` pair.",
+          "required": ["modulus", "exponent"],
+          "not": {
+            "anyOf": [
+              { "required": ["key"] },
+              { "required": ["key_ref"] }
+            ]
+          }
+        },
+        {
+          "description": "Resolver-backed reference.",
+          "required": ["key_ref"],
+          "not": {
+            "anyOf": [
+              { "required": ["key"] },
+              { "required": ["modulus"] },
+              { "required": ["exponent"] }
+            ]
+          }
+        }
+      ]
+    },
+
+    "principal-resolver": {
+      "type": "object",
+      "description": "One `[[principal_resolver]]` entry per the wave-23/24 `fc-cli` `trust_config_resolver.rs` schema. Every entry declares a `scheme` (the registry lookup key) plus a `type` discriminator naming which resolver implementation to instantiate. Additional fields are keyed on `type`.",
+      "required": ["scheme", "type"],
+      "properties": {
+        "scheme": {
+          "$ref": "#/$defs/scheme",
+          "description": "Registry key. The verifier's `PrincipalResolverRegistry` dispatches on this string when it encounters a `Principal` whose `scheme` matches."
+        },
+        "type": {
+          "type": "string",
+          "description": "Resolver-kind discriminator. `pkcs11-x509` builds a chain-validating `Pkcs11Resolver` (FC-0022); `did-web` / `did-key` / `spiffe` build the four wave-22 default resolvers.",
+          "enum": ["pkcs11-x509", "did-web", "did-key", "spiffe"]
+        }
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scheme", "type", "trust_anchors", "cert_fetcher"],
+          "properties": {
+            "scheme": { "$ref": "#/$defs/scheme" },
+            "type": { "const": "pkcs11-x509" },
+            "trust_anchors": {
+              "type": "array",
+              "description": "Filesystem paths pointing at PEM-encoded X.509 trust anchors. At least one entry is required per `fc-cli`'s wave-24 loader (a `pkcs11-x509` resolver with no anchors is rejected as `Pkcs11MissingTrustAnchors`).",
+              "minItems": 1,
+              "items": { "type": "string" }
+            },
+            "revocation": {
+              "type": "string",
+              "description": "Optional filesystem path to a PEM-encoded revocation set (dbx-shaped list of revoked certs). Omit for no revocation lookup."
+            },
+            "cert_fetcher": { "$ref": "#/$defs/cert-fetcher" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scheme", "type", "transport"],
+          "properties": {
+            "scheme": { "$ref": "#/$defs/scheme" },
+            "type": { "const": "did-web" },
+            "transport": { "$ref": "#/$defs/did-web-transport" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scheme", "type"],
+          "properties": {
+            "scheme": { "$ref": "#/$defs/scheme" },
+            "type": { "const": "did-key" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scheme", "type"],
+          "properties": {
+            "scheme": { "$ref": "#/$defs/scheme" },
+            "type": { "const": "spiffe" }
+          }
+        }
+      ]
+    },
+
+    "cert-fetcher": {
+      "type": "object",
+      "description": "Certificate-fetcher callback shape for a `pkcs11-x509` resolver. The wave-24 loader defaults to the `stub` variant when the sub-table is omitted, but the schema requires an explicit `type` so operator-visible files stay auditable.",
+      "required": ["type"],
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "const": "stub",
+              "description": "Stub fetcher — every resolve returns `CertFetchError::NotFound`. Suitable for tests and warm-up; the wave-24 loader emits a stderr warning when this shape is loaded because it is an obvious foot-gun in production."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "command"],
+          "properties": {
+            "type": { "const": "process" },
+            "command": {
+              "type": "string",
+              "description": "Absolute path or `$PATH`-resolvable name of a helper binary. The wave-24 loader spawns it, writes the `pkcs11:` URI to stdin, and expects DER on stdout; a 30-second hard timeout is enforced."
+            },
+            "args": {
+              "type": "array",
+              "description": "Optional argv passed to `command`. Defaults to `[]`.",
+              "items": { "type": "string" }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "path"],
+          "properties": {
+            "type": {
+              "const": "wasm-component",
+              "description": "Reserved for a follow-on wave. `fc-cli` rejects this shape today as `WasmComponentReserved`; a future wave will accept it and dispatch to a wasm-component-backed fetcher. Third-party tooling MAY accept the shape as valid TOML but SHOULD warn the operator that the CLI will refuse to load it."
+            },
+            "path": {
+              "type": "string",
+              "description": "Filesystem path to the wasm component. Structural placeholder; not yet consumed."
+            }
+          }
+        }
+      ]
+    },
+
+    "did-web-transport": {
+      "type": "object",
+      "description": "Transport shape for a `did-web` resolver. `stub` returns canned bytes (test-only); `blocking-https` builds a blocking `ureq`-backed HTTPS client.",
+      "required": ["type"],
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "canned_json"],
+          "properties": {
+            "type": { "const": "stub" },
+            "canned_json": {
+              "type": "string",
+              "description": "The exact DID-document JSON body the closure returns for every URL."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "user_agent", "timeout_ms"],
+          "properties": {
+            "type": { "const": "blocking-https" },
+            "user_agent": {
+              "type": "string",
+              "description": "HTTP `User-Agent` header stamped on every request the closure issues."
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "description": "Whole-call HTTP timeout in milliseconds.",
+              "minimum": 0
+            }
+          }
+        }
+      ]
+    },
+
+    "signer": {
+      "type": "object",
+      "description": "One `[[signer]]` entry per the wave-22/23 `fc-trust-store` TOML shape. Every entry pairs a `principal` (FC-0021 `(scheme, value)` tuple, spelled with the kebab aliases `did-web` / `did-key` for backward-compat) with algorithm-tagged key material. `algorithm` picks between the four FC-0006 registered spellings; the key material shape depends on the algorithm (inline `key` for EdDSA/ES256/ES384, `modulus` + `exponent` for PS256, or `key_ref` for resolver-backed lookup).",
+      "additionalProperties": false,
+      "required": ["principal", "algorithm"],
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "Optional human-readable name carried through to `TrustEntry::label` for log messages. Has no effect on trust decisions."
+        },
+        "principal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value"],
+          "description": "The signer principal. The wave-22 loader canonicalises the kebab aliases `did-web` / `did-key` to their FC-0021 colon spellings (`did:web`, `did:key`); `spiffe` and `opaque` and any third-party scheme string are stored verbatim.",
+          "properties": {
+            "type": { "$ref": "#/$defs/scheme" },
+            "value": { "type": "string" }
+          }
+        },
+        "algorithm": { "$ref": "#/$defs/algorithm" },
+        "key": {
+          "$ref": "#/$defs/hex-string",
+          "description": "Deprecated inline hex-encoded raw public-key bytes. Required for `EdDSA` / `ES256` / `ES384`; forbidden for `PS256` and when `key_ref` is set."
+        },
+        "modulus": {
+          "$ref": "#/$defs/hex-string",
+          "description": "Deprecated RSA modulus (big-endian, hex). Required for `PS256`; forbidden for the other algorithms and when `key_ref` is set."
+        },
+        "exponent": {
+          "$ref": "#/$defs/hex-string",
+          "description": "Deprecated RSA public exponent (big-endian, hex). Required for `PS256`; forbidden for the other algorithms and when `key_ref` is set."
+        },
+        "key_ref": {
+          "$ref": "#/$defs/key-ref",
+          "description": "Wave-23 canonical shape — resolver-backed reference to the public-key material. Mutually exclusive with the inline `key` and `modulus`/`exponent` fields."
+        }
+      },
+      "oneOf": [
+        {
+          "description": "Inline hex-encoded raw public-key bytes (EdDSA / ES256 / ES384).",
+          "required": ["key"],
+          "not": {
+            "anyOf": [
+              { "required": ["modulus"] },
+              { "required": ["exponent"] },
+              { "required": ["key_ref"] }
+            ]
+          }
+        },
+        {
+          "description": "Inline RSA `(modulus, exponent)` pair (PS256).",
+          "required": ["modulus", "exponent"],
+          "not": {
+            "anyOf": [
+              { "required": ["key"] },
+              { "required": ["key_ref"] }
+            ]
+          }
+        },
+        {
+          "description": "Resolver-backed reference.",
+          "required": ["key_ref"],
+          "not": {
+            "anyOf": [
+              { "required": ["key"] },
+              { "required": ["modulus"] },
+              { "required": ["exponent"] }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
