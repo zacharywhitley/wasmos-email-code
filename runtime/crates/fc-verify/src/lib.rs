@@ -2740,7 +2740,7 @@ mod tests {
     // a resolver-specific error.
 
     use fc_principal_resolver::{
-        DidKeyResolver, OpaqueResolver, PrincipalResolver, PrincipalResolverRegistry,
+        DidKeyResolver, PrincipalResolver, PrincipalResolverRegistry,
         ResolveError, ResolveMetadata, ResolvedPrincipal,
     };
 
@@ -2928,10 +2928,20 @@ mod tests {
 
     #[test]
     fn resolver_registry_no_signer_returns_no_verified_when_scheme_unknown() {
-        // Resolver registry contains a scheme (`opaque`) unrelated
-        // to the signer's `did:web`. The lookup returns None (not an
-        // error), so verification falls through to
-        // `NoVerifiedSignature`, NOT `UnknownSigner`.
+        // Resolver registry contains an unrelated scheme; the signer
+        // is `did:web`. The lookup returns None (not an error), so
+        // verification falls through to `NoVerifiedSignature`, NOT
+        // `UnknownSigner`.
+        struct UnrelatedSchemeStub;
+        impl PrincipalResolver for UnrelatedSchemeStub {
+            fn scheme(&self) -> &str {
+                "unrelated"
+            }
+            fn resolve(&self, _v: &str) -> Result<ResolvedPrincipal, ResolveError> {
+                Err(ResolveError::UnsupportedScheme("stub".into()))
+            }
+        }
+
         let now = 1_800_000_000;
         let manifest = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
         let signer = Ed25519TestSigner::new(
@@ -2942,7 +2952,7 @@ mod tests {
 
         let mut registry = PrincipalResolverRegistry::new();
         registry
-            .register(Arc::new(OpaqueResolver::new()))
+            .register(Arc::new(UnrelatedSchemeStub))
             .expect("register");
 
         let verifier = Verifier::builder()

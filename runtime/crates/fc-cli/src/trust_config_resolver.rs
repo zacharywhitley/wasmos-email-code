@@ -27,16 +27,16 @@
 //! [[principal_resolver]]
 //! scheme = "did:key"
 //! type = "did-key"
-//!
-//! [[principal_resolver]]
-//! scheme = "spiffe"
-//! type = "spiffe"
 //! ```
 //!
-//! Supported resolver kinds are `pkcs11-x509`, `did-web`, `did-key`, and
-//! `spiffe`. Any other `type` value is rejected with
+//! Supported resolver kinds are `pkcs11-x509`, `did-web`, and `did-key`.
+//! Any other `type` value is rejected with
 //! [`TrustConfigResolverError::UnknownKind`] — the diagnostic lists the
 //! supported set so operator-facing tooling stays discoverable.
+//! Embedder-supplied schemes (e.g. `spiffe`, `opaque`, or a custom
+//! corporate directory) plug in via the same `PrincipalResolver` trait
+//! but are registered by the embedder in code rather than via this
+//! TOML surface.
 
 use std::io::{Read as _, Write};
 use std::sync::Arc;
@@ -47,7 +47,6 @@ use thiserror::Error;
 
 use fc_principal_resolver::{
     DidKeyResolver, DidWebResolver, HttpTransport, PrincipalResolverRegistry, RegistryError,
-    SpiffeResolver,
 };
 use fc_principal_resolver_pkcs11::{
     CertFetchError, CertFetcher, Pkcs11Config, Pkcs11Resolver,
@@ -78,10 +77,6 @@ enum RawResolver {
     },
     /// `did:key` resolver — pure byte decode, no configuration.
     DidKey {
-        scheme: String,
-    },
-    /// `spiffe` resolver stub (returns `NotFound` today).
-    Spiffe {
         scheme: String,
     },
 }
@@ -172,7 +167,7 @@ pub enum TrustConfigResolverError {
     /// named a kind this crate does not recognise. The diagnostic
     /// lists the supported set verbatim.
     #[error(
-        "unknown resolver kind at index {index}: `{ty}`; supported kinds are pkcs11-x509, did-web, did-key, spiffe"
+        "unknown resolver kind at index {index}: `{ty}`; supported kinds are pkcs11-x509, did-web, did-key"
     )]
     UnknownKind {
         /// 0-based resolver index.
@@ -332,15 +327,6 @@ fn install_resolver(
         RawResolver::DidKey { scheme } => {
             let resolver = DidKeyResolver::new();
             if scheme == "did:key" {
-                register(registry, index, &scheme, Arc::new(resolver))?;
-            } else {
-                let adapter = AliasedResolver::new(scheme.clone(), Arc::new(resolver));
-                register(registry, index, &scheme, Arc::new(adapter))?;
-            }
-        }
-        RawResolver::Spiffe { scheme } => {
-            let resolver = SpiffeResolver::new();
-            if scheme == "spiffe" {
                 register(registry, index, &scheme, Arc::new(resolver))?;
             } else {
                 let adapter = AliasedResolver::new(scheme.clone(), Arc::new(resolver));
@@ -689,8 +675,8 @@ fn load_pem_certs(path: &str) -> Result<Vec<Vec<u8>>, String> {
 /// Adapter that wraps an inner [`PrincipalResolver`] and reports a
 /// different scheme string.
 ///
-/// The four in-crate resolvers ([`DidWebResolver`], [`DidKeyResolver`],
-/// [`SpiffeResolver`]) hard-code their own scheme. Deployers who want
+/// The shipped in-crate resolvers ([`DidWebResolver`],
+/// [`DidKeyResolver`]) hard-code their own scheme. Deployers who want
 /// the registry key to differ from the resolver's advertised scheme
 /// (rare — mostly useful for aliasing) route through this adapter.
 struct AliasedResolver {
@@ -768,20 +754,6 @@ mod tests {
             .expect("registry present");
         assert!(registry.get("did:key").is_some());
         assert!(warnings.is_empty());
-    }
-
-    #[test]
-    fn spiffe_kind_registers_a_resolver() {
-        let toml = r#"
-            [[principal_resolver]]
-            scheme = "spiffe"
-            type = "spiffe"
-        "#;
-        let mut warnings = Vec::new();
-        let registry = build_registry_from_str(toml, &mut warnings)
-            .expect("parse")
-            .expect("registry present");
-        assert!(registry.get("spiffe").is_some());
     }
 
     #[test]

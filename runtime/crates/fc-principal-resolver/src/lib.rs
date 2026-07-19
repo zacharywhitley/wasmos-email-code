@@ -7,17 +7,20 @@
 //!   and each scheme has a dedicated resolver. This crate defines the
 //!   trait resolvers implement ([`PrincipalResolver`]), the index the
 //!   runtime carries at start-up ([`PrincipalResolverRegistry`]), and
-//!   the four resolvers FC-0021 v0.2 names concretely
-//!   ([`DidWebResolver`], [`DidKeyResolver`], [`SpiffeResolver`],
-//!   [`OpaqueResolver`]).
+//!   the two concrete resolvers FC-0021 ships out of the box
+//!   ([`DidWebResolver`], [`DidKeyResolver`]). Other reserved scheme
+//!   names (`spiffe`, `opaque`) are embedder-supplied — the crate does
+//!   not ship stubs for them.
 //!
 //! # Scope
 //!
 //! - The registry mirrors [`fc_broker_registry::BrokerRegistry`] shape
 //!   for shape: `HashMap<String, Arc<dyn ...>>`, populated once at
 //!   start-up, no interior locks on the hot path.
-//! - The four default resolvers are the FC-0021 v0.2 baseline; deployers
-//!   can register additional resolvers for private schemes.
+//! - The two shipped resolvers cover the FortuneCookie schemes that can
+//!   be resolved with fixed logic (byte decoding for `did:key`, HTTPS
+//!   fetch for `did:web`). Deployers register their own resolvers for
+//!   `spiffe`, `opaque`, and any private schemes.
 //! - [`DidWebResolver`] is transport-agnostic — it takes a
 //!   [`HttpTransport`] closure at construction time so this crate stays
 //!   out of `reqwest`. Real deployments inject a `reqwest`-based
@@ -173,9 +176,10 @@ pub enum ResolveError {
     #[error("malformed key material: {0}")]
     MalformedKey(String),
     /// The resolver was asked for a scheme it doesn't handle — most
-    /// commonly [`OpaqueResolver`], which is a deferred-to-embedder
-    /// stub, or [`DidKeyResolver`] handed a multicodec other than
-    /// Ed25519 (P-256 / P-384 land in a future wave).
+    /// commonly a [`DidKeyResolver`] handed a multicodec other than
+    /// Ed25519 (P-256 / P-384 land in a future wave), or a
+    /// deployer-supplied resolver that declines to handle a value it
+    /// doesn't recognise.
     #[error("unsupported scheme: {0}")]
     UnsupportedScheme(String),
 }
@@ -470,73 +474,6 @@ impl PrincipalResolver for DidKeyResolver {
 }
 
 // ---------------------------------------------------------------------------
-// SpiffeResolver
-// ---------------------------------------------------------------------------
-
-/// Resolve `spiffe://` principals against a configured trust bundle.
-///
-/// The wave-22 baseline is a stub — [`Self::resolve`] always returns
-/// [`ResolveError::NotFound`] with a message pointing to the missing
-/// trust-bundle configuration. Real SPIFFE integration (mTLS-bundle
-/// fetch, JWT-SVID verification) ships in a follow-on wave.
-#[derive(Default)]
-pub struct SpiffeResolver;
-
-impl SpiffeResolver {
-    /// Construct a resolver.
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl PrincipalResolver for SpiffeResolver {
-    fn scheme(&self) -> &str {
-        "spiffe"
-    }
-
-    fn resolve(&self, _value: &str) -> Result<ResolvedPrincipal, ResolveError> {
-        Err(ResolveError::NotFound(
-            "SPIFFE trust bundle not configured".to_string(),
-        ))
-    }
-}
-
-// ---------------------------------------------------------------------------
-// OpaqueResolver
-// ---------------------------------------------------------------------------
-
-/// Reject every `opaque` principal.
-///
-/// FC-0021 v0.2 defines the `opaque` scheme as a deferred-to-embedder
-/// escape hatch: the runtime has no way to interpret an opaque
-/// identifier, so a caller who uses one MUST provide a bespoke
-/// resolver that knows the deployment's identifier semantics. This
-/// resolver exists purely to make the registration table complete —
-/// [`Self::resolve`] always returns
-/// [`ResolveError::UnsupportedScheme`].
-#[derive(Default)]
-pub struct OpaqueResolver;
-
-impl OpaqueResolver {
-    /// Construct a resolver.
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl PrincipalResolver for OpaqueResolver {
-    fn scheme(&self) -> &str {
-        "opaque"
-    }
-
-    fn resolve(&self, _value: &str) -> Result<ResolvedPrincipal, ResolveError> {
-        Err(ResolveError::UnsupportedScheme(
-            "opaque scheme requires embedder-provided resolver".to_string(),
-        ))
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Multibase / multicodec helpers (inlined so we don't add a base58 dep)
 // ---------------------------------------------------------------------------
 
@@ -812,43 +749,25 @@ mod tests {
         );
     }
 
-    // ── SpiffeResolver ───────────────────────────────────────────
-
-    #[test]
-    fn spiffe_resolver_scheme_is_spiffe() {
-        let r = SpiffeResolver::new();
-        assert_eq!(r.scheme(), "spiffe");
-    }
-
-    #[test]
-    fn spiffe_resolver_returns_not_found() {
-        let r = SpiffeResolver::new();
-        let err = r.resolve("spiffe://acme.corp/svc/auth").unwrap_err();
-        assert!(
-            matches!(err, ResolveError::NotFound(_)),
-            "expected NotFound stub, got {err:?}",
-        );
-    }
-
-    // ── OpaqueResolver ───────────────────────────────────────────
-
-    #[test]
-    fn opaque_resolver_scheme_is_opaque() {
-        let r = OpaqueResolver::new();
-        assert_eq!(r.scheme(), "opaque");
-    }
-
-    #[test]
-    fn opaque_resolver_returns_unsupported_scheme() {
-        let r = OpaqueResolver::new();
-        let err = r.resolve("legacy-id-123").unwrap_err();
-        assert!(
-            matches!(err, ResolveError::UnsupportedScheme(_)),
-            "expected UnsupportedScheme, got {err:?}",
-        );
-    }
-
     // ── PrincipalResolverRegistry ────────────────────────────────
+
+    /// Registry-test helper: minimal `PrincipalResolver` that reports
+    /// any scheme string the test names. Lets registry tests exercise
+    /// multi-scheme registration without depending on schemes the
+    /// crate itself no longer ships (e.g. `spiffe`, `opaque`, which
+    /// are now embedder-supplied).
+    struct FixedSchemeStub(&'static str);
+    impl PrincipalResolver for FixedSchemeStub {
+        fn scheme(&self) -> &str {
+            self.0
+        }
+        fn resolve(
+            &self,
+            _value: &str,
+        ) -> Result<ResolvedPrincipal, ResolveError> {
+            Err(ResolveError::NotFound("stub".into()))
+        }
+    }
 
     #[test]
     fn registry_empty_by_default() {
@@ -881,7 +800,7 @@ mod tests {
     fn registry_unknown_scheme_error_lists_known() {
         let mut r = PrincipalResolverRegistry::new();
         r.register(Arc::new(DidKeyResolver::new())).unwrap();
-        r.register(Arc::new(SpiffeResolver::new())).unwrap();
+        r.register(Arc::new(FixedSchemeStub("spiffe"))).unwrap();
         // `Arc<dyn PrincipalResolver>` does not implement `Debug`, so
         // `.unwrap_err()` would need to format the `Ok` variant. Match
         // the `Result` directly instead.
@@ -900,8 +819,8 @@ mod tests {
     fn registry_known_schemes_is_sorted() {
         let mut r = PrincipalResolverRegistry::new();
         // Insert out of alphabetical order.
-        r.register(Arc::new(SpiffeResolver::new())).unwrap();
-        r.register(Arc::new(OpaqueResolver::new())).unwrap();
+        r.register(Arc::new(FixedSchemeStub("spiffe"))).unwrap();
+        r.register(Arc::new(FixedSchemeStub("opaque"))).unwrap();
         r.register(Arc::new(DidKeyResolver::new())).unwrap();
         assert_eq!(
             r.known_schemes(),

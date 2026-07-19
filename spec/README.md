@@ -29,7 +29,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0018 | [Phase 6 Role Exports](./FC-0018-phase-6-role-exports.md)                            | Pending |
 | FC-0019 | [CLI JSON Schemas for `fc issue` and `fc delegate`](./FC-0019-cli-json-schemas.md) — v0.3 | Reference |
 | FC-0020 | [CLI Stream Ergonomics for `fc issue` and `fc delegate`](./FC-0020-cli-stream-ergonomics.md) | Pending |
-| FC-0021 | [Principal Scheme Registry](./FC-0021-principal-scheme-registry.md) — v0.4           | Pending |
+| FC-0021 | [Principal Scheme Registry](./FC-0021-principal-scheme-registry.md) — v0.5           | Pending |
 | FC-0022 | [PKCS#11 Signer and Verifier](./FC-0022-pkcs11-trust-anchors-and-chain-of-trust.md) — v0.5 | Reference |
 | FC-0023 | [Conformance Suite](./FC-0023-conformance-suite.md) — v0.1                           | Pending |
 

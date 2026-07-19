@@ -345,23 +345,6 @@ fn status_response(code: u16, reason: &str) -> Vec<u8> {
 }
 
 #[test]
-fn trust_config_registers_spiffe() {
-    // Optional but exercises the fourth wave-23 kind. Both the parse
-    // and the registration must succeed.
-    let toml = r#"
-[[principal_resolver]]
-scheme = "spiffe"
-type = "spiffe"
-"#;
-
-    let registry = build_registry_from_str(toml, &mut sink())
-        .expect("resolver parses")
-        .expect("registry populated");
-    let resolver = registry.get("spiffe").expect("spiffe registered");
-    assert_eq!(resolver.scheme(), "spiffe");
-}
-
-#[test]
 fn trust_config_signer_only_yields_empty_registry() {
     // The existing `[[signer]]` blocks in a trust-config file must not
     // trigger a resolver registration on their own — an operator who

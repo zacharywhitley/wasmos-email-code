@@ -321,8 +321,6 @@ impl PrincipalResolverRegistryBuilder {
     /// [`Arc<dyn PrincipalResolver>`] and cannot thread a lifetime
     /// through every call site. Concrete resolvers all satisfy this
     /// bound today ([`fc_principal_resolver::DidKeyResolver`],
-    /// [`fc_principal_resolver::SpiffeResolver`],
-    /// [`fc_principal_resolver::OpaqueResolver`], and
     /// [`fc_principal_resolver::DidWebResolver`] whose closure carries
     /// no non-`'static` captures under any normal deployment shape).
     ///

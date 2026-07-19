@@ -1,12 +1,27 @@
 # FC-0021 — Principal Scheme Registry
 
 - **Status:** Draft, pending real-user validation (see [spec/README.md § RFC status designations](README.md#rfc-status-designations))
-- **Version:** 0.4
+- **Version:** 0.5
 - **Depends on:** FC-0006 (Signature and Evidence Model), FC-0014 (WIT → Canonical CBOR Mapping), FC-0015 (Broker Registry — reference for the registry pattern)
 - **Enables:** Non-DID identity vocabularies without a further FC-0006 amendment.
 
 ## Change Log
 
+- **0.5** — Cut the `SpiffeResolver` and `OpaqueResolver` stubs from
+  the shipped default set. Both were placeholder implementations that
+  returned an error for every call — `SpiffeResolver::resolve` always
+  returned `NotFound("SPIFFE trust bundle not configured")`,
+  `OpaqueResolver::resolve` always returned `UnsupportedScheme`.
+  Neither delivered on what the § Default schemes prose promised
+  (SPIFFE trust-bundle validation, opaque pass-through to the runtime
+  trust policy), and the promised follow-on waves never came. Reframe
+  § Default schemes: only `did:web` and `did:key` ship as concrete
+  resolvers; `spiffe` and `opaque` remain reserved scheme names for
+  embedder-supplied resolvers. Update § Concrete examples to drop the
+  Spiffe / Opaque constructor references. Wire form and open-scheme
+  registry are unchanged; deployers with a real SPIFFE or opaque need
+  register their own resolver as they already do for any private
+  scheme.
 - **0.4** — Align § Concrete examples with wave-25 fc-cli shipped
   code. The `[[principal_resolver]]` `did-web` transport `type` is
   documented as `"blocking-https"` (library-agnostic; the wave-25
@@ -65,15 +80,17 @@ Concretely:
   and trust metadata. Each scheme ships as one implementation of the
   trait.
 - A `PrincipalResolverRegistry` indexes resolvers by scheme string.
-  `fc-verify` ships four default resolvers — `did:web`, `did:key`,
-  `spiffe`, `opaque` — that an embedder can drop or replace.
+  `fc-verify` ships two default resolvers — `did:web` and `did:key` —
+  that an embedder can drop or replace. `spiffe` and `opaque` are
+  reserved scheme names an embedder registers a resolver against
+  when they need them.
 - Third-party schemes register their own resolvers at start-up in the
   same way FC-0015 embedders register third-party brokers.
 
 The wire form does **not** change. Existing envelopes on disk carry
-the same bytes; existing verifiers using the four default schemes
-observe no behavioural difference. The change is a Rust API refactor
-plus a design contract for extension.
+the same bytes; existing verifiers using the wave-1 schemes observe
+no behavioural difference at the wire layer. The change is a Rust
+API refactor plus a design contract for extension.
 
 ## Motivation
 
@@ -273,10 +290,9 @@ at compile time. See § Trade-offs.
 
 ## Default schemes shipped by fc-verify
 
-`fc-verify` ships four default resolvers. Every runtime that
-imports `fc-verify` with default features enabled gets them; an
-embedder can drop or replace any of them at registry-construction
-time.
+`fc-verify` ships two default resolvers. Every runtime that
+imports `fc-verify` gets them; an embedder can drop or replace
+either at registry-construction time.
 
 - **`did:web`.** HTTPS lookup at
   `https://<host>/.well-known/did.json`. Fallback semantics: cache
@@ -284,13 +300,6 @@ time.
   carried forward unchanged.
 - **`did:key`.** Parse the multibase-encoded key material directly
   from `Principal::value`. No lookup. No network I/O.
-- **`spiffe`.** Validate the SPIFFE ID against a configured
-  workload-trust bundle. No autonomous network I/O; the trust
-  bundle is loaded at start-up.
-- **`opaque`.** Never resolves autonomously. Passes the raw
-  `(scheme, value)` to the runtime's trust policy, which decides
-  whether it recognises the identifier out-of-band. This is the
-  wave-1 escape hatch and remains available.
 
 An embedder that wants stricter semantics — for example, a runtime
 that refuses to resolve `did:web` because the deployment does not
@@ -300,6 +309,28 @@ Dropping a resolver is a construction-time decision, not a runtime
 toggle, so the wired-up scheme set is auditable from a single call
 to `known_schemes()`.
 
+### Reserved scheme names
+
+The following scheme names are reserved for embedder-supplied
+resolvers. `fc-verify` does not ship an implementation for either —
+the registration table is deliberately incomplete on these until an
+embedder has real semantics to plug in.
+
+- **`spiffe`.** Intended for SPIFFE ID validation against a
+  workload-trust bundle. An embedder that ships an
+  `spiffe`-scheme resolver drives its own bundle loading and
+  JWT-SVID / mTLS-SVID verification; nothing about that shape
+  belongs in `fc-verify`.
+- **`opaque`.** Intended for the "runtime knows this identifier
+  out-of-band" escape hatch — a corporate identifier the runtime's
+  trust policy recognises but no generic resolver could decode. An
+  embedder that ships an `opaque`-scheme resolver decides what
+  "recognise" means for its deployment.
+
+Registering a resolver against a reserved name follows the same
+[extension model](#extension-model) as any other scheme — the
+"reserved" designation is documentation, not a mechanism.
+
 ## Extension model
 
 An embedder registers a resolver at start-up:
@@ -308,8 +339,6 @@ An embedder registers a resolver at start-up:
 let mut registry = PrincipalResolverRegistry::new();
 registry.register(Arc::new(DidWebResolver::new(...)))?;
 registry.register(Arc::new(DidKeyResolver::new()))?;
-registry.register(Arc::new(SpiffeResolver::new(trust_bundle)))?;
-registry.register(Arc::new(OpaqueResolver::new()))?;
 // Third-party scheme — the "why" of FC-0021:
 registry.register(Arc::new(MyCorpEmployeeIdResolver::new(dir_client)))?;
 ```
@@ -344,7 +373,7 @@ model, and § Conformance above.
 
 ### Registering the default resolvers
 
-An embedder that wants the four default schemes wired up constructs
+An embedder that wants the two default schemes wired up constructs
 the registry, then registers one resolver per scheme. The
 `did:web` resolver takes an **injectable HTTPS transport** so that
 tests can drop in canned bytes and production can drop in a real
@@ -354,14 +383,11 @@ HTTPS client:
 use std::sync::Arc;
 use fc_principal_resolver::{
     PrincipalResolverRegistry, DidWebResolver, DidKeyResolver,
-    SpiffeResolver, OpaqueResolver,
 };
 
 let mut registry = PrincipalResolverRegistry::new();
 registry.register(Arc::new(DidWebResolver::new(https_transport())))?;
 registry.register(Arc::new(DidKeyResolver::new()))?;
-registry.register(Arc::new(SpiffeResolver::new()))?;
-registry.register(Arc::new(OpaqueResolver::new()))?;
 ```
 
 The `https_transport()` call returns an `HttpTransport`, aliased in
@@ -376,16 +402,11 @@ honours the runtime's outbound-HTTPS policy. Isolating the
 transport keeps `DidWebResolver` free of network coupling and makes
 `fc-verify`'s test matrix hermetic.
 
-`SpiffeResolver::new()` and `OpaqueResolver::new()` take no
-arguments in the wave-22 stubs. Both are deferred-to-embedder
-placeholders — `SpiffeResolver` surfaces
-`ResolveError::NotFound` until a runtime configures a workload-trust
-bundle, and `OpaqueResolver` surfaces
-`ResolveError::UnsupportedScheme` because the `opaque` scheme is
-always resolved through the runtime's trust policy out-of-band per
-§ Default schemes shipped by fc-verify. A future wave threads the
-SPIFFE trust bundle through `SpiffeResolver::new(bundle)`; that
-constructor change will be additive and backward-compatible.
+Embedders that need `spiffe` or `opaque` support register their
+own resolvers for those scheme names using the same
+`PrincipalResolverRegistry::register` call. See § Reserved scheme
+names above and the [custom-scheme example](#registering-a-custom-scheme)
+below.
 
 ### Registering a custom scheme
 
@@ -643,9 +664,9 @@ Wave 21 is a **purely mechanical Rust refactor**:
 ### Wave 22 — resolver trait and default registry *(complete, commit `7ab7ce7`)*
 
 `PrincipalResolver` and `PrincipalResolverRegistry` ship in the new
-`fc_principal_resolver` crate; the four default resolvers
-(`DidWebResolver`, `DidKeyResolver`, `SpiffeResolver`,
-`OpaqueResolver`) ship alongside. `Verifier` is threaded an
+`fc_principal_resolver` crate; the two default resolvers
+(`DidWebResolver`, `DidKeyResolver`) ship alongside. `Verifier` is
+threaded an
 `Arc<PrincipalResolverRegistry>` via
 `VerifierBuilder::with_principal_resolver_registry`, in the same
 way FC-0015 threads an `Arc<BrokerRegistry>`. See § Concrete
@@ -786,13 +807,15 @@ of one compiler check.
 
 A conforming runtime:
 
-- **SHALL** support the four default schemes (`did:web`, `did:key`,
-  `spiffe`, `opaque`) with the semantics documented in § Default
-  schemes shipped by fc-verify. A runtime MAY implement one of the
-  four by delegating to a resolver registered at start-up, or by
-  compiling it in, at its option.
-- **MAY** support additional schemes via the registry. Registered
-  schemes MUST NOT collide with the four default spellings above.
+- **SHALL** support the two default schemes (`did:web`, `did:key`)
+  with the semantics documented in § Default schemes shipped by
+  fc-verify. A runtime MAY implement either by delegating to a
+  resolver registered at start-up, or by compiling it in, at its
+  option.
+- **MAY** support additional schemes via the registry, including
+  the reserved names `spiffe` and `opaque` (see § Reserved scheme
+  names). Registered schemes MUST NOT collide with the two default
+  spellings above.
 - **SHALL** surface an `UnknownScheme` diagnostic and refuse
   verification when it receives an envelope naming a scheme for
   which no resolver is registered. Fail-closed: a runtime SHALL
