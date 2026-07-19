@@ -1,25 +1,29 @@
 //! FortuneCookie [`fc_issuer::Signer`] over a PKCS#11 URI (RFC 7512).
 //!
-//! Normative references:
+//! Design authority: **FC-0022 § Signing contract**. That section pins
+//! the `SignFetcher` injection pattern, the `SignRequest` payload
+//! shape, the four-variant error taxonomy, and the
+//! forward-verbatim invariant this crate implements. This crate is
+//! the reference implementation of that contract.
 //!
-//! * FC-0006 § Signature and Evidence Model — the signer contract this
-//!   crate slots into (`alg`, `kid`, `fc.signer`, the RFC 9052 §4.4
-//!   `Sig_structure` handed to [`fc_issuer::Signer::sign`]).
-//! * FC-0022 § `pkcs11:` scheme conventions — the verifier counterpart
-//!   already shipped as [`fc_principal_resolver_pkcs11`]. This crate is
-//!   the signer half: real deployments want both — sign envelopes with
-//!   a HSM-resident key, and verify envelopes signed by other HSM-issued
-//!   keys.
+//! Also normative:
+//!
+//! * FC-0006 § Signature and Evidence Model — the `fc_issuer::Signer`
+//!   contract this crate satisfies (`alg`, `kid`, `fc.signer`, the
+//!   RFC 9052 §4.4 `Sig_structure` handed to
+//!   [`fc_issuer::Signer::sign`]).
+//! * FC-0022 § pkcs11: URI syntax — the URI shape both this crate and
+//!   the verifier counterpart ([`fc_principal_resolver_pkcs11`])
+//!   accept.
 //!
 //! # Injection pattern
 //!
 //! The tegmentum pkcs11-* stack pins a different wasmtime line from
 //! FortuneCookie's, so we cannot depend on `pkcs11-bridge` or
 //! `pkcs11-wasm-host` directly without dragging every downstream into a
-//! wasmtime version fight. Wave 22 solved the same problem on the
-//! verifier side by taking a `CertFetcher` closure at construction time
-//! and staying a pure-Rust chain validator. This crate mirrors that
-//! design one-for-one:
+//! wasmtime version fight. The verifier side solved this by taking a
+//! `CertFetcher` closure at construction time and staying a pure-Rust
+//! chain validator; this crate mirrors the pattern:
 //!
 //! 1. The embedder builds a [`SignFetcher`] closure that drives the
 //!    actual PKCS#11 `C_SignInit` / `C_Sign` primitive against a
@@ -39,16 +43,16 @@
 //! specifies which hash the underlying algorithm uses internally, so
 //! this crate MUST NOT re-hash or re-frame the message before forwarding
 //! it to the [`SignFetcher`]. The fetcher's return bytes are written
-//! verbatim into the `COSE_Signature.signature` field.
+//! verbatim into the `COSE_Signature.signature` field. Both invariants
+//! are pinned normatively in FC-0022 § Signing contract §
+//! SignRequest payload.
 //!
 //! # Non-goals
 //!
 //! * This crate does NOT depend on `pkcs11-bridge` or `pkcs11-wasm-host`.
 //!   Version isolation is the entire point of the fetcher pattern.
-//! * This crate does NOT ship a process-backed [`SignFetcher`]. Concrete
-//!   backends land in follow-on waves — analogous to how wave-22 shipped
-//!   [`fc_principal_resolver_pkcs11`] without shipping the reqwest wiring
-//!   for `did:web`.
+//! * This crate does NOT ship a process-backed [`SignFetcher`].
+//!   Concrete backends are embedder-supplied.
 //! * This crate does NOT parse the RFC 7512 URI. Path-attribute parsing
 //!   lives on the embedder side — the fetcher receives the exact URI
 //!   string configured on the signer, so an embedder that already parses

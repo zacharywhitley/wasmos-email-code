@@ -1,27 +1,50 @@
-# FC-0022 — PKCS#11 Trust Anchors and Chain of Trust
+# FC-0022 — PKCS#11 Signer and Verifier
 
 - **Status:** Reference (see [spec/README.md § RFC status designations](README.md#reference))
-- **Version:** 0.4
-- **Depends on:** FC-0021 (Principal Scheme Registry — `pkcs11` is one
-  `PrincipalResolver` implementation).
+- **Version:** 0.5
+- **Depends on:** FC-0006 (Signature and Evidence Model — the signer
+  contract this document extends), FC-0021 (Principal Scheme Registry
+  — `pkcs11` is one `PrincipalResolver` implementation).
 - **Enables:** Hardware-backed signer identities without relying on
-  inline public keys carried in the trust store.
+  inline public keys carried in the trust store; hardware-backed
+  signing without relying on inline private keys.
 
 ## Scope
 
-This document is a **Reference** RFC. It describes one implementation
-of a `PrincipalResolver`: the `fc-principal-resolver-pkcs11` crate that
-resolves `pkcs11:`-scheme principals against an HSM by validating an
-X.509 chain up to a configured trust anchor. FortuneCookie's normative
-resolver surface is the `PrincipalResolver` trait (FC-0021) — how a
-particular resolver implements that trait, whether it walks an X.509
-chain or fetches a DID document or reads a SPIFFE bundle, is an
-implementation detail of that resolver. Nothing in this document is
-required of another `pkcs11:` resolver implementation as long as it
-honours the `PrincipalResolver` contract.
+This document is a **Reference** RFC. It describes two reference
+implementations that ship a `pkcs11:` scheme on both sides of the FC
+signature boundary:
+
+- **`fc-principal-resolver-pkcs11`** — implements the FC-0021
+  `PrincipalResolver` trait for `pkcs11:` principals. Resolves the
+  URI to a leaf certificate, walks the chain to a configured trust
+  anchor, and returns the leaf public key.
+- **`fc-signer-pkcs11`** — implements the FC-0006 `fc_issuer::Signer`
+  trait for `pkcs11:` signing keys. Delegates the actual
+  `C_SignInit` / `C_Sign` primitive to an injected `SignFetcher`
+  closure so the crate stays out of the pkcs11-bridge / cryptoki
+  version fight.
+
+FortuneCookie's normative surfaces are FC-0021's `PrincipalResolver`
+trait and FC-0006's `Signer` trait. How a particular impl of either
+trait works — whether it walks an X.509 chain, fetches a DID document,
+or delegates to an HSM — is an implementation detail of that impl.
+Nothing in this document is required of another `pkcs11:` implementation
+as long as it honours the two normative traits.
 
 ## Change Log
 
+- **0.5** — Broaden scope to cover the signer side. Renames the RFC
+  from "PKCS#11 Trust Anchors and Chain of Trust" to "PKCS#11 Signer
+  and Verifier". Adds § Signing contract documenting the
+  `fc-signer-pkcs11` `SignFetcher` injection pattern, the
+  `Pkcs11Signer` / `Pkcs11SignerConfig` public surface, the error
+  taxonomy the fetcher surfaces (NotFound / TokenError / Timeout /
+  MalformedResponse), and the invariant that the signer MUST NOT
+  re-hash or re-frame the RFC 9052 §4.4 `Sig_structure` bytes before
+  handing them to the token. The verifier side is unchanged; the
+  `pkcs11:` URI syntax and CertFetcher bundle format sections apply
+  to both.
 - **0.4** — Reclassify as **Reference**. The chain shape a `pkcs11:`
   resolver walks is not part of the FC-wide surface: no consumer
   reads it, no FC-0011 constraint kind matches on it, and the runtime
@@ -45,15 +68,24 @@ honours the `PrincipalResolver` contract.
 ## Abstract
 
 `pkcs11`-scheme principals identify signers via a PKCS#11 URI (the
-RFC 7512 subset defined in § pkcs11: URI syntax below).
-`fc-principal-resolver-pkcs11` fetches the leaf certificate for that
-URI via an injected callback (embedders plug in `pkcs11-bridge`,
-`pkcs11-wasm-host`, or a native `cryptoki` binding), validates the
-chain against a configured set of trust anchors and an optional
-revocation set using `pkcs11-x509` semantics, extracts the leaf
-public key, and returns a `ResolvedPrincipal` carrying that key.
-The chain walk is what makes the leaf key trustworthy; nothing about
-the shape of the walk is surfaced onward.
+RFC 7512 subset defined in § pkcs11: URI syntax below). Both the
+verifier and signer sides route through an injected fetcher closure so
+the FortuneCookie crates stay out of the pkcs11-bridge / cryptoki
+version fight.
+
+**Verifier.** `fc-principal-resolver-pkcs11` fetches the leaf
+certificate for a `pkcs11:` URI via an injected `CertFetcher`
+callback, validates the chain against a configured set of trust
+anchors and an optional revocation set using `pkcs11-x509` semantics,
+extracts the leaf public key, and returns a `ResolvedPrincipal`
+carrying that key. The chain walk is what makes the leaf key
+trustworthy; nothing about the shape of the walk is surfaced onward.
+
+**Signer.** `fc-signer-pkcs11` implements `fc_issuer::Signer` over an
+injected `SignFetcher` callback. The signer forwards the RFC 9052
+§4.4 `Sig_structure` bytes verbatim to the fetcher, which drives
+`C_SignInit` / `C_Sign` against the token and returns the raw
+signature bytes for the `COSE_Signature.signature` field.
 
 ## Motivation
 
@@ -228,6 +260,105 @@ If a real consumer asks for chain shape later — an audit guest that
 wants the leaf subject text, an FC-0011 constraint kind that matches
 on a root fingerprint — it can be added as an evidence kind at that
 point, without needing to be reserved on the wire today.
+
+## Signing contract
+
+`fc-signer-pkcs11` is the signer-side counterpart to
+`fc-principal-resolver-pkcs11`. It implements `fc_issuer::Signer`
+over a `pkcs11:` URI naming a token-resident signing key.
+
+### SignFetcher injection
+
+`fc-signer-pkcs11` MUST NOT depend on `pkcs11-bridge`,
+`pkcs11-wasm-host`, or any concrete cryptoki binding — those crates
+pin different wasmtime versions from FortuneCookie's, and a direct
+dependency would create a workspace-wide version fight. Instead, the
+crate accepts a `SignFetcher` closure at construction time:
+
+```rust
+pub type SignFetcher =
+    Arc<dyn Fn(&SignRequest) -> Result<Vec<u8>, SignFetchError> + Send + Sync>;
+```
+
+Embedders build the fetcher against whatever PKCS#11 backend they
+already use — `pkcs11-bridge` for the browser-adjacent story, native
+`cryptoki` for host-side signing, a KMS RPC wrapper for cloud
+deployments — and hand the closure to `Pkcs11Signer::new` alongside
+the signing key's public parameters (algorithm, public key, principal).
+The mirror of `fc-principal-resolver-pkcs11`'s `CertFetcher` pattern is
+intentional: injection is what keeps both crates version-independent.
+
+### SignRequest payload
+
+Every `fc_issuer::Signer::sign` call surfaces to the fetcher as a
+`SignRequest` carrying:
+
+- **`pkcs11_uri`** — the RFC 7512 URI naming the signing object,
+  verbatim from `Pkcs11Signer::pkcs11_uri`.
+- **`algorithm`** — the COSE algorithm the signer is configured for.
+  The fetcher uses this to pick the corresponding PKCS#11 mechanism
+  (`CKM_EDDSA`, `CKM_ECDSA`, `CKM_RSA_PKCS_PSS`, …).
+- **`message`** — the RFC 9052 §4.4 `Sig_structure` bytes `fc-issuer`
+  assembled, canonical-CBOR-encoded.
+
+`fc-signer-pkcs11` MUST forward `message` verbatim to the fetcher. The
+crate MUST NOT re-hash, re-frame, or otherwise transform the payload
+before invocation. The COSE algorithm registration (RFC 9053) already
+specifies which digest the underlying algorithm applies internally;
+double-hashing produces silently-wrong signatures that verify against
+neither peer.
+
+Fetchers MAY log a `SignRequest::message_digest()` (SHA-256 over
+`message`) as a per-signing-operation correlation id — the digest is
+stable, log-safe, and lets operators cross-reference an HSM audit-log
+entry with an eventual FortuneCookie envelope without echoing raw
+message bytes into either log. This is an operator affordance, not
+a normative field.
+
+### Error taxonomy
+
+`SignFetchError` distinguishes four failure classes; `fc-signer-pkcs11`
+lifts each into `fc_issuer::SignerError::Backend` with a distinct
+diagnostic prefix so operators can grep by class:
+
+| Variant             | Retryable? | Meaning                                                                                                          |
+| ------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------- |
+| `NotFound`          | No         | The token has no object matching the URI, or the object cannot sign under the requested mechanism.               |
+| `TokenError`        | Yes        | Session error, wrong PIN, hardware fault, `CKR_DEVICE_ERROR`. Retryable transport-class failure.                 |
+| `Timeout`           | Yes        | The token did not respond within the fetcher's deadline.                                                         |
+| `MalformedResponse` | No         | The token returned bytes the fetcher could not interpret as a raw signature (e.g. wrapped DER, wrong length).    |
+
+`Pkcs11SignerError::Encoding` covers construction-time validation
+mistakes — the URI does not start with `pkcs11:`, or the public key
+does not match the declared algorithm per
+`PublicKey::matches_algorithm`. Encoding errors are permanent by
+construction; a caller that receives one has a configuration bug, not
+a runtime one.
+
+### Signature-bytes contract
+
+The bytes the fetcher returns are written verbatim into
+`COSE_Signature.signature`. Length and encoding depend on the
+algorithm:
+
+- **EdDSA (Ed25519)** — 64 raw bytes (concatenated `R || s`).
+- **ES256 / ES384** — fixed-width `r || s` per COSE (48 bytes for
+  ES256, 64 for ES384). If the token returns DER-wrapped ECDSA, the
+  fetcher MUST strip the wrapper before returning.
+- **PS256** — 256 bytes (the PSS signature for a 2048-bit RSA key).
+
+Fetchers that return the wrong shape surface as
+`SignFetchError::MalformedResponse` on the caller side — the signer
+itself does no re-encoding beyond forwarding the bytes.
+
+### Trust-store symmetry
+
+The public key parameters in `Pkcs11SignerConfig` (algorithm, public
+key, principal) are typically loaded from the same trust configuration
+that seeded `Pkcs11Config::trust_anchors` on the verifier side. An
+operator running both sides in the same process reads the trust config
+once and hands the leaf-key half to the signer and the anchor half to
+the resolver.
 
 ## Inline-key deprecation timeline
 
