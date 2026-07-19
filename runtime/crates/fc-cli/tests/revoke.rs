@@ -118,7 +118,7 @@ fn sample_set(host: &str, epoch: u64) -> RevocationSet {
     RevocationSet {
         version: REVOCATION_SET_VERSION,
         issuer: Principal {
-            kind: "did:web".to_string(),
+            scheme: "did:web".to_string(),
             value: host.to_string(),
         },
         issued: now - 60,
@@ -253,7 +253,7 @@ fn revoke_poll_creates_cache_and_prints_summary() {
     let cache = RevocationCache::parse_from_bytes(&bytes).expect("cache parses");
     assert_eq!(cache.len(), 1);
     let issuer = Principal {
-        kind: "did:web".into(),
+        scheme: "did:web".into(),
         value: host.into(),
     };
     let cached = cache.get(&issuer).expect("issuer present");

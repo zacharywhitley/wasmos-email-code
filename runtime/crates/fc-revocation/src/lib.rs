@@ -107,12 +107,18 @@ pub fn external_aad(envelope_version: u8) -> [u8; HEADER_LEN] {
 
 /// A principal identity, per FC-0003 §Principals.
 ///
-/// Canonical CBOR encoding: `{"type": <kind>, "value": <value>}`.
+/// Canonical CBOR encoding: `{"type": <scheme>, "value": <value>}`.
+///
+/// FC-0021 §Open-scheme vocabulary standardised the field name
+/// `scheme` for the type discriminator across the manifest and
+/// verifier crates. The CBOR wire key remains `"type"` for on-disk
+/// compatibility with FC-0013 draft 0.1 — only the Rust field name
+/// aligns to FC-0021.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Principal {
-    /// Principal type discriminator, e.g. `"did:web"`, `"did:key"`,
+    /// Principal scheme discriminator, e.g. `"did:web"`, `"did:key"`,
     /// `"spiffe"`, or `"opaque"`. Serialised as the `"type"` field.
-    pub kind: String,
+    pub scheme: String,
     /// Type-specific value: a domain for `did:web`, a SPIFFE ID, an
     /// opaque runtime tag, etc.
     pub value: String,
@@ -122,7 +128,7 @@ pub struct Principal {
 /// `{"type": <kind>, "value": <value>}`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SignerRef {
-    /// Signer type discriminator (mirrors [`Principal::kind`]).
+    /// Signer type discriminator (mirrors [`Principal::scheme`]).
     /// Serialised as the `"type"` field.
     pub kind: String,
     /// Type-specific value.
@@ -560,7 +566,7 @@ impl RevocationSet {
 ///
 /// ```
 /// use fc_revocation::{issuer_fingerprint, Principal};
-/// let p = Principal { kind: "did:web".into(), value: "auth.example.com".into() };
+/// let p = Principal { scheme: "did:web".into(), value: "auth.example.com".into() };
 /// assert_eq!(issuer_fingerprint(&p).len(), 32);
 /// ```
 pub fn issuer_fingerprint(principal: &Principal) -> [u8; 32] {
@@ -971,7 +977,7 @@ fn canonical_map(entries: Vec<(&'static str, ciborium::Value)>) -> ciborium::Val
 
 fn encode_principal(p: &Principal) -> ciborium::Value {
     canonical_map(vec![
-        ("type", cbor_text(&p.kind)),
+        ("type", cbor_text(&p.scheme)),
         ("value", cbor_text(&p.value)),
     ])
 }
@@ -1070,8 +1076,8 @@ fn encode_entry(entry: &RevocationEntry) -> ciborium::Value {
 }
 
 fn parse_principal(v: ciborium::Value) -> Result<Principal, RevocationError> {
-    let (kind, value) = parse_type_value_map(v, "principal")?;
-    Ok(Principal { kind, value })
+    let (scheme, value) = parse_type_value_map(v, "principal")?;
+    Ok(Principal { scheme, value })
 }
 
 fn parse_signer_ref(v: ciborium::Value) -> Result<SignerRef, RevocationError> {
@@ -1317,7 +1323,7 @@ mod tests {
 
     fn sample_issuer() -> Principal {
         Principal {
-            kind: "did:web".into(),
+            scheme: "did:web".into(),
             value: "auth.example.com".into(),
         }
     }
@@ -1726,11 +1732,11 @@ mod tests {
     #[test]
     fn issuer_fingerprint_is_stable_and_distinct() {
         let a = Principal {
-            kind: "did:web".into(),
+            scheme: "did:web".into(),
             value: "a.example.com".into(),
         };
         let b = Principal {
-            kind: "did:web".into(),
+            scheme: "did:web".into(),
             value: "b.example.com".into(),
         };
         let fp_a = issuer_fingerprint(&a);
@@ -1865,7 +1871,7 @@ mod tests {
         // A separate issuer whose set has already expired must not
         // report a cookie as revoked, even if it lists it.
         let expired_issuer = Principal {
-            kind: "did:web".into(),
+            scheme: "did:web".into(),
             value: "expired.example.com".into(),
         };
         let expired_target = sample_cookie_id(0xee);
@@ -1928,7 +1934,7 @@ mod tests {
         // signer. Use a fresh issuer to avoid the monotonic-epoch
         // guard rejecting the update on the same issuer.
         let blanket_issuer = Principal {
-            kind: "did:web".into(),
+            scheme: "did:web".into(),
             value: "blanket.example.com".into(),
         };
         cache
@@ -2032,11 +2038,11 @@ mod tests {
     fn cache_ondisk_roundtrip_two_issuers() {
         let now = 1_700_000_000;
         let issuer_a = Principal {
-            kind: "did:web".into(),
+            scheme: "did:web".into(),
             value: "a.example.com".into(),
         };
         let issuer_b = Principal {
-            kind: "did:web".into(),
+            scheme: "did:web".into(),
             value: "b.example.com".into(),
         };
 

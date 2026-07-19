@@ -428,12 +428,10 @@ fn sig_principal_to_manifest(p: &SigPrincipal) -> ManifestPrincipal {
 
 /// Convert an [`fc_manifest::Principal`] into the revocation-crate's
 /// [`Principal`] struct-form. Both are (scheme, value) tuples after
-/// FC-0021 — the revocation-crate variant just calls the scheme
-/// `kind` for historical reasons — so this is a straight field
-/// rename.
+/// FC-0021, so this is a straight field-for-field copy.
 fn manifest_principal_to_revocation(p: &ManifestPrincipal) -> Principal {
     Principal {
-        kind: p.scheme.clone(),
+        scheme: p.scheme.clone(),
         value: p.value.clone(),
     }
 }
@@ -446,10 +444,10 @@ fn principals_equal(a: &ManifestPrincipal, b: &ManifestPrincipal) -> bool {
 }
 
 /// Render a [`Principal`] for error diagnostics. The output is
-/// `"<kind>:<value>"`; it is only used inside error strings, never as a
-/// wire identifier.
+/// `"<scheme>:<value>"`; it is only used inside error strings, never
+/// as a wire identifier.
 fn render_principal(p: &Principal) -> String {
-    format!("{}:{}", p.kind, p.value)
+    format!("{}:{}", p.scheme, p.value)
 }
 
 /// The current wall-clock time in unix seconds. Callers that need
@@ -642,7 +640,7 @@ mod tests {
         RevocationSet {
             version: REVOCATION_SET_VERSION,
             issuer: Principal {
-                kind: "did:web".to_string(),
+                scheme: "did:web".to_string(),
                 value: host.to_string(),
             },
             issued: now - 60,
@@ -852,7 +850,7 @@ mod tests {
         poller.poll_once().expect("merge");
 
         let issuer = Principal {
-            kind: "did:web".to_string(),
+            scheme: "did:web".to_string(),
             value: "auth.example.com".to_string(),
         };
         assert_eq!(poller.last_epoch_per_issuer.get(&issuer), Some(&42));

@@ -236,7 +236,7 @@ fn write_show_table(
         writeln!(
             w,
             "  issuer={}:{}  epoch={}  issued={}  expires={}  entries={}",
-            set.issuer.kind,
+            set.issuer.scheme,
             set.issuer.value,
             set.epoch,
             set.issued,
@@ -374,7 +374,7 @@ mod tests {
             .insert(RevocationSet {
                 version: fc_revocation::REVOCATION_SET_VERSION,
                 issuer: RevPrincipal {
-                    kind: "did:web".into(),
+                    scheme: "did:web".into(),
                     value: "auth.example.com".into(),
                 },
                 issued: 10,

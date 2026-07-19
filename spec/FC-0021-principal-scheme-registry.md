@@ -1,9 +1,21 @@
 # FC-0021 — Principal Scheme Registry
 
 - **Status:** Draft
-- **Version:** 0.1
+- **Version:** 0.2
 - **Depends on:** FC-0006 (Signature and Evidence Model), FC-0014 (WIT → Canonical CBOR Mapping), FC-0015 (Broker Registry — reference for the registry pattern)
 - **Enables:** Non-DID identity vocabularies without a further FC-0006 amendment.
+
+## Change Log
+
+- **0.2** — Add § Concrete examples with runnable Rust snippets, a
+  TOML trust-store example, and a scheme-registration walkthrough
+  grounded in the wave-22 API surface. Mark the scheme-normalisation
+  open question resolved (registry compares scheme strings bytewise;
+  no case-folding, no whitespace stripping). Mark wave 21 (enum →
+  struct collapse) and wave 22 (`PrincipalResolver` trait plus
+  registry, four default resolvers) complete in § Migration plan.
+  Wave 23 (CLI `--trust-config` schema extension) remains upcoming.
+- **0.1** — Initial draft.
 
 ## Abstract
 
@@ -288,6 +300,153 @@ Errors:
   whose scheme is not registered. Surfaces to the caller as a
   fail-closed diagnostic per § Conformance below.
 
+## Concrete examples
+
+The snippets below are informative and reflect the wave-22 API
+surface shipped in `fc_principal_resolver` and `fc_verify`. They are
+intended to be copy-paste starting points for operators and
+embedders; the normative contract remains § Rust API, § Extension
+model, and § Conformance above.
+
+### Registering the default resolvers
+
+An embedder that wants the four default schemes wired up constructs
+the registry, then registers one resolver per scheme. The
+`did:web` resolver takes an **injectable HTTPS transport** so that
+tests can drop in canned bytes and production can drop in a real
+HTTPS client:
+
+```rust
+use std::sync::Arc;
+use fc_principal_resolver::{
+    PrincipalResolverRegistry, DidWebResolver, DidKeyResolver,
+    SpiffeResolver, OpaqueResolver,
+};
+
+let mut registry = PrincipalResolverRegistry::new();
+registry.register(Arc::new(DidWebResolver::new(https_transport())))?;
+registry.register(Arc::new(DidKeyResolver::new()))?;
+registry.register(Arc::new(SpiffeResolver::new(spiffe_trust_bundle)))?;
+registry.register(Arc::new(OpaqueResolver::new()))?;
+```
+
+The `https_transport` argument is any `Fn(&str) -> Result<Vec<u8>,
+TransportError>` (or the equivalent trait object). In tests, this
+is typically a closure that returns fixed DID-document bytes for a
+known host; in production, it is a thin `reqwest` wrapper that
+honours the runtime's outbound-HTTPS policy. Isolating the
+transport keeps `DidWebResolver` free of network coupling and makes
+`fc-verify`'s test matrix hermetic.
+
+`SpiffeResolver::new` takes the SPIFFE workload-trust bundle loaded
+at start-up per § Default schemes shipped by fc-verify.
+`OpaqueResolver::new` takes no arguments; it never resolves
+autonomously and defers to the runtime's trust policy at lookup
+time.
+
+### Registering a custom scheme
+
+The whole point of the registry: a third-party embedder ships their
+own resolver for a scheme the four defaults do not cover — here, a
+corporate `corp:employee-id` scheme that consults an internal
+directory service.
+
+```rust
+use std::sync::Arc;
+use fc_principal_resolver::{
+    PrincipalResolver, ResolvedPrincipal, ResolveError, ResolveMetadata,
+};
+
+struct CorpEmployeeIdResolver {
+    dir_client: DirectoryClient,
+}
+
+impl PrincipalResolver for CorpEmployeeIdResolver {
+    fn scheme(&self) -> &str {
+        "corp:employee-id"
+    }
+
+    fn resolve(&self, value: &str) -> Result<ResolvedPrincipal, ResolveError> {
+        let key = self
+            .dir_client
+            .lookup_employee_key(value)
+            .map_err(|e| ResolveError::NotFound(e.to_string()))?;
+        Ok(ResolvedPrincipal {
+            principal: fc_manifest::Principal {
+                scheme: "corp:employee-id".into(),
+                value: value.into(),
+            },
+            key,
+            metadata: ResolveMetadata {
+                source_scheme: "corp:employee-id".into(),
+                ..Default::default()
+            },
+        })
+    }
+}
+
+registry.register(Arc::new(CorpEmployeeIdResolver { dir_client }))?;
+```
+
+The resolver's `scheme()` method returns the exact string the
+registry uses as its lookup key. `resolve()` maps the
+scheme-specific `value` to a public key and trust metadata; any
+lookup failure projects onto `ResolveError::NotFound` (or another
+variant per the wave-22 error taxonomy), which the registry
+propagates to the verifier as a fail-closed diagnostic.
+
+### Wiring into fc-verify
+
+The registry is threaded into the verifier at construction time, in
+the same style FC-0015 threads a `BrokerRegistry`:
+
+```rust
+let verifier = Verifier::builder()
+    .now(now)
+    .principal_resolver_registry(Arc::new(registry))
+    .build()?;
+```
+
+The resolver participates as a **secondary trust path**. The
+existing `trusted_signer_key` primary path — a direct
+`(scheme, value) → key` mapping loaded from the operator's
+trust-store — is unchanged: verification consults the trusted-key
+table first, and the resolver runs **only** for principals whose
+`(scheme, value)` pair is not in that table. This preserves the
+wave-1 behaviour that an operator's static trust configuration
+always wins over any dynamic resolution, and it keeps the resolver
+path off the hot path for the common case where the signer is
+already known.
+
+### TOML trust-store schema (post-wave-22)
+
+The wave-22 `fc-trust-store` accepts arbitrary scheme strings on
+the `type` field. The four wave-1 kebab spellings
+(`did-web`, `did-key`, `spiffe`, `opaque`) continue to work as
+aliases for their colon-form counterparts (`did:web`, `did:key`,
+`spiffe`, `opaque`) so existing trust-store files stay valid; new
+entries SHOULD use the colon form for consistency with the wire
+spelling.
+
+```toml
+[[trusted_signer]]
+type = "did:web"                        # colon form
+value = "auth.example.com"
+key = "<hex>"
+
+[[trusted_signer]]
+type = "corp:employee-id"               # arbitrary scheme string
+value = "e-12345"
+key = "<hex>"
+```
+
+Any scheme string that survives TOML text encoding is accepted;
+the trust-store does not enforce membership in the four defaults.
+This is what makes third-party schemes usable end-to-end: the
+resolver registers the scheme at start-up, the trust-store carries
+static entries for it, and `Verifier` routes to the resolver only
+for `(scheme, value)` pairs the trust-store does not pin.
+
 ## Trust configuration
 
 The wave-2 TOML trust-store is extended to accept a per-scheme
@@ -361,7 +520,7 @@ model, the failure classes, and the diagnostics all transfer.
 FC-0021 is deliberately split across three implementation waves so
 each wave lands as an independently reviewable change.
 
-### Wave 21 — collapse the enum
+### Wave 21 — collapse the enum *(complete)*
 
 `fc_manifest::Principal` moves from `enum` to `struct { scheme,
 value }`. The four wave-1 constructors ship as inherent methods on
@@ -381,20 +540,23 @@ Wave 21 is a **purely mechanical Rust refactor**:
   callers change `Principal::DidWeb(v)` to `Principal::did_web(v)`
   or construct the struct field-wise.
 
-### Wave 22 — resolver trait and default registry
+### Wave 22 — resolver trait and default registry *(complete)*
 
-`fc_verify::PrincipalResolver` and
-`fc_verify::PrincipalResolverRegistry` are introduced. The four
-default resolvers ship as separate `fc_verify::resolvers` submodule
-entries. `Verifier` is threaded a `Arc<PrincipalResolverRegistry>`
-in the same way FC-0015 threads a `Arc<BrokerRegistry>`.
+`PrincipalResolver` and `PrincipalResolverRegistry` ship in the new
+`fc_principal_resolver` crate; the four default resolvers
+(`DidWebResolver`, `DidKeyResolver`, `SpiffeResolver`,
+`OpaqueResolver`) ship alongside. `Verifier` is threaded an
+`Arc<PrincipalResolverRegistry>` in the same way FC-0015 threads an
+`Arc<BrokerRegistry>`. See § Concrete examples for the wire-up.
 
-Wave 22 is the wave in which `ResolvedPrincipal` is nailed down.
-FC-0021 leaves its exact shape to wave 22 rather than freeze a
-signature here that a review might want to revise once the four
-default resolvers are implemented.
+Wave 22 nails down `ResolvedPrincipal`: it carries the resolved
+`Principal`, the verification key, and a `ResolveMetadata` record
+that captures the source scheme plus optional trust metadata
+(fetch time, TTL, cert chain, etc.). `DidWebResolver` takes an
+injectable HTTPS transport so the resolver is hermetic under test
+and honours the runtime's outbound-HTTPS policy in production.
 
-### Wave 23 (optional) — expose the registry to operators
+### Wave 23 (upcoming, optional) — expose the registry to operators
 
 `fc-cli`'s `--trust-config` schema extension exposes per-scheme
 registration to operators without recompiling the runtime. This is
@@ -485,8 +647,9 @@ A conforming runtime:
   incumbent registration in place. Silent shadowing is a
   supply-chain hazard; see § Security considerations.
 - **SHALL** compare scheme identity bytewise. Case folding and
-  Unicode normalisation are out of scope for FC-0021 v0.1 (see
-  § Open questions).
+  Unicode normalisation are out of scope for the wave-22 registry
+  (see § Open questions § Scheme normalisation for the resolved
+  rationale).
 
 A conforming implementation MAY provide additional operations —
 `unregister`, `replace`, `iter` — provided they preserve the
@@ -495,13 +658,17 @@ contract minimal, matching FC-0015's precedent.
 
 ## Open questions
 
-- **Scheme normalisation.** Should scheme strings be case-folded or
-  Unicode-normalised before comparison? The wire uses lowercase
-  colon form (`did:web`, not `DID:WEB`), and the registry SHOULD
-  match case-sensitively — that keeps the contract narrow and
-  matches how CBOR text-string comparison already works — but a
-  future revision may want to normalise. Deferred pending wave 22
-  implementation experience.
+- **Scheme normalisation.** *Resolved in v0.2.* The registry
+  compares scheme strings **bytewise**: no case folding, no Unicode
+  normalisation, no whitespace stripping. `"did:web"` and
+  `"DID:WEB"` are distinct registry keys, as are `"did:web"` and
+  `"did:web "` (trailing space). This matches how CBOR text-string
+  comparison already works and keeps the contract narrow enough that
+  an embedder can predict at a glance whether two spellings collide.
+  A future revision MAY introduce a normalisation layer above the
+  registry if operator experience calls for one, but the wave-22
+  registry itself performs no normalisation. See § Conformance
+  (bytewise comparison SHALL clause).
 - **JSON schema surface.** Should `fc-cli`'s `issue` / `delegate`
   JSON schema (FC-0019) accept arbitrary scheme strings or continue
   to enumerate the four defaults? Accepting arbitrary strings

@@ -49,7 +49,16 @@
 //!
 //! * `label` (optional) — human-readable name; carried through to
 //!   [`TrustEntry::label`] for logging.
-//! * `principal.type` — one of `did-web`, `did-key`, `spiffe`, `opaque`.
+//! * `principal.type` — any scheme string. The four legacy tokens
+//!   `did-web`, `did-key`, `spiffe`, and `opaque` are accepted as
+//!   aliases for their canonical FC-0021 colon spellings: `did-web`
+//!   loads as [`Principal::scheme`] `"did:web"`, `did-key` as
+//!   `"did:key"`, and `spiffe`/`opaque` as themselves. The colon form
+//!   (`did:web`, `did:key`) is accepted verbatim. Any other string
+//!   (e.g. `"url"`, `"corp:employee-id"`) is stored verbatim in
+//!   [`Principal::scheme`] for forward-compat with FC-0021's open
+//!   principal model — the trust store no longer rejects unknown
+//!   discriminators.
 //! * `principal.value` — the string body of the principal.
 //! * `algorithm` — one of `EdDSA`, `ES256`, `ES384`, `PS256`. Chooses
 //!   which [`fc_signature::PublicKey`] variant to build.
@@ -212,12 +221,6 @@ pub enum TrustStoreError {
     #[error("hex decode of key at index {1}: {0}")]
     HexDecode(hex::FromHexError, usize),
 
-    /// The `principal.type` field at the given 0-based index named a
-    /// type this crate does not recognise. The permitted values are
-    /// `did-web`, `did-key`, `spiffe`, and `opaque`.
-    #[error("invalid principal at index {0}: unknown type `{1}`")]
-    UnknownPrincipalType(usize, String),
-
     /// The `algorithm` field at the given 0-based index named a value
     /// this crate does not recognise. The permitted values are `EdDSA`,
     /// `ES256`, `ES384`, and `PS256`.
@@ -323,7 +326,7 @@ struct RawPrincipal {
 }
 
 fn build_entry(index: usize, raw: RawSigner) -> Result<TrustEntry, TrustStoreError> {
-    let principal = decode_principal(index, &raw.principal)?;
+    let principal = decode_principal(&raw.principal);
     let key = decode_key(
         index,
         &raw.algorithm,
@@ -338,20 +341,39 @@ fn build_entry(index: usize, raw: RawSigner) -> Result<TrustEntry, TrustStoreErr
     })
 }
 
-fn decode_principal(index: usize, raw: &RawPrincipal) -> Result<Principal, TrustStoreError> {
-    // The TOML uses hyphenated tokens (`did-web`, `did-key`) because
-    // colons are awkward inside inline-table keys some operators prefer
-    // for readability. The manifest / signature layer canonicalises
-    // back to the colon form on the wire; we do that mapping here.
-    match raw.ty.as_str() {
-        "did-web" => Ok(Principal::did_web(raw.value.clone())),
-        "did-key" => Ok(Principal::did_key(raw.value.clone())),
-        "spiffe" => Ok(Principal::spiffe(raw.value.clone())),
-        "opaque" => Ok(Principal::opaque(raw.value.clone())),
-        other => Err(TrustStoreError::UnknownPrincipalType(
-            index,
-            other.to_string(),
-        )),
+/// Translate a raw TOML `principal` table into an FC-0021
+/// [`Principal`].
+///
+/// The wave-1 (FC-0006) TOML shape spelled the four canonical
+/// discriminators as hyphenated tokens (`did-web`, `did-key`, `spiffe`,
+/// `opaque`) because colons are awkward inside some editors' inline
+/// tables. FC-0021 opens the [`Principal::scheme`] field to arbitrary
+/// scheme strings, and the manifest / signature layer canonicalises
+/// `did-web` back to `did:web` on the wire.
+///
+/// To keep existing operator TOML files working unchanged while the
+/// wire form and the resolver key both use the colon spelling, this
+/// function applies a small alias table:
+///
+/// * `did-web` → `did:web`
+/// * `did-key` → `did:key`
+/// * `spiffe`  → `spiffe`
+/// * `opaque`  → `opaque`
+///
+/// The colon form (`did:web`, `did:key`) is accepted verbatim, as is
+/// any other scheme string an operator writes (`url`,
+/// `corp:employee-id`, …). Nothing in this layer rejects an
+/// unrecognised discriminator — that's the resolver's job on the
+/// verify path.
+fn decode_principal(raw: &RawPrincipal) -> Principal {
+    let scheme = match raw.ty.as_str() {
+        "did-web" => "did:web".to_string(),
+        "did-key" => "did:key".to_string(),
+        other => other.to_string(),
+    };
+    Principal {
+        scheme,
+        value: raw.value.clone(),
     }
 }
 
@@ -786,19 +808,148 @@ mod tests {
     }
 
     #[test]
-    fn unknown_principal_type_rejected() {
+    fn did_web_alias_maps_to_colon_form_scheme() {
+        // The wave-1 hyphen form `did-web` is preserved for backward
+        // compat but the resulting Principal carries the FC-0021 colon
+        // spelling in `scheme` so it matches the manifest and resolver
+        // key.
         let toml = format!(
             r#"
             [[signer]]
-            principal = {{ type = "did-mars", value = "auth.example.com" }}
+            principal = {{ type = "did-web", value = "auth.example.com" }}
             algorithm = "EdDSA"
             key       = "{ED25519_HEX}"
             "#,
         );
-        match TrustStore::from_toml_str(&toml).unwrap_err() {
-            TrustStoreError::UnknownPrincipalType(0, s) => assert_eq!(s, "did-mars"),
-            other => panic!("expected UnknownPrincipalType, got {other:?}"),
-        }
+        let store = TrustStore::from_toml_str(&toml).expect("parse");
+        let entry = &store.entries()[0];
+        assert_eq!(entry.principal.scheme, "did:web");
+        assert_eq!(entry.principal.value, "auth.example.com");
+        // The wave-1 helper still recognises the alias-loaded row.
+        assert_eq!(entry.principal.as_did_web(), Some("auth.example.com"));
+    }
+
+    #[test]
+    fn did_key_alias_maps_to_colon_form_scheme() {
+        // Same alias behaviour for `did-key`.
+        let toml = format!(
+            r#"
+            [[signer]]
+            principal = {{ type = "did-key", value = "z6MkExample" }}
+            algorithm = "EdDSA"
+            key       = "{ED25519_HEX}"
+            "#,
+        );
+        let store = TrustStore::from_toml_str(&toml).expect("parse");
+        let entry = &store.entries()[0];
+        assert_eq!(entry.principal.scheme, "did:key");
+        assert_eq!(entry.principal.value, "z6MkExample");
+        assert_eq!(entry.principal.as_did_key(), Some("z6MkExample"));
+    }
+
+    #[test]
+    fn colon_form_did_web_is_accepted_verbatim() {
+        // Operators who write the canonical colon spelling directly
+        // land on the same Principal as the alias path.
+        let toml = format!(
+            r#"
+            [[signer]]
+            principal = {{ type = "did:web", value = "auth.example.com" }}
+            algorithm = "EdDSA"
+            key       = "{ED25519_HEX}"
+            "#,
+        );
+        let store = TrustStore::from_toml_str(&toml).expect("parse");
+        let entry = &store.entries()[0];
+        assert_eq!(entry.principal.scheme, "did:web");
+        assert_eq!(entry.principal.value, "auth.example.com");
+        assert_eq!(entry.principal.as_did_web(), Some("auth.example.com"));
+    }
+
+    #[test]
+    fn colon_form_did_key_is_accepted_verbatim() {
+        let toml = format!(
+            r#"
+            [[signer]]
+            principal = {{ type = "did:key", value = "z6MkExample" }}
+            algorithm = "EdDSA"
+            key       = "{ED25519_HEX}"
+            "#,
+        );
+        let store = TrustStore::from_toml_str(&toml).expect("parse");
+        let entry = &store.entries()[0];
+        assert_eq!(entry.principal.scheme, "did:key");
+        assert_eq!(entry.principal.value, "z6MkExample");
+        assert_eq!(entry.principal.as_did_key(), Some("z6MkExample"));
+    }
+
+    #[test]
+    fn url_scheme_is_accepted_verbatim() {
+        // FC-0021 forward-compat: an unrecognised discriminator such
+        // as `url` no longer trips a load-time rejection.
+        let toml = format!(
+            r#"
+            [[signer]]
+            principal = {{ type = "url", value = "https://issuer.example.com/keys/1" }}
+            algorithm = "EdDSA"
+            key       = "{ED25519_HEX}"
+            "#,
+        );
+        let store = TrustStore::from_toml_str(&toml).expect("parse");
+        let entry = &store.entries()[0];
+        assert_eq!(entry.principal.scheme, "url");
+        assert_eq!(entry.principal.value, "https://issuer.example.com/keys/1");
+        // Not one of the four wave-1 schemes.
+        assert!(entry.principal.as_did_web().is_none());
+        assert!(entry.principal.as_did_key().is_none());
+        assert!(entry.principal.as_spiffe().is_none());
+        assert!(entry.principal.as_opaque().is_none());
+    }
+
+    #[test]
+    fn arbitrary_colon_scheme_is_accepted_verbatim() {
+        // An operator-defined discriminator with a colon (e.g. an
+        // internal `corp:employee-id` scheme) round-trips unchanged.
+        let toml = format!(
+            r#"
+            [[signer]]
+            principal = {{ type = "corp:employee-id", value = "1234" }}
+            algorithm = "EdDSA"
+            key       = "{ED25519_HEX}"
+            "#,
+        );
+        let store = TrustStore::from_toml_str(&toml).expect("parse");
+        let entry = &store.entries()[0];
+        assert_eq!(entry.principal.scheme, "corp:employee-id");
+        assert_eq!(entry.principal.value, "1234");
+    }
+
+    #[test]
+    fn spiffe_and_opaque_schemes_pass_through_unchanged() {
+        // The `spiffe` and `opaque` tokens stay as-is under the alias
+        // rule — the manifest layer already uses those spellings on
+        // the wire.
+        let toml = format!(
+            r#"
+            [[signer]]
+            principal = {{ type = "spiffe", value = "spiffe://example.com/svc" }}
+            algorithm = "EdDSA"
+            key       = "{ED25519_HEX}"
+
+            [[signer]]
+            principal = {{ type = "opaque", value = "legacy" }}
+            algorithm = "EdDSA"
+            key       = "{ED25519_HEX}"
+            "#,
+        );
+        let store = TrustStore::from_toml_str(&toml).expect("parse");
+        assert_eq!(store.entries()[0].principal.scheme, "spiffe");
+        assert_eq!(store.entries()[1].principal.scheme, "opaque");
+        assert_eq!(
+            store.entries()[0].principal.as_spiffe(),
+            Some("spiffe://example.com/svc"),
+        );
+        assert_eq!(store.entries()[1].principal.as_opaque(), Some("legacy"));
     }
 
     #[test]
