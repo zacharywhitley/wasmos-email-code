@@ -25,3 +25,17 @@ world ephemeral-tpm {
     export config;
     export tis;
 }
+
+/// A pass-through to a real hardware TPM. The host provides device
+/// access; the guest exports the same command surface as software TPMs
+/// so consumers can link against one WIT contract regardless of backend.
+/// Software-TPM-only operations (state blobs, buffer sizing, profiles,
+/// version selection, TIS locality-4 hashing) return an unsupported
+/// error and are therefore intentionally excluded from this world.
+world hardware-tpm {
+    import device;
+
+    export lifecycle;
+    export commands;
+    export tis;
+}

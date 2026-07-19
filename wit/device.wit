@@ -1,0 +1,19 @@
+package tegmentum:tpm@0.1.0;
+
+/// Hardware TPM device access. The host must provide this implementation.
+/// The guest calls these when passing commands through to a physical TPM
+/// (e.g. /dev/tpmrm0 on Linux, Tbsi_* on Windows).
+interface device {
+    use types.{tpm-error};
+
+    /// Open the underlying TPM device. Called by lifecycle.init.
+    open: func() -> result<_, tpm-error>;
+
+    /// Send a raw TPM command buffer and return the response.
+    /// On Linux this is a single write() to the TPM char device followed
+    /// by a read() of the response.
+    send: func(command: list<u8>) -> result<list<u8>, tpm-error>;
+
+    /// Close the underlying TPM device. Called by lifecycle.terminate.
+    close: func();
+}
