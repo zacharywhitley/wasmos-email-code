@@ -196,7 +196,7 @@ impl<'m> Graph<'m> {
     ///
     /// let manifest = Manifest {
     ///     version: MANIFEST_VERSION,
-    ///     issuer: Principal::DidWeb("auth.example.com".into()),
+    ///     issuer: Principal::did_web("auth.example.com"),
     ///     issued: 0,
     ///     not_before: None,
     ///     expires: None,
@@ -643,7 +643,7 @@ mod tests {
     fn base_manifest(components: Vec<ComponentDecl>) -> Manifest {
         Manifest {
             version: MANIFEST_VERSION,
-            issuer: Principal::DidWeb("auth.example.com".into()),
+            issuer: Principal::did_web("auth.example.com"),
             issued: 1_789_430_400,
             not_before: None,
             expires: None,

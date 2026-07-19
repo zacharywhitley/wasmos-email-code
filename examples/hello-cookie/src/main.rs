@@ -46,7 +46,7 @@ fn main() {
 
     // ── 1. Build the manifest ────────────────────────────────────────
     println!("## 1. Build manifest");
-    let issuer = Principal::DidWeb("hello.example.com".to_string());
+    let issuer = Principal::did_web("hello.example.com");
     let manifest = ManifestBuilder::new(issuer.clone())
         .issued(0)
         .expires(YEAR_2100)
@@ -72,7 +72,7 @@ fn main() {
     // ── 3. Issue a signed envelope ───────────────────────────────────
     println!("## 3. Issue signed envelope");
     let signer_principal =
-        Principal::DidWeb("signer.hello.example.com".to_string());
+        Principal::did_web("signer.hello.example.com");
     let signer = StubSigner::ed25519(signer_principal.clone())
         .with_kid(b"hello-cookie-demo".to_vec());
 
@@ -194,7 +194,7 @@ fn main() {
     // ── 6. Rejected path: untrusted signer ───────────────────────────
     println!("## 6. Verify with UNTRUSTED signer (must fail)");
     let untrusted =
-        Principal::DidWeb("attacker.example.com".to_string());
+        Principal::did_web("attacker.example.com");
     let strict_verifier = Verifier::builder()
         .now(NOW)
         .trusted_signer(untrusted)

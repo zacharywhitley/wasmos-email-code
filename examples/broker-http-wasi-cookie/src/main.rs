@@ -346,7 +346,7 @@ fn main() {
 
     // ── 1. Manifest with a single Authorize component ────────────────
     println!("## 1. Build manifest with an Authorize component");
-    let issuer = Principal::DidWeb("broker.example.com".to_string());
+    let issuer = Principal::did_web("broker.example.com");
     let manifest = ManifestBuilder::new(issuer.clone())
         .issued(0)
         .expires(YEAR_2100)
@@ -363,7 +363,7 @@ fn main() {
 
     // ── 2. Sign + verify ─────────────────────────────────────────────
     println!("## 2. Sign + verify with real Ed25519 crypto");
-    let signer_principal = Principal::DidWeb("signer.example.com".to_string());
+    let signer_principal = Principal::did_web("signer.example.com");
     let signer = Ed25519Signer::from_seed(ED25519_SEED, signer_principal.clone());
     let mut embedded: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();
     embedded.insert(component_id(AUTHORIZER_BYTES), AUTHORIZER_BYTES.to_vec());

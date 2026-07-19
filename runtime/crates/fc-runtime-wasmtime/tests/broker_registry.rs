@@ -164,8 +164,8 @@ fn make_http_broker() -> Arc<RestrictedOutgoingHandler> {
 /// change to the trait's `Send + Sync + 'static` bound trips a compile
 /// error here instead of at the runtime call site.
 fn make_attenuation_broker() -> Arc<AttenuationBroker> {
-    let parent_signer_principal = Principal::DidWeb("parent.signer.example.com".into());
-    let child_signer_principal = Principal::DidWeb("child.signer.example.com".into());
+    let parent_signer_principal = Principal::did_web("parent.signer.example.com");
+    let child_signer_principal = Principal::did_web("child.signer.example.com");
     let parent_signer =
         Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
     let child_signer =
@@ -186,8 +186,8 @@ fn make_attenuation_broker() -> Arc<AttenuationBroker> {
         )],
         expires_at: Some(YEAR_2100),
     };
-    let parent_manifest = ManifestBuilder::new(Principal::DidWeb(
-        "parent.issuer.example.com".into(),
+    let parent_manifest = ManifestBuilder::new(Principal::did_web(
+        "parent.issuer.example.com",
     ))
     .issued(0)
     .expires(YEAR_2100)
@@ -458,10 +458,10 @@ impl Visit for MessageVisitor {
 /// crate's own `src/tests.rs` uses so this file can build minimal
 /// `Verification`s without duplicating any manifest plumbing.
 fn empty_manifest_verification() -> Verification {
-    let signer = StubSigner::ed25519(Principal::DidWeb("signer.example.com".into()));
+    let signer = StubSigner::ed25519(Principal::did_web("signer.example.com"));
     let manifest = Manifest {
         version: MANIFEST_VERSION,
-        issuer: Principal::DidWeb("auth.example.com".into()),
+        issuer: Principal::did_web("auth.example.com"),
         issued: NOW,
         not_before: None,
         expires: Some(NOW + 3600),
@@ -475,7 +475,7 @@ fn empty_manifest_verification() -> Verification {
     let (envelope_bytes, _) =
         build_signed_envelope(&manifest, BTreeMap::new(), &signer).expect("issue");
     let verifier = Verifier::builder()
-        .trusted_signer(Principal::DidWeb("signer.example.com".into()))
+        .trusted_signer(Principal::did_web("signer.example.com"))
         .now(NOW + 100)
         .build()
         .expect("verifier build");

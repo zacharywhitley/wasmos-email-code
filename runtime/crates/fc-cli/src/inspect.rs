@@ -128,34 +128,45 @@ impl Report {
 }
 
 /// JSON-friendly `{type, value}` shape used for issuers and signers.
+///
+/// The `type` field is an owned `String` because FC-0021 makes
+/// [`fc_manifest::Principal`] an open `(scheme, value)` tuple — the
+/// scheme is no longer restricted to the four FC-0003 defaults.
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 pub struct PrincipalRepr {
-    /// Principal discriminant (`did:web`, `did:key`, `spiffe`, `opaque`).
+    /// Principal scheme (`did:web`, `did:key`, `spiffe`, `opaque`, or
+    /// any FC-0021 open-registry scheme).
     #[serde(rename = "type")]
-    pub ty: &'static str,
+    pub ty: String,
     /// Principal value.
     pub value: String,
 }
 
 impl PrincipalRepr {
     fn from_manifest(p: &Principal) -> Self {
-        let (ty, value) = match p {
-            Principal::DidWeb(v) => ("did:web", v.clone()),
-            Principal::DidKey(v) => ("did:key", v.clone()),
-            Principal::Spiffe(v) => ("spiffe", v.clone()),
-            Principal::Opaque(v) => ("opaque", v.clone()),
-        };
-        Self { ty, value }
+        // FC-0021: Principal exposes `scheme` + `value` directly, so no
+        // enum walk is needed. Any open-registry scheme is echoed
+        // verbatim.
+        Self {
+            ty: p.scheme.clone(),
+            value: p.value.clone(),
+        }
     }
 
     fn from_signer(p: &SignerPrincipal) -> Self {
+        // fc_signature::Principal is still a closed FC-0006 enum, so we
+        // dispatch on the variant and map to the matching scheme
+        // string.
         let (ty, value) = match p {
             SignerPrincipal::DidWeb(v) => ("did:web", v.clone()),
             SignerPrincipal::DidKey(v) => ("did:key", v.clone()),
             SignerPrincipal::Spiffe(v) => ("spiffe", v.clone()),
             SignerPrincipal::Opaque(v) => ("opaque", v.clone()),
         };
-        Self { ty, value }
+        Self {
+            ty: ty.to_string(),
+            value,
+        }
     }
 }
 

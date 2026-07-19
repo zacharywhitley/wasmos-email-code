@@ -29,7 +29,7 @@ impl Signer for StubSigner {
         vec![]
     }
     fn signer_principal(&self) -> Principal {
-        Principal::DidWeb("signer.example.com".into())
+        Principal::did_web("signer.example.com")
     }
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SignerError> {
         let mut h = Sha256::new();
@@ -44,7 +44,7 @@ fn write_empty_fixture(path: &std::path::Path) {
     // never expires.
     let manifest = Manifest {
         version: MANIFEST_VERSION,
-        issuer: Principal::DidWeb("auth.example.com".into()),
+        issuer: Principal::did_web("auth.example.com"),
         issued: 0,
         not_before: None,
         expires: None,
@@ -125,14 +125,14 @@ fn verify_garbage_input_exits_framing() {
 /// The signer principal used for both crypto tests. Kept as a helper so
 /// the artifact-issuing signer and the trust-config row cannot drift.
 fn crypto_signer_principal() -> Principal {
-    Principal::DidWeb("crypto.example.com".into())
+    Principal::did_web("crypto.example.com")
 }
 
 /// Build a minimal, well-formed signed envelope using `signer`.
 fn build_crypto_envelope(signer: &Ed25519Signer) -> Vec<u8> {
     let manifest = Manifest {
         version: MANIFEST_VERSION,
-        issuer: Principal::DidWeb("auth.example.com".into()),
+        issuer: Principal::did_web("auth.example.com"),
         // `issued = 0` is safely in the past for every wall clock; no
         // expires bound means the fixture never ages out.
         issued: 0,
@@ -236,13 +236,13 @@ fn verify_with_wrong_key_in_trust_config_exits_deny() {
 /// distinct principal from the delegate signer so the trust store's
 /// two rows cannot be conflated by an over-eager wildcard match.
 fn delegation_parent_principal() -> Principal {
-    Principal::DidWeb("parent.example.com".into())
+    Principal::did_web("parent.example.com")
 }
 
 /// The delegate signer used across the delegation tests. Distinct
 /// from the parent principal for the reason above.
 fn delegation_delegate_principal() -> Principal {
-    Principal::DidWeb("delegate.example.com".into())
+    Principal::did_web("delegate.example.com")
 }
 
 /// Build a minimal root manifest signed by `signer`.

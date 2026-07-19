@@ -238,17 +238,150 @@ impl Constraint {
     }
 }
 
-/// Logical issuer identity. See FC-0003 §Principals.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Principal {
-    /// `did:web` principal (e.g. `auth.example.com`).
-    DidWeb(String),
-    /// `did:key` principal.
-    DidKey(String),
-    /// SPIFFE ID (e.g. `spiffe://example.com/svc`).
-    Spiffe(String),
-    /// Runtime-specific fallback.
-    Opaque(String),
+/// Logical issuer identity per FC-0003, expressed per FC-0021 as an
+/// open `(scheme, value)` tuple.
+///
+/// The wire form is unchanged from FC-0003: the canonical CBOR
+/// encoding remains `{"type": <scheme>, "value": <value>}`. What
+/// changed at FC-0021 is the Rust API — the closed enum of four
+/// FC-0003 shapes (`did:web`, `did:key`, `spiffe`, `opaque`) has
+/// collapsed to an open struct so callers can carry principals whose
+/// scheme is registered by wave-22's resolver rather than baked into
+/// the manifest crate. The four historically-known schemes have
+/// dedicated constructors — [`Principal::did_web`],
+/// [`Principal::did_key`], [`Principal::spiffe`],
+/// [`Principal::opaque`] — plus matching predicate / accessor pairs so
+/// call sites written for the enum port with minimal churn.
+///
+/// `Debug` and `Display` both render the "colon" form
+/// `"<scheme>:<value>"` (e.g. `"did:web:auth.example.com"`).
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Principal {
+    /// Principal scheme discriminator (e.g. `"did:web"`, `"did:key"`,
+    /// `"spiffe"`, `"opaque"`). Serialised as the `"type"` field on
+    /// the wire — the on-wire name is retained from FC-0003 for
+    /// backwards compatibility.
+    pub scheme: String,
+    /// Scheme-specific identifier body (a domain for `did:web`, a
+    /// multibase-encoded key for `did:key`, a SPIFFE URI, etc.).
+    pub value: String,
+}
+
+impl Principal {
+    /// Construct a `did:web` principal (e.g. `auth.example.com`).
+    pub fn did_web(value: impl Into<String>) -> Self {
+        Self {
+            scheme: "did:web".to_string(),
+            value: value.into(),
+        }
+    }
+
+    /// Construct a `did:key` principal.
+    pub fn did_key(value: impl Into<String>) -> Self {
+        Self {
+            scheme: "did:key".to_string(),
+            value: value.into(),
+        }
+    }
+
+    /// Construct a SPIFFE-workload-identity principal
+    /// (e.g. `spiffe://example.com/svc`).
+    pub fn spiffe(value: impl Into<String>) -> Self {
+        Self {
+            scheme: "spiffe".to_string(),
+            value: value.into(),
+        }
+    }
+
+    /// Construct an opaque runtime-specific principal (discouraged by
+    /// FC-0003 but retained for legacy identifiers).
+    pub fn opaque(value: impl Into<String>) -> Self {
+        Self {
+            scheme: "opaque".to_string(),
+            value: value.into(),
+        }
+    }
+
+    /// `true` iff [`scheme`](Self::scheme) is exactly `"did:web"`.
+    pub fn is_did_web(&self) -> bool {
+        self.scheme == "did:web"
+    }
+
+    /// `true` iff [`scheme`](Self::scheme) is exactly `"did:key"`.
+    pub fn is_did_key(&self) -> bool {
+        self.scheme == "did:key"
+    }
+
+    /// `true` iff [`scheme`](Self::scheme) is exactly `"spiffe"`.
+    pub fn is_spiffe(&self) -> bool {
+        self.scheme == "spiffe"
+    }
+
+    /// `true` iff [`scheme`](Self::scheme) is exactly `"opaque"`.
+    pub fn is_opaque(&self) -> bool {
+        self.scheme == "opaque"
+    }
+
+    /// Return `Some(&value)` iff [`scheme`](Self::scheme) is
+    /// `"did:web"`. Ports `if let Principal::DidWeb(v) = p` sites
+    /// mechanically.
+    pub fn as_did_web(&self) -> Option<&str> {
+        if self.is_did_web() {
+            Some(&self.value)
+        } else {
+            None
+        }
+    }
+
+    /// Return `Some(&value)` iff [`scheme`](Self::scheme) is
+    /// `"did:key"`.
+    pub fn as_did_key(&self) -> Option<&str> {
+        if self.is_did_key() {
+            Some(&self.value)
+        } else {
+            None
+        }
+    }
+
+    /// Return `Some(&value)` iff [`scheme`](Self::scheme) is
+    /// `"spiffe"`.
+    pub fn as_spiffe(&self) -> Option<&str> {
+        if self.is_spiffe() {
+            Some(&self.value)
+        } else {
+            None
+        }
+    }
+
+    /// Return `Some(&value)` iff [`scheme`](Self::scheme) is
+    /// `"opaque"`.
+    pub fn as_opaque(&self) -> Option<&str> {
+        if self.is_opaque() {
+            Some(&self.value)
+        } else {
+            None
+        }
+    }
+}
+
+impl std::fmt::Display for Principal {
+    /// Renders the canonical `"<scheme>:<value>"` form
+    /// (e.g. `"did:web:auth.example.com"`).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.scheme, self.value)
+    }
+}
+
+impl std::fmt::Debug for Principal {
+    /// Same rendering as [`Display`] — the "colon" form is what every
+    /// operator-facing log expects, and a struct-shaped Debug reveals
+    /// no additional information for a two-string struct. See FC-0021
+    /// §Rust API.
+    ///
+    /// [`Display`]: std::fmt::Display
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.scheme, self.value)
+    }
 }
 
 /// Which of the five FortuneCookie component roles a `ComponentDecl`
@@ -447,10 +580,6 @@ pub enum ManifestError {
     #[error("duplicate component name `{0}`")]
     DuplicateComponentName(String),
 
-    /// A principal `type` string was not one of the four known values.
-    #[error("unknown principal type `{0}`")]
-    UnknownPrincipalType(String),
-
     /// A component `role` string was not one of the five known values.
     #[error("unknown component role `{0}`")]
     UnknownComponentRole(String),
@@ -548,7 +677,7 @@ impl Manifest {
     /// use fc_manifest::{Manifest, Principal, MANIFEST_VERSION};
     /// let bytes = Manifest {
     ///     version: MANIFEST_VERSION,
-    ///     issuer: Principal::DidWeb("auth.example.com".into()),
+    ///     issuer: Principal::did_web("auth.example.com"),
     ///     issued: 1_789_430_400,
     ///     not_before: None,
     ///     expires: None,
@@ -595,7 +724,7 @@ impl Manifest {
     ///
     /// let m = Manifest {
     ///     version: MANIFEST_VERSION,
-    ///     issuer: Principal::DidWeb("auth.example.com".into()),
+    ///     issuer: Principal::did_web("auth.example.com"),
     ///     issued: 1_789_430_400,
     ///     not_before: None,
     ///     expires: None,
@@ -799,15 +928,12 @@ fn sort_map(entries: Vec<(CborValue, CborValue)>) -> CborValue {
 }
 
 fn principal_to_cbor(p: &Principal) -> CborValue {
-    let (t, v) = match p {
-        Principal::DidWeb(s) => ("did:web", s.as_str()),
-        Principal::DidKey(s) => ("did:key", s.as_str()),
-        Principal::Spiffe(s) => ("spiffe", s.as_str()),
-        Principal::Opaque(s) => ("opaque", s.as_str()),
-    };
+    // FC-0021: any scheme string round-trips verbatim as the "type"
+    // field. The canonical order is fixed by `sort_map` — "type"
+    // sorts before "value" lexicographically once encoded.
     sort_map(vec![
-        (text("type"), text(t)),
-        (text("value"), text(v)),
+        (text("type"), text(&p.scheme)),
+        (text("value"), text(&p.value)),
     ])
 }
 
@@ -1138,15 +1264,15 @@ fn decode_principal(v: CborValue) -> Result<Principal, ManifestError> {
             other => return Err(ManifestError::UnknownField(other.to_string(), "issuer")),
         }
     }
-    let ty = ty.ok_or(ManifestError::MissingField("issuer.type"))?;
-    let val = val.ok_or(ManifestError::MissingField("issuer.value"))?;
-    Ok(match ty.as_str() {
-        "did:web" => Principal::DidWeb(val),
-        "did:key" => Principal::DidKey(val),
-        "spiffe" => Principal::Spiffe(val),
-        "opaque" => Principal::Opaque(val),
-        other => return Err(ManifestError::UnknownPrincipalType(other.to_string())),
-    })
+    let scheme = ty.ok_or(ManifestError::MissingField("issuer.type"))?;
+    let value = val.ok_or(ManifestError::MissingField("issuer.value"))?;
+    // FC-0021: Principal is an open (scheme, value) tuple. Unknown
+    // schemes are no longer rejected here — wave 22 lands the
+    // resolver registry which turns an unrecognised scheme into a
+    // runtime concern (e.g. "no handler configured"), not a
+    // parse-time hole. The wire form (`{"type": scheme, "value":
+    // value}`) is unchanged.
+    Ok(Principal { scheme, value })
 }
 
 fn decode_component(v: CborValue) -> Result<ComponentDecl, ManifestError> {
@@ -1542,7 +1668,7 @@ mod tests {
     fn minimal_manifest() -> Manifest {
         Manifest {
             version: MANIFEST_VERSION,
-            issuer: Principal::DidWeb("auth.example.com".into()),
+            issuer: Principal::did_web("auth.example.com"),
             issued: 1_789_430_400,
             not_before: None,
             expires: Some(1_789_516_800),
@@ -1705,7 +1831,7 @@ mod tests {
 
         let m = Manifest {
             version: MANIFEST_VERSION,
-            issuer: Principal::Spiffe("spiffe://example.com/svc".into()),
+            issuer: Principal::spiffe("spiffe://example.com/svc"),
             issued: 1_789_430_400,
             not_before: Some(1_789_430_400),
             expires: Some(1_789_516_800),
@@ -1992,7 +2118,12 @@ mod tests {
     }
 
     #[test]
-    fn reject_unknown_principal_type() {
+    fn arbitrary_principal_scheme_round_trips() {
+        // Per FC-0021 the Principal type is an open (scheme, value)
+        // tuple. Schemes outside the four historical FC-0003 shapes
+        // MUST decode successfully — wave 22's resolver decides
+        // whether a given scheme is meaningful at runtime, so the
+        // manifest parser no longer rejects them here.
         let value = CborValue::Map(vec![
             (
                 CborValue::Text("type".into()),
@@ -2003,10 +2134,70 @@ mod tests {
                 CborValue::Text("cn=foo".into()),
             ),
         ]);
-        assert!(matches!(
-            decode_principal(value),
-            Err(ManifestError::UnknownPrincipalType(_))
-        ));
+        let decoded = decode_principal(value).expect("open Principal accepts any scheme");
+        assert_eq!(decoded.scheme, "ldap");
+        assert_eq!(decoded.value, "cn=foo");
+    }
+
+    #[test]
+    fn principal_constructors_populate_expected_fields() {
+        // Every constructor emits the exact scheme string the historical
+        // enum variant used to encode.
+        assert_eq!(Principal::did_web("a").scheme, "did:web");
+        assert_eq!(Principal::did_web("a").value, "a");
+        assert_eq!(Principal::did_key("z").scheme, "did:key");
+        assert_eq!(Principal::did_key("z").value, "z");
+        assert_eq!(Principal::spiffe("spiffe://x/y").scheme, "spiffe");
+        assert_eq!(Principal::spiffe("spiffe://x/y").value, "spiffe://x/y");
+        assert_eq!(Principal::opaque("legacy").scheme, "opaque");
+        assert_eq!(Principal::opaque("legacy").value, "legacy");
+    }
+
+    #[test]
+    fn principal_accessors_match_scheme_shape() {
+        let web = Principal::did_web("auth.example.com");
+        assert!(web.is_did_web());
+        assert!(!web.is_did_key());
+        assert!(!web.is_spiffe());
+        assert!(!web.is_opaque());
+        assert_eq!(web.as_did_web(), Some("auth.example.com"));
+        assert_eq!(web.as_did_key(), None);
+        assert_eq!(web.as_spiffe(), None);
+        assert_eq!(web.as_opaque(), None);
+
+        let key = Principal::did_key("z6Mk1");
+        assert!(key.is_did_key());
+        assert_eq!(key.as_did_key(), Some("z6Mk1"));
+        assert_eq!(key.as_did_web(), None);
+
+        let spf = Principal::spiffe("spiffe://x/y");
+        assert!(spf.is_spiffe());
+        assert_eq!(spf.as_spiffe(), Some("spiffe://x/y"));
+
+        let opq = Principal::opaque("legacy");
+        assert!(opq.is_opaque());
+        assert_eq!(opq.as_opaque(), Some("legacy"));
+
+        // Open scheme: none of the predicates match, but the fields
+        // survive verbatim.
+        let ldap = Principal {
+            scheme: "ldap".into(),
+            value: "cn=foo".into(),
+        };
+        assert!(!ldap.is_did_web() && !ldap.is_did_key());
+        assert!(!ldap.is_spiffe() && !ldap.is_opaque());
+        assert_eq!(ldap.as_did_web(), None);
+    }
+
+    #[test]
+    fn principal_display_and_debug_render_colon_form() {
+        let p = Principal::did_web("auth.example.com");
+        assert_eq!(format!("{p}"), "did:web:auth.example.com");
+        assert_eq!(format!("{p:?}"), "did:web:auth.example.com");
+
+        let opq = Principal::opaque("legacy");
+        assert_eq!(format!("{opq}"), "opaque:legacy");
+        assert_eq!(format!("{opq:?}"), "opaque:legacy");
     }
 
     #[test]
@@ -2147,11 +2338,18 @@ mod tests {
 
     #[test]
     fn all_principals_roundtrip() {
+        // The four FC-0003 default schemes plus an open scheme from
+        // FC-0021 — all of them must round-trip through canonical CBOR
+        // unchanged (wire form is `{"type": scheme, "value": value}`).
         let cases = [
-            Principal::DidWeb("host.example.com".into()),
-            Principal::DidKey("z6Mk…".into()),
-            Principal::Spiffe("spiffe://x/y".into()),
-            Principal::Opaque("legacy".into()),
+            Principal::did_web("host.example.com"),
+            Principal::did_key("z6Mk…"),
+            Principal::spiffe("spiffe://x/y"),
+            Principal::opaque("legacy"),
+            Principal {
+                scheme: "ldap".into(),
+                value: "cn=foo,dc=example,dc=com".into(),
+            },
         ];
         for p in cases {
             let mut m = minimal_manifest();

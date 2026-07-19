@@ -2169,12 +2169,11 @@ fn build_framing_attributes(
 }
 
 fn render_principal(p: &Principal) -> String {
-    match p {
-        Principal::DidWeb(s) => format!("did:web:{}", s),
-        Principal::DidKey(s) => format!("did:key:{}", s),
-        Principal::Spiffe(s) => format!("spiffe:{}", s),
-        Principal::Opaque(s) => format!("opaque:{}", s),
-    }
+    // FC-0021: Principal is an open `(scheme, value)` tuple whose
+    // Display impl already renders as `"<scheme>:<value>"` (e.g.
+    // `"did:web:auth.example.com"`), which is what the framing
+    // attribute expects.
+    p.to_string()
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -2341,11 +2340,14 @@ fn delegation_result_from_wit(
 }
 
 fn delegate_principal_from_wit(p: wit_delegate_export::Principal) -> Principal {
+    // The WIT `principal` variant still enumerates the four FC-0003
+    // shapes because the guest ABI is frozen; map each arm to the
+    // matching FC-0021 open-scheme constructor.
     match p {
-        wit_delegate_export::Principal::DidWeb(s) => Principal::DidWeb(s),
-        wit_delegate_export::Principal::DidKey(s) => Principal::DidKey(s),
-        wit_delegate_export::Principal::Spiffe(s) => Principal::Spiffe(s),
-        wit_delegate_export::Principal::Opaque(s) => Principal::Opaque(s),
+        wit_delegate_export::Principal::DidWeb(s) => Principal::did_web(s),
+        wit_delegate_export::Principal::DidKey(s) => Principal::did_key(s),
+        wit_delegate_export::Principal::Spiffe(s) => Principal::spiffe(s),
+        wit_delegate_export::Principal::Opaque(s) => Principal::opaque(s),
     }
 }
 

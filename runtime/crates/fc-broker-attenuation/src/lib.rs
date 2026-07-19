@@ -1004,15 +1004,15 @@ mod tests {
     #[test]
     fn attenuate_narrows_operations_and_root() {
         let parent_signer_principal =
-            Principal::DidWeb("parent.signer.example.com".into());
+            Principal::did_web("parent.signer.example.com");
         let child_signer_principal =
-            Principal::DidWeb("child.signer.example.com".into());
+            Principal::did_web("child.signer.example.com");
         let parent_signer =
             Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
         let parent_env = make_parent(
             &parent_signer,
             &parent_grant(),
-            Principal::DidWeb("parent.issuer.example.com".into()),
+            Principal::did_web("parent.issuer.example.com"),
         );
         let broker = make_broker(
             &parent_signer,
@@ -1046,15 +1046,15 @@ mod tests {
     #[test]
     fn attenuate_rejects_widening_operations() {
         let parent_signer_principal =
-            Principal::DidWeb("parent.signer.example.com".into());
+            Principal::did_web("parent.signer.example.com");
         let child_signer_principal =
-            Principal::DidWeb("child.signer.example.com".into());
+            Principal::did_web("child.signer.example.com");
         let parent_signer =
             Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
         let parent_env = make_parent(
             &parent_signer,
             &parent_grant(),
-            Principal::DidWeb("parent.issuer.example.com".into()),
+            Principal::did_web("parent.issuer.example.com"),
         );
         let broker = make_broker(
             &parent_signer,
@@ -1079,15 +1079,15 @@ mod tests {
     #[test]
     fn attenuate_rejects_widening_root() {
         let parent_signer_principal =
-            Principal::DidWeb("parent.signer.example.com".into());
+            Principal::did_web("parent.signer.example.com");
         let child_signer_principal =
-            Principal::DidWeb("child.signer.example.com".into());
+            Principal::did_web("child.signer.example.com");
         let parent_signer =
             Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
         let parent_env = make_parent(
             &parent_signer,
             &parent_grant(),
-            Principal::DidWeb("parent.issuer.example.com".into()),
+            Principal::did_web("parent.issuer.example.com"),
         );
         let broker = make_broker(
             &parent_signer,
@@ -1155,15 +1155,15 @@ mod tests {
         // bytes yields NoVerifiedSignature under the keyed-trust
         // pipeline.
         let parent_signer_principal =
-            Principal::DidWeb("parent.signer.example.com".into());
+            Principal::did_web("parent.signer.example.com");
         let child_signer_principal =
-            Principal::DidWeb("child.signer.example.com".into());
+            Principal::did_web("child.signer.example.com");
         let parent_signer =
             Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
         let parent_env = make_parent(
             &parent_signer,
             &parent_grant(),
-            Principal::DidWeb("parent.issuer.example.com".into()),
+            Principal::did_web("parent.issuer.example.com"),
         );
         let mut corrupted = parent_env.clone();
         // Flip the final byte — that lives in the COSE signature blob
@@ -1191,13 +1191,13 @@ mod tests {
         // fc.attenuation.grant metadata — attenuation cannot narrow
         // what it cannot see.
         let parent_signer_principal =
-            Principal::DidWeb("parent.signer.example.com".into());
+            Principal::did_web("parent.signer.example.com");
         let child_signer_principal =
-            Principal::DidWeb("child.signer.example.com".into());
+            Principal::did_web("child.signer.example.com");
         let parent_signer =
             Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
-        let parent_manifest = ManifestBuilder::new(Principal::DidWeb(
-            "parent.issuer.example.com".into(),
+        let parent_manifest = ManifestBuilder::new(Principal::did_web(
+            "parent.issuer.example.com",
         ))
         .issued(0)
         .expires(YEAR_2100)
@@ -1233,9 +1233,9 @@ mod tests {
         // keys are configured on the verifier. This confirms the child
         // envelope is well-formed end-to-end.
         let parent_signer_principal =
-            Principal::DidWeb("parent.signer.example.com".into());
+            Principal::did_web("parent.signer.example.com");
         let child_signer_principal =
-            Principal::DidWeb("child.signer.example.com".into());
+            Principal::did_web("child.signer.example.com");
         let parent_signer =
             Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
         let child_signer =
@@ -1243,7 +1243,7 @@ mod tests {
         let parent_env = make_parent(
             &parent_signer,
             &parent_grant(),
-            Principal::DidWeb("parent.issuer.example.com".into()),
+            Principal::did_web("parent.issuer.example.com"),
         );
 
         let mut source = MemoryParentSource::new();
@@ -1310,15 +1310,15 @@ mod tests {
         // the canonical string keying used by
         // `fc_broker_registry::BrokerRegistry`.
         let parent_signer_principal =
-            Principal::DidWeb("parent.signer.example.com".into());
+            Principal::did_web("parent.signer.example.com");
         let child_signer_principal =
-            Principal::DidWeb("child.signer.example.com".into());
+            Principal::did_web("child.signer.example.com");
         let parent_signer =
             Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
         let parent_env = make_parent(
             &parent_signer,
             &parent_grant(),
-            Principal::DidWeb("parent.issuer.example.com".into()),
+            Principal::did_web("parent.issuer.example.com"),
         );
         let broker = make_broker(
             &parent_signer,

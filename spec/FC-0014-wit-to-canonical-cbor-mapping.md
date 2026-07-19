@@ -290,6 +290,10 @@ because W3C DID Method identifiers are colon-shaped by definition
 and the wire form pre-dates this RFC. FC-0006 §Signer identification
 is the normative source for the four principal spellings.
 
+See also: FC-0021 § Extension model. The DID method spelling is one
+case of a more general open-scheme surface; FC-0021 § Extension model
+is the extensibility contract for the `principal` type.
+
 ### `enum`
 
 - Encoded as a CBOR text string holding the case name.

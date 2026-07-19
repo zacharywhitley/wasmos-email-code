@@ -65,7 +65,7 @@ fn parent_grant() -> GrantSpec {
 }
 
 fn make_parent_env(signer: &Ed25519Signer) -> Vec<u8> {
-    let manifest = ManifestBuilder::new(Principal::DidWeb("parent.example.com".into()))
+    let manifest = ManifestBuilder::new(Principal::did_web("parent.example.com"))
         .issued(0)
         .expires(YEAR_2100)
         .embed("scope", ComponentRole::Verify, b"parent-marker".to_vec())
@@ -81,8 +81,8 @@ fn make_parent_env(signer: &Ed25519Signer) -> Vec<u8> {
 }
 
 fn make_host() -> (AttenuationBrokerHost, [u8; 32], Vec<u8>) {
-    let parent_signer_principal = Principal::DidWeb("parent.signer.example.com".into());
-    let child_signer_principal = Principal::DidWeb("child.signer.example.com".into());
+    let parent_signer_principal = Principal::did_web("parent.signer.example.com");
+    let child_signer_principal = Principal::did_web("child.signer.example.com");
     let parent_signer =
         Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
     let parent_env = make_parent_env(&parent_signer);

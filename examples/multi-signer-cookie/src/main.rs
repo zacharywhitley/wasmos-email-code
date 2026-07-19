@@ -79,9 +79,9 @@ fn main() {
     // principals so the trust-filter's structural check has something
     // concrete to compare against.
     println!("## 1. Build three Ed25519 signers with fixed seeds");
-    let root_principal = Principal::DidWeb("root.example.com".to_string());
-    let scoped_principal = Principal::DidWeb("scoped.example.com".to_string());
-    let peer_principal = Principal::DidWeb("peer.example.com".to_string());
+    let root_principal = Principal::did_web("root.example.com");
+    let scoped_principal = Principal::did_web("scoped.example.com");
+    let peer_principal = Principal::did_web("peer.example.com");
 
     let root_signer =
         Ed25519Signer::from_seed(ROOT_SEED, root_principal.clone()).with_kid(b"root-k0".to_vec());
@@ -118,7 +118,7 @@ fn main() {
     // not the component graph. Keeping the component list empty makes
     // the transcript smaller and the intent unambiguous.
     println!("## 2. Build manifest (no components)");
-    let manifest_issuer = Principal::DidWeb("issuer.example.com".to_string());
+    let manifest_issuer = Principal::did_web("issuer.example.com");
     let manifest = ManifestBuilder::new(manifest_issuer.clone())
         .issued(0)
         .expires(YEAR_2100)
@@ -268,7 +268,7 @@ fn main() {
     // `NoVerifiedSignature` (which means "principal matched but the
     // key did not").
     println!("## 7. Reject path — signer NOT in the trust list");
-    let attacker_principal = Principal::DidWeb("attacker.example.com".to_string());
+    let attacker_principal = Principal::did_web("attacker.example.com");
     let attacker_signer =
         Ed25519Signer::from_seed(ATTACKER_SEED, attacker_principal.clone()).with_kid(b"atk".to_vec());
     let attacker_envelope =

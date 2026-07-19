@@ -108,11 +108,11 @@ const VERIFY_NAME: &str = "verify-only-allow";
 const AUTHORIZE_NAME: &str = "authz-emit-fs-grant";
 
 fn issuer_principal() -> Principal {
-    Principal::DidWeb("authz.example.com".to_string())
+    Principal::did_web("authz.example.com")
 }
 
 fn signer_principal() -> Principal {
-    Principal::DidWeb("signer.authz.example.com".to_string())
+    Principal::did_web("signer.authz.example.com")
 }
 
 // ---------------------------------------------------------------------------

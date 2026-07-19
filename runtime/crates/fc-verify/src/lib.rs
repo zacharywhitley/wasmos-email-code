@@ -1206,19 +1206,20 @@ impl Verifier {
 }
 
 /// Structural equality between an entry's signer principal (from
-/// [`fc_signature::Principal`]) and a policy-configured trusted
-/// principal (from [`fc_manifest::Principal`]). The two enums are
-/// distinct types with the same shape; this bridge is the single
-/// point that keeps them in step.
+/// [`fc_signature::Principal`], still a closed enum for FC-0006) and a
+/// policy-configured trusted principal (from [`fc_manifest::Principal`],
+/// an open `(scheme, value)` tuple per FC-0021). This bridge extracts
+/// the scheme + value from each side and compares them structurally, so
+/// unknown FC-0021 schemes fall through by default.
 fn signer_matches(entry: &SignatureEntry, trusted: &Principal) -> bool {
     use fc_signature::Principal as Sig;
-    match (&entry.signer, trusted) {
-        (Sig::DidWeb(a), Principal::DidWeb(b)) => a == b,
-        (Sig::DidKey(a), Principal::DidKey(b)) => a == b,
-        (Sig::Spiffe(a), Principal::Spiffe(b)) => a == b,
-        (Sig::Opaque(a), Principal::Opaque(b)) => a == b,
-        _ => false,
-    }
+    let (entry_scheme, entry_value) = match &entry.signer {
+        Sig::DidWeb(s) => ("did:web", s.as_str()),
+        Sig::DidKey(s) => ("did:key", s.as_str()),
+        Sig::Spiffe(s) => ("spiffe", s.as_str()),
+        Sig::Opaque(s) => ("opaque", s.as_str()),
+    };
+    entry_scheme == trusted.scheme && entry_value == trusted.value
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1284,7 +1285,7 @@ mod tests {
     ) -> Manifest {
         Manifest {
             version: MANIFEST_VERSION,
-            issuer: Principal::DidWeb("auth.example.com".into()),
+            issuer: Principal::did_web("auth.example.com"),
             issued,
             not_before,
             expires,
@@ -1298,7 +1299,7 @@ mod tests {
     }
 
     fn trusted_signer_principal() -> Principal {
-        Principal::DidWeb("test.example.com".into())
+        Principal::did_web("test.example.com")
     }
 
     fn build_envelope(
@@ -1377,7 +1378,7 @@ mod tests {
     fn untrusted_signer_rejected() {
         let now = 1_800_000_000;
         let manifest = minimal_manifest(now - 10, Some(now + 3600), None, vec![]);
-        let bytes = build_envelope(&manifest, &BTreeMap::new(), Principal::DidWeb("evil.example.com".into()));
+        let bytes = build_envelope(&manifest, &BTreeMap::new(), Principal::did_web("evil.example.com"));
 
         let verifier = Verifier::builder()
             .trusted_signer(trusted_signer_principal())
@@ -1399,10 +1400,10 @@ mod tests {
         let now = 1_800_000_000;
         let signer_value = "auth.example.com".to_string();
         let manifest = minimal_manifest(now - 10, Some(now + 3600), None, vec![]);
-        let bytes = build_envelope(&manifest, &BTreeMap::new(), Principal::DidKey(signer_value.clone()));
+        let bytes = build_envelope(&manifest, &BTreeMap::new(), Principal::did_key(signer_value.clone()));
 
         let verifier = Verifier::builder()
-            .trusted_signer(Principal::DidWeb(signer_value))
+            .trusted_signer(Principal::did_web(signer_value))
             .now(now)
             .build()
             .unwrap();
@@ -1567,20 +1568,16 @@ mod tests {
             iana, CoseSignBuilder, CoseSignatureBuilder, HeaderBuilder,
             TaggedCborSerializable,
         };
-        let (ty, val) = match &principal {
-            Principal::DidWeb(s) => ("did:web", s.as_str()),
-            Principal::DidKey(s) => ("did:key", s.as_str()),
-            Principal::Spiffe(s) => ("spiffe", s.as_str()),
-            Principal::Opaque(s) => ("opaque", s.as_str()),
-        };
+        // FC-0021: Principal is an open (scheme, value) struct; render
+        // the two fields straight into the FC-0006 `fc.signer` shape.
         let signer_map = ciborium::Value::Map(vec![
             (
                 ciborium::Value::Text("type".into()),
-                ciborium::Value::Text(ty.into()),
+                ciborium::Value::Text(principal.scheme.clone()),
             ),
             (
                 ciborium::Value::Text("value".into()),
-                ciborium::Value::Text(val.into()),
+                ciborium::Value::Text(principal.value.clone()),
             ),
         ]);
         let hb = HeaderBuilder::new()
@@ -1854,7 +1851,7 @@ mod tests {
     }
 
     fn crypto_signer() -> Principal {
-        Principal::DidWeb("crypto.example.com".into())
+        Principal::did_web("crypto.example.com")
     }
 
     #[test]
@@ -1945,8 +1942,8 @@ mod tests {
         let now = 1_800_000_000;
         let manifest = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
 
-        let a = Principal::DidWeb("structural.example.com".into());
-        let b = Principal::DidWeb("crypto.example.com".into());
+        let a = Principal::did_web("structural.example.com");
+        let b = Principal::did_web("crypto.example.com");
         let signer = Ed25519TestSigner::new(b.clone(), ED25519_SEED_TEST_A);
         let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
 
@@ -1974,8 +1971,8 @@ mod tests {
         let now = 1_800_000_000;
         let manifest = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
 
-        let a = Principal::DidWeb("configured.example.com".into());
-        let b = Principal::DidWeb("actual-signer.example.com".into());
+        let a = Principal::did_web("configured.example.com");
+        let b = Principal::did_web("actual-signer.example.com");
         let signer = Ed25519TestSigner::new(b, ED25519_SEED_TEST_A);
         let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
 
@@ -2058,7 +2055,7 @@ mod tests {
     ) -> Manifest {
         Manifest {
             version: MANIFEST_VERSION,
-            issuer: Principal::DidWeb("auth.example.com".into()),
+            issuer: Principal::did_web("auth.example.com"),
             issued,
             not_before: None,
             expires,
@@ -2438,7 +2435,7 @@ mod tests {
         // wrapper, because "delegation never contributes a novel
         // error class" (FC-0007 §Trust model summary).
         let now = 1_800_000_000;
-        let hostile = Principal::DidWeb("evil.example.com".into());
+        let hostile = Principal::did_web("evil.example.com");
 
         let root_manifest = minimal_manifest(now - 200, Some(now + 3600), None, vec![]);
         let root_bytes = build_envelope(&root_manifest, &BTreeMap::new(), hostile);
@@ -2475,7 +2472,7 @@ mod tests {
         use fc_signer_software::Ed25519Signer;
 
         let now = 1_800_000_000;
-        let principal = Principal::DidWeb("crypto.example.com".into());
+        let principal = Principal::did_web("crypto.example.com");
         let signer = Ed25519Signer::from_seed([0x22; 32], principal.clone());
 
         // Root cookie.

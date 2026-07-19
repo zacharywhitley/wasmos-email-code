@@ -1272,12 +1272,10 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 fn render_principal(p: &Principal) -> String {
-    match p {
-        Principal::DidWeb(s) => format!("did:web:{}", s),
-        Principal::DidKey(s) => format!("did:key:{}", s),
-        Principal::Spiffe(s) => format!("spiffe:{}", s),
-        Principal::Opaque(s) => format!("opaque:{}", s),
-    }
+    // FC-0021: Principal's Display impl already renders as
+    // `"<scheme>:<value>"` (e.g. `"did:web:auth.example.com"`), which
+    // is exactly the framing attribute wire form.
+    p.to_string()
 }
 
 fn seed_framing(
@@ -1410,11 +1408,11 @@ mod tests {
     // -----------------------------------------------------------------
 
     fn test_issuer_principal() -> Principal {
-        Principal::DidWeb("auth.example.com".into())
+        Principal::did_web("auth.example.com")
     }
 
     fn test_signer_principal() -> Principal {
-        Principal::DidWeb("signer.example.com".into())
+        Principal::did_web("signer.example.com")
     }
 
     fn comp_decl(

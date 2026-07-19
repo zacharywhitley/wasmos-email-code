@@ -44,7 +44,7 @@ fn write_fixture(path: &std::path::Path) -> ([u8; 32], String) {
 
     let manifest = Manifest {
         version: MANIFEST_VERSION,
-        issuer: Principal::DidWeb("auth.example.com".into()),
+        issuer: Principal::did_web("auth.example.com"),
         issued: 1_789_430_400,
         not_before: None,
         expires: Some(1_789_516_800),
@@ -70,7 +70,7 @@ fn write_fixture(path: &std::path::Path) -> ([u8; 32], String) {
     bag.insert(id, component_bytes);
 
     let signer = StubSigner {
-        principal: Principal::DidWeb("signer.example.com".into()),
+        principal: Principal::did_web("signer.example.com"),
         kid: b"kid-fixture".to_vec(),
     };
     let bytes = fc_issuer::issue(&manifest, &bag, &signer).expect("issue");

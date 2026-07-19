@@ -357,7 +357,7 @@ fn fc_issue_minimal_fixture_roundtrips_through_cli() {
         Manifest::parse_canonical(&table.payload).expect("manifest canonical");
     assert_eq!(
         manifest.issuer,
-        Principal::DidWeb("issuer.example.com".into()),
+        Principal::did_web("issuer.example.com"),
         "issuer must round-trip from the JSON fixture through the envelope",
     );
     assert_eq!(manifest.issued, 0);
@@ -382,7 +382,7 @@ const DELEGATE_SEED: [u8; 32] = [0x55; 32];
 /// subprocess to attach to. Mirrors the helper in
 /// `tests/delegate.rs::build_parent_envelope`.
 fn build_parent_envelope() -> Vec<u8> {
-    let parent = Principal::DidWeb("delegate-parent.example.com".into());
+    let parent = Principal::did_web("delegate-parent.example.com");
     let manifest = Manifest {
         version: MANIFEST_VERSION,
         issuer: parent.clone(),
@@ -451,7 +451,7 @@ fn fc_delegate_minimal_fixture_roundtrips_through_cli() {
     );
     assert_eq!(
         manifest.issuer,
-        Principal::DidWeb("delegate.example.com".into()),
+        Principal::did_web("delegate.example.com"),
         "issuer must round-trip from the JSON fixture through the envelope",
     );
 

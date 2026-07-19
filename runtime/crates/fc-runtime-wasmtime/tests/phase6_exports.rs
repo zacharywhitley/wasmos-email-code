@@ -280,11 +280,11 @@ fn produce_guest_err() -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 fn test_issuer_principal() -> Principal {
-    Principal::DidWeb("auth.example.com".into())
+    Principal::did_web("auth.example.com")
 }
 
 fn test_signer_principal() -> Principal {
-    Principal::DidWeb("signer.example.com".into())
+    Principal::did_web("signer.example.com")
 }
 
 fn comp_decl(bytes: &[u8], name: &str, role: ComponentRole) -> ComponentDecl {

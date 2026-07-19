@@ -205,7 +205,7 @@ impl fc_issuer::Signer for StubSigner {
 /// use fc_manifest::{ComponentRole, Principal};
 /// use fc_testing::ManifestBuilder;
 ///
-/// let manifest = ManifestBuilder::new(Principal::DidWeb("auth.example.com".into()))
+/// let manifest = ManifestBuilder::new(Principal::did_web("auth.example.com"))
 ///     .issued(1_789_430_400)
 ///     .expires(1_789_516_800)
 ///     .embed("business-hours", ComponentRole::Verify, b"component-bytes".to_vec())
@@ -337,7 +337,7 @@ impl ManifestBuilder {
     /// use fc_testing::ManifestBuilder;
     ///
     /// let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
-    /// let manifest = ManifestBuilder::new(Principal::DidWeb("auth.example.com".into()))
+    /// let manifest = ManifestBuilder::new(Principal::did_web("auth.example.com"))
     ///     .with_delegation_constraint(
     ///         iface.clone(),
     ///         Constraint::StringValue("root".into(), "/allowed".into()),
@@ -434,10 +434,10 @@ impl ManifestBuilder {
 /// use fc_manifest::Principal;
 /// use fc_testing::{build_signed_envelope, ManifestBuilder, StubSigner};
 ///
-/// let manifest = ManifestBuilder::new(Principal::DidWeb("auth.example.com".into()))
+/// let manifest = ManifestBuilder::new(Principal::did_web("auth.example.com"))
 ///     .issued(1_789_430_400)
 ///     .build();
-/// let signer = StubSigner::ed25519(Principal::DidWeb("signer.example.com".into()));
+/// let signer = StubSigner::ed25519(Principal::did_web("signer.example.com"));
 /// let (bytes, cookie_id) =
 ///     build_signed_envelope(&manifest, BTreeMap::new(), &signer).unwrap();
 /// assert!(fc_artifact::Envelope::parse(&bytes).is_ok());
@@ -561,9 +561,9 @@ impl DelegatePair {
     pub fn deterministic() -> Result<Self, TestingError> {
         Self::build(
             [0xA1; 32],
-            Principal::DidWeb("parent.example.com".into()),
+            Principal::did_web("parent.example.com"),
             [0xD2; 32],
-            Principal::DidWeb("delegate.example.com".into()),
+            Principal::did_web("delegate.example.com"),
         )
     }
 
@@ -710,7 +710,7 @@ impl DelegateChain {
         let mut signers: Vec<Ed25519Signer> = Vec::with_capacity(levels);
 
         // ── Root (level 0) ──────────────────────────────────────
-        let root_principal = Principal::DidWeb("chain-0.example.com".into());
+        let root_principal = Principal::did_web("chain-0.example.com");
         let root_signer = Ed25519Signer::from_seed([1u8; 32], root_principal.clone());
         let root_manifest = ManifestBuilder::new(root_principal)
             .issued(1_700_000_000)
@@ -724,7 +724,7 @@ impl DelegateChain {
 
         // ── Delegates (levels 1..=depth) ────────────────────────
         for i in 1..levels {
-            let principal = Principal::DidWeb(format!("chain-{i}.example.com"));
+            let principal = Principal::did_web(format!("chain-{i}.example.com"));
             // `(i + 1) as u8` wraps around at level 254 (seed [0;32]
             // then [1;32] again). That's well past any depth this
             // helper is designed for — the tests exercise depths of
@@ -1581,11 +1581,11 @@ mod tests {
     use fc_artifact::Envelope;
 
     fn test_issuer() -> Principal {
-        Principal::DidWeb("auth.example.com".into())
+        Principal::did_web("auth.example.com")
     }
 
     fn test_signer() -> StubSigner {
-        StubSigner::ed25519(Principal::DidWeb("signer.example.com".into()))
+        StubSigner::ed25519(Principal::did_web("signer.example.com"))
             .with_kid(b"stub-kid".to_vec())
     }
 
@@ -1713,10 +1713,10 @@ mod tests {
     fn stub_signer_defaults_are_ed25519_no_kid() {
         // The `ed25519(...)` constructor's contract: EdDSA, empty kid,
         // caller-supplied principal.
-        let s = StubSigner::ed25519(Principal::DidKey("z6MkExample".into()));
+        let s = StubSigner::ed25519(Principal::did_key("z6MkExample"));
         assert_eq!(s.algorithm, Algorithm::EdDSA);
         assert!(s.kid.is_empty());
-        assert_eq!(s.principal, Principal::DidKey("z6MkExample".into()));
+        assert_eq!(s.principal, Principal::did_key("z6MkExample"));
     }
 
     #[test]
@@ -1747,16 +1747,26 @@ mod tests {
     use fc_issuer::Signer as _;
     use fc_signature::{PublicKey, SignatureTable};
 
-    /// Convert an `fc_manifest::Principal` into the corresponding
-    /// `fc_signature::Principal`. Kept local to the tests because the
-    /// two enums have the same shape but different identities — there's
-    /// no From impl between them by design.
+    /// Convert an `fc_manifest::Principal` (an open `(scheme, value)`
+    /// struct per FC-0021) into the corresponding
+    /// `fc_signature::Principal` (still a closed FC-0006 enum). Only the
+    /// four historical schemes have signature-layer analogues; any other
+    /// scheme is a test-side wiring mistake and panics loudly so the
+    /// broken case is easy to locate.
     fn to_sig_principal(p: &Principal) -> fc_signature::Principal {
-        match p {
-            Principal::DidWeb(s) => fc_signature::Principal::DidWeb(s.clone()),
-            Principal::DidKey(s) => fc_signature::Principal::DidKey(s.clone()),
-            Principal::Spiffe(s) => fc_signature::Principal::Spiffe(s.clone()),
-            Principal::Opaque(s) => fc_signature::Principal::Opaque(s.clone()),
+        match p.scheme.as_str() {
+            "did:web" => fc_signature::Principal::DidWeb(p.value.clone()),
+            "did:key" => fc_signature::Principal::DidKey(p.value.clone()),
+            "spiffe" => fc_signature::Principal::Spiffe(p.value.clone()),
+            "opaque" => fc_signature::Principal::Opaque(p.value.clone()),
+            // TODO(FC-0021 wave 22): once the resolver registry is
+            // wired in, unknown schemes here will map through it. Until
+            // then a test constructing a Principal with a scheme
+            // outside the FC-0003 default set is a wiring mistake — the
+            // signature layer has no corresponding variant to emit.
+            other => panic!(
+                "to_sig_principal: no fc_signature::Principal variant for scheme `{other}` (wave 22 lands the resolver)",
+            ),
         }
     }
 
@@ -1768,16 +1778,16 @@ mod tests {
         // holds down to the last COSE_Signature byte.
         let a = DelegatePair::build(
             [0x11; 32],
-            Principal::DidWeb("parent.example.com".into()),
+            Principal::did_web("parent.example.com"),
             [0x22; 32],
-            Principal::DidWeb("delegate.example.com".into()),
+            Principal::did_web("delegate.example.com"),
         )
         .expect("build a");
         let b = DelegatePair::build(
             [0x11; 32],
-            Principal::DidWeb("parent.example.com".into()),
+            Principal::did_web("parent.example.com"),
             [0x22; 32],
-            Principal::DidWeb("delegate.example.com".into()),
+            Principal::did_web("delegate.example.com"),
         )
         .expect("build b");
         assert_eq!(a.parent_envelope, b.parent_envelope);

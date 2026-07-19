@@ -65,12 +65,12 @@ const YEAR_2100: i64 = 4_102_444_800;
 
 /// Issuer principal. Same shape as `hello-cookie`.
 fn issuer_principal() -> Principal {
-    Principal::DidWeb("wasm.example.com".to_string())
+    Principal::did_web("wasm.example.com")
 }
 
 /// Signer principal. Same shape as `hello-cookie`'s step 5b.
 fn signer_principal() -> Principal {
-    Principal::DidWeb("signer.wasm.example.com".to_string())
+    Principal::did_web("signer.wasm.example.com")
 }
 
 // -------------------------------------------------------------------------

@@ -129,7 +129,7 @@ fn issue_writes_envelope_that_roundtrips_and_verifies() {
         Manifest::parse_canonical(&table.payload).expect("manifest canonical");
     assert_eq!(
         manifest.issuer,
-        ManifestPrincipal::DidWeb("issuer.example.com".into()),
+        ManifestPrincipal::did_web("issuer.example.com"),
     );
     assert_eq!(manifest.issued, 0);
     assert!(manifest.expires.is_none());
@@ -141,7 +141,7 @@ fn issue_writes_envelope_that_roundtrips_and_verifies() {
     // we don't need the private half here.
     let signer = Ed25519Signer::from_seed(
         TEST_SEED,
-        ManifestPrincipal::DidWeb("issuer.example.com".into()),
+        ManifestPrincipal::did_web("issuer.example.com"),
     );
     let pubkey_hex = hex::encode(signer.public_key_bytes());
     write_file(
@@ -446,7 +446,7 @@ fn issue_es256_pkcs8_der_roundtrips_through_fc_verify() {
     // hand it to the trust store.
     let signer = fc_signer_software::Es256Signer::from_scalar(
         TEST_ES256_SCALAR,
-        ManifestPrincipal::DidWeb(host.into()),
+        ManifestPrincipal::did_web(host),
     )
     .expect("valid scalar");
     let pubkey_hex = hex::encode(signer.public_key_sec1());
@@ -502,7 +502,7 @@ fn issue_es384_pkcs8_der_roundtrips_through_fc_verify() {
 
     let signer = fc_signer_software::Es384Signer::from_scalar(
         TEST_ES384_SCALAR,
-        ManifestPrincipal::DidWeb(host.into()),
+        ManifestPrincipal::did_web(host),
     )
     .expect("valid scalar");
     let pubkey_hex = hex::encode(signer.public_key_sec1());
@@ -584,7 +584,7 @@ fn issue_ps256_pkcs8_der_roundtrips_through_fc_signature() {
     // can pull out the matching public key. Everything up to
     // `.public_key()` is deterministic given the cached RSA key.
     let signer =
-        deterministic_rsa3072_signer(ManifestPrincipal::DidWeb(host.into()));
+        deterministic_rsa3072_signer(ManifestPrincipal::did_web(host));
     assert_eq!(signer.width(), RsaPssWidth::Rsa3072);
 
     let aad = external_aad(ENVELOPE_VERSION_1);
@@ -871,13 +871,13 @@ fn issue_stdin_dash_reads_from_pipe() {
         Manifest::parse_canonical(&table.payload).expect("manifest canonical");
     assert_eq!(
         manifest.issuer,
-        ManifestPrincipal::DidWeb("issuer.example.com".into()),
+        ManifestPrincipal::did_web("issuer.example.com"),
     );
     assert_eq!(manifest.issued, 0);
 
     let signer = Ed25519Signer::from_seed(
         TEST_SEED,
-        ManifestPrincipal::DidWeb("issuer.example.com".into()),
+        ManifestPrincipal::did_web("issuer.example.com"),
     );
     let pubkey_hex = hex::encode(signer.public_key_bytes());
     write_file(

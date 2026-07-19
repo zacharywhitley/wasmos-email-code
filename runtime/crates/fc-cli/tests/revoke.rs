@@ -86,24 +86,21 @@ fn test_signer(host: &str) -> Ed25519Signer {
     for (i, b) in host.as_bytes().iter().take(32).enumerate() {
         seed[i] = *b;
     }
-    Ed25519Signer::from_seed(seed, ManifestPrincipal::DidWeb(host.to_string()))
+    Ed25519Signer::from_seed(seed, ManifestPrincipal::did_web(host))
 }
 
 fn principal_to_cbor(p: &ManifestPrincipal) -> CborValue {
-    let (ty, val) = match p {
-        ManifestPrincipal::DidWeb(s) => ("did:web", s.as_str()),
-        ManifestPrincipal::DidKey(s) => ("did:key", s.as_str()),
-        ManifestPrincipal::Spiffe(s) => ("spiffe", s.as_str()),
-        ManifestPrincipal::Opaque(s) => ("opaque", s.as_str()),
-    };
+    // FC-0021: ManifestPrincipal is an open `(scheme, value)` struct;
+    // the FC-0006 `fc.signer` map is just the two struct fields
+    // verbatim.
     CborValue::Map(vec![
         (
             CborValue::Text("type".to_string()),
-            CborValue::Text(ty.to_string()),
+            CborValue::Text(p.scheme.clone()),
         ),
         (
             CborValue::Text("value".to_string()),
-            CborValue::Text(val.to_string()),
+            CborValue::Text(p.value.clone()),
         ),
     ])
 }

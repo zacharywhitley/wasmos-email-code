@@ -55,7 +55,7 @@ const PARENT_SEED: [u8; 32] = [0x44; 32];
 const DELEGATE_SEED: [u8; 32] = [0x55; 32];
 
 fn parent_principal() -> Principal {
-    Principal::DidWeb("parent.example.com".into())
+    Principal::did_web("parent.example.com")
 }
 
 fn build_parent_envelope() -> Vec<u8> {

@@ -148,7 +148,7 @@ pub enum PollError {
 /// use fc_signature::PublicKey;
 ///
 /// let cache = Arc::new(Mutex::new(RevocationCache::new()));
-/// let issuer = Principal::DidWeb("auth.example.com".into());
+/// let issuer = Principal::did_web("auth.example.com");
 /// let mut poller = RevocationPoller::builder()
 ///     .url("https://revocation.example.com/current.fcrev")
 ///     .cache(cache.clone())
@@ -413,33 +413,28 @@ fn map_verify_error(err: SignatureError) -> PollError {
     PollError::Signature(err.to_string())
 }
 
-/// Convert an [`fc_signature::Principal`] into the equivalent
-/// [`fc_manifest::Principal`]. Every FC-0006 signer principal has an
+/// Convert an [`fc_signature::Principal`] (still a closed FC-0006 enum)
+/// into the equivalent [`fc_manifest::Principal`] (an open FC-0021
+/// `(scheme, value)` struct). Every FC-0006 signer principal has an
 /// exact analogue in FC-0003, so this is total.
 fn sig_principal_to_manifest(p: &SigPrincipal) -> ManifestPrincipal {
     match p {
-        SigPrincipal::DidWeb(s) => ManifestPrincipal::DidWeb(s.clone()),
-        SigPrincipal::DidKey(s) => ManifestPrincipal::DidKey(s.clone()),
-        SigPrincipal::Spiffe(s) => ManifestPrincipal::Spiffe(s.clone()),
-        SigPrincipal::Opaque(s) => ManifestPrincipal::Opaque(s.clone()),
+        SigPrincipal::DidWeb(s) => ManifestPrincipal::did_web(s.clone()),
+        SigPrincipal::DidKey(s) => ManifestPrincipal::did_key(s.clone()),
+        SigPrincipal::Spiffe(s) => ManifestPrincipal::spiffe(s.clone()),
+        SigPrincipal::Opaque(s) => ManifestPrincipal::opaque(s.clone()),
     }
 }
 
 /// Convert an [`fc_manifest::Principal`] into the revocation-crate's
-/// [`Principal`] struct-form. The revocation crate uses a `kind`/`value`
-/// pair because FC-0013 keeps the principal-type registry open-ended;
-/// the four FC-0003 variants map to the well-known kind strings
-/// (`did:web`, `did:key`, `spiffe`, `opaque`).
+/// [`Principal`] struct-form. Both are (scheme, value) tuples after
+/// FC-0021 — the revocation-crate variant just calls the scheme
+/// `kind` for historical reasons — so this is a straight field
+/// rename.
 fn manifest_principal_to_revocation(p: &ManifestPrincipal) -> Principal {
-    let (kind, value) = match p {
-        ManifestPrincipal::DidWeb(s) => ("did:web", s.as_str()),
-        ManifestPrincipal::DidKey(s) => ("did:key", s.as_str()),
-        ManifestPrincipal::Spiffe(s) => ("spiffe", s.as_str()),
-        ManifestPrincipal::Opaque(s) => ("opaque", s.as_str()),
-    };
     Principal {
-        kind: kind.to_string(),
-        value: value.to_string(),
+        kind: p.scheme.clone(),
+        value: p.value.clone(),
     }
 }
 
@@ -508,24 +503,21 @@ mod tests {
             }
             s
         };
-        Ed25519Signer::from_seed(seed, ManifestPrincipal::DidWeb(host.to_string()))
+        Ed25519Signer::from_seed(seed, ManifestPrincipal::did_web(host.to_string()))
     }
 
     fn principal_to_cbor(p: &ManifestPrincipal) -> CborValue {
-        let (ty, val) = match p {
-            ManifestPrincipal::DidWeb(s) => ("did:web", s.as_str()),
-            ManifestPrincipal::DidKey(s) => ("did:key", s.as_str()),
-            ManifestPrincipal::Spiffe(s) => ("spiffe", s.as_str()),
-            ManifestPrincipal::Opaque(s) => ("opaque", s.as_str()),
-        };
+        // FC-0021: fc_manifest::Principal is an open (scheme, value)
+        // tuple; the two struct fields map straight onto the FC-0006
+        // `fc.signer` header shape.
         CborValue::Map(vec![
             (
                 CborValue::Text("type".to_string()),
-                CborValue::Text(ty.to_string()),
+                CborValue::Text(p.scheme.clone()),
             ),
             (
                 CborValue::Text("value".to_string()),
-                CborValue::Text(val.to_string()),
+                CborValue::Text(p.value.clone()),
             ),
         ])
     }

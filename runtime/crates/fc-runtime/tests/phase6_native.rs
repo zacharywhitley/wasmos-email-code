@@ -57,11 +57,11 @@ use fc_testing::{build_signed_envelope, StubSigner};
 // ---------------------------------------------------------------------------
 
 fn test_issuer_principal() -> Principal {
-    Principal::DidWeb("auth.example.com".into())
+    Principal::did_web("auth.example.com")
 }
 
 fn test_signer_principal() -> Principal {
-    Principal::DidWeb("signer.example.com".into())
+    Principal::did_web("signer.example.com")
 }
 
 fn comp_decl(
@@ -142,7 +142,7 @@ fn allowing_verify() -> ComponentBehaviour {
 
 fn delegation_result_stub() -> DelegationResult {
     DelegationResult {
-        permitted_signers: vec![Principal::DidWeb("child.example.com".into())],
+        permitted_signers: vec![Principal::did_web("child.example.com")],
         permitted_constraint_additions: vec![Constraint::BooleanValue(
             "fc.fs.read-only".into(),
             true,

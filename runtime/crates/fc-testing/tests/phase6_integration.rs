@@ -309,8 +309,8 @@ fn authorize_ok_uses_cookie_id_drives_through_execute_and_lands_on_grants() {
     // aggregate execute path picks it up from `graph.authorize_order()`,
     // dispatches it as an authorize role, and appends its
     // `ok(list<requested-grant>)` output to `RuntimeResult.grants`.
-    let issuer = Principal::DidWeb("auth.example.com".into());
-    let signer_principal = Principal::DidWeb("signer.example.com".into());
+    let issuer = Principal::did_web("auth.example.com");
+    let signer_principal = Principal::did_web("signer.example.com");
     let manifest = ManifestBuilder::new(issuer)
         .issued(1_800_000_000)
         .expires(1_800_003_600)

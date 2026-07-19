@@ -36,11 +36,11 @@ const ISSUED: i64 = 1_800_000_000;
 const EXPIRES: i64 = 1_800_003_600;
 
 fn issuer_principal() -> Principal {
-    Principal::DidWeb("issuer.example.com".into())
+    Principal::did_web("issuer.example.com")
 }
 
 fn signer_principal() -> Principal {
-    Principal::DidWeb("signer.example.com".into())
+    Principal::did_web("signer.example.com")
 }
 
 #[test]

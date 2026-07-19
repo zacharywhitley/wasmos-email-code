@@ -273,12 +273,12 @@ pub enum IssuerError {
 /// # impl fc_issuer::Signer for MySigner {
 /// #     fn algorithm(&self) -> fc_signature::Algorithm { fc_signature::Algorithm::EdDSA }
 /// #     fn kid(&self) -> Vec<u8> { vec![] }
-/// #     fn signer_principal(&self) -> Principal { Principal::DidWeb("me".into()) }
+/// #     fn signer_principal(&self) -> Principal { Principal::did_web("me") }
 /// #     fn sign(&self, _: &[u8]) -> Result<Vec<u8>, fc_issuer::SignerError> { Ok(vec![]) }
 /// # }
 /// let manifest = Manifest {
 ///     version: MANIFEST_VERSION,
-///     issuer: Principal::DidWeb("auth.example.com".into()),
+///     issuer: Principal::did_web("auth.example.com"),
 ///     issued: 1_789_430_400,
 ///     not_before: None,
 ///     expires: None,
@@ -732,15 +732,18 @@ fn alg_to_iana(alg: Algorithm) -> iana::Algorithm {
 /// parser (see `fc-signature`) matches by key rather than by
 /// position, so on-wire order does not affect verifier behaviour.
 fn principal_to_cbor(p: &Principal) -> CborValue {
-    let (ty, val) = match p {
-        Principal::DidWeb(s) => ("did:web", s.as_str()),
-        Principal::DidKey(s) => ("did:key", s.as_str()),
-        Principal::Spiffe(s) => ("spiffe", s.as_str()),
-        Principal::Opaque(s) => ("opaque", s.as_str()),
-    };
+    // FC-0021: `Principal` is an open `(scheme, value)` tuple; the wire
+    // shape is unchanged from FC-0003 (`{"type": scheme, "value":
+    // value}`), so we hand the two struct fields straight to CBOR.
     CborValue::Map(vec![
-        (CborValue::Text("type".into()), CborValue::Text(ty.into())),
-        (CborValue::Text("value".into()), CborValue::Text(val.into())),
+        (
+            CborValue::Text("type".into()),
+            CborValue::Text(p.scheme.clone()),
+        ),
+        (
+            CborValue::Text("value".into()),
+            CborValue::Text(p.value.clone()),
+        ),
     ])
 }
 
@@ -781,7 +784,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 kid: b"stub-kid".to_vec(), // fixed 8 bytes
-                principal: Principal::DidWeb("test.example.com".into()),
+                principal: Principal::did_web("test.example.com"),
                 seen: RefCell::new(Vec::new()),
             }
         }
@@ -808,7 +811,7 @@ mod tests {
     fn minimal_manifest(components: Vec<ComponentDecl>) -> Manifest {
         Manifest {
             version: MANIFEST_VERSION,
-            issuer: Principal::DidWeb("auth.example.com".into()),
+            issuer: Principal::did_web("auth.example.com"),
             issued: 1_789_430_400,
             not_before: None,
             expires: None,
@@ -968,7 +971,7 @@ mod tests {
                 vec![]
             }
             fn signer_principal(&self) -> Principal {
-                Principal::DidWeb("f.example.com".into())
+                Principal::did_web("f.example.com")
             }
             fn sign(&self, _message: &[u8]) -> Result<Vec<u8>, SignerError> {
                 Err(SignerError::Backend("nope".into()))
@@ -993,7 +996,7 @@ mod tests {
                 vec![]
             }
             fn signer_principal(&self) -> Principal {
-                Principal::DidKey("z6MkExample".into())
+                Principal::did_key("z6MkExample")
             }
             fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SignerError> {
                 Ok(message.to_vec())
@@ -1026,19 +1029,19 @@ mod tests {
         // fc-signature recovers the same discriminant + value.
         for (input, expected) in [
             (
-                Principal::DidWeb("a.example.com".into()),
+                Principal::did_web("a.example.com"),
                 SigPrincipal::DidWeb("a.example.com".into()),
             ),
             (
-                Principal::DidKey("z6MkY".into()),
+                Principal::did_key("z6MkY"),
                 SigPrincipal::DidKey("z6MkY".into()),
             ),
             (
-                Principal::Spiffe("spiffe://example.com/x".into()),
+                Principal::spiffe("spiffe://example.com/x"),
                 SigPrincipal::Spiffe("spiffe://example.com/x".into()),
             ),
             (
-                Principal::Opaque("legacy".into()),
+                Principal::opaque("legacy"),
                 SigPrincipal::Opaque("legacy".into()),
             ),
         ] {
@@ -1097,7 +1100,7 @@ mod tests {
         // fc_signature, and that its manifest.delegation.parent matches
         // the parent's cookie id.
         let (parent_bytes, parent_id) =
-            make_parent_envelope(Principal::DidWeb("parent.example.com".into()));
+            make_parent_envelope(Principal::did_web("parent.example.com"));
 
         let delegation = delegation_record_from_parent(&parent_bytes)
             .expect("compute delegation record from parent");
@@ -1106,7 +1109,7 @@ mod tests {
 
         let delegate_manifest = Manifest {
             version: MANIFEST_VERSION,
-            issuer: Principal::DidWeb("delegate.example.com".into()),
+            issuer: Principal::did_web("delegate.example.com"),
             issued: 1_789_430_500,
             not_before: None,
             expires: None,
@@ -1145,11 +1148,11 @@ mod tests {
         // The delegate manifest has no `delegation` field — that MUST be
         // rejected with MissingDelegationRecord.
         let (parent_bytes, _parent_id) =
-            make_parent_envelope(Principal::DidWeb("parent.example.com".into()));
+            make_parent_envelope(Principal::did_web("parent.example.com"));
 
         let delegate_manifest = Manifest {
             version: MANIFEST_VERSION,
-            issuer: Principal::DidWeb("delegate.example.com".into()),
+            issuer: Principal::did_web("delegate.example.com"),
             issued: 1_789_430_500,
             not_before: None,
             expires: None,
@@ -1176,11 +1179,11 @@ mod tests {
         // parent envelope's cookie id — must be rejected with
         // DelegationParentMismatch.
         let (parent_bytes, _parent_id) =
-            make_parent_envelope(Principal::DidWeb("parent.example.com".into()));
+            make_parent_envelope(Principal::did_web("parent.example.com"));
 
         let delegate_manifest = Manifest {
             version: MANIFEST_VERSION,
-            issuer: Principal::DidWeb("delegate.example.com".into()),
+            issuer: Principal::did_web("delegate.example.com"),
             issued: 1_789_430_500,
             not_before: None,
             expires: None,
@@ -1211,11 +1214,11 @@ mod tests {
         // cookie has depth 0 conceptually but expresses that by omitting
         // the delegation record entirely.
         let (parent_bytes, parent_id) =
-            make_parent_envelope(Principal::DidWeb("parent.example.com".into()));
+            make_parent_envelope(Principal::did_web("parent.example.com"));
 
         let delegate_manifest = Manifest {
             version: MANIFEST_VERSION,
-            issuer: Principal::DidWeb("delegate.example.com".into()),
+            issuer: Principal::did_web("delegate.example.com"),
             issued: 1_789_430_500,
             not_before: None,
             expires: None,
@@ -1245,7 +1248,7 @@ mod tests {
         // A non-delegate parent has no `delegation` record, so the
         // child depth is 1.
         let (parent_bytes, parent_id) =
-            make_parent_envelope(Principal::DidWeb("parent.example.com".into()));
+            make_parent_envelope(Principal::did_web("parent.example.com"));
 
         let record = delegation_record_from_parent(&parent_bytes)
             .expect("delegation_record_from_parent");
@@ -1274,7 +1277,7 @@ mod tests {
         // return a record with depth=2. Then the final B envelope must
         // preserve depth=2 through the round-trip.
         let (parent_bytes, parent_id) =
-            make_parent_envelope(Principal::DidWeb("parent.example.com".into()));
+            make_parent_envelope(Principal::did_web("parent.example.com"));
 
         // Delegate A.
         let a_record = delegation_record_from_parent(&parent_bytes)
@@ -1284,7 +1287,7 @@ mod tests {
 
         let a_manifest = Manifest {
             version: MANIFEST_VERSION,
-            issuer: Principal::DidWeb("a.example.com".into()),
+            issuer: Principal::did_web("a.example.com"),
             issued: 1_789_430_500,
             not_before: None,
             expires: None,
@@ -1312,7 +1315,7 @@ mod tests {
 
         let b_manifest = Manifest {
             version: MANIFEST_VERSION,
-            issuer: Principal::DidWeb("b.example.com".into()),
+            issuer: Principal::did_web("b.example.com"),
             issued: 1_789_430_600,
             not_before: None,
             expires: None,
@@ -1363,7 +1366,7 @@ mod tests {
         );
         let parent_manifest = Manifest {
             version: MANIFEST_VERSION,
-            issuer: Principal::DidWeb("parent.example.com".into()),
+            issuer: Principal::did_web("parent.example.com"),
             issued: 1_789_430_400,
             not_before: None,
             expires: None,
@@ -1391,7 +1394,7 @@ mod tests {
         );
         let child_manifest = Manifest {
             version: MANIFEST_VERSION,
-            issuer: Principal::DidWeb("delegate.example.com".into()),
+            issuer: Principal::did_web("delegate.example.com"),
             issued: 1_789_430_500,
             not_before: None,
             expires: None,
@@ -1455,7 +1458,7 @@ mod tests {
         );
         let parent_manifest = Manifest {
             version: MANIFEST_VERSION,
-            issuer: Principal::DidWeb("parent.example.com".into()),
+            issuer: Principal::did_web("parent.example.com"),
             issued: 1_789_430_400,
             not_before: None,
             expires: None,
@@ -1481,7 +1484,7 @@ mod tests {
         );
         let child_manifest = Manifest {
             version: MANIFEST_VERSION,
-            issuer: Principal::DidWeb("delegate.example.com".into()),
+            issuer: Principal::did_web("delegate.example.com"),
             issued: 1_789_430_500,
             not_before: None,
             expires: None,

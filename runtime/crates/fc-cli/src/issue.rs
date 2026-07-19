@@ -276,13 +276,25 @@ pub fn run(
 /// auth.example.com"` etc. Distinct from any wire-form serialiser so a
 /// future rewording of the summary does not accidentally shift the
 /// on-wire principal encoding.
-pub(crate) fn format_principal_kv(p: &Principal) -> (&'static str, &str) {
-    match p {
-        Principal::DidWeb(v) => ("did-web", v.as_str()),
-        Principal::DidKey(v) => ("did-key", v.as_str()),
-        Principal::Spiffe(v) => ("spiffe", v.as_str()),
-        Principal::Opaque(v) => ("opaque", v.as_str()),
-    }
+///
+/// FC-0021 makes [`Principal`] an open `(scheme, value)` tuple. The
+/// four historical FC-0003 schemes render as their traditional
+/// hyphenated tokens (`did-web`, `did-key`, `spiffe`, `opaque`) so the
+/// dry-run text stays byte-identical to the pre-wave output; any other
+/// scheme is echoed verbatim.
+pub(crate) fn format_principal_kv(p: &Principal) -> (String, &str) {
+    let kind = match p.scheme.as_str() {
+        "did:web" => "did-web".to_string(),
+        "did:key" => "did-key".to_string(),
+        "spiffe" => "spiffe".to_string(),
+        "opaque" => "opaque".to_string(),
+        // TODO(FC-0021 wave 22): the resolver registry will grow a
+        // preferred CLI rendering per registered scheme. Until then,
+        // echo the scheme verbatim so an operator can still see what
+        // was on the wire.
+        other => other.to_string(),
+    };
+    (kind, p.value.as_str())
 }
 
 /// Count of components whose source references an external OCI or HTTPS
@@ -542,11 +554,16 @@ pub(crate) struct JsonPrincipal {
 
 impl JsonPrincipal {
     pub(crate) fn into_principal(self) -> Result<Principal, IssueError> {
+        // The CLI JSON schema uses hyphenated tokens (`did-web`,
+        // `did-key`) for keys that would be awkward with colons.
+        // Every accepted token maps to one of the FC-0021 default
+        // schemes; anything else is a schema violation the CLI
+        // surfaces up-front.
         Ok(match self.kind.as_str() {
-            "did-web" => Principal::DidWeb(self.value),
-            "did-key" => Principal::DidKey(self.value),
-            "spiffe" => Principal::Spiffe(self.value),
-            "opaque" => Principal::Opaque(self.value),
+            "did-web" => Principal::did_web(self.value),
+            "did-key" => Principal::did_key(self.value),
+            "spiffe" => Principal::spiffe(self.value),
+            "opaque" => Principal::opaque(self.value),
             other => {
                 return Err(IssueError::Framing(format!(
                     "unknown issuer.kind `{other}` (expected did-web, did-key, spiffe, or opaque)"
@@ -752,14 +769,18 @@ mod tests {
             }
             .into_principal()
             .expect("valid kind");
-            let (returned_kind, returned_value) = match p {
-                Principal::DidWeb(v) => ("did-web", v),
-                Principal::DidKey(v) => ("did-key", v),
-                Principal::Spiffe(v) => ("spiffe", v),
-                Principal::Opaque(v) => ("opaque", v),
+            // FC-0021: Principal is an open (scheme, value) struct.
+            // The colon-form scheme maps back to the hyphenated CLI
+            // token; this is the JSON-input round trip only.
+            let returned_kind = match p.scheme.as_str() {
+                "did:web" => "did-web",
+                "did:key" => "did-key",
+                "spiffe" => "spiffe",
+                "opaque" => "opaque",
+                other => panic!("unexpected scheme {other}"),
             };
             assert_eq!(returned_kind, kind);
-            assert_eq!(returned_value, value);
+            assert_eq!(p.value, value);
         }
     }
 

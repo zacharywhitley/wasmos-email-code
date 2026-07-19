@@ -285,6 +285,41 @@ driver over `fc-issuer::issue` and the algorithm-specific
 - `--output` — path to write the `.fc` envelope bytes.
 - `--issued-at` — optional POSIX timestamp to stamp onto the
   manifest's `issued` field, overriding any JSON default.
+- `--dry-run` — validate the JSON manifest and preview what would be
+  signed without producing a `.fc` envelope. Useful for CI validation,
+  previewing changes, and JSON-schema drift detection.
+
+**Dry run.** With `--dry-run`, `fc issue` reads and parses the manifest
+exactly as the shipping path does (same schema, same field-level
+validation), loads the `--signer` material, computes the resulting
+`cookie_id` (SHA-256 of the canonical manifest — see
+`fc_manifest::Manifest::cookie_id`), prints a human-readable summary
+to stdout — one line per manifest field, plus the derived
+`cookie_id`, the signer principal, and any warnings — and exits `0`.
+No envelope is assembled and no bytes are written to disk. Signer
+material is still validated: an unreadable or malformed `--signer`
+still surfaces as `65` (Config) up-front, so a broken key is caught
+at CI time rather than deferred to a later production `fc issue`
+run. `--output` is ignored when `--dry-run` is set; a stderr
+diagnostic naming the ignored path is printed (not an error), so a
+CI job wiring the two flags together learns which flag it can drop.
+The exit codes match the non-dry-run path: `0` on success, `65`
+(Config) for a signer parse failure, `64` (Framing) for a JSON parse
+or schema failure.
+
+Example:
+
+```text
+$ fc issue --dry-run --manifest manifest.json --signer 0101…0101
+fc issue: --dry-run: manifest validated
+  cookie_id         : 3f8a…c19d
+```
+
+(The full summary is one line per manifest field — issuer, issued,
+expires, attributes, components, embedded bytes, delegation info,
+constraint sets, cookie id, signer — plus one warning line per
+`oci://` or `https://` component source that will need to resolve at
+verification time.)
 
 **JSON manifest schema.** Every field maps directly to
 `fc_manifest::Manifest`. Missing required fields surface as
@@ -389,6 +424,45 @@ the FC-0007 parent-cookie-id and depth invariants.
 - `--output` — path to write the delegate `.fc` envelope bytes.
 - `--issued-at` — optional POSIX timestamp to stamp onto the child
   manifest's `issued` field, overriding any JSON default.
+- `--dry-run` — validate the parent envelope and JSON delegation spec,
+  preview the FC-0009 §Narrowing intersection of parent + child
+  `delegation_constraints[]`, and print what the resulting child
+  `cookie_id` and delegation depth would be, without producing a
+  signed delegate envelope. Useful for CI validation, previewing
+  changes, and JSON-schema drift detection.
+
+**Dry run.** With `--dry-run`, `fc delegate` runs every check the
+shipping path runs — framing, manifest schema, `--issued-at` overlay,
+the FC-0007 §Delegation timing `expires` attenuation guard, and the
+FC-0009 §Narrowing intersection over `delegation_constraints[]` —
+then prints a human-readable summary to stdout: the parent envelope's
+`cookie_id`, the child's computed `cookie_id`, the resulting
+delegation depth of the envelope that would be signed, the signer
+principal, the outcome of the constraint-intersection check
+(whether it would succeed and whether any child entry would widen),
+and any warnings. Signer material is still validated: a bad
+`--signer` yields `65` (Config) even in dry-run. `--output` is
+ignored when `--dry-run` is set; a stderr diagnostic naming the
+ignored path is printed (not an error). The exit codes match the
+non-dry-run path: `0` on success, `65` (Config) for a signer parse
+failure, `64` (Framing) for a parent-envelope parse failure, a JSON
+parse or schema failure, or a widening rejection (a
+`delegation_constraints[]` entry that widens the parent's for the
+same `(interface_id, key)` or changes the constraint kind on that
+key surfaces the same Framing exit as the shipping path — the
+diagnostic on stderr names the offending `(interface, key)` pair
+and the widening detail).
+
+Example:
+
+```text
+$ fc delegate --dry-run --parent parent.fc \
+    --manifest delegate.json --signer 0101…0101
+fc delegate: --dry-run: manifest validated
+  child cookie_id        : b7c2…5a91
+  delegation depth       : 2
+  constraint intersection: OK — 1 interface(s), 2 key(s) total
+```
 
 **JSON delegation-spec schema.** Every field maps directly to
 `fc_manifest::Manifest`, with `delegation.parent` and `delegation.depth`

@@ -49,11 +49,11 @@ fn write_file(path: &std::path::Path, contents: &str) {
 }
 
 fn parent_principal() -> Principal {
-    Principal::DidWeb("parent.example.com".into())
+    Principal::did_web("parent.example.com")
 }
 
 fn delegate_principal() -> Principal {
-    Principal::DidWeb("delegate.example.com".into())
+    Principal::did_web("delegate.example.com")
 }
 
 /// Build a minimal root envelope signed by `signer`. No components,

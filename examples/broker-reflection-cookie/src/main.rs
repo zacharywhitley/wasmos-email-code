@@ -236,9 +236,9 @@ fn make_http_broker(cookie_id: [u8; 32]) -> Arc<RestrictedOutgoingHandler> {
 /// broker's presence is what matters for the reflection surface.
 fn make_attenuation_broker() -> Arc<AttenuationBroker> {
     let parent_signer_principal =
-        Principal::DidWeb("parent.signer.example.com".into());
+        Principal::did_web("parent.signer.example.com");
     let child_signer_principal =
-        Principal::DidWeb("child.signer.example.com".into());
+        Principal::did_web("child.signer.example.com");
     let parent_signer =
         Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
     let child_signer =
@@ -254,8 +254,8 @@ fn make_attenuation_broker() -> Arc<AttenuationBroker> {
         )],
         expires_at: Some(YEAR_2100),
     };
-    let parent_manifest = ManifestBuilder::new(Principal::DidWeb(
-        "parent.issuer.example.com".into(),
+    let parent_manifest = ManifestBuilder::new(Principal::did_web(
+        "parent.issuer.example.com",
     ))
     .issued(0)
     .expires(YEAR_2100)
@@ -612,8 +612,8 @@ fn run_reflection_guest(
     component_name: &str,
     registry: Arc<BrokerRegistry>,
 ) -> Decision {
-    let issuer = Principal::DidWeb("broker.example.com".into());
-    let signer_principal = Principal::DidWeb("signer.example.com".into());
+    let issuer = Principal::did_web("broker.example.com");
+    let signer_principal = Principal::did_web("signer.example.com");
     let signer = Ed25519Signer::from_seed(ED25519_SEED, signer_principal.clone());
 
     let manifest = ManifestBuilder::new(issuer)
@@ -770,7 +770,7 @@ fn main() {
     // recognisable to anyone who has driven the FortuneCookie pipeline
     // through `fc_issuer` + `fc_verify` before.
     println!("## 4. Build, sign, and verify a cookie granting wasi:filesystem/types");
-    let issuer = Principal::DidWeb("broker.example.com".into());
+    let issuer = Principal::did_web("broker.example.com");
     let manifest = ManifestBuilder::new(issuer.clone())
         .issued(0)
         .expires(YEAR_2100)
@@ -781,7 +781,7 @@ fn main() {
         )
         .build();
     let cookie_id = manifest.cookie_id();
-    let signer_principal = Principal::DidWeb("signer.example.com".into());
+    let signer_principal = Principal::did_web("signer.example.com");
     let signer = Ed25519Signer::from_seed(ED25519_SEED, signer_principal.clone());
     let mut embedded: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();
     embedded.insert(component_id(AUTHORIZER_BYTES), AUTHORIZER_BYTES.to_vec());

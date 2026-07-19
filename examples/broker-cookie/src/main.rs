@@ -115,7 +115,7 @@ fn main() {
     // `EffectiveGrant`; here we just want a well-formed cookie that
     // *could* have produced the grant we construct in step 4.
     println!("## 2. Build manifest with an Authorize component");
-    let issuer = Principal::DidWeb("broker.example.com".to_string());
+    let issuer = Principal::did_web("broker.example.com");
     let manifest = ManifestBuilder::new(issuer.clone())
         .issued(0)
         .expires(YEAR_2100)
@@ -133,7 +133,7 @@ fn main() {
 
     // ── 3. Sign with real Ed25519 crypto ─────────────────────────────
     println!("## 3. Sign envelope with real Ed25519 crypto");
-    let signer_principal = Principal::DidWeb("signer.example.com".to_string());
+    let signer_principal = Principal::did_web("signer.example.com");
     let signer = Ed25519Signer::from_seed(ED25519_SEED, signer_principal.clone());
 
     let mut embedded: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();

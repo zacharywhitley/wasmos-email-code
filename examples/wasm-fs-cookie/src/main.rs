@@ -121,11 +121,11 @@ const SECRET: &[u8] = b"must not be readable";
 const COMPONENT_NAME: &str = "fs-verifier";
 
 fn issuer_principal() -> Principal {
-    Principal::DidWeb("fusion.example.com".to_string())
+    Principal::did_web("fusion.example.com")
 }
 
 fn signer_principal() -> Principal {
-    Principal::DidWeb("signer.fusion.example.com".to_string())
+    Principal::did_web("signer.fusion.example.com")
 }
 
 // -------------------------------------------------------------------------
@@ -782,12 +782,10 @@ fn fc_runtime_wasmtime_framing_issuer() -> &'static str {
 }
 
 fn render_principal(p: &Principal) -> String {
-    match p {
-        Principal::DidWeb(s) => format!("did:web:{}", s),
-        Principal::DidKey(s) => format!("did:key:{}", s),
-        Principal::Spiffe(s) => format!("spiffe:{}", s),
-        Principal::Opaque(s) => format!("opaque:{}", s),
-    }
+    // FC-0021: Principal implements Display as `"<scheme>:<value>"`
+    // (e.g. `"did:web:auth.example.com"`), matching the framing
+    // attribute wire form.
+    p.to_string()
 }
 
 // -------------------------------------------------------------------------

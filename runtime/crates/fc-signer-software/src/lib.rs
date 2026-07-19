@@ -720,7 +720,7 @@ mod tests {
     // exact COSE assembly path a production issuer would take.
 
     fn test_principal(name: &str) -> Principal {
-        Principal::DidWeb(name.to_string())
+        Principal::did_web(name.to_string())
     }
 
     /// Build a minimal, schema-valid manifest for signing tests. Fields
@@ -1010,17 +1010,16 @@ mod tests {
     /// `fc_issuer` (which is private), and is only used for the
     /// three-signer test below where we hand-assemble a COSE_Sign.
     fn principal_to_signer_value(p: &Principal) -> CborValue {
-        let (ty, val) = match p {
-            Principal::DidWeb(s) => ("did:web", s.as_str()),
-            Principal::DidKey(s) => ("did:key", s.as_str()),
-            Principal::Spiffe(s) => ("spiffe", s.as_str()),
-            Principal::Opaque(s) => ("opaque", s.as_str()),
-        };
+        // FC-0021: Principal is an open `(scheme, value)` struct — the
+        // FC-0006 `fc.signer` map is just the two fields verbatim.
         CborValue::Map(vec![
-            (CborValue::Text("type".into()), CborValue::Text(ty.into())),
+            (
+                CborValue::Text("type".into()),
+                CborValue::Text(p.scheme.clone()),
+            ),
             (
                 CborValue::Text("value".into()),
-                CborValue::Text(val.into()),
+                CborValue::Text(p.value.clone()),
             ),
         ])
     }
@@ -1179,19 +1178,19 @@ mod tests {
         // fc_signature::Principal.
         for (input, expected) in [
             (
-                Principal::DidWeb("web.example.com".into()),
+                Principal::did_web("web.example.com"),
                 SigPrincipal::DidWeb("web.example.com".into()),
             ),
             (
-                Principal::DidKey("z6MkExample".into()),
+                Principal::did_key("z6MkExample"),
                 SigPrincipal::DidKey("z6MkExample".into()),
             ),
             (
-                Principal::Spiffe("spiffe://example.com/svc".into()),
+                Principal::spiffe("spiffe://example.com/svc"),
                 SigPrincipal::Spiffe("spiffe://example.com/svc".into()),
             ),
             (
-                Principal::Opaque("legacy-principal".into()),
+                Principal::opaque("legacy-principal"),
                 SigPrincipal::Opaque("legacy-principal".into()),
             ),
         ] {
@@ -1591,19 +1590,19 @@ mod tests {
         // matching what the ECDSA/EdDSA signers already assert.
         for (input, expected) in [
             (
-                Principal::DidWeb("web.rsa.example.com".into()),
+                Principal::did_web("web.rsa.example.com"),
                 SigPrincipal::DidWeb("web.rsa.example.com".into()),
             ),
             (
-                Principal::DidKey("z6MkRsaExample".into()),
+                Principal::did_key("z6MkRsaExample"),
                 SigPrincipal::DidKey("z6MkRsaExample".into()),
             ),
             (
-                Principal::Spiffe("spiffe://rsa.example.com/svc".into()),
+                Principal::spiffe("spiffe://rsa.example.com/svc"),
                 SigPrincipal::Spiffe("spiffe://rsa.example.com/svc".into()),
             ),
             (
-                Principal::Opaque("legacy-rsa-principal".into()),
+                Principal::opaque("legacy-rsa-principal"),
                 SigPrincipal::Opaque("legacy-rsa-principal".into()),
             ),
         ] {

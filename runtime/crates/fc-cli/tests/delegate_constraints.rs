@@ -45,7 +45,7 @@ fn write_file(path: &std::path::Path, contents: &str) {
 }
 
 fn parent_principal() -> Principal {
-    Principal::DidWeb("parent.example.com".into())
+    Principal::did_web("parent.example.com")
 }
 
 fn wasi_fs_iface() -> InterfaceId {

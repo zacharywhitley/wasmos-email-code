@@ -86,9 +86,9 @@ fn main() {
 
     // ── 2. Issue and sign the PARENT cookie ─────────────────────────
     println!("## 2. Issue and sign parent cookie");
-    let parent_issuer = Principal::DidWeb("parent.example.com".to_string());
+    let parent_issuer = Principal::did_web("parent.example.com");
     let parent_signer_principal =
-        Principal::DidWeb("signer.parent.example.com".to_string());
+        Principal::did_web("signer.parent.example.com");
     let parent_signer =
         Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
 
@@ -134,7 +134,7 @@ fn main() {
     );
 
     let child_signer_principal =
-        Principal::DidWeb("signer.child.example.com".to_string());
+        Principal::did_web("signer.child.example.com");
     let child_signer =
         Ed25519Signer::from_seed(CHILD_SIGNER_SEED, child_signer_principal.clone());
 
@@ -145,7 +145,7 @@ fn main() {
         .build()
         .expect("verifier builder inputs are complete");
 
-    let child_issuer = Principal::DidWeb("child.example.com".to_string());
+    let child_issuer = Principal::did_web("child.example.com");
     let broker = AttenuationBroker::new(
         verifier,
         Box::new(child_signer),

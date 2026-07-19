@@ -398,14 +398,18 @@ pub fn run_verified_with_config(
     run_verified(bytes, store.as_ref())
 }
 
-/// Bridge fc-signature's `Principal` to fc-manifest's shape. Both
-/// enums have identical case data.
+/// Bridge fc-signature's [`Principal`] enum (a closed FC-0006 set) into
+/// fc-manifest's FC-0021 open `(scheme, value)` struct. Every FC-0006
+/// signer principal has an exact analogue in the four FC-0003 default
+/// schemes.
+///
+/// [`Principal`]: fc_signature::Principal
 fn principal_sig_to_manifest(p: &SigPrincipal) -> fc_manifest::Principal {
     match p {
-        SigPrincipal::DidWeb(s) => fc_manifest::Principal::DidWeb(s.clone()),
-        SigPrincipal::DidKey(s) => fc_manifest::Principal::DidKey(s.clone()),
-        SigPrincipal::Spiffe(s) => fc_manifest::Principal::Spiffe(s.clone()),
-        SigPrincipal::Opaque(s) => fc_manifest::Principal::Opaque(s.clone()),
+        SigPrincipal::DidWeb(s) => fc_manifest::Principal::did_web(s.clone()),
+        SigPrincipal::DidKey(s) => fc_manifest::Principal::did_key(s.clone()),
+        SigPrincipal::Spiffe(s) => fc_manifest::Principal::spiffe(s.clone()),
+        SigPrincipal::Opaque(s) => fc_manifest::Principal::opaque(s.clone()),
     }
 }
 

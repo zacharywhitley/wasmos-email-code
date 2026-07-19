@@ -140,8 +140,8 @@ fn make_http_broker() -> Arc<RestrictedOutgoingHandler> {
 /// change to the trait's `Send + Sync + 'static` bound trips a compile
 /// error here instead of at the runtime call site.
 fn make_attenuation_broker() -> Arc<AttenuationBroker> {
-    let parent_signer_principal = Principal::DidWeb("parent.signer.example.com".into());
-    let child_signer_principal = Principal::DidWeb("child.signer.example.com".into());
+    let parent_signer_principal = Principal::did_web("parent.signer.example.com");
+    let child_signer_principal = Principal::did_web("child.signer.example.com");
     let parent_signer =
         Ed25519Signer::from_seed(PARENT_SIGNER_SEED, parent_signer_principal.clone());
     let child_signer =
@@ -161,8 +161,8 @@ fn make_attenuation_broker() -> Arc<AttenuationBroker> {
         )],
         expires_at: Some(YEAR_2100),
     };
-    let parent_manifest = ManifestBuilder::new(Principal::DidWeb(
-        "parent.issuer.example.com".into(),
+    let parent_manifest = ManifestBuilder::new(Principal::did_web(
+        "parent.issuer.example.com",
     ))
     .issued(0)
     .expires(YEAR_2100)

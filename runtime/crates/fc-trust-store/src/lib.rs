@@ -344,10 +344,10 @@ fn decode_principal(index: usize, raw: &RawPrincipal) -> Result<Principal, Trust
     // for readability. The manifest / signature layer canonicalises
     // back to the colon form on the wire; we do that mapping here.
     match raw.ty.as_str() {
-        "did-web" => Ok(Principal::DidWeb(raw.value.clone())),
-        "did-key" => Ok(Principal::DidKey(raw.value.clone())),
-        "spiffe" => Ok(Principal::Spiffe(raw.value.clone())),
-        "opaque" => Ok(Principal::Opaque(raw.value.clone())),
+        "did-web" => Ok(Principal::did_web(raw.value.clone())),
+        "did-key" => Ok(Principal::did_key(raw.value.clone())),
+        "spiffe" => Ok(Principal::spiffe(raw.value.clone())),
+        "opaque" => Ok(Principal::opaque(raw.value.clone())),
         other => Err(TrustStoreError::UnknownPrincipalType(
             index,
             other.to_string(),
@@ -615,7 +615,7 @@ mod tests {
         assert_eq!(store.len(), 1);
         let entry = &store.entries()[0];
         assert_eq!(entry.label.as_deref(), Some("auth.example.com"));
-        assert!(matches!(&entry.principal, Principal::DidWeb(s) if s == "auth.example.com"));
+        assert_eq!(entry.principal.as_did_web(), Some("auth.example.com"));
         assert!(matches!(&entry.key, PublicKey::Ed25519(_)));
     }
 
@@ -634,8 +634,9 @@ mod tests {
         assert_eq!(store.len(), 1);
         let entry = &store.entries()[0];
         assert!(entry.label.is_none());
-        assert!(
-            matches!(&entry.principal, Principal::Spiffe(s) if s == "spiffe://example.com/sre")
+        assert_eq!(
+            entry.principal.as_spiffe(),
+            Some("spiffe://example.com/sre")
         );
         match &entry.key {
             PublicKey::P256(bytes) => assert_eq!(bytes.len(), P256_KEY_LEN),
@@ -657,7 +658,7 @@ mod tests {
         let store = TrustStore::from_toml_str(&toml).expect("parse");
         assert_eq!(store.len(), 1);
         let entry = &store.entries()[0];
-        assert!(matches!(&entry.principal, Principal::DidKey(s) if s == "z6MkExample"));
+        assert_eq!(entry.principal.as_did_key(), Some("z6MkExample"));
         match &entry.key {
             PublicKey::P384(bytes) => assert_eq!(bytes.len(), P384_KEY_LEN),
             other => panic!("expected P384 variant, got {other:?}"),
@@ -675,10 +676,10 @@ mod tests {
             "#,
         );
         let store = TrustStore::from_toml_str(&toml).expect("parse");
-        assert!(matches!(
-            &store.entries()[0].principal,
-            Principal::Opaque(s) if s == "legacy-principal"
-        ));
+        assert_eq!(
+            store.entries()[0].principal.as_opaque(),
+            Some("legacy-principal")
+        );
     }
 
     #[test]
@@ -700,8 +701,8 @@ mod tests {
         );
         let store = TrustStore::from_toml_str(&toml).expect("parse");
         assert_eq!(store.len(), 2);
-        assert!(matches!(&store.entries()[0].principal, Principal::DidWeb(s) if s == "a.example.com"));
-        assert!(matches!(&store.entries()[1].principal, Principal::DidWeb(s) if s == "b.example.com"));
+        assert_eq!(store.entries()[0].principal.as_did_web(), Some("a.example.com"));
+        assert_eq!(store.entries()[1].principal.as_did_web(), Some("b.example.com"));
     }
 
     #[test]
@@ -833,12 +834,12 @@ mod tests {
         // Build a store via TrustEntry + push, then confirm entries()
         // returns them in the order we inserted.
         let a = TrustEntry {
-            principal: Principal::DidWeb("a.example.com".into()),
+            principal: Principal::did_web("a.example.com"),
             key: PublicKey::Ed25519([0u8; 32]),
             label: Some("a".into()),
         };
         let b = TrustEntry {
-            principal: Principal::Spiffe("spiffe://example.com/b".into()),
+            principal: Principal::spiffe("spiffe://example.com/b"),
             key: PublicKey::P256(vec![0x04; P256_KEY_LEN]),
             label: None,
         };
@@ -1171,7 +1172,7 @@ mod tests {
             .expect("PKCS#1 DER encode");
         let signer = RsaPssSigner::from_pkcs1_der(
             pkcs1_der.as_bytes(),
-            ManifestPrincipal::DidWeb(host.into()),
+            ManifestPrincipal::did_web(host),
             Vec::new(),
         )
         .expect("RsaPssSigner from cached key");
@@ -1181,7 +1182,7 @@ mod tests {
         // did:web host, matching the fc-cli PS256 shape.
         let manifest = Manifest {
             version: MANIFEST_VERSION,
-            issuer: ManifestPrincipal::DidWeb(host.into()),
+            issuer: ManifestPrincipal::did_web(host),
             issued: 0,
             not_before: None,
             expires: None,

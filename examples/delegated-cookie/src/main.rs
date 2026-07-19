@@ -62,7 +62,7 @@ fn main() {
 
     // ── 1. Build the PARENT manifest ─────────────────────────────────
     println!("## 1. Build parent manifest");
-    let parent_issuer = Principal::DidWeb("parent.example.com".to_string());
+    let parent_issuer = Principal::did_web("parent.example.com");
     let parent_manifest = ManifestBuilder::new(parent_issuer.clone())
         .issued(0)
         .expires(YEAR_2100)
@@ -82,7 +82,7 @@ fn main() {
     // ── 2. Sign the PARENT envelope ──────────────────────────────────
     println!("## 2. Sign parent envelope");
     let parent_signer_principal =
-        Principal::DidWeb("signer.parent.example.com".to_string());
+        Principal::did_web("signer.parent.example.com");
     let parent_signer =
         Ed25519Signer::from_seed([0xAA; 32], parent_signer_principal.clone());
 
@@ -100,7 +100,7 @@ fn main() {
 
     // ── 3. Build the DELEGATE manifest ───────────────────────────────
     println!("## 3. Build delegate manifest");
-    let delegate_issuer = Principal::DidWeb("delegate.example.com".to_string());
+    let delegate_issuer = Principal::did_web("delegate.example.com");
     // `delegation_record_from_parent` parses the parent envelope, hashes
     // its embedded manifest, and returns a DelegationRecord naming the
     // parent by cookie id with depth = 1 (parent is not itself a
@@ -142,7 +142,7 @@ fn main() {
     // ── 4. Sign the DELEGATE envelope ────────────────────────────────
     println!("## 4. Sign delegate envelope with issue_delegate");
     let delegate_signer_principal =
-        Principal::DidWeb("signer.delegate.example.com".to_string());
+        Principal::did_web("signer.delegate.example.com");
     let delegate_signer =
         Ed25519Signer::from_seed([0xBB; 32], delegate_signer_principal.clone());
 
@@ -197,9 +197,23 @@ fn main() {
         round_delegation.parent, parent_cookie_id,
         "delegate's delegation.parent must match the parent's cookie id"
     );
+    // FC-0021: `fc_manifest::Principal` is an open (scheme, value)
+    // tuple with a colon-form Debug, while `fc_signature::Principal`
+    // remains a closed enum whose derived Debug prints
+    // `DidWeb("…")`. Compare via the (scheme, value) fields instead of
+    // Debug strings so the two representations don't drift.
+    let (obs_scheme, obs_value) = match observed_signer {
+        fc_signature::Principal::DidWeb(v) => ("did:web", v.as_str()),
+        fc_signature::Principal::DidKey(v) => ("did:key", v.as_str()),
+        fc_signature::Principal::Spiffe(v) => ("spiffe", v.as_str()),
+        fc_signature::Principal::Opaque(v) => ("opaque", v.as_str()),
+    };
     assert_eq!(
-        format!("{observed_signer:?}"),
-        format!("{:?}", delegate_signer_principal),
+        (obs_scheme, obs_value),
+        (
+            delegate_signer_principal.scheme.as_str(),
+            delegate_signer_principal.value.as_str(),
+        ),
         "delegate envelope must carry the delegate signer's principal"
     );
     println!();
