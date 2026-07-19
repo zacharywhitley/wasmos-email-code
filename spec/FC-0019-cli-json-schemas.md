@@ -7,6 +7,15 @@
 
 ## Change Log
 
+- **0.2 (touch-up)** — Add a cross-reference under § Open questions
+  to the wave-26 operator-facing TOML schema
+  `spec/FC-0012/schemas/trust-config.schema.json`. The addition is
+  purely descriptive prose: the JSON manifest surface FC-0019
+  formalises and the operator TOML surface FC-0012 pins now both
+  reference the same RFC 3986 scheme-shape pattern
+  `^[a-z][a-z0-9+.-]*(?::[a-z0-9+.-]*)?$` for principal-kind
+  strings, so third-party tooling that validates both surfaces can
+  reuse the same regex. No wire-shape change; version stays at 0.2.
 - **0.2** — Open the `issuer.kind` field to arbitrary scheme
   strings matching the RFC 3986 scheme-shape pattern
   `^[a-z][a-z0-9+.-]*(?::[a-z0-9+.-]*)?$`, matching the wave-24
@@ -649,6 +658,26 @@ runtime CLI surface.
   no resolver owns surfaces as
   `RegistryError::UnknownScheme` (Framing) per FC-0021 §
   Conformance.
+- **Operator-facing TOML schema — sibling artefact.** *Informational.*
+  The wave-26 companion artefact
+  [`spec/FC-0012/schemas/trust-config.schema.json`](./FC-0012/schemas/trust-config.schema.json)
+  formalises the `fc verify --trust-config <path>` TOML surface —
+  the operator-side counterpart of the JSON manifest surface
+  FC-0019 formalises here. Both surfaces use the **same** open
+  scheme pattern `^[a-z][a-z0-9+.-]*(?::[a-z0-9+.-]*)?$` on their
+  principal-kind fields: FC-0019 pins it on `issuer.kind`, and
+  `trust-config.schema.json` pins the same pattern under
+  `#/$defs/scheme` and applies it to `[[signer]].principal.type`,
+  `[[trusted_signer]].type`, `[[principal_resolver]].scheme`, and
+  the resolver-backed `key_ref.type`. The operator TOML surface
+  complements the JSON manifest surface FC-0019 formalises; both
+  use the same open-scheme pattern, so a third-party validator
+  (Terraform provider, IDE extension, CI linter) that wants to
+  cover both surfaces can share one scheme-shape regex across
+  them. FC-0019 does not depend on the TOML file at wire level —
+  the shared regex is the only coupling — but a producer that
+  ships tooling for both surfaces SHOULD track FC-0012's schema
+  change log alongside this one.
 
 ## References
 
@@ -674,3 +703,10 @@ runtime CLI surface.
   describing how to consume them (ajv, jsonschema, cue, Rust
   `jsonschema` crate). The schemas are normative in the sense that
   they must match this document; if they diverge, this document wins.
+- Sibling operator-facing schema: `spec/FC-0012/schemas/`
+  `trust-config.schema.json` mirrors the `fc verify --trust-config`
+  TOML surface (see § Open questions § Operator-facing TOML schema
+  above). It uses the same RFC 3986 scheme-shape pattern on its
+  principal-kind fields; FC-0019 does not depend on that file at
+  wire level but third-party tooling that covers both surfaces
+  MAY share the pattern.

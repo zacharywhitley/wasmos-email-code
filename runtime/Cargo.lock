@@ -1336,6 +1336,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-signer-pkcs11"
+version = "0.1.0"
+dependencies = [
+ "fc-artifact",
+ "fc-issuer",
+ "fc-manifest",
+ "fc-signature",
+ "fc-signer-software",
+ "sha2",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "fc-signer-software"
 version = "0.1.0"
 dependencies = [

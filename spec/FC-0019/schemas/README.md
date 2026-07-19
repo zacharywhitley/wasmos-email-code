@@ -144,6 +144,20 @@ The JSON Schema pins the shape only; the CLI additionally rejects a
 `kind` whose scheme no resolver in the registry owns per FC-0021
 § Conformance (`RegistryError::UnknownScheme`, Framing).
 
+The same RFC 3986 scheme-shape pattern is reused by the sibling
+operator-facing schema
+[`spec/FC-0012/schemas/trust-config.schema.json`](../../FC-0012/schemas/trust-config.schema.json),
+which formalises the `fc verify --trust-config <path>` TOML surface
+(the `[[signer]].principal.type`, `[[trusted_signer]].type`,
+`[[principal_resolver]].scheme`, and `key_ref.type` fields all share
+the pattern under that schema's `#/$defs/scheme`). The FC-0019
+manifest surface and the FC-0012 trust-config surface are
+independent wire shapes; the shared pattern is the only coupling.
+A third-party validator that covers both surfaces MAY reuse one
+regex across them. FC-0019 does not depend on the sibling file at
+wire level, but tooling that ships both surfaces SHOULD track the
+FC-0012 schema change log alongside this one.
+
 ## CI smoke test
 
 A Rust smoke test lives at

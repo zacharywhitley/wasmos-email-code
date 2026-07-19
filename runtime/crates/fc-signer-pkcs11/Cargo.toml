@@ -1,0 +1,33 @@
+[package]
+name        = "fc-signer-pkcs11"
+version     = "0.1.0"
+description = "FortuneCookie fc_issuer::Signer implementation over a PKCS#11 URI (RFC 7512). Sign FortuneCookie envelopes with token-resident keys via an embedder-supplied SignFetcher callback."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# The tegmentum pkcs11-* stack is pinned to a different wasmtime line
+# from FortuneCookie's (see FC-0022): bringing pkcs11-wasm-host in-process
+# would fight over wasmtime versions. Mirroring the wave-22
+# `fc-principal-resolver-pkcs11::CertFetcher` pattern, this crate accepts
+# a `SignFetcher` closure at construction time so embedders inject
+# pkcs11-bridge / pkcs11-wasm-host / cryptoki themselves and this crate
+# stays a pure Rust `fc_issuer::Signer` glue layer.
+[dependencies]
+fc-issuer    = { path = "../fc-issuer" }
+fc-signature = { path = "../fc-signature" }
+fc-manifest  = { path = "../fc-manifest" }
+sha2      = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# `fc-signer-software::Ed25519Signer` is used as the actual signing engine
+# behind the stub `SignFetcher` in the round-trip verification test; the
+# whole point of the injection pattern is that tests get a canned in-
+# memory signer, not a real HSM.
+fc-signer-software = { path = "../fc-signer-software" }
+# `fc-artifact` provides the `Envelope` framing and the `external_aad`
+# constant needed to run a full `issue → parse → verify` round-trip.
+fc-artifact = { path = "../fc-artifact" }

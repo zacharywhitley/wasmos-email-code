@@ -356,6 +356,45 @@ FC-0019's smoke-suite convention):
 - An unknown top-level field (`additionalProperties: false` on the
   root object).
 
+## Smoke test in the reference workspace
+
+A Rust smoke test lives at
+`runtime/crates/fc-cli/tests/trust_config_schema_smoke.rs`. It loads
+`trust-config.schema.json` from this directory, compiles it once with
+the [`jsonschema`](https://crates.io/crates/jsonschema) crate under
+Draft 2020-12 (FC-0012's schema is self-contained, so no
+`referencing::Registry` is needed), and drives a handful of
+trust-config TOML fixtures through the validator. Each fixture is
+parsed with the `toml` crate and projected to a `serde_json::Value`
+via `serde_json::to_value(&toml::Value)` — the TOML-as-JSON
+projection this README documents — before validation.
+
+The positive fixtures mirror the wave-24 `[[principal_resolver]]`
+shapes exercised by `tests/trust_config_resolver.rs` (one for each of
+the four resolver kinds — `pkcs11-x509`, `did-web`, `did-key`,
+`spiffe`) plus two `[[trusted_signer]]` migration shapes from FC-0022
+(an inline-`key` block and a `key_ref` block). Every positive fixture
+MUST validate.
+
+The negative fixtures mirror the "Negative: rejected shapes" list
+above one-for-one: an uppercase `type` on `[[trusted_signer]]`, an
+unknown `[[principal_resolver]]` `type`, a `pkcs11-x509` block with no
+`trust_anchors`, a `[[trusted_signer]]` row that mixes `key` and
+`key_ref`, and a `did-web` `[[principal_resolver]]` with no
+`transport`. Every negative fixture MUST fail. A future edit that
+weakens the schema — deleting a `required`, loosening `oneOf`,
+dropping the scheme pattern, etc. — trips one of the negative asserts;
+an edit that lets the shipped `fc-cli` parser accept a shape the
+schema rejects (or vice versa) trips this suite alongside the parser
+tests in `runtime/crates/fc-cli/tests/trust_config_resolver.rs`.
+
+Follows the wave-18 FC-0019 `json_schema_smoke.rs` / FC-0002
+`cddl_smoke.rs` pattern. When the trust-config schema evolves, update
+the inline positive / negative TOML constants at the top of the smoke
+test to match — the positive ones should still mirror
+`tests/trust_config_resolver.rs` so parser and schema drift show up as
+paired failures rather than one silently drifting away from the other.
+
 ## Cross-references
 
 - **FC-0012 § `fc verify`** — the CLI flag that consumes this file.

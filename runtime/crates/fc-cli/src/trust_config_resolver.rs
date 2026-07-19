@@ -90,8 +90,26 @@ enum RawResolver {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 enum RawCertFetcher {
-    /// Stub fetcher — always returns [`CertFetchError::NotFound`]. Emits
-    /// a stderr warning at start-up.
+    /// Stub fetcher — pure smoke-test scaffolding. Emits a stderr
+    /// warning at start-up and, at call time, returns a DER
+    /// concatenation of the crate-embedded canned leaf DER (a
+    /// pre-generated Ed25519 self-signed cert whose Issuer matches the
+    /// canned CA fixture — see [`STUB_FIXTURE_LEAF_DER`] and
+    /// [`STUB_FIXTURE_CA_DER`]) with the first trust-anchor DER the
+    /// operator loaded. That `leaf || CA` bundle is enough to walk the
+    /// wave-25 fetcher-bundle-scan fallback end-to-end in CI even when
+    /// the wave-26 `anchor_ders` happy path is also present, and enough
+    /// to smoke-test the whole [`Pkcs11Resolver::resolve`] wiring
+    /// without a real HSM.
+    ///
+    /// The stub is NOT production-usable: unless the operator's
+    /// configured trust anchor happens to be exactly the canned CA
+    /// fixture — which is the case only in the test-suite's synthetic
+    /// setup — the leaf's signature will not validate against the CA
+    /// and `resolve` will surface [`ResolveError::MalformedKey`]. Real
+    /// deployments MUST configure a `process`-shape cert_fetcher (or, in
+    /// a future wave, the `wasm-component` variant) that drives the
+    /// actual PKCS#11 token.
     Stub,
     /// Spawn `command` with the `pkcs11:` URI on stdin, expects DER on
     /// stdout. 30-second hard timeout enforced at call time.
@@ -204,6 +222,33 @@ pub enum TrustConfigResolverError {
         scheme: String,
     },
 }
+
+/// DER bytes of the canned CA used by the stub cert_fetcher smoke-test
+/// scaffolding.
+///
+/// A self-signed Ed25519 root generated once at wave-27 authoring time
+/// (via `rcgen` with Subject `CN=fc-cli stub CA`, validity 2000-01-01
+/// through 2100-01-01) and checked in verbatim so both the runtime stub
+/// closure and the integration-test harness see identical bytes. Wave-25
+/// fetcher-bundle-scan fallback and wave-26 anchor-DER hashing both key
+/// off the SHA-256 of this DER when the operator wires the fixture up.
+///
+/// Not a production trust anchor — the key was generated locally and is
+/// intentionally throwaway. The stub cert_fetcher docstring on
+/// [`RawCertFetcher::Stub`] spells out that real deployments must swap in
+/// a `process`-shape fetcher and a real CA.
+pub const STUB_FIXTURE_CA_DER: &[u8] =
+    include_bytes!("stub_fixture/stub_fixture_ca.der");
+
+/// DER bytes of the canned leaf the stub cert_fetcher emits.
+///
+/// An Ed25519 end-entity certificate whose Issuer DN is
+/// `CN=fc-cli stub CA` and whose Subject DN is `CN=fc-cli stub leaf`,
+/// signed by the private key that also signed [`STUB_FIXTURE_CA_DER`].
+/// The signature verifies against that fixture CA and *only* that CA —
+/// which is why the stub is smoke-test scaffolding, not production.
+pub const STUB_FIXTURE_LEAF_DER: &[u8] =
+    include_bytes!("stub_fixture/stub_fixture_leaf.der");
 
 /// Response-body cap applied to the blocking-HTTPS `did:web` transport.
 ///
@@ -381,13 +426,9 @@ fn build_pkcs11_x509(
         RawCertFetcher::Stub => {
             let _ = writeln!(
                 warnings,
-                "fc verify: warning: pkcs11-x509 resolver `{scheme}` uses stub cert_fetcher; every resolve returns NotFound"
+                "fc verify: warning: pkcs11-x509 resolver `{scheme}` uses stub cert_fetcher: emitting a canned leaf + trust-anchor bundle for smoke tests; production use requires a real process or wasm-component fetcher.",
             );
-            Arc::new(|_uri: &str| {
-                Err(CertFetchError::NotFound(
-                    "stub cert_fetcher never returns a certificate".to_string(),
-                ))
-            })
+            build_stub_fetcher(anchor_ders.clone())
         }
         RawCertFetcher::Process { command, args } => {
             build_process_fetcher(command, args)
@@ -415,6 +456,48 @@ fn build_pkcs11_x509(
             anchor_ders,
         },
     ))
+}
+
+/// Build the stub cert-fetcher closure.
+///
+/// The stub is smoke-test scaffolding: at fetch time it returns a DER
+/// concatenation of the canned leaf ([`STUB_FIXTURE_LEAF_DER`]) followed
+/// by the first configured trust anchor's DER. That `leaf || CA` bundle
+/// is exactly the shape [`fc_principal_resolver_pkcs11::CertFetcher`]
+/// documents for the "direct-signing" case — the wave-25 fetcher-bundle-
+/// scan fallback picks up the trailing CA cert when computing the
+/// [`fc_principal_resolver::ChainMetadata::root_fingerprint`], even
+/// though wave-26's `anchor_ders` happy path also hashes the same CA
+/// DER in-crate.
+///
+/// [`build_pkcs11_x509`] already rejects `trust_anchors = []` up-front
+/// (before this helper is even called), so the "no anchors configured"
+/// branch below is defence-in-depth for a hypothetical caller that
+/// wired the stub fetcher without going through the resolver builder.
+/// It surfaces [`CertFetchError::NotFound`] with a diagnostic naming the
+/// missing configuration so the resolver's error maps cleanly onto
+/// [`fc_principal_resolver::ResolveError::NotFound`].
+///
+/// Real deployments MUST NOT reach this path: the canned leaf's
+/// signature verifies against exactly one CA — [`STUB_FIXTURE_CA_DER`] —
+/// so any production trust anchor will cause the chain-validation step
+/// downstream to reject the leaf.
+fn build_stub_fetcher(anchor_ders: Vec<Vec<u8>>) -> CertFetcher {
+    Arc::new(move |_uri: &str| -> Result<Vec<u8>, CertFetchError> {
+        let Some(first_anchor) = anchor_ders.first() else {
+            return Err(CertFetchError::NotFound(
+                "stub cert_fetcher requires at least one configured trust anchor \
+                 to concatenate onto the canned leaf; add a `trust_anchors = [...]` \
+                 entry to the pkcs11-x509 resolver block"
+                    .to_string(),
+            ));
+        };
+        let mut out =
+            Vec::with_capacity(STUB_FIXTURE_LEAF_DER.len() + first_anchor.len());
+        out.extend_from_slice(STUB_FIXTURE_LEAF_DER);
+        out.extend_from_slice(first_anchor);
+        Ok(out)
+    })
 }
 
 /// Build a process-backed cert fetcher: spawn `command args…`, write the
@@ -815,11 +898,19 @@ mod tests {
     }
 
     #[test]
-    fn pkcs11_x509_stub_cert_fetcher_emits_warning() {
-        // Write a minimal self-signed cert to a tempfile — the crate
-        // needs at least one anchor to reach the fetcher path. Any DER-
-        // valid cert works because Pkcs11Resolver::new does not itself
-        // exercise the anchor; it stashes it for later resolve calls.
+    fn pkcs11_x509_stub_cert_fetcher_emits_warning_and_leaf_plus_anchor_bundle() {
+        // Wave-24 semantics: the stub cert_fetcher always returned
+        // CertFetchError::NotFound and emitted a "stub" warning on
+        // start-up. This wave flips the contract — the stub now emits a
+        // concatenated `leaf || first_anchor_der` bundle so the wave-25
+        // fetcher-bundle-scan fallback has a real end-to-end code path,
+        // not just a unit-test path. The warning is still emitted (and
+        // still names "stub cert_fetcher" for grep-ability); assert both.
+        //
+        // The unit test only exercises the fetcher closure directly — the
+        // integration test in `tests/trust_config_resolver.rs` covers the
+        // TOML→registry→resolve happy path against the checked-in
+        // `STUB_FIXTURE_CA_DER` fixture.
         use rcgen::{
             date_time_ymd, BasicConstraints as RcBasicConstraints, CertificateParams,
             DnType, IsCa, KeyPair, PKCS_ED25519,
@@ -833,8 +924,9 @@ mod tests {
             .push(DnType::CommonName, "Test Root");
         let key = KeyPair::generate_for(&PKCS_ED25519).unwrap();
         let cert = params.self_signed(&key).unwrap();
-        let der = cert.der();
-        let pem = pem::encode(&pem::Pem::new("CERTIFICATE", der.as_ref().to_vec()));
+        let anchor_der = cert.der().as_ref().to_vec();
+        let pem_text =
+            pem::encode(&pem::Pem::new("CERTIFICATE", anchor_der.clone()));
 
         let mut anchor_path = std::env::temp_dir();
         anchor_path.push(format!(
@@ -845,7 +937,7 @@ mod tests {
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         ));
-        std::fs::write(&anchor_path, pem).unwrap();
+        std::fs::write(&anchor_path, pem_text).unwrap();
 
         let toml = format!(
             r#"
@@ -867,7 +959,159 @@ mod tests {
             msg.contains("stub cert_fetcher"),
             "expected stub cert_fetcher warning, got: {msg}",
         );
+        assert!(
+            msg.contains("canned leaf + trust-anchor bundle"),
+            "expected new leaf+anchor bundle wording, got: {msg}",
+        );
+
+        // Invoke the fetcher closure directly. The bundle must be
+        // strictly longer than a single leaf-only DER so downstream
+        // callers can see a concatenation is being emitted, and the
+        // trailing bytes MUST equal the operator-configured anchor DER —
+        // that is what the wave-25 scan hashes for
+        // `root_fingerprint` when `anchor_ders` misses a match.
+        let fetcher = build_stub_fetcher(vec![anchor_der.clone()]);
+        let bytes = fetcher("pkcs11:token=stub;object=stub-leaf;type=cert")
+            .expect("stub fetcher returns bundle");
+        assert!(
+            bytes.len() > STUB_FIXTURE_LEAF_DER.len(),
+            "bundle must be longer than a single leaf DER; got {} vs leaf {}",
+            bytes.len(),
+            STUB_FIXTURE_LEAF_DER.len(),
+        );
+        assert_eq!(
+            bytes.len(),
+            STUB_FIXTURE_LEAF_DER.len() + anchor_der.len(),
+            "bundle must be exactly leaf || first_anchor concatenation",
+        );
+        assert_eq!(
+            &bytes[..STUB_FIXTURE_LEAF_DER.len()],
+            STUB_FIXTURE_LEAF_DER,
+            "leaf half must match the canned fixture",
+        );
+        assert_eq!(
+            &bytes[STUB_FIXTURE_LEAF_DER.len()..],
+            anchor_der.as_slice(),
+            "anchor half must match the operator-configured DER",
+        );
 
         let _ = std::fs::remove_file(&anchor_path);
+    }
+
+    #[test]
+    fn stub_cert_fetcher_no_anchors_configured_returns_not_found() {
+        // Defence-in-depth: [`build_pkcs11_x509`] already rejects
+        // `trust_anchors = []` up-front, so this closure branch is only
+        // reachable if a caller wires the stub fetcher without going
+        // through the resolver builder. Assert the documented
+        // `NotFound` diagnostic so a future refactor cannot silently
+        // regress the invariant.
+        let fetcher = build_stub_fetcher(Vec::new());
+        match fetcher("pkcs11:token=stub;object=stub-leaf;type=cert") {
+            Err(CertFetchError::NotFound(msg)) => {
+                assert!(
+                    msg.contains("stub cert_fetcher"),
+                    "diagnostic must name the stub cert_fetcher; got {msg:?}",
+                );
+                assert!(
+                    msg.contains("trust anchor"),
+                    "diagnostic must name the missing trust anchor; got {msg:?}",
+                );
+            }
+            other => {
+                panic!("expected CertFetchError::NotFound, got {other:?}")
+            }
+        }
+    }
+
+    #[test]
+    fn stub_cert_fetcher_end_to_end_resolves_with_non_zero_root_fingerprint() {
+        // End-to-end smoke: wire the stub cert_fetcher via TOML against
+        // the checked-in `STUB_FIXTURE_CA_DER` fixture, call
+        // `PrincipalResolver::resolve` on the pkcs11 principal that
+        // corresponds to the canned leaf, and assert the returned
+        // `ChainMetadata::root_fingerprint` is non-zero. Non-zero fires
+        // regardless of whether the wave-26 anchor_ders happy path or
+        // the wave-25 fetcher-bundle-scan fallback ran first — both
+        // paths point at the same CA DER, so both hash to the same
+        // value. The important invariant is that the whole leaf →
+        // anchor walk succeeded, which is exactly what a downstream
+        // policy asserts when it inspects the fingerprint.
+        use sha2::Digest as _;
+        let pem_text = pem::encode(&pem::Pem::new(
+            "CERTIFICATE",
+            STUB_FIXTURE_CA_DER.to_vec(),
+        ));
+        let mut anchor_path = std::env::temp_dir();
+        anchor_path.push(format!(
+            "fc-cli-resolver-stub-e2e-{}-{}.pem",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::write(&anchor_path, pem_text).unwrap();
+
+        let toml = format!(
+            r#"
+            [[principal_resolver]]
+            scheme = "pkcs11"
+            type = "pkcs11-x509"
+            trust_anchors = ["{}"]
+            cert_fetcher = {{ type = "stub" }}
+            "#,
+            anchor_path.display(),
+        );
+        let mut warnings: Vec<u8> = Vec::new();
+        let registry = build_registry_from_str(&toml, &mut warnings)
+            .expect("parse")
+            .expect("registry present");
+        let resolver = registry.get("pkcs11").expect("pkcs11 resolver");
+        let resolved = resolver
+            .resolve("token=stub;object=stub-leaf;type=cert")
+            .expect("stub fetcher path must resolve against the fixture CA");
+
+        let chain = resolved
+            .metadata
+            .chain
+            .expect("chain metadata populated on Ok path");
+        assert!(chain.verified, "resolver must report chain verified");
+        assert_eq!(chain.leaf_subject, "CN=fc-cli stub leaf");
+        assert_eq!(chain.leaf_issuer, "CN=fc-cli stub CA");
+        assert_ne!(
+            chain.root_fingerprint, [0u8; 32],
+            "stub bundle must produce a non-zero root_fingerprint \
+             (wave-25 fetcher-bundle-scan + wave-26 anchor_ders both fire against this fixture)",
+        );
+        let expected_fp: [u8; 32] =
+            sha2::Sha256::digest(STUB_FIXTURE_CA_DER).into();
+        assert_eq!(chain.root_fingerprint, expected_fp);
+
+        let _ = std::fs::remove_file(&anchor_path);
+    }
+
+    #[test]
+    fn stub_fixture_ca_and_leaf_are_paired_ed25519_certs() {
+        // Pin the checked-in fixture DERs against a fresh parse. If
+        // either file drifts (bad regeneration, wrong subject), this
+        // asserts near-source so operators see the exact mismatch.
+        let ca = x509_path::Cert::from_der(STUB_FIXTURE_CA_DER)
+            .expect("stub CA DER parses");
+        let leaf = x509_path::Cert::from_der(STUB_FIXTURE_LEAF_DER)
+            .expect("stub leaf DER parses");
+        assert_eq!(
+            ca.certificate().tbs_certificate.subject.to_string(),
+            "CN=fc-cli stub CA",
+        );
+        assert_eq!(
+            leaf.certificate().tbs_certificate.subject.to_string(),
+            "CN=fc-cli stub leaf",
+        );
+        assert_eq!(
+            leaf.certificate().tbs_certificate.issuer.to_string(),
+            "CN=fc-cli stub CA",
+            "leaf's Issuer DN must match the CA's Subject DN",
+        );
     }
 }
