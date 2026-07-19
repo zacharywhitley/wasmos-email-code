@@ -103,6 +103,19 @@
 //!   downstream `fc delegate` step intersects this set with any
 //!   additional narrowing the delegate declares.
 //!
+//! ## `--dry-run`
+//!
+//! `--dry-run` short-circuits the shipping path just before signing:
+//! the JSON manifest is fully parsed and schema-validated, the
+//! `--signer` material is loaded (so an unreadable key surfaces as
+//! [`ExitCode::Config`] up-front), and a human-readable summary is
+//! written to stdout. No envelope is assembled and `--output` is
+//! left untouched — a stderr note names the ignored path so a CI job
+//! learns which flag it can drop. The exit codes are identical to the
+//! non-dry-run path: 0 on success, [`ExitCode::Config`] (65) for a
+//! signer parse failure, [`ExitCode::Framing`] (64) for a JSON parse
+//! or schema failure.
+//!
 //! ## Exit codes
 //!
 //! - [`ExitCode::Allow`] (0) on success.
@@ -134,7 +147,7 @@ use thiserror::Error;
 
 use crate::json_constraints::{build_delegation_constraints, JsonDelegationConstraint};
 use crate::signing_common::{load_signer, read_manifest_bytes, resolve_manifest_cap};
-use crate::{ExitCode, IssueArgs};
+use crate::{ExitCode, IssueArgs, SignerAlgorithm};
 
 /// Run `fc issue`. Returns the exit code.
 ///
@@ -192,6 +205,13 @@ pub fn run(
     // 4. Load the signing key from --signer. The dispatch is one
     //    step out of `run` so the top-level function stays a flat
     //    six-step outline.
+    //
+    //    A --dry-run invocation still runs this step: the caller wants
+    //    to know at CI time that the key material is loadable, not just
+    //    that the manifest parses. Signer-loading is where an
+    //    unreadable / wrong-length / wrong-shape key surfaces as
+    //    Config (65); deferring it to a later `fc issue` invocation
+    //    would defeat the point of a dry run.
     let signer = match load_signer(args.algorithm, &args.signer, manifest.issuer.clone()) {
         Ok(s) => s,
         Err(e) => {
@@ -199,6 +219,28 @@ pub fn run(
             return ExitCode::Config;
         }
     };
+
+    // 4b. Dry-run branch. Print the human-readable summary and exit
+    //     before any signing / output write happens. The signer was
+    //     loaded above solely to validate the material; nothing signs.
+    if args.dry_run {
+        // `--output` is a required flag on this subcommand (clap enforces
+        // presence), so if we made it here the caller supplied a path.
+        // The diagnostic is stderr-only (not an error) and names the
+        // ignored path so an operator wiring a CI job sees exactly which
+        // file they can drop from the invocation.
+        let _ = writeln!(
+            stderr,
+            "fc issue: --dry-run: ignoring --output {} (no envelope will be written)",
+            args.output.display(),
+        );
+        // Loading the signer above materialised the key; dropping it
+        // here without invoking `sign` guarantees no signature is
+        // produced and makes the "loaded but unused" intent explicit.
+        drop(signer);
+        write_issue_dry_run_summary(stdout, &manifest, &bag, args.algorithm);
+        return ExitCode::Allow;
+    }
 
     // 5. Assemble the envelope through fc_issuer.
     let bytes = match fc_issuer::issue(&manifest, &bag, signer.as_ref()) {
@@ -228,6 +270,118 @@ pub fn run(
         args.output.display(),
     );
     ExitCode::Allow
+}
+
+/// Format a [`Principal`] for the dry-run summary: `"did-web
+/// auth.example.com"` etc. Distinct from any wire-form serialiser so a
+/// future rewording of the summary does not accidentally shift the
+/// on-wire principal encoding.
+pub(crate) fn format_principal_kv(p: &Principal) -> (&'static str, &str) {
+    match p {
+        Principal::DidWeb(v) => ("did-web", v.as_str()),
+        Principal::DidKey(v) => ("did-key", v.as_str()),
+        Principal::Spiffe(v) => ("spiffe", v.as_str()),
+        Principal::Opaque(v) => ("opaque", v.as_str()),
+    }
+}
+
+/// Count of components whose source references an external OCI or HTTPS
+/// registry — these are the ones an operator will need to make
+/// available at verification time. Kept out of the JSON validation
+/// path itself so a fresh source variant lands cleanly.
+pub(crate) fn external_source_count(manifest: &Manifest) -> usize {
+    manifest
+        .components
+        .iter()
+        .filter(|c| !matches!(c.source, ComponentSource::Embedded))
+        .count()
+}
+
+/// Write the human-readable `fc issue --dry-run` summary to `stdout`.
+///
+/// The summary is deliberately terse and one-line-per-field so a CI job
+/// can grep it for a specific value without spelunking through JSON.
+/// Every field on the manifest that the JSON producer could have set
+/// gets a line — including derived facts (cookie id, signer principal)
+/// so the operator can compare a manifest change to the previous run
+/// without decoding the resulting envelope.
+///
+/// Any `oci://` / `https://` component source produces a warning line,
+/// because those references would need to resolve at verification time
+/// and the CLI cannot tell here whether they will.
+pub(crate) fn write_issue_dry_run_summary(
+    stdout: &mut dyn Write,
+    manifest: &Manifest,
+    bag: &BTreeMap<[u8; 32], Vec<u8>>,
+    algorithm: SignerAlgorithm,
+) {
+    let _ = writeln!(stdout, "fc issue: --dry-run: manifest validated");
+    let (kind, value) = format_principal_kv(&manifest.issuer);
+    let _ = writeln!(stdout, "  issuer            : {kind} {value}");
+    let _ = writeln!(stdout, "  issued            : {}", manifest.issued);
+    match manifest.expires {
+        Some(e) => {
+            let _ = writeln!(stdout, "  expires           : {e}");
+        }
+        None => {
+            let _ = writeln!(stdout, "  expires           : (unset)");
+        }
+    }
+    let _ = writeln!(stdout, "  attributes        : {}", manifest.metadata.len());
+    let _ = writeln!(stdout, "  components        : {}", manifest.components.len());
+    let _ = writeln!(stdout, "  embedded bytes    : {} entries", bag.len());
+    match &manifest.delegation {
+        Some(d) => {
+            let _ = writeln!(
+                stdout,
+                "  delegation parent : {}",
+                hex::encode(d.parent),
+            );
+            match d.depth {
+                Some(depth) => {
+                    let _ = writeln!(stdout, "  delegation depth  : {depth}");
+                }
+                None => {
+                    let _ = writeln!(stdout, "  delegation depth  : (unset)");
+                }
+            }
+        }
+        None => {
+            let _ = writeln!(stdout, "  delegation        : (root cookie)");
+        }
+    }
+    let _ = writeln!(
+        stdout,
+        "  constraint sets   : {}",
+        manifest.delegation_constraints.len(),
+    );
+    let _ = writeln!(
+        stdout,
+        "  cookie_id         : {}",
+        hex::encode(manifest.cookie_id()),
+    );
+    let _ = writeln!(
+        stdout,
+        "  signer            : {} (algorithm {})",
+        {
+            let (kind, value) = format_principal_kv(&manifest.issuer);
+            format!("{kind} {value}")
+        },
+        algorithm.canonical_name(),
+    );
+
+    // Warnings. A component source that points at OCI / HTTPS will need
+    // to resolve at verification time; the CLI cannot check that from a
+    // dry run and calls it out explicitly so the operator does not
+    // discover the missing registry hop only after a downstream
+    // `fc verify` fails.
+    let external = external_source_count(manifest);
+    if external > 0 {
+        let _ = writeln!(
+            stdout,
+            "  warning           : {external} component source(s) reference an external registry (oci / https) — resolution is deferred to verification time",
+        );
+    }
 }
 
 /// Read and decode the JSON manifest description at `path`.

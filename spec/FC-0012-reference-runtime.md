@@ -209,6 +209,18 @@ Output on `stdout` (JSON when `--json` is passed) is a single object:
 }
 ```
 
+> **DID spelling on the wire vs. the JSON input side.** The
+> `type`/`value` shape above renders the on-wire CBOR principal (see
+> FC-0006 §Signer identification for the normative wire spelling) and
+> uses the W3C DID colon form — `"did:web"`, `"did:key"`. The JSON
+> **input** side consumed by `fc issue` and `fc delegate` (below)
+> currently uses a `"kind"`/`"value"` object with the kebab spelling
+> — `"did-web"`, `"did-key"` — because the wave-16 `fc-cli` JSON
+> parser accepts that form as a parser convenience. Whether the JSON
+> input side migrates to the colon form (or accepts both) is tracked
+> in FC-0021 §Open questions; until that decision lands, JSON input
+> stays on kebab and CBOR-shaped wire output stays on colon.
+
 `decision` is always the underlying outcome. `mapped_decision` is
 present only when `--abstain-as` or `--challenge-as` remapped the
 exit code; it names the outcome the exit code corresponds to.

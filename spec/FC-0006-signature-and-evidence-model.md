@@ -280,6 +280,13 @@ third-party CBOR tooling MUST accept and emit the colon form; the
 kebab form is not on the wire. See FC-0014 §Variant for the general
 mapping rule and its DID-method exception.
 
+See also: FC-0021 § Extension model, which describes how a runtime
+resolves the four default schemes above — plus any third-party
+schemes an embedder registers — to verification keys. FC-0006
+remains normative for how signatures reference principals on the
+wire; FC-0021 opens the set of principal schemes beyond the four
+enumerated here without amending FC-0006.
+
 The signer principal is **not** authoritative on its own — the runtime's
 trust configuration determines whether that principal is trusted. Two
 distinct signers MAY assert the same principal (e.g. a rotating fleet of

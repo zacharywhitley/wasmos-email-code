@@ -29,6 +29,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0018 | [Phase 6 Role Exports](./FC-0018-phase-6-role-exports.md)                            | Draft   |
 | FC-0019 | [CLI JSON Schemas for `fc issue` and `fc delegate`](./FC-0019-cli-json-schemas.md)   | Draft   |
 | FC-0020 | [CLI Stream Ergonomics for `fc issue` and `fc delegate`](./FC-0020-cli-stream-ergonomics.md) | Draft   |
+| FC-0021 | [Principal Scheme Registry](./FC-0021-principal-scheme-registry.md)                  | Draft   |
 
 ## Statuses
 

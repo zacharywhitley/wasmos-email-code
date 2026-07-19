@@ -31,29 +31,15 @@
 //!    * `manifest.components[]` — each entry is a map with a 32-byte
 //!      `"id"`, a text `"name"`, and a text `"role"`.
 //!
-//! # Fallback rationale
+//! # Assertion surface
 //!
-//! The task brief prefers running the shipped CDDL through a
-//! validator crate (`cddl`, `zcbor`, or `cbor_diag`). We started
-//! down the `cddl` crate path — it compiles the schema cleanly and
-//! validates the `manifest` fixture in the CDDL README — but the
-//! Rust wire format spells principals with a colon (`did:web`,
-//! `did:key`) while the CDDL uses the WIT kebab-case case names
-//! (`did-web`, `did-key`). That's a real drift that a future
-//! reconciliation pass will need to settle (see FC-0014 §variant on
-//! how the CDDL got its spelling, and `fc-manifest::Principal`'s
-//! encode / decode path for the wire spelling), and it caused every
-//! rule that transits `principal` to fail today. The task explicitly
-//! authorises the fallback for exactly this case:
-//!
-//! > If no Rust CDDL validator crate works cleanly against the
-//! > compiled CDDL rule set … fall back to a lighter smoke: parse
-//! > the envelope with ciborium and assert basic structural
-//! > invariants that mirror what the CDDL states …
-//!
-//! So this file takes the fallback. Upgrading to a full `cddl`
-//! validation pass is a follow-on task (see the smoke test's
-//! `deferred_or_followons` note in the wave-17 hand-off).
+//! Rather than running the shipped CDDL through a validator crate,
+//! this file parses the envelope with `ciborium` and asserts the
+//! structural invariants each CDDL rule listed above encodes,
+//! including the concrete `did:web` spelling that FC-0014 pins for
+//! the `principal.type` field on the wire (matched by the CDDL after
+//! the wave-19 reconciliation). Upgrading to a full `cddl` validation
+//! pass is a follow-on task tracked in the wave-17 hand-off notes.
 //!
 //! # What still trips this test
 //!
@@ -400,11 +386,11 @@ fn issued_envelope_conforms_to_fortunecookie_wire_cddl() {
     }
 
     // `issuer` is a `principal` map. FC-0014 §variant wire form is a
-    // `{"type": ..., "value": ...}` map. We do not pin the `type`
-    // spelling here (see fallback rationale in the module docstring —
-    // the CDDL uses `did-web` while the wire uses `did:web`, an open
-    // drift item). Assert only the map shape and the presence of the
-    // two required keys.
+    // `{"type": ..., "value": ...}` map. Wave 19 aligned the CDDL to
+    // the wire spelling (colon form: `did:web`, `did:key`), so the
+    // fixture — a `did-web` JSON principal that fc-manifest encodes
+    // as `"did:web"` on the wire — is asserted strictly on both the
+    // map shape and the concrete `type` value.
     let issuer_entries = match field("issuer") {
         Value::Map(entries) => entries,
         other => panic!("manifest.issuer must be a CBOR map; got {other:?}"),
@@ -427,6 +413,21 @@ fn issued_envelope_conforms_to_fortunecookie_wire_cddl() {
             "manifest.issuer: missing required key `{required}` (CDDL: principal = {{ \"type\": ..., \"value\": tstr }})",
         );
     }
+    let issuer_type = issuer_entries
+        .iter()
+        .find_map(|(k, v)| match (k, v) {
+            (Value::Text(t), Value::Text(val)) if t == "type" => Some(val.as_str()),
+            (Value::Text(t), other) if t == "type" => panic!(
+                "manifest.issuer.type must be a text string; got {other:?}",
+            ),
+            _ => None,
+        })
+        .expect("manifest.issuer.type present (checked above)");
+    assert_eq!(
+        issuer_type, "did:web",
+        "manifest.issuer.type must be `did:web` (CDDL principal-type, wave-19 colon spelling; \
+         fixture uses a did-web JSON principal that fc-manifest encodes as `did:web` on the wire)",
+    );
 
     // `components` is an array of component-decl maps.
     let comps = match field("components") {

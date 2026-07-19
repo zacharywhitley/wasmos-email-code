@@ -1,0 +1,535 @@
+# FC-0021 — Principal Scheme Registry
+
+- **Status:** Draft
+- **Version:** 0.1
+- **Depends on:** FC-0006 (Signature and Evidence Model), FC-0014 (WIT → Canonical CBOR Mapping), FC-0015 (Broker Registry — reference for the registry pattern)
+- **Enables:** Non-DID identity vocabularies without a further FC-0006 amendment.
+
+## Abstract
+
+FortuneCookie's wave-1 `Principal` type is a closed four-variant enum:
+`DidWeb`, `DidKey`, `Spiffe`, `Opaque`. Every future identity
+vocabulary an operator wants to plug in — a corporate employee-ID
+scheme, an HTTPS URL-based principal, an IETF-track post-DID identity
+proposal — has to squeeze into `Opaque` or wait for an FC-0006
+amendment to add a new enum variant. FC-0021 replaces the closed enum
+with an **open (scheme, value) tuple** plus a **registry of scheme
+handlers**.
+
+Concretely:
+
+- `fc_manifest::Principal` becomes `struct Principal { scheme: String,
+  value: String }`. The four wave-1 enum variants become named
+  constructors on that struct.
+- A `PrincipalResolver` trait maps `(scheme, value)` to a public key
+  and trust metadata. Each scheme ships as one implementation of the
+  trait.
+- A `PrincipalResolverRegistry` indexes resolvers by scheme string.
+  `fc-verify` ships four default resolvers — `did:web`, `did:key`,
+  `spiffe`, `opaque` — that an embedder can drop or replace.
+- Third-party schemes register their own resolvers at start-up in the
+  same way FC-0015 embedders register third-party brokers.
+
+The wire form does **not** change. Existing envelopes on disk carry
+the same bytes; existing verifiers using the four default schemes
+observe no behavioural difference. The change is a Rust API refactor
+plus a design contract for extension.
+
+## Motivation
+
+The FortuneCookie maintainer flagged three concrete problems with the
+wave-1 shape:
+
+1. **DIDs carry brand baggage.** The DID stack grew up alongside
+   self-sovereign-identity and blockchain-adjacent projects, and a
+   large fraction of enterprise operators reach for a different
+   vocabulary the moment they see `did:*`. FortuneCookie's identity
+   layer does not depend on any of the DID ecosystem's contested
+   properties — the runtime only needs to map a string identifier to a
+   public key — so pinning the enum to DID methods overstates the
+   coupling.
+2. **Real integrations already exist that don't fit.** Deployments in
+   the wild use HTTPS URLs, SPIFFE IDs (already accommodated),
+   internal employee-ID schemes, and CI-issued workload identities
+   that are not modelled as DID methods. Today an operator has two
+   choices: cram the identifier into `Principal::Opaque` (losing the
+   ability for the runtime to resolve it) or fork the RFC. Neither is
+   satisfactory.
+3. **New identity vocabularies would require RFC amendments.** The
+   current shape means every new vocabulary has to amend FC-0006 or
+   the `Principal` enum — an unnecessarily heavy process for what is
+   ultimately a data-driven decision about how a runtime resolves a
+   name to a key. A scheme registry mirrors the FC-0015
+   `BrokerRegistry` pattern that already ships and works.
+
+DIDs themselves remain a fully-supported default. Nothing in FC-0021
+removes them, deprecates them, or makes them harder to use. FC-0021
+recasts them as **one implementation** of an extension mechanism
+rather than as the vocabulary hard-coded into every FortuneCookie
+runtime.
+
+## Wire form
+
+The wire form is a canonical CBOR map with two text-string keys:
+
+```
+Principal = {
+    "type"  : text,   ; the scheme
+    "value" : text,   ; the scheme-specific identifier
+}
+```
+
+Both keys stay text-string per FC-0014 § Variant. The `type` field
+carries any scheme string. For backward compatibility, the four
+wave-1 spellings continue to work unchanged:
+
+- `"did:web"` — DID method `web`.
+- `"did:key"` — DID method `key`.
+- `"spiffe"` — SPIFFE ID.
+- `"opaque"` — runtime-specific fallback.
+
+New schemes MAY register any string that does not collide with the
+four default schemes above. The colon convention documented in
+FC-0006 § Wire spelling of DID method case names continues to hold
+for DID methods; other schemes are free to use any character set that
+survives CBOR text encoding, subject to § Open questions §
+Normalisation below.
+
+**Wire migration: none.** No existing envelope needs to be rewritten;
+no `principal-kind` CDDL rule needs to be renamed; no CBOR bytes
+change for any principal that was expressible under the wave-1 enum.
+FC-0021 is a Rust API refactor plus a design contract for extension.
+
+## Rust API
+
+The normative Rust implementation lives in `fc_manifest` (the
+`Principal` type) and `fc_verify` (the resolver trait and registry).
+Wave-1 pattern matches against the old enum variants become string
+comparisons against `principal.scheme.as_str()`; compile-time
+exhaustiveness on principal kind is lost, and that trade is
+documented in § Trade-offs below.
+
+### `Principal`
+
+```rust
+pub struct Principal {
+    pub scheme: String,
+    pub value: String,
+}
+
+impl Principal {
+    pub fn did_web(value: impl Into<String>) -> Self {
+        Self { scheme: "did:web".into(), value: value.into() }
+    }
+    pub fn did_key(value: impl Into<String>) -> Self { /* ... */ }
+    pub fn spiffe(value: impl Into<String>) -> Self  { /* ... */ }
+    pub fn opaque(value: impl Into<String>) -> Self  { /* ... */ }
+}
+```
+
+The four constructors carry the wave-1 spellings verbatim so
+call-site diffs during the wave-21 refactor are mechanical:
+`Principal::DidWeb(v)` → `Principal::did_web(v)`.
+
+Additional constructors — one per newly registered scheme — MAY be
+provided by the crate that owns the resolver, but are not required.
+A caller MAY always construct a `Principal` from its scheme and value
+fields directly.
+
+### `PrincipalResolver`
+
+```rust
+pub trait PrincipalResolver: Send + Sync {
+    /// The scheme string this resolver handles. Compared bytewise
+    /// against `Principal::scheme` at lookup time.
+    fn scheme(&self) -> &str;
+
+    /// Resolve the scheme-specific value to a verification key and
+    /// trust metadata.
+    fn resolve(&self, value: &str) -> Result<ResolvedPrincipal, ResolveError>;
+}
+```
+
+`ResolvedPrincipal` carries the public key(s) plus trust metadata
+(fetch time, TTL, cert chain, transparency-log inclusion, etc.).
+The exact shape is deferred to the implementation wave (see
+§ Migration plan wave 22). What FC-0021 pins is the trait signature
+and the registry indexing surface.
+
+The `Send + Sync` bounds are load-bearing: the registry stores
+`Arc<dyn PrincipalResolver>` and is designed to be shared across
+threads on the verify path.
+
+### `PrincipalResolverRegistry`
+
+Mirrors `fc_broker_registry::BrokerRegistry` operation-for-operation:
+
+```rust
+impl PrincipalResolverRegistry {
+    pub fn new() -> Self;
+    pub fn register(
+        &mut self,
+        resolver: Arc<dyn PrincipalResolver>,
+    ) -> Result<(), ResolverRegistryError>;
+    pub fn get(&self, scheme: &str) -> Option<Arc<dyn PrincipalResolver>>;
+    pub fn get_or_error(
+        &self,
+        scheme: &str,
+    ) -> Result<Arc<dyn PrincipalResolver>, ResolverRegistryError>;
+    pub fn known_schemes(&self) -> Vec<String>;
+}
+
+pub enum ResolverRegistryError {
+    DuplicateScheme(String),
+    UnknownScheme { requested: String, known: Vec<String> },
+}
+```
+
+The semantics track FC-0015 exactly:
+
+- **Fail-fast registration.** A second registration under the same
+  scheme returns `DuplicateScheme` and leaves the incumbent
+  resolver in place. Silent shadowing would be a supply-chain
+  hazard for the same reason FC-0015 rejects it: a mis-configured
+  start-up could redirect signer resolution to an
+  attacker-controlled resolver without a diagnostic.
+- **Structured lookup errors.** `get_or_error`'s `UnknownScheme`
+  variant carries both the requested scheme and every scheme
+  currently registered, sorted by bytewise comparison, so a single
+  call produces a self-contained error message.
+- **Sorted `known_schemes`.** The vector is deterministic across
+  runs.
+
+### Wave-1 pattern match → scheme comparison
+
+Wave-1 code like:
+
+```rust
+match principal {
+    Principal::DidWeb(host) => ...,
+    Principal::DidKey(k)    => ...,
+    Principal::Spiffe(id)   => ...,
+    Principal::Opaque(s)    => ...,
+}
+```
+
+becomes:
+
+```rust
+match principal.scheme.as_str() {
+    "did:web" => /* use principal.value */,
+    "did:key" => ...,
+    "spiffe"  => ...,
+    "opaque"  => ...,
+    other     => /* dispatch via registry, or fail */,
+}
+```
+
+Compile-time exhaustiveness on the principal kind is lost. In its
+place, the runtime SHALL route unknown schemes through the resolver
+registry rather than accept-then-ignore them. The trade-off is
+explicit: an open extension surface for the ability to detect a typo
+at compile time. See § Trade-offs.
+
+## Default schemes shipped by fc-verify
+
+`fc-verify` ships four default resolvers. Every runtime that
+imports `fc-verify` with default features enabled gets them; an
+embedder can drop or replace any of them at registry-construction
+time.
+
+- **`did:web`.** HTTPS lookup at
+  `https://<host>/.well-known/did.json`. Fallback semantics: cache
+  with TTL; offline fail-closed. This is the wave-1 behaviour
+  carried forward unchanged.
+- **`did:key`.** Parse the multibase-encoded key material directly
+  from `Principal::value`. No lookup. No network I/O.
+- **`spiffe`.** Validate the SPIFFE ID against a configured
+  workload-trust bundle. No autonomous network I/O; the trust
+  bundle is loaded at start-up.
+- **`opaque`.** Never resolves autonomously. Passes the raw
+  `(scheme, value)` to the runtime's trust policy, which decides
+  whether it recognises the identifier out-of-band. This is the
+  wave-1 escape hatch and remains available.
+
+An embedder that wants stricter semantics — for example, a runtime
+that refuses to resolve `did:web` because the deployment does not
+allow outbound HTTPS from the verify path — SHALL drop the
+corresponding resolver from the registry at construction time.
+Dropping a resolver is a construction-time decision, not a runtime
+toggle, so the wired-up scheme set is auditable from a single call
+to `known_schemes()`.
+
+## Extension model
+
+An embedder registers a resolver at start-up:
+
+```rust
+let mut registry = PrincipalResolverRegistry::new();
+registry.register(Arc::new(DidWebResolver::new(...)))?;
+registry.register(Arc::new(DidKeyResolver::new()))?;
+registry.register(Arc::new(SpiffeResolver::new(trust_bundle)))?;
+registry.register(Arc::new(OpaqueResolver::new()))?;
+// Third-party scheme — the "why" of FC-0021:
+registry.register(Arc::new(MyCorpEmployeeIdResolver::new(dir_client)))?;
+```
+
+The registry defers to `MyCorpEmployeeIdResolver` whenever it sees a
+`Principal` whose `scheme` matches `MyCorpEmployeeIdResolver::scheme()`.
+Registration and lookup are the only extension points; the resolver
+otherwise participates in verification exactly the same way the
+default resolvers do.
+
+Errors:
+
+- `DuplicateScheme` — the embedder registered two resolvers for the
+  same scheme. Fail-fast rather than silently shadow.
+- `UnknownScheme` — the verifier saw a `Principal` at verify time
+  whose scheme is not registered. Surfaces to the caller as a
+  fail-closed diagnostic per § Conformance below.
+
+## Trust configuration
+
+The wave-2 TOML trust-store is extended to accept a per-scheme
+selector:
+
+```toml
+[[trusted_signer]]
+scheme = "did:web"
+value  = "auth.example.com"
+public_key = "..."
+
+[[trusted_signer]]
+scheme = "mycorp:employee-id"
+value  = "42"
+public_key = "..."
+```
+
+**Backward compatibility.** A trust-store entry without an explicit
+`scheme` field defaults to `did:web` when the `value` field looks
+like a hostname or to `did:key` when it looks like a multibase
+key — this matches the wave-1 semantics under which trust entries
+were implicitly indexed by kind. New entries SHOULD carry an
+explicit `scheme` field to keep the intent obvious to reviewers.
+
+Full trust-store schema evolution is deferred to wave 23; FC-0021
+pins only the two invariants above (per-scheme selector; opt-in
+backward-compat default).
+
+## Interaction with FC-0006 § Signer identification
+
+FC-0006 § Signer identification remains normative for **how**
+signatures reference principals (the `fc.signer` protected-header
+field, the wire spelling, and the two-stage verification pipeline).
+FC-0021 refines FC-0006 by describing **how** the runtime resolves a
+signer principal to a verification key — which is the step FC-0006
+§ Signer identification calls out as "resolved by the verifier"
+without pinning the shape.
+
+No FC-0006 rewrite is required. A cross-reference from FC-0006 §
+Wire spelling of DID method case names pointing at FC-0021 §
+Extension model is sufficient: the wire spelling of the four default
+schemes remains normative in FC-0006; the ability to extend beyond
+those four is normative in FC-0021.
+
+## Interaction with FC-0015 (Broker registry)
+
+The registry pattern is identical:
+
+| Axis                 | FC-0015 broker registry         | FC-0021 principal-scheme registry     |
+| -------------------- | ------------------------------- | ------------------------------------- |
+| Key                  | canonical `InterfaceId`         | scheme string                         |
+| Value                | `Arc<dyn Broker>`               | `Arc<dyn PrincipalResolver>`          |
+| Threading            | `Arc<BrokerRegistry>`           | `Arc<PrincipalResolverRegistry>`      |
+| Duplicate handling   | `DuplicateInterface` fail-fast  | `DuplicateScheme` fail-fast           |
+| Missing handling     | `UnknownInterface { requested, known }` | `UnknownScheme { requested, known }` |
+| Ordering             | sorted `known_interfaces`       | sorted `known_schemes`                |
+
+The two registries are **independent**. An embedder can extend
+brokers without extending principals and vice versa, and neither
+registry has visibility into the other. Runtime plumbing threads
+each `Arc<...>` through independently — nothing about FC-0021 asks a
+broker to know about resolvers or vice versa.
+
+The intent behind mirroring FC-0015 is that reviewers who have
+already internalised the broker-registry contract read the
+principal-scheme contract as a straight re-application: the mental
+model, the failure classes, and the diagnostics all transfer.
+
+## Migration plan (informative)
+
+FC-0021 is deliberately split across three implementation waves so
+each wave lands as an independently reviewable change.
+
+### Wave 21 — collapse the enum
+
+`fc_manifest::Principal` moves from `enum` to `struct { scheme,
+value }`. The four wave-1 constructors ship as inherent methods on
+the struct. Every workspace pattern-match against
+`Principal::DidWeb`, `Principal::DidKey`, `Principal::Spiffe`, or
+`Principal::Opaque` becomes a string comparison against
+`principal.scheme.as_str()`.
+
+Wave 21 is a **purely mechanical Rust refactor**:
+
+- No test bytes change. Wire encoding for the four default schemes
+  is unchanged, so every `cddl_smoke` and `bytes_hex` snapshot
+  still round-trips byte-identical.
+- No example transcript changes. `examples/multi-signer-cookie` and
+  friends still produce the same wire bytes.
+- Public API break confined to `fc_manifest::Principal`. Downstream
+  callers change `Principal::DidWeb(v)` to `Principal::did_web(v)`
+  or construct the struct field-wise.
+
+### Wave 22 — resolver trait and default registry
+
+`fc_verify::PrincipalResolver` and
+`fc_verify::PrincipalResolverRegistry` are introduced. The four
+default resolvers ship as separate `fc_verify::resolvers` submodule
+entries. `Verifier` is threaded a `Arc<PrincipalResolverRegistry>`
+in the same way FC-0015 threads a `Arc<BrokerRegistry>`.
+
+Wave 22 is the wave in which `ResolvedPrincipal` is nailed down.
+FC-0021 leaves its exact shape to wave 22 rather than freeze a
+signature here that a review might want to revise once the four
+default resolvers are implemented.
+
+### Wave 23 (optional) — expose the registry to operators
+
+`fc-cli`'s `--trust-config` schema extension exposes per-scheme
+registration to operators without recompiling the runtime. This is
+a pure configuration-format extension; the Rust API from wave 22 is
+unchanged.
+
+Wave 23 is optional because a runtime that ships with the four
+default resolvers wired in is already useful; only deployments that
+register non-default schemes need the config-format extension.
+
+## Trade-offs
+
+Wave-1 code enjoyed compile-time exhaustiveness on `Principal`. A
+programmer who added a new enum variant got a compiler error at every
+`match` site that had not yet handled it. FC-0021 gives that up: a
+new scheme registered at runtime is a string, and no compiler pass
+notices whether every dispatcher handles it.
+
+The mitigations, in order of strength:
+
+- **Registry-mediated dispatch.** Runtime code SHOULD dispatch
+  through `PrincipalResolverRegistry::get_or_error`, which turns an
+  unregistered scheme into an `UnknownScheme` diagnostic rather than
+  a silent misroute. Ad-hoc `match principal.scheme.as_str()`
+  ladders in downstream code are discouraged; they are the pattern
+  most likely to silently accept a new scheme without handling it.
+- **Start-up assertion.** Embedders SHOULD assert at start-up that
+  every scheme their trust policy names is present in
+  `registry.known_schemes()`. This catches typos in trust-store
+  entries at process-launch rather than at first-verify.
+- **Conformance test.** A conforming runtime SHALL surface an
+  `UnknownScheme` diagnostic and refuse verification when an
+  envelope names a scheme the registry does not know. See
+  § Conformance.
+
+The trade is intentional: an open extension surface is the wave-11
+BrokerRegistry lesson applied to identity, and the maintainability
+gain (no RFC amendment per new vocabulary) is judged worth the loss
+of one compiler check.
+
+## Security considerations
+
+- **Scheme comparison is stringly typed.** A typo in a resolver
+  registration silently misses at lookup time. Mitigation:
+  `PrincipalResolverRegistry::register` returns `DuplicateScheme`
+  and `get_or_error` returns `UnknownScheme` — both structured —
+  and the § Trade-offs section requires embedders to assert at
+  start-up that every expected scheme is registered.
+- **A malicious embedder could register an attacker-controlled
+  resolver for `did:web`.** This is not a new attack surface. An
+  embedder that runs untrusted code is compromised by definition
+  per FC-0006 § Threat model. FC-0021 does not change the trust
+  boundary; it only relocates the extension point from an enum
+  amendment to a registry insert.
+- **A future scheme MAY require network I/O to resolve.** `did:web`
+  already does, so this is not a novel concern. Runtimes SHOULD
+  document the network policy per scheme — which resolvers make
+  outbound HTTPS calls, what timeouts they use, and whether they
+  cache — so operators can reason about the network surface of the
+  verify path without reading source.
+- **Fail-closed on unknown schemes.** A runtime that encounters a
+  scheme it does not resolve SHALL refuse to verify. Silently
+  admitting a principal the registry does not understand would
+  invert the entire trust posture; § Conformance makes the
+  fail-closed rule normative.
+- **Registration remains inside the TCB.** Like FC-0015, the
+  registry is populated by runtime start-up code, which is inside
+  the TCB per FC-0006 § Threat model. Guest code SHALL NOT reach
+  the `register` operation.
+
+## Conformance
+
+A conforming runtime:
+
+- **SHALL** support the four default schemes (`did:web`, `did:key`,
+  `spiffe`, `opaque`) with the semantics documented in § Default
+  schemes shipped by fc-verify. A runtime MAY implement one of the
+  four by delegating to a resolver registered at start-up, or by
+  compiling it in, at its option.
+- **MAY** support additional schemes via the registry. Registered
+  schemes MUST NOT collide with the four default spellings above.
+- **SHALL** surface an `UnknownScheme` diagnostic and refuse
+  verification when it receives an envelope naming a scheme for
+  which no resolver is registered. Fail-closed: a runtime SHALL
+  NOT treat an unknown scheme as an `opaque` alias.
+- **SHALL** reject a second registration under the same canonical
+  scheme with a `DuplicateScheme` diagnostic and leave the
+  incumbent registration in place. Silent shadowing is a
+  supply-chain hazard; see § Security considerations.
+- **SHALL** compare scheme identity bytewise. Case folding and
+  Unicode normalisation are out of scope for FC-0021 v0.1 (see
+  § Open questions).
+
+A conforming implementation MAY provide additional operations —
+`unregister`, `replace`, `iter` — provided they preserve the
+guarantees above. FC-0021 intentionally leaves the minimal
+contract minimal, matching FC-0015's precedent.
+
+## Open questions
+
+- **Scheme normalisation.** Should scheme strings be case-folded or
+  Unicode-normalised before comparison? The wire uses lowercase
+  colon form (`did:web`, not `DID:WEB`), and the registry SHOULD
+  match case-sensitively — that keeps the contract narrow and
+  matches how CBOR text-string comparison already works — but a
+  future revision may want to normalise. Deferred pending wave 22
+  implementation experience.
+- **JSON schema surface.** Should `fc-cli`'s `issue` / `delegate`
+  JSON schema (FC-0019) accept arbitrary scheme strings or continue
+  to enumerate the four defaults? Accepting arbitrary strings
+  restores third-party extensibility to the JSON path; keeping the
+  enumeration keeps JSON validation stricter. Deferred to wave 22
+  once the registry is implemented and its ergonomics are
+  understood.
+- **Reserved scheme prefixes.** Should FortuneCookie reserve a
+  prefix (`fc.:` or `fortunecookie:`) for future first-party
+  extensions, so a third-party scheme registration does not
+  accidentally collide with a later FC-standardised scheme? A
+  reserved prefix is cheap and pre-empts a class of collision;
+  deferred pending community feedback on the extension model.
+- **Resolver composition.** Should the registry support a "chain"
+  operator that consults resolvers in order until one succeeds?
+  Analogous to FC-0015's composite-broker open question. Not
+  needed for the four defaults; deferred.
+
+## References
+
+- FC-0006 — Signature and Evidence Model (Signer identification;
+  wire spelling of DID method case names).
+- FC-0014 — WIT → Canonical CBOR Mapping (variant/text-string
+  encoding rules).
+- FC-0015 — Broker Registry (registry pattern precedent).
+- FC-0019 — CLI JSON Schemas (JSON schema surface for
+  `fc issue` / `fc delegate`).
+- W3C DID Core — the specification the four default `did:*`
+  schemes conform to.
+- RFC 3986 § 3.1 — URI scheme registration and syntactic
+  guidelines that inform the shape of third-party scheme strings.

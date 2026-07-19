@@ -24,6 +24,15 @@ fc-audit            = { path = "../fc-audit" }
 fc-audit-secure-log = { path = "../fc-audit-secure-log" }
 fc-issuer           = { path = "../fc-issuer" }
 fc-signer-software  = { path = "../fc-signer-software" }
+# `fc delegate --dry-run` previews the FC-0009 §Narrowing intersection of
+# the parent envelope's `delegation_constraints[]` with the child JSON's
+# proposed additions. The predicate table (`constraint_narrows`) and the
+# manifest→broker `Constraint` translation live under `fc-constraints`
+# and `fc-broker` respectively — the same helpers `fc-issuer` uses for
+# the shipping-path intersection so a dry-run preview never disagrees
+# with the real check.
+fc-constraints      = { path = "../fc-constraints" }
+fc-broker           = { path = "../fc-broker" }
 # secure-log is currently a sibling repository. When it publishes to
 # crates.io the path dep can flip to a version pin. The assumed layout
 # is /path/to/fortunecookie/ and /path/to/secure-log/ side-by-side; if

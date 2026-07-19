@@ -35,5 +35,12 @@ Options:
       --issued-at <UNIX_TS>
           Optional POSIX timestamp to stamp onto the manifest's `issued` field. Overrides any `issued` value present in the JSON
 
+      --dry-run
+          Validate the JSON manifest and preview what would be signed **without** producing a `.fc` envelope. Useful for CI validation, previewing changes, and JSON-schema drift detection.
+          
+          When set, `fc issue` reads and parses the manifest exactly as it would in the shipping path (same schema, same field-level validation), loads the `--signer` material (so an unreadable key still fails with [`ExitCode::Config`] up-front), then prints a human-readable summary to stdout: the fields the JSON specified, the computed cookie id (SHA-256 of the canonical manifest — [`fc_manifest::Manifest::cookie_id`]), the signer principal, and any warnings.
+          
+          No envelope is assembled and no bytes are written. If `--output` is also supplied, a diagnostic naming the ignored path is printed to stderr (not an error). Exit codes match the non-dry-run path: 0 on success, [`ExitCode::Config`] (65) for a signer parse failure, [`ExitCode::Framing`] (64) for a JSON parse or schema failure.
+
   -h, --help
           Print help (see a summary with '-h')

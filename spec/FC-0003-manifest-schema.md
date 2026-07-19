@@ -170,8 +170,17 @@ WIT variant `principal`. Four cases:
 - `opaque(string)` — a runtime-specific fallback identifier.
 
 Wire encoding follows FC-0014 §variant: a CBOR map
-`{"type": <case-name>, "value": <payload>}` where the case names are
-`"did-web"`, `"did-key"`, `"spiffe"`, `"opaque"` verbatim.
+`{"type": <case-name>, "value": <payload>}` where the case-name text
+carried on the CBOR `type` field is `"did:web"`, `"did:key"`,
+`"spiffe"`, `"opaque"`. The DID methods use the W3C colon
+convention (`did:web`, `did:key`) rather than the WIT kebab spelling
+(`did-web`, `did-key`); this is a documented deviation from the
+general FC-0014 §variant rule that WIT case names map verbatim to the
+wire `type` field. FC-0006 §Signer identification is the normative
+source for the wire spelling and the reference producer
+`fc-manifest` emits these exact strings; the CDDL at
+`spec/FC-0002/schemas/fortunecookie-wire.cddl` mirrors them in the
+`principal-kind` rule.
 
 ### Time
 
@@ -470,11 +479,14 @@ manifest = {
 }
 
 ; ─── Principals ────────────────────────────────────────────────────────────
+; The DID case names use the W3C colon convention on the wire
+; (`did:web`, `did:key`) rather than the WIT kebab spelling; see
+; FC-0006 §Signer identification for the normative wire spelling.
 
 principal = did-web / did-key / spiffe-id / opaque-principal
 
-did-web         = { "type": "did-web",  "value": tstr }
-did-key         = { "type": "did-key",  "value": tstr }
+did-web         = { "type": "did:web",  "value": tstr }
+did-key         = { "type": "did:key",  "value": tstr }
 spiffe-id       = { "type": "spiffe",   "value": tstr }
 opaque-principal = { "type": "opaque",  "value": tstr }
 

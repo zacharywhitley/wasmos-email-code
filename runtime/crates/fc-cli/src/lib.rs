@@ -295,6 +295,27 @@ pub struct IssueArgs {
     /// field. Overrides any `issued` value present in the JSON.
     #[arg(long = "issued-at", value_name = "UNIX_TS")]
     pub issued_at: Option<i64>,
+    /// Validate the JSON manifest and preview what would be signed
+    /// **without** producing a `.fc` envelope. Useful for CI validation,
+    /// previewing changes, and JSON-schema drift detection.
+    ///
+    /// When set, `fc issue` reads and parses the manifest exactly as it
+    /// would in the shipping path (same schema, same field-level
+    /// validation), loads the `--signer` material (so an unreadable key
+    /// still fails with [`ExitCode::Config`] up-front), then prints a
+    /// human-readable summary to stdout: the fields the JSON specified,
+    /// the computed cookie id (SHA-256 of the canonical manifest —
+    /// [`fc_manifest::Manifest::cookie_id`]), the signer principal, and
+    /// any warnings.
+    ///
+    /// No envelope is assembled and no bytes are written. If `--output`
+    /// is also supplied, a diagnostic naming the ignored path is printed
+    /// to stderr (not an error). Exit codes match the non-dry-run path:
+    /// 0 on success, [`ExitCode::Config`] (65) for a signer parse
+    /// failure, [`ExitCode::Framing`] (64) for a JSON parse or schema
+    /// failure.
+    #[arg(long = "dry-run", action = ArgAction::SetTrue)]
+    pub dry_run: bool,
 }
 
 /// Arguments for `fc delegate`.
@@ -350,6 +371,29 @@ pub struct DelegateArgs {
     /// field. Overrides any `issued` value present in the JSON.
     #[arg(long = "issued-at", value_name = "UNIX_TS")]
     pub issued_at: Option<i64>,
+    /// Validate the parent envelope and JSON delegation spec, preview
+    /// the intersection of parent + child `delegation_constraints[]`
+    /// against FC-0009 §Narrowing, and print what the resulting child
+    /// cookie id / delegation depth would be — **without** producing a
+    /// signed delegate envelope. Useful for CI validation, previewing
+    /// changes, and JSON-schema drift detection.
+    ///
+    /// When set, `fc delegate` runs every check the shipping path runs
+    /// (framing, manifest schema, `--issued-at` overlay, `expires`
+    /// attenuation guard, `--signer` material loadable) and then prints
+    /// a human-readable summary to stdout: the parent envelope's cookie
+    /// id, the child's computed cookie id, the delegation depth, the
+    /// signer principal, the outcome of the constraint-intersection
+    /// check, and any warnings.
+    ///
+    /// No envelope is assembled and no bytes are written. If `--output`
+    /// is also supplied, a diagnostic naming the ignored path is printed
+    /// to stderr (not an error). Exit codes match the non-dry-run path:
+    /// 0 on success, [`ExitCode::Config`] (65) for a signer parse
+    /// failure, [`ExitCode::Framing`] (64) for a parent-envelope parse
+    /// failure, a JSON parse failure, or a widening rejection.
+    #[arg(long = "dry-run", action = ArgAction::SetTrue)]
+    pub dry_run: bool,
 }
 
 /// FC-0006 registered algorithm chosen by `--algorithm`.

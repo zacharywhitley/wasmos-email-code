@@ -36,5 +36,12 @@ Options:
       --issued-at <UNIX_TS>
           Optional POSIX timestamp to stamp onto the manifest's `issued` field. Overrides any `issued` value present in the JSON
 
+      --dry-run
+          Validate the parent envelope and JSON delegation spec, preview the intersection of parent + child `delegation_constraints[]` against FC-0009 §Narrowing, and print what the resulting child cookie id / delegation depth would be — **without** producing a signed delegate envelope. Useful for CI validation, previewing changes, and JSON-schema drift detection.
+          
+          When set, `fc delegate` runs every check the shipping path runs (framing, manifest schema, `--issued-at` overlay, `expires` attenuation guard, `--signer` material loadable) and then prints a human-readable summary to stdout: the parent envelope's cookie id, the child's computed cookie id, the delegation depth, the signer principal, the outcome of the constraint-intersection check, and any warnings.
+          
+          No envelope is assembled and no bytes are written. If `--output` is also supplied, a diagnostic naming the ignored path is printed to stderr (not an error). Exit codes match the non-dry-run path: 0 on success, [`ExitCode::Config`] (65) for a signer parse failure, [`ExitCode::Framing`] (64) for a parent-envelope parse failure, a JSON parse failure, or a widening rejection.
+
   -h, --help
           Print help (see a summary with '-h')
