@@ -456,6 +456,10 @@ fn exit_code_for(err: &VerifierError) -> ExitCode {
         | VerifierError::IssuedInFuture { .. }
         | VerifierError::NoTrustedSignature { .. }
         | VerifierError::NoVerifiedSignature { .. }
+        // FC-0021 resolver denied a signer principal — trust-policy
+        // outcome, same category as the other "no verified signer"
+        // paths.
+        | VerifierError::UnknownSigner { .. }
         // Delegation-chain policy denies (FC-0007) surface as Deny —
         // they are trust-policy outcomes, not framing errors.
         | VerifierError::ChainHashMismatch { .. }

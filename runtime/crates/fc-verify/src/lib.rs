@@ -168,6 +168,7 @@ use thiserror::Error;
 
 use fc_graph::{Graph, NodeId};
 use fc_manifest::{ComponentSource, Manifest, Principal};
+use fc_principal_resolver::PrincipalResolverRegistry;
 use fc_registry::{Registry, RegistryError};
 use fc_signature::{PublicKey, SignatureEntry, SignatureTable};
 
@@ -291,6 +292,15 @@ pub struct Verifier {
     trusted_signer_keys: Vec<(Principal, PublicKey)>,
     registry: Option<Arc<dyn Registry>>,
     parent_source: Option<Arc<dyn ParentSource>>,
+    // FC-0021 § Rust API: an optional principal-resolver registry
+    // acts as a SECONDARY trust source. When a signature's principal
+    // is not in `trusted_signer_keys`, the verifier consults the
+    // registered resolver for the principal's scheme, calls
+    // `resolve(value)`, and treats the returned key as trust-
+    // equivalent for THIS verification. The registry is optional —
+    // when absent, verification behaves exactly as it did before
+    // wave 22 landed the resolver.
+    principal_resolver_registry: Option<Arc<PrincipalResolverRegistry>>,
     max_delegation_depth: u32,
     skew_seconds: u32,
     now: i64,
@@ -309,6 +319,13 @@ impl std::fmt::Debug for Verifier {
             .field(
                 "parent_source",
                 &self.parent_source.as_ref().map(|_| "<dyn ParentSource>"),
+            )
+            .field(
+                "principal_resolver_registry",
+                &self
+                    .principal_resolver_registry
+                    .as_ref()
+                    .map(|_| "<PrincipalResolverRegistry>"),
             )
             .field("max_delegation_depth", &self.max_delegation_depth)
             .field("skew_seconds", &self.skew_seconds)
@@ -331,6 +348,7 @@ pub struct VerifierBuilder {
     trusted_signer_keys: Vec<(Principal, PublicKey)>,
     registry: Option<Arc<dyn Registry>>,
     parent_source: Option<Arc<dyn ParentSource>>,
+    principal_resolver_registry: Option<Arc<PrincipalResolverRegistry>>,
     max_delegation_depth: Option<u32>,
     skew_seconds: Option<u32>,
     now: Option<i64>,
@@ -345,6 +363,13 @@ impl std::fmt::Debug for VerifierBuilder {
             .field(
                 "parent_source",
                 &self.parent_source.as_ref().map(|_| "<dyn ParentSource>"),
+            )
+            .field(
+                "principal_resolver_registry",
+                &self
+                    .principal_resolver_registry
+                    .as_ref()
+                    .map(|_| "<PrincipalResolverRegistry>"),
             )
             .field("max_delegation_depth", &self.max_delegation_depth)
             .field("skew_seconds", &self.skew_seconds)
@@ -416,6 +441,34 @@ impl VerifierBuilder {
         self
     }
 
+    /// Inject a [`PrincipalResolverRegistry`] as a **secondary** trust
+    /// source (FC-0021 § Rust API).
+    ///
+    /// The registry is consulted lazily: when [`Verifier::verify`]
+    /// encounters a signature whose principal has NOT been pinned via
+    /// [`Self::trusted_signer_key`], it looks up the registered
+    /// resolver for the principal's scheme, calls
+    /// [`fc_principal_resolver::PrincipalResolver::resolve`], and
+    /// treats the returned [`PublicKey`] as trust-equivalent for THIS
+    /// verification pass. The resolved key is not persisted onto the
+    /// verifier.
+    ///
+    /// The primary [`Self::trusted_signer_key`] path stays authoritative
+    /// — a caller who has an out-of-band key for a principal wins over
+    /// the resolver every time. The resolver only runs on principals
+    /// the caller has not pinned.
+    ///
+    /// On resolver error, [`Verifier::verify`] surfaces the failure as
+    /// [`VerifierError::UnknownSigner`] with the resolver's cause
+    /// carried verbatim in the `cause` field.
+    pub fn with_principal_resolver_registry(
+        mut self,
+        registry: Arc<PrincipalResolverRegistry>,
+    ) -> Self {
+        self.principal_resolver_registry = Some(registry);
+        self
+    }
+
     /// Maximum delegation depth (root = depth 0, first delegate =
     /// depth 1, …). Defaults to [`DEFAULT_MAX_DELEGATION_DEPTH`] when
     /// unset.
@@ -456,6 +509,7 @@ impl VerifierBuilder {
             trusted_signer_keys: self.trusted_signer_keys,
             registry: self.registry,
             parent_source: self.parent_source,
+            principal_resolver_registry: self.principal_resolver_registry,
             max_delegation_depth: self
                 .max_delegation_depth
                 .unwrap_or(DEFAULT_MAX_DELEGATION_DEPTH),
@@ -837,6 +891,30 @@ pub enum VerifierError {
         /// The parent's `expires` value.
         parent_expires: i64,
     },
+
+    /// The verifier consulted an injected
+    /// [`PrincipalResolverRegistry`] for a signature whose principal
+    /// was not pinned via [`VerifierBuilder::trusted_signer_key`], but
+    /// the resolver could not turn the principal into a usable key.
+    /// The `cause` carries the resolver's own error message so
+    /// operators can distinguish "principal not found" from "network
+    /// error" from "malformed key material" (see
+    /// [`fc_principal_resolver::ResolveError`]).
+    ///
+    /// Only fires when the caller opted into the resolver by calling
+    /// [`VerifierBuilder::with_principal_resolver_registry`] — a
+    /// verifier without a registry configured never surfaces this
+    /// variant. When the resolver errors on one entry but a different
+    /// entry verifies through the pinned-key path, verification
+    /// succeeds and this variant is suppressed.
+    #[error("resolver could not turn principal {principal} into a key: {cause}")]
+    UnknownSigner {
+        /// The signature-entry principal whose scheme was in the
+        /// resolver registry but whose value the resolver rejected.
+        principal: Principal,
+        /// The resolver's own error message, rendered verbatim.
+        cause: String,
+    },
 }
 
 impl Verifier {
@@ -930,47 +1008,149 @@ impl Verifier {
         // 5. Trust filter. Record every entry whose principal matches
         //    the union of the structural and keyed trust lists; reject
         //    if none do. See § Trust filter in the crate docs.
+        //
+        //    When a [`PrincipalResolverRegistry`] is configured, the
+        //    resolver acts as a SECONDARY trust source: an entry
+        //    whose scheme is registered but whose principal is not in
+        //    the static trust lists still participates in the crypto
+        //    pass below. The `NoTrustedSignature` guard is only
+        //    tripped when NO entry matches ANY trust source — static
+        //    or dynamic.
         let mut trusted_signers: Vec<usize> = Vec::new();
         for (i, entry) in signatures.entries.iter().enumerate() {
             if self.is_trusted(entry) {
                 trusted_signers.push(i);
             }
         }
-        if trusted_signers.is_empty() {
+        let registry_configured = self.principal_resolver_registry.is_some();
+        if trusted_signers.is_empty() && !registry_configured {
             return Err(VerifierError::NoTrustedSignature {
                 total: signatures.entries.len(),
             });
         }
 
-        // 5b. Cryptographic verification. Only runs when the builder
-        //     gathered at least one keyed trust entry. For each
-        //     structurally-trusted entry, walk the keyed trust list
-        //     and call SignatureTable::verify against every key whose
-        //     principal matches. The first key that succeeds locks in
-        //     the entry as verified; individual failures
-        //     (VerificationFailed, AlgorithmKeyMismatch,
-        //     PublicKeyParse, UnsupportedAlgorithm) are
-        //     collected — not aborted — because a caller may have
-        //     legitimate reasons to configure keys that don't cover
-        //     every algorithm on the wire (e.g. an operator rotating
-        //     from ES256 to EdDSA with both algorithms present).
-        let crypto_required = !self.trusted_signer_keys.is_empty();
+        // 5b. Cryptographic verification. Runs when EITHER the
+        //     builder gathered at least one keyed trust entry OR a
+        //     [`PrincipalResolverRegistry`] was injected — both give
+        //     us a way to bind a signature entry to a concrete public
+        //     key.
+        //
+        //     For each candidate entry we try two paths, in order:
+        //
+        //     1. **Pinned keys.** Walk the `trusted_signer_keys` list
+        //        and call `SignatureTable::verify` against every key
+        //        whose principal matches. The first key that
+        //        succeeds locks the entry in as verified. If no
+        //        pinned key matched the entry's principal we fall
+        //        through to the resolver.
+        //
+        //     2. **Resolver fallback.** If a registry is configured
+        //        AND no pinned key matched this entry's principal,
+        //        consult the registry: look up the resolver for the
+        //        principal's scheme, call `resolve(value)`, and
+        //        verify against the returned key. Resolver errors
+        //        are recorded but do not abort — a multi-signer
+        //        envelope may still verify via a different entry.
+        //
+        //     When no entry verifies, the last resolver error (if
+        //     any) is surfaced as [`VerifierError::UnknownSigner`];
+        //     otherwise the classic
+        //     [`VerifierError::NoVerifiedSignature`] fires.
+        let crypto_required =
+            !self.trusted_signer_keys.is_empty() || registry_configured;
         let mut verified_signatures: Vec<usize> = Vec::new();
+        let mut last_resolver_error: Option<(Principal, String)> = None;
+
         if crypto_required {
             let external_aad = fc_artifact::external_aad(envelope.version);
-            for &i in &trusted_signers {
+
+            // When the registry is configured every signature entry
+            // is a candidate (the resolver decides trust); otherwise
+            // stick to the entries the structural trust list already
+            // greenlit.
+            let candidate_indices: Vec<usize> = if registry_configured {
+                (0..signatures.entries.len()).collect()
+            } else {
+                trusted_signers.clone()
+            };
+
+            for i in candidate_indices {
                 let entry = &signatures.entries[i];
+
+                // Path 1: pinned keys.
+                let mut this_verified = false;
+                let mut had_matching_pinned_key = false;
                 for (principal, key) in &self.trusted_signer_keys {
                     if !signer_matches(entry, principal) {
                         continue;
                     }
+                    had_matching_pinned_key = true;
                     if signatures.verify(entry, &external_aad, key).is_ok() {
                         verified_signatures.push(i);
+                        if !trusted_signers.contains(&i) {
+                            trusted_signers.push(i);
+                        }
+                        this_verified = true;
                         break;
                     }
                 }
+                if this_verified {
+                    continue;
+                }
+
+                // Path 2: resolver fallback. Only runs when no pinned
+                // key was configured for this entry's principal —
+                // pinned keys always win. See
+                // `VerifierBuilder::with_principal_resolver_registry`.
+                if had_matching_pinned_key {
+                    continue;
+                }
+                let Some(registry) = &self.principal_resolver_registry else {
+                    continue;
+                };
+                let (entry_scheme, entry_value) = signer_scheme_value(entry);
+                let entry_principal = Principal {
+                    scheme: entry_scheme.to_string(),
+                    value: entry_value.to_string(),
+                };
+                let resolver = match registry.get(&entry_principal.scheme) {
+                    Some(r) => r,
+                    None => {
+                        // Registry does not know this scheme —
+                        // silently skip this entry; another entry
+                        // may still verify.
+                        continue;
+                    }
+                };
+                match resolver.resolve(&entry_principal.value) {
+                    Ok(resolved) => {
+                        if signatures
+                            .verify(entry, &external_aad, &resolved.key)
+                            .is_ok()
+                        {
+                            verified_signatures.push(i);
+                            if !trusted_signers.contains(&i) {
+                                trusted_signers.push(i);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        last_resolver_error =
+                            Some((entry_principal, e.to_string()));
+                    }
+                }
             }
+
+            // Sort so the surfaced indices are deterministic even
+            // when the resolver path augmented the structural set
+            // out of order.
+            trusted_signers.sort();
+            verified_signatures.sort();
+
             if verified_signatures.is_empty() {
+                if let Some((principal, cause)) = last_resolver_error {
+                    return Err(VerifierError::UnknownSigner { principal, cause });
+                }
                 return Err(VerifierError::NoVerifiedSignature {
                     trusted_count: trusted_signers.len(),
                     key_count: self.trusted_signer_keys.len(),
@@ -1212,14 +1392,24 @@ impl Verifier {
 /// the scheme + value from each side and compares them structurally, so
 /// unknown FC-0021 schemes fall through by default.
 fn signer_matches(entry: &SignatureEntry, trusted: &Principal) -> bool {
+    let (entry_scheme, entry_value) = signer_scheme_value(entry);
+    entry_scheme == trusted.scheme && entry_value == trusted.value
+}
+
+/// Extract the `(scheme, value)` pair from a [`SignatureEntry`]'s
+/// closed [`fc_signature::Principal`] enum, matching the FC-0021 open
+/// `(scheme, value)` shape [`fc_manifest::Principal`] uses. Kept
+/// separate from [`signer_matches`] so the FC-0021 resolver path can
+/// synthesise a `fc_manifest::Principal` from an entry without
+/// duplicating the four-arm match.
+fn signer_scheme_value(entry: &SignatureEntry) -> (&'static str, &str) {
     use fc_signature::Principal as Sig;
-    let (entry_scheme, entry_value) = match &entry.signer {
+    match &entry.signer {
         Sig::DidWeb(s) => ("did:web", s.as_str()),
         Sig::DidKey(s) => ("did:key", s.as_str()),
         Sig::Spiffe(s) => ("spiffe", s.as_str()),
         Sig::Opaque(s) => ("opaque", s.as_str()),
-    };
-    entry_scheme == trusted.scheme && entry_value == trusted.value
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -2537,5 +2727,233 @@ mod tests {
         verifier
             .verify(&delegate_bytes)
             .expect("open-parent-expires must accept a bounded child");
+    }
+
+    // ── FC-0021 PrincipalResolverRegistry integration ─────────────
+    //
+    // These tests exercise the
+    // `VerifierBuilder::with_principal_resolver_registry` path.
+    // Envelopes are signed by a real Ed25519 key whose principal is a
+    // `did:key` value; the verifier is configured only with the
+    // resolver registry (no `trusted_signer` / `trusted_signer_key`),
+    // so verification must succeed via the resolver path or fail with
+    // a resolver-specific error.
+
+    use fc_principal_resolver::{
+        DidKeyResolver, OpaqueResolver, PrincipalResolver, PrincipalResolverRegistry,
+        ResolveError, ResolveMetadata, ResolvedPrincipal,
+    };
+
+    /// Base58btc-encode `input` using the Bitcoin alphabet. Small
+    /// hand-rolled encoder so this test module does not need `bs58`
+    /// as a dev-dep. Matches the decoder shipped by
+    /// `fc-principal-resolver`.
+    fn base58btc_encode(input: &[u8]) -> String {
+        const ALPHABET: &[u8; 58] =
+            b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+        let leading_zeros = input.iter().take_while(|&&b| b == 0).count();
+        let mut digits: Vec<u8> = Vec::new();
+        for &byte in input {
+            let mut carry = byte as u32;
+            for d in digits.iter_mut() {
+                let v = (*d as u32) * 256 + carry;
+                *d = (v % 58) as u8;
+                carry = v / 58;
+            }
+            while carry > 0 {
+                digits.push((carry % 58) as u8);
+                carry /= 58;
+            }
+        }
+        let mut out = String::with_capacity(leading_zeros + digits.len());
+        for _ in 0..leading_zeros {
+            out.push('1');
+        }
+        for d in digits.iter().rev() {
+            out.push(ALPHABET[*d as usize] as char);
+        }
+        out
+    }
+
+    /// Build the FC-0021 `did:key` string for a raw Ed25519 public
+    /// key: `z` + base58btc(0xed 0x01 || raw).
+    fn did_key_from_ed25519(raw: &[u8; 32]) -> String {
+        let mut payload = vec![0xed, 0x01];
+        payload.extend_from_slice(raw);
+        format!("z{}", base58btc_encode(&payload))
+    }
+
+    #[test]
+    fn resolver_registry_verifies_did_key_signature() {
+        // A signer whose principal is `did:key:z6Mk…` derived from
+        // its own public key. The verifier is configured only with a
+        // resolver registry containing `DidKeyResolver` — no
+        // trusted_signer / trusted_signer_key at all. Verification
+        // must succeed via the resolver path.
+        let now = 1_800_000_000;
+        let signing_seed = ED25519_SEED_TEST_A;
+        let signing_key = ed25519_dalek::SigningKey::from_bytes(&signing_seed);
+        let pubkey_bytes: [u8; 32] = signing_key.verifying_key().to_bytes();
+        let did_key_value = did_key_from_ed25519(&pubkey_bytes);
+        let principal = Principal::did_key(&did_key_value);
+
+        let manifest = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
+        let signer = Ed25519TestSigner::new(principal.clone(), signing_seed);
+        let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
+
+        let mut registry = PrincipalResolverRegistry::new();
+        registry
+            .register(Arc::new(DidKeyResolver::new()))
+            .expect("first registration");
+
+        let verifier = Verifier::builder()
+            .with_principal_resolver_registry(Arc::new(registry))
+            .now(now)
+            .build()
+            .expect("builder");
+        let out = verifier
+            .verify(&bytes)
+            .expect("resolver-only trust path must succeed");
+
+        assert_eq!(out.trusted_signers, vec![0]);
+        assert_eq!(out.verified_signatures, vec![0]);
+    }
+
+    #[test]
+    fn resolver_registry_reports_unknown_signer_on_resolver_error() {
+        // A `did:web` signer, verifier configured with only an
+        // `OpaqueResolver`-shaped resolver whose `resolve` always
+        // errors. Because there are no trusted_signer_key entries,
+        // the resolver fallback fires, errors, and surfaces
+        // UnknownSigner.
+        let now = 1_800_000_000;
+        // Custom resolver that owns the `did:web` scheme but always
+        // errors — mirrors what a resolver would do when its
+        // network transport failed.
+        struct FailingResolver;
+        impl PrincipalResolver for FailingResolver {
+            fn scheme(&self) -> &str {
+                "did:web"
+            }
+            fn resolve(&self, _v: &str) -> Result<ResolvedPrincipal, ResolveError> {
+                Err(ResolveError::NetworkError("stub failure".to_string()))
+            }
+        }
+
+        let manifest = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
+        let signer_principal = Principal::did_web("test.example.com");
+        let signer = Ed25519TestSigner::new(signer_principal.clone(), ED25519_SEED_TEST_A);
+        let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
+
+        let mut registry = PrincipalResolverRegistry::new();
+        registry
+            .register(Arc::new(FailingResolver))
+            .expect("register failing resolver");
+
+        let verifier = Verifier::builder()
+            .with_principal_resolver_registry(Arc::new(registry))
+            .now(now)
+            .build()
+            .expect("builder");
+        match verifier.verify(&bytes) {
+            Err(VerifierError::UnknownSigner { principal, cause }) => {
+                assert_eq!(principal, signer_principal);
+                assert!(
+                    cause.contains("stub failure"),
+                    "expected cause to include resolver message, got: {cause}",
+                );
+            }
+            Err(other) => panic!("expected UnknownSigner, got {other:?}"),
+            Ok(_) => panic!("verification unexpectedly succeeded"),
+        }
+    }
+
+    #[test]
+    fn resolver_registry_leaves_pinned_key_path_intact() {
+        // If a caller pins a key for the entry's principal, the
+        // pinned key wins even when a resolver is also configured.
+        // Attach a resolver whose returned key would NOT verify; the
+        // pinned (correct) key must still cause verification to
+        // succeed. Guards against a future refactor that
+        // accidentally lets the resolver override the pinned path.
+        let now = 1_800_000_000;
+        let signer_principal = crypto_signer();
+        let signer =
+            Ed25519TestSigner::new(signer_principal.clone(), ED25519_SEED_TEST_A);
+        let manifest = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
+        let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
+
+        // Resolver that owns `did:web` and returns a wrong key —
+        // any signature check against it would fail. We register it
+        // to prove it is NOT consulted for a principal that has a
+        // pinned key.
+        struct WrongKeyResolver;
+        impl PrincipalResolver for WrongKeyResolver {
+            fn scheme(&self) -> &str {
+                "did:web"
+            }
+            fn resolve(&self, _v: &str) -> Result<ResolvedPrincipal, ResolveError> {
+                Ok(ResolvedPrincipal {
+                    principal: Principal::did_web("wrong"),
+                    key: PublicKey::Ed25519([0xff; 32]),
+                    metadata: ResolveMetadata {
+                        source_scheme: "did:web".to_string(),
+                        fingerprint: None,
+                        not_before: None,
+                        not_after: None,
+                    },
+                })
+            }
+        }
+        let mut registry = PrincipalResolverRegistry::new();
+        registry
+            .register(Arc::new(WrongKeyResolver))
+            .expect("register");
+
+        let verifier = Verifier::builder()
+            .trusted_signer_key(
+                signer_principal.clone(),
+                PublicKey::Ed25519(signer.verifying_key_bytes()),
+            )
+            .with_principal_resolver_registry(Arc::new(registry))
+            .now(now)
+            .build()
+            .expect("builder");
+        let out = verifier
+            .verify(&bytes)
+            .expect("pinned key must win over the resolver");
+        assert_eq!(out.trusted_signers, vec![0]);
+        assert_eq!(out.verified_signatures, vec![0]);
+    }
+
+    #[test]
+    fn resolver_registry_no_signer_returns_no_verified_when_scheme_unknown() {
+        // Resolver registry contains a scheme (`opaque`) unrelated
+        // to the signer's `did:web`. The lookup returns None (not an
+        // error), so verification falls through to
+        // `NoVerifiedSignature`, NOT `UnknownSigner`.
+        let now = 1_800_000_000;
+        let manifest = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
+        let signer = Ed25519TestSigner::new(
+            Principal::did_web("test.example.com"),
+            ED25519_SEED_TEST_A,
+        );
+        let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
+
+        let mut registry = PrincipalResolverRegistry::new();
+        registry
+            .register(Arc::new(OpaqueResolver::new()))
+            .expect("register");
+
+        let verifier = Verifier::builder()
+            .with_principal_resolver_registry(Arc::new(registry))
+            .now(now)
+            .build()
+            .expect("builder");
+        match verifier.verify(&bytes) {
+            Err(VerifierError::NoVerifiedSignature { .. }) => {}
+            Err(other) => panic!("expected NoVerifiedSignature, got {other:?}"),
+            Ok(_) => panic!("verification unexpectedly succeeded"),
+        }
     }
 }

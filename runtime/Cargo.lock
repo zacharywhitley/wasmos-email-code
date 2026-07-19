@@ -1187,6 +1187,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-principal-resolver"
+version = "0.1.0"
+dependencies = [
+ "fc-manifest",
+ "fc-signature",
+ "serde_json",
+ "sha2",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "fc-registry"
 version = "0.1.0"
 dependencies = [
@@ -1350,6 +1361,7 @@ dependencies = [
  "fc-graph",
  "fc-issuer",
  "fc-manifest",
+ "fc-principal-resolver",
  "fc-registry",
  "fc-signature",
  "fc-signer-software",
