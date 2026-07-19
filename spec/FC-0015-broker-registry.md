@@ -1,6 +1,6 @@
 # FC-0015 — Broker Registry
 
-- **Status:** Draft
+- **Status:** Draft, pending real-user validation (see [spec/README.md § RFC status designations](README.md#rfc-status-designations))
 - **Version:** 0.1
 - **Depends on:** FC-0010, FC-0011
 - **Enables:** FC-0012 (phase 6 broker discovery)

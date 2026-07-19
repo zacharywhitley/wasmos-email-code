@@ -1,6 +1,6 @@
 # FC-0020 — CLI Stream Ergonomics for `fc issue` and `fc delegate`
 
-- **Status:** Draft
+- **Status:** Draft, pending real-user validation (see [spec/README.md § RFC status designations](README.md#rfc-status-designations))
 - **Version:** 0.2
 - **Depends on:** FC-0012 (Reference Runtime), FC-0019 (CLI JSON Schemas)
 - **Enables:** —

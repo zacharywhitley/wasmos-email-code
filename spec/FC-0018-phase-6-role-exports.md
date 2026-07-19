@@ -1,6 +1,6 @@
 # FC-0018 — Phase 6 Role Exports
 
-- **Status:** Draft
+- **Status:** Draft, pending real-user validation (see [spec/README.md § RFC status designations](README.md#rfc-status-designations))
 - **Version:** 0.2
 - **Depends on:** FC-0004, FC-0005, FC-0007, FC-0009
 - **Enables:** Extension APIs for guest-computed attributes and

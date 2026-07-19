@@ -1,6 +1,6 @@
 # FC-0019 — CLI JSON Schemas for `fc issue` and `fc delegate`
 
-- **Status:** Draft
+- **Status:** Draft, pending real-user validation (see [spec/README.md § RFC status designations](README.md#rfc-status-designations))
 - **Version:** 0.2
 - **Depends on:** FC-0002, FC-0006, FC-0007, FC-0009, FC-0011, FC-0012, FC-0021
 - **Enables:** —

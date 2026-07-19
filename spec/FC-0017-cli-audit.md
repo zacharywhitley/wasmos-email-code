@@ -1,6 +1,6 @@
 # FC-0017 — CLI Audit Subcommands
 
-- **Status:** Draft
+- **Status:** Draft, pending real-user validation (see [spec/README.md § RFC status designations](README.md#rfc-status-designations))
 - **Version:** 0.1
 - **Depends on:** FC-0006, FC-0012, FC-0013
 - **Enables:** —

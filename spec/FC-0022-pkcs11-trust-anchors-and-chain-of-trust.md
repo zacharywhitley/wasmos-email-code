@@ -1,6 +1,6 @@
 # FC-0022 — PKCS#11 Trust Anchors and Chain of Trust
 
-- **Status:** Draft
+- **Status:** Draft, pending real-user validation (see [spec/README.md § RFC status designations](README.md#rfc-status-designations))
 - **Version:** 0.3
 - **Depends on:** FC-0006 (Signature and Evidence Model — chain-metadata
   evidence lives on the evidence surface), FC-0011 (Standard Capability

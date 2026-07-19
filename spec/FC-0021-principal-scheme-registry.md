@@ -1,6 +1,6 @@
 # FC-0021 — Principal Scheme Registry
 
-- **Status:** Draft
+- **Status:** Draft, pending real-user validation (see [spec/README.md § RFC status designations](README.md#rfc-status-designations))
 - **Version:** 0.4
 - **Depends on:** FC-0006 (Signature and Evidence Model), FC-0014 (WIT → Canonical CBOR Mapping), FC-0015 (Broker Registry — reference for the registry pattern)
 - **Enables:** Non-DID identity vocabularies without a further FC-0006 amendment.
