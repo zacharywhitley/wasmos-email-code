@@ -15,8 +15,9 @@ publish = false
 # crate out of the reqwest/rustls dependency graph — real deployments
 # wire the transport in from higher layers.
 [dependencies]
-fc-manifest  = { path = "../fc-manifest" }
-fc-signature = { path = "../fc-signature" }
-serde_json   = { workspace = true }
-sha2         = { workspace = true }
-thiserror    = { workspace = true }
+fc-keyed-registry = { path = "../fc-keyed-registry" }
+fc-manifest       = { path = "../fc-manifest" }
+fc-signature      = { path = "../fc-signature" }
+serde_json        = { workspace = true }
+sha2              = { workspace = true }
+thiserror         = { workspace = true }

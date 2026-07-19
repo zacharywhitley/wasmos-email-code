@@ -1069,6 +1069,7 @@ dependencies = [
  "fc-broker-fs",
  "fc-broker-http",
  "fc-issuer",
+ "fc-keyed-registry",
  "fc-manifest",
  "fc-signer-software",
  "fc-testing",
@@ -1194,6 +1195,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-keyed-registry"
+version = "0.1.0"
+
+[[package]]
 name = "fc-manifest"
 version = "0.1.0"
 dependencies = [
@@ -1207,6 +1212,7 @@ dependencies = [
 name = "fc-principal-resolver"
 version = "0.1.0"
 dependencies = [
+ "fc-keyed-registry",
  "fc-manifest",
  "fc-signature",
  "serde_json",

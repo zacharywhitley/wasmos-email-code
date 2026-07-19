@@ -16,7 +16,8 @@ publish = false
 # implement the trait is a follow-on task; this crate ships standalone
 # with unit tests only.
 [dependencies]
-fc-broker = { path = "../fc-broker" }
+fc-broker         = { path = "../fc-broker" }
+fc-keyed-registry = { path = "../fc-keyed-registry" }
 thiserror.workspace = true
 
 # Dev-dependencies exist purely so the integration test in tests/

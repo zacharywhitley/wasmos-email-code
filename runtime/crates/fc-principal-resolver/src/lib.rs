@@ -50,9 +50,9 @@
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
+use fc_keyed_registry::KeyedRegistry;
 use fc_manifest::Principal;
 use fc_signature::PublicKey;
 use sha2::{Digest, Sha256};
@@ -227,14 +227,14 @@ pub struct PrincipalResolverRegistry {
     // Key: `resolver.scheme().to_string()`. Storing the owned string
     // sidesteps hashing through the `dyn PrincipalResolver` value and
     // makes the sorted `known_schemes()` output cheap to produce.
-    resolvers: HashMap<String, Arc<dyn PrincipalResolver>>,
+    inner: KeyedRegistry<dyn PrincipalResolver>,
 }
 
 impl PrincipalResolverRegistry {
     /// Construct an empty registry.
     pub fn new() -> Self {
         Self {
-            resolvers: HashMap::new(),
+            inner: KeyedRegistry::new(),
         }
     }
 
@@ -252,11 +252,9 @@ impl PrincipalResolverRegistry {
         resolver: Arc<dyn PrincipalResolver>,
     ) -> Result<(), RegistryError> {
         let scheme = resolver.scheme().to_string();
-        if self.resolvers.contains_key(&scheme) {
-            return Err(RegistryError::DuplicateScheme(scheme));
-        }
-        self.resolvers.insert(scheme, resolver);
-        Ok(())
+        self.inner
+            .register(scheme.clone(), resolver)
+            .map_err(|()| RegistryError::DuplicateScheme(scheme))
     }
 
     /// Look up the resolver for `scheme`, if any.
@@ -265,7 +263,7 @@ impl PrincipalResolverRegistry {
     /// requested scheme. Use [`Self::get_or_error`] when a missing
     /// resolver is itself an error worth reporting.
     pub fn get(&self, scheme: &str) -> Option<Arc<dyn PrincipalResolver>> {
-        self.resolvers.get(scheme).cloned()
+        self.inner.get(scheme)
     }
 
     /// Look up the resolver for `scheme`, returning a structured error
@@ -278,13 +276,10 @@ impl PrincipalResolverRegistry {
         &self,
         scheme: &str,
     ) -> Result<Arc<dyn PrincipalResolver>, RegistryError> {
-        match self.resolvers.get(scheme).cloned() {
-            Some(resolver) => Ok(resolver),
-            None => Err(RegistryError::UnknownScheme {
-                requested: scheme.to_string(),
-                known: self.known_schemes(),
-            }),
-        }
+        self.inner.get(scheme).ok_or_else(|| RegistryError::UnknownScheme {
+            requested: scheme.to_string(),
+            known: self.known_schemes(),
+        })
     }
 
     /// Every scheme currently registered, sorted alphabetically.
@@ -294,9 +289,7 @@ impl PrincipalResolverRegistry {
     /// between processes, and tests can compare against a fixed
     /// vector.
     pub fn known_schemes(&self) -> Vec<String> {
-        let mut keys: Vec<String> = self.resolvers.keys().cloned().collect();
-        keys.sort();
-        keys
+        self.inner.known()
     }
 }
 

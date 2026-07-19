@@ -1,0 +1,16 @@
+[package]
+name        = "fc-keyed-registry"
+version     = "0.1.0"
+description = "FortuneCookie generic string-keyed registry — the shared HashMap<String, Arc<T>> plumbing behind BrokerRegistry and PrincipalResolverRegistry."
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+publish = false
+
+# fc-keyed-registry ships one type: KeyedRegistry<T: ?Sized>. It
+# intentionally has no dependencies — the two consumers
+# (fc-broker-registry and fc-principal-resolver) wrap it and translate
+# the shared "duplicate key" outcome into their own domain-specific
+# error variants (DuplicateInterface vs DuplicateScheme).
+[dependencies]

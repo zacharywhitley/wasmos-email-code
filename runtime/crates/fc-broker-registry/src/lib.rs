@@ -67,10 +67,10 @@
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use fc_broker::InterfaceId;
+use fc_keyed_registry::KeyedRegistry;
 use thiserror::Error;
 
 // ---------------------------------------------------------------------------
@@ -156,14 +156,14 @@ pub struct BrokerRegistry {
     // runtime and audit trail use. Storing the canonical string keeps
     // lookups O(1) without leaning on `InterfaceId`'s `Hash` impl and
     // makes the sorted `known_interfaces()` output cheap to produce.
-    brokers: HashMap<String, Arc<dyn Broker>>,
+    inner: KeyedRegistry<dyn Broker>,
 }
 
 impl BrokerRegistry {
     /// Construct an empty registry.
     pub fn new() -> Self {
         Self {
-            brokers: HashMap::new(),
+            inner: KeyedRegistry::new(),
         }
     }
 
@@ -179,20 +179,14 @@ impl BrokerRegistry {
     /// a concrete `Arc<MyBroker>` directly: Rust performs the
     /// `Arc<MyBroker> → Arc<dyn Broker>` unsize coercion automatically
     /// at the call site (see the tests, which exercise both paths).
-    /// Taking the erased type here — instead of a generic `Arc<B>`
-    /// with an `Unsize<dyn Broker>` bound — sidesteps the need for
-    /// unstable trait bounds while still accepting every caller shape.
     pub fn register(
         &mut self,
         broker: Arc<dyn Broker>,
     ) -> Result<(), RegistryError> {
         let iface = broker.interface_id().clone();
-        let key = iface.canonical();
-        if self.brokers.contains_key(&key) {
-            return Err(RegistryError::DuplicateInterface(iface));
-        }
-        self.brokers.insert(key, broker);
-        Ok(())
+        self.inner
+            .register(iface.canonical(), broker)
+            .map_err(|()| RegistryError::DuplicateInterface(iface))
     }
 
     /// Look up the broker for `iface`, if any.
@@ -201,7 +195,7 @@ impl BrokerRegistry {
     /// interface-id. Use [`Self::get_or_error`] when a missing broker
     /// is itself an error worth reporting.
     pub fn get(&self, iface: &InterfaceId) -> Option<Arc<dyn Broker>> {
-        self.brokers.get(&iface.canonical()).cloned()
+        self.inner.get(&iface.canonical())
     }
 
     /// Look up the broker for `iface`, returning a structured error if
@@ -214,13 +208,12 @@ impl BrokerRegistry {
         &self,
         iface: &InterfaceId,
     ) -> Result<Arc<dyn Broker>, RegistryError> {
-        match self.brokers.get(&iface.canonical()).cloned() {
-            Some(broker) => Ok(broker),
-            None => Err(RegistryError::UnknownInterface {
+        self.inner
+            .get(&iface.canonical())
+            .ok_or_else(|| RegistryError::UnknownInterface {
                 requested: iface.clone(),
                 known: self.known_interfaces(),
-            }),
-        }
+            })
     }
 
     /// Every interface-id currently registered, sorted by canonical
@@ -236,10 +229,11 @@ impl BrokerRegistry {
         // Projecting from the broker (rather than parsing the key)
         // avoids duplicating the canonical → InterfaceId round-trip
         // logic here.
-        let mut keys: Vec<&String> = self.brokers.keys().collect();
-        keys.sort();
-        keys.into_iter()
-            .map(|k| self.brokers[k].interface_id().clone())
+        self.inner
+            .known()
+            .into_iter()
+            .map(|k| self.inner.get(&k).expect("known key must resolve"))
+            .map(|b| b.interface_id().clone())
             .collect()
     }
 }
