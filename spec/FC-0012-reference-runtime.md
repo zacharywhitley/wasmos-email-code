@@ -1,10 +1,23 @@
 # FC-0012 — Reference Runtime
 
-- **Status:** Draft
+- **Status:** Reference (see [spec/README.md § RFC status designations](README.md#reference))
 - **Version:** 0.2
 - **Depends on:** FC-0002, FC-0004, FC-0005, FC-0006, FC-0007, FC-0008,
   FC-0009, FC-0010, FC-0011
 - **Enables:** —
+
+## Scope
+
+This document is a **Reference** RFC. It pins the crate layout, the `fc`
+CLI surface, the configuration file format, the observability surface,
+and the deterministic mode of the reference `runtime/`. The normative
+FortuneCookie surface is the WIT interfaces (FC-0004) plus the semantics
+pinned by FC-0005 / FC-0006 / FC-0007 / FC-0009 / FC-0010 / FC-0011. An
+alternative runtime that preserves those semantics MAY choose a
+different crate layout, ship a different CLI, or expose observability
+differently and remain FortuneCookie-conformant. Cross-runtime
+conformance is measured through the WIT interface against the FC-0023
+fixture corpus.
 
 ## Change Log
 

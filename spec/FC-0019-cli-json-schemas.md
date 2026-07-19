@@ -1,9 +1,22 @@
 # FC-0019 — CLI JSON Schemas for `fc issue` and `fc delegate`
 
-- **Status:** Draft, pending real-user validation (see [spec/README.md § RFC status designations](README.md#rfc-status-designations))
+- **Status:** Reference (see [spec/README.md § RFC status designations](README.md#reference))
 - **Version:** 0.3
 - **Depends on:** FC-0002, FC-0006, FC-0007, FC-0009, FC-0011, FC-0012, FC-0021
 - **Enables:** —
+
+## Scope
+
+This document is a **Reference** RFC. It pins the JSON manifest surface
+the reference `fc-cli` accepts for `fc issue` and `fc delegate`. The
+normative FortuneCookie surface is the WIT interfaces (FC-0004) plus the
+semantics pinned by FC-0006 / FC-0007 / FC-0009 / FC-0011. An
+alternative CLI MAY accept a different manifest syntax — YAML, TOML,
+a different JSON shape — as long as the artifact it produces preserves
+those semantics. A CLI that accepts this JSON manifest surface but
+emits an artifact whose logical values disagree with the semantics
+RFCs is not conformant; a CLI that emits a semantically-equivalent
+artifact from a different input syntax IS.
 
 ## Change Log
 

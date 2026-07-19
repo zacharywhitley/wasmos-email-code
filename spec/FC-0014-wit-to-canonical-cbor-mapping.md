@@ -1,9 +1,25 @@
 # FC-0014 — WIT → Canonical CBOR Mapping
 
-- **Status:** Draft
+- **Status:** Reference (see [spec/README.md § RFC status designations](README.md#reference))
 - **Version:** 0.1
 - **Depends on:** FC-0002, FC-0004
 - **Enables:** FC-0003 (revision), FC-0009 (revision), FC-0013 (revision)
+
+## Scope
+
+This document is a **Reference** RFC. It pins the WIT-to-CBOR mapping
+the reference runtime uses to encode every FortuneCookie-defined data
+structure — manifests, capability grants, revocation sets, delegation
+records, audit events — into the FC-0002 wire envelope. The normative
+FortuneCookie surface is the WIT type system in FC-0004; this mapping
+is one specific way to serialise it deterministically. An alternative
+implementation MAY pick a different mapping — WIT-to-JSON, WIT-to-
+Protobuf, or a different CBOR profile — as long as it round-trips
+through the same WIT logical values the reference mapping does.
+
+Two implementations that agree on the WIT logical values but disagree
+on the byte encoding are still FortuneCookie-conformant, measured
+through the WIT interface against the FC-0023 fixture corpus.
 
 ## Abstract
 

@@ -10,7 +10,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | RFC     | Title                                                                                | Status  |
 | ------- | ------------------------------------------------------------------------------------ | ------- |
 | FC-0001 | [Architecture Overview](./FC-0001-architecture.md)                                   | Draft   |
-| FC-0002 | [Artifact Format (`.fc`)](./FC-0002-artifact-format.md) — v0.3          | Draft   |
+| FC-0002 | [Artifact Format (`.fc`)](./FC-0002-artifact-format.md) — v0.3          | Reference |
 | FC-0003 | [Manifest Schema](./FC-0003-manifest-schema.md)                                      | Draft   |
 | FC-0004 | [Standard WIT Interfaces](./FC-0004-standard-wit-interfaces.md)                      | Draft   |
 | FC-0005 | [Execution Model](./FC-0005-execution-model.md)                                      | Draft   |
@@ -20,14 +20,14 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0009 | [Capability Grant Model](./FC-0009-capability-grant-model.md)                        | Draft   |
 | FC-0010 | [Runtime Capability Broker](./FC-0010-runtime-capability-broker.md)                  | Draft   |
 | FC-0011 | [Standard Capability Vocabulary](./FC-0011-standard-capability-vocabulary.md)        | Draft   |
-| FC-0012 | [Reference Runtime](./FC-0012-reference-runtime.md) — reflection + audit CLI — v0.2  | Draft   |
+| FC-0012 | [Reference Runtime](./FC-0012-reference-runtime.md) — reflection + audit CLI — v0.2  | Reference |
 | FC-0013 | [Revocation Transport](./FC-0013-revocation-transport.md)                            | Draft   |
-| FC-0014 | [WIT → Canonical CBOR Mapping](./FC-0014-wit-to-canonical-cbor-mapping.md)            | Draft   |
+| FC-0014 | [WIT → Canonical CBOR Mapping](./FC-0014-wit-to-canonical-cbor-mapping.md)            | Reference |
 | FC-0015 | [Broker Registry](./FC-0015-broker-registry.md)                                      | Pending |
 | FC-0016 | [Broker Registry Reflection](./FC-0016-broker-registry-reflection.md)                | Pending |
 | FC-0017 | [CLI Audit Subcommands](./FC-0017-cli-audit.md)                                      | Pending |
 | FC-0018 | [Phase 6 Role Exports](./FC-0018-phase-6-role-exports.md)                            | Pending |
-| FC-0019 | [CLI JSON Schemas for `fc issue` and `fc delegate`](./FC-0019-cli-json-schemas.md) — v0.3 | Pending |
+| FC-0019 | [CLI JSON Schemas for `fc issue` and `fc delegate`](./FC-0019-cli-json-schemas.md) — v0.3 | Reference |
 | FC-0020 | [CLI Stream Ergonomics for `fc issue` and `fc delegate`](./FC-0020-cli-stream-ergonomics.md) | Pending |
 | FC-0021 | [Principal Scheme Registry](./FC-0021-principal-scheme-registry.md) — v0.4           | Pending |
 | FC-0022 | [PKCS#11 Trust Anchors and Chain of Trust](./FC-0022-pkcs11-trust-anchors-and-chain-of-trust.md) — v0.3 | Pending |
@@ -37,6 +37,12 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 
 - **Planned** — reserved number, no document yet.
 - **Draft** — document exists and is being iterated on.
+- **Reference** — document describes a specific implementation's chosen
+  surface (wire encoding, CLI, crate layout); alternative implementations
+  MAY diverge if they preserve the semantics defined by the WIT-normative
+  RFCs (FC-0004 plus the semantics RFCs FC-0005 / FC-0006 / FC-0007 /
+  FC-0009 / FC-0010 / FC-0011). See [RFC status designations](#rfc-status-designations)
+  below.
 - **Pending** — document exists and is implemented in the reference runtime,
   but has not been driven by a real integration outside this workspace. See
   [RFC status designations](#rfc-status-designations) below.
@@ -44,6 +50,39 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
   changes still possible.
 
 ## RFC status designations
+
+### Reference
+
+**Reference** is a status the FortuneCookie project uses for RFCs that
+describe the reference implementation's chosen surface — the on-wire
+encoding of `.fc` envelopes (FC-0002), the WIT-to-CBOR mapping the wire
+encoding relies on (FC-0014), the JSON manifest surface the reference CLI
+accepts (FC-0019), and the reference runtime's crate layout, CLI, and
+observability (FC-0012).
+
+The **normative** FortuneCookie surface is the WIT interfaces in FC-0004
+plus the semantics pinned by FC-0005 / FC-0006 / FC-0007 / FC-0009 /
+FC-0010 / FC-0011. Two runtimes that agree on those WIT interfaces and
+semantics are FortuneCookie-conformant even if one stores envelopes as
+canonical CBOR and the other stores them as JSON, and even if their CLIs
+accept different surface syntaxes.
+
+Reference RFCs are useful because they let the reference implementation
+be read and reasoned about — a second implementation can pick a different
+wire encoding, but it will still need *a* wire encoding, and FC-0002 /
+FC-0014 document the shape the reference impl picked. Reference RFCs are
+kept version-controlled and reviewed like any other RFC. What they are
+NOT is a portability contract: a runtime that reproduces every FC-0002
+byte layout but disagrees on FC-0005 semantics is not conformant, and a
+runtime that agrees on FC-0005 semantics but ships a different wire
+encoding IS.
+
+Conformance for the WIT-normative surface is measured by the fixture
+corpus in FC-0023 — two implementations that pass the same fixtures are
+observationally identical at the interface layer, regardless of the
+encoding they picked underneath.
+
+### Pending
 
 **Pending** is a status the FortuneCookie project uses for RFCs that describe
 designs the reference runtime has implemented but which have not yet been

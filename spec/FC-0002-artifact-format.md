@@ -1,9 +1,24 @@
 # FC-0002 — Artifact Format (`.fc`)
 
-- **Status:** Draft
+- **Status:** Reference (see [spec/README.md § RFC status designations](README.md#reference))
 - **Version:** 0.3
 - **Depends on:** FC-0001
 - **Enables:** FC-0003, FC-0006, FC-0008
+
+## Scope
+
+This document is a **Reference** RFC. It describes the on-wire encoding
+the reference runtime uses for `.fc` artifacts — a 5-byte header framing
+a COSE_Sign_Tagged canonical-CBOR envelope. The normative FortuneCookie
+surface is the WIT interfaces (FC-0004) plus the semantics pinned by
+FC-0003 (manifest fields), FC-0005 (execution), FC-0006 (signatures),
+FC-0007 (delegation), and FC-0009 (grants). An alternative implementation
+that preserves those semantics MAY pick a different wire encoding — JSON,
+Protobuf, another CBOR profile — and remain FortuneCookie-conformant.
+
+Conformance is measured through the WIT interface against the FC-0023
+fixture corpus, not by byte-for-byte agreement with the encoding
+described here.
 
 ## Change Log
 
