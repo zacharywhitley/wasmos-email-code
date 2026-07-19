@@ -43,7 +43,26 @@
 //! algorithm = "PS256"              # RSASSA-PSS with SHA-256
 //! modulus   = "c1a0..."            # big-endian modulus, hex (>= 384 bytes)
 //! exponent  = "010001"             # big-endian public exponent, hex
+//!
+//! # Wave-23 canonical shape: a resolver-backed reference. The `key`
+//! # field is absent; `key_ref` names a scheme (`pkcs11`) plus an
+//! # opaque value the scheme's resolver (e.g. `Pkcs11Resolver`) uses to
+//! # look up the real public-key bytes at verify time. See FC-0022.
+//! [[signer]]
+//! label     = "hsm.example.com"
+//! principal = { type = "did-web", value = "hsm.example.com" }
+//! algorithm = "ES256"
+//! key_ref   = { type = "pkcs11", value = "pkcs11:object=hsm-signer-1;type=public" }
 //! ```
+//!
+//! ## Deprecation: inline `key = "<hex>"`
+//!
+//! The inline `key = "<hex>"` (and RSA `modulus`/`exponent`) shapes are
+//! being superseded by resolver-backed lookup via [`KeyRef`]. Existing
+//! configs continue to parse and verify unchanged; loading a store that
+//! contains any inline-key entry emits a single-line deprecation
+//! diagnostic to stderr and flips [`has_deprecated_entries`] to `true`.
+//! See FC-0022 for the pkcs11-backed replacement.
 //!
 //! Fields:
 //!
@@ -109,6 +128,22 @@ pub const P384_KEY_LEN: usize = 97;
 /// directly; the trust store refuses to admit one.
 pub const MIN_RSA_MODULUS_BITS: usize = 3072;
 
+/// A resolver-backed reference to public-key material.
+///
+/// Wave-23 introduces `key_ref = { type = "<scheme>", value = "<uri>" }`
+/// as the canonical replacement for the inline `key = "<hex>"` shape.
+/// When an entry carries a `KeyRef`, the [`TrustEntry::key`] slot holds a
+/// placeholder — the real key bytes are looked up at verify time by a
+/// resolver keyed on [`scheme`](Self::scheme) (e.g. a `Pkcs11Resolver`
+/// registered with the `Verifier`). See FC-0022.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyRef {
+    /// Resolver scheme discriminator (e.g. `"pkcs11"`).
+    pub scheme: String,
+    /// Opaque scheme-specific value (e.g. a `pkcs11:` URI).
+    pub value: String,
+}
+
 /// A single entry in the trust store.
 ///
 /// Each entry pairs a [`Principal`] with the [`PublicKey`] material that
@@ -123,9 +158,18 @@ pub struct TrustEntry {
     /// The public key. Hand this straight to
     /// [`fc_signature::SignatureTable::verify`] (or, via `fc-verify`,
     /// to [`fc_verify::VerifierBuilder::trusted_signer_key`]).
+    ///
+    /// When [`key_ref`](Self::key_ref) is `Some`, the value stored here
+    /// is a byte-shape placeholder ([`PublicKey::Ed25519`] of zeros) —
+    /// a resolver replaces it with the real key at verify time.
     pub key: PublicKey,
     /// Human-readable name for logs. Not consulted by any policy check.
     pub label: Option<String>,
+    /// If `Some`, the entry uses the wave-23 resolver-backed shape and
+    /// [`key`](Self::key) is a placeholder. If `None`, the entry uses
+    /// the (deprecated) inline `key = "<hex>"` or `modulus`/`exponent`
+    /// shape and [`key`](Self::key) holds the actual public key.
+    pub key_ref: Option<KeyRef>,
 }
 
 /// An in-memory trust store — an ordered list of [`TrustEntry`] rows.
@@ -154,13 +198,43 @@ impl TrustStore {
     ///
     /// Errors are surfaced with the offending 0-based signer index so
     /// operators can find the row that misbehaved.
+    ///
+    /// If one or more entries use the deprecated inline
+    /// `key = "<hex>"` (or RSA `modulus`/`exponent`) shape, a single
+    /// diagnostic line is written to stderr — once per load, not per
+    /// entry. Callers can also detect the shape programmatically via
+    /// [`has_deprecated_entries`].
     pub fn from_toml_str(text: &str) -> Result<Self, TrustStoreError> {
+        let (store, diagnostic) = Self::parse_collecting_diagnostic(text)?;
+        if let Some(msg) = diagnostic {
+            eprintln!("{msg}");
+        }
+        Ok(store)
+    }
+
+    /// Internal variant of [`Self::from_toml_str`] that returns the
+    /// deprecation diagnostic string alongside the parsed store rather
+    /// than emitting it to stderr.
+    ///
+    /// Public API surface is unchanged; this exists so tests can assert
+    /// the "exactly-once, present iff any inline-key entry" contract
+    /// without stderr capture (which needs `unsafe` fd manipulation or
+    /// a subprocess in `#![forbid(unsafe_code)]` crates like this one).
+    pub(crate) fn parse_collecting_diagnostic(
+        text: &str,
+    ) -> Result<(Self, Option<String>), TrustStoreError> {
         let raw: RawFile = toml::from_str(text).map_err(|e| TrustStoreError::Toml(e.to_string()))?;
         let mut entries = Vec::with_capacity(raw.signer.len());
+        let mut deprecated_count = 0usize;
         for (index, signer) in raw.signer.into_iter().enumerate() {
-            entries.push(build_entry(index, signer)?);
+            let entry = build_entry(index, signer)?;
+            if entry.key_ref.is_none() {
+                deprecated_count += 1;
+            }
+            entries.push(entry);
         }
-        Ok(Self { entries })
+        let diagnostic = (deprecated_count > 0).then(|| deprecation_diagnostic(deprecated_count));
+        Ok((Self { entries }, diagnostic))
     }
 
     /// Load a trust store from a file on disk.
@@ -195,6 +269,34 @@ impl TrustStore {
     pub fn len(&self) -> usize {
         self.entries.len()
     }
+}
+
+/// Format the once-per-load deprecation message for `count` inline-key
+/// entries. Kept as a plain function so both the public
+/// [`TrustStore::from_toml_str`] path and the tests reach the same
+/// wording.
+fn deprecation_diagnostic(count: usize) -> String {
+    let plural = if count == 1 { "y" } else { "ies" };
+    format!(
+        "fc-trust-store: {count} entr{plural} use the deprecated \
+         inline `key = \"<hex>\"` (or RSA `modulus`/`exponent`) shape; \
+         replace them with `key_ref = {{ type = \"pkcs11\", value = \
+         \"pkcs11:object=...\" }}` and register a Pkcs11Resolver with the \
+         Verifier. See FC-0022 for the pkcs11-backed replacement."
+    )
+}
+
+/// `true` iff any [`TrustEntry`] in the store uses the deprecated
+/// inline `key = "<hex>"` (or RSA `modulus`/`exponent`) shape — i.e.
+/// [`TrustEntry::key_ref`] is `None`.
+///
+/// Loading a store via [`TrustStore::from_toml_str`] already emits a
+/// stderr diagnostic when this holds; use this helper if you also want
+/// to gate a health-check or CI signal on the deprecation.
+///
+/// Returns `false` for an empty store.
+pub fn has_deprecated_entries(store: &TrustStore) -> bool {
+    store.entries().iter().any(|e| e.key_ref.is_none())
 }
 
 /// Errors surfaced while loading a [`TrustStore`].
@@ -306,16 +408,27 @@ struct RawSigner {
     principal: RawPrincipal,
     algorithm: String,
     // `key` is optional at the serde layer because the PS256 shape
-    // splits the key into `modulus` + `exponent`. `build_entry`
+    // splits the key into `modulus` + `exponent` and the wave-23
+    // `key_ref` shape omits key material entirely. `build_entry`
     // enforces the per-algorithm shape invariant — an EdDSA row
-    // without `key` is rejected, and a PS256 row with `key` is
-    // rejected.
+    // without `key`/`key_ref` is rejected, and a PS256 row with `key`
+    // is rejected.
+    #[deprecated(
+        since = "0.1.0",
+        note = "inline key = <hex> is superseded by resolver-backed lookup; use { type = \"pkcs11\", value = \"pkcs11:object=...\" } and register a Pkcs11Resolver with the Verifier"
+    )]
     #[serde(default)]
     key: Option<String>,
     #[serde(default)]
     modulus: Option<String>,
     #[serde(default)]
     exponent: Option<String>,
+    // Wave-23 canonical shape: a resolver-backed reference. When
+    // present, `key`/`modulus`/`exponent` MUST all be absent — the
+    // resolver named by `key_ref.type` provides the key bytes at
+    // verify time.
+    #[serde(default)]
+    key_ref: Option<RawKeyRef>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -325,12 +438,50 @@ struct RawPrincipal {
     value: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct RawKeyRef {
+    #[serde(rename = "type")]
+    ty: String,
+    value: String,
+}
+
 fn build_entry(index: usize, raw: RawSigner) -> Result<TrustEntry, TrustStoreError> {
     let principal = decode_principal(&raw.principal);
+    // Reading the deprecated `key` field from an internal type only
+    // signals to operators editing the TOML, not to us; suppress the
+    // in-crate warning so a clean `cargo build --workspace` stays
+    // clean while the attribute still fires on external readers.
+    #[allow(deprecated)]
+    let inline_key_hex = raw.key.as_deref();
+    if let Some(raw_ref) = raw.key_ref {
+        // Wave-23 canonical shape. Any of the inline-key fields is a
+        // shape conflict — the resolver would silently win over the
+        // inline bytes, which is exactly the footgun the shape split
+        // exists to prevent.
+        if inline_key_hex.is_some()
+            || raw.modulus.is_some()
+            || raw.exponent.is_some()
+        {
+            return Err(TrustStoreError::InvalidRsaShape(
+                index,
+                "`key_ref` is exclusive with `key`/`modulus`/`exponent`".to_string(),
+            ));
+        }
+        let key = placeholder_key(index, &raw.algorithm)?;
+        return Ok(TrustEntry {
+            principal,
+            key,
+            label: raw.label,
+            key_ref: Some(KeyRef {
+                scheme: raw_ref.ty,
+                value: raw_ref.value,
+            }),
+        });
+    }
     let key = decode_key(
         index,
         &raw.algorithm,
-        raw.key.as_deref(),
+        inline_key_hex,
         raw.modulus.as_deref(),
         raw.exponent.as_deref(),
     )?;
@@ -338,7 +489,35 @@ fn build_entry(index: usize, raw: RawSigner) -> Result<TrustEntry, TrustStoreErr
         principal,
         key,
         label: raw.label,
+        key_ref: None,
     })
+}
+
+/// Placeholder public-key bytes for a resolver-backed entry.
+///
+/// The wave-23 shape (`key_ref = { type = "pkcs11", value = "..." }`)
+/// declares no inline key material — the resolver hands the verifier
+/// the real bytes at verify time. But [`TrustEntry::key`] is a
+/// non-optional [`PublicKey`], so we stuff an obviously-invalid
+/// zero-filled placeholder into the slot. The `key_ref` field is the
+/// authoritative signal to callers that the placeholder is not a real
+/// public key; anything that reaches signature verification with the
+/// placeholder unreplaced fails a downstream signature check.
+///
+/// The placeholder still respects the declared algorithm's byte-shape
+/// so a downstream `matches_algorithm` check does not spuriously fail
+/// before the resolver runs.
+fn placeholder_key(index: usize, algorithm: &str) -> Result<PublicKey, TrustStoreError> {
+    match algorithm {
+        "EdDSA" => Ok(PublicKey::Ed25519([0u8; ED25519_KEY_LEN])),
+        "ES256" => Ok(PublicKey::P256(vec![0x04; P256_KEY_LEN])),
+        "ES384" => Ok(PublicKey::P384(vec![0x04; P384_KEY_LEN])),
+        "PS256" => Ok(PublicKey::Rsa3072Pss {
+            n_be: vec![0u8; 384],
+            e: vec![0x01, 0x00, 0x01],
+        }),
+        other => Err(TrustStoreError::UnknownAlgorithm(index, other.to_string())),
+    }
 }
 
 /// Translate a raw TOML `principal` table into an FC-0021
@@ -585,6 +764,7 @@ fn normalise_modulus_to_width(n_be: &[u8], width: usize) -> Vec<u8> {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
 
@@ -988,11 +1168,13 @@ mod tests {
             principal: Principal::did_web("a.example.com"),
             key: PublicKey::Ed25519([0u8; 32]),
             label: Some("a".into()),
+            key_ref: None,
         };
         let b = TrustEntry {
             principal: Principal::spiffe("spiffe://example.com/b"),
             key: PublicKey::P256(vec![0x04; P256_KEY_LEN]),
             label: None,
+            key_ref: None,
         };
         let store = TrustStore::new().push(a).push(b);
         assert_eq!(store.len(), 2);
@@ -1396,5 +1578,183 @@ mod tests {
             "the PS256 entry was cryptographically verified",
         );
         assert_eq!(verification.trusted_signers.len(), 1);
+    }
+
+    // ---------------------------------------------------------------
+    // Wave-23: inline-key deprecation and pkcs11-shape parsing.
+    // ---------------------------------------------------------------
+
+    #[test]
+    fn inline_key_shape_emits_deprecation_diagnostic() {
+        // The public `from_toml_str` path prints the diagnostic to
+        // stderr via `eprintln!`. Real stderr capture would need
+        // `unsafe` fd manipulation (forbidden in this crate) or an
+        // extra dev-dep, so we exercise the internal
+        // `parse_collecting_diagnostic` variant that returns the same
+        // string it would have printed. Three inline-key rows must
+        // yield exactly one diagnostic message, not one per entry.
+        let toml = format!(
+            r#"
+            [[signer]]
+            principal = {{ type = "did-web", value = "a.example.com" }}
+            algorithm = "EdDSA"
+            key       = "{ED25519_HEX}"
+
+            [[signer]]
+            principal = {{ type = "did-web", value = "b.example.com" }}
+            algorithm = "EdDSA"
+            key       = "{ED25519_HEX}"
+
+            [[signer]]
+            principal = {{ type = "did-web", value = "c.example.com" }}
+            algorithm = "EdDSA"
+            key       = "{ED25519_HEX}"
+            "#,
+        );
+        let (store, diagnostic) = TrustStore::parse_collecting_diagnostic(&toml)
+            .expect("parse succeeds — deprecation is signal-only");
+        assert_eq!(store.len(), 3, "all three inline-key entries loaded");
+        let msg = diagnostic.expect("diagnostic present when any inline-key entry loads");
+        // The diagnostic is a single line — exactly one occurrence of
+        // the crate-prefix header proves it did not fire per-entry.
+        assert_eq!(
+            msg.matches("fc-trust-store:").count(),
+            1,
+            "diagnostic fires exactly once per load, not per entry: {msg}",
+        );
+        assert!(msg.contains("3 entries"), "counts entries: {msg}");
+        assert!(msg.contains("deprecated"), "names the deprecation: {msg}");
+        assert!(
+            msg.contains("FC-0022"),
+            "cites the RFC pointer: {msg}",
+        );
+
+        // And the same load through the public API still yields a
+        // working store — the diagnostic is purely a signal.
+        let store_via_public = TrustStore::from_toml_str(&toml).expect("public API works too");
+        assert_eq!(store_via_public.len(), 3);
+    }
+
+    #[test]
+    fn has_deprecated_entries_true_when_any_inline_key() {
+        let toml = format!(
+            r#"
+            [[signer]]
+            principal = {{ type = "did-web", value = "hsm.example.com" }}
+            algorithm = "EdDSA"
+            key_ref   = {{ type = "pkcs11", value = "pkcs11:object=hsm-1" }}
+
+            [[signer]]
+            principal = {{ type = "did-web", value = "legacy.example.com" }}
+            algorithm = "EdDSA"
+            key       = "{ED25519_HEX}"
+            "#,
+        );
+        let store = TrustStore::from_toml_str(&toml).expect("parse");
+        assert_eq!(store.len(), 2);
+        assert!(
+            has_deprecated_entries(&store),
+            "one inline-key entry flips the helper to true",
+        );
+    }
+
+    #[test]
+    fn has_deprecated_entries_false_when_no_inline_key() {
+        // Empty store: no entries at all.
+        let empty = TrustStore::from_toml_str("").expect("empty parses");
+        assert!(!has_deprecated_entries(&empty));
+
+        // Non-empty store where every entry uses the wave-23
+        // resolver-backed shape.
+        let toml = r#"
+            [[signer]]
+            principal = { type = "did-web", value = "hsm-a.example.com" }
+            algorithm = "EdDSA"
+            key_ref   = { type = "pkcs11", value = "pkcs11:object=hsm-a" }
+
+            [[signer]]
+            principal = { type = "did-web", value = "hsm-b.example.com" }
+            algorithm = "ES256"
+            key_ref   = { type = "pkcs11", value = "pkcs11:object=hsm-b" }
+        "#;
+        let (store, diagnostic) = TrustStore::parse_collecting_diagnostic(toml).expect("parse");
+        assert_eq!(store.len(), 2);
+        assert!(
+            !has_deprecated_entries(&store),
+            "no inline-key entries: helper is false",
+        );
+        assert!(
+            diagnostic.is_none(),
+            "no diagnostic emitted when every entry is resolver-backed",
+        );
+    }
+
+    #[test]
+    fn pkcs11_shape_parses_but_holds_no_inline_key() {
+        // The wave-23 canonical shape: no `key`/`modulus`/`exponent`
+        // field; a `key_ref` inline table names the pkcs11 URI the
+        // resolver will look up at verify time. Only the parser
+        // contract is tested here — actual pkcs11 resolver integration
+        // is a separate concern.
+        let toml = r#"
+            [[signer]]
+            label     = "hsm.example.com"
+            principal = { type = "did-web", value = "hsm.example.com" }
+            algorithm = "ES256"
+            key_ref   = { type = "pkcs11", value = "pkcs11:object=hsm-signer-1;type=public" }
+        "#;
+        let (store, diagnostic) = TrustStore::parse_collecting_diagnostic(toml).expect("parse");
+        assert_eq!(store.len(), 1);
+        assert!(
+            diagnostic.is_none(),
+            "resolver-backed shape does not trigger the deprecation diagnostic",
+        );
+        let entry = &store.entries()[0];
+        assert_eq!(entry.label.as_deref(), Some("hsm.example.com"));
+        assert_eq!(entry.principal.scheme, "did:web");
+        assert_eq!(entry.principal.value, "hsm.example.com");
+        // The `key_ref` is populated with the scheme + value pair.
+        let key_ref = entry.key_ref.as_ref().expect("key_ref present");
+        assert_eq!(key_ref.scheme, "pkcs11");
+        assert_eq!(key_ref.value, "pkcs11:object=hsm-signer-1;type=public");
+        // The `key` slot holds an obviously-invalid, algorithm-shaped
+        // placeholder — a downstream resolver replaces it at verify
+        // time. Zero bytes are the placeholder sentinel; SEC1 point
+        // encoding for ES256 keeps the byte count matching P256.
+        match &entry.key {
+            PublicKey::P256(bytes) => {
+                assert_eq!(bytes.len(), P256_KEY_LEN, "placeholder respects the algorithm's byte shape");
+            }
+            other => panic!("expected P256 placeholder, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn key_ref_and_inline_key_are_mutually_exclusive() {
+        // Mixing the wave-23 `key_ref` with any inline-key field is a
+        // shape conflict rejected up-front so an operator's stale hex
+        // pad never silently wins over the resolver lookup.
+        let toml = format!(
+            r#"
+            [[signer]]
+            principal = {{ type = "did-web", value = "a.example.com" }}
+            algorithm = "EdDSA"
+            key       = "{ED25519_HEX}"
+            key_ref   = {{ type = "pkcs11", value = "pkcs11:object=hsm-1" }}
+            "#,
+        );
+        match TrustStore::from_toml_str(&toml).unwrap_err() {
+            TrustStoreError::InvalidRsaShape(0, msg) => {
+                assert!(msg.contains("key_ref"), "message names key_ref: {msg}");
+            }
+            other => panic!("expected InvalidRsaShape, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_store_emits_no_diagnostic() {
+        let (store, diagnostic) = TrustStore::parse_collecting_diagnostic("").expect("empty parses");
+        assert!(store.is_empty());
+        assert!(diagnostic.is_none(), "empty store never fires the deprecation");
     }
 }

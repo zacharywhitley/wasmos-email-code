@@ -139,6 +139,60 @@ pub struct ResolveMetadata {
     /// the resolver's source of truth publishes the bound. A resolver
     /// that leaves this `None` conveys "no not-after bound known".
     pub not_after: Option<i64>,
+    /// Chain-of-trust shape summary, populated by resolvers that
+    /// validate an X.509 certificate chain during [`PrincipalResolver::resolve`]
+    /// (currently the PKCS#11-backed resolver from FC-0022). Non-chain
+    /// resolvers ([`DidWebResolver`], [`DidKeyResolver`],
+    /// [`SpiffeResolver`], [`OpaqueResolver`]) leave this `None`.
+    ///
+    /// The shape carries the leaf DN text, the SHA-256 fingerprint of
+    /// the root the chain terminated at, and the chain length — enough
+    /// for audit/log paths and downstream evidence entries (FC-0006
+    /// `cert-chain-*`) without embedding the full DER of every cert on
+    /// the [`ResolvedPrincipal`].
+    pub chain: Option<ChainMetadata>,
+}
+
+/// Chain-of-trust summary carried on [`ResolveMetadata::chain`].
+///
+/// Populated by chain-validating resolvers (e.g. the PKCS#11-backed
+/// resolver from FC-0022) so downstream audit/log paths and FC-0006
+/// evidence entries can surface the chain shape without embedding
+/// full certificate DER on every resolved principal.
+///
+/// See also: FC-0006 § Registered evidence labels for the
+/// `cert-chain-*` evidence kinds these fields feed into, and FC-0022
+/// for the PKCS#11 chain-of-trust RFC.
+#[derive(Debug, Clone)]
+pub struct ChainMetadata {
+    /// `true` iff the resolver walked the chain and every signature
+    /// from the leaf up to the root verified against the configured
+    /// trust anchors. Informational for consumers: the runtime is
+    /// authoritative on whether verification is used to admit the
+    /// principal — a chain-validating resolver that surfaces
+    /// `verified: true` is stating what its own walk found, not
+    /// binding the runtime.
+    pub verified: bool,
+    /// Leaf certificate Subject DN, rendered as RFC 4514 text
+    /// (e.g. `"CN=svc.example.com,O=Example,C=US"`). Callers use this
+    /// for audit-log identification of the leaf without having to
+    /// parse the DER themselves.
+    pub leaf_subject: String,
+    /// Leaf certificate Issuer DN, rendered as RFC 4514 text.
+    /// Together with [`Self::root_fingerprint`] this pins the leaf's
+    /// position in the chain.
+    pub leaf_issuer: String,
+    /// SHA-256 fingerprint of the root certificate the chain
+    /// terminated at (the trust anchor). Chain-validating resolvers
+    /// walk the chain to a self-signed root; this is the SHA-256 of
+    /// that root's DER encoding. Downstream policy can compare this
+    /// against a configured pinned-root set without re-parsing the
+    /// chain.
+    pub root_fingerprint: [u8; 32],
+    /// Total certificates in the validated chain, counting both the
+    /// leaf and the root. A direct leaf-signed-by-root chain is
+    /// length 2; adding one intermediate makes it 3.
+    pub chain_length: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -424,6 +478,7 @@ impl PrincipalResolver for DidWebResolver {
                 fingerprint,
                 not_before: None,
                 not_after: None,
+                chain: None,
             },
         })
     }
@@ -471,6 +526,7 @@ impl PrincipalResolver for DidKeyResolver {
                 fingerprint,
                 not_before: None,
                 not_after: None,
+                chain: None,
             },
         })
     }

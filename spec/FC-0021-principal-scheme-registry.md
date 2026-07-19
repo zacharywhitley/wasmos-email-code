@@ -300,6 +300,12 @@ Errors:
   whose scheme is not registered. Surfaces to the caller as a
   fail-closed diagnostic per § Conformance below.
 
+**See also.** FC-0022 (PKCS#11 Trust Anchors and Chain of Trust)
+specifies the `pkcs11` scheme as one concrete `PrincipalResolver`
+implementation registered against this registry, including its
+chain-validation contract and the chain-metadata evidence entries
+its resolver populates on success.
+
 ## Concrete examples
 
 The snippets below are informative and reflect the wave-22 API

@@ -364,6 +364,42 @@ The `fortunecookie:evidence` package is imported by every runtime that
 supports executable trust policies. A component that does not need
 signature evidence simply does not import it.
 
+### Registered evidence labels
+
+The `evidence-entry.kind` string is an open vocabulary — a runtime MAY
+surface any kind it can populate — but the following values are
+reserved for cross-runtime interoperability. Every kind listed here is
+OPTIONAL: a runtime that has no source for it (no PKCS#11 resolver
+configured, no Rekor log integration, no TPM binding) simply does not
+emit the corresponding entry.
+
+| Kind                          | Populated by                                                                 | Payload semantics                                                                             |
+| ----------------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `x5chain`                     | Signers that stamp an RFC 9360 `x5chain` protected header (label `33`).       | CBOR array of DER-encoded X.509 certificates, end-entity first.                               |
+| `rekor-inclusion`             | Signers that stamp a Sigstore Rekor inclusion proof (private label `-65537`). | Opaque CBOR envelope; schema is defined by the Rekor deployment.                              |
+| `tpm-attestation`             | Signers that stamp a TPM quote (private label `-65538`).                      | Opaque CBOR blob; schema is defined by the attesting TPM.                                     |
+| `cert-chain-verified`         | Chain-validating principal resolvers (e.g. FC-0022 PKCS#11).                  | Marker; presence indicates the resolver walked and verified the chain during `resolve()`.     |
+| `cert-chain-leaf-subject`     | Chain-validating principal resolvers.                                        | Leaf certificate Subject DN as RFC 4514 text (e.g. `CN=svc.example.com,O=Example,C=US`).      |
+| `cert-chain-leaf-issuer`      | Chain-validating principal resolvers.                                        | Leaf certificate Issuer DN as RFC 4514 text.                                                  |
+| `cert-chain-root-fingerprint` | Chain-validating principal resolvers.                                        | 32-byte SHA-256 of the root certificate the chain terminated at (the trust anchor).           |
+| `cert-chain-length`           | Chain-validating principal resolvers.                                        | Total certificate count in the validated chain, including both leaf and root.                 |
+
+The five `cert-chain-*` kinds surface the chain shape a
+chain-validating resolver already walked, without embedding the full
+certificate DER on every principal (that role is reserved for the
+`x5chain` kind, which carries DER directly from the signer). They are
+informational: `cert-chain-verified` records what the resolver's walk
+found; the runtime remains authoritative on whether a signature is
+admitted. A guest MAY use the leaf/root fields to enforce
+audience-specific policy on top of the runtime's admission decision
+(e.g. reject any principal whose leaf issuer is not
+`CN=Prod Fleet CA`), but MUST NOT treat presence of
+`cert-chain-verified` as a substitute for the runtime's own check.
+
+See also: FC-0021 § Extension model for how a runtime routes principal
+resolution to a scheme-specific resolver, and FC-0022 for the PKCS#11
+chain-of-trust RFC that first populates the `cert-chain-*` entries.
+
 ## Two-stage verification
 
 Verification splits at a security boundary: the host cannot delegate the

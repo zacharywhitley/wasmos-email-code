@@ -2901,6 +2901,7 @@ mod tests {
                         fingerprint: None,
                         not_before: None,
                         not_after: None,
+                        chain: None,
                     },
                 })
             }
