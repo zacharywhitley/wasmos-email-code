@@ -21,7 +21,7 @@ mkdir -p "${DIST}"
 if [[ ! -f "${ADAPTER}" ]]; then
   echo "==> Downloading WASI preview1 adapter..."
   curl -fsSL -o "${ADAPTER}" \
-    "https://github.com/bytecodealliance/wasmtime/releases/download/v45.0.1/wasi_snapshot_preview1.reactor.wasm"
+    "https://github.com/bytecodealliance/wasmtime/releases/download/v46.0.1/wasi_snapshot_preview1.reactor.wasm"
 fi
 
 # Compile flags target wasip2 for correct ABI
