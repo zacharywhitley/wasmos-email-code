@@ -1,10 +1,19 @@
 # FC-0012 — Reference Runtime
 
 - **Status:** Draft
-- **Version:** 0.1
+- **Version:** 0.2
 - **Depends on:** FC-0002, FC-0004, FC-0005, FC-0006, FC-0007, FC-0008,
   FC-0009, FC-0010, FC-0011
 - **Enables:** —
+
+## Change Log
+
+- **0.2** — Removed the trust-config JSON Schema companion — the TOML
+  input format is documented in prose only.
+- **0.1** — Initial draft. Pinned the reference runtime crate layout,
+  the `fc` CLI surface, the configuration file format, the
+  observability surface, the deterministic mode, and the conformance
+  statement every conformant runtime SHALL publish.
 
 ## Abstract
 
@@ -114,14 +123,11 @@ execution-graph construction.
 
 - `--trust-config <path>` — replace the scaffold auto-trust posture
   with the entries in an `fc-trust-store` TOML file. Cryptographic
-  signature verification is required in this mode. See
-  [`spec/FC-0012/schemas/trust-config.schema.json`](./FC-0012/schemas/trust-config.schema.json)
-  for a machine-readable Draft 2020-12 JSON Schema mirror of the
-  `[[trusted_signer]]` / `[[principal_resolver]]` / `[[signer]]` array
-  shapes; third-party tooling that wants to validate a trust-config
-  file without invoking `fc verify` converts the TOML to JSON (via
-  `toml2json`, `taplo`, or an editor extension) and validates the
-  JSON against that schema.
+  signature verification is required in this mode. The TOML input
+  format — the `[[trusted_signer]]`, `[[principal_resolver]]`, and
+  `[[signer]]` array shapes — is documented in prose in this RFC and
+  in FC-0021 § Extension model; the reference `fc verify` parser is
+  the source of truth for the exact shape.
 - `--parent-envelope <path>` — accumulate a parent envelope into the
   in-memory content-addressed pool used to resolve delegation
   chains. Repeatable. Ignored for non-delegate artifacts.

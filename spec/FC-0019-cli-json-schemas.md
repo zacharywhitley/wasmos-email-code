@@ -1,18 +1,20 @@
 # FC-0019 — CLI JSON Schemas for `fc issue` and `fc delegate`
 
 - **Status:** Draft, pending real-user validation (see [spec/README.md § RFC status designations](README.md#rfc-status-designations))
-- **Version:** 0.2
+- **Version:** 0.3
 - **Depends on:** FC-0002, FC-0006, FC-0007, FC-0009, FC-0011, FC-0012, FC-0021
 - **Enables:** —
 
 ## Change Log
 
+- **0.3** — Removed the JSON Schema machine-readable companion — the
+  JSON manifest input format is documented in prose only; the
+  reference `fc-cli` parser is the source of truth.
 - **0.2 (touch-up)** — Add a cross-reference under § Open questions
-  to the wave-26 operator-facing TOML schema
-  `spec/FC-0012/schemas/trust-config.schema.json`. The addition is
-  purely descriptive prose: the JSON manifest surface FC-0019
-  formalises and the operator TOML surface FC-0012 pins now both
-  reference the same RFC 3986 scheme-shape pattern
+  to the wave-26 operator-facing TOML surface documented in FC-0012.
+  The addition is purely descriptive prose: the JSON manifest surface
+  FC-0019 formalises and the operator TOML surface FC-0012 pins now
+  both reference the same RFC 3986 scheme-shape pattern
   `^[a-z][a-z0-9+.-]*(?::[a-z0-9+.-]*)?$` for principal-kind
   strings, so third-party tooling that validates both surfaces can
   reuse the same regex. No wire-shape change; version stays at 0.2.
@@ -28,8 +30,7 @@
   is marked resolved.
 - **0.1** — Initial draft. Enumerated `issuer.kind` as the four
   FC-0006 defaults; formalised the two top-level schemas and the
-  seven shared sub-schemas; pinned the machine-readable Draft
-  2020-12 JSON Schema artefacts under `spec/FC-0019/schemas/`.
+  seven shared sub-schemas.
 
 ## Abstract
 
@@ -314,13 +315,6 @@ Unknown `kind` values are Framing-class rejections.
 The `--manifest` input to `fc issue` is a single JSON object with the
 following shape. Field types are defined in § Shared sub-schemas.
 
-A machine-readable JSON Schema (Draft 2020-12) mirror of this section
-lives at `spec/FC-0019/schemas/fc-issue-manifest.schema.json`, sharing
-its sub-schemas with the delegation schema through
-`spec/FC-0019/schemas/definitions.schema.json`. The schema files are
-normative in the sense that they MUST match FC-0019 prose; if they
-diverge, this document wins and the schemas are updated.
-
 ```text
 root-manifest := {
   "issuer":                 <issuer>,
@@ -403,13 +397,6 @@ Example (matches the FC-0012 § `fc issue` documentation example):
 
 The `--manifest` input to `fc delegate` is a single JSON object with
 the following shape.
-
-A machine-readable JSON Schema (Draft 2020-12) mirror of this section
-lives at `spec/FC-0019/schemas/fc-delegate-manifest.schema.json` and
-references the same shared sub-schemas as the root schema through
-`spec/FC-0019/schemas/definitions.schema.json`. The schema files are
-normative in the sense that they MUST match FC-0019 prose; if they
-diverge, this document wins and the schemas are updated.
 
 ```text
 delegate-manifest := {
@@ -618,17 +605,13 @@ runtime CLI surface.
 
 ## Open questions
 
-- **Machine-readable schema artefact.** Resolved. Draft 2020-12 JSON
-  Schema mirrors of the root and delegation schemas ship under
-  `spec/FC-0019/schemas/` (see § References). The prose here remains
-  the authoritative source; the schema files must match it and are
-  updated if they diverge. The companion CDDL artefact for the CBOR
-  wire side is also resolved: `spec/FC-0002/schemas/fortunecookie-
-  wire.cddl` formalises the FC-0002/FC-0003/FC-0006/FC-0009/FC-0014
-  wire types (see [FC-0002 §Machine-readable wire schema](./FC-0002-artifact-format.md#machine-readable-wire-schema)).
-  Third-party tools that produce or validate `.fc` envelopes without
-  reading Rust source can now pin to that file rather than mirroring
-  the RFC prose by hand.
+- **Machine-readable schema artefact.** Deferred. Earlier revisions
+  shipped Draft 2020-12 JSON Schema mirrors of the root and delegation
+  schemas; those companion files were retired to keep the RFC as the
+  single source of truth. Third-party tooling that wants machine
+  validation may derive a schema from this document or from the
+  reference `fc-cli` parser, but no companion schema is maintained
+  alongside FC-0019.
 - **Signer-key envelope.** Some operators would prefer a single
   self-contained JSON blob that carries both the manifest and a
   reference to the signing key (e.g. a KMS URI). Deferred: it would
@@ -658,26 +641,21 @@ runtime CLI surface.
   no resolver owns surfaces as
   `RegistryError::UnknownScheme` (Framing) per FC-0021 §
   Conformance.
-- **Operator-facing TOML schema — sibling artefact.** *Informational.*
-  The wave-26 companion artefact
-  [`spec/FC-0012/schemas/trust-config.schema.json`](./FC-0012/schemas/trust-config.schema.json)
-  formalises the `fc verify --trust-config <path>` TOML surface —
-  the operator-side counterpart of the JSON manifest surface
-  FC-0019 formalises here. Both surfaces use the **same** open
-  scheme pattern `^[a-z][a-z0-9+.-]*(?::[a-z0-9+.-]*)?$` on their
-  principal-kind fields: FC-0019 pins it on `issuer.kind`, and
-  `trust-config.schema.json` pins the same pattern under
-  `#/$defs/scheme` and applies it to `[[signer]].principal.type`,
+- **Operator-facing TOML surface — sibling artefact.** *Informational.*
+  FC-0012 § `fc verify --trust-config` documents the operator-side
+  counterpart of the JSON manifest surface FC-0019 formalises here.
+  Both surfaces use the **same** open scheme pattern
+  `^[a-z][a-z0-9+.-]*(?::[a-z0-9+.-]*)?$` on their principal-kind
+  fields: FC-0019 pins it on `issuer.kind`, and FC-0012 pins the
+  same pattern on `[[signer]].principal.type`,
   `[[trusted_signer]].type`, `[[principal_resolver]].scheme`, and
-  the resolver-backed `key_ref.type`. The operator TOML surface
-  complements the JSON manifest surface FC-0019 formalises; both
-  use the same open-scheme pattern, so a third-party validator
+  the resolver-backed `key_ref.type`. A third-party validator
   (Terraform provider, IDE extension, CI linter) that wants to
   cover both surfaces can share one scheme-shape regex across
-  them. FC-0019 does not depend on the TOML file at wire level —
-  the shared regex is the only coupling — but a producer that
-  ships tooling for both surfaces SHOULD track FC-0012's schema
-  change log alongside this one.
+  them. FC-0019 does not depend on the TOML surface at wire level
+  — the shared regex is the only coupling — but a producer that
+  ships tooling for both surfaces SHOULD track FC-0012's change
+  log alongside this one.
 
 ## References
 
@@ -697,16 +675,3 @@ runtime CLI surface.
 - Reference implementation: `runtime/crates/fc-cli/src/issue.rs`,
   `runtime/crates/fc-cli/src/delegate.rs`, and
   `runtime/crates/fc-cli/src/json_constraints.rs`.
-- Machine-readable schema artefacts: `spec/FC-0019/schemas/` —
-  `fc-issue-manifest.schema.json`, `fc-delegate-manifest.schema.json`,
-  and the shared `definitions.schema.json`, together with a `README.md`
-  describing how to consume them (ajv, jsonschema, cue, Rust
-  `jsonschema` crate). The schemas are normative in the sense that
-  they must match this document; if they diverge, this document wins.
-- Sibling operator-facing schema: `spec/FC-0012/schemas/`
-  `trust-config.schema.json` mirrors the `fc verify --trust-config`
-  TOML surface (see § Open questions § Operator-facing TOML schema
-  above). It uses the same RFC 3986 scheme-shape pattern on its
-  principal-kind fields; FC-0019 does not depend on that file at
-  wire level but third-party tooling that covers both surfaces
-  MAY share the pattern.

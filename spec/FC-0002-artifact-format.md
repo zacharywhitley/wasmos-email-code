@@ -1,26 +1,26 @@
 # FC-0002 — Artifact Format (`.fc`)
 
 - **Status:** Draft
-- **Version:** 0.2
+- **Version:** 0.3
 - **Depends on:** FC-0001
 - **Enables:** FC-0003, FC-0006, FC-0008
 
 ## Change Log
 
-- **0.2** — Open the CDDL `principal-kind` rule at
-  `spec/FC-0002/schemas/fortunecookie-wire.cddl` from the closed
+- **0.3** — Removed the CDDL machine-readable companion — the CBOR
+  envelope layout is documented in prose only; alternative
+  implementations may pick different wire encodings if they preserve
+  FC-0003 semantics and FC-0014 type mapping.
+- **0.2** — Opened the wire `principal-kind` from the closed
   four-alternative choice (`did:web` / `did:key` / `spiffe` /
   `opaque`) to `tstr`, matching the wave-20 `fc-manifest`
   open-scheme wire form per FC-0021 § Extension model. No
   envelope-layer contract change: the four default spellings
   remain normative in FC-0006 § Wire spelling of DID method case
-  names, and the wave-18 CDDL smoke test's `did:web` fixture is
-  still a valid `tstr`.
+  names.
 - **0.1** — Initial draft. Defined the FC-0002 five-byte header,
   the COSE_Sign_Tagged envelope layout, the component bag, and
-  the canonical CBOR rules that bind them; shipped the
-  machine-readable CDDL companion under
-  `spec/FC-0002/schemas/fortunecookie-wire.cddl`.
+  the canonical CBOR rules that bind them.
 
 ## Abstract
 
@@ -225,27 +225,6 @@ Rejection at steps 1–5 is deterministic — an artifact either has the right
 frame or it does not. This is intentional: framing errors are not policy
 errors and MUST NOT enter the authorization decision path.
 
-## Machine-readable wire schema
-
-A CDDL (Concise Data Definition Language, RFC 8610) artefact formalising
-the canonical CBOR wire types defined by this RFC and its dependencies
-(FC-0003 manifest, FC-0006 signatures, FC-0009 delegation-constraints,
-FC-0014 WIT-to-CBOR mapping) ships under
-[`spec/FC-0002/schemas/`](./FC-0002/schemas/):
-
-- `fortunecookie-wire.cddl` — root CDDL file defining every top-level
-  wire type (`envelope-body`, `signed-manifest`, `component-bag`,
-  `manifest`, `principal`, `component-decl`, `delegation-record`,
-  `metadata-value`, `constraint`, …). Each rule carries a comment
-  referencing the FC section that governs it.
-- `README.md` — how to validate the CDDL and consume it for envelope
-  validation (using `cddl` Rust/Ruby, Python `cbor2 + zcbor`, and so
-  on), plus a smoke fixture and layout notes.
-
-The prose in FC-0002 / FC-0003 / FC-0006 / FC-0009 / FC-0014 is
-authoritative; the CDDL is a machine-readable mirror. If they diverge,
-the prose wins and the schema file is updated to match.
-
 ## Media type and file extension
 
 - **File extension:** `.fc`
@@ -295,11 +274,5 @@ be used by version `0x01` producers:
 
 - RFC 8949 — Concise Binary Object Representation (CBOR).
 - RFC 9052 — CBOR Object Signing and Encryption (COSE).
-- RFC 8610 — Concise Data Definition Language (CDDL).
 - WebAssembly Component Model binary format —
   <https://github.com/WebAssembly/component-model>.
-- [`spec/FC-0002/schemas/fortunecookie-wire.cddl`](./FC-0002/schemas/fortunecookie-wire.cddl)
-  — machine-readable CDDL companion to this RFC and its dependencies
-  (FC-0003, FC-0006, FC-0009, FC-0014). See
-  [`spec/FC-0002/schemas/README.md`](./FC-0002/schemas/README.md) for
-  how to validate and consume it.

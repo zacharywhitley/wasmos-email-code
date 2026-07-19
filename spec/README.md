@@ -10,7 +10,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | RFC     | Title                                                                                | Status  |
 | ------- | ------------------------------------------------------------------------------------ | ------- |
 | FC-0001 | [Architecture Overview](./FC-0001-architecture.md)                                   | Draft   |
-| FC-0002 | [Artifact Format (`.fc`)](./FC-0002-artifact-format.md) — machine-readable CDDL companion at [`FC-0002/schemas/`](./FC-0002/schemas/) — v0.2 | Draft   |
+| FC-0002 | [Artifact Format (`.fc`)](./FC-0002-artifact-format.md) — v0.3          | Draft   |
 | FC-0003 | [Manifest Schema](./FC-0003-manifest-schema.md)                                      | Draft   |
 | FC-0004 | [Standard WIT Interfaces](./FC-0004-standard-wit-interfaces.md)                      | Draft   |
 | FC-0005 | [Execution Model](./FC-0005-execution-model.md)                                      | Draft   |
@@ -20,14 +20,14 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0009 | [Capability Grant Model](./FC-0009-capability-grant-model.md)                        | Draft   |
 | FC-0010 | [Runtime Capability Broker](./FC-0010-runtime-capability-broker.md)                  | Draft   |
 | FC-0011 | [Standard Capability Vocabulary](./FC-0011-standard-capability-vocabulary.md)        | Draft   |
-| FC-0012 | [Reference Runtime](./FC-0012-reference-runtime.md) — reflection + audit CLI         | Draft   |
+| FC-0012 | [Reference Runtime](./FC-0012-reference-runtime.md) — reflection + audit CLI — v0.2  | Draft   |
 | FC-0013 | [Revocation Transport](./FC-0013-revocation-transport.md)                            | Draft   |
 | FC-0014 | [WIT → Canonical CBOR Mapping](./FC-0014-wit-to-canonical-cbor-mapping.md)            | Draft   |
 | FC-0015 | [Broker Registry](./FC-0015-broker-registry.md)                                      | Pending |
 | FC-0016 | [Broker Registry Reflection](./FC-0016-broker-registry-reflection.md)                | Pending |
 | FC-0017 | [CLI Audit Subcommands](./FC-0017-cli-audit.md)                                      | Pending |
 | FC-0018 | [Phase 6 Role Exports](./FC-0018-phase-6-role-exports.md)                            | Pending |
-| FC-0019 | [CLI JSON Schemas for `fc issue` and `fc delegate`](./FC-0019-cli-json-schemas.md) — v0.2 | Pending |
+| FC-0019 | [CLI JSON Schemas for `fc issue` and `fc delegate`](./FC-0019-cli-json-schemas.md) — v0.3 | Pending |
 | FC-0020 | [CLI Stream Ergonomics for `fc issue` and `fc delegate`](./FC-0020-cli-stream-ergonomics.md) | Pending |
 | FC-0021 | [Principal Scheme Registry](./FC-0021-principal-scheme-registry.md) — v0.4           | Pending |
 | FC-0022 | [PKCS#11 Trust Anchors and Chain of Trust](./FC-0022-pkcs11-trust-anchors-and-chain-of-trust.md) — v0.3 | Pending |
