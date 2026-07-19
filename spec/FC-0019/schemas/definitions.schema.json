@@ -6,18 +6,18 @@
   "$defs": {
     "issuer": {
       "type": "object",
-      "description": "Signer identity stamped onto the manifest's issuer field. Mirrors FC-0006 Principal.",
+      "description": "Signer identity stamped onto the manifest's issuer field. Mirrors FC-0006 Principal. As of FC-0019 v0.2 the `kind` field accepts any scheme string that matches the RFC 3986 scheme-shape pattern below (FC-0021 § Extension model), not only the four FC-0006 default spellings. The four FC-0006 defaults (`did-web`, `did-key`, `spiffe`, `opaque`) continue to load unchanged; third-party schemes registered against a `PrincipalResolverRegistry` (for example `corp:employee-id` or `pkcs11`) now validate on the JSON path too.",
       "additionalProperties": false,
       "required": ["kind", "value"],
       "properties": {
         "kind": {
           "type": "string",
-          "enum": ["did-web", "did-key", "spiffe", "opaque"],
-          "description": "One of the four FC-0006 registered principal kinds."
+          "pattern": "^[a-z][a-z0-9+.-]*(?::[a-z0-9+.-]*)?$",
+          "description": "Scheme string identifying the principal kind. The four FC-0006 defaults are `did-web`, `did-key`, `spiffe`, `opaque`; third-party schemes registered against a `PrincipalResolverRegistry` per FC-0021 § Extension model (for example `corp:employee-id` or `pkcs11`) MAY carry a single colon separating the scheme family and sub-scheme. The pattern rejects uppercase letters, whitespace, and other unstructured input while admitting DID-method-family spellings (`did:web`), single-word tags (`spiffe`, `opaque`), and dotted / hyphenated third-party schemes."
         },
         "value": {
           "type": "string",
-          "description": "Opaque textual identity: a DNS name for did-web, a multibase-encoded public key for did-key, a SPIFFE ID for spiffe, or an arbitrary string for opaque."
+          "description": "Opaque textual identity: a DNS name for did-web, a multibase-encoded public key for did-key, a SPIFFE ID for spiffe, an arbitrary string for opaque, or the scheme-specific identifier expected by the resolver registered for `kind` per FC-0021."
         }
       }
     },

@@ -22,7 +22,7 @@
 //! [[principal_resolver]]
 //! scheme = "did:web"
 //! type = "did-web"
-//! transport = { type = "reqwest", user_agent = "fc/0.1", timeout_ms = 5000 }
+//! transport = { type = "blocking-https", user_agent = "fc/0.1", timeout_ms = 5000 }
 //!
 //! [[principal_resolver]]
 //! scheme = "did:key"
@@ -38,8 +38,9 @@
 //! [`TrustConfigResolverError::UnknownKind`] — the diagnostic lists the
 //! supported set so operator-facing tooling stays discoverable.
 
-use std::io::Write;
+use std::io::{Read as _, Write};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -114,12 +115,17 @@ enum RawTransport {
     Stub {
         canned_json: String,
     },
-    /// Real HTTPS via a blocking client. Only the config surface is
-    /// parsed in this wave; the actual HTTPS call surfaces
-    /// [`ReqwestTransportError`] at runtime because the CLI has no
-    /// blocking HTTP client wired in yet — see the deferred_or_followons
-    /// note in the wave-23 task brief.
-    Reqwest {
+    /// Real HTTPS via a blocking client. Backed by [`ureq`] under the
+    /// hood (see [`build_blocking_https_transport`]); the TOML `type`
+    /// keyword is deliberately library-agnostic so a future switch of
+    /// the backend does not force operators to re-edit their trust-
+    /// config files.
+    ///
+    /// The [`RawTransport::Reqwest`] variant that shipped in wave 24
+    /// was renamed here to `BlockingHttps` before any operator had a
+    /// chance to depend on the older spelling — no backward-compat
+    /// alias is kept.
+    BlockingHttps {
         user_agent: String,
         timeout_ms: u64,
     },
@@ -199,15 +205,16 @@ pub enum TrustConfigResolverError {
     },
 }
 
-/// Placeholder error returned by the `reqwest` transport in this wave —
-/// the CLI does not yet ship a bundled blocking HTTP client.
+/// Response-body cap applied to the blocking-HTTPS `did:web` transport.
 ///
-/// The transport shape is parsed and the closure is registered, so a
-/// deployment that does not actually resolve any `did:web` principal
-/// through the reqwest arm can wire the config today. Actual HTTPS
-/// resolution lands in a follow-on wave.
-const REQWEST_NOT_WIRED_MSG: &str =
-    "did:web reqwest transport is not yet wired in fc-cli; call site should not resolve";
+/// The wave-22 [`DidWebResolver`] convention is a small JSON DID
+/// document; a compliant `/.well-known/did.json` fits comfortably in
+/// a handful of kilobytes. Capping at 1 MiB keeps a hostile or
+/// misconfigured server from streaming an unbounded body at the
+/// verifier without truncating any realistic DID document. Callers who
+/// need a different cap should wrap the transport with their own
+/// bounded reader; this one is scoped to the CLI's default.
+pub const DID_WEB_MAX_BODY_BYTES: usize = 1024 * 1024;
 
 /// Parse the resolver half of the trust-config text and build a registry.
 ///
@@ -469,26 +476,106 @@ fn build_did_web_transport(
             let bytes = canned_json.into_bytes();
             Ok(Arc::new(move |_url: &str| Ok(bytes.clone())))
         }
-        RawTransport::Reqwest {
+        RawTransport::BlockingHttps {
             user_agent,
             timeout_ms,
-        } => {
-            // Wave 23 parses the shape but does not yet ship a bundled
-            // blocking HTTP client — the transport closure captures the
-            // operator-supplied `user_agent` and `timeout_ms` so a
-            // follow-on wave that lands the real HTTPS client can plug
-            // them in without re-editing the parse surface, and returns
-            // an error at resolve time until then. See
-            // deferred_or_followons on the wave-23 task brief.
-            let captured_ua = user_agent;
-            let captured_timeout = timeout_ms;
-            Ok(Arc::new(move |_url: &str| {
-                Err(format!(
-                    "{REQWEST_NOT_WIRED_MSG} (config: user_agent={captured_ua:?}, timeout_ms={captured_timeout})"
-                ))
-            }))
-        }
+        } => Ok(build_blocking_https_transport(user_agent, timeout_ms)),
     }
+}
+
+/// Build the blocking-HTTPS transport used by `did-web` resolvers with
+/// `transport = { type = "blocking-https", ... }`.
+///
+/// Exposed as `pub` so integration tests can invoke the transport
+/// closure directly against a local `TcpListener`-backed stub without
+/// having to reach into a registered resolver. Production callers pick
+/// the transport up through [`build_registry_from_str`]; they should
+/// not construct one by hand.
+///
+/// The returned closure:
+///
+/// * Uses a ureq [`ureq::Agent`] configured with `user_agent` and a
+///   whole-call `timeout` of `timeout_ms` ms.
+/// * Issues a GET against the URL the closure receives (built by
+///   [`fc_principal_resolver::DidWebResolver`] as
+///   `https://<value>/.well-known/did.json`).
+/// * On a 2xx response, reads up to [`DID_WEB_MAX_BODY_BYTES`] bytes;
+///   larger bodies surface `Err` with `"body exceeded"` in the
+///   diagnostic (still classified as a transport error by
+///   [`DidWebResolver`], which projects onto
+///   [`fc_principal_resolver::ResolveError::NetworkError`]).
+/// * On a 4xx/5xx response, returns `Err(format!("{code} {reason}: …"))`.
+///   The `DidWebResolver` convention translates a leading `"404"` into
+///   [`fc_principal_resolver::ResolveError::NotFound`]; every other
+///   code lands on [`fc_principal_resolver::ResolveError::NetworkError`].
+/// * On a timeout, returns `Err("timed out: …")`. On a connect/DNS
+///   failure, returns `Err("connect failed: …")`. Both project onto
+///   [`fc_principal_resolver::ResolveError::NetworkError`].
+pub fn build_blocking_https_transport(
+    user_agent: String,
+    timeout_ms: u64,
+) -> HttpTransport {
+    // Build the agent once at closure-construction time and reuse it
+    // for every request the closure services. `ureq::Agent` is `Clone`
+    // and internally pooled, matching the pattern
+    // `fc-revocation`'s poller uses.
+    let agent = ureq::AgentBuilder::new()
+        .user_agent(&user_agent)
+        .timeout(Duration::from_millis(timeout_ms))
+        .build();
+
+    Arc::new(move |url: &str| -> Result<Vec<u8>, String> {
+        let response = match agent.get(url).call() {
+            Ok(resp) => resp,
+            Err(ureq::Error::Status(code, resp)) => {
+                // Prefix with the numeric status so the
+                // `DidWebResolver` convention (`starts_with("404")` maps
+                // to NotFound) works verbatim.
+                let reason = resp.status_text().to_string();
+                return Err(format!("{code} {reason}: HTTP status {code}"));
+            }
+            Err(ureq::Error::Transport(t)) => {
+                let kind = t.kind();
+                let msg = t.to_string();
+                let lower = msg.to_lowercase();
+                // Timeout paths surface either as
+                // `std::io::ErrorKind::TimedOut` (Linux) or as ureq's
+                // normalised "timed out reading response" (macOS
+                // WouldBlock →  TimedOut). Both stringify with
+                // "timed out" so the substring check is portable.
+                let phrase = if lower.contains("timed out")
+                    || lower.contains("timeout")
+                {
+                    "timed out"
+                } else if matches!(
+                    kind,
+                    ureq::ErrorKind::ConnectionFailed | ureq::ErrorKind::Dns,
+                ) {
+                    "connect failed"
+                } else {
+                    "transport error"
+                };
+                return Err(format!("{phrase}: {msg}"));
+            }
+        };
+
+        // Read one byte past the cap so `> cap` distinguishes an
+        // exactly-cap-sized body from a truncated overflow.
+        let mut buf: Vec<u8> = Vec::new();
+        let cap = DID_WEB_MAX_BODY_BYTES as u64 + 1;
+        response
+            .into_reader()
+            .take(cap)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("read body: {e}"))?;
+        if buf.len() > DID_WEB_MAX_BODY_BYTES {
+            return Err(format!(
+                "body exceeded {DID_WEB_MAX_BODY_BYTES}-byte cap ({} bytes read before truncation)",
+                buf.len(),
+            ));
+        }
+        Ok(buf)
+    })
 }
 
 /// Load a PEM file and decode every certificate block to DER bytes.
@@ -629,7 +716,28 @@ mod tests {
     }
 
     #[test]
-    fn did_web_with_reqwest_transport_parses() {
+    fn did_web_with_blocking_https_transport_parses() {
+        let toml = r#"
+            [[principal_resolver]]
+            scheme = "did:web"
+            type = "did-web"
+            transport = { type = "blocking-https", user_agent = "fc/0.1", timeout_ms = 5000 }
+        "#;
+        let mut warnings = Vec::new();
+        let registry = build_registry_from_str(toml, &mut warnings)
+            .expect("parse")
+            .expect("registry present");
+        assert!(registry.get("did:web").is_some());
+    }
+
+    #[test]
+    fn did_web_with_reqwest_transport_no_longer_parses() {
+        // The wave-24 `type = "reqwest"` spelling is no longer accepted.
+        // Wave 24 landed too close to this wave for real operator
+        // adoption, so the alias was omitted for cleanliness. This test
+        // pins the removal: an operator who copied the wave-24 shape sees
+        // a config-error diagnostic naming the bad `type` value rather
+        // than a mysterious runtime failure.
         let toml = r#"
             [[principal_resolver]]
             scheme = "did:web"
@@ -637,10 +745,10 @@ mod tests {
             transport = { type = "reqwest", user_agent = "fc/0.1", timeout_ms = 5000 }
         "#;
         let mut warnings = Vec::new();
-        let registry = build_registry_from_str(toml, &mut warnings)
-            .expect("parse")
-            .expect("registry present");
-        assert!(registry.get("did:web").is_some());
+        match build_registry_from_str(toml, &mut warnings) {
+            Err(TrustConfigResolverError::Toml(_)) => {}
+            other => panic!("expected Toml error for removed `reqwest` alias, got {other:?}"),
+        }
     }
 
     #[test]

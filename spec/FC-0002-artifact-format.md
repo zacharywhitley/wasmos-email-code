@@ -1,9 +1,26 @@
 # FC-0002 — Artifact Format (`.fc`)
 
 - **Status:** Draft
-- **Version:** 0.1
+- **Version:** 0.2
 - **Depends on:** FC-0001
 - **Enables:** FC-0003, FC-0006, FC-0008
+
+## Change Log
+
+- **0.2** — Open the CDDL `principal-kind` rule at
+  `spec/FC-0002/schemas/fortunecookie-wire.cddl` from the closed
+  four-alternative choice (`did:web` / `did:key` / `spiffe` /
+  `opaque`) to `tstr`, matching the wave-20 `fc-manifest`
+  open-scheme wire form per FC-0021 § Extension model. No
+  envelope-layer contract change: the four default spellings
+  remain normative in FC-0006 § Wire spelling of DID method case
+  names, and the wave-18 CDDL smoke test's `did:web` fixture is
+  still a valid `tstr`.
+- **0.1** — Initial draft. Defined the FC-0002 five-byte header,
+  the COSE_Sign_Tagged envelope layout, the component bag, and
+  the canonical CBOR rules that bind them; shipped the
+  machine-readable CDDL companion under
+  `spec/FC-0002/schemas/fortunecookie-wire.cddl`.
 
 ## Abstract
 

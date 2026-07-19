@@ -47,6 +47,14 @@ pem = "3"
 # parsing; pulling the crate in here mirrors that pattern rather than
 # reaching through fc-trust-store's private surface.
 toml = "0.8"
+# `ureq` powers the `did:web` transport when a `[[principal_resolver]]`
+# block declares `transport = { type = "blocking-https", ... }`. The
+# pin here (`version = "2"`, default features off, `tls` on) mirrors
+# fc-revocation's revocation-set poller so both blocking HTTP paths in
+# the workspace share one lockfile entry and one rustls dep. Picking
+# ureq (rather than reqwest) keeps the CLI free of the tokio + hyper +
+# rustls-native-certs surface reqwest drags in.
+ureq = { version = "2", default-features = false, features = ["tls"] }
 # `fc delegate --dry-run` previews the FC-0009 §Narrowing intersection of
 # the parent envelope's `delegation_constraints[]` with the child JSON's
 # proposed additions. The predicate table (`constraint_narrows`) and the

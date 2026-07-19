@@ -7,6 +7,7 @@
 
 ## Change Log
 
+- **0.3** (wave-24 completion cite) — Mark wave 24 (CLI `--trust-config` schema end-to-end, start-up seam threading `PrincipalResolverRegistry` through `fc-runtime-wasmtime`, `get-evidence` population of the five `cert-chain-*` entries) complete in § Migration plan with commit `45d1b2a`. No prose or contract change beyond the completion marker.
 - **0.3** — Reconcile with implementation landings. Mark wave 23
   (`fc-principal-resolver-pkcs11` crate, chain-metadata vocabulary on
   `ResolveMetadata`, `fc-trust-store` inline-key deprecation with
@@ -637,7 +638,7 @@ loader continues to accept them for the duration of the deprecation
 window. Mixing `key` and `key_ref` on the same entry is a load-time
 error.
 
-### Wave 24 — CLI trust-config schema, start-up seam, `get-evidence` population *(in progress)*
+### Wave 24 — CLI trust-config schema, start-up seam, `get-evidence` population *(complete, commit `45d1b2a`)*
 
 Wave 24 finishes the operator-facing story that wave 23 stopped
 short of:
@@ -756,15 +757,16 @@ contract minimal, matching FC-0015's precedent.
 
 ## Open questions
 
-- **JSON schema surface.** Should `fc-cli`'s `issue` / `delegate`
-  JSON schema (FC-0019) accept arbitrary scheme strings or continue
-  to enumerate the four defaults? Accepting arbitrary strings
-  restores third-party extensibility to the JSON path; keeping the
-  enumeration keeps JSON validation stricter. Wave 24's TOML
-  `--trust-config` path accepts arbitrary scheme strings; the FC-0019
-  JSON path still enumerates the four defaults. Deferred to a
-  follow-on `fc-cli` schema revision once the wave-24 TOML ergonomics
-  land and inform the JSON shape.
+- **JSON schema surface.** *Resolved:* FC-0019 v0.2 replaces the
+  four-enum `issuer.kind` field with an RFC-3986-shaped pattern
+  (`^[a-z][a-z0-9+.-]*(?::[a-z0-9+.-]*)?$`) so the JSON path accepts
+  the same set of scheme strings the wave-24 TOML `--trust-config`
+  surface does. The four FC-0006 defaults still validate verbatim;
+  third-party schemes (`did:web`, `corp:employee-id`, `pkcs11`) now
+  validate on the JSON side too. The runtime's
+  `PrincipalResolverRegistry` remains the fail-closed authority on
+  which schemes are actually admitted — an unknown scheme surfaces
+  as `RegistryError::UnknownScheme` (Framing) per § Conformance.
 - **Reserved scheme prefixes.** Should FortuneCookie reserve a
   prefix (`fc.:` or `fortunecookie:`) for future first-party
   extensions, so a third-party scheme registration does not

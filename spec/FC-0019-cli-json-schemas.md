@@ -1,9 +1,26 @@
 # FC-0019 — CLI JSON Schemas for `fc issue` and `fc delegate`
 
 - **Status:** Draft
-- **Version:** 0.1
-- **Depends on:** FC-0002, FC-0006, FC-0007, FC-0009, FC-0011, FC-0012
+- **Version:** 0.2
+- **Depends on:** FC-0002, FC-0006, FC-0007, FC-0009, FC-0011, FC-0012, FC-0021
 - **Enables:** —
+
+## Change Log
+
+- **0.2** — Open the `issuer.kind` field to arbitrary scheme
+  strings matching the RFC 3986 scheme-shape pattern
+  `^[a-z][a-z0-9+.-]*(?::[a-z0-9+.-]*)?$`, matching the wave-24
+  `fc-trust-store` TOML surface and FC-0021 § Extension model.
+  The four FC-0006 default spellings (`did-web`, `did-key`,
+  `spiffe`, `opaque`) continue to validate; third-party schemes
+  (`did:web`, `corp:employee-id`, `pkcs11`, …) now validate on
+  the JSON path too. Cross-reference to FC-0021 added under
+  § Depends on; the § Open questions § JSON schema surface entry
+  is marked resolved.
+- **0.1** — Initial draft. Enumerated `issuer.kind` as the four
+  FC-0006 defaults; formalised the two top-level schemas and the
+  seven shared sub-schemas; pinned the machine-readable Draft
+  2020-12 JSON Schema artefacts under `spec/FC-0019/schemas/`.
 
 ## Abstract
 
@@ -71,21 +88,47 @@ the two schemas can reference them by name.
 ### `issuer`
 
 The signer identity stamped onto the manifest's `issuer` field.
-Mirrors the FC-0006 `Principal` variant selection.
+Mirrors the FC-0006 `Principal` selector. As of FC-0019 v0.2, the
+`kind` field carries **any scheme string** admitted by the RFC 3986
+scheme-shape pattern below, matching the wave-24 `fc-trust-store`
+TOML surface pinned by FC-0021 § Extension model. Third-party
+schemes registered against a `PrincipalResolverRegistry` (for
+example `corp:employee-id`, `pkcs11`) validate here without an
+FC-0019 amendment; the four FC-0006 default spellings (`did-web`,
+`did-key`, `spiffe`, `opaque`) continue to load verbatim.
 
 ```text
 issuer := {
-  "kind":  "did-web" | "did-key" | "spiffe" | "opaque",
+  "kind":  <scheme-string>,
   "value": <string>
 }
 ```
 
-- `kind` is one of the four FC-0006 registered principal kinds.
+where `<scheme-string>` matches the JSON Schema pattern
+
+```text
+^[a-z][a-z0-9+.-]*(?::[a-z0-9+.-]*)?$
+```
+
+- `kind` is a scheme string. The four FC-0006 defaults are
+  `did-web`, `did-key`, `spiffe`, `opaque`; third-party schemes MAY
+  use a single colon to separate scheme family from sub-scheme
+  (`did:web`, `corp:employee-id`) or omit the colon for
+  single-word tags. The pattern rejects uppercase letters,
+  whitespace, and other unstructured input while admitting the
+  DID-method family, single-word tags, and dotted / hyphenated
+  third-party schemes exercised by FC-0021 § Concrete examples.
 - `value` is the principal's opaque textual identity: a DNS name for
   `did-web`, a multibase-encoded public key for `did-key`, a SPIFFE
-  ID for `spiffe`, or an arbitrary string for `opaque`.
-- Unknown `kind` values are Framing-class rejections (FC-0012 § CLI
-  exit-code table, code `64`).
+  ID for `spiffe`, an arbitrary string for `opaque`, or the
+  scheme-specific identifier the registered resolver expects for
+  any other `kind`.
+- A `kind` that fails the pattern above is a Framing-class rejection
+  (FC-0012 § CLI exit-code table, code `64`). The JSON Schema pins
+  the shape check; the CLI additionally rejects a `kind` whose
+  scheme is not registered in the runtime's
+  `PrincipalResolverRegistry` per FC-0021 § Conformance
+  (`RegistryError::UnknownScheme` surfaces as Framing).
 
 ### `attribute-value`
 
@@ -589,6 +632,23 @@ runtime CLI surface.
   FC-0020 does not change the JSON wire shape defined here; it pins
   the source-side conventions so a third-party producer can rely on
   them not drifting silently.
+- **JSON schema surface — arbitrary scheme strings on
+  `issuer.kind`.** *Resolved in v0.2.* The wave-24 `fc-trust-store`
+  TOML surface accepts arbitrary scheme strings for the
+  `principal.type` field per FC-0021 § Extension model; keeping the
+  JSON path enumerated at the four FC-0006 defaults would have made
+  a third-party scheme registerable through TOML but not JSON. v0.2
+  replaces the four-enum `issuer.kind` with an RFC-3986-shaped
+  pattern (`^[a-z][a-z0-9+.-]*(?::[a-z0-9+.-]*)?$`) that admits the
+  four defaults verbatim, the DID-method-family colon spellings
+  (`did:web`, `did:key`), and third-party schemes
+  (`corp:employee-id`, `pkcs11`) while rejecting whitespace,
+  uppercase letters, and other unstructured input. The scheme is
+  still validated against the runtime's
+  `PrincipalResolverRegistry` at CLI entry — a `kind` whose scheme
+  no resolver owns surfaces as
+  `RegistryError::UnknownScheme` (Framing) per FC-0021 §
+  Conformance.
 
 ## References
 

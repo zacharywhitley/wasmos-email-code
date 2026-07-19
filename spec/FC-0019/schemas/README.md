@@ -107,7 +107,7 @@ Sub-schemas live in `definitions.schema.json#/$defs/…`:
 
 | Name                    | Purpose                                                        |
 | ----------------------- | -------------------------------------------------------------- |
-| `issuer`                | Signer identity (FC-0006 principal).                           |
+| `issuer`                | Signer identity (FC-0006 principal); `kind` accepts any scheme string admitted by the FC-0019 v0.2 scheme-shape pattern (see § Scheme-shape pattern on `issuer.kind` below). |
 | `attribute-value`       | Typed value on an attributes[] entry.                          |
 | `attribute`             | One (key, value) attribute entry.                              |
 | `interface-id`          | Canonical `namespace:package/interface@version` string.        |
@@ -120,6 +120,29 @@ Sub-schemas live in `definitions.schema.json#/$defs/…`:
 
 Every typed sub-schema uses `additionalProperties: false` so unknown
 fields fail closed, matching FC-0019 § Forward compatibility.
+
+## Scheme-shape pattern on `issuer.kind`
+
+FC-0019 v0.2 (matched here) opens `issuer.kind` to arbitrary scheme
+strings admitted by
+
+```text
+^[a-z][a-z0-9+.-]*(?::[a-z0-9+.-]*)?$
+```
+
+This pattern mirrors the wave-24 `fc-trust-store` TOML surface pinned
+by FC-0021 § Extension model. The four FC-0006 default kebab
+spellings (`did-web`, `did-key`, `spiffe`, `opaque`) continue to
+validate verbatim, so trust-configs authored against the FC-0019 v0.1
+enum load unchanged. Third-party schemes registered against the
+runtime's `PrincipalResolverRegistry` — for example
+`corp:employee-id` from FC-0021 § Concrete examples § Registering
+a custom scheme, or `pkcs11` from FC-0022 — validate on the JSON
+path as well as the TOML path.
+
+The JSON Schema pins the shape only; the CLI additionally rejects a
+`kind` whose scheme no resolver in the registry owns per FC-0021
+§ Conformance (`RegistryError::UnknownScheme`, Framing).
 
 ## CI smoke test
 

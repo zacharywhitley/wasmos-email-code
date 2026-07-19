@@ -71,13 +71,17 @@ The smoke test currently takes the lighter "ciborium structural
 check" path described in the wave-17 task brief; upgrading to a full
 `cddl`-crate validation pass is a follow-on item. The prior
 open reconciliation between the CDDL and the on-wire producer over
-the principal case spelling (`did-web` vs `did:web`) is now closed:
-the wire form emitted by `fc-manifest` uses the W3C DID Method
-colon convention (`did:web`, `did:key`) and the CDDL rule
-`principal-kind` mirrors it exactly. FC-0006 §Signer identification
-is the normative source for the four principal spellings, and
-FC-0014 §Variant carries the documented deviation from the
-"WIT case names verbatim" mapping rule. If you edit the CDDL
+the principal case spelling (`did-web` vs `did:web`) is closed: the
+wire form emitted by `fc-manifest` uses the W3C DID Method colon
+convention (`did:web`, `did:key`) for the four default schemes.
+FC-0006 §Signer identification is the normative source for the four
+principal spellings, and FC-0014 §Variant carries the documented
+deviation from the "WIT case names verbatim" mapping rule. The
+CDDL rule `principal-kind` itself is now `tstr` per the wave-21
+open-scheme model (FC-0021 § Extension model); the smoke test's
+`did:web` fixture is a valid `tstr` and the assertion pinning the
+concrete `"did:web"` string on the wire still trips if a producer
+regresses on the FC-0006 default spelling. If you edit the CDDL
 rules that govern the envelope, the signed manifest, the component
 bag, or a required manifest field, refresh the fixture:
 
@@ -104,9 +108,13 @@ Reading order for the file:
 4. **Manifest** — top-level record with every FC-0003 field.
 5. **Manifest primitives** — `schema-version`, `posix-time`, `nonce`,
    `cookie-id`, `component-id`.
-6. **`principal`** — variant with four cases (`did:web`, `did:key`,
-   `spiffe`, `opaque`); DID methods use the W3C colon convention on
-   the wire per FC-0006 §Signer identification and FC-0014 §Variant.
+6. **`principal`** — `{"type": tstr, "value": tstr}` map. Wave 21
+   opened `principal-kind` to arbitrary scheme strings per FC-0021
+   § Extension model; the four default schemes (`did:web`,
+   `did:key`, `spiffe`, `opaque`) remain normative in FC-0006
+   § Signer identification and § Wire spelling of DID method case
+   names, and the DID methods retain the W3C colon convention per
+   FC-0014 § Variant.
 7. **Components** — `component-decl`, `component-role`,
    `component-source`.
 8. **Execution graph** — `execution-graph`, `graph-edge`,

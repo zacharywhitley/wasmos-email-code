@@ -13,10 +13,14 @@
 //! parser-level tests here add is fine-grained coverage of the six
 //! shapes wave-23 must accept or reject.
 
-use std::io::sink;
+use std::io::{sink, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use fc_cli::trust_config_resolver::{
-    build_registry_from_str, TrustConfigResolverError,
+    build_blocking_https_transport, build_registry_from_str,
+    TrustConfigResolverError, DID_WEB_MAX_BODY_BYTES,
 };
 
 use rcgen::{
@@ -166,15 +170,17 @@ cert_fetcher = { type = "stub" }
 
 #[test]
 fn trust_config_did_web_reqwest_transport_parses() {
-    // The reqwest transport shape must PARSE and yield a registered
-    // resolver. Wave-23 does not actually exercise the HTTPS path
-    // — see deferred_or_followons on the task brief — but the config
-    // shape is committed to.
+    // Wave-24 shipped `transport = { type = "reqwest", ... }` as a
+    // parse-only shape. This wave renames the type to `blocking-https`
+    // (the impl is now ureq-backed) AND wires the closure end-to-end,
+    // so the test's asserted behaviour widens: the shape must still
+    // parse and yield a registered resolver, AND the transport closure
+    // must actually fire against a stubbed URL.
     let toml = r#"
 [[principal_resolver]]
 scheme = "did:web"
 type = "did-web"
-transport = { type = "reqwest", user_agent = "fc/0.1", timeout_ms = 5000 }
+transport = { type = "blocking-https", user_agent = "fc/0.1", timeout_ms = 5000 }
 "#;
 
     let registry = build_registry_from_str(toml, &mut sink())
@@ -182,6 +188,160 @@ transport = { type = "reqwest", user_agent = "fc/0.1", timeout_ms = 5000 }
         .expect("registry populated");
     let resolver = registry.get("did:web").expect("did:web registered");
     assert_eq!(resolver.scheme(), "did:web");
+
+    // The resolver's transport field is private — call the public
+    // helper `build_blocking_https_transport` with the same config the
+    // TOML uses and confirm the closure round-trips a canned body from
+    // a local `TcpListener`-backed stub. `build_did_web_transport`
+    // dispatches to the identical helper for the `blocking-https`
+    // arm, so verifying the helper here verifies the wired closure.
+    let server = HttpServer::spawn(ok_response(b"{\"stub\": true}"));
+    let transport = build_blocking_https_transport("fc/0.1".to_string(), 5_000);
+    let body = transport(&server.url)
+        .expect("blocking-https closure returns body bytes");
+    assert_eq!(body, b"{\"stub\": true}");
+}
+
+#[test]
+fn trust_config_did_web_blocking_https_returns_body_bytes() {
+    // Happy path: 200 + canned JSON. The closure hands the bytes back
+    // verbatim so `DidWebResolver` can parse them.
+    let server = HttpServer::spawn(ok_response(b"{\"verificationMethod\":[]}"));
+    let transport = build_blocking_https_transport("fc/0.1".to_string(), 5_000);
+    let body = transport(&server.url).expect("200 body must return bytes");
+    assert_eq!(body, b"{\"verificationMethod\":[]}");
+}
+
+#[test]
+fn trust_config_did_web_blocking_https_timeout_returns_transport_error() {
+    // Server accepts the connection, drains headers, then sleeps past
+    // the client's 200 ms timeout without writing anything. ureq
+    // normalises the socket-read timeout (either `TimedOut` on Linux
+    // or `WouldBlock` on macOS) into a Transport error whose message
+    // contains "timed out"; the closure re-formats that as
+    // "timed out: <ureq msg>".
+    let server = HttpServer::spawn_delayed(
+        ok_response(b"unused"),
+        Duration::from_secs(2),
+    );
+    let transport = build_blocking_https_transport("fc/0.1".to_string(), 200);
+    let err = transport(&server.url).expect_err("timeout must surface as Err");
+    assert!(
+        err.contains("timed out"),
+        "expected 'timed out' in transport error, got {err:?}",
+    );
+}
+
+#[test]
+fn trust_config_did_web_blocking_https_404_returns_transport_error() {
+    // 404 responses must land on an error string whose diagnostic
+    // starts with "404", so that `DidWebResolver`'s convention
+    // (`starts_with("404")` → NotFound) maps cleanly.
+    let server = HttpServer::spawn(status_response(404, "Not Found"));
+    let transport = build_blocking_https_transport("fc/0.1".to_string(), 5_000);
+    let err = transport(&server.url).expect_err("404 must surface as Err");
+    assert!(
+        err.starts_with("404"),
+        "expected leading '404' in transport error, got {err:?}",
+    );
+}
+
+#[test]
+fn trust_config_did_web_blocking_https_body_over_cap_returns_transport_error() {
+    // A response one byte larger than the cap must land on the "body
+    // exceeded" diagnostic. Serving exactly cap + 1 bytes keeps the
+    // test fast (no need to actually push a full 1 MiB body) while
+    // still exercising the >-cap comparison.
+    let over = vec![b'x'; DID_WEB_MAX_BODY_BYTES + 1];
+    let server = HttpServer::spawn(ok_response(&over));
+    let transport = build_blocking_https_transport("fc/0.1".to_string(), 5_000);
+    let err = transport(&server.url).expect_err("over-cap must surface as Err");
+    assert!(
+        err.contains("body exceeded"),
+        "expected 'body exceeded' in transport error, got {err:?}",
+    );
+}
+
+// ── Tiny in-test HTTP server ──────────────────────────────────────────
+//
+// Mirrors the wave-3 `fc-revocation` poller test pattern: bind to
+// `127.0.0.1:0`, accept one connection, drain the request, write a
+// canned response, then close. Enough to drive `ureq` through every
+// success and error path this suite cares about without pulling in a
+// real HTTP-server dep.
+
+struct HttpServer {
+    url: String,
+    _handle: JoinHandle<()>,
+}
+
+impl HttpServer {
+    fn spawn(response: Vec<u8>) -> Self {
+        Self::spawn_inner(response, None)
+    }
+
+    fn spawn_delayed(response: Vec<u8>, delay: Duration) -> Self {
+        Self::spawn_inner(response, Some(delay))
+    }
+
+    fn spawn_inner(response: Vec<u8>, delay: Option<Duration>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let url = format!("http://{addr}/.well-known/did.json");
+        let handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                drain_request(&mut stream);
+                if let Some(d) = delay {
+                    thread::sleep(d);
+                }
+                let _ = stream.write_all(&response);
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+            }
+        });
+        Self {
+            url,
+            _handle: handle,
+        }
+    }
+}
+
+/// Read a whole HTTP request from `stream` — headers only, we drop
+/// any body. Enough to make the client believe we are a real server.
+fn drain_request(stream: &mut TcpStream) {
+    let mut buf = [0u8; 4096];
+    let mut total = Vec::new();
+    while total.windows(4).all(|w| w != b"\r\n\r\n") {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => total.extend_from_slice(&buf[..n]),
+            Err(_) => break,
+        }
+        if total.len() > 16 * 1024 {
+            break;
+        }
+    }
+}
+
+fn ok_response(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    write!(
+        out,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .unwrap();
+    out.extend_from_slice(body);
+    out
+}
+
+fn status_response(code: u16, reason: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    write!(
+        out,
+        "HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    )
+    .unwrap();
+    out
 }
 
 #[test]
