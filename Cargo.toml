@@ -1,0 +1,18 @@
+[package]
+name = "hwtpm-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "Guest WASM component that passes TPM commands through to a real hardware TPM via a host-provided device interface (tegmentum:tpm/hardware-tpm)"
+license = "Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.36"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
