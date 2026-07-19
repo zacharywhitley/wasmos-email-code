@@ -168,7 +168,7 @@ use thiserror::Error;
 
 use fc_graph::{Graph, NodeId};
 use fc_manifest::{ComponentSource, Manifest, Principal};
-use fc_principal_resolver::PrincipalResolverRegistry;
+use fc_principal_resolver::{ChainMetadata, PrincipalResolverRegistry};
 use fc_registry::{Registry, RegistryError};
 use fc_signature::{PublicKey, SignatureEntry, SignatureTable};
 
@@ -552,6 +552,28 @@ pub struct Verification {
     /// case verification runs structurally only, and every entry in
     /// [`Self::trusted_signers`] is treated as "trusted, not verified".
     pub verified_signatures: Vec<usize>,
+    /// Per-signature chain-of-trust summary carried by a
+    /// [`ChainMetadata`]-producing resolver (FC-0006 §Registered
+    /// evidence labels, FC-0022 § Chain-of-trust output).
+    ///
+    /// Indexed 1:1 with [`SignatureTable::entries`]:
+    ///
+    /// * `chain_metadata[i] = None` — the entry was admitted via the
+    ///   PRIMARY pinned-key path
+    ///   ([`VerifierBuilder::trusted_signer_key`]) or via a resolver
+    ///   whose [`fc_principal_resolver::ResolveMetadata`] carried
+    ///   no chain summary. This is the wave 22 baseline.
+    /// * `chain_metadata[i] = Some(_)` — the entry was admitted via
+    ///   the SECONDARY resolver path
+    ///   ([`VerifierBuilder::with_principal_resolver_registry`]) AND
+    ///   the resolver returned a
+    ///   [`fc_principal_resolver::ResolveMetadata::chain`]. Downstream
+    ///   runtimes (see `fc_runtime_wasmtime`) surface the shape as
+    ///   the FC-0006 `cert-chain-*` evidence entries.
+    ///
+    /// Cheaply cloneable; the runtime consumes this by index at the
+    /// same call site it already consumes [`Self::verified_signatures`].
+    pub chain_metadata: Vec<Option<ChainMetadata>>,
     /// Owned projection of the executable graph. See
     /// [`VerifiedGraph`] and § Graph ownership.
     pub graph: VerifiedGraph,
@@ -1060,6 +1082,15 @@ impl Verifier {
             !self.trusted_signer_keys.is_empty() || registry_configured;
         let mut verified_signatures: Vec<usize> = Vec::new();
         let mut last_resolver_error: Option<(Principal, String)> = None;
+        // Parallel with `signatures.entries`: populated when the
+        // resolver fallback admits an entry and the resolver's
+        // [`ResolveMetadata::chain`] is Some. Left `None` for entries
+        // admitted via the pinned-key path or via a resolver whose
+        // metadata carried no chain summary. Downstream consumers
+        // (see `fc_runtime_wasmtime`) surface this as the five
+        // FC-0006 `cert-chain-*` evidence entries.
+        let mut chain_metadata: Vec<Option<ChainMetadata>> =
+            vec![None; signatures.entries.len()];
 
         if crypto_required {
             let external_aad = fc_artifact::external_aad(envelope.version);
@@ -1132,6 +1163,14 @@ impl Verifier {
                             if !trusted_signers.contains(&i) {
                                 trusted_signers.push(i);
                             }
+                            // Carry the resolver's chain summary — if
+                            // any — into the per-signature slot the
+                            // runtime consumes. Resolvers that do not
+                            // walk an X.509 chain (did:web, did:key,
+                            // spiffe, opaque) leave this `None`; the
+                            // PKCS#11-backed resolver from FC-0022
+                            // populates it.
+                            chain_metadata[i] = resolved.metadata.chain.clone();
                         }
                     }
                     Err(e) => {
@@ -1208,6 +1247,15 @@ impl Verifier {
             )?,
         };
 
+        // The pinned-key path never populates a chain summary, so the
+        // vector was already initialised to `None` for those entries.
+        // Ensure the length matches [`SignatureTable::entries`] as a
+        // defensive invariant even in the (rare) case where a caller
+        // extends the entries list between the crypto pass and the
+        // return — length equality is a load-bearing contract for
+        // downstream consumers that index the two arrays in lock-step.
+        debug_assert_eq!(chain_metadata.len(), signatures.entries.len());
+
         Ok(Verification {
             envelope,
             manifest,
@@ -1215,6 +1263,7 @@ impl Verifier {
             signatures,
             trusted_signers,
             verified_signatures,
+            chain_metadata,
             graph: verified_graph,
             components,
             delegation_chain,
@@ -2956,5 +3005,145 @@ mod tests {
             Err(other) => panic!("expected NoVerifiedSignature, got {other:?}"),
             Ok(_) => panic!("verification unexpectedly succeeded"),
         }
+    }
+
+    // ── FC-0006 ChainMetadata surfacing (wave 23) ─────────────────
+    //
+    // A chain-validating resolver returns `ResolveMetadata::chain`
+    // populated with `ChainMetadata`. The verifier folds that value
+    // into `Verification::chain_metadata[i]` — the parallel slot the
+    // runtime consumes to emit the five FC-0006 `cert-chain-*`
+    // evidence entries. Signatures admitted via the pinned-key path
+    // MUST get `chain = None`; only the resolver fallback populates
+    // the slot.
+
+    /// Fixed root fingerprint used by the ChainMetadata stub — a
+    /// non-zero pattern so `assert_eq!` on the vec would flag any
+    /// unrelated bytes reaching the runtime.
+    const CHAIN_ROOT_FINGERPRINT: [u8; 32] = [0x55; 32];
+
+    /// A `PrincipalResolver` that owns the `did:web` scheme and
+    /// returns the signer's public key wrapped in a
+    /// [`ChainMetadata`]-carrying [`ResolveMetadata`]. Deterministic
+    /// — no I/O — so the assertion below is stable.
+    struct ChainStubResolver {
+        key: PublicKey,
+    }
+    impl PrincipalResolver for ChainStubResolver {
+        fn scheme(&self) -> &str {
+            "did:web"
+        }
+        fn resolve(&self, value: &str) -> Result<ResolvedPrincipal, ResolveError> {
+            Ok(ResolvedPrincipal {
+                principal: Principal::did_web(value),
+                key: self.key.clone(),
+                metadata: ResolveMetadata {
+                    source_scheme: "did:web".to_string(),
+                    fingerprint: Some([0xaa; 32]),
+                    not_before: None,
+                    not_after: None,
+                    chain: Some(fc_principal_resolver::ChainMetadata {
+                        verified: true,
+                        leaf_subject: "CN=svc".to_string(),
+                        leaf_issuer: "CN=CA".to_string(),
+                        root_fingerprint: CHAIN_ROOT_FINGERPRINT,
+                        chain_length: 2,
+                    }),
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn resolver_chain_metadata_lands_on_verification() {
+        // Sign with a real Ed25519 key whose `did:web` principal
+        // triggers the ChainStubResolver above. The resolver returns
+        // the matching public key + a `ChainMetadata` shape. Assert:
+        //   * verification succeeds via the resolver fallback path,
+        //   * `chain_metadata[0]` carries the exact shape the
+        //     resolver produced, byte for byte.
+        let now = 1_800_000_000;
+        let manifest = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
+
+        let signer_principal = Principal::did_web("chain.example.com");
+        let signer =
+            Ed25519TestSigner::new(signer_principal.clone(), ED25519_SEED_TEST_A);
+        let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
+
+        let mut registry = PrincipalResolverRegistry::new();
+        registry
+            .register(Arc::new(ChainStubResolver {
+                key: PublicKey::Ed25519(signer.verifying_key_bytes()),
+            }))
+            .expect("register chain resolver");
+
+        let verifier = Verifier::builder()
+            .with_principal_resolver_registry(Arc::new(registry))
+            .now(now)
+            .build()
+            .expect("builder");
+        let out = verifier
+            .verify(&bytes)
+            .expect("resolver fallback must admit the signature");
+
+        assert_eq!(out.verified_signatures, vec![0]);
+        assert_eq!(
+            out.chain_metadata.len(),
+            out.signatures.entries.len(),
+            "chain_metadata must be parallel with signatures.entries",
+        );
+        let chain = out.chain_metadata[0]
+            .as_ref()
+            .expect("resolver populated the chain shape");
+        assert!(chain.verified);
+        assert_eq!(chain.leaf_subject, "CN=svc");
+        assert_eq!(chain.leaf_issuer, "CN=CA");
+        assert_eq!(chain.root_fingerprint, CHAIN_ROOT_FINGERPRINT);
+        assert_eq!(chain.chain_length, 2);
+    }
+
+    #[test]
+    fn pinned_key_path_leaves_chain_metadata_none() {
+        // The pinned-key path is authoritative and MUST NOT populate
+        // `chain_metadata` even when a resolver is also configured —
+        // the resolver's ChainMetadata is only meaningful for entries
+        // the resolver itself admitted. Guards against a future
+        // refactor that accidentally hoists the shape onto every
+        // admitted entry.
+        let now = 1_800_000_000;
+        let signer_principal = Principal::did_web("chain.example.com");
+        let signer =
+            Ed25519TestSigner::new(signer_principal.clone(), ED25519_SEED_TEST_A);
+        let manifest = minimal_manifest(now - 100, Some(now + 3600), None, vec![]);
+        let bytes = issue(&manifest, &BTreeMap::new(), &signer).expect("issue");
+
+        // Register the chain resolver too — but pin the SAME key on
+        // the primary path. The pinned path wins, so no
+        // ChainMetadata should reach the verification.
+        let mut registry = PrincipalResolverRegistry::new();
+        registry
+            .register(Arc::new(ChainStubResolver {
+                key: PublicKey::Ed25519(signer.verifying_key_bytes()),
+            }))
+            .expect("register chain resolver");
+
+        let verifier = Verifier::builder()
+            .trusted_signer_key(
+                signer_principal.clone(),
+                PublicKey::Ed25519(signer.verifying_key_bytes()),
+            )
+            .with_principal_resolver_registry(Arc::new(registry))
+            .now(now)
+            .build()
+            .expect("builder");
+        let out = verifier
+            .verify(&bytes)
+            .expect("pinned-key path must admit the signature");
+
+        assert_eq!(out.verified_signatures, vec![0]);
+        assert!(
+            out.chain_metadata[0].is_none(),
+            "pinned-key admissions must leave chain_metadata[i] = None",
+        );
     }
 }

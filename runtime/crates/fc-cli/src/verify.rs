@@ -37,6 +37,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fc_artifact::Envelope;
+use fc_principal_resolver::PrincipalResolverRegistry;
 use fc_signature::{Principal as SigPrincipal, SignatureTable};
 use fc_trust_store::{TrustStore, TrustStoreError};
 use fc_verify::{
@@ -45,6 +46,9 @@ use fc_verify::{
 };
 use serde::Serialize;
 
+use crate::trust_config_resolver::{
+    build_registry_from_str, TrustConfigResolverError,
+};
 use crate::{ExitCode, VerifyArgs};
 
 /// Stdout note that makes the scaffold trust posture visible. Downstream
@@ -68,6 +72,12 @@ pub enum VerifyRunError {
     Verifier(VerifierError),
     /// The trust-config file could not be loaded or parsed.
     TrustConfig(TrustStoreError),
+    /// The `[[principal_resolver]]` half of the trust-config file could
+    /// not be parsed or a resolver could not be built. Same exit-code
+    /// bucket as [`Self::TrustConfig`] (config, 65) — the caller cannot
+    /// distinguish the two from the outside but the diagnostic wording
+    /// makes the failing half obvious.
+    TrustConfigResolver(TrustConfigResolverError),
 }
 
 impl std::fmt::Display for VerifyRunError {
@@ -75,6 +85,9 @@ impl std::fmt::Display for VerifyRunError {
         match self {
             VerifyRunError::Verifier(e) => write!(f, "{e}"),
             VerifyRunError::TrustConfig(e) => write!(f, "trust-config: {e}"),
+            VerifyRunError::TrustConfigResolver(e) => {
+                write!(f, "trust-config resolver: {e}")
+            }
         }
     }
 }
@@ -92,14 +105,42 @@ pub fn run(args: &VerifyArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) ->
     // Load the trust config first if requested — a config error must
     // outrank an artifact-shape error in the error surface (operator
     // will fix the config before looking at the artifact).
+    let mut resolver_registry: Option<Arc<PrincipalResolverRegistry>> = None;
     let trust_store = match args.trust_config.as_deref() {
-        Some(path) => match TrustStore::from_path(path) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                let _ = writeln!(stderr, "fc verify: trust-config: {e}");
-                return ExitCode::Config;
+        Some(path) => {
+            let text = match std::fs::read_to_string(path) {
+                Ok(t) => t,
+                Err(e) => {
+                    let _ = writeln!(
+                        stderr,
+                        "fc verify: trust-config: I/O: {e}"
+                    );
+                    return ExitCode::Config;
+                }
+            };
+            let store = match TrustStore::from_toml_str(&text) {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = writeln!(stderr, "fc verify: trust-config: {e}");
+                    return ExitCode::Config;
+                }
+            };
+            // Parse the `[[principal_resolver]]` half of the same file,
+            // if present. Warnings (e.g. a stub cert_fetcher) land on
+            // stderr so operators see them at start-up rather than only
+            // at first resolve.
+            match build_registry_from_str(&text, stderr) {
+                Ok(r) => resolver_registry = r,
+                Err(e) => {
+                    let _ = writeln!(
+                        stderr,
+                        "fc verify: trust-config: {e}"
+                    );
+                    return ExitCode::Config;
+                }
             }
-        },
+            Some(store)
+        }
         None => None,
     };
 
@@ -151,6 +192,7 @@ pub fn run(args: &VerifyArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) ->
         options.parent_source = Some(Arc::new(source));
     }
     options.max_delegation_depth = args.max_delegation_depth;
+    options.principal_resolver_registry = resolver_registry;
 
     let (report, decision_code) =
         match run_verified_with_options(&bytes, trust_store.as_ref(), options) {
@@ -161,6 +203,13 @@ pub fn run(args: &VerifyArgs, stdout: &mut dyn Write, stderr: &mut dyn Write) ->
             }
             Err(VerifyRunError::TrustConfig(e)) => {
                 let _ = writeln!(stderr, "fc verify: trust-config: {e}");
+                return ExitCode::Config;
+            }
+            Err(VerifyRunError::TrustConfigResolver(e)) => {
+                let _ = writeln!(
+                    stderr,
+                    "fc verify: trust-config: {e}"
+                );
                 return ExitCode::Config;
             }
         };
@@ -283,6 +332,16 @@ pub struct VerifyOptions {
     /// [`VerifiedReport::parent_envelopes_loaded`] verbatim so the
     /// caller does not have to double-count.
     pub parent_envelopes_loaded: usize,
+    /// FC-0021 principal-resolver registry. Populated from
+    /// `[[principal_resolver]]` blocks in the trust-config TOML file;
+    /// left `None` when the file has no resolver blocks.
+    ///
+    /// The registry is threaded into
+    /// [`VerifierBuilder::with_principal_resolver_registry`] as a
+    /// secondary trust source: signatures whose principals are pinned
+    /// via inline trust-store rows still win, but any principal not
+    /// pinned falls through to the resolver's `resolve()` call.
+    pub principal_resolver_registry: Option<Arc<PrincipalResolverRegistry>>,
 }
 
 /// Verify raw artifact bytes end-to-end through `fc-verify`. Exposed
@@ -357,6 +416,9 @@ pub fn run_verified_with_options(
     }
     if let Some(max) = options.max_delegation_depth {
         builder = builder.max_delegation_depth(max);
+    }
+    if let Some(registry) = options.principal_resolver_registry {
+        builder = builder.with_principal_resolver_registry(registry);
     }
 
     let verifier = builder.build().map_err(VerifyRunError::Verifier)?;
@@ -532,6 +594,9 @@ impl std::fmt::Debug for VerifyRunError {
         match self {
             VerifyRunError::Verifier(e) => f.debug_tuple("Verifier").field(e).finish(),
             VerifyRunError::TrustConfig(e) => f.debug_tuple("TrustConfig").field(e).finish(),
+            VerifyRunError::TrustConfigResolver(e) => {
+                f.debug_tuple("TrustConfigResolver").field(e).finish()
+            }
         }
     }
 }

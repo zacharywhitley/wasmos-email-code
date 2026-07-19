@@ -131,6 +131,7 @@ use fc_context::{
     ExplanationDetail, Severity,
 };
 use fc_manifest::{ComponentDecl, ComponentRole, Manifest, Principal};
+use fc_principal_resolver::{ChainMetadata, PrincipalResolverRegistry};
 use fc_runtime::{
     ConfigOverride, DelegationResult, EmptyGrantProvider, GrantProvider, RuntimeResult, ScopeHint,
 };
@@ -306,6 +307,17 @@ pub struct WasmtimeHost {
     /// cryptographically at admission time — surfaced to the guest as
     /// an evidence entry with `kind = "fc.verified"`.
     verified_signatures: Vec<usize>,
+    /// Per-signature chain-of-trust summary, indexed 1:1 with
+    /// [`Self::signatures`]. `Some(_)` iff the corresponding entry
+    /// was admitted via the secondary
+    /// [`fc_verify::VerifierBuilder::with_principal_resolver_registry`]
+    /// path AND the resolver populated a chain summary (FC-0022 §
+    /// Chain-of-trust output). Surfaced through
+    /// `fortunecookie:evidence/signatures.get-evidence` as the five
+    /// FC-0006 `cert-chain-*` evidence entries, emitted immediately
+    /// after the host-generated `fc.verified` marker and before any
+    /// parsed COSE evidence.
+    chain_metadata: Vec<Option<ChainMetadata>>,
     /// COSE external-AAD bytes for the artifact's envelope version.
     /// Returned to guests through
     /// `fortunecookie:evidence/signatures.get-external-aad`.
@@ -338,6 +350,7 @@ impl WasmtimeHost {
         attributes: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
         verified_signatures: Vec<usize>,
+        chain_metadata: Vec<Option<ChainMetadata>>,
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
         broker_registry: Arc<BrokerRegistry>,
@@ -350,6 +363,7 @@ impl WasmtimeHost {
             attributes,
             signatures,
             verified_signatures,
+            chain_metadata,
             external_aad,
             grants,
             broker_registry,
@@ -676,26 +690,64 @@ impl wit_signatures::Host for WasmtimeHost {
             .entries
             .get(id.index as usize)
             .ok_or_else(|| out_of_range_signature(id.index))?;
-        // Two-part surface:
+        // Three-part surface, emitted in this exact order (FC-0006 §
+        // Registered evidence labels):
         //
         // 1. A host-generated "fc.verified" tag — always first —
         //    recording whether this entry verified cryptographically at
-        //    admission (FC-0006 § Trust filter). The `data` byte is
-        //    `0x01` for verified, `0x00` for structural-only trust.
-        // 2. Every `fc_signature::EvidenceEntry` parsed off this
+        //    admission. The `data` byte is `0x01` for verified, `0x00`
+        //    for structural-only trust.
+        // 2. When `fc_verify::Verification::chain_metadata[i]` is
+        //    `Some(_)` — the entry was admitted via a chain-validating
+        //    resolver (FC-0022 §Chain-of-trust output) — surface the
+        //    five `cert-chain-*` entries the resolver populated:
+        //    * `cert-chain-verified`         — one-byte `[0x01]` marker.
+        //    * `cert-chain-leaf-subject`     — UTF-8 leaf DN.
+        //    * `cert-chain-leaf-issuer`      — UTF-8 leaf issuer DN.
+        //    * `cert-chain-root-fingerprint` — 32 raw bytes.
+        //    * `cert-chain-length`           — 4 bytes big-endian u32.
+        //    When the metadata is `None` (pinned-key path or a
+        //    non-chain resolver), the five entries are skipped and the
+        //    surface degrades to what the pre-wave-22 runtime emitted.
+        // 3. Every `fc_signature::EvidenceEntry` parsed off this
         //    `COSE_Signature` protected header, in the exact wire order
         //    fc-signature preserved. The pass-through is 1:1: `kind` and
         //    `data` are lifted verbatim, so recognised classes
         //    (`x5chain`, `rekor-inclusion`, `tpm-attestation`) surface
         //    under their FC-0006 slugs and unrecognised numeric labels
         //    surface under `cose-header-<N>`.
-        let verified = self.verified_signatures.contains(&(id.index as usize));
-        let mut out: Vec<wit_signatures::EvidenceEntry> =
-            Vec::with_capacity(1 + entry.evidence.len());
+        let idx = id.index as usize;
+        let verified = self.verified_signatures.contains(&idx);
+        let chain = self.chain_metadata.get(idx).and_then(|c| c.as_ref());
+        // Capacity: fc.verified + optional 5 chain entries + evidence.
+        let cap = 1 + entry.evidence.len() + if chain.is_some() { 5 } else { 0 };
+        let mut out: Vec<wit_signatures::EvidenceEntry> = Vec::with_capacity(cap);
         out.push(wit_signatures::EvidenceEntry {
             kind: EVIDENCE_KIND_VERIFIED.to_string(),
             data: vec![u8::from(verified)],
         });
+        if let Some(chain) = chain {
+            out.push(wit_signatures::EvidenceEntry {
+                kind: fc_signature::EVIDENCE_CERT_CHAIN_VERIFIED.to_string(),
+                data: vec![0x01u8],
+            });
+            out.push(wit_signatures::EvidenceEntry {
+                kind: fc_signature::EVIDENCE_CERT_CHAIN_LEAF_SUBJECT.to_string(),
+                data: chain.leaf_subject.as_bytes().to_vec(),
+            });
+            out.push(wit_signatures::EvidenceEntry {
+                kind: fc_signature::EVIDENCE_CERT_CHAIN_LEAF_ISSUER.to_string(),
+                data: chain.leaf_issuer.as_bytes().to_vec(),
+            });
+            out.push(wit_signatures::EvidenceEntry {
+                kind: fc_signature::EVIDENCE_CERT_CHAIN_ROOT_FINGERPRINT.to_string(),
+                data: chain.root_fingerprint.to_vec(),
+            });
+            out.push(wit_signatures::EvidenceEntry {
+                kind: fc_signature::EVIDENCE_CERT_CHAIN_LENGTH.to_string(),
+                data: chain.chain_length.to_be_bytes().to_vec(),
+            });
+        }
         for extra in &entry.evidence {
             out.push(wit_signatures::EvidenceEntry {
                 kind: extra.kind.clone(),
@@ -1234,6 +1286,20 @@ pub struct WasmtimeExecutor {
     /// cookie carry?". Wave 5 lands the registry injection; a future
     /// wave will route dynamic-acquisition Host impls through it.
     broker_registry: Arc<BrokerRegistry>,
+    /// FC-0021 principal-resolver registry — the start-up seam
+    /// embedders use to hand the runtime a resolver set they built
+    /// (typically pre-populated with a
+    /// [`fc_principal_resolver_pkcs11::Pkcs11Resolver`] plus the
+    /// default did:web / did:key / spiffe / opaque resolvers). The
+    /// executor itself never runs a verifier — the caller consumes
+    /// this handle to seed
+    /// [`fc_verify::VerifierBuilder::with_principal_resolver_registry`]
+    /// alongside the executor, so both surfaces observe the same
+    /// registry without the embedder passing it twice.
+    ///
+    /// `None` by default: absent registry means verify uses only
+    /// [`fc_verify::VerifierBuilder::trusted_signer_key`] as today.
+    principal_resolver_registry: Option<Arc<PrincipalResolverRegistry>>,
 }
 
 impl std::fmt::Debug for WasmtimeExecutor {
@@ -1244,6 +1310,13 @@ impl std::fmt::Debug for WasmtimeExecutor {
             .field(
                 "broker_registry_known",
                 &self.broker_registry.known_interfaces().len(),
+            )
+            .field(
+                "principal_resolver_registry",
+                &self
+                    .principal_resolver_registry
+                    .as_ref()
+                    .map(|_| "<PrincipalResolverRegistry>"),
             )
             .finish_non_exhaustive()
     }
@@ -1279,6 +1352,11 @@ impl WasmtimeExecutor {
             // into every wasmtime `Store`. Registration is opt-in via
             // [`Self::with_broker_registry`].
             broker_registry: Arc::new(BrokerRegistry::new()),
+            // No principal-resolver registry by default — verify uses
+            // only [`fc_verify::VerifierBuilder::trusted_signer_key`]
+            // unless the embedder explicitly opts in via
+            // [`Self::with_principal_resolver_registry`].
+            principal_resolver_registry: None,
         })
     }
 
@@ -1331,6 +1409,52 @@ impl WasmtimeExecutor {
     /// and is threaded into the wasmtime Store.
     pub fn broker_registry(&self) -> &Arc<BrokerRegistry> {
         &self.broker_registry
+    }
+
+    /// Install an FC-0021 [`PrincipalResolverRegistry`] — the
+    /// start-up seam embedders use to hand the runtime a resolver
+    /// set they built at boot (typically pre-populated with a
+    /// [`fc_principal_resolver_pkcs11::Pkcs11Resolver`] plus the
+    /// default did:web / did:key / spiffe / opaque resolvers).
+    ///
+    /// The executor itself never runs a verifier; the handle stashed
+    /// here is what an embedder pulls back out via
+    /// [`Self::principal_resolver_registry`] to seed the sibling
+    /// [`fc_verify::VerifierBuilder::with_principal_resolver_registry`]
+    /// call — following the wave 22 pattern where the runtime and the
+    /// verifier share one registry rather than the embedder wiring
+    /// each side up independently. Threading the SAME [`Arc`] through
+    /// both surfaces keeps admission trust and evidence surfacing in
+    /// lock-step: a signature admitted by a chain-validating resolver
+    /// through the verifier lands in
+    /// [`fc_verify::Verification::chain_metadata`], which the executor
+    /// then surfaces to guests as the FC-0006 `cert-chain-*` evidence
+    /// entries emitted by
+    /// `fortunecookie:evidence/signatures.get-evidence`.
+    ///
+    /// Absent registry (the default) is behaviourally unchanged from
+    /// today: the verifier trusts only principals pinned via
+    /// [`fc_verify::VerifierBuilder::trusted_signer_key`], and
+    /// `get-evidence` degrades to `fc.verified` + the parsed COSE
+    /// entries.
+    pub fn with_principal_resolver_registry(
+        mut self,
+        registry: Arc<PrincipalResolverRegistry>,
+    ) -> Self {
+        self.principal_resolver_registry = Some(registry);
+        self
+    }
+
+    /// A shared reference to the executor's optional
+    /// [`PrincipalResolverRegistry`].
+    ///
+    /// Returns `None` when no registry has been installed via
+    /// [`Self::with_principal_resolver_registry`]. Embedders reach for
+    /// this to seed their sibling
+    /// [`fc_verify::VerifierBuilder::with_principal_resolver_registry`]
+    /// call so admission and evidence surfacing share one registry.
+    pub fn principal_resolver_registry(&self) -> Option<&Arc<PrincipalResolverRegistry>> {
+        self.principal_resolver_registry.as_ref()
     }
 
     /// A shared reference to the executor's [`wasmtime::Engine`].
@@ -1413,6 +1537,13 @@ impl WasmtimeExecutor {
         let external_aad = verification.envelope.external_aad().to_vec();
         let signatures = verification.signatures.clone();
         let verified_signatures = verification.verified_signatures.clone();
+        // Per-signature chain-of-trust summary (Some(_) only when the
+        // secondary resolver path admitted the entry AND the resolver
+        // populated a chain — FC-0022 § Chain-of-trust output).
+        // Cloned once for the run and threaded into every per-call
+        // WasmtimeHost so `get-evidence` surfaces the five
+        // `cert-chain-*` entries in the exact FC-0006 order.
+        let chain_metadata = verification.chain_metadata.clone();
 
         // The FC-0009 effective-grant set the guest observes. Ask the
         // configured [`GrantProvider`] once per verification (all Verify
@@ -1445,6 +1576,7 @@ impl WasmtimeExecutor {
                 framing.clone(),
                 signatures.clone(),
                 verified_signatures.clone(),
+                chain_metadata.clone(),
                 external_aad.clone(),
                 grants.clone(),
             )?;
@@ -1490,6 +1622,7 @@ impl WasmtimeExecutor {
                 framing.clone(),
                 signatures.clone(),
                 verified_signatures.clone(),
+                chain_metadata.clone(),
                 external_aad.clone(),
                 grants.clone(),
             ) {
@@ -1512,6 +1645,7 @@ impl WasmtimeExecutor {
                 framing.clone(),
                 signatures.clone(),
                 verified_signatures.clone(),
+                chain_metadata.clone(),
                 external_aad.clone(),
                 grants.clone(),
             ) {
@@ -1534,6 +1668,7 @@ impl WasmtimeExecutor {
                 framing.clone(),
                 signatures.clone(),
                 verified_signatures.clone(),
+                chain_metadata.clone(),
                 external_aad.clone(),
                 grants.clone(),
             ) {
@@ -1564,6 +1699,7 @@ impl WasmtimeExecutor {
                 framing.clone(),
                 signatures.clone(),
                 verified_signatures.clone(),
+                chain_metadata.clone(),
                 external_aad.clone(),
                 grants.clone(),
             ) {
@@ -1597,6 +1733,7 @@ impl WasmtimeExecutor {
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
         verified_signatures: Vec<usize>,
+        chain_metadata: Vec<Option<ChainMetadata>>,
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
     ) -> Result<Decision, WasmtimeExecutorError> {
@@ -1608,6 +1745,7 @@ impl WasmtimeExecutor {
             framing,
             signatures,
             verified_signatures,
+            chain_metadata,
             external_aad,
             grants,
         )?;
@@ -1652,6 +1790,7 @@ impl WasmtimeExecutor {
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
         verified_signatures: Vec<usize>,
+        chain_metadata: Vec<Option<ChainMetadata>>,
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
     ) -> Result<Option<Vec<Attribute>>, WasmtimeExecutorError> {
@@ -1663,6 +1802,7 @@ impl WasmtimeExecutor {
             framing,
             signatures,
             verified_signatures,
+            chain_metadata,
             external_aad,
             grants,
         )?;
@@ -1699,6 +1839,7 @@ impl WasmtimeExecutor {
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
         verified_signatures: Vec<usize>,
+        chain_metadata: Vec<Option<ChainMetadata>>,
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
     ) -> Result<Option<Explanation>, WasmtimeExecutorError> {
@@ -1710,6 +1851,7 @@ impl WasmtimeExecutor {
             framing,
             signatures,
             verified_signatures,
+            chain_metadata,
             external_aad,
             grants,
         )?;
@@ -1748,6 +1890,7 @@ impl WasmtimeExecutor {
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
         verified_signatures: Vec<usize>,
+        chain_metadata: Vec<Option<ChainMetadata>>,
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
     ) -> Result<Option<DelegationResult>, WasmtimeExecutorError> {
@@ -1759,6 +1902,7 @@ impl WasmtimeExecutor {
             framing,
             signatures,
             verified_signatures,
+            chain_metadata,
             external_aad,
             grants,
         )?;
@@ -1805,6 +1949,7 @@ impl WasmtimeExecutor {
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
         verified_signatures: Vec<usize>,
+        chain_metadata: Vec<Option<ChainMetadata>>,
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
     ) -> Result<Option<Vec<RequestedGrant>>, WasmtimeExecutorError> {
@@ -1816,6 +1961,7 @@ impl WasmtimeExecutor {
             framing,
             signatures,
             verified_signatures,
+            chain_metadata,
             external_aad,
             grants,
         )?;
@@ -2031,6 +2177,7 @@ impl WasmtimeExecutor {
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
         verified_signatures: Vec<usize>,
+        chain_metadata: Vec<Option<ChainMetadata>>,
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
     ) -> Result<
@@ -2050,6 +2197,7 @@ impl WasmtimeExecutor {
             framing,
             signatures,
             verified_signatures,
+            chain_metadata,
             external_aad,
             grants,
             Arc::clone(&self.broker_registry),
@@ -2141,6 +2289,7 @@ impl WasmtimeExecutor {
                 payload: Vec::new(),
                 body_protected_bytes: Vec::new(),
             },
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),

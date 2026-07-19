@@ -1,12 +1,29 @@
 # FC-0021 — Principal Scheme Registry
 
 - **Status:** Draft
-- **Version:** 0.2
+- **Version:** 0.3
 - **Depends on:** FC-0006 (Signature and Evidence Model), FC-0014 (WIT → Canonical CBOR Mapping), FC-0015 (Broker Registry — reference for the registry pattern)
 - **Enables:** Non-DID identity vocabularies without a further FC-0006 amendment.
 
 ## Change Log
 
+- **0.3** — Reconcile with implementation landings. Mark wave 23
+  (`fc-principal-resolver-pkcs11` crate, chain-metadata vocabulary on
+  `ResolveMetadata`, `fc-trust-store` inline-key deprecation with
+  `key_ref` migration path, commit `250d457`) complete in § Migration
+  plan. Renumber the CLI `--trust-config` schema extension as wave 24
+  and mark it in progress (`fc-cli` `--trust-config` schema, start-up
+  seam threading a `PrincipalResolverRegistry` into the verifier, and
+  `get-evidence` population of the `cert-chain-*` entries). Correct
+  the § Rust API examples to match the shipped surface: the registry
+  error enum is `RegistryError` (not `ResolverRegistryError`), and
+  the verifier builder method is
+  `with_principal_resolver_registry`. Correct the § Concrete examples
+  resolver constructors (`SpiffeResolver::new()` and
+  `OpaqueResolver::new()` take no arguments) and the
+  `CorpEmployeeIdResolver` snippet (`ResolveMetadata` has no
+  `Default` impl; fields are named explicitly). Note the
+  `HttpTransport` alias's actual `Result<Vec<u8>, String>` shape.
 - **0.2** — Add § Concrete examples with runnable Rust snippets, a
   TOML trust-store example, and a scheme-registration walkthrough
   grounded in the wave-22 API surface. Mark the scheme-normalisation
@@ -182,16 +199,16 @@ impl PrincipalResolverRegistry {
     pub fn register(
         &mut self,
         resolver: Arc<dyn PrincipalResolver>,
-    ) -> Result<(), ResolverRegistryError>;
+    ) -> Result<(), RegistryError>;
     pub fn get(&self, scheme: &str) -> Option<Arc<dyn PrincipalResolver>>;
     pub fn get_or_error(
         &self,
         scheme: &str,
-    ) -> Result<Arc<dyn PrincipalResolver>, ResolverRegistryError>;
+    ) -> Result<Arc<dyn PrincipalResolver>, RegistryError>;
     pub fn known_schemes(&self) -> Vec<String>;
 }
 
-pub enum ResolverRegistryError {
+pub enum RegistryError {
     DuplicateScheme(String),
     UnknownScheme { requested: String, known: Vec<String> },
 }
@@ -332,23 +349,32 @@ use fc_principal_resolver::{
 let mut registry = PrincipalResolverRegistry::new();
 registry.register(Arc::new(DidWebResolver::new(https_transport())))?;
 registry.register(Arc::new(DidKeyResolver::new()))?;
-registry.register(Arc::new(SpiffeResolver::new(spiffe_trust_bundle)))?;
+registry.register(Arc::new(SpiffeResolver::new()))?;
 registry.register(Arc::new(OpaqueResolver::new()))?;
 ```
 
-The `https_transport` argument is any `Fn(&str) -> Result<Vec<u8>,
-TransportError>` (or the equivalent trait object). In tests, this
+The `https_transport()` call returns an `HttpTransport`, aliased in
+`fc-principal-resolver` as `Arc<dyn Fn(&str) -> Result<Vec<u8>,
+String> + Send + Sync>`: the closure takes a URL, returns raw
+document bytes, and signals failure with a plain string (the
+resolver treats a leading `"404"` as `ResolveError::NotFound` and
+every other error as `ResolveError::NetworkError`). In tests, this
 is typically a closure that returns fixed DID-document bytes for a
 known host; in production, it is a thin `reqwest` wrapper that
 honours the runtime's outbound-HTTPS policy. Isolating the
 transport keeps `DidWebResolver` free of network coupling and makes
 `fc-verify`'s test matrix hermetic.
 
-`SpiffeResolver::new` takes the SPIFFE workload-trust bundle loaded
-at start-up per § Default schemes shipped by fc-verify.
-`OpaqueResolver::new` takes no arguments; it never resolves
-autonomously and defers to the runtime's trust policy at lookup
-time.
+`SpiffeResolver::new()` and `OpaqueResolver::new()` take no
+arguments in the wave-22 stubs. Both are deferred-to-embedder
+placeholders — `SpiffeResolver` surfaces
+`ResolveError::NotFound` until a runtime configures a workload-trust
+bundle, and `OpaqueResolver` surfaces
+`ResolveError::UnsupportedScheme` because the `opaque` scheme is
+always resolved through the runtime's trust policy out-of-band per
+§ Default schemes shipped by fc-verify. A future wave threads the
+SPIFFE trust bundle through `SpiffeResolver::new(bundle)`; that
+constructor change will be additive and backward-compatible.
 
 ### Registering a custom scheme
 
@@ -385,7 +411,10 @@ impl PrincipalResolver for CorpEmployeeIdResolver {
             key,
             metadata: ResolveMetadata {
                 source_scheme: "corp:employee-id".into(),
-                ..Default::default()
+                fingerprint: None,
+                not_before: None,
+                not_after: None,
+                chain: None,
             },
         })
     }
@@ -409,7 +438,7 @@ the same style FC-0015 threads a `BrokerRegistry`:
 ```rust
 let verifier = Verifier::builder()
     .now(now)
-    .principal_resolver_registry(Arc::new(registry))
+    .with_principal_resolver_registry(Arc::new(registry))
     .build()?;
 ```
 
@@ -424,26 +453,40 @@ always wins over any dynamic resolution, and it keeps the resolver
 path off the hot path for the common case where the signer is
 already known.
 
-### TOML trust-store schema (post-wave-22)
+### TOML trust-store schema (post-wave-23)
 
 The wave-22 `fc-trust-store` accepts arbitrary scheme strings on
-the `type` field. The four wave-1 kebab spellings
-(`did-web`, `did-key`, `spiffe`, `opaque`) continue to work as
-aliases for their colon-form counterparts (`did:web`, `did:key`,
-`spiffe`, `opaque`) so existing trust-store files stay valid; new
-entries SHOULD use the colon form for consistency with the wire
-spelling.
+the `principal.type` field. The four wave-1 kebab spellings
+(`did-web`, `did-key`, `spiffe`, `opaque`) load as their colon-form
+counterparts (`did:web`, `did:key`, `spiffe`, `opaque`) so existing
+trust-store files stay valid; new entries SHOULD use the colon form
+for consistency with the wire spelling.
+
+Wave 23 introduces the `key_ref = { type, value }` sub-table for
+resolver-backed trust — pointing at a `Pkcs11Resolver` (FC-0022) or
+any other registered resolver instead of an inline hex key. Mixing
+`key` and `key_ref` on the same row is a load-time error; wave 23
+also marks the inline `key` field `#[deprecated]` and emits a
+one-shot stderr diagnostic when a load includes any inline-key row.
 
 ```toml
-[[trusted_signer]]
-type = "did:web"                        # colon form
-value = "auth.example.com"
-key = "<hex>"
+# Inline-key entry — deprecated per wave 23.
+[[signer]]
+principal = { type = "did:web", value = "auth.example.com" }
+key       = "<hex>"
 
-[[trusted_signer]]
-type = "corp:employee-id"               # arbitrary scheme string
-value = "e-12345"
-key = "<hex>"
+# Arbitrary scheme string, inline key.
+[[signer]]
+principal = { type = "corp:employee-id", value = "e-12345" }
+key       = "<hex>"
+
+# Resolver-backed entry — the wave-23 migration target. The
+# resolver named by `key_ref.type` (here, `Pkcs11Resolver`) supplies
+# the key bytes at verify time from the token identified by
+# `key_ref.value`.
+[[signer]]
+principal = { type = "did:web", value = "hsm.example.com" }
+key_ref   = { type = "pkcs11", value = "pkcs11:object=hsm-signer-1" }
 ```
 
 Any scheme string that survives TOML text encoding is accepted;
@@ -455,31 +498,25 @@ for `(scheme, value)` pairs the trust-store does not pin.
 
 ## Trust configuration
 
-The wave-2 TOML trust-store is extended to accept a per-scheme
-selector:
+The wave-22 `fc-trust-store` accepts arbitrary scheme strings on
+the `principal.type` field of each `[[signer]]` row. Concrete
+shape and worked examples live in § Concrete examples § TOML
+trust-store schema; the two invariants pinned here are:
 
-```toml
-[[trusted_signer]]
-scheme = "did:web"
-value  = "auth.example.com"
-public_key = "..."
+- **Per-scheme selector.** Every `[[signer]]` row carries an
+  explicit `principal.type` field naming the scheme. The
+  trust-store does not enforce membership in the four defaults;
+  arbitrary scheme strings are accepted so that third-party
+  resolvers stay usable end-to-end.
+- **Resolver-backed rows.** A row MAY replace the inline `key`
+  field with `key_ref = { type = "<scheme>", value = "<uri>" }`
+  pointing at a registered resolver. Wave 23 shipped this shape;
+  wave 24 threads it through the CLI `--trust-config` schema and
+  the runtime start-up seam.
 
-[[trusted_signer]]
-scheme = "mycorp:employee-id"
-value  = "42"
-public_key = "..."
-```
-
-**Backward compatibility.** A trust-store entry without an explicit
-`scheme` field defaults to `did:web` when the `value` field looks
-like a hostname or to `did:key` when it looks like a multibase
-key — this matches the wave-1 semantics under which trust entries
-were implicitly indexed by kind. New entries SHOULD carry an
-explicit `scheme` field to keep the intent obvious to reviewers.
-
-Full trust-store schema evolution is deferred to wave 23; FC-0021
-pins only the two invariants above (per-scheme selector; opt-in
-backward-compat default).
+The wave-1 inline-key shape (`key = "<hex>"`) continues to load for
+the duration of the FC-0022 deprecation window; a load that mixes
+`key` and `key_ref` on the same row is a load-time error.
 
 ## Interaction with FC-0006 § Signer identification
 
@@ -523,7 +560,7 @@ model, the failure classes, and the diagnostics all transfer.
 
 ## Migration plan (informative)
 
-FC-0021 is deliberately split across three implementation waves so
+FC-0021 is deliberately split across four implementation waves so
 each wave lands as an independently reviewable change.
 
 ### Wave 21 — collapse the enum *(complete)*
@@ -546,14 +583,16 @@ Wave 21 is a **purely mechanical Rust refactor**:
   callers change `Principal::DidWeb(v)` to `Principal::did_web(v)`
   or construct the struct field-wise.
 
-### Wave 22 — resolver trait and default registry *(complete)*
+### Wave 22 — resolver trait and default registry *(complete, commit `7ab7ce7`)*
 
 `PrincipalResolver` and `PrincipalResolverRegistry` ship in the new
 `fc_principal_resolver` crate; the four default resolvers
 (`DidWebResolver`, `DidKeyResolver`, `SpiffeResolver`,
 `OpaqueResolver`) ship alongside. `Verifier` is threaded an
-`Arc<PrincipalResolverRegistry>` in the same way FC-0015 threads an
-`Arc<BrokerRegistry>`. See § Concrete examples for the wire-up.
+`Arc<PrincipalResolverRegistry>` via
+`VerifierBuilder::with_principal_resolver_registry`, in the same
+way FC-0015 threads an `Arc<BrokerRegistry>`. See § Concrete
+examples for the wire-up.
 
 Wave 22 nails down `ResolvedPrincipal`: it carries the resolved
 `Principal`, the verification key, and a `ResolveMetadata` record
@@ -562,16 +601,69 @@ that captures the source scheme plus optional trust metadata
 injectable HTTPS transport so the resolver is hermetic under test
 and honours the runtime's outbound-HTTPS policy in production.
 
-### Wave 23 (upcoming, optional) — expose the registry to operators
+### Wave 23 — pkcs11 resolver, chain-metadata vocabulary, inline-key deprecation *(complete, commit `250d457`)*
 
-`fc-cli`'s `--trust-config` schema extension exposes per-scheme
-registration to operators without recompiling the runtime. This is
-a pure configuration-format extension; the Rust API from wave 22 is
-unchanged.
+The `fc-principal-resolver-pkcs11` crate ships an
+`fc-principal-resolver-pkcs11` resolver that implements
+`PrincipalResolver` for the `"pkcs11"` scheme. Following
+`DidWebResolver`'s pattern, it takes an injected `CertFetcher`
+callback so embedders plug in `pkcs11-bridge`, `pkcs11-wasm-host`,
+or a native `cryptoki` binding without dragging their transport
+dependency into `fc`. Chain validation runs through `pkcs11-x509`
+against operator-configured trust anchors and an optional
+revocation set; the resolver extracts the leaf SPKI as
+`fc_signature::PublicKey` and surfaces validation failure as
+`ResolveError::MalformedKey`.
 
-Wave 23 is optional because a runtime that ships with the four
-default resolvers wired in is already useful; only deployments that
-register non-default schemes need the config-format extension.
+Wave 23 extends `ResolveMetadata` with an optional
+`chain: Option<ChainMetadata>` field carrying the RFC 4514 leaf
+subject/issuer, the SHA-256 root fingerprint, and the chain
+length. `fc_signature` exports five new evidence-kind constants
+(`EVIDENCE_CERT_CHAIN_VERIFIED`, `EVIDENCE_CERT_CHAIN_LEAF_SUBJECT`,
+`EVIDENCE_CERT_CHAIN_LEAF_ISSUER`,
+`EVIDENCE_CERT_CHAIN_ROOT_FINGERPRINT`,
+`EVIDENCE_CERT_CHAIN_LENGTH`) that chain-validating resolvers
+populate; FC-0022 pins their semantics and FC-0006's registered
+evidence labels section carries the cross-reference.
+
+`fc-trust-store` gains a `key_ref = { type, value }` shape that
+points at a resolver-backed entry instead of an inline hex key.
+The `type` field carries the scheme string (`"pkcs11"` for the
+FC-0022 resolver), and `value` carries the scheme-specific URI or
+identifier the resolver dispatches on.
+Inline-key entries (`RawSigner::key`) are marked `#[deprecated]`
+and load with a single-shot stderr diagnostic citing FC-0022; the
+loader continues to accept them for the duration of the deprecation
+window. Mixing `key` and `key_ref` on the same entry is a load-time
+error.
+
+### Wave 24 — CLI trust-config schema, start-up seam, `get-evidence` population *(in progress)*
+
+Wave 24 finishes the operator-facing story that wave 23 stopped
+short of:
+
+- **`fc-cli --trust-config` schema.** `fc-cli` accepts the wave-23
+  TOML shape end-to-end, including `key_ref` entries and the
+  arbitrary-scheme `type` field. `fc-cli` validates the schema at
+  parse time, wires the trust-store entries through the
+  `PrincipalResolverRegistry`, and surfaces `RegistryError::UnknownScheme`
+  as a fail-closed CLI diagnostic when a trust-config file names a
+  scheme no resolver in the registry owns.
+- **Start-up seam.** `fc-runtime-wasmtime` threads an
+  `Arc<PrincipalResolverRegistry>` through its start-up path so
+  guests observe the wired-up scheme set consistently across the
+  CLI, embedder, and test harness entry points.
+- **`get-evidence` population.** The runtime writes the five
+  `cert-chain-*` evidence entries into the FC-0004 `get-evidence`
+  surface whenever a chain-validating resolver returns
+  `Ok(ResolvedPrincipal)` with `ResolveMetadata::chain =
+  Some(_)`. This closes the loop between wave 23's
+  chain-metadata surface and the FC-0006 evidence pipeline that
+  guests inspect through the standard Host call.
+
+Wave 24 is the final wave in the FC-0021 arc — after it lands,
+operators can register non-default schemes and observe chain-of-trust
+evidence without recompiling any FortuneCookie crate.
 
 ## Trade-offs
 
@@ -664,24 +756,15 @@ contract minimal, matching FC-0015's precedent.
 
 ## Open questions
 
-- **Scheme normalisation.** *Resolved in v0.2.* The registry
-  compares scheme strings **bytewise**: no case folding, no Unicode
-  normalisation, no whitespace stripping. `"did:web"` and
-  `"DID:WEB"` are distinct registry keys, as are `"did:web"` and
-  `"did:web "` (trailing space). This matches how CBOR text-string
-  comparison already works and keeps the contract narrow enough that
-  an embedder can predict at a glance whether two spellings collide.
-  A future revision MAY introduce a normalisation layer above the
-  registry if operator experience calls for one, but the wave-22
-  registry itself performs no normalisation. See § Conformance
-  (bytewise comparison SHALL clause).
 - **JSON schema surface.** Should `fc-cli`'s `issue` / `delegate`
   JSON schema (FC-0019) accept arbitrary scheme strings or continue
   to enumerate the four defaults? Accepting arbitrary strings
   restores third-party extensibility to the JSON path; keeping the
-  enumeration keeps JSON validation stricter. Deferred to wave 22
-  once the registry is implemented and its ergonomics are
-  understood.
+  enumeration keeps JSON validation stricter. Wave 24's TOML
+  `--trust-config` path accepts arbitrary scheme strings; the FC-0019
+  JSON path still enumerates the four defaults. Deferred to a
+  follow-on `fc-cli` schema revision once the wave-24 TOML ergonomics
+  land and inform the JSON shape.
 - **Reserved scheme prefixes.** Should FortuneCookie reserve a
   prefix (`fc.:` or `fortunecookie:`) for future first-party
   extensions, so a third-party scheme registration does not
@@ -692,6 +775,10 @@ contract minimal, matching FC-0015's precedent.
   operator that consults resolvers in order until one succeeds?
   Analogous to FC-0015's composite-broker open question. Not
   needed for the four defaults; deferred.
+
+*Resolved in v0.2:* scheme normalisation — the registry compares
+scheme strings bytewise (no case folding, no Unicode normalisation,
+no whitespace stripping); see § Conformance for the SHALL clause.
 
 ## References
 

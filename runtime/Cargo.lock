@@ -1133,6 +1133,8 @@ dependencies = [
  "fc-graph",
  "fc-issuer",
  "fc-manifest",
+ "fc-principal-resolver",
+ "fc-principal-resolver-pkcs11",
  "fc-revocation",
  "fc-signature",
  "fc-signer-software",
@@ -1143,8 +1145,10 @@ dependencies = [
  "jsonschema",
  "p256",
  "p384",
+ "pem",
  "predicates",
  "proptest",
+ "rcgen",
  "rsa",
  "secure-log",
  "secure-log-sqlite",
@@ -1154,6 +1158,7 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "toml",
+ "x509-path",
 ]
 
 [[package]]
@@ -1294,6 +1299,7 @@ dependencies = [
  "fc-graph",
  "fc-issuer",
  "fc-manifest",
+ "fc-principal-resolver",
  "fc-runtime",
  "fc-signature",
  "fc-signer-software",
@@ -1357,6 +1363,7 @@ dependencies = [
  "fc-context",
  "fc-issuer",
  "fc-manifest",
+ "fc-principal-resolver",
  "fc-runtime-wasmtime",
  "fc-signature",
  "fc-signer-software",

@@ -49,6 +49,7 @@ pub mod issue;
 mod json_constraints;
 pub mod revoke;
 mod signing_common;
+pub mod trust_config_resolver;
 pub mod verify;
 
 /// Top-level CLI parser.

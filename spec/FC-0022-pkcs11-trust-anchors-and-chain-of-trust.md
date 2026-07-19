@@ -1,13 +1,29 @@
 # FC-0022 — PKCS#11 Trust Anchors and Chain of Trust
 
 - **Status:** Draft
-- **Version:** 0.1
+- **Version:** 0.2
 - **Depends on:** FC-0006 (Signature and Evidence Model — chain-metadata
   evidence lives on the evidence surface), FC-0011 (Standard Capability
   Vocabulary — chain-policy expressions), FC-0021 (Principal Scheme
   Registry — `pkcs11` is one `PrincipalResolver` implementation).
 - **Enables:** Hardware-backed signer identities without relying on
   inline public keys carried in the trust store.
+
+## Change Log
+
+- **0.2** — Reconcile with implementation landings. Wave 23
+  (`fc-principal-resolver-pkcs11` crate, `ResolveMetadata::chain`
+  vocabulary on the resolver surface, `fc_signature`
+  `EVIDENCE_CERT_CHAIN_*` constants, `fc-trust-store` inline-key
+  deprecation with `key_ref` migration path, FC-0006 evidence-label
+  registry cross-references) landed as commit `250d457`. Wave 24
+  (in progress) threads the `cert-chain-*` evidence entries into
+  the FC-0004 `get-evidence` Host call via `fc-runtime-wasmtime`;
+  cite the landing commit in § Chain metadata evidence when it
+  merges. Mark the `--trust-config` schema open question resolved:
+  wave 23 nailed down the TOML shape and wave 24 wires it through
+  the CLI.
+- **0.1** — Initial draft.
 
 ## Abstract
 
@@ -147,6 +163,18 @@ shipping a bigger envelope.
 On successful validation the `pkcs11`-scheme resolver populates
 five evidence entries on the returned `ResolvedPrincipal`. Guests
 inspect these via the FC-0004 `get-evidence` Host call.
+
+**Implementation status.** Wave 23 (commit `250d457`) shipped the
+vocabulary end of this contract: `fc_signature` exports the five
+`EVIDENCE_CERT_CHAIN_*` label constants, and
+`fc_principal_resolver::ResolveMetadata` carries the optional
+`chain: Option<ChainMetadata>` payload chain-validating resolvers
+populate. Wave 24 (in progress, `fc-runtime-wasmtime`) is the
+landing that translates a resolver-supplied `ChainMetadata` into
+the five entries the FC-0004 `get-evidence` Host call returns;
+until it merges, the entries are populated on the resolver side
+but not yet plumbed through the guest-visible evidence surface.
+Cite the landing commit here once it lands.
 
 | Kind                          | Type      | Value                                                        |
 | ----------------------------- | --------- | ------------------------------------------------------------ |
@@ -394,6 +422,14 @@ A conforming runtime:
   `pkcs11-webauthn` with different semantics, a future FC will
   need to arbitrate. Deferred until a second implementation
   surfaces.
+
+*Resolved in v0.2:* trust-config schema — wave 23 nailed down the
+`key_ref = { type, value }` sub-table on `fc-trust-store` alongside
+the inline-key deprecation, and wave 24 threads the same shape
+through `fc-cli`'s `--trust-config` schema. See § Inline-key
+deprecation timeline for the resolved contract; the FC-0021 §
+Trust configuration section pins the two invariants at the RFC
+level.
 
 ## References
 

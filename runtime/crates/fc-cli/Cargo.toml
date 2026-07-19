@@ -24,6 +24,29 @@ fc-audit            = { path = "../fc-audit" }
 fc-audit-secure-log = { path = "../fc-audit-secure-log" }
 fc-issuer           = { path = "../fc-issuer" }
 fc-signer-software  = { path = "../fc-signer-software" }
+# FC-0021 open principal resolver plus the FC-0022 PKCS#11-backed leaf.
+# `fc verify --trust-config` reads `[[principal_resolver]]` blocks from
+# the TOML file and builds a registry the verifier consults for
+# principals not pinned inline. `x509-path` supplies the trust-store and
+# revocation types the PKCS#11 resolver takes at construction time; it
+# is a transitive dep of `fc-principal-resolver-pkcs11` and pulled in
+# directly here so `fc-cli` can build the anchors on the operator's
+# behalf without cloning fc-principal-resolver-pkcs11's private types.
+fc-principal-resolver       = { path = "../fc-principal-resolver" }
+fc-principal-resolver-pkcs11 = { path = "../fc-principal-resolver-pkcs11" }
+x509-path = { git = "https://github.com/tegmentum/pkcs11-x509", rev = "3bd8c4f0cbd3446da9112411a13a2a7919dcc241" }
+# `pem` decodes the PEM-encoded X.509 trust anchors and revocation
+# certificates operators point `[[principal_resolver]]` at into DER
+# bytes. The `pem` crate is already in the workspace lockfile (pulled
+# in transitively by other crates) so adding it here does not perturb
+# resolution.
+pem = "3"
+# `toml` deserialises the `[[principal_resolver]]` blocks of the trust-
+# config file into the shape declared in `trust_config_resolver.rs`.
+# `fc-trust-store` already carries a runtime toml dep for its own TOML
+# parsing; pulling the crate in here mirrors that pattern rather than
+# reaching through fc-trust-store's private surface.
+toml = "0.8"
 # `fc delegate --dry-run` previews the FC-0009 §Narrowing intersection of
 # the parent envelope's `delegation_constraints[]` with the child JSON's
 # proposed additions. The predicate table (`constraint_narrows`) and the
@@ -112,3 +135,9 @@ jsonschema = { version = "0.48", default-features = false }
 # `regex-syntax` support and the property harness keeps its per-test
 # timeout / fork protection.
 proptest = "1"
+# `rcgen` builds ephemeral self-signed X.509 certificates for the
+# `[[principal_resolver]]` trust-config resolver tests (both the
+# module-internal unit tests and the integration harness in
+# `tests/trust_config_resolver.rs`). The pin matches the version
+# `fc-principal-resolver-pkcs11`'s own dev-deps use so cargo dedups.
+rcgen = "0.13"

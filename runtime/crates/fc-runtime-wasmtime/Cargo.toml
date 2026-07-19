@@ -22,6 +22,12 @@ fc-broker-registry  = { path = "../fc-broker-registry" }
 fc-context          = { path = "../fc-context" }
 fc-graph            = { path = "../fc-graph" }
 fc-manifest         = { path = "../fc-manifest" }
+# FC-0021 principal-resolver types — the executor stashes an optional
+# `Arc<PrincipalResolverRegistry>` embedders configure at boot so a
+# separately-constructed `fc_verify::VerifierBuilder` can be seeded from
+# the same registry, and reads `ChainMetadata` out of the parsed
+# `Verification` to feed the FC-0006 `cert-chain-*` evidence entries.
+fc-principal-resolver = { path = "../fc-principal-resolver" }
 fc-runtime          = { path = "../fc-runtime" }
 fc-signature        = { path = "../fc-signature" }
 fc-verify           = { path = "../fc-verify" }
