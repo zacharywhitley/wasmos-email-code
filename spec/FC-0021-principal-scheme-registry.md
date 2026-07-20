@@ -34,10 +34,9 @@
   only; no existing section is restructured.
 - **0.3** (wave-24 completion cite) — Mark wave 24 (CLI `--trust-config` schema end-to-end, start-up seam threading `PrincipalResolverRegistry` through `fc-runtime-wasmtime`, `get-evidence` population of the five `cert-chain-*` entries) complete in § Migration plan with commit `45d1b2a`. No prose or contract change beyond the completion marker.
 - **0.3** — Reconcile with implementation landings. Mark wave 23
-  (`fc-principal-resolver-pkcs11` crate, chain-metadata vocabulary on
-  `ResolveMetadata`, `fc-trust-store` inline-key deprecation with
-  `key_ref` migration path, commit `250d457`) complete in § Migration
-  plan. Renumber the CLI `--trust-config` schema extension as wave 24
+  (`fc-principal-resolver-pkcs11` crate, `fc-trust-store` inline-key
+  deprecation with `key_ref` migration path, commit `250d457`)
+  complete in § Migration plan. Renumber the CLI `--trust-config` schema extension as wave 24
   and mark it in progress (`fc-cli` `--trust-config` schema, start-up
   seam threading a `PrincipalResolverRegistry` into the verifier, and
   `get-evidence` population of the `cert-chain-*` entries). Correct
