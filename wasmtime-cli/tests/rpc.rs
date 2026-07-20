@@ -9,7 +9,7 @@
 use std::process::Command;
 use std::sync::Arc;
 
-use tegmentum_daemon::{audit, server, session, token};
+use wasmos_daemon::{audit, server, session, token};
 
 fn cli_path() -> std::path::PathBuf {
     env!("CARGO_BIN_EXE_wasmtime-cli").into()

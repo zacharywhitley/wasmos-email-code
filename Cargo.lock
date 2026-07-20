@@ -2513,63 +2513,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
 
 [[package]]
-name = "tegmentum-client"
-version = "0.1.0"
-dependencies = [
- "tegmentum-daemon",
- "tegmentum-rpc-codec",
- "tempfile",
- "tokio",
- "wat",
-]
-
-[[package]]
-name = "tegmentum-daemon"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64",
- "clap",
- "getrandom 0.2.17",
- "hmac",
- "secure-log",
- "secure-log-sqlite",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "tegmentum-client",
- "tegmentum-rpc-codec",
- "tempfile",
- "tokio",
- "wasmtime",
- "wasmtime-wasi",
- "wat",
-]
-
-[[package]]
-name = "tegmentum-rpc-codec"
-version = "0.1.0"
-dependencies = [
- "tokio",
-]
-
-[[package]]
-name = "tegmentumctl"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64",
- "clap",
- "tegmentum-client",
- "tegmentum-daemon",
- "tegmentum-rpc-codec",
- "tempfile",
- "tokio",
- "wat",
-]
-
-[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2938,6 +2881,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-client"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "tokio",
+ "wasmos-daemon",
+ "wasmos-rpc-codec",
+ "wat",
+]
+
+[[package]]
+name = "wasmos-daemon"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "clap",
+ "getrandom 0.2.17",
+ "hmac",
+ "secure-log",
+ "secure-log-sqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "wasmos-client",
+ "wasmos-rpc-codec",
+ "wasmtime",
+ "wasmtime-wasi",
+ "wat",
+]
+
+[[package]]
+name = "wasmos-rpc-codec"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
 name = "wasmos-runtime"
 version = "0.1.0"
 dependencies = [
@@ -2947,6 +2932,21 @@ dependencies = [
  "tokio",
  "wasmtime",
  "wasmtime-wasi",
+ "wat",
+]
+
+[[package]]
+name = "wasmosctl"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "clap",
+ "tempfile",
+ "tokio",
+ "wasmos-client",
+ "wasmos-daemon",
+ "wasmos-rpc-codec",
  "wat",
 ]
 
@@ -3045,11 +3045,11 @@ dependencies = [
  "anyhow",
  "clap",
  "manifest-runner",
- "tegmentum-client",
- "tegmentum-daemon",
- "tegmentum-rpc-codec",
  "tempfile",
  "tokio",
+ "wasmos-client",
+ "wasmos-daemon",
+ "wasmos-rpc-codec",
  "wasmos-runtime",
  "wasmtime",
  "wasmtime-wasi",

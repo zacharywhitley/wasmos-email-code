@@ -28,14 +28,14 @@ The daemon/client split maps naturally onto docker's operator model.
 
 | Docker concept | This project |
 | --- | --- |
-| `dockerd` / socket | `tegmentum-daemon` at `$XDG_RUNTIME_DIR/tegmentum.sock` |
-| `docker` CLI | `tegmentum-client` (native Rust library) + `tegmentumctl` |
+| `dockerd` / socket | `wasmos-daemon` at `$XDG_RUNTIME_DIR/tegmentum.sock` |
+| `docker` CLI | `wasmos-client` (native Rust library) + `wasmosctl` |
 | container | session (`SessionState`) — named, resource-holding, survives client disconnect |
 | container id | opaque `Handle` (u64) — daemon-side runtime / component / instance |
 | `docker exec -d` | `invoke.submit → job-id`; poll / await / cancel / detach |
-| `docker ps` | `tegmentumctl sessions list` |
-| `docker inspect` | `tegmentumctl sessions inspect <name>` |
-| `docker stop` | `tegmentumctl sessions close <name>` |
+| `docker ps` | `wasmosctl sessions list` |
+| `docker inspect` | `wasmosctl sessions inspect <name>` |
+| `docker stop` | `wasmosctl sessions close <name>` |
 | container logs | `tracing` on the hot path; `secure-log` audit stream for security events |
 | dockerd config | HMAC signing secret + revocation denylist + audit DB in `$XDG_STATE_HOME/tegmentum/` |
 | multi-tenancy | HMAC bearer tokens with scope claims (`runtime`, `invoke`, `admin`, …); sessions per token claim |
@@ -101,7 +101,7 @@ can share a session and each is enforced against its own claims.
 whole point of the daemon is that the host process doesn't trust the
 wasm runtime. If the client were itself a wasm component, you'd need
 a runtime to drive the client, defeating the isolation. The client is
-therefore a native Rust library (`tegmentum-client`); the wasm runtime
+therefore a native Rust library (`wasmos-client`); the wasm runtime
 lives only in the daemon process.
 
 **Tamper-evident audit, not verbose logs.** Every RPC could be
@@ -179,7 +179,7 @@ a YubiKey, or a software provider (SoftHSM). What the daemon would
 use it for:
 
 - **Long-lived signing keys**: audit-log checkpoint signing (see
-  the `secure-log` follow-up in `tegmentum-daemon/src/audit.rs`).
+  the `secure-log` follow-up in `wasmos-daemon/src/audit.rs`).
   Today's plan was a bare ed25519 keyfile at `$XDG_STATE_HOME/
   tegmentum/audit-sign.ed25519`; PKCS#11 replaces the keyfile with
   a token slot + PIN, keeping private material off disk.

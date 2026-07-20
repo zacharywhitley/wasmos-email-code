@@ -3,10 +3,10 @@ members = [
     "crates/*",
     "examples/*",
     "manifest-runner",
-    "tegmentum-client",
-    "tegmentum-daemon",
-    "tegmentum-rpc-codec",
-    "tegmentumctl",
+    "wasmos-client",
+    "wasmos-daemon",
+    "wasmos-rpc-codec",
+    "wasmosctl",
     "wasmtime-cli",
 ]
 
