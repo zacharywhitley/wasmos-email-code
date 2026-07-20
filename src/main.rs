@@ -17,7 +17,7 @@ use clap::Parser;
 use std::path::PathBuf;
 use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Engine, Store};
-use wasmtime_wit_impl::{
+use wasmos_runtime::{
     BootstrapArtifact, BootstrapCtx, CapsCtx, HostState,
     add_all_to_linker, add_to_linker, caps,
 };
@@ -709,7 +709,7 @@ async fn run_actor(
     component: Component,
     cli: &Cli,
 ) -> Result<()> {
-    use wasmtime_wit_impl::actor::ControlPlaneActor;
+    use wasmos_runtime::actor::ControlPlaneActor;
 
     let bindings = ControlPlaneActor::instantiate_async(&mut store, &component, &linker)
         .await
