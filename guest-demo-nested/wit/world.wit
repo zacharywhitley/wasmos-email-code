@@ -1,0 +1,15 @@
+package guest:demo-nested;
+
+/// A minimal nested guest — the one a loader control plane
+/// instantiates through `tegmentum:runtime`.
+///
+/// Deliberately dependency-free (imports nothing) so a caller that
+/// grants an empty cap set can still run it. When `guest-demo-loader`
+/// composes with `adapter-js`, the loader invokes this component via
+/// `Instance::from_component(rt, comp, [])` — no WASI, no browser
+/// bridge, just an `add` function.
+world nested {
+    /// Adds two i32s. Trivial on purpose — the point is proving the
+    /// invocation path, not exercising component-model container types.
+    export add: func(a: s32, b: s32) -> s32;
+}

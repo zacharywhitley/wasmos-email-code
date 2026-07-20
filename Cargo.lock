@@ -1322,6 +1322,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest-demo-loader"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen-rt",
+]
+
+[[package]]
+name = "guest-demo-nested"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen-rt",
+]
+
+[[package]]
 name = "guest-demo-portable"
 version = "0.1.0"
 dependencies = [
