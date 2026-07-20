@@ -623,7 +623,7 @@ fn map_err(e: wamr_rust_sdk::RuntimeError) -> WamrError {
 wasmtime::component::bindgen!({
     // Bindgen path is relative to the CRATE root, so we point back
     // to the workspace's `wit/host-wamr/`.
-    path: "../wit/host-wamr",
+    path: "../../wit/host-wamr",
     world: "runtime-host",
     with: {
         "host:wamr/runtime.runtime": WamrRuntime,

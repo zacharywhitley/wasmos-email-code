@@ -100,7 +100,7 @@ Try it end-to-end:
 ```bash
 # Build all three artifacts.
 cargo build --release -p wasmtime-cli
-(cd adapter-wasmtime               && cargo component build --release)
+(cd crates/adapter-wasmtime        && cargo component build --release)
 (cd examples/guest-demo-portable   && cargo component build --release)
 
 # Compose portable guest + wasmtime adapter.
@@ -563,7 +563,13 @@ examples/
     workload.wat / .wasm    The separately-content-addressed workload — fed to the layer above via --artifact
   guest-demo-admission/     Reference admission controller (exports tegmentum:admission, no runtime imports)
   (and 6 more compose / seed / nested / embedder-info variants)
-adapter-wasmtime/           Rust source → 66K WASM adapter component
+crates/
+  adapter-wasmtime/         Rust source → 66K WASM adapter component
+  adapter-wamr/             WAMR backend adapter
+  adapter-js/               JS / V8 (wasi-polyfill) backend adapter
+  host-wamr/                Native Rust host for host:wamr
+  controller-allow-all/     Reference admission controller (allow every workload)
+  compose-dynlink-adapter/  Composition adapter
 ```
 
 The library is built as both `rlib` and `dylib` — see [Linking wasmtime]

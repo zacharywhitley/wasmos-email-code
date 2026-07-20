@@ -1,12 +1,7 @@
 [workspace]
 members = [
-    "adapter-js",
-    "adapter-wamr",
-    "adapter-wasmtime",
-    "compose-dynlink-adapter",
-    "controller-allow-all",
+    "crates/*",
     "examples/*",
-    "host-wamr",
     "manifest-runner",
     "tegmentum-client",
     "tegmentum-daemon",
@@ -45,7 +40,7 @@ wasmtime-wasi = "46.0.1"
 anyhow = "1.0"
 wat = "1.0"
 log = { version = "0.4", features = ["std"] }
-host-wamr = { path = "host-wamr", optional = true }
+host-wamr = { path = "crates/host-wamr", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
