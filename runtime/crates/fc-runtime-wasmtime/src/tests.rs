@@ -1634,10 +1634,6 @@ fn signatures_get_evidence_surfaces_fc_verified_then_parsed_entries_in_wire_orde
     );
 }
 
-// The FC-0006 chain-metadata evidence block is exercised by the wave-25
-// retrofit at `tests/principal_resolver_registry.rs`, which drives the
-// same six-entry sequence through the shared `fc_testing` helpers.
-
 // -------------------------------------------------------------------------
 // fortunecookie:evidence/signatures.get-signed-digest — extended IANA
 // hash-name table (RFC 6920 §5).
@@ -2205,9 +2201,3 @@ fn broker_registry_reflection_guest_sees_empty_registry_as_absent() {
     );
 }
 
-// FC-0021 principal-resolver registry start-up seam — the
-// `with_principal_resolver_registry` round-trip and the "no registry
-// by default" assertion are now covered by the wave-25 retrofit at
-// `tests/principal_resolver_registry.rs`, which reuses the shared
-// `fc_testing::MockPrincipalResolver` + `PrincipalResolverRegistryBuilder`
-// helpers.
