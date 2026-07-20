@@ -1765,13 +1765,15 @@ mod tests {
             "did:key" => fc_signature::Principal::DidKey(p.value.clone()),
             "spiffe" => fc_signature::Principal::Spiffe(p.value.clone()),
             "opaque" => fc_signature::Principal::Opaque(p.value.clone()),
-            // TODO(FC-0021 wave 22): once the resolver registry is
-            // wired in, unknown schemes here will map through it. Until
-            // then a test constructing a Principal with a scheme
-            // outside the FC-0003 default set is a wiring mistake — the
-            // signature layer has no corresponding variant to emit.
+            // TODO: `fc_signature::Principal` is still a closed
+            // four-variant enum, so any scheme outside the FC-0003
+            // default set has no signature-layer analogue to emit. If
+            // that enum is ever opened up (or replaced with an open
+            // `(scheme, value)` shape mirroring `fc_manifest::Principal`),
+            // extend this mapping. Until then a test constructing a
+            // `Principal` with an unknown scheme is a wiring mistake.
             other => panic!(
-                "to_sig_principal: no fc_signature::Principal variant for scheme `{other}` (wave 22 lands the resolver)",
+                "to_sig_principal: no fc_signature::Principal variant for scheme `{other}` — the enum is still closed to the four wave-1 defaults",
             ),
         }
     }

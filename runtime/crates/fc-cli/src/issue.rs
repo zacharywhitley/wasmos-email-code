@@ -288,10 +288,11 @@ pub(crate) fn format_principal_kv(p: &Principal) -> (String, &str) {
         "did:key" => "did-key".to_string(),
         "spiffe" => "spiffe".to_string(),
         "opaque" => "opaque".to_string(),
-        // TODO(FC-0021 wave 22): the resolver registry will grow a
-        // preferred CLI rendering per registered scheme. Until then,
-        // echo the scheme verbatim so an operator can still see what
-        // was on the wire.
+        // TODO: `PrincipalResolver` currently exposes only `scheme()`
+        // and `resolve()`; if it later grows a preferred CLI rendering
+        // per registered scheme, plumb it in here. Until then, echo
+        // the scheme verbatim so an operator can still see what was
+        // on the wire.
         other => other.to_string(),
     };
     (kind, p.value.as_str())
