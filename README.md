@@ -19,7 +19,7 @@ Working example: `manifests/compose-consumer.json`.
 cd ../webassembly-component-orchestration/libs/compose-orchestrator-wasm
 ./build.sh
 cp target/wasm32-wasip2/release/compose_orchestrator_composed.wasm \
-   ../../../wasmtime-wit/composer/
+   ../../../wasmos-runtime/composer/
 ```
 
 The 11 MB composer binary is deliberately not checked into this repo
