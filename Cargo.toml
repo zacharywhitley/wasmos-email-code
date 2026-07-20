@@ -17,6 +17,6 @@ package = "guest:demo-seed"
 path = "wit"
 
 [package.metadata.component.target.dependencies]
-"tegmentum:manifest" = { path = "../wit/deps/tegmentum-manifest" }
-"tegmentum:admission" = { path = "../wit/deps/tegmentum-admission" }
-"tegmentum:runtime" = { path = "../wit/deps/tegmentum-runtime" }
+"tegmentum:manifest" = { path = "../../wit/deps/tegmentum-manifest" }
+"tegmentum:admission" = { path = "../../wit/deps/tegmentum-admission" }
+"tegmentum:runtime" = { path = "../../wit/deps/tegmentum-runtime" }
