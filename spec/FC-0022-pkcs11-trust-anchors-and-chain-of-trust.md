@@ -119,15 +119,17 @@ crates for browser-adjacent deployments) address all three:
   media and CI logs cannot exfiltrate the private key because they
   never see it.
 - **CA-chain trust is first class.** The resolver validates the
-  chain to a configured trust anchor and populates chain-metadata
-  evidence describing that chain. A guest policy or an operator
-  audit can express "the signer's cert chains to root X" using the
-  root fingerprint the resolver publishes.
+  chain to a configured trust anchor before it returns the leaf
+  public key. Trust in the signer follows from a successful walk
+  to the operator-configured anchor rather than from a bag of
+  leaf-key bytes the operator pinned by hand. The runtime is
+  authoritative on the walk; the walk's shape stops at the
+  resolver boundary and is not surfaced onward (see § Chain
+  metadata surface).
 
 FC-0022 pins the pieces of that story: the URI syntax the resolver
-accepts, the validation contract it enforces, the evidence entries
-it populates on success, and the deprecation timeline for the inline
-key shape it replaces.
+accepts, the validation contract it enforces, and the deprecation
+timeline for the inline key shape it replaces.
 
 ## pkcs11: URI syntax
 
@@ -480,15 +482,14 @@ A conforming runtime:
 - **MAY** ship a default `Pkcs11Resolver` implementation. Embedders
   are free to plug in their own — a WebCrypto-backed resolver, a
   vendor cryptoki wrapper, a mock resolver for tests — provided it
-  meets the chain-validation and evidence-population contracts
-  below.
+  meets the chain-validation contract below.
 - **SHOULD** emit a deprecation diagnostic when it loads an
   `fc-trust-store` containing inline-key entries per § Inline-key
   deprecation timeline.
-- **SHALL** populate the five chain-metadata evidence entries
-  listed in § Chain metadata evidence on every `Ok(ResolvedPrincipal)`
-  return from a chain-validating resolver. A resolver that returns
-  `Ok(_)` without those entries is non-conforming.
+- **SHALL NOT** surface the chain shape as evidence entries or as
+  fields on the returned `ResolvedPrincipal`. The chain walk is a
+  precondition for returning the leaf key; its shape stops at the
+  resolver boundary per § Chain metadata surface.
 - **SHALL** surface chain-validation failures as
   `ResolveError::MalformedKey` with a diagnostic identifying the
   failing link, per § Chain-validation contract. Silent success
@@ -504,19 +505,14 @@ A conforming runtime:
   before dispatch or forwards it opaquely to the `CertFetcher`
   callback follows the `pkcs11-bridge` convention. If bridges
   diverge, FC-0022 will pin a decode point in a future revision.
-- **Chain-metadata vocabulary evolution.** If a real use case
-  surfaces for full-DER inspection (browser attestation display,
-  operator forensics UI), the choice is between a new
-  `get-cert-chain-der` Host method versus embedding DER in a new
-  evidence entry. The Host-method path preserves the shape/substance
-  asymmetry documented in § Chain metadata evidence; the evidence-
-  entry path is simpler but breaks the invariant. Deferred pending
-  a concrete use case.
-- **Root fingerprint algorithm.** SHA-256 is the wave-23 choice
-  because it is the ubiquitous fingerprint algorithm in existing
-  X.509 tooling. A future revision MAY add SHA-384 or SHA-512
-  entries alongside for post-quantum readiness; adding a new
-  evidence kind is additive and does not break wire compatibility.
+- **Chain-shape vocabulary evolution.** If a real use case
+  surfaces for chain-shape inspection (browser attestation display,
+  operator forensics UI, an FC-0011 constraint kind matching on a
+  root fingerprint), the choice is between a new
+  `get-cert-chain-der` Host method versus adding a chain-shape
+  evidence kind at that point. Both paths are additive; today no
+  consumer reads the chain shape, so no surface is reserved (see
+  § Chain metadata surface). Deferred pending a concrete use case.
 - **Cross-scheme composition.** An embedder might register a
   `Pkcs11Resolver` alongside a `DidWebResolver`. Today the
   registry compares scheme strings bytewise and the strings are
@@ -544,8 +540,7 @@ level.
 
 - FC-0006 — Signature and Evidence Model (evidence surface;
   authoritative verification decision).
-- FC-0011 — Standard Capability Vocabulary (chain-policy
-  expressions built on top of chain-metadata evidence).
+- FC-0011 — Standard Capability Vocabulary.
 - FC-0014 — WIT → Canonical CBOR Mapping (evidence entry
   encoding rules).
 - FC-0021 — Principal Scheme Registry (the registry `pkcs11`
@@ -553,9 +548,6 @@ level.
 - RFC 7512 — The PKCS #11 URI Scheme.
 - RFC 5280 — Internet X.509 Public Key Infrastructure Certificate
   and Certificate Revocation List (CRL) Profile.
-- RFC 4514 — Lightweight Directory Access Protocol (LDAP): String
-  Representation of Distinguished Names (used for
-  `cert-chain-leaf-subject` / `cert-chain-leaf-issuer` form).
 - `pkcs11-bridge`, `pkcs11-wasm-host`, `pkcs11-x509` — embedder-
   side crates providing the `CertFetcher` callback surface, the
   WASM host bindings, and the chain-validation implementation the
