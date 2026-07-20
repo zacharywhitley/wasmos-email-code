@@ -9,6 +9,7 @@ world runtime-host {
     import runtime-info;
     import host:bootstrap/bootstrap@0.1.0;
     import host:caps/caps@0.1.0;
+    import host:grants/grants@0.1.0;
     import config;
     import engine;
     import store;
@@ -51,6 +52,7 @@ world control-plane-actor {
     import runtime-info;
     import host:bootstrap/bootstrap@0.1.0;
     import host:caps/caps@0.1.0;
+    import host:grants/grants@0.1.0;
     import config;
     import engine;
     import store;
@@ -96,6 +98,7 @@ world control-plane-frontend {
     import runtime-info;
     import host:bootstrap/bootstrap@0.1.0;
     import host:caps/caps@0.1.0;
+    import host:grants/grants@0.1.0;
     import config;
     import engine;
     import store;

@@ -40,6 +40,11 @@ pub struct GuestStoreState {
     /// story as `bootstrap` — the nested target's `host:caps.granted`
     /// query sees what the outer embedder registered.
     pub caps: CapsCtx,
+    /// Grants ctx COPIED from the outer HostState at store creation.
+    /// Same story as `bootstrap` / `caps` — the nested target's
+    /// `host:grants.list-grants` query sees what the outer admission
+    /// decision materialised.
+    pub grants: GrantsCtx,
 }
 
 impl GuestStoreState {
@@ -51,14 +56,20 @@ impl GuestStoreState {
             limits: wasmtime::StoreLimits::default(),
             bootstrap: BootstrapCtx::default(),
             caps: CapsCtx::default(),
+            grants: GrantsCtx::default(),
         }
     }
 
-    /// Build a GuestStoreState that inherits the outer host's bootstrap
-    /// and caps context. Called from `HostStore::new` so every store the
-    /// guest creates via `host:wasmtime/store` sees what the CLI (or any
-    /// outer embedder) populated.
-    pub fn with_outer_ctx(bootstrap: BootstrapCtx, caps: CapsCtx) -> Self {
+    /// Build a GuestStoreState that inherits the outer host's
+    /// bootstrap, caps, and grants context. Called from
+    /// `HostStore::new` so every store the guest creates via
+    /// `host:wasmtime/store` sees what the CLI (or any outer embedder)
+    /// populated.
+    pub fn with_outer_ctx(
+        bootstrap: BootstrapCtx,
+        caps: CapsCtx,
+        grants: GrantsCtx,
+    ) -> Self {
         Self {
             wasi: wasmtime_wasi::WasiCtxBuilder::new().build_p1(),
             wasi_p2: wasmtime_wasi::WasiCtxBuilder::new().build(),
@@ -66,6 +77,7 @@ impl GuestStoreState {
             limits: wasmtime::StoreLimits::default(),
             bootstrap,
             caps,
+            grants,
         }
     }
 }
@@ -364,6 +376,11 @@ pub struct HostState {
     /// Populated by the embedder via [`HostState::with_caps`] or the
     /// setters. Default is empty.
     pub caps: CapsCtx,
+    /// Structured per-interface grants exposed via `host:grants`.
+    /// Records the grants an admission decision materialised for this
+    /// instance. Populated by the embedder via
+    /// [`HostState::with_grants`] or the setters. Default is empty.
+    pub grants: GrantsCtx,
     /// WAMR-backend state — only present under `--features wamr`.
     /// Carries a ResourceTable for WAMR-side resource handles
     /// (Runtime, Module, Instance, Function). Populated by
@@ -401,6 +418,73 @@ pub struct CapsCtx {
     pub granted: std::collections::BTreeSet<String>,
 }
 
+/// State backing the `host:grants` interface. Holds the structured
+/// per-interface capability grants an admission decision materialised
+/// before this instance was instantiated. Populated by the embedder
+/// (typically wiring the output of an admission controller into this
+/// vector) via [`HostState::with_grants`] or the setters. Default is
+/// empty.
+///
+/// Grants here are admission-system-agnostic — the `provenance` field
+/// carries opaque bytes so a FortuneCookie admission controller,
+/// another RFC-shaped one, or an ad-hoc embedder policy all populate
+/// the same interface.
+#[derive(Default, Debug, Clone)]
+pub struct GrantsCtx {
+    pub grants: Vec<EffectiveGrant>,
+}
+
+/// Canonical WIT identity of an interface. Mirrors the WIT record
+/// `interface-id` in `host:grants@0.1.0`.
+///
+/// Renders as `namespace:package/interface@version` via
+/// [`Self::canonical`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InterfaceId {
+    pub namespace: String,
+    pub package: String,
+    pub interface: String,
+    pub version: String,
+}
+
+impl InterfaceId {
+    pub fn canonical(&self) -> String {
+        format!("{}:{}/{}@{}", self.namespace, self.package, self.interface, self.version)
+    }
+}
+
+/// Typed key/value narrowing constraint attached to a grant. Mirrors
+/// the WIT variant `constraint` in `host:grants@0.1.0`.
+///
+/// Each variant carries `(key, value)` as a tuple, matching the WIT
+/// `tuple<string, X>` payload of the corresponding case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Constraint {
+    StringValue(String, String),
+    BytesValue(String, Vec<u8>),
+    IntegerValue(String, i64),
+    BooleanValue(String, bool),
+    ListStringValue(String, Vec<String>),
+}
+
+/// One materialised per-interface grant. Mirrors the WIT record
+/// `effective-grant` in `host:grants@0.1.0`.
+///
+/// `provenance` is intentionally opaque bytes — the admission system
+/// that produced this grant chose the encoding. FortuneCookie writes
+/// FC-0014 canonical CBOR carrying cookie-id + signers +
+/// delegation-chain; other admission systems write their own format;
+/// embedders staging grants by hand may leave it `None`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveGrant {
+    pub interface: InterfaceId,
+    pub resource: Option<String>,
+    pub operations: Vec<String>,
+    pub constraints: Vec<Constraint>,
+    pub expires_at: Option<i64>,
+    pub provenance: Option<Vec<u8>>,
+}
+
 impl HostState {
     pub fn new() -> Self {
         Self::with_wasi(wasmtime_wasi::WasiCtxBuilder::new().build())
@@ -421,6 +505,7 @@ impl HostState {
             outer_limits: wasmtime::StoreLimits::default(),
             bootstrap: BootstrapCtx::default(),
             caps: CapsCtx::default(),
+            grants: GrantsCtx::default(),
             #[cfg(feature = "wamr")]
             wamr: host_wamr::HostState::new(),
         }
@@ -438,6 +523,15 @@ impl HostState {
     /// sync with what they actually registered on the linker.
     pub fn with_caps(mut self, ctx: CapsCtx) -> Self {
         self.caps = ctx;
+        self
+    }
+
+    /// Populate the per-interface grants report. Typically fed by the
+    /// admission decision that authorised this workload — the
+    /// embedder converts the admission output into a `GrantsCtx` and
+    /// hands it in before instantiation.
+    pub fn with_grants(mut self, ctx: GrantsCtx) -> Self {
+        self.grants = ctx;
         self
     }
 }
@@ -562,6 +656,13 @@ pub mod caps {
     /// Bootstrap; always registered.
     pub fn caps_query<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
         host::caps::caps::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Per-interface grant query surface (`host:grants`) — list-grants
+    /// / grants-for-interface / require. Populated by whatever
+    /// admission decision materialised grants for this workload;
+    /// wasmtime-wit-impl only exposes the query.
+    pub fn grants<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
+        host::grants::grants::add_to_linker::<T, HostData>(l, g)
     }
     /// Engine-config builder + wasm-feature toggles.
     pub fn config<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
@@ -1025,6 +1126,111 @@ impl host::caps::caps::Host for HostState {
     }
 }
 
+// ---------------------------------------------------------------------------
+// host:grants conversions
+//
+// Convert between the plain Rust storage types (EffectiveGrant,
+// InterfaceId, Constraint) that HostState / GuestStoreState carry and
+// the bindgen-generated WIT types under host::grants::grants. Same
+// pattern BootstrapCtx uses — plain Rust in storage, convert at query
+// time so the storage shape stays independent of bindgen's output.
+// ---------------------------------------------------------------------------
+
+fn iface_to_wit(iface: &InterfaceId) -> host::grants::grants::InterfaceId {
+    host::grants::grants::InterfaceId {
+        namespace: iface.namespace.clone(),
+        package: iface.package.clone(),
+        interface: iface.interface.clone(),
+        version: iface.version.clone(),
+    }
+}
+
+fn iface_from_wit(iface: &host::grants::grants::InterfaceId) -> InterfaceId {
+    InterfaceId {
+        namespace: iface.namespace.clone(),
+        package: iface.package.clone(),
+        interface: iface.interface.clone(),
+        version: iface.version.clone(),
+    }
+}
+
+fn constraint_to_wit(c: &Constraint) -> host::grants::grants::Constraint {
+    use host::grants::grants::Constraint as W;
+    match c {
+        Constraint::StringValue(k, v) => W::StringValue((k.clone(), v.clone())),
+        Constraint::BytesValue(k, v) => W::BytesValue((k.clone(), v.clone())),
+        Constraint::IntegerValue(k, v) => W::IntegerValue((k.clone(), *v)),
+        Constraint::BooleanValue(k, v) => W::BooleanValue((k.clone(), *v)),
+        Constraint::ListStringValue(k, v) => W::ListStringValue((k.clone(), v.clone())),
+    }
+}
+
+fn grant_to_wit(g: &EffectiveGrant) -> host::grants::grants::EffectiveGrant {
+    host::grants::grants::EffectiveGrant {
+        interface: iface_to_wit(&g.interface),
+        resource: g.resource.clone(),
+        operations: g.operations.clone(),
+        constraints: g.constraints.iter().map(constraint_to_wit).collect(),
+        expires_at: g.expires_at,
+        provenance: g.provenance.clone(),
+    }
+}
+
+fn grants_list(ctx: &GrantsCtx) -> Vec<host::grants::grants::EffectiveGrant> {
+    ctx.grants.iter().map(grant_to_wit).collect()
+}
+
+fn grants_for(
+    ctx: &GrantsCtx,
+    iface: &host::grants::grants::InterfaceId,
+) -> Vec<host::grants::grants::EffectiveGrant> {
+    let needle = iface_from_wit(iface).canonical();
+    ctx.grants
+        .iter()
+        .filter(|g| g.interface.canonical() == needle)
+        .map(grant_to_wit)
+        .collect()
+}
+
+fn grants_require(
+    ctx: &GrantsCtx,
+    iface: &host::grants::grants::InterfaceId,
+    operation: &str,
+) -> Result<(), String> {
+    let needle = iface_from_wit(iface).canonical();
+    let ok = ctx.grants.iter().any(|g| {
+        g.interface.canonical() == needle
+            && g.operations.iter().any(|op| op == operation)
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "policy requires grant for ({}, {operation:?}) but none was materialised",
+            needle
+        ))
+    }
+}
+
+impl host::grants::grants::Host for HostState {
+    fn list_grants(&mut self) -> Vec<host::grants::grants::EffectiveGrant> {
+        grants_list(&self.grants)
+    }
+    fn grants_for_interface(
+        &mut self,
+        iface: host::grants::grants::InterfaceId,
+    ) -> Vec<host::grants::grants::EffectiveGrant> {
+        grants_for(&self.grants, &iface)
+    }
+    fn require(
+        &mut self,
+        iface: host::grants::grants::InterfaceId,
+        operation: String,
+    ) -> Result<(), String> {
+        grants_require(&self.grants, &iface, &operation)
+    }
+}
+
 // -----------------------------------------------------------------------------
 // Host trait impls on GuestStoreState — inner-store surfaces.
 //
@@ -1075,6 +1281,25 @@ impl host::caps::caps::Host for GuestStoreState {
                 "policy requires cap {name:?} but it wasn't granted"
             ))
         }
+    }
+}
+
+impl host::grants::grants::Host for GuestStoreState {
+    fn list_grants(&mut self) -> Vec<host::grants::grants::EffectiveGrant> {
+        grants_list(&self.grants)
+    }
+    fn grants_for_interface(
+        &mut self,
+        iface: host::grants::grants::InterfaceId,
+    ) -> Vec<host::grants::grants::EffectiveGrant> {
+        grants_for(&self.grants, &iface)
+    }
+    fn require(
+        &mut self,
+        iface: host::grants::grants::InterfaceId,
+        operation: String,
+    ) -> Result<(), String> {
+        grants_require(&self.grants, &iface, &operation)
     }
 }
 
@@ -1197,6 +1422,7 @@ impl w::store::HostStore for HostState {
         let state = GuestStoreState::with_outer_ctx(
             self.bootstrap.clone(),
             self.caps.clone(),
+            self.grants.clone(),
         );
         let mut store = wasmtime::Store::new(&engine, state);
         // Route resource-growth checks through this store's own limits field.
@@ -2072,6 +2298,9 @@ impl w::component::HostComponentLinker for HostState {
             &mut linker, |s| s,
         );
         let _ = host::caps::caps::add_to_linker::<GuestStoreState, GuestData>(
+            &mut linker, |s| s,
+        );
+        let _ = host::grants::grants::add_to_linker::<GuestStoreState, GuestData>(
             &mut linker, |s| s,
         );
         let _ = host::wasmtime::runtime_info::add_to_linker::<GuestStoreState, GuestData>(
