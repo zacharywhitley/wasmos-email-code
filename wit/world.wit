@@ -1,0 +1,19 @@
+package guest:demo-seed;
+
+/// Demo seed. Exports `tegmentum:manifest/seed.describe` and returns
+/// a JSON deployment-manifest that:
+///   - control-plane: adapter-wasmtime.wasm (default runtime frontend)
+///   - controller: controller-allow-all.wasm (permissive admission)
+///   - target: manifests/artifacts/hello.wasm (returns 7)
+///
+/// Paths are RELATIVE — the CLI anchors them at the seed file's own
+/// directory. Ship the seed next to its dependencies (or embed them)
+/// and the manifest is self-contained.
+world demo-seed {
+    // Types come along for JSON shape reference (the seed body
+    // hand-writes the JSON; no bindgen'd record marshaling needed).
+    import tegmentum:runtime/types@0.1.0;
+    import tegmentum:admission/types@0.1.0;
+
+    export tegmentum:manifest/seed@0.1.0;
+}
