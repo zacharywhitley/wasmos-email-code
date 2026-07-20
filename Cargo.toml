@@ -24,10 +24,10 @@ anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 wat = "1.0"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
-tegmentum-client = { path = "../tegmentum-client" }
-tegmentum-rpc-codec = { path = "../tegmentum-rpc-codec" }
+wasmos-client = { path = "../wasmos-client" }
+wasmos-rpc-codec = { path = "../wasmos-rpc-codec" }
 
 [dev-dependencies]
-tegmentum-daemon = { path = "../tegmentum-daemon" }
+wasmos-daemon = { path = "../wasmos-daemon" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "sync"] }
 tempfile = "3"
