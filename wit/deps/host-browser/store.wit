@@ -1,0 +1,30 @@
+package host:browser@0.1.0;
+
+/// A store: per-instance execution context owned by an engine.
+///
+/// In host:wasmtime this maps directly to `wasmtime::Store`. In the
+/// browser there is no equivalent OS-level concept, so the JS host
+/// synthesizes one — the store handle scopes resource limits and
+/// export lookups to a single instantiation.
+///
+/// Subset of host:wasmtime/store: no fuel, no epoch deadline, no
+/// table/instance/memory-count limits (WebAssembly.Memory.maximum
+/// is the only ceiling the browser natively enforces). `cycle-budget`
+/// from tegmentum:runtime is therefore NOT supported by this backend
+/// and info::supports("resource-limits:cycle-budget") returns false.
+interface store {
+    use engine.{engine};
+
+    /// Resource limits applied to a store. Only `max-memory-bytes`
+    /// is enforced — the JS host maps it to the `maximum` field on
+    /// the WebAssembly.Memory descriptor for guest-declared memories.
+    record store-limits {
+        max-memory-bytes: option<u64>,
+    }
+
+    resource store {
+        constructor(engine: borrow<engine>);
+
+        set-limits: func(limits: store-limits);
+    }
+}

@@ -1,0 +1,18 @@
+package host:browser@0.1.0;
+
+/// Error type returned by browser-host runtime operations.
+///
+/// A deliberate subset of host:wasmtime's `error` — the browser
+/// doesn't produce structured trap codes or a wasm backtrace the way
+/// wasmtime does. `WebAssembly.RuntimeError` on the JS side carries
+/// only a `message`; the JS host translates all failures (validation,
+/// instantiation, invocation traps) into a message string.
+///
+/// If a future browser or JS runtime exposes richer trap metadata
+/// (e.g. via v8 flags or a proposal), extending this record is a
+/// minor version bump.
+interface types {
+    record error {
+        message: string,
+    }
+}

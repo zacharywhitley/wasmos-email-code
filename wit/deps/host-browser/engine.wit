@@ -1,0 +1,19 @@
+package host:browser@0.1.0;
+
+/// The compilation & instantiation environment provided by the
+/// browser (or any JS runtime hosting `adapter-browser.wasm`).
+///
+/// An engine here is a thin handle — it holds no configuration state
+/// on the wasm side. On the JS side it maps to whatever the host
+/// wants to bind: a shared `WebAssembly.Module` cache, a jco runtime
+/// bindgen instance, a wasi-polyfill Polyfill, or all three.
+///
+/// No `from-config` variant — the host:wasmtime `engine-config`
+/// carries fuel / epoch / codegen knobs that don't apply here. Any
+/// future JS-side configuration (e.g. jco async-mode) is picked up
+/// out-of-band by the JS host, not through this WIT.
+interface engine {
+    resource engine {
+        constructor();
+    }
+}

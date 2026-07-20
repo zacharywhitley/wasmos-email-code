@@ -1,0 +1,130 @@
+package host:browser@0.1.0;
+
+/// Component-model support hosted by the browser (via jco-style
+/// runtime transpilation) or any JS runtime.
+///
+/// The value shape mirrors host:wasmtime/component's `component-val`
+/// so an adapter can be nearly copy-pasted between backends. The
+/// container cases (record/variant/list/option/result/enum/flags) use
+/// the same arena-index convention as host:wasmtime — see
+/// `component-func.call` for details.
+///
+/// The MVP adapter (adapter-browser) only exercises primitives +
+/// string + list<u8> + option — richer container support arrives
+/// when a real guest needs it.
+interface component {
+    use engine.{engine};
+    use store.{store};
+    use types.{error};
+
+    /// One (field-name, arena-index) entry inside a `cv-record`.
+    record record-field {
+        name: string,
+        value: u32,
+    }
+
+    /// A `variant` case name plus an optional arena-index for its payload.
+    record variant-node {
+        %case: string,
+        payload: option<u32>,
+    }
+
+    /// A dynamic component-model value. Same encoding as
+    /// host:wasmtime/component.component-val, so cross-backend value
+    /// translation stays uniform.
+    variant component-val {
+        cv-bool(bool),
+        cv-s8(s8),
+        cv-s16(s16),
+        cv-s32(s32),
+        cv-s64(s64),
+        cv-u8(u8),
+        cv-u16(u16),
+        cv-u32(u32),
+        cv-u64(u64),
+        cv-f32(f32),
+        cv-f64(f64),
+        cv-char(char),
+        cv-string(string),
+
+        cv-list-u8(list<u8>),
+        cv-list-s32(list<s32>),
+        cv-list-u32(list<u32>),
+        cv-list-s64(list<s64>),
+        cv-list-u64(list<u64>),
+        cv-list-string(list<string>),
+
+        cv-kv-strings(list<string>),
+
+        cv-list(list<u32>),
+        cv-tuple(list<u32>),
+        cv-record(list<record-field>),
+        cv-variant(variant-node),
+        cv-option(option<u32>),
+        cv-result-ok(option<u32>),
+        cv-result-err(option<u32>),
+        cv-enum(string),
+        cv-flags(list<string>),
+    }
+
+    resource component {
+        /// Compile a component from its binary encoding. The JS host
+        /// performs the compile — for the browser MVP this uses jco
+        /// runtime transpilation (`@bytecodealliance/jco`) to lower
+        /// the component to core-wasm + JS glue, then
+        /// `WebAssembly.compile` on the core modules.
+        from-binary: static func(engine: borrow<engine>, bytes: list<u8>) -> result<component, error>;
+    }
+
+    resource component-linker {
+        constructor(engine: borrow<engine>);
+
+        /// Grant a named capability's imports to this linker. Cap
+        /// names come from wasmos's canonical `KNOWN_CAPS` vocabulary
+        /// (see `manifest-runner/src/lib.rs`) — the browser backend
+        /// accepts a subset of that set, everything else returns
+        /// `unknown cap`:
+        ///
+        ///   "wasi", "wasi-p2", "wasi-p2-pure"
+        ///     — WASI 0.2 imports assembled by the JS host from
+        ///       @tegmentum/wasi-polyfill/wasip2. `-pure` is the
+        ///       deterministic subset (random, clocks, io) suitable
+        ///       for pure guests.
+        ///
+        /// Cap names from KNOWN_CAPS that are wasmtime-internal
+        /// sub-surfaces (`component`, `cache`, `compiler`, `debug`,
+        /// `gc`, `threads`, `module-compile`, `profiling`, `logging`,
+        /// `trap-unknown-imports`) have no browser analogue and are
+        /// rejected.
+        ///
+        /// Browser Web APIs (@tegmentum/wasi-polyfill/browser/*) will
+        /// need new cap names added to `KNOWN_CAPS` before the
+        /// browser backend can honor them — deferred to a follow-up.
+        ///
+        /// `scope` narrows the grant where applicable (e.g. an origin
+        /// allowlist, a preopen path).
+        grant-cap: func(name: string, scope: option<string>) -> result<_, error>;
+
+        instantiate: func(
+            store: borrow<store>,
+            comp: borrow<component>,
+        ) -> result<component-instance, error>;
+    }
+
+    resource component-instance {
+        /// Look up an exported component-level function by name.
+        get-func: func(store: borrow<store>, name: string) -> option<component-func>;
+    }
+
+    resource component-func {
+        /// Call the function. `args` and the returned list follow the
+        /// same flat-arena convention as host:wasmtime/component's
+        /// `component-func.call` — the first N entries are the roots
+        /// (parameters / results), any additional entries are
+        /// container sub-nodes referenced by u32 arena indices.
+        call: func(
+            store: borrow<store>,
+            args: list<component-val>,
+        ) -> result<list<component-val>, error>;
+    }
+}

@@ -1,0 +1,338 @@
+//! WASM adapter — implements `tegmentum:runtime` on top of `host:browser`.
+//!
+//! Rust source compiled to `wasm32-unknown-unknown` via cargo-component.
+//! Runs as a guest that IMPORTS host:browser and EXPORTS
+//! tegmentum:runtime. A JS host (browser / Deno / Node / Workers)
+//! composes this adapter with a portable control plane so the control
+//! plane only sees the portable API.
+//!
+//! Peer to `adapter-wasmtime` and `adapter-wamr` — same portable
+//! contract, different backend.
+//!
+//! ## Scope (MVP)
+//!
+//! Enough surface to prove the composition contract, no more:
+//!
+//! - `runtime.new(limits)` → wraps a host:browser engine + store,
+//!   applies `max-memory-bytes`. `cycle-budget` is IGNORED — the
+//!   browser has no native fuel primitive.
+//! - `component.from-bytes(rt, bytes)` → wraps
+//!   host:browser component.from-binary.
+//! - `instance.from-component(rt, comp, caps)` → wraps
+//!   component-linker.instantiate. Cap names translate via
+//!   `host:browser`'s `grant-cap` (see its docstring for the
+//!   accepted vocabulary).
+//! - `instance.invoke(name, args)` → wraps component-func.call.
+//!   Supports primitives (i32/i64/f32/f64), strings, bytes. Non-
+//!   primitive results return `invalid-argument`.
+//!
+//! Anything unsupported returns `error-kind::invalid-argument` with
+//! a specific message.
+
+#[allow(warnings)]
+mod bindings;
+
+use bindings::exports::tegmentum::runtime::control::{
+    self as export_control, Guest as ControlGuest, GuestComponent, GuestInstance, GuestRuntime,
+};
+use bindings::exports::tegmentum::runtime::info::{Guest as InfoGuest, RuntimeInfo};
+use bindings::exports::tegmentum::runtime::run::Guest as RunGuest;
+use bindings::host::browser as hb;
+use bindings::exports::tegmentum::runtime::types::{
+    Capability, Error, ErrorKind, ResourceLimits, Value,
+};
+
+// -----------------------------------------------------------------------------
+// Runtime resource
+// -----------------------------------------------------------------------------
+
+pub struct Runtime {
+    engine: hb::engine::Engine,
+    // `store` is unused today — kept so a future Runtime-scoped
+    // operation (e.g. setting store-wide limits at runtime creation
+    // rather than instance creation) has the handle already.
+    #[allow(dead_code)]
+    store: hb::store::Store,
+    #[allow(dead_code)]
+    limits: ResourceLimits,
+}
+
+impl GuestRuntime for Runtime {
+    fn new(limits: ResourceLimits) -> Self {
+        let engine = hb::engine::Engine::new();
+        let store = hb::store::Store::new(&engine);
+        if let Some(max) = limits.max_memory_bytes {
+            store.set_limits(hb::store::StoreLimits {
+                max_memory_bytes: Some(max),
+            });
+        }
+        // cycle-budget silently dropped — feature not supported.
+        Runtime { engine, store, limits }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Component resource
+// -----------------------------------------------------------------------------
+
+pub struct ComponentRes {
+    /// Raw component bytes. Kept as bytes rather than a compiled
+    /// `host:browser::Component` because Component is bound to the
+    /// engine it was compiled against — and `InstanceRes` (below)
+    /// owns its own engine, so it recompiles from bytes at
+    /// instantiation time. Same reasoning as adapter-wasmtime.
+    bytes: Vec<u8>,
+}
+
+impl GuestComponent for ComponentRes {
+    fn from_bytes(
+        runtime: export_control::RuntimeBorrow<'_>,
+        bytes: Vec<u8>,
+    ) -> Result<export_control::Component, Error> {
+        let rt: &Runtime = runtime.get();
+        // Validate by compiling against the source runtime's engine.
+        // Discard the compiled artifact — we only need to know the
+        // bytes are well-formed.
+        let _validated = hb::component::Component::from_binary(&rt.engine, &bytes)
+            .map_err(map_host_err)?;
+        Ok(export_control::Component::new(ComponentRes { bytes }))
+    }
+
+    fn export_names(&self) -> Vec<String> {
+        // Component-level exports without instantiation aren't
+        // reachable through host:browser today. MVP returns empty;
+        // callers who need the list can instantiate and query the
+        // instance, or use the well-known convention names.
+        Vec::new()
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Instance resource
+// -----------------------------------------------------------------------------
+
+/// Fully self-contained instance: owns its own engine, store, and
+/// ComponentInstance. Mirrors adapter-wasmtime's `InstanceRes`, same
+/// store-consistency reasoning.
+pub struct InstanceRes {
+    // Order matters — inst must drop before store, store before engine.
+    inst: hb::component::ComponentInstance,
+    store: hb::store::Store,
+    #[allow(dead_code)]
+    engine: hb::engine::Engine,
+}
+
+impl GuestInstance for InstanceRes {
+    fn from_component(
+        runtime: export_control::RuntimeBorrow<'_>,
+        component: export_control::ComponentBorrow<'_>,
+        caps: Vec<Capability>,
+    ) -> Result<export_control::Instance, Error> {
+        let rt: &Runtime = runtime.get();
+        let comp: &ComponentRes = component.get();
+
+        // Fresh engine + store for this instance. Inherit the caller's
+        // limits so cap enforcement is preserved.
+        let engine = hb::engine::Engine::new();
+        let store = hb::store::Store::new(&engine);
+        if let Some(max) = rt.limits.max_memory_bytes {
+            store.set_limits(hb::store::StoreLimits {
+                max_memory_bytes: Some(max),
+            });
+        }
+
+        // Recompile the component against this instance's engine.
+        let component = hb::component::Component::from_binary(&engine, &comp.bytes)
+            .map_err(map_host_err)?;
+        let linker = hb::component::ComponentLinker::new(&engine);
+
+        // Translate each portable capability into a concrete linker
+        // registration via the host:browser primitive `grant-cap`.
+        // The adapter never needs to know what wasi:cli/environment
+        // is — the JS host implements the mapping.
+        for cap in &caps {
+            linker
+                .grant_cap(&cap.name, cap.scope.as_deref())
+                .map_err(map_host_err)?;
+        }
+
+        let inst = linker.instantiate(&store, &component).map_err(map_host_err)?;
+
+        Ok(export_control::Instance::new(InstanceRes { inst, store, engine }))
+    }
+
+    fn invoke(&self, export_name: String, args: Vec<Value>) -> Result<Vec<Value>, Error> {
+        let func = self
+            .inst
+            .get_func(&self.store, &export_name)
+            .ok_or_else(|| Error {
+                message: format!("no export named {export_name:?}"),
+                kind: ErrorKind::NotFound,
+            })?;
+
+        let hb_args: Vec<hb::component::ComponentVal> =
+            args.into_iter().map(portable_val_to_component_val).collect();
+        let hb_results = func.call(&self.store, &hb_args).map_err(map_host_err)?;
+        hb_results.into_iter().map(component_val_to_portable_val).collect()
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Top-level Guest
+// -----------------------------------------------------------------------------
+
+struct Component;
+
+impl ControlGuest for Component {
+    type Runtime = Runtime;
+    type Component = ComponentRes;
+    type Instance = InstanceRes;
+}
+
+// -----------------------------------------------------------------------------
+// Info guest — advertised backend identity + feature set.
+// -----------------------------------------------------------------------------
+
+/// Features THIS adapter (adapter-browser.wasm on a JS host) supports.
+///
+/// Static snapshot of what the code below actually implements — NOT
+/// what any hypothetical JS host can theoretically do. If a caller
+/// relies on a name here, adapter-browser commits to making that
+/// path work. Removing a name is a breaking change.
+///
+/// The JS host wires WASI via @tegmentum/wasi-polyfill; whether
+/// wasi:http / wasi:sockets / wasi:filesystem are usable depends on
+/// which polyfill plugins that specific host registers. The adapter
+/// cannot know from the wasm side, so it only advertises the
+/// wasi:preview2 baseline. A future extension could add an
+/// info::probe call that asks the JS host directly.
+const FEATURES: &[&str] = &[
+    // Component surface — adapter-browser uses host:browser's
+    // component-linker path, which is full component-model.
+    "component-model",
+    "component-model:resources",
+    // WASI 0.2 baseline — the JS host provides this via
+    // @tegmentum/wasi-polyfill/wasip2.
+    "wasi:preview2",
+    // Resource limits — Runtime::new stores max-memory-bytes and
+    // InstanceRes::from_component applies it via host:browser's
+    // StoreLimits (which the JS host maps to WebAssembly.Memory's
+    // maximum descriptor).
+    "resource-limits:memory",
+    // NOT advertised:
+    //   - resource-limits:cycle-budget  (no native fuel in browser)
+    //   - wasi:preview1                 (adapter-browser targets p2 only)
+    //   - wasm:threads                  (would need SharedArrayBuffer
+    //                                    + cross-origin isolation)
+    //   - wasm:gc                       (host support varies)
+];
+
+impl InfoGuest for Component {
+    fn get_info() -> RuntimeInfo {
+        RuntimeInfo {
+            name: "browser".into(),
+            // adapter-browser's own version. Distinct from the JS
+            // host package version — that's tracked separately by
+            // @tegmentum/wasmbrowsers.
+            version: "0.1.0".into(),
+            features: FEATURES.iter().map(|s| (*s).into()).collect(),
+        }
+    }
+
+    fn supports(feature: String) -> bool {
+        FEATURES.contains(&feature.as_str())
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Run guest — one-shot exec.
+// -----------------------------------------------------------------------------
+
+impl RunGuest for Component {
+    fn exec(component_bytes: Vec<u8>, caps: Vec<Capability>) -> Result<Value, Error> {
+        // Fresh runtime with default limits — one-shot semantics means
+        // no state persists after return.
+        let engine = hb::engine::Engine::new();
+        let store = hb::store::Store::new(&engine);
+        let component = hb::component::Component::from_binary(&engine, &component_bytes)
+            .map_err(map_host_err)?;
+        let linker = hb::component::ComponentLinker::new(&engine);
+
+        for cap in &caps {
+            linker
+                .grant_cap(&cap.name, cap.scope.as_deref())
+                .map_err(map_host_err)?;
+        }
+
+        let inst = linker.instantiate(&store, &component).map_err(map_host_err)?;
+
+        // Standard entry point lookup: try bare "run" first, then
+        // wasi:cli/run.run. Matches adapter-wasmtime's convention.
+        let func = inst
+            .get_func(&store, "run")
+            .or_else(|| inst.get_func(&store, "wasi:cli/run@0.2.0#run"))
+            .or_else(|| inst.get_func(&store, "wasi:cli/run@0.2.6#run"))
+            .ok_or_else(|| Error {
+                message: "component has no `run` or `wasi:cli/run.run` export".into(),
+                kind: ErrorKind::NotFound,
+            })?;
+
+        let results = func.call(&store, &[]).map_err(map_host_err)?;
+        match results.into_iter().next() {
+            Some(v) => component_val_to_portable_val(v),
+            None => Ok(Value::VNull),
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Value translation
+// -----------------------------------------------------------------------------
+
+fn map_host_err(e: hb::types::Error) -> Error {
+    Error {
+        message: e.message,
+        kind: ErrorKind::Internal,
+    }
+}
+
+fn portable_val_to_component_val(v: Value) -> hb::component::ComponentVal {
+    match v {
+        Value::VI32(x) => hb::component::ComponentVal::CvS32(x),
+        Value::VI64(x) => hb::component::ComponentVal::CvS64(x),
+        Value::VF32(x) => hb::component::ComponentVal::CvF32(x),
+        Value::VF64(x) => hb::component::ComponentVal::CvF64(x),
+        Value::VString(s) => hb::component::ComponentVal::CvString(s),
+        Value::VBytes(bs) => hb::component::ComponentVal::CvListU8(bs),
+        Value::VNull => hb::component::ComponentVal::CvOption(None),
+    }
+}
+
+fn component_val_to_portable_val(v: hb::component::ComponentVal) -> Result<Value, Error> {
+    Ok(match v {
+        hb::component::ComponentVal::CvS8(x) => Value::VI32(x as i32),
+        hb::component::ComponentVal::CvS16(x) => Value::VI32(x as i32),
+        hb::component::ComponentVal::CvS32(x) => Value::VI32(x),
+        hb::component::ComponentVal::CvS64(x) => Value::VI64(x),
+        hb::component::ComponentVal::CvU8(x) => Value::VI32(x as i32),
+        hb::component::ComponentVal::CvU16(x) => Value::VI32(x as i32),
+        hb::component::ComponentVal::CvU32(x) => Value::VI32(x as i32),
+        hb::component::ComponentVal::CvU64(x) => Value::VI64(x as i64),
+        hb::component::ComponentVal::CvF32(x) => Value::VF32(x),
+        hb::component::ComponentVal::CvF64(x) => Value::VF64(x),
+        hb::component::ComponentVal::CvString(s) => Value::VString(s),
+        hb::component::ComponentVal::CvListU8(bs) => Value::VBytes(bs),
+        hb::component::ComponentVal::CvOption(None) => Value::VNull,
+        other => {
+            return Err(Error {
+                message: format!(
+                    "adapter MVP cannot translate result type: {:?}",
+                    core::mem::discriminant(&other)
+                ),
+                kind: ErrorKind::InvalidArgument,
+            });
+        }
+    })
+}
+
+bindings::export!(Component with_types_in bindings);
