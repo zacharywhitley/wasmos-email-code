@@ -1,8 +1,8 @@
 [package]
-name = "adapter-browser"
+name = "adapter-js"
 version = "0.1.0"
 edition = "2024"
-description = "WASM adapter — implements tegmentum:runtime on top of host:browser"
+description = "WASM adapter — implements tegmentum:runtime on top of host:js"
 
 [dependencies]
 wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
@@ -11,13 +11,13 @@ wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 crate-type = ["cdylib"]
 
 [package.metadata.component]
-package = "adapter:browser"
+package = "adapter:js"
 
 [package.metadata.component.target]
 path = "wit"
 
 [package.metadata.component.target.dependencies]
-"host:browser" = { path = "../wit/deps/host-browser" }
+"host:js" = { path = "../wit/deps/host-js" }
 "host:bootstrap" = { path = "../wit/deps/bootstrap" }
 "host:caps" = { path = "../wit/deps/caps" }
 "host:control-plane" = { path = "../wit/deps/control-plane" }

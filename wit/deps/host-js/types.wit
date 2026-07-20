@@ -1,4 +1,4 @@
-package host:browser@0.1.0;
+package host:js@0.1.0;
 
 /// Error type returned by browser-host runtime operations.
 ///

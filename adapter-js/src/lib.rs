@@ -1,7 +1,7 @@
-//! WASM adapter — implements `tegmentum:runtime` on top of `host:browser`.
+//! WASM adapter — implements `tegmentum:runtime` on top of `host:js`.
 //!
 //! Rust source compiled to `wasm32-unknown-unknown` via cargo-component.
-//! Runs as a guest that IMPORTS host:browser and EXPORTS
+//! Runs as a guest that IMPORTS host:js and EXPORTS
 //! tegmentum:runtime. A JS host (browser / Deno / Node / Workers)
 //! composes this adapter with a portable control plane so the control
 //! plane only sees the portable API.
@@ -13,14 +13,14 @@
 //!
 //! Enough surface to prove the composition contract, no more:
 //!
-//! - `runtime.new(limits)` → wraps a host:browser engine + store,
+//! - `runtime.new(limits)` → wraps a host:js engine + store,
 //!   applies `max-memory-bytes`. `cycle-budget` is IGNORED — the
 //!   browser has no native fuel primitive.
 //! - `component.from-bytes(rt, bytes)` → wraps
-//!   host:browser component.from-binary.
+//!   host:js component.from-binary.
 //! - `instance.from-component(rt, comp, caps)` → wraps
 //!   component-linker.instantiate. Cap names translate via
-//!   `host:browser`'s `grant-cap` (see its docstring for the
+//!   `host:js`'s `grant-cap` (see its docstring for the
 //!   accepted vocabulary).
 //! - `instance.invoke(name, args)` → wraps component-func.call.
 //!   Supports primitives (i32/i64/f32/f64), strings, bytes. Non-
@@ -37,7 +37,7 @@ use bindings::exports::tegmentum::runtime::control::{
 };
 use bindings::exports::tegmentum::runtime::info::{Guest as InfoGuest, RuntimeInfo};
 use bindings::exports::tegmentum::runtime::run::Guest as RunGuest;
-use bindings::host::browser as hb;
+use bindings::host::js as hb;
 use bindings::exports::tegmentum::runtime::types::{
     Capability, Error, ErrorKind, ResourceLimits, Value,
 };
@@ -77,7 +77,7 @@ impl GuestRuntime for Runtime {
 
 pub struct ComponentRes {
     /// Raw component bytes. Kept as bytes rather than a compiled
-    /// `host:browser::Component` because Component is bound to the
+    /// `host:js::Component` because Component is bound to the
     /// engine it was compiled against — and `InstanceRes` (below)
     /// owns its own engine, so it recompiles from bytes at
     /// instantiation time. Same reasoning as adapter-wasmtime.
@@ -100,7 +100,7 @@ impl GuestComponent for ComponentRes {
 
     fn export_names(&self) -> Vec<String> {
         // Component-level exports without instantiation aren't
-        // reachable through host:browser today. MVP returns empty;
+        // reachable through host:js today. MVP returns empty;
         // callers who need the list can instantiate and query the
         // instance, or use the well-known convention names.
         Vec::new()
@@ -147,7 +147,7 @@ impl GuestInstance for InstanceRes {
         let linker = hb::component::ComponentLinker::new(&engine);
 
         // Translate each portable capability into a concrete linker
-        // registration via the host:browser primitive `grant-cap`.
+        // registration via the host:js primitive `grant-cap`.
         // The adapter never needs to know what wasi:cli/environment
         // is — the JS host implements the mapping.
         for cap in &caps {
@@ -193,11 +193,11 @@ impl ControlGuest for Component {
 // Info guest — advertised backend identity + feature set.
 // -----------------------------------------------------------------------------
 
-/// Features THIS adapter (adapter-browser.wasm on a JS host) supports.
+/// Features THIS adapter (adapter-js.wasm on a JS host) supports.
 ///
 /// Static snapshot of what the code below actually implements — NOT
 /// what any hypothetical JS host can theoretically do. If a caller
-/// relies on a name here, adapter-browser commits to making that
+/// relies on a name here, adapter-js commits to making that
 /// path work. Removing a name is a breaking change.
 ///
 /// The JS host wires WASI via @tegmentum/wasi-polyfill; whether
@@ -207,7 +207,7 @@ impl ControlGuest for Component {
 /// wasi:preview2 baseline. A future extension could add an
 /// info::probe call that asks the JS host directly.
 const FEATURES: &[&str] = &[
-    // Component surface — adapter-browser uses host:browser's
+    // Component surface — adapter-js uses host:js's
     // component-linker path, which is full component-model.
     "component-model",
     "component-model:resources",
@@ -215,13 +215,13 @@ const FEATURES: &[&str] = &[
     // @tegmentum/wasi-polyfill/wasip2.
     "wasi:preview2",
     // Resource limits — Runtime::new stores max-memory-bytes and
-    // InstanceRes::from_component applies it via host:browser's
+    // InstanceRes::from_component applies it via host:js's
     // StoreLimits (which the JS host maps to WebAssembly.Memory's
     // maximum descriptor).
     "resource-limits:memory",
     // NOT advertised:
     //   - resource-limits:cycle-budget  (no native fuel in browser)
-    //   - wasi:preview1                 (adapter-browser targets p2 only)
+    //   - wasi:preview1                 (adapter-js targets p2 only)
     //   - wasm:threads                  (would need SharedArrayBuffer
     //                                    + cross-origin isolation)
     //   - wasm:gc                       (host support varies)
@@ -231,7 +231,7 @@ impl InfoGuest for Component {
     fn get_info() -> RuntimeInfo {
         RuntimeInfo {
             name: "browser".into(),
-            // adapter-browser's own version. Distinct from the JS
+            // adapter-js's own version. Distinct from the JS
             // host package version — that's tracked separately by
             // @tegmentum/wasmbrowsers.
             version: "0.1.0".into(),

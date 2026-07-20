@@ -1,7 +1,7 @@
-package host:browser@0.1.0;
+package host:js@0.1.0;
 
 /// The compilation & instantiation environment provided by the
-/// browser (or any JS runtime hosting `adapter-browser.wasm`).
+/// browser (or any JS runtime hosting `adapter-js.wasm`).
 ///
 /// An engine here is a thin handle — it holds no configuration state
 /// on the wasm side. On the JS side it maps to whatever the host

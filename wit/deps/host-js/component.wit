@@ -1,4 +1,4 @@
-package host:browser@0.1.0;
+package host:js@0.1.0;
 
 /// Component-model support hosted by the browser (via jco-style
 /// runtime transpilation) or any JS runtime.
@@ -9,7 +9,7 @@ package host:browser@0.1.0;
 /// the same arena-index convention as host:wasmtime — see
 /// `component-func.call` for details.
 ///
-/// The MVP adapter (adapter-browser) only exercises primitives +
+/// The MVP adapter (adapter-js) only exercises primitives +
 /// string + list<u8> + option — richer container support arrives
 /// when a real guest needs it.
 interface component {

@@ -3,7 +3,7 @@
 version = 4
 
 [[package]]
-name = "adapter-browser"
+name = "adapter-js"
 version = "0.1.0"
 dependencies = [
  "wit-bindgen-rt",

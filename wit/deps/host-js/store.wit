@@ -1,4 +1,4 @@
-package host:browser@0.1.0;
+package host:js@0.1.0;
 
 /// A store: per-instance execution context owned by an engine.
 ///
