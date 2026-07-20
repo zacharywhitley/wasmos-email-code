@@ -2,7 +2,7 @@
 name = "host-wamr"
 version = "0.1.0"
 edition = "2021"
-description = "Native crate implementing host:wamr on top of WAMR's Rust SDK. Native embedders link this and can then host adapter-wamr.wasm the same way wasmtime-wit-impl hosts adapter-wasmtime.wasm."
+description = "Native crate implementing host:wamr on top of WAMR's Rust SDK. Native embedders link this and can then host adapter-wamr.wasm the same way wasmos-runtime hosts adapter-wasmtime.wasm."
 
 [features]
 # Default: skeleton only. Every SDK-touching function body is

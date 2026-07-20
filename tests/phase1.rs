@@ -8,9 +8,9 @@
 
 use wasmtime::component::{Linker, Resource};
 use wasmtime::{Engine, Store};
-use wasmtime_wit_impl::{add_to_linker, add_all_to_linker, caps, HostState};
+use wasmos_runtime::{add_to_linker, add_all_to_linker, caps, HostState};
 
-use wasmtime_wit_impl::host::wasmtime as w;
+use wasmos_runtime::host::wasmtime as w;
 use w::config::HostEngineConfig;
 use w::engine::HostEngine;
 use w::instance::{HostInstance, HostWasmGlobal, HostWasmMemory};
@@ -36,9 +36,9 @@ use w::gc::{Collector, Host as GcHost};
 use w::threads::HostSharedMemory;
 use w::interrupt::Host as InterruptHost;
 use w::runtime_info::Host as RuntimeInfoHost;
-use wasmtime_wit_impl::{BootstrapCtx, BootstrapArtifact, CapsCtx};
-use wasmtime_wit_impl::host::bootstrap::bootstrap::Host as BootstrapHost;
-use wasmtime_wit_impl::host::caps::caps::Host as CapsQueryHost;
+use wasmos_runtime::{BootstrapCtx, BootstrapArtifact, CapsCtx};
+use wasmos_runtime::host::bootstrap::bootstrap::Host as BootstrapHost;
+use wasmos_runtime::host::caps::caps::Host as CapsQueryHost;
 use w::gc_heap::{
     FieldStorage, FieldTypeDescriptor,
     HostArrayRef, HostArrayRefPre, HostArrayType,
@@ -866,7 +866,7 @@ async fn phase7_1_module_compile_and_module_wat_work_independently() {
 /// whose realloc and memory are hand-authored, which is beyond a smoke test.
 #[tokio::test]
 async fn phase5_4_component_val_covers_the_new_list_variants() {
-    use wasmtime_wit_impl::host::wasmtime::component::ComponentVal as CV;
+    use wasmos_runtime::host::wasmtime::component::ComponentVal as CV;
 
     let samples: Vec<CV> = vec![
         CV::CvListU8(vec![1, 2, 3]),
@@ -897,7 +897,7 @@ async fn phase5_4_component_val_covers_the_new_list_variants() {
 /// arena correctly for nested containers.
 #[tokio::test]
 async fn phase7_2_container_component_val_round_trip() {
-    use wasmtime_wit_impl::host::wasmtime::component::{ComponentVal as CV, RecordField, VariantNode};
+    use wasmos_runtime::host::wasmtime::component::{ComponentVal as CV, RecordField, VariantNode};
 
     // Discriminant coverage of every new container case first — proves the
     // WIT variants materialize on the guest side.

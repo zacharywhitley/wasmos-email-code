@@ -12,7 +12,7 @@ default = []
 wamr = ["dep:host-wamr", "host-wamr/wamr"]
 
 [dependencies]
-wasmtime-wit-impl = { path = ".." }
+wasmos-runtime = { path = ".." }
 host-wamr = { path = "../host-wamr", optional = true }
 wasmtime = "46.0.1"
 wasmtime-wasi = "46.0.1"

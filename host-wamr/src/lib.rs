@@ -1,6 +1,6 @@
 //! host:wamr — native implementation of the WAMR primitive surface.
 //!
-//! Parallel of `wasmtime-wit-impl` but for the WAMR backend. A native
+//! Parallel of `wasmos-runtime` but for the WAMR backend. A native
 //! embedder (like a future `wamr-cli`) links this crate and can then
 //! host `adapter-wamr.wasm` in wasmtime, satisfying its `host:wamr`
 //! imports with real WAMR SDK calls.
@@ -128,7 +128,7 @@ pub struct WamrFunction {
 }
 
 /// State passed to wasmtime's linker for host:wamr registration.
-/// Matches the shape of `wasmtime_wit_impl::HostState` — a
+/// Matches the shape of `wasmos_runtime::HostState` — a
 /// `ResourceTable` for wasm-facing resource handles and enough
 /// context to look them up.
 pub struct HostState {
@@ -885,7 +885,7 @@ fn portable_err(e: WamrError) -> host::wamr::types::Error {
 }
 
 /// Register every host:wamr interface on a wasmtime component linker.
-/// Companion to `wasmtime_wit_impl::add_to_linker` — call from a
+/// Companion to `wasmos_runtime::add_to_linker` — call from a
 /// native embedder to serve adapter-wamr.wasm's `host:wamr` imports.
 pub fn add_to_linker<T: Send + 'static>(
     linker: &mut wasmtime::component::Linker<T>,

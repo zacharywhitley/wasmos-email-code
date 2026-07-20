@@ -16,7 +16,7 @@ members = [
 ]
 
 [package]
-name = "wasmtime-wit-impl"
+name = "wasmos-runtime"
 version = "0.1.0"
 edition = "2021"
 authors = ["Wasmtime WIT Implementation"]
@@ -28,7 +28,7 @@ license = "MIT OR Apache-2.0"
 # using RUSTFLAGS="-C prefer-dynamic" link the dylib; everyone else keeps
 # the rlib. Note: adding dylib here does NOT dynamically link the wasmtime
 # crate itself — see the "Linking wasmtime" section in the README for the
-# full picture. This just makes wasmtime-wit-impl one of the dynamic-link-
+# full picture. This just makes wasmos-runtime one of the dynamic-link-
 # friendly crates in a downstream's dependency graph.
 crate-type = ["rlib", "dylib"]
 

@@ -11,7 +11,7 @@
 //! - Compile the control-plane component.
 //! - Verify it actually exports `tegmentum:runtime/control`.
 //! - Instantiate it via the `ControlPlaneFrontend` bindgen'd from
-//!   `wasmtime-wit-impl::frontend`.
+//!   `wasmos-runtime::frontend`.
 //! - Optionally probe the interface by calling `runtime.new` on a
 //!   default `resource-limits` value.
 //!
@@ -36,7 +36,7 @@
 use anyhow::{Context, Result};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
-use wasmtime_wit_impl::{
+use wasmos_runtime::{
     HostState, add_all_to_linker, caps,
     frontend::ControlPlaneFrontend,
     frontend::exports::tegmentum::runtime::types::{Capability, ResourceLimits, Value},
@@ -236,7 +236,7 @@ pub async fn get_info(cp: &mut LoadedControlPlane) -> Result<RuntimeInfo> {
 /// The target's imports must be satisfiable by the caps list — the
 /// adapter's `instance.from-component` calls `grant-cap` per cap on
 /// the inner linker, but the granted set is limited to what
-/// `wasmtime_wit_impl::apply_named_cap` knows how to map. Targets
+/// `wasmos_runtime::apply_named_cap` knows how to map. Targets
 /// that import interfaces outside that set (e.g. `host:bootstrap`,
 /// `sys:compose/*`) can't yet route through this path.
 ///

@@ -1841,9 +1841,9 @@ dependencies = [
  "host-wamr",
  "serde",
  "serde_json",
+ "wasmos-runtime",
  "wasmtime",
  "wasmtime-wasi",
- "wasmtime-wit-impl",
 ]
 
 [[package]]
@@ -2938,6 +2938,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-runtime"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "host-wamr",
+ "log",
+ "tokio",
+ "wasmtime",
+ "wasmtime-wasi",
+ "wat",
+]
+
+[[package]]
 name = "wasmparser"
 version = "0.251.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3037,9 +3050,9 @@ dependencies = [
  "tegmentum-rpc-codec",
  "tempfile",
  "tokio",
+ "wasmos-runtime",
  "wasmtime",
  "wasmtime-wasi",
- "wasmtime-wit-impl",
  "wat",
 ]
 
@@ -3270,19 +3283,6 @@ dependencies = [
  "futures",
  "tracing",
  "wasmtime",
-]
-
-[[package]]
-name = "wasmtime-wit-impl"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "host-wamr",
- "log",
- "tokio",
- "wasmtime",
- "wasmtime-wasi",
- "wat",
 ]
 
 [[package]]

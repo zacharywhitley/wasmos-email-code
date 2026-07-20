@@ -26,7 +26,7 @@ targets `tegmentum:runtime`; the adapter translates.
 
 Same shape, two form factors:
 
-**Form 1 — Rust library.** Consumers link `wasmtime-wit-impl` and drive
+**Form 1 — Rust library.** Consumers link `wasmos-runtime` and drive
 wasmtime through the same capability primitives every other consumer
 uses. Standardized `caps::wasi_p2()` / `caps::gc()` / `add_to_linker()`
 across projects; one vocabulary, one test surface, one audit target.
@@ -89,7 +89,7 @@ adapter-wasmtime.wasm     (66K)  ← exports tegmentum:runtime,
         │
         │ native embedder satisfies host:wasmtime via
         ▼
-wasmtime-wit-impl         (Rust) ← the driver library
+wasmos-runtime         (Rust) ← the driver library
         │
         ▼
 native wasmtime           (46.0.1)
@@ -236,7 +236,7 @@ contracts.
 **Version-manager bootstrappers.** WVM (wasmtime version manager) and
 WSVM (wasi-sdk manager) run their own logic as WASM components under a
 dlopened wasmtime. Today they subprocess-spawn `wasmtime run app.wasm`;
-tomorrow the bootstrapper embeds `wasmtime-wit-impl` linked against a
+tomorrow the bootstrapper embeds `wasmos-runtime` linked against a
 separately-distributed wasmtime dylib, and instantiation is
 in-process.
 
@@ -310,7 +310,7 @@ sockets.
 Native embedders map these onto Rust:
 
 ```rust
-use wasmtime_wit_impl::{HostState, add_to_linker, caps};
+use wasmos_runtime::{HostState, add_to_linker, caps};
 
 let mut linker: Linker<HostState> = Linker::new(&engine);
 add_to_linker(&mut linker, |s| s)?;      // bootstrap
@@ -625,7 +625,7 @@ will drift the surface and needs the impl to follow.
 
 ## Linking wasmtime
 
-`wasmtime-wit-impl` depends on the `wasmtime` Rust crate. It does NOT
+`wasmos-runtime` depends on the `wasmtime` Rust crate. It does NOT
 force static linking — the link mode is a downstream build-config
 choice. Three real options, in increasing order of decoupling:
 
@@ -638,7 +638,7 @@ the WIT surface without operational overhead should pick this. Cost:
 declares `crate-type = ["rlib", "dylib"]`. A downstream binary built
 with `RUSTFLAGS="-C prefer-dynamic"` links the dylib instead of the
 rlib. Gives you a small bootstrapper + a separately-distributed
-`libwasmtime_wit_impl.dylib`. Two constraints:
+`libwasmos_runtime.dylib`. Two constraints:
 - Rust's `dylib` uses an unstable ABI. The bootstrapper and the dylib
   MUST be built with the same rustc version. Fine when both are
   produced by the same release; not viable for "swap in a different
@@ -656,8 +656,8 @@ at runtime, load whichever version it wants, and drive it through the
 C API. That would let you truly swap wasmtime versions without
 rebuilding the bootstrapper.
 
-But `wasmtime-wit-impl` currently targets the Rust API of the wasmtime
-crate. A `wasmtime-wit-impl-c` retargeting the C API is real work
+But `wasmos-runtime` currently targets the Rust API of the wasmtime
+crate. A `wasmos-runtime-c` retargeting the C API is real work
 — honest sizing: weeks not days, most of it in replacing the
 `wasmtime::component::bindgen!` macro (which has no C API equivalent)
 with hand-written host-import trampolines that walk the WIT AST and

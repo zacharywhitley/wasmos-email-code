@@ -239,7 +239,7 @@ impl InfoGuest for Component {
     fn get_info() -> RuntimeInfo {
         RuntimeInfo {
             name: "wasmtime".into(),
-            // Track the crate version wasmtime-wit-impl depends on.
+            // Track the crate version wasmos-runtime depends on.
             // Bumping wasmtime in the workspace Cargo.toml is the
             // ONE place this string flows from.
             version: "46.0.1".into(),

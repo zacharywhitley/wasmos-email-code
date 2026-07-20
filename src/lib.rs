@@ -616,7 +616,7 @@ pub fn add_all_to_linker<T: Send + 'static>(
 /// capabilities the guest needs — nothing more.
 ///
 /// ```ignore
-/// use wasmtime_wit_impl::{add_to_linker, caps, HostState};
+/// use wasmos_runtime::{add_to_linker, caps, HostState};
 ///
 /// add_to_linker(&mut linker, |s| s)?;
 /// caps::wasi(&mut linker, |s| s)?;      // let the guest do WASI
@@ -660,7 +660,7 @@ pub mod caps {
     /// Per-interface grant query surface (`host:grants`) — list-grants
     /// / grants-for-interface / require. Populated by whatever
     /// admission decision materialised grants for this workload;
-    /// wasmtime-wit-impl only exposes the query.
+    /// wasmos-runtime only exposes the query.
     pub fn grants<T: Send + 'static>(l: &mut Linker<T>, g: fn(&mut T) -> &mut HostState) -> wasmtime::Result<()> {
         host::grants::grants::add_to_linker::<T, HostData>(l, g)
     }
@@ -837,7 +837,7 @@ pub mod caps {
 
     /// Register every `host:wamr/*` interface on the linker,
     /// backed by host-wamr's real WAMR bindings. Requires
-    /// wasmtime-wit-impl built with `--features wamr`; opting into
+    /// wasmos-runtime built with `--features wamr`; opting into
     /// it pulls host-wamr (and its `wamr` feature, which in turn
     /// pulls wamr-rust-sdk).
     ///
@@ -1069,7 +1069,7 @@ const WIT_VERSION_LATEST: &str = "0.11.0";
 /// `runtime-info.embedder-name` (added at 0.11.0). Kept generic on
 /// purpose — an actual downstream would set this via a build-time
 /// env var or an explicit setter on HostState.
-const EMBEDDER_NAME: &str = concat!("wasmtime-wit-impl/", env!("CARGO_PKG_VERSION"));
+const EMBEDDER_NAME: &str = concat!("wasmos-runtime/", env!("CARGO_PKG_VERSION"));
 
 impl latest::host::wasmtime::runtime_info::Host for HostState {
     fn wasmtime_version(&mut self) -> String {
