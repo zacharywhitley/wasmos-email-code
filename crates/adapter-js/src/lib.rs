@@ -214,12 +214,14 @@ const FEATURES: &[&str] = &[
     // WASI 0.2 baseline — the JS host provides this via
     // @tegmentum/wasi-polyfill/wasip2.
     "wasi:preview2",
-    // Resource limits — Runtime::new stores max-memory-bytes and
-    // InstanceRes::from_component applies it via host:js's
-    // StoreLimits (which the JS host maps to WebAssembly.Memory's
-    // maximum descriptor).
-    "resource-limits:memory",
-    // NOT advertised:
+    // NOT advertised (with reasons):
+    //   - resource-limits:memory
+    //       max-memory-bytes flows through Store.setLimits but never
+    //       reaches WebAssembly.Memory's maximum descriptor — nested
+    //       guests define their own memory, and enforcing an outer
+    //       cap requires rewriting the wasm memory section pre-
+    //       compile (not implemented). Deferred until we need real
+    //       enforcement; advertising it would be a lie.
     //   - resource-limits:cycle-budget  (no native fuel in browser)
     //   - wasi:preview1                 (adapter-js targets p2 only)
     //   - wasm:threads                  (would need SharedArrayBuffer
@@ -229,18 +231,24 @@ const FEATURES: &[&str] = &[
 
 impl InfoGuest for Component {
     fn get_info() -> RuntimeInfo {
+        // Merge hardcoded baseline with whatever the JS host
+        // additionally advertises via host:js/features. The union
+        // is what tegmentum:runtime callers see.
+        let mut features: Vec<String> = FEATURES.iter().map(|s| (*s).into()).collect();
+        features.extend(hb::features::list_features());
         RuntimeInfo {
             name: "browser".into(),
             // adapter-js's own version. Distinct from the JS
             // host package version — that's tracked separately by
             // @tegmentum/wasmbrowsers.
             version: "0.1.0".into(),
-            features: FEATURES.iter().map(|s| (*s).into()).collect(),
+            features,
         }
     }
 
     fn supports(feature: String) -> bool {
         FEATURES.contains(&feature.as_str())
+            || hb::features::list_features().iter().any(|f| f == &feature)
     }
 }
 

@@ -17,4 +17,4 @@ package = "guest:demo-compose-consumer"
 path = "wit"
 
 [package.metadata.component.target.dependencies]
-"sys:compose" = { path = "../wit/deps/sys-compose" }
+"sys:compose" = { path = "../../wit/deps/sys-compose" }

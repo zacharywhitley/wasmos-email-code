@@ -33,7 +33,7 @@ pub mod host {
         ///
         /// ## Cross-version story
         ///
-        /// wasmos-runtime bindgens BOTH this file and the LTS
+        /// wasmtime-wit-impl bindgens BOTH this file and the LTS
         /// (`wit/runtime-info.wit`) and registers both on the linker. A
         /// component importing `host:wasmtime/runtime-info@0.10.0` links
         /// against the LTS registration; a component importing
@@ -127,7 +127,7 @@ pub mod host {
             }
             #[allow(unused_unsafe, clippy::all)]
             /// Embedder's own product name and version — the CRATE hosting
-            /// wasmos-runtime (e.g. `"wasmtime-cli/0.1.0"`). Added in
+            /// wasmtime-wit-impl (e.g. `"wasmtime-cli/0.1.0"`). Added in
             /// 0.11.0; guests targeting 0.10.0 have no way to reach this.
             ///
             /// Rationale: guests want to log "running under $embedder" for

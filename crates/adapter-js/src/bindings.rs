@@ -1878,6 +1878,91 @@ pub mod host {
                 }
             }
         }
+        /// Extension features the JS host advertises alongside adapter-js's
+        /// hardcoded baseline (component-model, wasi:preview2, ...).
+        ///
+        /// Every JS embedding registers a different set of wasi-polyfill
+        /// plugins — a browser demo might not wire `wasi:sockets` at all,
+        /// a Node embedding might add `wasi:filesystem` with a real host fs,
+        /// a Workers embedding might expose `bindings:kv` or similar
+        /// non-WASI capabilities. adapter-js can't know any of that at
+        /// compile time; this interface lets the JS host report the truth
+        /// at runtime.
+        ///
+        /// adapter-js's `tegmentum:runtime/info` implementation calls `list`
+        /// once per query and unions the result with its own hardcoded
+        /// FEATURES before answering. Callers should treat the union as the
+        /// authoritative feature set for this backend instance.
+        ///
+        /// Names follow the `tegmentum:runtime/info` conventions —
+        /// lowercase, colon-separated for grouping. See that interface's
+        /// docstring for the standard-name registry.
+        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+        pub mod features {
+            #[used]
+            #[doc(hidden)]
+            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
+            use super::super::super::_rt;
+            #[allow(unused_unsafe, clippy::all)]
+            /// Return the JS host's current extension feature set. Called by
+            /// adapter-js's InfoGuest; should be stable across calls within
+            /// a single process lifetime.
+            pub fn list_features() -> _rt::Vec<_rt::String> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 2 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 2
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "host:js/features@0.1.0")]
+                    unsafe extern "C" {
+                        #[link_name = "list-features"]
+                        fn wit_import1(_: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: *mut u8) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import1(ptr0) };
+                    let l2 = *ptr0.add(0).cast::<*mut u8>();
+                    let l3 = *ptr0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let base7 = l2;
+                    let len7 = l3;
+                    let mut result7 = _rt::Vec::with_capacity(len7);
+                    for i in 0..len7 {
+                        let base = base7
+                            .add(i * (2 * ::core::mem::size_of::<*const u8>()));
+                        let e7 = {
+                            let l4 = *base.add(0).cast::<*mut u8>();
+                            let l5 = *base
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let len6 = l5;
+                            let bytes6 = _rt::Vec::from_raw_parts(l4.cast(), len6, len6);
+                            _rt::string_lift(bytes6)
+                        };
+                        result7.push(e7);
+                    }
+                    _rt::cabi_dealloc(
+                        base7,
+                        len7 * (2 * ::core::mem::size_of::<*const u8>()),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let result8 = result7;
+                    result8
+                }
+            }
+        }
     }
 }
 #[rustfmt::skip]
@@ -4085,9 +4170,9 @@ pub(crate) use __export_adapter_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2683] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xfd\x13\x01A\x02\x01\
-A\x17\x01B\x02\x01r\x01\x07messages\x04\0\x05error\x03\0\0\x03\0\x13host:js/type\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2739] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xb5\x14\x01A\x02\x01\
+A\x19\x01B\x02\x01r\x01\x07messages\x04\0\x05error\x03\0\0\x03\0\x13host:js/type\
 s@0.1.0\x05\0\x01B\x04\x04\0\x06engine\x03\x01\x01i\0\x01@\0\0\x01\x04\0\x13[con\
 structor]engine\x01\x02\x03\0\x14host:js/engine@0.1.0\x05\x01\x02\x03\0\x01\x06e\
 ngine\x01B\x0d\x02\x03\x02\x01\x02\x04\0\x06engine\x03\0\0\x01kw\x01r\x01\x10max\
@@ -4117,36 +4202,37 @@ names\x05scope\x1f\0\x20\x04\0\"[method]component-linker.grant-cap\x01!\x01h\x03
 \x04\0$[method]component-linker.instantiate\x01&\x01h\x16\x01i\x17\x01k(\x01@\x03\
 \x04self'\x05store\"\x04names\0)\x04\0#[method]component-instance.get-func\x01*\x01\
 h\x17\x01p\x13\x01j\x01,\x01\x05\x01@\x03\x04self+\x05store\"\x04args,\0-\x04\0\x1b\
-[method]component-func.call\x01.\x03\0\x17host:js/component@0.1.0\x05\x06\x01B\x0d\
-\x01p}\x01q\x07\x05v-i32\x01z\0\x05v-i64\x01x\0\x05v-f32\x01v\0\x05v-f64\x01u\0\x08\
-v-string\x01s\0\x07v-bytes\x01\0\0\x06v-null\0\0\x04\0\x05value\x03\0\x01\x01ks\x01\
-r\x02\x04names\x05scope\x03\x04\0\x0acapability\x03\0\x04\x01kw\x01r\x02\x10max-\
-memory-bytes\x06\x0ccycle-budget\x06\x04\0\x0fresource-limits\x03\0\x07\x01m\x06\
-\x09not-found\x0ealready-exists\x11permission-denied\x12resource-exhausted\x10in\
-valid-argument\x08internal\x04\0\x0aerror-kind\x03\0\x09\x01r\x02\x07messages\x04\
-kind\x0a\x04\0\x05error\x03\0\x0b\x04\0\x1dtegmentum:runtime/types@0.1.0\x05\x07\
-\x01B\x07\x01ps\x01r\x03\x04names\x07versions\x08features\0\x04\0\x0cruntime-inf\
-o\x03\0\x01\x01@\0\0\x02\x04\0\x08get-info\x01\x03\x01@\x01\x07features\0\x7f\x04\
-\0\x08supports\x01\x04\x04\0\x1ctegmentum:runtime/info@0.1.0\x05\x08\x02\x03\0\x04\
-\x05value\x02\x03\0\x04\x0acapability\x02\x03\0\x04\x0fresource-limits\x02\x03\0\
-\x04\x05error\x01B\"\x02\x03\x02\x01\x09\x04\0\x05value\x03\0\0\x02\x03\x02\x01\x0a\
-\x04\0\x0acapability\x03\0\x02\x02\x03\x02\x01\x0b\x04\0\x0fresource-limits\x03\0\
-\x04\x02\x03\x02\x01\x0c\x04\0\x05error\x03\0\x06\x04\0\x07runtime\x03\x01\x04\0\
-\x09component\x03\x01\x04\0\x08instance\x03\x01\x01i\x08\x01@\x01\x06limits\x05\0\
-\x0b\x04\0\x14[constructor]runtime\x01\x0c\x01h\x08\x01p}\x01i\x09\x01j\x01\x0f\x01\
-\x07\x01@\x02\x07runtime\x0d\x05bytes\x0e\0\x10\x04\0\x1c[static]component.from-\
-bytes\x01\x11\x01h\x09\x01ps\x01@\x01\x04self\x12\0\x13\x04\0\x1e[method]compone\
-nt.export-names\x01\x14\x01p\x03\x01i\x0a\x01j\x01\x16\x01\x07\x01@\x03\x07runti\
-me\x0d\x09component\x12\x04caps\x15\0\x17\x04\0\x1f[static]instance.from-compone\
-nt\x01\x18\x01h\x0a\x01p\x01\x01j\x01\x1a\x01\x07\x01@\x03\x04self\x19\x0bexport\
--names\x04args\x1a\0\x1b\x04\0\x17[method]instance.invoke\x01\x1c\x04\0\x1ftegme\
-ntum:runtime/control@0.1.0\x05\x0d\x01B\x0b\x02\x03\x02\x01\x0a\x04\0\x0acapabil\
-ity\x03\0\0\x02\x03\x02\x01\x09\x04\0\x05value\x03\0\x02\x02\x03\x02\x01\x0c\x04\
-\0\x05error\x03\0\x04\x01p}\x01p\x01\x01j\x01\x03\x01\x05\x01@\x02\x0fcomponent-\
-bytes\x06\x04caps\x07\0\x08\x04\0\x04exec\x01\x09\x04\0\x1btegmentum:runtime/run\
-@0.1.0\x05\x0e\x04\0\x12adapter:js/adapter\x04\0\x0b\x0d\x01\0\x07adapter\x03\0\0\
-\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bind\
-gen-rust\x060.41.0";
+[method]component-func.call\x01.\x03\0\x17host:js/component@0.1.0\x05\x06\x01B\x03\
+\x01ps\x01@\0\0\0\x04\0\x0dlist-features\x01\x01\x03\0\x16host:js/features@0.1.0\
+\x05\x07\x01B\x0d\x01p}\x01q\x07\x05v-i32\x01z\0\x05v-i64\x01x\0\x05v-f32\x01v\0\
+\x05v-f64\x01u\0\x08v-string\x01s\0\x07v-bytes\x01\0\0\x06v-null\0\0\x04\0\x05va\
+lue\x03\0\x01\x01ks\x01r\x02\x04names\x05scope\x03\x04\0\x0acapability\x03\0\x04\
+\x01kw\x01r\x02\x10max-memory-bytes\x06\x0ccycle-budget\x06\x04\0\x0fresource-li\
+mits\x03\0\x07\x01m\x06\x09not-found\x0ealready-exists\x11permission-denied\x12r\
+esource-exhausted\x10invalid-argument\x08internal\x04\0\x0aerror-kind\x03\0\x09\x01\
+r\x02\x07messages\x04kind\x0a\x04\0\x05error\x03\0\x0b\x04\0\x1dtegmentum:runtim\
+e/types@0.1.0\x05\x08\x01B\x07\x01ps\x01r\x03\x04names\x07versions\x08features\0\
+\x04\0\x0cruntime-info\x03\0\x01\x01@\0\0\x02\x04\0\x08get-info\x01\x03\x01@\x01\
+\x07features\0\x7f\x04\0\x08supports\x01\x04\x04\0\x1ctegmentum:runtime/info@0.1\
+.0\x05\x09\x02\x03\0\x05\x05value\x02\x03\0\x05\x0acapability\x02\x03\0\x05\x0fr\
+esource-limits\x02\x03\0\x05\x05error\x01B\"\x02\x03\x02\x01\x0a\x04\0\x05value\x03\
+\0\0\x02\x03\x02\x01\x0b\x04\0\x0acapability\x03\0\x02\x02\x03\x02\x01\x0c\x04\0\
+\x0fresource-limits\x03\0\x04\x02\x03\x02\x01\x0d\x04\0\x05error\x03\0\x06\x04\0\
+\x07runtime\x03\x01\x04\0\x09component\x03\x01\x04\0\x08instance\x03\x01\x01i\x08\
+\x01@\x01\x06limits\x05\0\x0b\x04\0\x14[constructor]runtime\x01\x0c\x01h\x08\x01\
+p}\x01i\x09\x01j\x01\x0f\x01\x07\x01@\x02\x07runtime\x0d\x05bytes\x0e\0\x10\x04\0\
+\x1c[static]component.from-bytes\x01\x11\x01h\x09\x01ps\x01@\x01\x04self\x12\0\x13\
+\x04\0\x1e[method]component.export-names\x01\x14\x01p\x03\x01i\x0a\x01j\x01\x16\x01\
+\x07\x01@\x03\x07runtime\x0d\x09component\x12\x04caps\x15\0\x17\x04\0\x1f[static\
+]instance.from-component\x01\x18\x01h\x0a\x01p\x01\x01j\x01\x1a\x01\x07\x01@\x03\
+\x04self\x19\x0bexport-names\x04args\x1a\0\x1b\x04\0\x17[method]instance.invoke\x01\
+\x1c\x04\0\x1ftegmentum:runtime/control@0.1.0\x05\x0e\x01B\x0b\x02\x03\x02\x01\x0b\
+\x04\0\x0acapability\x03\0\0\x02\x03\x02\x01\x0a\x04\0\x05value\x03\0\x02\x02\x03\
+\x02\x01\x0d\x04\0\x05error\x03\0\x04\x01p}\x01p\x01\x01j\x01\x03\x01\x05\x01@\x02\
+\x0fcomponent-bytes\x06\x04caps\x07\0\x08\x04\0\x04exec\x01\x09\x04\0\x1btegment\
+um:runtime/run@0.1.0\x05\x0f\x04\0\x12adapter:js/adapter\x04\0\x0b\x0d\x01\0\x07\
+adapter\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.22\
+7.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

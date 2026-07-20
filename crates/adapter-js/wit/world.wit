@@ -18,6 +18,7 @@ world adapter {
     import host:js/engine@0.1.0;
     import host:js/store@0.1.0;
     import host:js/component@0.1.0;
+    import host:js/features@0.1.0;
 
     // === Exposed to portable control planes ===
     export tegmentum:runtime/types@0.1.0;

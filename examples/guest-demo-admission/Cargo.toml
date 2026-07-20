@@ -17,5 +17,5 @@ package = "guest:demo-admission"
 path = "wit"
 
 [package.metadata.component.target.dependencies]
-"tegmentum:runtime" = { path = "../wit/deps/tegmentum-runtime" }
-"tegmentum:admission" = { path = "../wit/deps/tegmentum-admission" }
+"tegmentum:runtime" = { path = "../../wit/deps/tegmentum-runtime" }
+"tegmentum:admission" = { path = "../../wit/deps/tegmentum-admission" }

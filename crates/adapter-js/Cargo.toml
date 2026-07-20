@@ -17,8 +17,8 @@ package = "adapter:js"
 path = "wit"
 
 [package.metadata.component.target.dependencies]
-"host:js" = { path = "../wit/deps/host-js" }
-"host:bootstrap" = { path = "../wit/deps/bootstrap" }
-"host:caps" = { path = "../wit/deps/caps" }
-"host:control-plane" = { path = "../wit/deps/control-plane" }
-"tegmentum:runtime" = { path = "../wit/deps/tegmentum-runtime" }
+"host:js" = { path = "../../wit/deps/host-js" }
+"host:bootstrap" = { path = "../../wit/deps/bootstrap" }
+"host:caps" = { path = "../../wit/deps/caps" }
+"host:control-plane" = { path = "../../wit/deps/control-plane" }
+"tegmentum:runtime" = { path = "../../wit/deps/tegmentum-runtime" }

@@ -17,7 +17,7 @@ package = "adapter:compose-dynlink"
 path = "wit"
 
 [package.metadata.component.target.dependencies]
-"tegmentum:runtime" = { path = "../wit/deps/tegmentum-runtime" }
-"host:bootstrap" = { path = "../wit/deps/bootstrap" }
-"compose:dynlink" = { path = "../wit/deps/compose-dynlink" }
-"sys:compose" = { path = "../wit/deps/sys-compose" }
+"tegmentum:runtime" = { path = "../../wit/deps/tegmentum-runtime" }
+"host:bootstrap" = { path = "../../wit/deps/bootstrap" }
+"compose:dynlink" = { path = "../../wit/deps/compose-dynlink" }
+"sys:compose" = { path = "../../wit/deps/sys-compose" }

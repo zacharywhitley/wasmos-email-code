@@ -17,5 +17,5 @@ package = "adapter:wamr"
 path = "wit"
 
 [package.metadata.component.target.dependencies]
-"tegmentum:runtime" = { path = "../wit/deps/tegmentum-runtime" }
+"tegmentum:runtime" = { path = "../../wit/deps/tegmentum-runtime" }
 "host:wamr" = { path = "wit/deps/host-wamr" }
