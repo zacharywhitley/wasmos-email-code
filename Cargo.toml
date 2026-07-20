@@ -1,0 +1,23 @@
+[package]
+name = "compose-dynlink-adapter"
+version = "0.1.0"
+edition = "2024"
+description = "WASM adapter — implements compose:dynlink/linker on top of tegmentum:runtime + host:bootstrap"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "adapter:compose-dynlink"
+
+[package.metadata.component.target]
+path = "wit"
+
+[package.metadata.component.target.dependencies]
+"tegmentum:runtime" = { path = "../wit/deps/tegmentum-runtime" }
+"host:bootstrap" = { path = "../wit/deps/bootstrap" }
+"compose:dynlink" = { path = "../wit/deps/compose-dynlink" }
+"sys:compose" = { path = "../wit/deps/sys-compose" }
