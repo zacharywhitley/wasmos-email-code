@@ -27,7 +27,7 @@ use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Engine, Store};
-use wasmtime_wit_impl::{
+use wasmos_runtime::{
     BootstrapArtifact, BootstrapCtx, CapsCtx, HostState,
     add_all_to_linker, add_to_linker, caps,
 };

@@ -7,16 +7,16 @@
 //!
 //! Serialization is an implementation detail of the seed component —
 //! the WIT contract carries the typed record. This module uses the
-//! bindgen'd host-side accessors in `wasmtime_wit_impl::seed` to
+//! bindgen'd host-side accessors in `wasmos_runtime::seed` to
 //! unmarshal the record without touching JSON.
 
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
-use wasmtime_wit_impl::seed::ManifestSeed;
-use wasmtime_wit_impl::seed::exports::tegmentum::manifest::seed::Guest;
-use wasmtime_wit_impl::seed::tegmentum::manifest::types as wit;
+use wasmos_runtime::seed::ManifestSeed;
+use wasmos_runtime::seed::exports::tegmentum::manifest::seed::Guest;
+use wasmos_runtime::seed::tegmentum::manifest::types as wit;
 
 use crate::manifest::{
     Capability, ComponentRef, CompositionStep, DeploymentManifest, PlugStep, Preopen,
