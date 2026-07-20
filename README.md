@@ -1,4 +1,4 @@
-# wasmtime-wit
+# wasmos-runtime
 
 A layered runtime-management story for WebAssembly components.
 

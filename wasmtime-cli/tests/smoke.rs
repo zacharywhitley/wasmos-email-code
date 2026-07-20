@@ -200,7 +200,7 @@ fn cli_preopen_is_accepted() {
         .join("hello.wat");
     // Use a per-test tmpdir; delete after.
     let host = std::env::temp_dir().join(format!(
-        "wasmtime-wit-preopen-{}-{:?}",
+        "wasmos-runtime-preopen-{}-{:?}",
         std::process::id(),
         std::thread::current().id(),
     ));
@@ -388,7 +388,7 @@ fn cli_actor_accepts_artifact_flag() {
         eprintln!("skipping — build guest-demo-actor first");
         return;
     };
-    let tmp = std::env::temp_dir().join("wasmtime-wit-phase14-policy.json");
+    let tmp = std::env::temp_dir().join("wasmos-runtime-phase14-policy.json");
     std::fs::write(&tmp, b"{\"mode\":\"strict\"}").unwrap();
 
     let out = Command::new(cli_path())

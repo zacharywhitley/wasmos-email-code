@@ -404,7 +404,7 @@ async fn phase3_1_store_limits_reject_memory_growth() {
 async fn phase3_2_cache_records_hits_across_engines() {
     // Unique cache dir per test process to avoid cross-test contamination.
     let cache_dir = std::env::temp_dir().join(format!(
-        "wasmtime-wit-cache-{}-{:?}",
+        "wasmos-runtime-cache-{}-{:?}",
         std::process::id(),
         std::thread::current().id(),
     ));
