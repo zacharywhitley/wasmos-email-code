@@ -1,8 +1,8 @@
 [package]
-name = "guest-demo-loader"
+name = "guest-demo-nested"
 version = "0.1.0"
 edition = "2024"
-description = "Control-plane guest that loads a nested component through tegmentum:runtime"
+description = "Minimal nested guest — loaded by guest-demo-loader through tegmentum:runtime"
 
 [dependencies]
 wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
@@ -11,10 +11,10 @@ wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 crate-type = ["cdylib"]
 
 [package.metadata.component]
-package = "guest:demo-loader"
+package = "guest:demo-nested"
 
 [package.metadata.component.target]
 path = "wit"
 
 [package.metadata.component.target.dependencies]
-"tegmentum:runtime" = { path = "../wit/deps/tegmentum-runtime" }
+"wasi:random" = { path = "../../wit/deps/wasi-random" }

@@ -454,7 +454,7 @@ fn cli_runs_portable_run_composed_via_exec() {
     let workload = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("workspace root")
-        .join("guest-demo-portable-run/workload.wasm");
+        .join("examples/guest-demo-portable-run/workload.wasm");
     if !workload.exists() {
         eprintln!("skipping — workload.wasm not present at {}", workload.display());
         return;
@@ -1141,7 +1141,7 @@ fn cli_admission_allow_narrows_caps_and_runs_workload() {
     for f in &[
         "target/wasm32-unknown-unknown/release/portable_run_composed.wasm",
         "target/wasm32-unknown-unknown/release/guest_demo_admission.wasm",
-        "guest-demo-portable-run/workload.wasm",
+        "examples/guest-demo-portable-run/workload.wasm",
     ] {
         if !repo_root.join(f).exists() {
             eprintln!("skipping — missing {f}");
@@ -1190,7 +1190,7 @@ fn cli_admission_deny_blocks_workload_and_aborts_terse() {
     for f in &[
         "target/wasm32-unknown-unknown/release/portable_run_composed.wasm",
         "target/wasm32-unknown-unknown/release/guest_demo_admission.wasm",
-        "guest-demo-portable-run/workload.wasm",
+        "examples/guest-demo-portable-run/workload.wasm",
     ] {
         if !repo_root.join(f).exists() {
             eprintln!("skipping — missing {f}");

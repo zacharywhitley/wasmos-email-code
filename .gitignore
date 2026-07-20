@@ -7,8 +7,8 @@
 *.wat
 # ...but source WATs used by tests/examples are intentional
 !wasmtime-cli/examples/*.wat
-!guest-demo-portable-run/workload.wat
-!guest-demo-portable-run/workload.wasm
+!examples/guest-demo-portable-run/workload.wat
+!examples/guest-demo-portable-run/workload.wasm
 !manifests/artifacts/*.wasm
 
 # Composer wasi:filesystem preopens (created at runtime by manifests

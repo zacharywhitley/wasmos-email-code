@@ -100,8 +100,8 @@ Try it end-to-end:
 ```bash
 # Build all three artifacts.
 cargo build --release -p wasmtime-cli
-(cd adapter-wasmtime      && cargo component build --release)
-(cd guest-demo-portable   && cargo component build --release)
+(cd adapter-wasmtime               && cargo component build --release)
+(cd examples/guest-demo-portable   && cargo component build --release)
 
 # Compose portable guest + wasmtime adapter.
 cd target/wasm32-unknown-unknown/release
@@ -377,7 +377,7 @@ FETCH its workload by name, then hands the bytes to `run.exec`. The
 runtime layer never embeds workload code in its own binary.
 
 **Workload separation.** In the demo, the workload lives in
-`guest-demo-portable-run/workload.wasm` — a physically separate
+`examples/guest-demo-portable-run/workload.wasm` — a physically separate
 content-addressed artifact fed to the runtime layer via
 `--artifact workload=…`. The runtime layer's audit doesn't have to
 cover the workload's code; the workload's audit doesn't have to cover
@@ -555,12 +555,14 @@ tests/phase1.rs             31 lib tests
 wasmtime-cli/               Async tokio-current-thread runner
   src/main.rs               The reference embedder (batch + actor modes)
   tests/smoke.rs            14 CLI smoke tests
-guest-demo/                 Batch-mode proof-of-concept guest (imports host:wasmtime)
-guest-demo-actor/           Actor-mode reference guest (lifecycle + inspect)
-guest-demo-portable/        Portable guest (imports tegmentum:runtime ONLY)
-guest-demo-portable-run/    Runtime-layer demo: fetches workload from host:bootstrap, exec's via tegmentum:runtime/run
-  workload.wat / .wasm      The separately-content-addressed workload — fed to the layer above via --artifact
-guest-demo-admission/       Reference admission controller (exports tegmentum:admission, no runtime imports)
+examples/
+  guest-demo/               Batch-mode proof-of-concept guest (imports host:wasmtime)
+  guest-demo-actor/         Actor-mode reference guest (lifecycle + inspect)
+  guest-demo-portable/      Portable guest (imports tegmentum:runtime ONLY)
+  guest-demo-portable-run/  Runtime-layer demo: fetches workload from host:bootstrap, exec's via tegmentum:runtime/run
+    workload.wat / .wasm    The separately-content-addressed workload — fed to the layer above via --artifact
+  guest-demo-admission/     Reference admission controller (exports tegmentum:admission, no runtime imports)
+  (and 6 more compose / seed / nested / embedder-info variants)
 adapter-wasmtime/           Rust source → 66K WASM adapter component
 ```
 

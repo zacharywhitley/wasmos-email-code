@@ -1,0 +1,22 @@
+package guest:demo-nested;
+
+/// A minimal nested guest — the one a loader control plane
+/// instantiates through `tegmentum:runtime`.
+///
+/// Consumes `wasi:random/random` to prove the cap-gated WASI path
+/// works end-to-end for nested components. Callers must grant a
+/// `wasi` / `wasi-p2` / `wasi-p2-pure` capability at
+/// `Instance::from_component` time, or instantiation fails when jco
+/// can't find the required import.
+///
+/// Kept small on purpose. `add` calls `get-random-u64` (discards the
+/// value — the point is proving the import chain, not surfacing
+/// non-determinism into the result) then returns `a + b`.
+world nested {
+    import wasi:random/random@0.2.0;
+
+    /// Adds two i32s after touching wasi:random. Returning a + b
+    /// keeps the test assertion deterministic even though random
+    /// was pulled through the import path.
+    export add: func(a: s32, b: s32) -> s32;
+}

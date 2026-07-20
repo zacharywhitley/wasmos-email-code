@@ -29,12 +29,12 @@
 mod bindings;
 
 use bindings::tegmentum::runtime::control::{Component as RuntimeComponent, Instance, Runtime};
-use bindings::tegmentum::runtime::types::{ResourceLimits, Value};
+use bindings::tegmentum::runtime::types::{Capability, ResourceLimits, Value};
 
 /// The nested guest's compiled component. Path is relative to this
 /// file (see the build-order comment above).
 const NESTED_WASM: &[u8] =
-    include_bytes!("../../target/wasm32-unknown-unknown/release/guest_demo_nested.wasm");
+    include_bytes!("../../../target/wasm32-unknown-unknown/release/guest_demo_nested.wasm");
 
 struct Component;
 
@@ -50,8 +50,14 @@ impl bindings::Guest for Component {
             Err(_) => return -4,
         };
 
-        // Nested guest has no imports — empty cap list is correct.
-        let inst = match Instance::from_component(&rt, &comp, &[]) {
+        // Nested imports wasi:random — grant the WASI cap so
+        // host-js provides the pre-built WASI import bundle at
+        // instantiate time.
+        let caps = [Capability {
+            name: "wasi".to_string(),
+            scope: None,
+        }];
+        let inst = match Instance::from_component(&rt, &comp, &caps) {
             Ok(i) => i,
             Err(_) => return -5,
         };
