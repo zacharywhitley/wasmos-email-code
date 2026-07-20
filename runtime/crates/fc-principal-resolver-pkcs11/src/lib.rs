@@ -23,11 +23,9 @@
 //!    reconstructed from the [`fc_manifest::Principal`] `(scheme,
 //!    value)` pair. The embedder's fetcher runs the actual PKCS#11
 //!    login / find-object / read-attribute against the hardware
-//!    token and returns the leaf certificate DER — or, if it wants the
-//!    resolver to surface a populated
-//!    [`fc_principal_resolver::ChainMetadata::root_fingerprint`], a
-//!    DER-concatenation of `leaf || intermediates... || root` so the
-//!    root cert is directly hashable. See the
+//!    token and returns either the leaf certificate DER on its own or
+//!    a DER concatenation of `leaf || intermediates... || root` so the
+//!    resolver has the full path in hand for validation. See the
 //!    [`CertFetcher`] docs for the bundle format.
 //! 2. Build the certificate path from the leaf to a configured trust
 //!    anchor with [`x509_path::validate_chain`]. The native
@@ -39,15 +37,11 @@
 //!    [`fc_signature::PublicKey`] — the raw-bytes form the verifier
 //!    ingests.
 //! 4. Return [`fc_principal_resolver::ResolvedPrincipal`] with a
-//!    fingerprint (SHA-256 over the SPKI DER), the leaf's validity
-//!    window carried through as `not_before` / `not_after`, and a
-//!    populated
-//!    [`fc_principal_resolver::ChainMetadata`] shape that surfaces the
-//!    leaf DN, the leaf's issuer DN, the SHA-256 of the root cert DER,
-//!    and the total certificate count in the validated path. Wave-24's
-//!    `fc-runtime-wasmtime` host impl of
-//!    `signatures.get-evidence` turns this shape into five
-//!    `cert-chain-*` evidence entries per FC-0006.
+//!    fingerprint (SHA-256 over the SPKI DER) and the leaf's validity
+//!    window carried through as `not_before` / `not_after`. The full
+//!    chain is walked and validated as part of step 2, but the
+//!    resolved principal only surfaces the leaf identity — the
+//!    resolver no longer emits a chain-metadata payload.
 //!
 //! # Non-goals
 //!
@@ -100,25 +94,23 @@ pub const SCHEME: &str = "pkcs11";
 /// The returned bytes are interpreted as a **DER concatenation** of one
 /// or more certificates:
 ///
-/// - A single `Certificate` DER — the leaf only. The resolver still
-///   validates the chain against the configured trust anchors, but the
-///   [`fc_principal_resolver::ChainMetadata::root_fingerprint`] falls
-///   back to the all-zero placeholder because the resolver has no DER
-///   to hash. Every other `ChainMetadata` field is populated normally.
+/// - A single `Certificate` DER — the leaf only. The resolver
+///   validates the chain against the configured trust anchors using
+///   whatever additional certificates the trust store already carries.
 /// - `leaf || root` — direct-signing case. The resolver walks the
-///   leaf directly to the configured trust anchor, and the trailing
-///   cert whose Subject DN matches the walked anchor becomes the
-///   source of the SHA-256 fingerprint.
+///   leaf directly to the configured trust anchor, with the trailing
+///   cert offered as the terminal link of the path.
 /// - `leaf || intermediates... || root` — multi-hop case. Every cert
 ///   after the leaf is offered to [`x509_path::validate_chain`] as an
-///   intermediate; whichever bundle cert's Subject DN matches the
-///   walked anchor is the fingerprint source.
+///   intermediate so the full path from leaf to trust anchor can be
+///   assembled.
 ///
-/// Real PKCS#11 deployments where the token stores the full chain
-/// (leaf + issuing intermediates + the root the token was seeded with)
-/// should return the concatenation to get an audit-quality
-/// `root_fingerprint`. Tokens that only expose the leaf still work
-/// end-to-end; only the `root_fingerprint` field degrades.
+/// The resolver walks and validates the chain in every case; because
+/// no chain-metadata payload is surfaced back to the caller, tokens
+/// that expose only the leaf and tokens that expose the full chain
+/// produce the same [`fc_principal_resolver::ResolvedPrincipal`]
+/// shape — the bundle form only affects what
+/// [`x509_path::validate_chain`] has to work with locally.
 pub type CertFetcher =
     Arc<dyn Fn(&str) -> Result<Vec<u8>, CertFetchError> + Send + Sync>;
 
