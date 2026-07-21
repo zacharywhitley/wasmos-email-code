@@ -1,6 +1,0 @@
-# Runtime scratch dirs created by wasi:filesystem preopens when
-# manifests declare /blobs, /emit-cache, /trust. Never checked in.
-state/
-state/blobs/
-state/emit-cache/
-state/trust/

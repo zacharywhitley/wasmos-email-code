@@ -2,12 +2,6 @@
 members = [
     "crates/*",
     "examples/*",
-    "manifest-runner",
-    "wasmos-client",
-    "wasmos-daemon",
-    "wasmos-rpc-codec",
-    "wasmosctl",
-    "wasmtime-cli",
 ]
 
 [package]

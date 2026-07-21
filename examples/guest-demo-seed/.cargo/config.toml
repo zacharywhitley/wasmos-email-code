@@ -1,7 +1,0 @@
-# Match adapter-wasmtime + controller-allow-all — the seed guest is
-# invoked by the CLI's manifest-describe path, which does NOT provide
-# a WASI ctx. Compiling for wasm32-wasip1 pulls in a std that imports
-# wasi:cli/environment, which fails to link. wasm32-unknown-unknown
-# avoids that.
-[build]
-target = "wasm32-unknown-unknown"

@@ -1,5 +1,0 @@
-# wasm32-unknown-unknown avoids the WASI-preview1 imports that
-# `wasm32-wasip1` would pull in via Rust std. Our imports come from
-# tegmentum:runtime + host:bootstrap; we don't need any WASI.
-[build]
-target = "wasm32-unknown-unknown"
