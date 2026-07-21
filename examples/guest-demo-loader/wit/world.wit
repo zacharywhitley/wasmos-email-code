@@ -1,6 +1,6 @@
 package guest:demo-loader;
 
-/// Control-plane guest that exercises the full `tegmentum:runtime`
+/// Control-plane guest that exercises the full `wasmos:runtime`
 /// path — creates a runtime, compiles + instantiates a nested
 /// component from embedded bytes, invokes it, returns the result.
 ///
@@ -8,8 +8,8 @@ package guest:demo-loader;
 /// runtime API surface reaches the adapter). This one proves the
 /// adapter → host → nested-instantiation chain works too.
 world demo-loader {
-    import tegmentum:runtime/types@0.1.0;
-    import tegmentum:runtime/control@0.1.0;
+    import wasmos:runtime/types@0.1.0;
+    import wasmos:runtime/control@0.1.0;
 
     /// Runs the demo. Under the hood: instantiate the embedded
     /// `guest-demo-nested` component, call `add(20, 22)`, return 42.

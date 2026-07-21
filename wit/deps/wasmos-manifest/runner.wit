@@ -1,4 +1,4 @@
-package tegmentum:manifest@0.1.0;
+package wasmos:manifest@0.1.0;
 
 /// Execute a manifest.
 ///
@@ -9,10 +9,10 @@ package tegmentum:manifest@0.1.0;
 /// control-plane component — not in the runner.
 ///
 /// The runner IS the enforcement point for admission decisions.
-/// Every executor obligation the `tegmentum:admission/control.wit`
+/// Every executor obligation the `wasmos:admission/control.wit`
 /// docstring places on "the layer above" applies HERE.
 interface runner {
-    use tegmentum:admission/types@0.1.0.{workload-request, decision};
+    use wasmos:admission/types@0.1.0.{workload-request, decision};
     use types.{deployment-manifest};
 
     /// Execute the manifest end-to-end and return the target's exit

@@ -1,10 +1,10 @@
-package tegmentum:admission@0.1.0;
+package wasmos:admission@0.1.0;
 
 /// Portable admission control — the guest-exported surface that
 /// admission controllers implement.
 ///
 /// An admission controller receives a workload request and returns a
-/// decision. It does NOT import `tegmentum:runtime` — it doesn't
+/// decision. It does NOT import `wasmos:runtime` — it doesn't
 /// instantiate anything itself. That's the executor's job. The
 /// admission controller is a pure-policy layer: given this workload
 /// and this context, allow (with these caps) or deny.
@@ -20,7 +20,7 @@ package tegmentum:admission@0.1.0;
 /// ## Nesting / chaining — deferred
 ///
 /// A tempting pattern is to compose controllers by having a parent
-/// controller import another `tegmentum:admission/control` and
+/// controller import another `wasmos:admission/control` and
 /// delegate specific decisions. This is DELIBERATELY not endorsed by
 /// this MVP contract.
 ///

@@ -1,6 +1,6 @@
 //! WAMR backend adapter — stub implementation.
 //!
-//! Advertises WAMR's actual feature set via `tegmentum:runtime/info`
+//! Advertises WAMR's actual feature set via `wasmos:runtime/info`
 //! and returns "not-implemented" errors for control-plane operations
 //! until a real WAMR host binding replaces the stub bodies.
 //!
@@ -14,16 +14,16 @@
 #[allow(warnings)]
 mod bindings;
 
-use bindings::exports::tegmentum::runtime::control::{
+use bindings::exports::wasmos::runtime::control::{
     self as export_control, Guest as ControlGuest, GuestComponent, GuestInstance, GuestRuntime,
 };
-use bindings::exports::tegmentum::runtime::info::{Guest as InfoGuest, RuntimeInfo};
-use bindings::exports::tegmentum::runtime::run::Guest as RunGuest;
-use bindings::exports::tegmentum::runtime::types::{
+use bindings::exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
+use bindings::exports::wasmos::runtime::run::Guest as RunGuest;
+use bindings::exports::wasmos::runtime::types::{
     Capability, Error, ErrorKind, ResourceLimits, Value,
 };
 
-/// tegmentum:runtime handle. The companion host:wamr Runtime is
+/// wasmos:runtime handle. The companion host:wamr Runtime is
 /// constructed LAZILY — the first from-bytes / from-component /
 /// invoke call materializes it. This lets the CP-probe step
 /// (constructor + drop) succeed against embedders that haven't

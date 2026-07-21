@@ -1,8 +1,8 @@
-//! WASM adapter — implements `tegmentum:runtime` on top of `host:wasmtime`.
+//! WASM adapter — implements `wasmos:runtime` on top of `host:wasmtime`.
 //!
 //! Rust source compiled to `wasm32-unknown-unknown` via cargo-component.
 //! Runs as a guest that IMPORTS host:wasmtime and EXPORTS
-//! tegmentum:runtime. Native embedder composes this adapter with a
+//! wasmos:runtime. Native embedder composes this adapter with a
 //! portable control plane so the control plane only sees the portable
 //! API.
 //!
@@ -28,13 +28,13 @@
 #[allow(warnings)]
 mod bindings;
 
-use bindings::exports::tegmentum::runtime::control::{
+use bindings::exports::wasmos::runtime::control::{
     self as export_control, Guest as ControlGuest, GuestComponent, GuestInstance, GuestRuntime,
 };
-use bindings::exports::tegmentum::runtime::info::{Guest as InfoGuest, RuntimeInfo};
-use bindings::exports::tegmentum::runtime::run::Guest as RunGuest;
+use bindings::exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
+use bindings::exports::wasmos::runtime::run::Guest as RunGuest;
 use bindings::host::wasmtime as hw;
-use bindings::exports::tegmentum::runtime::types::{
+use bindings::exports::wasmos::runtime::types::{
     Capability, Error, ErrorKind, ResourceLimits, Value,
 };
 

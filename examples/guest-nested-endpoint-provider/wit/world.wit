@@ -6,7 +6,7 @@ package guest:nested-endpoint-provider;
 /// -> list<u8>` shaped the same way as `compose:dynlink/endpoint.handle`.
 /// The provider echoes back `<method>:<payload>` bytes so the caller
 /// can verify the method + payload made it through the whole chain
-/// (control-plane guest → compose-dynlink-adapter → tegmentum:runtime/
+/// (control-plane guest → compose-dynlink-adapter → wasmos:runtime/
 /// control.instance.invoke → adapter-wasmtime → wasmtime → this
 /// provider).
 ///

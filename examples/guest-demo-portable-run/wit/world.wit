@@ -1,6 +1,6 @@
 package guest:demo-portable-run;
 
-/// Reference RUNTIME LAYER demo — imports tegmentum:runtime/run to
+/// Reference RUNTIME LAYER demo — imports wasmos:runtime/run to
 /// invoke workloads, and host:bootstrap to fetch the workload bytes
 /// by name. This is the "executor" role in the layer taxonomy:
 /// trusted with instantiation, fetches workloads by reference, does
@@ -13,12 +13,12 @@ package guest:demo-portable-run;
 /// Neither has to trust the other's source code; the composition +
 /// admission decides what runs.
 world demo-portable-run {
-    import tegmentum:runtime/types@0.1.0;
-    import tegmentum:runtime/run@0.1.0;
+    import wasmos:runtime/types@0.1.0;
+    import wasmos:runtime/run@0.1.0;
     import host:bootstrap/bootstrap@0.1.0;
 
     /// Fetch the artifact named `"workload"` via host:bootstrap, hand
-    /// its bytes to `tegmentum:runtime/run.exec`, return the workload's
+    /// its bytes to `wasmos:runtime/run.exec`, return the workload's
     /// i32 result. Sentinel values on failure:
     ///   -1 — bootstrap.get-artifact("workload") returned an error
     ///   -2 — exec returned an error

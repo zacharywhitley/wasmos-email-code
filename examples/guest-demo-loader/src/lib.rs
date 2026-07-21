@@ -1,7 +1,7 @@
-//! Loader guest — the full tegmentum:runtime path exercised.
+//! Loader guest — the full wasmos:runtime path exercised.
 //!
 //! Embeds `guest-demo-nested.wasm` at compile time, creates a
-//! runtime through `tegmentum:runtime`, compiles + instantiates the
+//! runtime through `wasmos:runtime`, compiles + instantiates the
 //! nested component, invokes `add(20, 22)`, returns the result.
 //!
 //! ## Build order
@@ -28,8 +28,8 @@
 #[allow(warnings)]
 mod bindings;
 
-use bindings::tegmentum::runtime::control::{Component as RuntimeComponent, Instance, Runtime};
-use bindings::tegmentum::runtime::types::{Capability, ResourceLimits, Value};
+use bindings::wasmos::runtime::control::{Component as RuntimeComponent, Instance, Runtime};
+use bindings::wasmos::runtime::types::{Capability, ResourceLimits, Value};
 
 /// The nested guest's compiled component. Path is relative to this
 /// file (see the build-order comment above).

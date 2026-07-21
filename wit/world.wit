@@ -78,14 +78,14 @@ world control-plane-actor {
 }
 
 /// A control-plane component that exports the portable
-/// `tegmentum:runtime` frontend. The native embedder loads it,
+/// `wasmos:runtime` frontend. The native embedder loads it,
 /// provides `host:wasmtime` (this crate's surface), then drives
-/// the target via the exported `tegmentum:runtime/control` and
+/// the target via the exported `wasmos:runtime/control` and
 /// `run` interfaces.
 ///
 /// The reference implementation of this world is
 /// `adapter-wasmtime.wasm`; a WAMR or WasmEdge adapter that
-/// exports the same tegmentum:runtime surface but imports its
+/// exports the same wasmos:runtime surface but imports its
 /// backend-specific host is substitutable.
 ///
 /// Used by `manifest-runner`'s full-swap path — the manifest's
@@ -119,8 +119,8 @@ world control-plane-frontend {
     import threads;
     import interrupt;
 
-    export tegmentum:runtime/types@0.1.0;
-    export tegmentum:runtime/info@0.1.0;
-    export tegmentum:runtime/control@0.1.0;
-    export tegmentum:runtime/run@0.1.0;
+    export wasmos:runtime/types@0.1.0;
+    export wasmos:runtime/info@0.1.0;
+    export wasmos:runtime/control@0.1.0;
+    export wasmos:runtime/run@0.1.0;
 }

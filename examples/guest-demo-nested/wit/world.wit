@@ -1,7 +1,7 @@
 package guest:demo-nested;
 
 /// A minimal nested guest — the one a loader control plane
-/// instantiates through `tegmentum:runtime`.
+/// instantiates through `wasmos:runtime`.
 ///
 /// Consumes `wasi:random/random` to prove the cap-gated WASI path
 /// works end-to-end for nested components. Callers must grant a

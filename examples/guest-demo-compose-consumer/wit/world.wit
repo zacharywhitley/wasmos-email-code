@@ -7,7 +7,7 @@ package guest:demo-compose-consumer;
 /// what a downstream component looks like when the composer is the
 /// first-guest service.
 ///
-/// Zero references to wasmtime, tegmentum, or WCO Rust types — the
+/// Zero references to wasmtime, wasmos, or WCO Rust types — the
 /// only surface it sees is the standardized `sys:compose/plan`
 /// interface. Any orchestrator that exports that surface can host
 /// this guest.

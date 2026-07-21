@@ -11,12 +11,12 @@ package host:js@0.1.0;
 /// compile time; this interface lets the JS host report the truth
 /// at runtime.
 ///
-/// adapter-js's `tegmentum:runtime/info` implementation calls `list`
+/// adapter-js's `wasmos:runtime/info` implementation calls `list`
 /// once per query and unions the result with its own hardcoded
 /// FEATURES before answering. Callers should treat the union as the
 /// authoritative feature set for this backend instance.
 ///
-/// Names follow the `tegmentum:runtime/info` conventions —
+/// Names follow the `wasmos:runtime/info` conventions —
 /// lowercase, colon-separated for grouping. See that interface's
 /// docstring for the standard-name registry.
 interface features {

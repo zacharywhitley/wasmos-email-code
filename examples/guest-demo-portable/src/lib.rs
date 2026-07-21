@@ -1,7 +1,7 @@
-//! Portable control plane — imports `tegmentum:runtime` only.
+//! Portable control plane — imports `wasmos:runtime` only.
 //!
 //! Zero wasmtime references in this component's type graph or code.
-//! Portable across any adapter that exports tegmentum:runtime.
+//! Portable across any adapter that exports wasmos:runtime.
 //!
 //! What `run()` does: creates a runtime, doesn't actually load an
 //! inner component (that would require a component-binary at hand;
@@ -13,14 +13,14 @@
 #[allow(warnings)]
 mod bindings;
 
-use bindings::tegmentum::runtime::control::Runtime;
-use bindings::tegmentum::runtime::types::ResourceLimits;
+use bindings::wasmos::runtime::control::Runtime;
+use bindings::wasmos::runtime::types::ResourceLimits;
 
 struct Component;
 
 impl bindings::Guest for Component {
     fn run() -> i32 {
-        // Create a portable runtime. Any tegmentum:runtime adapter
+        // Create a portable runtime. Any wasmos:runtime adapter
         // satisfies this — the guest doesn't know if it's wasmtime,
         // WAMR, or something else on the other side.
         let _rt = Runtime::new(ResourceLimits {

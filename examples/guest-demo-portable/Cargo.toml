@@ -2,7 +2,7 @@
 name = "guest-demo-portable"
 version = "0.1.0"
 edition = "2024"
-description = "Reference portable control-plane guest — imports tegmentum:runtime only"
+description = "Reference portable control-plane guest — imports wasmos:runtime only"
 
 [dependencies]
 wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
@@ -17,4 +17,4 @@ package = "guest:demo-portable"
 path = "wit"
 
 [package.metadata.component.target.dependencies]
-"tegmentum:runtime" = { path = "../../wit/deps/tegmentum-runtime" }
+"wasmos:runtime" = { path = "../../wit/deps/wasmos-runtime" }

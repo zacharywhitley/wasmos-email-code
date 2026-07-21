@@ -10,7 +10,7 @@ package host:js@0.1.0;
 /// Subset of host:wasmtime/store: no fuel, no epoch deadline, no
 /// table/instance/memory-count limits (WebAssembly.Memory.maximum
 /// is the only ceiling the browser natively enforces). `cycle-budget`
-/// from tegmentum:runtime is therefore NOT supported by this backend
+/// from wasmos:runtime is therefore NOT supported by this backend
 /// and info::supports("resource-limits:cycle-budget") returns false.
 interface store {
     use engine.{engine};

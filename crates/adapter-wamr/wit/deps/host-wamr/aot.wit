@@ -11,7 +11,7 @@ package host:wamr@0.1.0;
 /// interpreter / fast-interp mode can ignore it. A WAMR build
 /// without AoT support returns `false` from `is-aot` regardless of
 /// the input; feature discovery via
-/// `tegmentum:runtime/info.supports("wamr:aot")` tells the caller
+/// `wasmos:runtime/info.supports("wamr:aot")` tells the caller
 /// whether the current runtime honors AoT bytes.
 interface aot {
     /// Sniff bytes to detect the AoT format. Returns `false` for

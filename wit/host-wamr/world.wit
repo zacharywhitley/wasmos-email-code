@@ -1,14 +1,14 @@
 package host:wamr@0.1.0;
 
 /// The primitive surface a WAMR-backed native embedder provides to
-/// a `tegmentum:runtime` adapter running as a wasm component.
+/// a `wasmos:runtime` adapter running as a wasm component.
 ///
 /// Parallel to `host:wasmtime/runtime-host`, but with a WAMR-shaped
 /// primitive set: no component-model resources, no cross-store
 /// fuel, no cranelift settings. WAMR primitives WAMR has.
 ///
 /// Consumers today: the (future) real adapter-wamr.wasm rewrites
-/// its stubs to import these and translate `tegmentum:runtime`
+/// its stubs to import these and translate `wasmos:runtime`
 /// calls into WAMR primitives.
 world runtime-host {
     import types;

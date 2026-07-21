@@ -1,6 +1,6 @@
 package adapter:wamr;
 
-/// WAMR backend adapter — implements the portable `tegmentum:runtime`
+/// WAMR backend adapter — implements the portable `wasmos:runtime`
 /// frontend on top of the WebAssembly Micro Runtime.
 ///
 /// ## Status: stub
@@ -9,7 +9,7 @@ package adapter:wamr;
 /// requires a native host binding (Rust FFI to WAMR's C API or a
 /// `host:wamr` primitive surface analogous to `host:wasmtime`). Until
 /// that lands, the adapter honestly advertises WAMR's actual feature
-/// set via `tegmentum:runtime/info` and returns "not-implemented"
+/// set via `wasmos:runtime/info` and returns "not-implemented"
 /// errors for control-plane operations (`component.from-bytes`,
 /// `instance.from-component`, `run.exec`).
 ///
@@ -25,7 +25,7 @@ package adapter:wamr;
 ///      it exists.
 ///
 /// A future revision imports `host:wamr/*` and translates
-/// tegmentum:runtime calls into WAMR primitives, mirroring how
+/// wasmos:runtime calls into WAMR primitives, mirroring how
 /// adapter-wasmtime does it for host:wasmtime.
 world adapter {
     // === Consumed from the native embedder ===
@@ -46,8 +46,8 @@ world adapter {
     import host:wamr/aot@0.1.0;
 
     // === Exposed to portable control planes ===
-    export tegmentum:runtime/types@0.1.0;
-    export tegmentum:runtime/info@0.1.0;
-    export tegmentum:runtime/control@0.1.0;
-    export tegmentum:runtime/run@0.1.0;
+    export wasmos:runtime/types@0.1.0;
+    export wasmos:runtime/info@0.1.0;
+    export wasmos:runtime/control@0.1.0;
+    export wasmos:runtime/run@0.1.0;
 }

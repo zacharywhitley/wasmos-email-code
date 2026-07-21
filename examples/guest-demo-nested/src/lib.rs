@@ -1,6 +1,6 @@
 //! Nested guest — a component that imports `wasi:random/random` and
 //! exports `add`. Loaded by `guest-demo-loader` through the portable
-//! `tegmentum:runtime` surface at run time.
+//! `wasmos:runtime` surface at run time.
 //!
 //! The wasi:random import is what makes this the "cap-gated WASI"
 //! test case for nested instantiation. The loader must pass a `wasi`

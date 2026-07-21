@@ -1,8 +1,8 @@
-//! WASM adapter — implements `tegmentum:runtime` on top of `host:js`.
+//! WASM adapter — implements `wasmos:runtime` on top of `host:js`.
 //!
 //! Rust source compiled to `wasm32-unknown-unknown` via cargo-component.
 //! Runs as a guest that IMPORTS host:js and EXPORTS
-//! tegmentum:runtime. A JS host (browser / Deno / Node / Workers)
+//! wasmos:runtime. A JS host (browser / Deno / Node / Workers)
 //! composes this adapter with a portable control plane so the control
 //! plane only sees the portable API.
 //!
@@ -32,13 +32,13 @@
 #[allow(warnings)]
 mod bindings;
 
-use bindings::exports::tegmentum::runtime::control::{
+use bindings::exports::wasmos::runtime::control::{
     self as export_control, Guest as ControlGuest, GuestComponent, GuestInstance, GuestRuntime,
 };
-use bindings::exports::tegmentum::runtime::info::{Guest as InfoGuest, RuntimeInfo};
-use bindings::exports::tegmentum::runtime::run::Guest as RunGuest;
+use bindings::exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
+use bindings::exports::wasmos::runtime::run::Guest as RunGuest;
 use bindings::host::js as hb;
-use bindings::exports::tegmentum::runtime::types::{
+use bindings::exports::wasmos::runtime::types::{
     Capability, Error, ErrorKind, ResourceLimits, Value,
 };
 
@@ -241,7 +241,7 @@ impl InfoGuest for Component {
     fn get_info() -> RuntimeInfo {
         // Merge hardcoded baseline with whatever the JS host
         // additionally advertises via host:js/features. The union
-        // is what tegmentum:runtime callers see.
+        // is what wasmos:runtime callers see.
         let mut features: Vec<String> = FEATURES.iter().map(|s| (*s).into()).collect();
         features.extend(cached_host_features().iter().cloned());
         RuntimeInfo {

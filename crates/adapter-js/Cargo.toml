@@ -2,7 +2,7 @@
 name = "adapter-js"
 version = "0.1.0"
 edition = "2024"
-description = "WASM adapter — implements tegmentum:runtime on top of host:js"
+description = "WASM adapter — implements wasmos:runtime on top of host:js"
 
 [dependencies]
 wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
@@ -21,4 +21,4 @@ path = "wit"
 "host:bootstrap" = { path = "../../wit/deps/bootstrap" }
 "host:caps" = { path = "../../wit/deps/caps" }
 "host:control-plane" = { path = "../../wit/deps/control-plane" }
-"tegmentum:runtime" = { path = "../../wit/deps/tegmentum-runtime" }
+"wasmos:runtime" = { path = "../../wit/deps/wasmos-runtime" }

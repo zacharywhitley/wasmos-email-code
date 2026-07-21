@@ -1,4 +1,4 @@
-//! Runtime-layer demo. Uses tegmentum:runtime/run to invoke a workload
+//! Runtime-layer demo. Uses wasmos:runtime/run to invoke a workload
 //! that host:bootstrap hands us by name.
 //!
 //! The point of loading the workload via bootstrap (rather than
@@ -13,8 +13,8 @@
 mod bindings;
 
 use bindings::host::bootstrap::bootstrap;
-use bindings::tegmentum::runtime::run as run_iface;
-use bindings::tegmentum::runtime::types::Value;
+use bindings::wasmos::runtime::run as run_iface;
+use bindings::wasmos::runtime::types::Value;
 
 struct Component;
 

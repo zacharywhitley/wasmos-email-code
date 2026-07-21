@@ -6,7 +6,7 @@
 //! `("echo", b"hello")` payload.
 //!
 //! Zero wasmtime references in this component's type graph. Zero
-//! tegmentum references either — the whole runtime-management layer
+//! wasmos references either — the whole runtime-management layer
 //! is hidden behind `compose:dynlink/linker`. That's the whole point:
 //! this guest would work identically on any adapter that satisfies
 //! `compose:dynlink/linker`, regardless of what runtime is underneath.

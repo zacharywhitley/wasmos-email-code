@@ -1,18 +1,18 @@
 package guest:demo-portable;
 
 /// Portable control-plane guest. Imports only the abstract
-/// `tegmentum:runtime` — no wasmtime-specific concepts leak in.
+/// `wasmos:runtime` — no wasmtime-specific concepts leak in.
 ///
 /// Compiling this component doesn't need `host:wasmtime` at all. It's
 /// the demonstrable proof that a control plane targeting the portable
 /// surface has no wasmtime dependency in its own type graph.
 ///
-/// At exec time, `tegmentum:runtime` is satisfied by any adapter that
+/// At exec time, `wasmos:runtime` is satisfied by any adapter that
 /// exports it — `wasmtime-adapter.wasm` today, `wamr-adapter.wasm`
 /// tomorrow. The guest doesn't know or care which.
 world demo-portable {
-    import tegmentum:runtime/types@0.1.0;
-    import tegmentum:runtime/control@0.1.0;
+    import wasmos:runtime/types@0.1.0;
+    import wasmos:runtime/control@0.1.0;
 
     /// Runs the demo: creates a runtime, compiles a small inner
     /// component (also portable-shaped), instantiates + invokes it,

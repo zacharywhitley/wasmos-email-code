@@ -1,4 +1,4 @@
-package tegmentum:manifest@0.1.0;
+package wasmos:manifest@0.1.0;
 
 /// A "seed" — a wasm component that programmatically specifies its
 /// own runtime scaffolding by returning a `deployment-manifest`

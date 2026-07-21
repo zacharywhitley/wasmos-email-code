@@ -100,7 +100,7 @@ interface component {
         /// `"component"` and friends add host:wasmtime sub-surfaces;
         /// etc. Unknown names return an error.
         ///
-        /// Portable frontends (tegmentum:runtime adapters) use this
+        /// Portable frontends (wasmos:runtime adapters) use this
         /// to translate a portable `capability` list into concrete
         /// linker registrations without the frontend knowing what
         /// wasi:cli/environment is.

@@ -7,12 +7,12 @@ package guest:demo-compose-dynlink;
 /// wasmtime-shaped machinery to whichever adapter satisfies that
 /// import at composition time — for this repo, that's
 /// `compose-dynlink-adapter.wasm` sitting on top of the portable
-/// `tegmentum:runtime` frontend, which itself is satisfied by
+/// `wasmos:runtime` frontend, which itself is satisfied by
 /// `adapter-wasmtime.wasm`.
 ///
 /// This is the mirror image of `guest-demo-portable.wasm`: same
 /// "portable guest, adapter beneath" split, but expressed through the
-/// WCO surface (`resolve-by-digest` + `invoke`) instead of tegmentum's
+/// WCO surface (`resolve-by-digest` + `invoke`) instead of wasmos's
 /// `runtime + component + instance` control API.
 world demo-compose-dynlink {
     import compose:dynlink/linker@0.1.0;

@@ -2,7 +2,7 @@
 name = "guest-demo-portable-run"
 version = "0.1.0"
 edition = "2024"
-description = "Portable one-shot guest — uses only tegmentum:runtime/run"
+description = "Portable one-shot guest — uses only wasmos:runtime/run"
 
 [dependencies]
 wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
@@ -17,5 +17,5 @@ package = "guest:demo-portable-run"
 path = "wit"
 
 [package.metadata.component.target.dependencies]
-"tegmentum:runtime" = { path = "../../wit/deps/tegmentum-runtime" }
+"wasmos:runtime" = { path = "../../wit/deps/wasmos-runtime" }
 "host:bootstrap" = { path = "../../wit/deps/bootstrap" }

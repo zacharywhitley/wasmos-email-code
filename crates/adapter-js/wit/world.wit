@@ -1,17 +1,17 @@
 package adapter:js;
 
-/// WASM adapter — translates portable tegmentum:runtime calls into
+/// WASM adapter — translates portable wasmos:runtime calls into
 /// browser-specific host:js calls.
 ///
 /// This is a WASM component. A JS host (browser, Deno, Node, Workers)
 /// loads it alongside a portable control plane; the JS host provides
 /// host:js (backed by WebAssembly.instantiate + jco runtime
 /// bindgen + @tegmentum/wasi-polyfill); the adapter provides
-/// tegmentum:runtime to the control plane via component composition.
+/// wasmos:runtime to the control plane via component composition.
 ///
 /// Rust source, compiled to wasm32-unknown-unknown as a component.
 /// Peer to adapter-wasmtime.wasm and adapter-wamr.wasm — same
-/// tegmentum:runtime export contract, different host:* imports.
+/// wasmos:runtime export contract, different host:* imports.
 world adapter {
     // === Consumed from the JS host ===
     import host:js/types@0.1.0;
@@ -21,8 +21,8 @@ world adapter {
     import host:js/features@0.1.0;
 
     // === Exposed to portable control planes ===
-    export tegmentum:runtime/types@0.1.0;
-    export tegmentum:runtime/info@0.1.0;
-    export tegmentum:runtime/control@0.1.0;
-    export tegmentum:runtime/run@0.1.0;
+    export wasmos:runtime/types@0.1.0;
+    export wasmos:runtime/info@0.1.0;
+    export wasmos:runtime/control@0.1.0;
+    export wasmos:runtime/run@0.1.0;
 }

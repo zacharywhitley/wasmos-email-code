@@ -2,8 +2,8 @@ package guest:demo-admission;
 
 /// Reference admission controller.
 ///
-/// Exports `tegmentum:admission/control`. Imports NOTHING from
-/// `tegmentum:runtime` — this component has no ability to instantiate
+/// Exports `wasmos:admission/control`. Imports NOTHING from
+/// `wasmos:runtime` — this component has no ability to instantiate
 /// anything. Its only power is deciding.
 ///
 /// Deliberate design point: this world has no runtime imports at all.
@@ -11,8 +11,8 @@ package guest:demo-admission;
 /// its policy config) or `host:caps` (to check what it was granted),
 /// but a MVP demo can decide from hard-coded rules.
 world demo-admission {
-    import tegmentum:runtime/types@0.1.0;
-    import tegmentum:admission/types@0.1.0;
+    import wasmos:runtime/types@0.1.0;
+    import wasmos:admission/types@0.1.0;
 
-    export tegmentum:admission/control@0.1.0;
+    export wasmos:admission/control@0.1.0;
 }

@@ -1,4 +1,4 @@
-package tegmentum:manifest@0.1.0;
+package wasmos:manifest@0.1.0;
 
 /// Record types describing a deployment. Storage-format-agnostic —
 /// JSON on disk is one implementation; CBOR / TOML / registry-fetched
@@ -19,7 +19,7 @@ package tegmentum:manifest@0.1.0;
 /// developers should never see a `wac plug` command or write a WIT
 /// import by hand.
 interface types {
-    use tegmentum:runtime/types@0.1.0.{capability};
+    use wasmos:runtime/types@0.1.0.{capability};
 
     /// A content-addressed component artifact.
     record component-ref {
@@ -33,7 +33,7 @@ interface types {
         name: option<string>,
 
         /// Optional informational note about what interface this
-        /// component satisfies — `"tegmentum:runtime/control"`,
+        /// component satisfies — `"wasmos:runtime/control"`,
         /// `"host:wasmtime + host:bootstrap sockets"`, etc. Purely
         /// documentary; the runner ignores it.
         satisfies: option<string>,
@@ -110,12 +110,12 @@ interface types {
     ///
     /// ## Required fields (three)
     /// - `control-plane` — the component that runs the target.
-    ///   Exports `tegmentum:runtime/control`. Today the reference
+    ///   Exports `wasmos:runtime/control`. Today the reference
     ///   implementation is `adapter-wasmtime.wasm`; a WAMR or
     ///   WasmEdge adapter that exports the same interface is
     ///   substitutable without changing the manifest shape.
     /// - `controller` — the admission gate. Exports
-    ///   `tegmentum:admission/control`. Every workload the target
+    ///   `wasmos:admission/control`. Every workload the target
     ///   wants to run passes through here first. Deploying a
     ///   trivial allow-all controller is fine, but SOME controller
     ///   is always present — policy is never absent, it's just
@@ -184,9 +184,9 @@ interface types {
         preopens: list<preopen>,
 
         /// Features the backend MUST advertise (via
-        /// `tegmentum:runtime/info.get-info`) for this manifest to
+        /// `wasmos:runtime/info.get-info`) for this manifest to
         /// run. Names come from the standard-names taxonomy in
-        /// `tegmentum:runtime/info.wit` — `"component-model"`,
+        /// `wasmos:runtime/info.wit` — `"component-model"`,
         /// `"wasi:preview2"`, `"wasm:gc"`, etc.
         ///
         /// The runner enforces this AFTER loading the control-plane

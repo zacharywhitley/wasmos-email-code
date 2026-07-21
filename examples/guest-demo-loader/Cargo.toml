@@ -2,7 +2,7 @@
 name = "guest-demo-loader"
 version = "0.1.0"
 edition = "2024"
-description = "Control-plane guest that loads a nested component through tegmentum:runtime"
+description = "Control-plane guest that loads a nested component through wasmos:runtime"
 
 [dependencies]
 wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
@@ -17,4 +17,4 @@ package = "guest:demo-loader"
 path = "wit"
 
 [package.metadata.component.target.dependencies]
-"tegmentum:runtime" = { path = "../../wit/deps/tegmentum-runtime" }
+"wasmos:runtime" = { path = "../../wit/deps/wasmos-runtime" }

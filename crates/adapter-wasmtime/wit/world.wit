@@ -1,16 +1,16 @@
 package adapter:wasmtime;
 
-/// WASM adapter — translates portable tegmentum:runtime calls into
+/// WASM adapter — translates portable wasmos:runtime calls into
 /// backend-specific host:wasmtime calls.
 ///
 /// This is a WASM component. The native embedder loads it alongside
 /// a portable control plane; the embedder provides host:wasmtime;
-/// the adapter provides tegmentum:runtime to the control plane via
+/// the adapter provides wasmos:runtime to the control plane via
 /// component composition.
 ///
 /// Rust source, compiled to wasm32-unknown-unknown as a component.
 /// Portable in the sense that a different backend (WAMR, WasmEdge)
-/// would ship its OWN adapter targeting the same tegmentum:runtime
+/// would ship its OWN adapter targeting the same wasmos:runtime
 /// export contract but a DIFFERENT host:* import contract.
 world adapter {
     // === Consumed from the native embedder ===
@@ -25,8 +25,8 @@ world adapter {
     import host:wasmtime/component@0.10.0;
 
     // === Exposed to portable control planes ===
-    export tegmentum:runtime/types@0.1.0;
-    export tegmentum:runtime/info@0.1.0;
-    export tegmentum:runtime/control@0.1.0;
-    export tegmentum:runtime/run@0.1.0;
+    export wasmos:runtime/types@0.1.0;
+    export wasmos:runtime/info@0.1.0;
+    export wasmos:runtime/control@0.1.0;
+    export wasmos:runtime/run@0.1.0;
 }

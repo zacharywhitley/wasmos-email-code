@@ -2,7 +2,7 @@
 name = "guest-demo-nested"
 version = "0.1.0"
 edition = "2024"
-description = "Minimal nested guest — loaded by guest-demo-loader through tegmentum:runtime"
+description = "Minimal nested guest — loaded by guest-demo-loader through wasmos:runtime"
 
 [dependencies]
 wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }

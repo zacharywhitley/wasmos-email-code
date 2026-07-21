@@ -10,7 +10,7 @@ package host:wamr@0.1.0;
 /// the rest.
 ///
 /// WASI Preview 2 is not available on WAMR today. See
-/// `tegmentum:runtime/info` — the WAMR adapter advertises
+/// `wasmos:runtime/info` — the WAMR adapter advertises
 /// `wasi:preview1` only.
 ///
 /// This interface used to define an `attach(instance, ctx)` method,

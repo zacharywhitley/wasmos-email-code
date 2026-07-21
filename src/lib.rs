@@ -246,12 +246,12 @@ pub mod actor {
 }
 
 /// Bindings for the `control-plane-frontend` world — a guest
-/// component that EXPORTS `tegmentum:runtime/{types,control,run}`
+/// component that EXPORTS `wasmos:runtime/{types,control,run}`
 /// and imports `host:wasmtime` on the host side.
 ///
 /// Native embedders (e.g. `manifest-runner`) invoke
 /// `ControlPlaneFrontend::instantiate_async` and drive the target
-/// through `bindings.tegmentum_runtime_control().{runtime,component,
+/// through `bindings.wasmos_runtime_control().{runtime,component,
 /// instance}_*()` — the portable runtime frontend, not host:wasmtime
 /// directly.
 pub mod frontend {
@@ -299,14 +299,14 @@ pub mod frontend {
 }
 
 /// Bindings for the `manifest-seed` world — a guest component that
-/// EXPORTS `tegmentum:manifest/seed.describe` and returns the typed
+/// EXPORTS `wasmos:manifest/seed.describe` and returns the typed
 /// `deployment-manifest` record. Native embedders (e.g.
 /// `manifest-runner`) use this to detect a seed, instantiate it,
 /// and unmarshal the record without touching JSON.
 pub mod seed {
     wasmtime::component::bindgen!({
         path: "wit",
-        world: "tegmentum:manifest/manifest-seed",
+        world: "wasmos:manifest/manifest-seed",
         exports: { default: async },
     });
 }
@@ -2322,7 +2322,7 @@ impl w::component::HostComponentLinker for HostState {
     /// caps that need narrowing (filesystem preopens, network
     /// allow-lists) will consume it.
     ///
-    /// This is what makes tegmentum:runtime-shaped frontends
+    /// This is what makes wasmos:runtime-shaped frontends
     /// (adapter-wasmtime.wasm and future adapter-wamr, etc.)
     /// portable — they receive a `list<capability>` on
     /// `instance.from-component` and translate each into a
