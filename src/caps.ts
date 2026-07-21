@@ -24,15 +24,47 @@ import {
 } from '@tegmentum/wasi-polyfill/wasip2/plugins/clocks'
 import { pollPlugin, streamsPlugin, errorPlugin } from '@tegmentum/wasi-polyfill/wasip2/plugins/io'
 
-export type CapName = 'wasi' | 'wasi-p2' | 'wasi-p2-pure'
+export type CapName =
+  | 'wasi'
+  | 'wasi-p2'
+  | 'wasi-p2-pure'
+  | 'workers:kv'
+  | 'browser:console'
+  | 'browser:fetch'
+  | 'browser:storage'
 
 export interface CapGrant {
   readonly name: CapName
   readonly scope?: string
 }
 
-/** Known-good browser caps. Names outside this set are rejected. */
-export const ACCEPTED_CAPS: readonly CapName[] = ['wasi', 'wasi-p2', 'wasi-p2-pure']
+/**
+ * Known-good caps for the shared JS host. Names outside this set are
+ * rejected at `grantCap` time.
+ *
+ * The union covers every JS-side cap either backend recognizes.
+ * Cross-backend caps stay in the shared list so a single portable
+ * control plane's manifest passes name validation on both:
+ *
+ *  - `workers:kv` — Workers-only. wasmworkers dispatches to a CF KV
+ *    binding; wasmbrowsers rejects it via
+ *    `HostJsOptions.deniedCapPrefixes = ['workers:']`.
+ *  - `browser:{console,fetch,storage}` — browser-only. wasmbrowsers
+ *    wires wasi-polyfill's browser import bundles; wasmworkers
+ *    rejects via `HostJsOptions.deniedCapPrefixes = ['browser:']`.
+ *
+ * See `ComponentLinker.grantCap` in host-js.ts for the two-stage
+ * check.
+ */
+export const ACCEPTED_CAPS: readonly CapName[] = [
+  'wasi',
+  'wasi-p2',
+  'wasi-p2-pure',
+  'workers:kv',
+  'browser:console',
+  'browser:fetch',
+  'browser:storage',
+]
 
 export function isAcceptedCap(name: string): name is CapName {
   return (ACCEPTED_CAPS as readonly string[]).includes(name)

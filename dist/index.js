@@ -6,7 +6,15 @@ import {
   wallClockPlugin
 } from "@tegmentum/wasi-polyfill/wasip2/plugins/clocks";
 import { pollPlugin, streamsPlugin, errorPlugin } from "@tegmentum/wasi-polyfill/wasip2/plugins/io";
-var ACCEPTED_CAPS = ["wasi", "wasi-p2", "wasi-p2-pure"];
+var ACCEPTED_CAPS = [
+  "wasi",
+  "wasi-p2",
+  "wasi-p2-pure",
+  "workers:kv",
+  "browser:console",
+  "browser:fetch",
+  "browser:storage"
+];
 function isAcceptedCap(name) {
   return ACCEPTED_CAPS.includes(name);
 }
@@ -180,9 +188,11 @@ function pushArena(node, arena) {
 // src/host-js.ts
 var _nestedComponents = [];
 var _features = [];
+var _deniedCapPrefixes = [];
 function configureHostJs(options) {
   _nestedComponents = options.nestedComponents ?? [];
   _features = options.features ?? [];
+  _deniedCapPrefixes = options.deniedCapPrefixes ?? [];
 }
 var Engine = class {
 };
@@ -211,6 +221,13 @@ var ComponentLinker = class {
     if (!isAcceptedCap(name)) {
       throw new Error(`unknown cap ${JSON.stringify(name)}`);
     }
+    for (const { prefix, reason } of _deniedCapPrefixes) {
+      if (name.startsWith(prefix)) {
+        throw new Error(
+          `cap ${JSON.stringify(name)} denied by host: ${reason}`
+        );
+      }
+    }
     this.grants.push({ name, scope });
   }
   /**
@@ -238,6 +255,10 @@ var ComponentLinker = class {
       (g) => g.name === "wasi" || g.name === "wasi-p2" || g.name === "wasi-p2-pure"
     );
     const imports = grantsWasi && entry.wasiImports ? { ...entry.wasiImports } : {};
+    const grantsBrowser = this.grants.some((g) => g.name.startsWith("browser:"));
+    if (grantsBrowser && entry.browserImports) {
+      Object.assign(imports, entry.browserImports);
+    }
     const exports = entry.instantiate(
       getCoreModule,
       imports,
@@ -299,6 +320,31 @@ function bytesEqual(a, b) {
   }
   return true;
 }
+var StubKvNamespace = class {
+  get(_key) {
+    throw new Error(
+      "workers:kv methods require host:js@0.2.0 async support \u2014 deferred"
+    );
+  }
+  put(_key, _value) {
+    throw new Error(
+      "workers:kv methods require host:js@0.2.0 async support \u2014 deferred"
+    );
+  }
+  delete(_key) {
+    throw new Error(
+      "workers:kv methods require host:js@0.2.0 async support \u2014 deferred"
+    );
+  }
+};
+function makeWorkersStubImports() {
+  return {
+    "host:js/workers": {
+      KvNamespace: StubKvNamespace,
+      lookupKv: (_name) => void 0
+    }
+  };
+}
 function makeHostJsImports() {
   return {
     "host:js/types": {},
@@ -315,7 +361,8 @@ function makeHostJsImports() {
       // multiple times during a single info::get_info(); we want
       // consistent-but-not-shared snapshots.
       listFeatures: () => [..._features]
-    }
+    },
+    ...makeWorkersStubImports()
   };
 }
 
@@ -411,6 +458,7 @@ export {
   DEFAULT_WASI_INTERFACES,
   Engine,
   Store,
+  StubKvNamespace,
   buildDefaultPolyfill,
   buildFreshWasi,
   buildImportsFromCaps,
@@ -418,6 +466,7 @@ export {
   configureHostJs,
   isAcceptedCap,
   makeHostJsImports,
+  makeWorkersStubImports,
   unwrapArgs,
   wrapResults
 };

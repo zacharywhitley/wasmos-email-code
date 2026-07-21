@@ -84,6 +84,29 @@ export interface PreRegisteredNestedComponent {
    * the outer falls back to the full baseline.
    */
   readonly wasiInterfaces?: readonly string[]
+  /**
+   * Non-WASI import bundle for this nested entry — merged into the
+   * jco `imports` object at instantiate time whenever the linker
+   * received any non-WASI JS-side grant (currently `browser:*`).
+   *
+   * The shared package treats this as opaque and merges after any
+   * WASI bundle, so overlapping keys (extremely unlikely between
+   * `wasi:*` and `browser:*`) resolve "browser wins".
+   *
+   * Built by the loader — wasmbrowsers assembles this from cap grants
+   * via `buildBrowserImports`; wasmworkers doesn't use it (Workers
+   * has no browser API surface, and it rejects `browser:*` at grant
+   * time via `deniedCapPrefixes`).
+   */
+  readonly browserImports?: Record<string, Record<string, unknown>>
+}
+
+/** One entry in `HostJsOptions.deniedCapPrefixes`. */
+export interface DeniedCapPrefix {
+  /** Prefix match against the raw cap name (e.g. `'workers:'`). */
+  readonly prefix: string
+  /** Rejection message included in the thrown Error. */
+  readonly reason: string
 }
 
 export interface HostJsOptions {
@@ -98,10 +121,20 @@ export interface HostJsOptions {
    * `"wasi:random"`, `"browser:webgpu"`, `"workers:kv"`, etc.
    */
   features?: readonly string[]
+  /**
+   * Additional grant-time cap gate. A cap that passes `isAcceptedCap`
+   * but whose name starts with one of these prefixes is rejected
+   * with the provided reason. Used by wasmbrowsers to reject
+   * `workers:*` — the shared registry has to accept the name (so
+   * wasmworkers can honor it), but the browser embedding has no
+   * analogue and would silently mislead callers.
+   */
+  deniedCapPrefixes?: readonly DeniedCapPrefix[]
 }
 
 let _nestedComponents: readonly PreRegisteredNestedComponent[] = []
 let _features: readonly string[] = []
+let _deniedCapPrefixes: readonly DeniedCapPrefix[] = []
 
 /**
  * Configure the host:js runtime. Called once by the outer loader
@@ -111,6 +144,7 @@ let _features: readonly string[] = []
 export function configureHostJs(options: HostJsOptions): void {
   _nestedComponents = options.nestedComponents ?? []
   _features = options.features ?? []
+  _deniedCapPrefixes = options.deniedCapPrefixes ?? []
 }
 
 // -----------------------------------------------------------------------------
@@ -159,6 +193,13 @@ export class ComponentLinker {
     if (!isAcceptedCap(name)) {
       throw new Error(`unknown cap ${JSON.stringify(name)}`)
     }
+    for (const { prefix, reason } of _deniedCapPrefixes) {
+      if (name.startsWith(prefix)) {
+        throw new Error(
+          `cap ${JSON.stringify(name)} denied by host: ${reason}`,
+        )
+      }
+    }
     this.grants.push({ name, scope })
   }
 
@@ -196,6 +237,16 @@ export class ComponentLinker {
     )
     const imports: Record<string, Record<string, unknown>> =
       grantsWasi && entry.wasiImports ? { ...entry.wasiImports } : {}
+
+    // Non-WASI JS-side caps (currently only `browser:*`): if any such
+    // grant landed on this linker AND the entry ships pre-built
+    // browserImports, merge them in. The loader chose which specific
+    // browser:* names got wired when it assembled `entry.browserImports`;
+    // we don't re-filter here.
+    const grantsBrowser = this.grants.some((g) => g.name.startsWith('browser:'))
+    if (grantsBrowser && entry.browserImports) {
+      Object.assign(imports, entry.browserImports)
+    }
 
     const exports = entry.instantiate(
       getCoreModule,
@@ -283,6 +334,45 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 // the OUTER composed component (portable_composed_js.wasm).
 // -----------------------------------------------------------------------------
 
+/**
+ * Fallback `host:js/workers` implementation. Adapter-js imports this
+ * interface at the outer world level so every JS host must provide
+ * it — even hosts that have no real Workers analogue (wasmbrowsers).
+ * Both methods behave as if no grant covered them: `lookupKv` returns
+ * undefined; `KvNamespace` methods throw the "not yet wired" error
+ * that Phase A uses everywhere.
+ *
+ * wasmworkers replaces this bundle with a real one — see
+ * `wasmworkers/src/workers-caps.ts`. wasmbrowsers keeps this stub
+ * and additionally rejects `workers:*` at grant time.
+ */
+export class StubKvNamespace {
+  get(_key: string): Promise<Uint8Array | undefined> {
+    throw new Error(
+      'workers:kv methods require host:js@0.2.0 async support — deferred',
+    )
+  }
+  put(_key: string, _value: Uint8Array): Promise<void> {
+    throw new Error(
+      'workers:kv methods require host:js@0.2.0 async support — deferred',
+    )
+  }
+  delete(_key: string): Promise<void> {
+    throw new Error(
+      'workers:kv methods require host:js@0.2.0 async support — deferred',
+    )
+  }
+}
+
+export function makeWorkersStubImports(): Record<string, Record<string, unknown>> {
+  return {
+    'host:js/workers': {
+      KvNamespace: StubKvNamespace,
+      lookupKv: (_name: string): StubKvNamespace | undefined => undefined,
+    },
+  }
+}
+
 export function makeHostJsImports(): Record<string, Record<string, unknown>> {
   return {
     'host:js/types': {},
@@ -300,5 +390,6 @@ export function makeHostJsImports(): Record<string, Record<string, unknown>> {
       // consistent-but-not-shared snapshots.
       listFeatures: () => [..._features],
     },
+    ...makeWorkersStubImports(),
   }
 }
