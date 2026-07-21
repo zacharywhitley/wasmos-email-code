@@ -11,11 +11,6 @@
 !examples/guest-demo-portable-run/workload.wasm
 !manifests/artifacts/*.wasm
 
-# Composer wasi:filesystem preopens (created at runtime by manifests
-# that declare /blobs, /emit-cache, /trust). Runtime-only state,
-# never checked in.
-/composer/state/
-
 # IDE
 .vscode/
 .idea/
