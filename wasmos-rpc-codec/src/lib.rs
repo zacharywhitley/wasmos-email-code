@@ -53,6 +53,50 @@
 //! and never mint a compound tag against an old peer without prior
 //! feature negotiation. Feature negotiation lives in the
 //! `authenticate` handshake (see `HandshakeAck::features`).
+//!
+//! ## WIT invariant (drift guard)
+//!
+//! This codec is the hand-maintained wire mirror of five types in
+//! the `tegmentum:runtime@0.1.0` package's `types` interface. The
+//! canonical WIT source lives at
+//! `wit/deps/tegmentum-runtime/types.wit` (repo-relative). Rust
+//! types on the left, WIT declarations on the right:
+//!
+//! | Rust                | WIT                             |
+//! |---------------------|---------------------------------|
+//! | `Value`             | `variant value`                 |
+//! | `Error`             | `record error`                  |
+//! | `ErrorKind`         | `enum error-kind`               |
+//! | `Capability`        | `record capability`             |
+//! | `ResourceLimits`    | `record resource-limits`        |
+//!
+//! Nothing in the compile graph enforces this mirror — no codegen,
+//! no shared crate. The two files are kept in step by discipline.
+//! After the Phase 2 repo split the WIT source moves out of this
+//! repo entirely, so the discipline gets weaker; that is precisely
+//! why we care about a drift guard now.
+//!
+//! Rules:
+//!
+//! 1. **Adding a variant arm, enum case, or record field here**
+//!    requires the matching addition in `types.wit`. The reverse
+//!    also holds: a WIT change without a codec change silently
+//!    drops data on the wire.
+//! 2. **Deleting or reordering a variant arm / enum case** is a
+//!    wire-breaking change — the byte tags in this file (`value_tag`,
+//!    `ErrorKind as u8`) are stable ABI. Only do it under a
+//!    protocol version bump, not as a routine refactor.
+//! 3. **Renaming** on the Rust side is a codec-only change so long
+//!    as the tag byte stays put; the tag is the wire ABI, the Rust
+//!    identifier is not.
+//!
+//! A drift-guard test (see `tests::wit_types_mirror_matches_wit_source`)
+//! reads `types.wit` at test time and fails loudly if any
+//! codec-mirrored variant / enum case is not mentioned in the WIT
+//! source. That is intentionally the weakest useful check — it
+//! catches "someone deleted the WIT arm and forgot to update the
+//! codec (or vice versa)" and not much else, but that is the
+//! specific silent-drift bug the split makes likelier.
 
 #![deny(missing_docs)]
 #![allow(clippy::result_large_err)]
@@ -1035,5 +1079,111 @@ mod tests {
         let bytes = w.into_bytes();
         let mut r = Reader::new(&bytes);
         assert_eq!(r.string().unwrap_err(), CodecError::InvalidUtf8);
+    }
+
+    /// Drift guard for the WIT invariant documented at the top of
+    /// this file. See the "WIT invariant (drift guard)" section for
+    /// the full rules; the short version is that this codec
+    /// hand-mirrors five types in `tegmentum:runtime@0.1.0`'s
+    /// `types` interface, and this test is the only automated check
+    /// that they still line up.
+    ///
+    /// TODO(phase-2-split): after the Phase 2 repo split, the WIT
+    /// tree lives in `wasmos-runtime`, not in this repo. The
+    /// `include_str!` path below needs to be retargeted at the
+    /// vendored / submoduled copy in the new `wasmos` repo — most
+    /// likely still `../../wit/deps/tegmentum-runtime/types.wit`
+    /// under a submodule root, but the split team should confirm
+    /// the exact layout and update this one path. If the file goes
+    /// missing entirely, the build fails at `include_str!` — that
+    /// is deliberate: no WIT source, no drift guard, no ship.
+    #[test]
+    fn wit_types_mirror_matches_wit_source() {
+        // The path is relative to THIS file (src/lib.rs). Two levels
+        // up gets us to the repo root, from which the WIT deps tree
+        // hangs. Verified against the current repo layout — see
+        // TODO(phase-2-split) above for what changes post-split.
+        const WIT_SRC: &str =
+            include_str!("../../wit/deps/tegmentum-runtime/types.wit");
+
+        // Reverse-lookup log for reviewer eyes on failure: every
+        // top-level type declared in types.wit, harvested with a
+        // trivial line-scan. This is deliberately NOT a WIT parser
+        // — if the WIT ever uses an indent style that confuses this
+        // scan, worst case we log an incomplete list, which does
+        // not affect the pass/fail below. The pass/fail is driven
+        // purely by the substring check further down.
+        let mut declared_in_wit: Vec<String> = Vec::new();
+        for line in WIT_SRC.lines() {
+            let trimmed = line.trim_start();
+            for kw in ["variant ", "record ", "enum "] {
+                if let Some(rest) = trimmed.strip_prefix(kw) {
+                    if let Some(raw) = rest.split_whitespace().next() {
+                        let name = raw.trim_end_matches('{');
+                        if !name.is_empty() {
+                            declared_in_wit.push(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        // Substring names the codec asserts must appear in the WIT
+        // source. Left column: the Rust identifier that mirrors it
+        // (informational only — printed on failure so the review
+        // note tells you exactly which Rust site to look at). Right
+        // column: the exact kebab-case token WIT uses.
+        //
+        // A case-sensitive substring match on the WIT token is
+        // enough — false positives (a token showing up only in a
+        // WIT comment) are harmless for a drift guard; the risk we
+        // are hedging against is a token that ISN'T in the WIT at
+        // all because someone deleted it and shipped the codec side
+        // unchanged.
+        let mirrored: &[(&str, &str)] = &[
+            // Top-level type declarations.
+            ("Value (variant)",           "variant value"),
+            ("Error (record)",            "record error"),
+            ("ErrorKind (enum)",          "enum error-kind"),
+            ("Capability (record)",       "record capability"),
+            ("ResourceLimits (record)",   "record resource-limits"),
+            // `variant value` arms.
+            ("Value::VNull",              "v-null"),
+            ("Value::VI32",               "v-i32"),
+            ("Value::VI64",               "v-i64"),
+            ("Value::VF32",               "v-f32"),
+            ("Value::VF64",               "v-f64"),
+            ("Value::VString",            "v-string"),
+            ("Value::VBytes",             "v-bytes"),
+            // `enum error-kind` arms.
+            ("ErrorKind::NotFound",           "not-found"),
+            ("ErrorKind::AlreadyExists",      "already-exists"),
+            ("ErrorKind::PermissionDenied",   "permission-denied"),
+            ("ErrorKind::ResourceExhausted",  "resource-exhausted"),
+            ("ErrorKind::InvalidArgument",    "invalid-argument"),
+            ("ErrorKind::Internal",           "internal"),
+        ];
+
+        let missing: Vec<(&str, &str)> = mirrored
+            .iter()
+            .copied()
+            .filter(|(_, wit_name)| !WIT_SRC.contains(wit_name))
+            .collect();
+
+        assert!(
+            missing.is_empty(),
+            "\n\
+             WIT drift detected: wasmos-rpc-codec mirrors these variants,\n\
+             but the matching declaration / arm is missing from\n\
+             wit/deps/tegmentum-runtime/types.wit.\n\
+             \n\
+             Missing (rust_site, expected_wit_token):\n{missing:#?}\n\
+             \n\
+             Top-level types currently declared in types.wit:\n{declared_in_wit:#?}\n\
+             \n\
+             Fix: reconcile wasmos-rpc-codec/src/lib.rs with types.wit —\n\
+             both directions. See the \"WIT invariant\" section at the top\n\
+             of src/lib.rs for the rules.\n",
+        );
     }
 }
