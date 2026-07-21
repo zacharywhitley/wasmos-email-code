@@ -453,7 +453,7 @@ fn raw_was_wat(path: &std::path::Path) -> bool {
 ///
 /// Reads the daemon socket path from `$TEGMENTUM_DAEMON_SOCKET` (falling
 /// back to `$XDG_RUNTIME_DIR/tegmentum.sock` / `$TMPDIR/tegmentum-<uid>.
-/// sock`) and the bearer token from `$TEGMENTUM_TOKEN`. Runs a minimal
+/// sock`) and the bearer token from `$WASMOS_TOKEN`. Runs a minimal
 /// tegmentum:runtime sequence:
 ///
 ///   runtime.new → component.from-bytes → instance.from-component →
@@ -462,9 +462,9 @@ fn raw_was_wat(path: &std::path::Path) -> bool {
 /// Returns the first VI32 result as the process exit code, matching
 /// the surface every other backend already presents.
 async fn run_via_daemon(bytes: &[u8]) -> anyhow::Result<i32> {
-    let token = std::env::var("TEGMENTUM_TOKEN")
+    let token = std::env::var("WASMOS_TOKEN")
         .map_err(|_| anyhow::anyhow!(
-            "TEGMENTUM_TOKEN not set — issue one with `wasmos-daemon issue-token \
+            "WASMOS_TOKEN not set — issue one with `wasmos-daemon issue-token \
              --session <name>` and export it"
         ))?;
     let socket = match std::env::var("TEGMENTUM_DAEMON_SOCKET") {
