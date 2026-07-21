@@ -1,0 +1,7 @@
+# Force wasm32-unknown-unknown to match adapter-wasmtime and the
+# manifest fixtures under manifests/*.json. cargo-component's default
+# target (wasm32-wasip1) drags in a WASI-preview1 std that clashes
+# with the wasi 0.2.x provided by wasmtime-wasi 46 in the host — same
+# reason adapter-wasmtime forces unknown-unknown.
+[build]
+target = "wasm32-unknown-unknown"
