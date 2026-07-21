@@ -1,0 +1,48 @@
+package adapter:compose-dynlink;
+
+/// WASM adapter — implements the `compose:dynlink/linker` contract on
+/// top of the portable `tegmentum:runtime` frontend + `host:bootstrap`
+/// artifact-fetching surface.
+///
+/// This is the composability proof: given any adapter that exports the
+/// portable `tegmentum:runtime` surface (e.g. `adapter-wasmtime.wasm`
+/// today, a hypothetical `adapter-wamr.wasm` tomorrow), this component
+/// snaps onto the portable side and re-exports the WCO
+/// `compose:dynlink/linker` "dlopen for components" surface without
+/// touching any backend-specific machinery.
+///
+/// Composition topology at runtime:
+///
+///   guest-demo-compose-dynlink.wasm
+///     imports compose:dynlink/linker
+///           │
+///           ▼   (satisfied via wac plug)
+///   compose-dynlink-adapter.wasm   ← THIS crate
+///     imports tegmentum:runtime/{types,control}
+///           + host:bootstrap/bootstrap
+///           │
+///           ▼   (satisfied via wac plug)
+///   adapter-wasmtime.wasm
+///     imports host:wasmtime/*
+///           │
+///           ▼   (satisfied by the native embedder)
+///   wasmtime-cli (host)
+///
+/// Rust source, compiled to wasm32-unknown-unknown as a component.
+world adapter {
+    // === Consumed from the portable side ===
+    // Uses `control` — the rich management interface with long-lived
+    // runtime + component + instance resources. `resolve-by-*` returns
+    // an instance handle backed by a real tegmentum runtime; the
+    // linker.instance.invoke path calls tegmentum instance.invoke to
+    // deliver `method` and `payload` bytes to the provider's `handle`
+    // export.
+    import tegmentum:runtime/types@0.1.0;
+    import tegmentum:runtime/control@0.1.0;
+
+    // === Consumed from the native embedder (for artifact bytes) ===
+    import host:bootstrap/bootstrap@0.1.0;
+
+    // === Exposed to compose-dynlink guests ===
+    export compose:dynlink/linker@0.1.0;
+}
