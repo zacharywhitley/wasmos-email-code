@@ -1,0 +1,49 @@
+name: wit-drift
+
+# Guard: vendored wit/deps/<pkg> stays bit-identical with wasmos-runtime's
+# canonical source. See scripts/check-wit-drift.sh + wit/README.md for
+# the invariant this enforces.
+#
+# Fails the PR / push if any vendored file has drifted. Fix by re-vendoring
+# from wasmos-runtime and committing the update in this repo (or, if the
+# change originates here, push it upstream first).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'wit/deps/**'
+      - 'scripts/check-wit-drift.sh'
+      - '.github/workflows/wit-drift.yml'
+  pull_request:
+    paths:
+      - 'wit/deps/**'
+      - 'scripts/check-wit-drift.sh'
+      - '.github/workflows/wit-drift.yml'
+  # Manual trigger for spot checks.
+  workflow_dispatch:
+    inputs:
+      rev:
+        description: 'wasmos-runtime rev to compare against (default: main)'
+        required: false
+        default: 'main'
+  # Nightly heartbeat catches drift caused by upstream landing changes
+  # without a wasmos-side wit/deps/ touch (which the paths filter above
+  # would otherwise skip).
+  schedule:
+    - cron: '17 6 * * *'
+
+jobs:
+  check:
+    name: check vendored WIT against wasmos-runtime
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout wasmos
+        uses: actions/checkout@v4
+
+      - name: Run drift check
+        env:
+          WASMOS_RUNTIME_REMOTE: https://github.com/tegmentum/wasmos-runtime.git
+        run: |
+          rev="${{ inputs.rev || 'main' }}"
+          scripts/check-wit-drift.sh "$rev"
