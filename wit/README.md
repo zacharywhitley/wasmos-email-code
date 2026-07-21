@@ -32,12 +32,12 @@ independent of substrate. Backend adapters import from these; the
 runtime-layer guest exports through them; admission decisions
 materialise output into them.
 
-- `tegmentum:runtime@0.1.0` — the portable runtime frontend
+- `wasmos:runtime@0.1.0` — the portable runtime frontend
   (create-runtime / load-component / instantiate-with-caps / invoke).
-- `tegmentum:admission@0.1.0` — the guest-exported admission-decision
+- `wasmos:admission@0.1.0` — the guest-exported admission-decision
   contract (allow / deny with cap narrowing). Pure policy, cannot
   instantiate.
-- `tegmentum:manifest@0.1.0` — manifest format shared across seed /
+- `wasmos:manifest@0.1.0` — manifest format shared across seed /
   runner tooling.
 - `host:bootstrap@0.1.0` — one-shot startup handoff (artifacts +
   args).
@@ -67,4 +67,4 @@ consume. Nesting by group would require synthetic placeholder packages
 at each nesting level, plus extra `path:` list arguments in every
 `bindgen!` call — cost that outweighs the visual grouping benefit.
 Grouping is instead signalled by package name prefix (`host:*`,
-`tegmentum:*`, `compose:*`, `sys:*`) and this README.
+`wasmos:*`, `compose:*`, `sys:*`) and this README.

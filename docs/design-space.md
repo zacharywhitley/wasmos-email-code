@@ -5,6 +5,17 @@ It's not a roadmap. It records what the codebase _happens to be_ so
 future contributors can see the shape without reconstructing it from
 git history.
 
+> **Historical note.** The daemon-and-client shape described below
+> (`wasmos-daemon`, `wasmos-client`, `wasmosctl`, `manifest-runner`,
+> `wasmos-rpc-codec`, `wasmtime-cli`) is preserved here because the
+> design observation still applies. Those specific crates were split
+> out of this workspace when the runtime layer was extracted; the
+> current tree ships only the WIT contracts, the Rust `wasmos-runtime`
+> library, the three adapter crates (`adapter-wasmtime` /
+> `adapter-wamr` / `adapter-js`), and the `crates/host-wamr` host
+> bindings. A daemon-shaped consumer of these primitives lives in a
+> separate downstream project.
+
 ## The observation
 
 The project has grown into a cross between two neighboring categories:
@@ -15,7 +26,7 @@ The project has grown into a cross between two neighboring categories:
 - **WasmOS-like** — the unit of execution is a WebAssembly component
   with WASI Preview 2, scheduling is capability-token-based rather
   than uid/gid-based, and the runtime is pluggable via a WIT contract
-  (`tegmentum:runtime`) rather than a Linux kernel.
+  (`wasmos:runtime`) rather than a Linux kernel.
 
 Neither label alone fits. The design is more principled than "docker
 for wasm" because it started from the WIT contract (any conformant
@@ -64,10 +75,10 @@ The kernel-like layer sits under the operational shell.
 | scheduler | tokio; wasmtime epoch-interruption trips a spinning guest on cancel |
 | resource limits | `ResourceLimits { max_memory_bytes, cycle_budget }` → wasmtime `StoreLimits` + fuel |
 | kernel audit / `auditd` | `secure-log`-backed tamper-evident stream at `audit.db`, hash-chained per session |
-| driver/HAL split | `tegmentum:runtime` frontend; `adapter-wasmtime` and `adapter-wamr` as swappable backends |
+| driver/HAL split | `wasmos:runtime` frontend; `adapter-wasmtime` and `adapter-wamr` as swappable backends |
 | pluggable exec engine | pick backend per invocation: `--backend {wasmtime,wamr,rpc}` |
-| root of trust | optional `tegmentum:tpm` binding (real TPM device, or `vtpm-wasm` virtual TPM) — see § Optional trust anchors |
-| secret / key store | optional `tegmentum:pkcs11` binding (HSM, smart card, or software provider) — see § Optional trust anchors |
+| root of trust | optional `wasmos:tpm` binding (real TPM device, or `vtpm-wasm` virtual TPM) — see § Optional trust anchors |
+| secret / key store | optional `wasmos:pkcs11` binding (HSM, smart card, or software provider) — see § Optional trust anchors |
 | durable filesystem | optional `wasi:filesystem` provider backed by `zerofs-wasm` (S3 object store) — see § Optional storage substrate |
 | copy-on-write / overlay | optional standalone COW decorator over any `wasi:filesystem` — see § Optional storage substrate |
 
@@ -83,7 +94,7 @@ Two wasmOS traits deliberately absent (see § Divergences):
 Choices where we broke from both parents.
 
 **Runtime-neutral by design.** Docker binds to a container runtime
-(runc/containerd); a wasmOS binds to its kernel. `tegmentum:runtime`
+(runc/containerd); a wasmOS binds to its kernel. `wasmos:runtime`
 is a WIT contract, and both wasmtime and WAMR back it today. New
 backends (WasmEdge, custom in-process) plug in the same way. The
 frontend-portable / backend-swappable split is the load-bearing
@@ -131,7 +142,7 @@ that made the runtime backend pluggable extends to trust anchors.
 Three neighboring WIT packages define the interfaces; the daemon
 imports them opportunistically, and any conforming backend plugs in.
 
-### TPM — `tegmentum:tpm`
+### TPM — `wasmos:tpm`
 
 Package: [`tpm-wit`](../../tpm-wit). Two worlds:
 
@@ -164,7 +175,7 @@ What the daemon would use a TPM for (none of this is wired yet):
   `detect_boot_id()` with a TPM-observed value, tying continuity
   breaks to hardware-visible reset events.
 
-### PKCS#11 — `tegmentum:pkcs11`
+### PKCS#11 — `wasmos:pkcs11`
 
 Package: [`pkcs11-wit`](../../pkcs11-wit). Modular by concern:
 `core` (types + 97 error codes), `constants` (200+ CKM/CKA/CKO/CKK
@@ -200,7 +211,7 @@ often uses both:
                  │
    ┌─────────────┼─────────────┐
    ▼             ▼             ▼
-tegmentum:      tegmentum:    tegmentum:
+wasmos:      wasmos:    wasmos:
 runtime         tpm           pkcs11
    │             │             │
  pluggable    pluggable      pluggable
@@ -432,8 +443,8 @@ identity model — the current bearer tokens don't federate).
 ### Fork C: hardware-backed
 
 Not a fork in shape — the daemon stays the same shape as today —
-but a fork in trust posture. Wire in `tegmentum:tpm` and
-`tegmentum:pkcs11` per § Optional trust anchors and the daemon
+but a fork in trust posture. Wire in `wasmos:tpm` and
+`wasmos:pkcs11` per § Optional trust anchors and the daemon
 becomes a valid participant in an attested / measured stack:
 
 - Audit checkpoints signed by an HSM key (PKCS#11) rather than a
