@@ -7,7 +7,7 @@
         "path": "../target/wasm32-unknown-unknown/release/adapter_wamr.wasm"
     },
     "controller": {
-        "digest": "blake3:33daf37d73feb0b1c75858ec4d0d3dd2c94bf13a610b169a8692e6913482f74c",
+        "digest": "blake3:a2b923e2e42b230241f39049bf7c271e9ddde781d901dd1e3a4161de7ed89633",
         "name": "controller-allow-all",
         "satisfies": "tegmentum:admission/control (permissive)",
         "path": "../target/wasm32-unknown-unknown/release/controller_allow_all.wasm"
