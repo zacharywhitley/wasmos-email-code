@@ -5,28 +5,71 @@ Shared JS implementation of the `host:js@0.1.0` WIT package used by
 and
 [`@tegmentum/wasmworkers`](https://github.com/tegmentum/wasmworkers).
 
+This is the JS-side counterpart of `wasmos-runtime` (the Rust host in
+[wasmos](https://github.com/tegmentum/wasmos)): it satisfies the
+imports that `adapter-js.wasm` needs so a portable
+`wasmos:runtime`-targeting control plane can run on V8 without
+knowing anything about the browser vs. workerd deploy shape.
+
 ## What lives here
 
-- `host-js.ts` — resource classes (`Engine`, `Store`, `Component`,
-  `ComponentLinker`, `ComponentInstance`, `ComponentFunc`) plus
-  `configureHostJs` and `makeHostJsImports`.
-- `caps.ts` — cap-name gating (`ACCEPTED_CAPS`, `isAcceptedCap`).
-- `marshal.ts` — `component-val` arena marshaling (`unwrapArgs`,
-  `wrapResults`).
-- `wasi-plumbing.ts` — shared WASI plumbing:
-  - `DEFAULT_WASI_INTERFACES` — the 10-entry baseline every loader
-    requests (`wasi:cli/*`, `wasi:io/*`, `wasi:filesystem/*`,
-    `wasi:random/random`).
-  - `buildDefaultPolyfill(mode)` — registers the 13 baseline
-    wasi-polyfill plugins.
-  - `buildFreshWasi(interfaces, polyfillOrMode?)` — builds one
-    isolated WASI import bundle per consumer with `jcoCompat: true`,
-    version stripping, and unconditional camelCase key rewrite.
+Everything genuinely shared between the browser and workerd loaders:
+
+| Module | Exports | Purpose |
+|---|---|---|
+| `src/host-js.ts` | `Engine`, `Store`, `Component`, `ComponentLinker`, `ComponentInstance`, `ComponentFunc`, `configureHostJs`, `makeHostJsImports`, `PreRegisteredNestedComponent`, `HostJsOptions` | Resource classes and import-object assembly for the `host:js` WIT surface (component, engine, store, types, features). Bridges component-model shapes to V8 primitives. |
+| `src/caps.ts` | `ACCEPTED_CAPS`, `isAcceptedCap`, `CapGrant`, `buildImportsFromCaps` | Cap-name gating. Mirrors the accepted subset from wasmos's `apply_named_cap` — only `wasi`, `wasi-p2`, `wasi-p2-pure` have JS analogues today. |
+| `src/marshal.ts` | `unwrapArgs`, `wrapResults` | Component-val arena marshalling. `component-func.call` passes arguments as an arena of indices; container cases (record / variant / list / option / result / enum / flags) reference other arena entries. |
+| `src/wasi-plumbing.ts` | `DEFAULT_WASI_INTERFACES`, `buildDefaultPolyfill`, `buildFreshWasi`, `camelCaseMembers`, `Polyfill` | Shared WASI plumbing. The 10-entry baseline interface list, the 13-plugin default polyfill, and the per-consumer `forInterfaces` → version-strip → camelCase rewrite pipeline. |
+| `src/index.ts` | Re-exports the above | Single entrypoint for consumers. |
+
+What deliberately does NOT live here:
+
+- **The loaders themselves.** Browser vs. workerd have divergent
+  bundling / transpilation stories (jco `--instantiation async` for
+  browsers, `--instantiation sync` for workerd with wrangler
+  `CompiledWasm` imports) — those loose ends belong in their own
+  packages.
+- **The `adapter-js.wasm` binary and its WIT.** Those live in
+  [wasmos](https://github.com/tegmentum/wasmos) — this package
+  *implements* the imports the adapter declares.
+
+## Architecture
+
+The end-to-end shape from a portable guest to the JS-hosted runtime,
+including the composition step. Identical to the diagrams in
+[wasmos](https://github.com/tegmentum/wasmos),
+[wasmbrowsers](https://github.com/tegmentum/wasmbrowsers), and
+[wasmworkers](https://github.com/tegmentum/wasmworkers).
+
+```mermaid
+flowchart TB
+  subgraph GUEST["Guest side (WASM)"]
+    LOADER["guest-demo-loader<br/>(portable control plane)"]
+    ADAPTER["adapter-js.wasm<br/>imports host:js<br/>exports wasmos:runtime"]
+    COMPOSED["portable_composed_js.wasm<br/>wac plug output"]
+    LOADER -- "imports wasmos:runtime" --> ADAPTER
+    ADAPTER -.->|"wac plug"| COMPOSED
+  end
+
+  subgraph HOST["JS host (browser or workerd)"]
+    HOSTJS["@tegmentum/wasmos-host-js<br/>host:js impl + caps + marshal + wasi-plumbing"]
+    LOADERS["@tegmentum/wasmbrowsers  ·  @tegmentum/wasmworkers"]
+    POLYFILL["@tegmentum/wasi-polyfill<br/>WASI 0.2"]
+    V8["V8 isolate<br/>(browser / workerd)"]
+    LOADERS -- "consumes" --> HOSTJS
+    HOSTJS -- "wasi:*" --> POLYFILL
+    LOADERS -- "instantiates on" --> V8
+  end
+
+  COMPOSED -- "loaded by" --> LOADERS
+```
 
 ## Consuming
 
-`@tegmentum/wasmos-host-js` is intentionally not published to npm.
-Consumers use a `github:` dependency:
+`@tegmentum/wasmos-host-js` is intentionally NOT published to npm.
+Consumers pull it via a `github:` dependency (git-cloned +
+`prepare`-built on `npm install`):
 
 ```jsonc
 {
@@ -36,6 +79,116 @@ Consumers use a `github:` dependency:
 }
 ```
 
-`npm install` clones the repo and runs the `prepare` script, which
-rebuilds `dist/`. A `dist/` snapshot is also committed as a fallback
-for consumers whose install skips lifecycle scripts.
+A `dist/` snapshot is also committed as a fallback for consumers
+whose install skips lifecycle scripts (some CI images do).
+
+## Usage
+
+Typical loader flow (browser or workerd — differences noted inline):
+
+```ts
+import {
+  makeHostJsImports,
+  configureHostJs,
+  buildFreshWasi,
+  DEFAULT_WASI_INTERFACES,
+  type PreRegisteredNestedComponent,
+} from '@tegmentum/wasmos-host-js'
+
+// 1. Register any nested components the control plane may instantiate
+//    through wasmos:runtime, plus any features to advertise back to
+//    the guest. Must happen BEFORE the composed component is
+//    instantiated — the host:js resource classes look up nested
+//    entries via module-level state.
+configureHostJs({
+  nestedComponents: [
+    /* pre-built entries: bytes + jco-transpiled sync instantiate +
+       compiled core modules + per-nested WASI imports */
+  ] as PreRegisteredNestedComponent[],
+  features: ['wasi:cli', 'wasi:io', 'wasi:filesystem', 'wasi:random'],
+})
+
+// 2. Build a FRESH WASI import bundle for the outer composed component.
+//    Each call yields a new wasi-polyfill instance — that's the
+//    isolation boundary between outer and each nested guest.
+const outerWasi = await buildFreshWasi(DEFAULT_WASI_INTERFACES, 'dev')
+
+// 3. Assemble the imports the jco-transpiled instantiate wants.
+const imports = {
+  ...outerWasi,
+  ...makeHostJsImports(),
+}
+
+// 4. Feed the composed component into whatever V8 embedding you have.
+//    - Browser: `instantiate(getCoreModule, imports)` where
+//      getCoreModule fetches core wasm bytes over HTTP.
+//    - Workerd: same call shape, but getCoreModule looks up
+//      pre-bundled `WebAssembly.Module` values from wrangler's
+//      `CompiledWasm` imports.
+const exports = await composedInstantiate(getCoreModule, imports)
+```
+
+### Component-val marshalling
+
+If you're implementing a host that directly calls a component-model
+export (rather than letting jco generate the glue), the arena
+marshalling helpers do the work:
+
+```ts
+import { unwrapArgs, wrapResults } from '@tegmentum/wasmos-host-js'
+
+// arena is a component-val Vec — root arg indices [0..paramCount),
+// container cases may reference other entries.
+const jsArgs = unwrapArgs(arena, paramCount)
+const jsResults = fn(...jsArgs)
+const returnArena = wrapResults(jsResults, resultTypes)
+```
+
+The arena convention mirrors `host:wasmtime/component :: component-val`
+in wasmos so the same policy code can move between backends with only
+an adapter swap.
+
+### Cap gating
+
+```ts
+import { isAcceptedCap, ACCEPTED_CAPS } from '@tegmentum/wasmos-host-js'
+
+if (!isAcceptedCap(name)) {
+  throw new Error(`unknown cap ${name}. Accepted on JS: ${ACCEPTED_CAPS.join(', ')}`)
+}
+```
+
+`adapter-js` performs the same check on the wasm side; the JS-side
+check is a defense-in-depth safety net for direct JS callers.
+
+## Development
+
+```bash
+npm install
+npm run typecheck
+npm run test         # vitest
+npm run build        # tsup → dist/
+```
+
+The `prepare` script runs `tsup` on `npm install` — that's how
+`github:` consumers get a built `dist/` even before we push a
+snapshot.
+
+Every push refreshes the `dist/` snapshot committed alongside `src/`
+so consumers who install with `--ignore-scripts` still get a working
+package.
+
+## Related packages
+
+- [wasmos](https://github.com/tegmentum/wasmos) — WIT contracts,
+  Rust host embedder, and all three adapters (wasmtime, WAMR, JS).
+- [wasmbrowsers](https://github.com/tegmentum/wasmbrowsers) —
+  browser loader that consumes this package.
+- [wasmworkers](https://github.com/tegmentum/wasmworkers) —
+  Cloudflare Workers loader that consumes this package.
+- [wasi-polyfill](https://github.com/tegmentum/wasi-polyfill) —
+  WASI 0.2 for JS runtimes; this package's `wasi:*` provider.
+
+## License
+
+MIT
