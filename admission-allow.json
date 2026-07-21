@@ -1,13 +1,13 @@
 {
     "name": "admission-allow-demo",
     "control-plane": {
-        "digest": "blake3:16b4a7c37c3e56c9f6e9f9a191bcca4ac4a8a8f7404ccb4fe6199adef84ad7cf",
+        "digest": "blake3:0bf4a0139a160d69a223aa4c323e1eb33c65c566f3bef90ee6dd5e0c5641f9ca",
         "name": "adapter-wasmtime",
         "satisfies": "tegmentum:runtime/control (over host:wasmtime)",
         "path": "../target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm"
     },
     "controller": {
-        "digest": "blake3:3e5de7727daa7af04a9f426627ee8317b384d2690ebc9031a358c290295a62d2",
+        "digest": "blake3:da3cd40cc693f1d08698418f25c9b89b33ab6448bf5bedb3a81cdff311c42677",
         "name": "guest-demo-admission",
         "satisfies": "tegmentum:admission/control (metadata-driven policy)",
         "path": "../target/wasm32-unknown-unknown/release/guest_demo_admission.wasm"

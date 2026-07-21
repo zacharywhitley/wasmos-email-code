@@ -1,13 +1,13 @@
 {
     "name": "portable-run-demo",
     "control-plane": {
-        "digest": "blake3:16b4a7c37c3e56c9f6e9f9a191bcca4ac4a8a8f7404ccb4fe6199adef84ad7cf",
+        "digest": "blake3:0bf4a0139a160d69a223aa4c323e1eb33c65c566f3bef90ee6dd5e0c5641f9ca",
         "name": "adapter-wasmtime",
         "satisfies": "tegmentum:runtime/control (over host:wasmtime)",
         "path": "../target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm"
     },
     "controller": {
-        "digest": "blake3:33daf37d73feb0b1c75858ec4d0d3dd2c94bf13a610b169a8692e6913482f74c",
+        "digest": "blake3:a2b923e2e42b230241f39049bf7c271e9ddde781d901dd1e3a4161de7ed89633",
         "name": "controller-allow-all",
         "satisfies": "tegmentum:admission/control (permissive)",
         "path": "../target/wasm32-unknown-unknown/release/controller_allow_all.wasm"
