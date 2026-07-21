@@ -1,11 +1,84 @@
 //! Smoke test: build the CLI (via cargo), point it at a small demo component,
 //! assert the exit code and stdout match what `run` returned.
 
+use std::path::PathBuf;
 use std::process::Command;
 
-fn cli_path() -> std::path::PathBuf {
+fn cli_path() -> PathBuf {
     // `cargo test` sets CARGO_BIN_EXE_<name> for each binary in this package.
     env!("CARGO_BIN_EXE_wasmtime-cli").into()
+}
+
+// -----------------------------------------------------------------------------
+// Fixture-path discipline
+//
+// Many of these tests consume wasm blobs produced OUTSIDE `wasmtime-cli`'s own
+// crate directory — e.g. build outputs in `target/wasm32-unknown-unknown/...`,
+// pre-staged samples under `manifests/artifacts/`, the composer wasm under
+// `composer/`, and the portable-run workload under `examples/guest-demo-.../`.
+// In the current workspace those live one level above `CARGO_MANIFEST_DIR`, so
+// the historical convention was `parent(CARGO_MANIFEST_DIR)/<rel>`.
+//
+// That relative shape breaks the moment `wasmtime-cli` is split into its own
+// repo. `WASMOS_FIXTURE_ROOT` is the escape hatch: when set, it becomes the
+// join root for all outside-the-crate fixture lookups; when unset, we fall
+// back to the historical `parent(...)` layout so in-tree development keeps
+// working unchanged.
+//
+// The other half of the discipline is loud skips: a missing fixture prints
+// the exact path it looked for AND the override env var, so a CI that forgot
+// to stage the fixture tree doesn't silently no-op every test.
+// -----------------------------------------------------------------------------
+
+/// Resolve `rel` against `WASMOS_FIXTURE_ROOT` if set, otherwise against
+/// `parent(CARGO_MANIFEST_DIR)` (the workspace-root fallback).
+fn fixture_path(rel: &str) -> PathBuf {
+    if let Some(root) = std::env::var_os("WASMOS_FIXTURE_ROOT") {
+        PathBuf::from(root).join(rel)
+    } else {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("wasmtime-cli manifest dir has a parent")
+            .join(rel)
+    }
+}
+
+/// If `path` exists, return `Some(path)`. Otherwise print a LOUD skip
+/// notice — the exact path checked plus a reminder that
+/// `WASMOS_FIXTURE_ROOT` can point at a prebuilt fixture tree — and
+/// return `None` so the caller can bail out of the test.
+///
+/// `purpose` is a short human description of what the fixture is for
+/// (e.g. `"guest-demo-actor component"`).
+fn expect_fixture(path: PathBuf, purpose: &str) -> Option<PathBuf> {
+    if path.exists() {
+        Some(path)
+    } else {
+        eprintln!(
+            "SKIPPING test: {purpose} fixture missing at {}\n\
+             hint: set WASMOS_FIXTURE_ROOT=<dir> to override the fixture \
+             search root, or build the fixture in-tree first.",
+            path.display(),
+        );
+        None
+    }
+}
+
+/// Convenience: `expect_fixture(fixture_path(rel), purpose)`.
+fn expect_fixture_at(rel: &str, purpose: &str) -> Option<PathBuf> {
+    expect_fixture(fixture_path(rel), purpose)
+}
+
+/// Loud-check every path in `rels`. Returns `true` if all exist,
+/// `false` if any one is missing (printing a loud skip for each miss).
+fn all_fixtures_present(rels: &[&str], purpose: &str) -> bool {
+    let mut ok = true;
+    for rel in rels {
+        if expect_fixture_at(rel, purpose).is_none() {
+            ok = false;
+        }
+    }
+    ok
 }
 
 #[test]
@@ -289,11 +362,11 @@ fn cli_wasi_exit_with_code_propagates() {
 ///   cd guest-demo-actor && cargo component build --release
 ///
 /// before running these tests.
-fn actor_demo_path() -> Option<std::path::PathBuf> {
-    let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()?
-        .join("target/wasm32-unknown-unknown/release/guest_demo_actor.wasm");
-    p.exists().then_some(p)
+fn actor_demo_path() -> Option<PathBuf> {
+    expect_fixture_at(
+        "target/wasm32-unknown-unknown/release/guest_demo_actor.wasm",
+        "guest-demo-actor component (cd guest-demo-actor && cargo component build --release)",
+    )
 }
 
 /// Path to the pre-composed portable demo (adapter + portable guest,
@@ -304,20 +377,20 @@ fn actor_demo_path() -> Option<std::path::PathBuf> {
 ///   cd target/wasm32-unknown-unknown/release &&
 ///     wac plug --plug adapter_wasmtime.wasm guest_demo_portable.wasm \
 ///              -o portable_composed.wasm
-fn portable_composed_path() -> Option<std::path::PathBuf> {
-    let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()?
-        .join("target/wasm32-unknown-unknown/release/portable_composed.wasm");
-    p.exists().then_some(p)
+fn portable_composed_path() -> Option<PathBuf> {
+    expect_fixture_at(
+        "target/wasm32-unknown-unknown/release/portable_composed.wasm",
+        "portable_composed.wasm (build adapter-wasmtime + guest-demo-portable, then wac plug)",
+    )
 }
 
 /// Portable-run composed component: adapter + guest-demo-portable-run,
 /// composed via wac plug. Skips itself if missing.
-fn portable_run_composed_path() -> Option<std::path::PathBuf> {
-    let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()?
-        .join("target/wasm32-unknown-unknown/release/portable_run_composed.wasm");
-    p.exists().then_some(p)
+fn portable_run_composed_path() -> Option<PathBuf> {
+    expect_fixture_at(
+        "target/wasm32-unknown-unknown/release/portable_run_composed.wasm",
+        "portable_run_composed.wasm (build adapter + guest-demo-portable-run, then wac plug)",
+    )
 }
 
 /// Phase 14: --actor drives the reference actor guest through its
@@ -325,10 +398,7 @@ fn portable_run_composed_path() -> Option<std::path::PathBuf> {
 /// process exits 0 after shutdown.
 #[test]
 fn cli_actor_delivers_messages_and_exits_clean() {
-    let Some(component) = actor_demo_path() else {
-        eprintln!("skipping — build guest-demo-actor first");
-        return;
-    };
+    let Some(component) = actor_demo_path() else { return };
 
     let out = Command::new(cli_path())
         .arg("--actor")
@@ -349,10 +419,7 @@ fn cli_actor_delivers_messages_and_exits_clean() {
 /// results. Coverage check that name/uptime/guests/metrics all show up.
 #[test]
 fn cli_actor_inspect_reports_all_endpoints() {
-    let Some(component) = actor_demo_path() else {
-        eprintln!("skipping — build guest-demo-actor first");
-        return;
-    };
+    let Some(component) = actor_demo_path() else { return };
 
     let out = Command::new(cli_path())
         .arg("--actor")
@@ -384,10 +451,7 @@ fn cli_actor_inspect_reports_all_endpoints() {
 /// break lifecycle.
 #[test]
 fn cli_actor_accepts_artifact_flag() {
-    let Some(component) = actor_demo_path() else {
-        eprintln!("skipping — build guest-demo-actor first");
-        return;
-    };
+    let Some(component) = actor_demo_path() else { return };
     let tmp = std::env::temp_dir().join("wasmos-runtime-phase14-policy.json");
     std::fs::write(&tmp, b"{\"mode\":\"strict\"}").unwrap();
 
@@ -416,10 +480,7 @@ fn cli_actor_accepts_artifact_flag() {
 /// same guest runs unchanged.
 #[test]
 fn cli_runs_portable_composed_via_tegmentum_runtime() {
-    let Some(component) = portable_composed_path() else {
-        eprintln!("skipping — build adapter + portable + compose first");
-        return;
-    };
+    let Some(component) = portable_composed_path() else { return };
 
     let out = Command::new(cli_path())
         .arg("--cap").arg("component")
@@ -447,18 +508,13 @@ fn cli_runs_portable_composed_via_tegmentum_runtime() {
 /// workload's i32 result.
 #[test]
 fn cli_runs_portable_run_composed_via_exec() {
-    let Some(component) = portable_run_composed_path() else {
-        eprintln!("skipping — build adapter + portable-run + compose first");
+    let Some(component) = portable_run_composed_path() else { return };
+    let Some(workload) = expect_fixture_at(
+        "examples/guest-demo-portable-run/workload.wasm",
+        "portable-run workload.wasm (build guest-demo-portable-run first)",
+    ) else {
         return;
     };
-    let workload = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace root")
-        .join("examples/guest-demo-portable-run/workload.wasm");
-    if !workload.exists() {
-        eprintln!("skipping — workload.wasm not present at {}", workload.display());
-        return;
-    }
 
     let out = Command::new(cli_path())
         .arg("--cap").arg("component")
@@ -479,21 +535,21 @@ fn cli_runs_portable_run_composed_via_exec() {
 /// Path to the compose-dynlink composed component: adapter-wasmtime +
 /// compose-dynlink-adapter + guest-demo-compose-dynlink, wac plug'd.
 /// Skips itself if missing.
-fn compose_dynlink_composed_path() -> Option<std::path::PathBuf> {
-    let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()?
-        .join("target/wasm32-unknown-unknown/release/compose_dynlink_composed.wasm");
-    p.exists().then_some(p)
+fn compose_dynlink_composed_path() -> Option<PathBuf> {
+    expect_fixture_at(
+        "target/wasm32-unknown-unknown/release/compose_dynlink_composed.wasm",
+        "compose_dynlink_composed.wasm (build adapter + compose-dynlink stack, then wac plug)",
+    )
 }
 
 /// Path to the nested endpoint provider — the workload the compose-
 /// dynlink demo asks the linker to load. Handed to the composed
 /// component via `--artifact nested=…`.
-fn nested_provider_path() -> Option<std::path::PathBuf> {
-    let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()?
-        .join("target/wasm32-unknown-unknown/release/guest_nested_endpoint_provider.wasm");
-    p.exists().then_some(p)
+fn nested_provider_path() -> Option<PathBuf> {
+    expect_fixture_at(
+        "target/wasm32-unknown-unknown/release/guest_nested_endpoint_provider.wasm",
+        "guest_nested_endpoint_provider.wasm (build guest-nested-endpoint-provider)",
+    )
 }
 
 /// End-to-end compose-dynlink round-trip: control-plane guest calls
@@ -510,7 +566,6 @@ fn cli_runs_compose_dynlink_composed_with_round_trip() {
     let (Some(component), Some(provider)) =
         (compose_dynlink_composed_path(), nested_provider_path())
     else {
-        eprintln!("skipping — build adapter + compose-dynlink stack + provider first");
         return;
     };
 
@@ -534,12 +589,11 @@ fn cli_runs_compose_dynlink_composed_with_round_trip() {
 // Manifest mode — Phase 18
 // -----------------------------------------------------------------------------
 
-fn manifest_path(name: &str) -> Option<std::path::PathBuf> {
-    let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()?
-        .join("manifests")
-        .join(name);
-    p.exists().then_some(p)
+fn manifest_path(name: &str) -> Option<PathBuf> {
+    expect_fixture_at(
+        &format!("manifests/{name}"),
+        &format!("manifest {name}"),
+    )
 }
 
 /// Phase 18: pass a JSON manifest as the CLI's positional arg. Auto-
@@ -547,17 +601,9 @@ fn manifest_path(name: &str) -> Option<std::path::PathBuf> {
 /// component with workloads and caps from the manifest.
 #[test]
 fn cli_runs_portable_run_manifest() {
-    let Some(m) = manifest_path("portable-run.json") else {
-        eprintln!("skipping — manifest not present");
-        return;
-    };
+    let Some(m) = manifest_path("portable-run.json") else { return };
     // Composed component and workload must exist too.
-    if !std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap()
-        .join("target/wasm32-unknown-unknown/release/portable_run_composed.wasm")
-        .exists()
-    {
-        eprintln!("skipping — build portable_run_composed.wasm first");
+    if portable_run_composed_path().is_none() {
         return;
     }
 
@@ -593,25 +639,19 @@ fn cli_runs_portable_run_manifest() {
 /// 10) but composition happens inside the manifest, not out-of-band.
 #[test]
 fn cli_runs_manifest_with_composition_steps() {
-    let Some(m) = manifest_path("compose-dynlink-composed.json") else {
-        eprintln!("skipping — manifest not present");
-        return;
-    };
+    let Some(m) = manifest_path("compose-dynlink-composed.json") else { return };
     // Check that all raw components + provider exist. Composition
     // outputs will be produced on the fly.
-    let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap()
-        .join("target/wasm32-unknown-unknown/release/");
-    for f in &[
-        "adapter_wasmtime.wasm",
-        "compose_dynlink_adapter.wasm",
-        "guest_demo_compose_dynlink.wasm",
-        "guest_nested_endpoint_provider.wasm",
-    ] {
-        if !base.join(f).exists() {
-            eprintln!("skipping — missing {f}");
-            return;
-        }
+    if !all_fixtures_present(
+        &[
+            "target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm",
+            "target/wasm32-unknown-unknown/release/compose_dynlink_adapter.wasm",
+            "target/wasm32-unknown-unknown/release/guest_demo_compose_dynlink.wasm",
+            "target/wasm32-unknown-unknown/release/guest_nested_endpoint_provider.wasm",
+        ],
+        "compose-dynlink manifest inputs (build all four wasm targets)",
+    ) {
+        return;
     }
 
     let out = Command::new(cli_path())
@@ -639,16 +679,8 @@ fn cli_runs_manifest_with_composition_steps() {
 /// Phase 18: same shape, 4-layer stack via manifest.
 #[test]
 fn cli_runs_compose_dynlink_manifest() {
-    let Some(m) = manifest_path("compose-dynlink.json") else {
-        eprintln!("skipping — manifest not present");
-        return;
-    };
-    if !std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap()
-        .join("target/wasm32-unknown-unknown/release/compose_dynlink_composed.wasm")
-        .exists()
-    {
-        eprintln!("skipping — build compose_dynlink_composed.wasm first");
+    let Some(m) = manifest_path("compose-dynlink.json") else { return };
+    if compose_dynlink_composed_path().is_none() {
         return;
     }
 
@@ -688,26 +720,24 @@ fn cli_runs_compose_dynlink_manifest() {
 /// wasmtime's semver-compatible lookup at instantiation.
 #[test]
 fn cli_runs_compose_consumer_with_composer_service() {
-    let Some(m) = manifest_path("compose-consumer.json") else {
-        eprintln!("skipping — manifest not present");
-        return;
-    };
-    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap().to_path_buf();
-    let composer = repo_root.join("composer/compose_orchestrator_composed.wasm");
-    let consumer = repo_root.join("target/wasm32-unknown-unknown/release/guest_demo_compose_consumer.wasm");
-    if !composer.exists() {
-        eprintln!("skipping — composer wasm not staged at {}", composer.display());
+    let Some(m) = manifest_path("compose-consumer.json") else { return };
+    if expect_fixture_at(
+        "composer/compose_orchestrator_composed.wasm",
+        "composer wasm (stage under composer/)",
+    ).is_none() {
         return;
     }
-    if !consumer.exists() {
-        eprintln!("skipping — consumer wasm not built at {}", consumer.display());
+    if expect_fixture_at(
+        "target/wasm32-unknown-unknown/release/guest_demo_compose_consumer.wasm",
+        "guest-demo-compose-consumer (build first)",
+    ).is_none() {
         return;
     }
 
     // Force a clean state dir so we can assert the preopen create-
-    // if-missing behavior.
-    let state = repo_root.join("composer/state");
+    // if-missing behavior. Lives alongside the composer wasm — the
+    // manifest's preopens are relative to that.
+    let state = fixture_path("composer/state");
     let _ = std::fs::remove_dir_all(&state);
 
     let out = Command::new(cli_path())
@@ -747,21 +777,14 @@ fn cli_runs_compose_consumer_with_composer_service() {
 /// prints `target executed through control-plane` — no fallback.
 #[test]
 fn cli_hello_manifest_executes_through_control_plane() {
-    let Some(m) = manifest_path("hello.json") else {
-        eprintln!("skipping — manifest not present");
-        return;
-    };
-    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap().to_path_buf();
-    if !repo_root
-        .join("target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm")
-        .exists()
-    {
-        eprintln!("skipping — adapter-wasmtime.wasm not built");
-        return;
-    }
-    if !repo_root.join("manifests/artifacts/hello.wasm").exists() {
-        eprintln!("skipping — manifests/artifacts/hello.wasm missing");
+    let Some(m) = manifest_path("hello.json") else { return };
+    if !all_fixtures_present(
+        &[
+            "target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm",
+            "manifests/artifacts/hello.wasm",
+        ],
+        "hello manifest inputs",
+    ) {
         return;
     }
 
@@ -795,21 +818,19 @@ fn cli_hello_manifest_executes_through_control_plane() {
 /// control-plane + controller, runs through the full pipeline.
 #[test]
 fn cli_bare_wasm_auto_scaffolds_and_runs_through_control_plane() {
-    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap().to_path_buf();
-    let hello = repo_root.join("manifests/artifacts/hello.wasm");
-    if !hello.exists() {
-        eprintln!("skipping — hello.wasm missing");
+    let Some(hello) = expect_fixture_at(
+        "manifests/artifacts/hello.wasm",
+        "hello.wasm sample component",
+    ) else {
         return;
-    }
-    if !repo_root
-        .join("target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm")
-        .exists()
-        || !repo_root
-            .join("target/wasm32-unknown-unknown/release/controller_allow_all.wasm")
-            .exists()
-    {
-        eprintln!("skipping — default adapter / controller not built");
+    };
+    if !all_fixtures_present(
+        &[
+            "target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm",
+            "target/wasm32-unknown-unknown/release/controller_allow_all.wasm",
+        ],
+        "default adapter + controller",
+    ) {
         return;
     }
 
@@ -843,18 +864,14 @@ fn cli_bare_wasm_auto_scaffolds_and_runs_through_control_plane() {
 /// the required feature.
 #[test]
 fn cli_manifest_rejects_when_required_feature_is_missing() {
-    let Some(m) = manifest_path("require-missing-feature.json") else {
-        eprintln!("skipping — manifest not present");
-        return;
-    };
-    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap().to_path_buf();
-    if !repo_root.join("manifests/artifacts/hello.wasm").exists()
-        || !repo_root
-            .join("target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm")
-            .exists()
-    {
-        eprintln!("skipping — dependencies not built");
+    let Some(m) = manifest_path("require-missing-feature.json") else { return };
+    if !all_fixtures_present(
+        &[
+            "manifests/artifacts/hello.wasm",
+            "target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm",
+        ],
+        "require-missing-feature dependencies",
+    ) {
         return;
     }
 
@@ -894,13 +911,16 @@ fn cli_manifest_rejects_when_required_feature_is_missing() {
 /// to work; that's the coverage on the other 27 tests.
 #[test]
 fn cli_embedder_info_guest_uses_host_wasmtime_0_11_0() {
-    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap().to_path_buf();
-    let guest = repo_root.join("manifests/artifacts/guest_demo_embedder_info.wasm");
-    let adapter = repo_root
-        .join("target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm");
-    if !guest.exists() || !adapter.exists() {
-        eprintln!("skipping — embedder-info guest or adapter not built");
+    let Some(guest) = expect_fixture_at(
+        "manifests/artifacts/guest_demo_embedder_info.wasm",
+        "embedder-info guest",
+    ) else {
+        return;
+    };
+    if expect_fixture_at(
+        "target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm",
+        "adapter-wasmtime",
+    ).is_none() {
         return;
     }
 
@@ -932,13 +952,16 @@ fn cli_embedder_info_guest_uses_host_wasmtime_0_11_0() {
 /// log, proving the swap took effect.
 #[test]
 fn cli_backend_flag_swaps_to_wamr_stub_adapter() {
-    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap().to_path_buf();
-    let hello = repo_root.join("manifests/artifacts/hello.wasm");
-    let wamr = repo_root
-        .join("target/wasm32-unknown-unknown/release/adapter_wamr.wasm");
-    if !hello.exists() || !wamr.exists() {
-        eprintln!("skipping — hello.wasm or adapter_wamr.wasm missing");
+    let Some(hello) = expect_fixture_at(
+        "manifests/artifacts/hello.wasm",
+        "hello.wasm sample component",
+    ) else {
+        return;
+    };
+    if expect_fixture_at(
+        "target/wasm32-unknown-unknown/release/adapter_wamr.wasm",
+        "adapter-wamr stub",
+    ).is_none() {
         return;
     }
 
@@ -975,20 +998,19 @@ fn cli_backend_flag_swaps_to_wamr_stub_adapter() {
 /// — no fallback to ambient wasmtime.
 #[test]
 fn cli_wamr_backend_propagates_wasi_proc_exit_code() {
-    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap().to_path_buf();
-    let wamr = repo_root
-        .join("target/wasm32-unknown-unknown/release/adapter_wamr.wasm");
-    if !wamr.exists() {
-        eprintln!("skipping — adapter_wamr.wasm missing");
+    if expect_fixture_at(
+        "target/wasm32-unknown-unknown/release/adapter_wamr.wasm",
+        "adapter-wamr stub",
+    ).is_none() {
         return;
     }
 
     // The CLI's bare-wasm auto-scaffold path (the one that routes
     // through --backend wamr) requires binary wasm input — WAT
     // filenames short-circuit to direct-mode. Compile the WAT to
-    // .wasm in a temp file first.
-    let wat = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    // .wasm in a temp file first. This WAT ships INSIDE wasmtime-cli
+    // (under examples/), so no fixture-root override applies.
+    let wat = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("examples")
         .join("hello_wasi_exit_core.wat");
     let wat_bytes = std::fs::read(&wat).expect("read wat");
@@ -1025,20 +1047,14 @@ fn cli_wamr_backend_propagates_wasi_proc_exit_code() {
 /// terminal error, no fallback.
 #[test]
 fn cli_wamr_backend_refuses_manifest_requiring_component_model() {
-    let Some(m) = manifest_path("require-component-model.json") else {
-        eprintln!("skipping — manifest not present");
-        return;
-    };
-    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap().to_path_buf();
-    let wamr = repo_root
-        .join("target/wasm32-unknown-unknown/release/adapter_wamr.wasm");
-    if !wamr.exists() {
-        eprintln!("skipping — adapter_wamr.wasm missing");
-        return;
-    }
-    if !repo_root.join("manifests/artifacts/hello.wasm").exists() {
-        eprintln!("skipping — hello.wasm missing");
+    let Some(m) = manifest_path("require-component-model.json") else { return };
+    if !all_fixtures_present(
+        &[
+            "target/wasm32-unknown-unknown/release/adapter_wamr.wasm",
+            "manifests/artifacts/hello.wasm",
+        ],
+        "require-component-model dependencies",
+    ) {
         return;
     }
 
@@ -1076,25 +1092,20 @@ fn cli_wamr_backend_refuses_manifest_requiring_component_model() {
 /// controller, target, caps. Operator passes ONE wasm.
 #[test]
 fn cli_seed_wasm_describes_its_own_manifest() {
-    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap().to_path_buf();
-    let seed = repo_root.join("manifests/artifacts/seed.wasm");
-    if !seed.exists() {
-        eprintln!("skipping — seed.wasm missing (build guest-demo-seed then copy)");
+    let Some(seed) = expect_fixture_at(
+        "manifests/artifacts/seed.wasm",
+        "seed.wasm (build guest-demo-seed then copy)",
+    ) else {
         return;
-    }
-    if !repo_root.join("manifests/artifacts/hello.wasm").exists() {
-        eprintln!("skipping — hello.wasm missing");
-        return;
-    }
-    if !repo_root
-        .join("target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm")
-        .exists()
-        || !repo_root
-            .join("target/wasm32-unknown-unknown/release/controller_allow_all.wasm")
-            .exists()
-    {
-        eprintln!("skipping — default adapter / controller not built");
+    };
+    if !all_fixtures_present(
+        &[
+            "manifests/artifacts/hello.wasm",
+            "target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm",
+            "target/wasm32-unknown-unknown/release/controller_allow_all.wasm",
+        ],
+        "seed-demo dependencies",
+    ) {
         return;
     }
 
@@ -1132,21 +1143,16 @@ fn cli_seed_wasm_describes_its_own_manifest() {
 /// runs, portable-run workload returns 42.
 #[test]
 fn cli_admission_allow_narrows_caps_and_runs_workload() {
-    let Some(m) = manifest_path("admission-allow.json") else {
-        eprintln!("skipping — manifest not present");
+    let Some(m) = manifest_path("admission-allow.json") else { return };
+    if !all_fixtures_present(
+        &[
+            "target/wasm32-unknown-unknown/release/portable_run_composed.wasm",
+            "target/wasm32-unknown-unknown/release/guest_demo_admission.wasm",
+            "examples/guest-demo-portable-run/workload.wasm",
+        ],
+        "admission-allow dependencies",
+    ) {
         return;
-    };
-    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap().to_path_buf();
-    for f in &[
-        "target/wasm32-unknown-unknown/release/portable_run_composed.wasm",
-        "target/wasm32-unknown-unknown/release/guest_demo_admission.wasm",
-        "examples/guest-demo-portable-run/workload.wasm",
-    ] {
-        if !repo_root.join(f).exists() {
-            eprintln!("skipping — missing {f}");
-            return;
-        }
     }
 
     let out = Command::new(cli_path())
@@ -1181,21 +1187,16 @@ fn cli_admission_allow_narrows_caps_and_runs_workload() {
 /// enforced.
 #[test]
 fn cli_admission_deny_blocks_workload_and_aborts_terse() {
-    let Some(m) = manifest_path("admission-deny.json") else {
-        eprintln!("skipping — manifest not present");
+    let Some(m) = manifest_path("admission-deny.json") else { return };
+    if !all_fixtures_present(
+        &[
+            "target/wasm32-unknown-unknown/release/portable_run_composed.wasm",
+            "target/wasm32-unknown-unknown/release/guest_demo_admission.wasm",
+            "examples/guest-demo-portable-run/workload.wasm",
+        ],
+        "admission-deny dependencies",
+    ) {
         return;
-    };
-    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap().to_path_buf();
-    for f in &[
-        "target/wasm32-unknown-unknown/release/portable_run_composed.wasm",
-        "target/wasm32-unknown-unknown/release/guest_demo_admission.wasm",
-        "examples/guest-demo-portable-run/workload.wasm",
-    ] {
-        if !repo_root.join(f).exists() {
-            eprintln!("skipping — missing {f}");
-            return;
-        }
     }
 
     let out = Command::new(cli_path())
