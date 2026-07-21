@@ -1,0 +1,304 @@
+/**
+ * JS implementation of the `host:js@0.1.0` WIT package.
+ *
+ * The adapter (adapter-js.wasm) imports these interfaces; the JS
+ * host provides them. This module is the bridge from component-model
+ * shapes (resources, results, options) to V8 primitives
+ * (WebAssembly.instantiate) and the @tegmentum/wasi-polyfill
+ * import bundles.
+ *
+ * ## Sync semantics
+ *
+ * Every method jco calls from the wasm side must return synchronously
+ * — `host:js/component/component-linker.instantiate` and friends are
+ * declared non-async in WIT, and we don't use JSPI. That constrains
+ * the design: nested-component instantiation pre-compiles core
+ * modules and pre-builds imports at *outer-load time* (async), then
+ * the wasm-triggered call path is pure lookup + sync WebAssembly
+ * instantiation.
+ *
+ * ## Nested instantiation
+ *
+ * `ComponentLinker.instantiate` looks up the incoming component's
+ * bytes against a pre-registered list (populated via
+ * `configureHostJs({ nestedComponents })` from the outer loader). On
+ * a match, it calls the corresponding jco-transpiled *sync*
+ * `instantiate` function. On a miss, it throws a clear error — the
+ * runtime-jco fallback (Option A in the phase-2 plan) is deferred
+ * until upstream jco's bundler issues are resolved.
+ */
+
+import { isAcceptedCap, type CapGrant } from './caps.js'
+import { unwrapArgs, wrapResults } from './marshal.js'
+
+// -----------------------------------------------------------------------------
+// Configuration — populated by the outer loader (WasmOsBrowser.load)
+// before the composed component is instantiated. Module-level state
+// is fine for the single-tenant browser/Worker embedding pattern; a
+// resource-context approach would be needed if we hosted multiple
+// wasmos instances in one runtime.
+// -----------------------------------------------------------------------------
+
+/** A nested wasm component pre-registered for instantiation. */
+export interface PreRegisteredNestedComponent {
+  /** Raw component bytes. Matched by memcmp against `Component.fromBinary` input. */
+  readonly bytes: Uint8Array
+  /**
+   * jco-transpiled sync `instantiate`. Signature:
+   *   (getCoreModule, imports, instantiateCore?) => Record<string, unknown>
+   * Produced by `jco transpile --instantiation sync --import-bindings hybrid`.
+   */
+  readonly instantiate: (
+    getCoreModule: (name: string) => WebAssembly.Module,
+    imports: Record<string, Record<string, unknown>>,
+    instantiateCore?: (
+      module: WebAssembly.Module,
+      imports?: WebAssembly.Imports,
+    ) => WebAssembly.Instance,
+  ) => Record<string, unknown>
+  /** Pre-compiled core modules keyed by the filename jco emits (e.g. `nested.core.wasm`). */
+  readonly coreModules: Record<string, WebAssembly.Module>
+  /**
+   * WASI imports for this specific nested entry — pre-built at outer
+   * load time from a fresh wasi-polyfill instance, so this nested's
+   * resource tables (open FDs, stream handles) are isolated from
+   * both the outer host and every other nested entry.
+   *
+   * Handed to `entry.instantiate` when the linker sees a
+   * `wasi` / `wasi-p2` / `wasi-p2-pure` grant. Nested guests with
+   * no such grant get `{}` and any wasi:* import attempt fails at
+   * jco's destructure step (fail-fast, clear error).
+   *
+   * Callers rarely set this directly — the outer loader builds it
+   * from `wasiInterfaces` (below).
+   */
+  readonly wasiImports?: Record<string, Record<string, unknown>>
+  /**
+   * The exact list of `wasi:*` interfaces this nested imports (e.g.
+   * `['wasi:random/random@0.2.0']`). Computed at prep time via
+   * `introspect()` in Node — we can't do it at runtime in a browser
+   * because introspect internally pulls in jco.
+   *
+   * When set, the outer loader builds a scoped WASI bundle
+   * containing only these interfaces (defense in depth). When unset,
+   * the outer falls back to the full baseline.
+   */
+  readonly wasiInterfaces?: readonly string[]
+}
+
+export interface HostJsOptions {
+  nestedComponents?: readonly PreRegisteredNestedComponent[]
+  /**
+   * Extension features this JS host advertises to the wasm side.
+   * adapter-js unions these with its own hardcoded baseline
+   * (component-model, wasi:preview2, ...) when answering
+   * `wasmos:runtime/info` queries.
+   *
+   * Names follow the wasmos:runtime/info conventions —
+   * `"wasi:random"`, `"browser:webgpu"`, `"workers:kv"`, etc.
+   */
+  features?: readonly string[]
+}
+
+let _nestedComponents: readonly PreRegisteredNestedComponent[] = []
+let _features: readonly string[] = []
+
+/**
+ * Configure the host:js runtime. Called once by the outer loader
+ * before instantiating the composed component. Idempotent — subsequent
+ * calls replace the previous config.
+ */
+export function configureHostJs(options: HostJsOptions): void {
+  _nestedComponents = options.nestedComponents ?? []
+  _features = options.features ?? []
+}
+
+// -----------------------------------------------------------------------------
+// Resource classes — jco's generated glue instantiates these.
+// -----------------------------------------------------------------------------
+
+export class Engine {}
+
+export interface StoreLimits {
+  readonly maxMemoryBytes?: bigint
+}
+
+/**
+ * NOTE — `maxMemoryBytes` is stored but not enforced today.
+ *
+ * A nested guest's memory is guest-declared (Rust cdylib exports its
+ * own memory), so we can't cap it at the JS import boundary. Real
+ * enforcement would require rewriting the wasm memory section's
+ * `max` field pre-compile — real work, deferred. Until then,
+ * adapter-js's info::supports intentionally does NOT advertise
+ * `resource-limits:memory` so callers can detect the absence.
+ */
+export class Store {
+  limits: StoreLimits = {}
+  constructor(_engine: Engine) {}
+  setLimits(limits: StoreLimits): void {
+    this.limits = limits
+  }
+}
+
+export class Component {
+  constructor(readonly bytes: Uint8Array) {}
+
+  static fromBinary(_engine: Engine, bytes: Uint8Array): Component {
+    // Copy so the guest can't mutate our record after handoff.
+    return new Component(bytes.slice())
+  }
+}
+
+export class ComponentLinker {
+  private grants: CapGrant[] = []
+
+  constructor(_engine: Engine) {}
+
+  grantCap(name: string, scope: string | undefined): void {
+    if (!isAcceptedCap(name)) {
+      throw new Error(`unknown cap ${JSON.stringify(name)}`)
+    }
+    this.grants.push({ name, scope })
+  }
+
+  /**
+   * Synchronous by design (see file header). Looks up the incoming
+   * component in the pre-registered list; instantiates the matching
+   * pre-transpiled sync entry.
+   */
+  instantiate(_store: Store, component: Component): ComponentInstance {
+    const entry = findMatchingNested(component.bytes)
+    if (!entry) {
+      throw new Error(
+        `no pre-registered nested component matches (bytes.length=${component.bytes.length}). ` +
+          `Register it via configureHostJs({ nestedComponents: [...] }) before instantiating.`,
+      )
+    }
+
+    const getCoreModule = (name: string): WebAssembly.Module => {
+      const m = entry.coreModules[name]
+      if (!m) {
+        throw new Error(
+          `nested component: no core module ${JSON.stringify(name)}. ` +
+            `Known: ${Object.keys(entry.coreModules).join(', ')}.`,
+        )
+      }
+      return m
+    }
+
+    // Grant-driven imports: any WASI cap unlocks THIS entry's
+    // per-nested WASI bundle (isolated resource tables). Nested
+    // guests with no WASI grant get an empty import object (fine
+    // for pure guests like a lone `add(a,b)`).
+    const grantsWasi = this.grants.some(
+      (g) => g.name === 'wasi' || g.name === 'wasi-p2' || g.name === 'wasi-p2-pure',
+    )
+    const imports: Record<string, Record<string, unknown>> =
+      grantsWasi && entry.wasiImports ? { ...entry.wasiImports } : {}
+
+    const exports = entry.instantiate(
+      getCoreModule,
+      imports,
+      // Sync jco instantiate expects a sync core instantiator.
+      (module, importsObj) => new WebAssembly.Instance(module, importsObj),
+    )
+
+    return new ComponentInstance(exports)
+  }
+}
+
+export class ComponentInstance {
+  constructor(private readonly exports: Record<string, unknown>) {}
+
+  getFunc(_store: Store, name: string): ComponentFunc | undefined {
+    const fn = this.exports[name]
+    if (typeof fn !== 'function') return undefined
+    return new ComponentFunc(fn as (...args: unknown[]) => unknown)
+  }
+}
+
+/** The component-val variants jco emits on the JS side. */
+export type ComponentVal =
+  | { tag: 'cv-bool'; val: boolean }
+  | { tag: 'cv-s8' | 'cv-s16' | 'cv-s32'; val: number }
+  | { tag: 'cv-u8' | 'cv-u16' | 'cv-u32'; val: number }
+  | { tag: 'cv-s64' | 'cv-u64'; val: bigint }
+  | { tag: 'cv-f32' | 'cv-f64'; val: number }
+  | { tag: 'cv-char'; val: string }
+  | { tag: 'cv-string'; val: string }
+  | { tag: 'cv-list-u8'; val: Uint8Array }
+  | { tag: 'cv-option'; val: number | undefined }
+  // Container variants — arena-indexed, not yet implemented for nested calls.
+  | { tag: string; val: unknown }
+
+export class ComponentFunc {
+  constructor(private readonly fn: (...args: unknown[]) => unknown) {}
+
+  /**
+   * Sync by design. Unwraps arena-encoded component-val args into
+   * JS values (recursively for container types), invokes, then wraps
+   * the result back into arena format. See `marshal.ts` for the full
+   * unwrap/wrap contract and the type-inference caveats on the wrap
+   * side.
+   *
+   * Function parameter count: for MVP we assume all incoming arena
+   * entries are roots (no scratch after them). Real signatures with
+   * multi-arg calls where some params are containers work fine —
+   * jco always packs the roots first and puts container children
+   * after. We just need to know how many roots there are, which
+   * equals the number of JS params jco's exported wrapper expects
+   * (== this.fn.length).
+   */
+  call(_store: Store, args: readonly ComponentVal[]): ComponentVal[] {
+    const paramCount = this.fn.length > 0 ? this.fn.length : args.length
+    const jsArgs = unwrapArgs(args, Math.min(paramCount, args.length))
+    const result = this.fn(...jsArgs)
+    if (result === undefined || result === null) return []
+    // Single-result assumption — jco packs a single return value in
+    // the first arena slot. Multi-return (WIT tuples of return
+    // types) would extend this to wrap each element of a returned
+    // array or a returned object with numeric keys.
+    return wrapResults([result])
+  }
+}
+
+function findMatchingNested(bytes: Uint8Array): PreRegisteredNestedComponent | undefined {
+  for (const entry of _nestedComponents) {
+    if (bytesEqual(entry.bytes, bytes)) return entry
+  }
+  return undefined
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+// -----------------------------------------------------------------------------
+// Import bundle assembly — the shape jco expects when instantiating
+// the OUTER composed component (portable_composed_js.wasm).
+// -----------------------------------------------------------------------------
+
+export function makeHostJsImports(): Record<string, Record<string, unknown>> {
+  return {
+    'host:js/types': {},
+    'host:js/engine': { Engine },
+    'host:js/store': { Store },
+    'host:js/component': {
+      Component,
+      ComponentLinker,
+      ComponentInstance,
+      ComponentFunc,
+    },
+    'host:js/features': {
+      // Returns a fresh array each call — the wasm side may call
+      // multiple times during a single info::get_info(); we want
+      // consistent-but-not-shared snapshots.
+      listFeatures: () => [..._features],
+    },
+  }
+}
