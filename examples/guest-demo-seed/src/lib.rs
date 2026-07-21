@@ -12,8 +12,8 @@
 #[allow(warnings)]
 mod bindings;
 
-use bindings::exports::tegmentum::manifest::seed::Guest;
-use bindings::tegmentum::manifest::types::{ComponentRef, DeploymentManifest};
+use bindings::exports::wasmos::manifest::seed::Guest;
+use bindings::wasmos::manifest::types::{ComponentRef, DeploymentManifest};
 
 struct Component;
 
@@ -25,7 +25,7 @@ impl Guest for Component {
                 digest: "blake3:0bf4a0139a160d69a223aa4c323e1eb33c65c566f3bef90ee6dd5e0c5641f9ca".into(),
                 name: Some("adapter-wasmtime".into()),
                 satisfies: Some(
-                    "tegmentum:runtime/control; \
+                    "wasmos:runtime/control; \
                      path=../../target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm"
                         .into(),
                 ),
@@ -34,7 +34,7 @@ impl Guest for Component {
                 digest: "blake3:a2b923e2e42b230241f39049bf7c271e9ddde781d901dd1e3a4161de7ed89633".into(),
                 name: Some("controller-allow-all".into()),
                 satisfies: Some(
-                    "tegmentum:admission/control (permissive); \
+                    "wasmos:admission/control (permissive); \
                      path=../../target/wasm32-unknown-unknown/release/controller_allow_all.wasm"
                         .into(),
                 ),

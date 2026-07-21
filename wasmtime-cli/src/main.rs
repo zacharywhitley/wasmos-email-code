@@ -78,7 +78,7 @@ struct Cli {
     no_scaffold: bool,
 
     /// Runtime backend to auto-scaffold against. Picks which
-    /// `tegmentum:runtime` adapter component the synthesized
+    /// `wasmos:runtime` adapter component the synthesized
     /// manifest points at:
     ///   - `wasmtime` (default) → adapter-wasmtime.wasm
     ///   - `wamr`               → adapter-wamr.wasm (stub today)
@@ -226,7 +226,7 @@ async fn main() -> Result<()> {
     // Zero-config paths: seed → auto-scaffold → direct.
     //
     // 1. Seed mode. If the input is a wasm binary that exports
-    //    `tegmentum:manifest/seed@0.1.0.describe`, treat it as a
+    //    `wasmos:manifest/seed@0.1.0.describe`, treat it as a
     //    programmatic manifest source: instantiate the seed, call
     //    describe(), deserialize the returned JSON, run the
     //    resulting manifest. The seed specifies the entire runtime
@@ -451,10 +451,10 @@ fn raw_was_wat(path: &std::path::Path) -> bool {
 
 /// Route target execution through wasmos-daemon.
 ///
-/// Reads the daemon socket path from `$TEGMENTUM_DAEMON_SOCKET` (falling
-/// back to `$XDG_RUNTIME_DIR/tegmentum.sock` / `$TMPDIR/tegmentum-<uid>.
+/// Reads the daemon socket path from `$WASMOS_DAEMON_SOCKET` (falling
+/// back to `$XDG_RUNTIME_DIR/wasmos.sock` / `$TMPDIR/wasmos-<uid>.
 /// sock`) and the bearer token from `$WASMOS_TOKEN`. Runs a minimal
-/// tegmentum:runtime sequence:
+/// wasmos:runtime sequence:
 ///
 ///   runtime.new → component.from-bytes → instance.from-component →
 ///   invoke("run" then "_start" as fallback)
@@ -467,7 +467,7 @@ async fn run_via_daemon(bytes: &[u8]) -> anyhow::Result<i32> {
             "WASMOS_TOKEN not set — issue one with `wasmos-daemon issue-token \
              --session <name>` and export it"
         ))?;
-    let socket = match std::env::var("TEGMENTUM_DAEMON_SOCKET") {
+    let socket = match std::env::var("WASMOS_DAEMON_SOCKET") {
         Ok(s) => PathBuf::from(s),
         Err(_) => default_daemon_socket(),
     };
@@ -514,12 +514,12 @@ async fn run_via_daemon(bytes: &[u8]) -> anyhow::Result<i32> {
 }
 
 /// Same default-socket resolution as wasmos-daemon: honor
-/// `$XDG_RUNTIME_DIR/tegmentum.sock`, else `$TMPDIR/tegmentum-<uid>.
+/// `$XDG_RUNTIME_DIR/wasmos.sock`, else `$TMPDIR/wasmos-<uid>.
 /// sock`. Kept inline instead of depending on wasmos-daemon so the
 /// CLI doesn't drag daemon-only deps (clap-subcommands, hmac, ...) in.
 fn default_daemon_socket() -> PathBuf {
     if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
-        return PathBuf::from(dir).join("tegmentum.sock");
+        return PathBuf::from(dir).join("wasmos.sock");
     }
     let uid = unsafe {
         extern "C" {
@@ -527,7 +527,7 @@ fn default_daemon_socket() -> PathBuf {
         }
         getuid()
     };
-    std::env::temp_dir().join(format!("tegmentum-{uid}.sock"))
+    std::env::temp_dir().join(format!("wasmos-{uid}.sock"))
 }
 
 /// Locate the default adapter-wasmtime.wasm — the reference
@@ -604,14 +604,14 @@ fn synthesize_bare_wasm_manifest(
             digest: blake3_of(&adapter_bytes),
             name: Some(format!("adapter-{backend}")),
             satisfies: Some(format!(
-                "tegmentum:runtime/control (default, backend={backend})"
+                "wasmos:runtime/control (default, backend={backend})"
             )),
             path: Some(adapter_path),
         },
         controller: ComponentRef {
             digest: blake3_of(&controller_bytes),
             name: Some("controller-allow-all".into()),
-            satisfies: Some("tegmentum:admission/control (permissive default)".into()),
+            satisfies: Some("wasmos:admission/control (permissive default)".into()),
             path: Some(controller_path),
         },
         target: ComponentRef {

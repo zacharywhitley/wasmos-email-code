@@ -10,8 +10,8 @@ package controller:allow-all;
 /// This is the default trust posture for demos and dev work.
 /// Production should replace it with a real policy component.
 world controller-allow-all {
-    import tegmentum:runtime/types@0.1.0;
-    import tegmentum:admission/types@0.1.0;
+    import wasmos:runtime/types@0.1.0;
+    import wasmos:admission/types@0.1.0;
 
-    export tegmentum:admission/control@0.1.0;
+    export wasmos:admission/control@0.1.0;
 }

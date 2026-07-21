@@ -1,6 +1,6 @@
 //! Wasm-as-seed manifest description.
 //!
-//! A "seed" component exports `tegmentum:manifest/seed.describe`
+//! A "seed" component exports `wasmos:manifest/seed.describe`
 //! and returns the typed `deployment-manifest` record. The CLI (or
 //! any embedder) detects the export, instantiates the seed, calls
 //! describe(), and runs the returned manifest.
@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
 use wasmos_runtime::seed::ManifestSeed;
-use wasmos_runtime::seed::exports::tegmentum::manifest::seed::Guest;
-use wasmos_runtime::seed::tegmentum::manifest::types as wit;
+use wasmos_runtime::seed::exports::wasmos::manifest::seed::Guest;
+use wasmos_runtime::seed::wasmos::manifest::types as wit;
 
 use crate::manifest::{
     Capability, ComponentRef, CompositionStep, DeploymentManifest, PlugStep, Preopen,
@@ -24,10 +24,10 @@ use crate::manifest::{
 };
 
 /// Fully-qualified name of the export a seed must implement.
-const SEED_INTERFACE: &str = "tegmentum:manifest/seed@0.1.0";
+const SEED_INTERFACE: &str = "wasmos:manifest/seed@0.1.0";
 
 /// Sniff a component's exports for the seed interface. Returns true
-/// if the component exports `tegmentum:manifest/seed@0.1.0`.
+/// if the component exports `wasmos:manifest/seed@0.1.0`.
 pub fn is_seed(component_bytes: &[u8]) -> bool {
     let engine = Engine::default();
     let Ok(component) = Component::from_binary(&engine, component_bytes) else {
@@ -67,7 +67,7 @@ pub async fn describe(seed_path: &Path) -> Result<DeploymentManifest> {
         .context("instantiating seed")?;
 
     let wit_manifest = seed
-        .tegmentum_manifest_seed()
+        .wasmos_manifest_seed()
         .call_describe(&mut store)
         .await
         .map_err(anyhow::Error::from)

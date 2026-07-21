@@ -2,7 +2,7 @@
 name = "wasmos-daemon"
 version = "0.1.0"
 edition = "2021"
-description = "RPC daemon that owns wasmtime/WAMR runtimes and serves tegmentum:runtime over a Unix socket. Isolates the wasm runtime from a host application that doesn't trust it."
+description = "RPC daemon that owns wasmtime/WAMR runtimes and serves wasmos:runtime over a Unix socket. Isolates the wasm runtime from a host application that doesn't trust it."
 
 [lib]
 name = "wasmos_daemon"

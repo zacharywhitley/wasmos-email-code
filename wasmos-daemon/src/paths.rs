@@ -8,25 +8,25 @@ use std::path::PathBuf;
 /// as a last resort. The file is created 0600 by
 /// `token::read_or_create_secret`.
 pub fn default_secret_path() -> PathBuf {
-    state_home().join("tegmentum").join("daemon.key")
+    state_home().join("wasmos").join("daemon.key")
 }
 
 /// Default location of the token-revocation denylist. One hex-encoded
 /// 16-byte jti per line. Missing file = empty denylist. Same state-home
 /// convention as `default_secret_path`.
 pub fn default_revocation_path() -> PathBuf {
-    state_home().join("tegmentum").join("revoked.jti")
+    state_home().join("wasmos").join("revoked.jti")
 }
 
-/// Default socket path. `$XDG_RUNTIME_DIR/tegmentum.sock` on freedesktop
-/// systems (auto-cleaned on logout); `$TMPDIR/tegmentum-<uid>.sock`
+/// Default socket path. `$XDG_RUNTIME_DIR/wasmos.sock` on freedesktop
+/// systems (auto-cleaned on logout); `$TMPDIR/wasmos-<uid>.sock`
 /// otherwise. The daemon removes any stale socket on startup.
 pub fn default_socket_path() -> PathBuf {
     if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
-        return PathBuf::from(dir).join("tegmentum.sock");
+        return PathBuf::from(dir).join("wasmos.sock");
     }
     let uid = libc_getuid();
-    std::env::temp_dir().join(format!("tegmentum-{uid}.sock"))
+    std::env::temp_dir().join(format!("wasmos-{uid}.sock"))
 }
 
 pub(crate) fn state_home() -> PathBuf {

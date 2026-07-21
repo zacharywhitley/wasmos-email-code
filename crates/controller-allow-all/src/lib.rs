@@ -9,8 +9,8 @@
 #[allow(warnings)]
 mod bindings;
 
-use bindings::exports::tegmentum::admission::control::Guest;
-use bindings::tegmentum::admission::types::{Decision, WorkloadRequest};
+use bindings::exports::wasmos::admission::control::Guest;
+use bindings::wasmos::admission::types::{Decision, WorkloadRequest};
 
 struct Component;
 

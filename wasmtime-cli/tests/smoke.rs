@@ -470,7 +470,7 @@ fn cli_actor_accepts_artifact_flag() {
 }
 
 /// Phase 15: end-to-end portable composition. The portable guest
-/// imports only `tegmentum:runtime`; the wasmtime-adapter provides
+/// imports only `wasmos:runtime`; the wasmtime-adapter provides
 /// that surface by importing `host:wasmtime`; `wac plug` composes
 /// them. The CLI grants `--cap component` because the adapter needs
 /// nested-component compilation.
@@ -479,7 +479,7 @@ fn cli_actor_accepts_artifact_flag() {
 /// in its type graph. Swap wasmtime-adapter for a WAMR-adapter and the
 /// same guest runs unchanged.
 #[test]
-fn cli_runs_portable_composed_via_tegmentum_runtime() {
+fn cli_runs_portable_composed_via_wasmos_runtime() {
     let Some(component) = portable_composed_path() else { return };
 
     let out = Command::new(cli_path())
@@ -504,7 +504,7 @@ fn cli_runs_portable_composed_via_tegmentum_runtime() {
 /// `host:bootstrap.get-artifact("workload")` — bytes come from
 /// `--artifact workload=path/to/workload.wasm` on the CLI, not from
 /// `include_bytes!` inside the guest. Then it calls
-/// `tegmentum:runtime/run.exec` on those bytes and returns the
+/// `wasmos:runtime/run.exec` on those bytes and returns the
 /// workload's i32 result.
 #[test]
 fn cli_runs_portable_run_composed_via_exec() {
@@ -554,7 +554,7 @@ fn nested_provider_path() -> Option<PathBuf> {
 
 /// End-to-end compose-dynlink round-trip: control-plane guest calls
 /// `linker.invoke("echo", b"hello")`, which routes through
-/// compose-dynlink-adapter's tegmentum:runtime/control.instance.invoke,
+/// compose-dynlink-adapter's wasmos:runtime/control.instance.invoke,
 /// which routes through adapter-wasmtime, which reaches the provider's
 /// `handle` export. Provider echoes `"echo:hello"` (10 bytes); demo
 /// guest returns 10 as its s32; CLI reports 10 and exits 10.
@@ -620,7 +620,7 @@ fn cli_runs_portable_run_manifest() {
     );
     // Control-plane load-and-probe from phase-20: the manifest's
     // declared control-plane is loaded, instantiated, and its
-    // tegmentum:runtime/control.runtime constructor is called.
+    // wasmos:runtime/control.runtime constructor is called.
     // Not just documentary anymore.
     assert!(
         stderr.contains("control-plane adapter-wasmtime loaded and probed"),
@@ -857,7 +857,7 @@ fn cli_bare_wasm_auto_scaffolds_and_runs_through_control_plane() {
 }
 
 /// Runtime feature advertisement: every backend implements
-/// `tegmentum:runtime/info.get-info`. The runner queries it after
+/// `wasmos:runtime/info.get-info`. The runner queries it after
 /// loading the control-plane and logs the identity + features.
 /// Manifests declare `("require-feature", "<name>")` in metadata;
 /// the runner refuses to proceed if the backend doesn't advertise
@@ -1085,7 +1085,7 @@ fn cli_wamr_backend_refuses_manifest_requiring_component_model() {
 }
 
 /// Wasm-as-seed: a component that exports
-/// `tegmentum:manifest/seed@0.1.0.describe`. The CLI detects the
+/// `wasmos:manifest/seed@0.1.0.describe`. The CLI detects the
 /// export, instantiates the seed, calls describe(), deserializes
 /// the returned JSON as a deployment-manifest, and runs it. The
 /// seed itself specifies the entire runtime surface — CP,

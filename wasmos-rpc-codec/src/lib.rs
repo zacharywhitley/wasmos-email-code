@@ -2,7 +2,7 @@
 //!
 //! The codec is deliberately hand-rolled instead of relying on serde
 //! or protobuf so that RPC values and in-process values (defined by
-//! the `tegmentum:runtime` WIT) can be encoded bit-identically. When
+//! the `wasmos:runtime` WIT) can be encoded bit-identically. When
 //! WIT grows a new value shape (option, result, record, variant), we
 //! add a tag here and both sides pick it up — no schema-negotiation
 //! footwork, no lossy JSON hop.
@@ -29,12 +29,12 @@
 //!
 //! Requests use `method_tag` to name the operation. Responses reuse
 //! the same tag as an assertion — mismatched tag = protocol error.
-//! Errors carry a portable `Error` payload matching `tegmentum:runtime
+//! Errors carry a portable `Error` payload matching `wasmos:runtime
 //! /types.error`.
 //!
 //! ## Value codec
 //!
-//! Values (`tegmentum:runtime/types.value`) are `u8 tag + payload`:
+//! Values (`wasmos:runtime/types.value`) are `u8 tag + payload`:
 //!
 //! ```text
 //! 0x00 VNull
@@ -57,9 +57,9 @@
 //! ## WIT invariant (drift guard)
 //!
 //! This codec is the hand-maintained wire mirror of five types in
-//! the `tegmentum:runtime@0.1.0` package's `types` interface. The
+//! the `wasmos:runtime@0.1.0` package's `types` interface. The
 //! canonical WIT source lives at
-//! `wit/deps/tegmentum-runtime/types.wit` (repo-relative). Rust
+//! `wit/deps/wasmos-runtime/types.wit` (repo-relative). Rust
 //! types on the left, WIT declarations on the right:
 //!
 //! | Rust                | WIT                             |
@@ -290,7 +290,7 @@ pub mod value_tag {
     // variant, tuple, resource-handle).
 }
 
-/// Portable value. Mirrors `tegmentum:runtime/types.value` — every
+/// Portable value. Mirrors `wasmos:runtime/types.value` — every
 /// variant in the WIT MUST have a corresponding arm here so no
 /// round-trip lossiness sneaks in.
 #[derive(Debug, Clone, PartialEq)]
@@ -305,7 +305,7 @@ pub enum Value {
     VBytes(Vec<u8>),
 }
 
-/// Portable error taxonomy. Mirrors `tegmentum:runtime/types.error-
+/// Portable error taxonomy. Mirrors `wasmos:runtime/types.error-
 /// kind`.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -335,7 +335,7 @@ impl ErrorKind {
     }
 }
 
-/// Portable application error. Mirrors `tegmentum:runtime/types.
+/// Portable application error. Mirrors `wasmos:runtime/types.
 /// error`. Carried in the body of an `Error` message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(missing_docs)]
@@ -344,7 +344,7 @@ pub struct Error {
     pub kind: ErrorKind,
 }
 
-/// Portable capability grant. Mirrors `tegmentum:runtime/types.
+/// Portable capability grant. Mirrors `wasmos:runtime/types.
 /// capability`. `scope`'s absence = the whole capability with no
 /// further narrowing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -354,7 +354,7 @@ pub struct Capability {
     pub scope: Option<String>,
 }
 
-/// Portable resource-limits record. Mirrors `tegmentum:runtime/types.
+/// Portable resource-limits record. Mirrors `wasmos:runtime/types.
 /// resource-limits`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[allow(missing_docs)]
@@ -363,7 +363,7 @@ pub struct ResourceLimits {
     pub cycle_budget: Option<u64>,
 }
 
-/// Portable runtime-info record. Mirrors `tegmentum:runtime/info.
+/// Portable runtime-info record. Mirrors `wasmos:runtime/info.
 /// runtime-info`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(missing_docs)]
@@ -1084,7 +1084,7 @@ mod tests {
     /// Drift guard for the WIT invariant documented at the top of
     /// this file. See the "WIT invariant (drift guard)" section for
     /// the full rules; the short version is that this codec
-    /// hand-mirrors five types in `tegmentum:runtime@0.1.0`'s
+    /// hand-mirrors five types in `wasmos:runtime@0.1.0`'s
     /// `types` interface, and this test is the only automated check
     /// that they still line up.
     ///
@@ -1092,7 +1092,7 @@ mod tests {
     /// tree lives in `wasmos-runtime`, not in this repo. The
     /// `include_str!` path below needs to be retargeted at the
     /// vendored / submoduled copy in the new `wasmos` repo — most
-    /// likely still `../../wit/deps/tegmentum-runtime/types.wit`
+    /// likely still `../../wit/deps/wasmos-runtime/types.wit`
     /// under a submodule root, but the split team should confirm
     /// the exact layout and update this one path. If the file goes
     /// missing entirely, the build fails at `include_str!` — that
@@ -1104,7 +1104,7 @@ mod tests {
         // hangs. Verified against the current repo layout — see
         // TODO(phase-2-split) above for what changes post-split.
         const WIT_SRC: &str =
-            include_str!("../../wit/deps/tegmentum-runtime/types.wit");
+            include_str!("../../wit/deps/wasmos-runtime/types.wit");
 
         // Reverse-lookup log for reviewer eyes on failure: every
         // top-level type declared in types.wit, harvested with a
@@ -1175,7 +1175,7 @@ mod tests {
             "\n\
              WIT drift detected: wasmos-rpc-codec mirrors these variants,\n\
              but the matching declaration / arm is missing from\n\
-             wit/deps/tegmentum-runtime/types.wit.\n\
+             wit/deps/wasmos-runtime/types.wit.\n\
              \n\
              Missing (rust_site, expected_wit_token):\n{missing:#?}\n\
              \n\

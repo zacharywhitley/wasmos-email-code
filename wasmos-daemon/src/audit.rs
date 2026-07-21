@@ -1,7 +1,7 @@
 //! Tamper-evident audit log for security-relevant daemon events.
 //!
 //! Backed by `secure-log` — hash-chained entries persisted in
-//! `$XDG_STATE_HOME/tegmentum/audit.db` (SQLite). Only high-value
+//! `$XDG_STATE_HOME/wasmos/audit.db` (SQLite). Only high-value
 //! events go through this path: authenticate success / failure,
 //! `TokenRevoke`, `SessionClose`, and `PermissionDenied`. Every other
 //! RPC still lands in the ambient `tracing` layer, which is cheap and
@@ -22,7 +22,7 @@
 //! tamper-evident on its own; checkpoint signing matters when an
 //! external auditor needs to verify a snapshot they don't trust the
 //! daemon to have produced. When we wire that in, an ed25519 keyfile
-//! at `$XDG_STATE_HOME/tegmentum/audit-sign.ed25519` (0600, generated
+//! at `$XDG_STATE_HOME/wasmos/audit-sign.ed25519` (0600, generated
 //! on first run) will feed a `CheckpointSigner` impl.
 
 use std::path::{Path, PathBuf};
@@ -241,7 +241,7 @@ impl AuditLog {
 
 /// Default on-disk path for the audit DB.
 pub fn default_audit_path() -> PathBuf {
-    crate::paths::state_home().join("tegmentum").join("audit.db")
+    crate::paths::state_home().join("wasmos").join("audit.db")
 }
 
 #[cfg(test)]

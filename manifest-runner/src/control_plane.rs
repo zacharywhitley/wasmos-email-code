@@ -1,7 +1,7 @@
 //! Control-plane loading and probing.
 //!
 //! Under the reshaped manifest schema, the `control-plane` component
-//! is required. It exports `tegmentum:runtime/{types,control,run}` —
+//! is required. It exports `wasmos:runtime/{types,control,run}` —
 //! the portable runtime frontend that a control-plane component
 //! implements over some backend (adapter-wasmtime.wasm over
 //! wasmtime, hypothetical adapter-wamr over WAMR, etc.).
@@ -9,7 +9,7 @@
 //! This module lets the runner:
 //!
 //! - Compile the control-plane component.
-//! - Verify it actually exports `tegmentum:runtime/control`.
+//! - Verify it actually exports `wasmos:runtime/control`.
 //! - Instantiate it via the `ControlPlaneFrontend` bindgen'd from
 //!   `wasmos-runtime::frontend`.
 //! - Optionally probe the interface by calling `runtime.new` on a
@@ -25,7 +25,7 @@
 //! Making the control-plane responsible for END-TO-END target
 //! execution — which is what the manifest's schema implies — requires
 //! extending `adapter-wasmtime` (and every future backend adapter) to
-//! forward per-instance imports through `tegmentum:runtime/control
+//! forward per-instance imports through `wasmos:runtime/control
 //! .instance.from-component`'s `caps` argument.
 //!
 //! Until then, this module provides the CONTROL-PLANE HALF of the
@@ -39,13 +39,13 @@ use wasmtime::{Engine, Store};
 use wasmos_runtime::{
     HostState, add_all_to_linker, caps,
     frontend::ControlPlaneFrontend,
-    frontend::exports::tegmentum::runtime::types::{Capability, ResourceLimits, Value},
+    frontend::exports::wasmos::runtime::types::{Capability, ResourceLimits, Value},
 };
 
 /// A loaded, instantiated control-plane.
 ///
 /// Holds the wasmtime `Store` alongside the `ControlPlaneFrontend`
-/// bindings so callers can drive the tegmentum:runtime/control
+/// bindings so callers can drive the wasmos:runtime/control
 /// exports without the store handle being lost to lifetimes.
 pub struct LoadedControlPlane {
     pub store: Store<HostState>,
@@ -59,7 +59,7 @@ pub struct LoadedControlPlane {
 /// trusted infrastructure and needs both to fulfill its role.
 ///
 /// A caller that wants to actually DRIVE the loaded plane calls
-/// `frontend.tegmentum_runtime_control()` and works with the resource
+/// `frontend.wasmos_runtime_control()` and works with the resource
 /// types the bindgen emits.
 pub async fn load(path: &std::path::Path) -> Result<LoadedControlPlane> {
     let bytes = std::fs::read(path).with_context(|| {
@@ -101,13 +101,13 @@ pub async fn load(path: &std::path::Path) -> Result<LoadedControlPlane> {
         .map_err(anyhow::Error::from)
         .context(
             "instantiating control-plane — does it export \
-             tegmentum:runtime/{types,control,run}?",
+             wasmos:runtime/{types,control,run}?",
         )?;
 
     Ok(LoadedControlPlane { store, frontend })
 }
 
-/// Probe the control-plane's `tegmentum:runtime/control` interface
+/// Probe the control-plane's `wasmos:runtime/control` interface
 /// by calling `runtime.new` with a default `resource-limits`.
 ///
 /// Returns `Ok(())` on success. Useful as an early-warning check that
@@ -115,7 +115,7 @@ pub async fn load(path: &std::path::Path) -> Result<LoadedControlPlane> {
 /// its constructor doesn't trap on default limits — cheaper than
 /// discovering the same failure later during actual target execution.
 pub async fn probe(cp: &mut LoadedControlPlane) -> Result<()> {
-    let control = cp.frontend.tegmentum_runtime_control();
+    let control = cp.frontend.wasmos_runtime_control();
     let default_limits = ResourceLimits {
         max_memory_bytes: None,
         cycle_budget: None,
@@ -187,7 +187,7 @@ fn trap_non_wasi_host_imports<T>(
 }
 
 /// A backend's advertised identity + feature set. Mirrors the WIT
-/// `tegmentum:runtime/info.runtime-info` record but flattened into
+/// `wasmos:runtime/info.runtime-info` record but flattened into
 /// plain strings for consumers that don't want to depend on the
 /// bindgen'd types.
 #[derive(Debug, Clone)]
@@ -199,7 +199,7 @@ pub struct RuntimeInfo {
 
 impl RuntimeInfo {
     /// True if the backend advertises `feature`. Feature names are
-    /// case-sensitive; see `wit/deps/tegmentum-runtime/info.wit` for
+    /// case-sensitive; see `wit/deps/wasmos-runtime/info.wit` for
     /// the standard-names table.
     pub fn supports(&self, feature: &str) -> bool {
         self.features.iter().any(|f| f == feature)
@@ -213,7 +213,7 @@ impl RuntimeInfo {
 pub async fn get_info(cp: &mut LoadedControlPlane) -> Result<RuntimeInfo> {
     let info = cp
         .frontend
-        .tegmentum_runtime_info()
+        .wasmos_runtime_info()
         .call_get_info(&mut cp.store)
         .await
         .map_err(|e| anyhow::anyhow!("info.get-info: {e}"))?;
@@ -247,7 +247,7 @@ pub async fn run_target(
     target_bytes: Vec<u8>,
     caps: &[String],
 ) -> Result<i32> {
-    let control = cp.frontend.tegmentum_runtime_control();
+    let control = cp.frontend.wasmos_runtime_control();
     let limits = ResourceLimits {
         max_memory_bytes: None,
         cycle_budget: None,

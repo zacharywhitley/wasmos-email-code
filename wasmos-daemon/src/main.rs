@@ -1,5 +1,5 @@
 //! wasmos-daemon — RPC daemon that owns wasmtime (and eventually
-//! WAMR) runtimes and serves the `tegmentum:runtime` interface over a
+//! WAMR) runtimes and serves the `wasmos:runtime` interface over a
 //! Unix socket.
 //!
 //! Usage:
@@ -44,12 +44,12 @@ enum Cmd {
     /// Run the RPC daemon.
     Serve {
         /// Path to the Unix socket. Defaults to
-        /// `$XDG_RUNTIME_DIR/tegmentum.sock` (or `$TMPDIR/tegmentum-
+        /// `$XDG_RUNTIME_DIR/wasmos.sock` (or `$TMPDIR/wasmos-
         /// <uid>.sock` if XDG_RUNTIME_DIR isn't set).
         #[arg(long)]
         socket: Option<PathBuf>,
         /// Path to the HMAC secret file. Generated at 0600 on first
-        /// run. Defaults to `$XDG_STATE_HOME/tegmentum/daemon.key`.
+        /// run. Defaults to `$XDG_STATE_HOME/wasmos/daemon.key`.
         #[arg(long)]
         secret: Option<PathBuf>,
         /// Idle time in seconds after which an unused session is
@@ -58,12 +58,12 @@ enum Cmd {
         #[arg(long, default_value_t = 3600)]
         session_ttl: u64,
         /// Path to the persisted token-revocation denylist. Defaults
-        /// to `$XDG_STATE_HOME/tegmentum/revoked.jti`. Missing file
+        /// to `$XDG_STATE_HOME/wasmos/revoked.jti`. Missing file
         /// = empty list.
         #[arg(long)]
         revocation: Option<PathBuf>,
         /// Path to the tamper-evident audit SQLite database. Defaults
-        /// to `$XDG_STATE_HOME/tegmentum/audit.db`. Created on first
+        /// to `$XDG_STATE_HOME/wasmos/audit.db`. Created on first
         /// run. Failure to open aborts startup — security-conscious
         /// embedders would rather refuse to serve than log silently.
         #[arg(long)]
@@ -93,7 +93,7 @@ enum Cmd {
         #[arg(long, default_value_t = 86_400)]
         ttl: u64,
         /// Secret file to sign with. Defaults to
-        /// `$XDG_STATE_HOME/tegmentum/daemon.key`.
+        /// `$XDG_STATE_HOME/wasmos/daemon.key`.
         #[arg(long)]
         secret: Option<PathBuf>,
     },
@@ -104,7 +104,7 @@ enum Cmd {
         /// The token's `jti`, hex-encoded (32 chars = 16 bytes).
         jti: String,
         /// Path to the denylist file. Defaults to
-        /// `$XDG_STATE_HOME/tegmentum/revoked.jti`.
+        /// `$XDG_STATE_HOME/wasmos/revoked.jti`.
         #[arg(long)]
         revocation: Option<PathBuf>,
     },

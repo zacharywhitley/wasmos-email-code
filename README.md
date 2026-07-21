@@ -7,7 +7,7 @@ capability control-plane abstraction.
 ## Layout
 
 ```
-wasmos-daemon/          Unix-socket RPC daemon that hosts tegmentum:runtime
+wasmos-daemon/          Unix-socket RPC daemon that hosts wasmos:runtime
 wasmos-client/          Native Rust SDK for talking to the daemon
 wasmos-rpc-codec/       Wire codec shared by daemon + client
 wasmosctl/              CLI for the daemon (sessions, jobs, tokens)

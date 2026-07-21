@@ -2,7 +2,7 @@
 name = "guest-demo-seed"
 version = "0.1.0"
 edition = "2024"
-description = "Demo tegmentum:manifest/seed — programmatically emits a deployment-manifest that runs hello.wasm through the default control-plane + controller."
+description = "Demo wasmos:manifest/seed — programmatically emits a deployment-manifest that runs hello.wasm through the default control-plane + controller."
 
 [dependencies]
 wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
@@ -17,6 +17,6 @@ package = "guest:demo-seed"
 path = "wit"
 
 [package.metadata.component.target.dependencies]
-"tegmentum:manifest" = { path = "../../wit/deps/tegmentum-manifest" }
-"tegmentum:admission" = { path = "../../wit/deps/tegmentum-admission" }
-"tegmentum:runtime" = { path = "../../wit/deps/tegmentum-runtime" }
+"wasmos:manifest" = { path = "../../wit/deps/wasmos-manifest" }
+"wasmos:admission" = { path = "../../wit/deps/wasmos-admission" }
+"wasmos:runtime" = { path = "../../wit/deps/wasmos-runtime" }

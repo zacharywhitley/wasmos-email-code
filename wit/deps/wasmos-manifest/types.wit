@@ -1,0 +1,202 @@
+package wasmos:manifest@0.1.0;
+
+/// Record types describing a deployment. Storage-format-agnostic —
+/// JSON on disk is one implementation; CBOR / TOML / registry-fetched
+/// bundles are others. The runner takes the abstract shape and
+/// executes it regardless of where it came from.
+///
+/// Design principle: **sensible defaults over required decisions.**
+/// One field is required (`entry`). Everything else has a documented
+/// default that means "unopinionated / safe." A developer running an
+/// existing component types six lines of JSON and it works.
+///
+/// ## Language bindings
+///
+/// This WIT is designed to bind cleanly across languages via
+/// wit-bindgen. Consumers work in their preferred language (Rust,
+/// Python via sapera, TypeScript, Go, ...) and see language-native
+/// APIs. The Python case is a first-class target — most application
+/// developers should never see a `wac plug` command or write a WIT
+/// import by hand.
+interface types {
+    use wasmos:runtime/types@0.1.0.{capability};
+
+    /// A content-addressed component artifact.
+    record component-ref {
+        /// Content digest — `"<algo>:<hex>"`. Typically
+        /// `"blake3:..."`. The runner verifies the referenced bytes
+        /// against this before use.
+        digest: string,
+
+        /// Optional human-readable label. Used in logs and audit; the
+        /// runner never dispatches on it.
+        name: option<string>,
+
+        /// Optional informational note about what interface this
+        /// component satisfies — `"wasmos:runtime/control"`,
+        /// `"host:wasmtime + host:bootstrap sockets"`, etc. Purely
+        /// documentary; the runner ignores it.
+        satisfies: option<string>,
+    }
+
+    /// A workload artifact — content-addressed like `component-ref`,
+    /// plus the bootstrap-artifact name and its requested caps.
+    record workload-ref {
+        /// Content digest.
+        digest: string,
+
+        /// Name the runtime layer uses to fetch this via
+        /// `host:bootstrap.get-artifact(name)`. Convention: match the
+        /// name the workload declares in its own documentation.
+        artifact-name: string,
+
+        /// Caps this workload requests. The admission controller (if
+        /// present) and the executor narrow to the final grant set.
+        ///
+        /// Default: `[]` — workload requests nothing beyond the
+        /// runtime's ambient surface.
+        requested-caps: list<capability>,
+    }
+
+    /// A wasi:filesystem preopened directory. Maps a host filesystem
+    /// path to the guest path the wasi:filesystem preopens list
+    /// exposes.
+    ///
+    /// Emit / blob-store style guests (composers, caches, artifact
+    /// pipelines) expect specific well-known preopens — the
+    /// compose orchestrator, for instance, wants `/blobs` for its
+    /// content-addressed store and `/emit-cache` for cached
+    /// composition results.
+    ///
+    /// The runner is responsible for creating the host directory if
+    /// it doesn't exist (or refusing to run — implementation choice
+    /// depending on operator policy).
+    record preopen {
+        /// Host filesystem path. Absolute; relative paths are
+        /// resolved against the manifest file's directory when a
+        /// codec reads bytes from disk.
+        host-path: string,
+
+        /// Guest path the wasi:filesystem/preopens list surfaces.
+        /// Convention: absolute, unix-style, e.g. `/blobs`.
+        guest-path: string,
+    }
+
+    /// One composition step. `wac plug PLUG.wasm into SOCKET.wasm ->
+    /// OUTPUT.wasm` in wac terminology.
+    record plug-step {
+        /// Digest of the "plug" component providing exports.
+        plug-digest: string,
+
+        /// Digest of the "socket" component whose imports get
+        /// satisfied.
+        socket-digest: string,
+
+        /// Digest of the resulting composed component. Deterministic
+        /// under `wac plug`; the runner verifies its output byte-for-
+        /// byte against this.
+        output-digest: string,
+    }
+
+    /// Composition step variant. `plug` is the only shape today; the
+    /// variant leaves room for `compose` (multi-input),
+    /// `transform` (source rewrites), and future ops without a
+    /// breaking schema change.
+    variant composition-step {
+        plug(plug-step),
+    }
+
+    /// A deployment.
+    ///
+    /// ## Required fields (three)
+    /// - `control-plane` — the component that runs the target.
+    ///   Exports `wasmos:runtime/control`. Today the reference
+    ///   implementation is `adapter-wasmtime.wasm`; a WAMR or
+    ///   WasmEdge adapter that exports the same interface is
+    ///   substitutable without changing the manifest shape.
+    /// - `controller` — the admission gate. Exports
+    ///   `wasmos:admission/control`. Every workload the target
+    ///   wants to run passes through here first. Deploying a
+    ///   trivial allow-all controller is fine, but SOME controller
+    ///   is always present — policy is never absent, it's just
+    ///   sometimes permissive.
+    /// - `target` — the component to run. Handed by the runner to
+    ///   the control-plane; the control-plane instantiates it and
+    ///   invokes its entry surface (today: bare `run` export or
+    ///   `wasi:cli/run`).
+    ///
+    /// ## Optional fields (with defaults)
+    /// | Field | Default | Meaning of default |
+    /// |---|---|---|
+    /// | `name` | absent | Runner derives a label from `target.digest` |
+    /// | `schema-version` | absent | Accept whatever the runner supports |
+    /// | `components` | `[]` | No additional components referenceable by composition |
+    /// | `composition` | `[]` | Target is instantiated as-is |
+    /// | `workloads` | `[]` | No workloads exposed to the target |
+    /// | `caps-granted` | `[]` | Bootstrap surface only |
+    /// | `preopens` | `[]` | No wasi:filesystem preopens |
+    /// | `required-features` | `[]` | Runs against any backend |
+    /// | `metadata` | `[]` | Empty deployment context |
+    /// | `manifest-digest` | absent | Manifest is unsealed / in-flight |
+    ///
+    /// ## Cap grant flow
+    ///
+    /// For each workload, the runner computes the final grant set as:
+    ///
+    ///   final-caps = workload.requested-caps
+    ///              ∩ controller.allow-caps
+    ///              ∩ caps-granted
+    ///              ∩ executor-ambient-caps
+    ///
+    /// Zero-cap default is deliberate — safe by default. Every added
+    /// cap is explicit.
+    record deployment-manifest {
+        /// Runtime frontend. See required-fields note above.
+        control-plane: component-ref,
+
+        /// Admission gate. See required-fields note above.
+        controller: component-ref,
+
+        /// The component to run. See required-fields note above.
+        target: component-ref,
+
+        /// Optional human-readable label. When absent the runner
+        /// prints the target's digest in logs.
+        name: option<string>,
+
+        schema-version: option<string>,
+
+        /// Additional components referenced by `composition` steps.
+        /// Digests declared here become available as plug/socket
+        /// inputs to composition. Not tied to a specific role — a
+        /// backend adapter, an intermediate composer, and a spare
+        /// plug are all just components here.
+        components: list<component-ref>,
+
+        composition: list<composition-step>,
+        workloads: list<workload-ref>,
+        caps-granted: list<capability>,
+
+        /// wasi:filesystem preopens the runner MUST establish before
+        /// instantiating the target. Empty is the safe default;
+        /// guests that need filesystem access declare their mounts
+        /// here rather than relying on operator CLI flags.
+        preopens: list<preopen>,
+
+        /// Features the backend MUST advertise (via
+        /// `wasmos:runtime/info.get-info`) for this manifest to
+        /// run. Names come from the standard-names taxonomy in
+        /// `wasmos:runtime/info.wit` — `"component-model"`,
+        /// `"wasi:preview2"`, `"wasm:gc"`, etc.
+        ///
+        /// The runner enforces this AFTER loading the control-plane
+        /// and BEFORE consulting admission or executing the target.
+        /// If any listed feature is missing, the run aborts with a
+        /// terse error. Empty is the safe default — the manifest
+        /// runs against any backend.
+        required-features: list<string>,
+
+        metadata: list<tuple<string, string>>,
+        manifest-digest: option<string>,
+    }
+}

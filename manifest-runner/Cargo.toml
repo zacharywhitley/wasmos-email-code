@@ -2,7 +2,7 @@
 name = "manifest-runner"
 version = "0.1.0"
 edition = "2021"
-description = "Implementation of the tegmentum:manifest/runner interface — parses a deployment-manifest, consults the admission controller, runs the target. Reusable outside a CLI."
+description = "Implementation of the wasmos:manifest/runner interface — parses a deployment-manifest, consults the admission controller, runs the target. Reusable outside a CLI."
 
 [features]
 default = []
@@ -12,8 +12,8 @@ default = []
 wamr = ["dep:host-wamr", "host-wamr/wamr"]
 
 [dependencies]
-wasmos-runtime = { git = "https://github.com/tegmentum/wasmos-runtime.git", rev = "58373de923bfc2cd4cf9dae90d3de202bb799707" }
-host-wamr = { git = "https://github.com/tegmentum/wasmos-runtime.git", rev = "58373de923bfc2cd4cf9dae90d3de202bb799707", optional = true }
+wasmos-runtime = { git = "https://github.com/tegmentum/wasmos-runtime.git", rev = "6d12d264251991cd880c84484860a2765db50766" }
+host-wamr = { git = "https://github.com/tegmentum/wasmos-runtime.git", rev = "6d12d264251991cd880c84484860a2765db50766", optional = true }
 wasmtime = "46.0.1"
 wasmtime-wasi = "46.0.1"
 anyhow = "1.0"

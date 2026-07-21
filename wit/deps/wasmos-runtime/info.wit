@@ -1,8 +1,8 @@
-package tegmentum:runtime@0.1.0;
+package wasmos:runtime@0.1.0;
 
 /// Runtime identity and capability advertisement.
 ///
-/// Every `tegmentum:runtime` adapter exports this interface. The
+/// Every `wasmos:runtime` adapter exports this interface. The
 /// frontend queries it BEFORE relying on features that not every
 /// backend supports — component model, WASI Preview 2, threads, GC,
 /// resource limits. If the backend doesn't advertise a required
@@ -45,7 +45,7 @@ package tegmentum:runtime@0.1.0;
 ///     - `wasm:exception-handling`        Exception handling
 ///     - `wasm:stack-switching`           Stack switching / effects
 ///
-///   Resource limits (tegmentum:runtime/types.resource-limits fields
+///   Resource limits (wasmos:runtime/types.resource-limits fields
 ///   the backend actually respects):
 ///     - `resource-limits:memory`         `max-memory-bytes` is enforced
 ///     - `resource-limits:cycle-budget`   `cycle-budget` is enforced

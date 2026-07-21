@@ -3,13 +3,13 @@
     "control-plane": {
         "digest": "blake3:0bf4a0139a160d69a223aa4c323e1eb33c65c566f3bef90ee6dd5e0c5641f9ca",
         "name": "adapter-wasmtime",
-        "satisfies": "tegmentum:runtime/control (over host:wasmtime)",
+        "satisfies": "wasmos:runtime/control (over host:wasmtime)",
         "path": "../target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm"
     },
     "controller": {
         "digest": "blake3:a2b923e2e42b230241f39049bf7c271e9ddde781d901dd1e3a4161de7ed89633",
         "name": "controller-allow-all",
-        "satisfies": "tegmentum:admission/control (permissive)",
+        "satisfies": "wasmos:admission/control (permissive)",
         "path": "../target/wasm32-unknown-unknown/release/controller_allow_all.wasm"
     },
     "target": {
@@ -21,7 +21,7 @@
         {
             "digest": "blake3:d33cf1cc0ac2ee532f02dc6e4ee656f069f65f1bc4507be90715635c852fec05",
             "name": "compose-dynlink-adapter",
-            "satisfies": "compose:dynlink/linker (from tegmentum:runtime + host:bootstrap)",
+            "satisfies": "compose:dynlink/linker (from wasmos:runtime + host:bootstrap)",
             "path": "../target/wasm32-unknown-unknown/release/compose_dynlink_adapter.wasm"
         },
         {

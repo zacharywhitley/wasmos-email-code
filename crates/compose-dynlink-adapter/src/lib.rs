@@ -1,12 +1,12 @@
 //! WASM adapter — implements `compose:dynlink/linker` on top of
-//! `tegmentum:runtime/control` (rich management with long-lived
+//! `wasmos:runtime/control` (rich management with long-lived
 //! resources) + the `host:bootstrap` artifact surface.
 //!
 //! See wit/world.wit for the composition topology.
 //!
 //! ## Scope (MVP)
 //!
-//! Enough surface to demonstrate that the portable `tegmentum:runtime`
+//! Enough surface to demonstrate that the portable `wasmos:runtime`
 //! frontend can host the WCO `compose:dynlink/linker` contract with
 //! full byte-forwarding round-trip. NOT enough surface to gate anything
 //! in production:
@@ -20,7 +20,7 @@
 //! ## Byte-forwarding pattern
 //!
 //! `compose:dynlink/linker.invoke(method, payload)` translates to
-//! `tegmentum:runtime/control.Instance::invoke("handle",
+//! `wasmos:runtime/control.Instance::invoke("handle",
 //! [VString(method), VBytes(payload)])`. The provider's `handle` export
 //! receives the two values, does its work, and returns bytes; the
 //! adapter extracts the bytes and hands them back to the linker
@@ -42,8 +42,8 @@ use bindings::exports::compose::dynlink::linker as export_linker;
 use bindings::exports::compose::dynlink::linker::{Guest as LinkerGuest, GuestInstance};
 use bindings::host::bootstrap::bootstrap as host_bootstrap;
 use bindings::sys::compose::types::{Digest, Error, ErrorCode};
-use bindings::tegmentum::runtime::control as rt_control;
-use bindings::tegmentum::runtime::types as rt_types;
+use bindings::wasmos::runtime::control as rt_control;
+use bindings::wasmos::runtime::types as rt_types;
 
 // -----------------------------------------------------------------------------
 // Error helpers
@@ -57,7 +57,7 @@ fn compose_err(code: ErrorCode, message: impl Into<String>) -> Error {
     }
 }
 
-fn map_tegmentum_err(kind_desc: &str, e: rt_types::Error) -> Error {
+fn map_wasmos_err(kind_desc: &str, e: rt_types::Error) -> Error {
     let code = match e.kind {
         rt_types::ErrorKind::NotFound => ErrorCode::ExecMissingExport,
         rt_types::ErrorKind::AlreadyExists => ErrorCode::InternalError,
@@ -88,7 +88,7 @@ fn digest_to_bootstrap_name(d: &Digest) -> String {
 // Instance resource
 // -----------------------------------------------------------------------------
 
-/// A resolved provider component with a live tegmentum:runtime
+/// A resolved provider component with a live wasmos:runtime
 /// instance backing it. Constructed by resolve-by-{digest,id}; the
 /// runtime + component + instance live for the resource's lifetime.
 pub struct DynlinkInstance {
@@ -116,7 +116,7 @@ impl GuestInstance for DynlinkInstance {
         let results = self
             .instance
             .invoke("handle", &args)
-            .map_err(|e| map_tegmentum_err("provider.handle", e))?;
+            .map_err(|e| map_wasmos_err("provider.handle", e))?;
 
         // Extract the single bytes result. Provider convention: return
         // a v-bytes value directly.
@@ -171,7 +171,7 @@ impl LinkerGuest for Component {
 
 /// Shared body: bootstrap.get-artifact → compile → instantiate →
 /// stash all three handles on the DynlinkInstance resource. All the
-/// tegmentum resources live until the compose-dynlink instance is
+/// wasmos resources live until the compose-dynlink instance is
 /// dropped.
 fn resolve_by_bootstrap_name(name: &str) -> Result<export_linker::Instance, Error> {
     let bytes = host_bootstrap::get_artifact(name).map_err(|msg| {
@@ -186,11 +186,11 @@ fn resolve_by_bootstrap_name(name: &str) -> Result<export_linker::Instance, Erro
         cycle_budget: None,
     });
     let component = rt_control::Component::from_bytes(&runtime, &bytes)
-        .map_err(|e| map_tegmentum_err("Component::from_bytes", e))?;
+        .map_err(|e| map_wasmos_err("Component::from_bytes", e))?;
     // MVP: no cap translation. Real deployments would translate the
-    // compose-dynlink caller's grants into tegmentum caps here.
+    // compose-dynlink caller's grants into wasmos caps here.
     let instance = rt_control::Instance::from_component(&runtime, &component, &[])
-        .map_err(|e| map_tegmentum_err("Instance::from_component", e))?;
+        .map_err(|e| map_wasmos_err("Instance::from_component", e))?;
 
     Ok(export_linker::Instance::new(DynlinkInstance {
         runtime,

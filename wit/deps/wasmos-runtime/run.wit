@@ -1,8 +1,8 @@
-package tegmentum:runtime@0.1.0;
+package wasmos:runtime@0.1.0;
 
 /// Minimal one-shot invocation surface.
 ///
-/// The tegmentum:runtime package has two interfaces that answer
+/// The wasmos:runtime package has two interfaces that answer
 /// different questions:
 ///
 /// * `control` — rich management API. Own the runtime, own the

@@ -17,5 +17,5 @@ package = "controller:allow-all"
 path = "wit"
 
 [package.metadata.component.target.dependencies]
-"tegmentum:admission" = { path = "../../wit/deps/tegmentum-admission" }
-"tegmentum:runtime"   = { path = "../../wit/deps/tegmentum-runtime" }
+"wasmos:admission" = { path = "../../wit/deps/wasmos-admission" }
+"wasmos:runtime"   = { path = "../../wit/deps/wasmos-runtime" }

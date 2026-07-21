@@ -1,6 +1,6 @@
 //! Native Rust client for `wasmos-daemon`.
 //!
-//! Mirrors the `tegmentum:runtime` WIT surface (`Runtime`,
+//! Mirrors the `wasmos:runtime` WIT surface (`Runtime`,
 //! `Component`, `Instance`) over an RPC connection so a native
 //! embedder that doesn't want to trust the wasm runtime in-process
 //! can offload it to the daemon.

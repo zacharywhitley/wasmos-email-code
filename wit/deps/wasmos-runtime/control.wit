@@ -1,4 +1,4 @@
-package tegmentum:runtime@0.1.0;
+package wasmos:runtime@0.1.0;
 
 /// Product-facing runtime control surface.
 ///

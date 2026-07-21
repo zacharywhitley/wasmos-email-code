@@ -1,10 +1,10 @@
-package tegmentum:runtime@0.1.0;
+package wasmos:runtime@0.1.0;
 
-/// Portable value / capability / error types for the tegmentum runtime
+/// Portable value / capability / error types for the wasmos runtime
 /// API. Deliberately runtime-agnostic — nothing here leaks wasmtime,
 /// WAMR, WasmEdge, or any other backend's concepts.
 ///
-/// Consumers targeting `tegmentum:runtime` see the SAME shape whether
+/// Consumers targeting `wasmos:runtime` see the SAME shape whether
 /// the adapter underneath is wasmtime, WAMR, or a browser worker. If a
 /// consumer needs a backend-specific primitive (wasmtime fuel, WAMR
 /// gas subtleties), they import that backend's `host:*` interface

@@ -8,7 +8,7 @@
 //!
 //! Statelessness lets the daemon boot without a token registry file.
 //! Revocation still needs a small `jti` denylist (`RevocationList`
-//! below, persisted to `$XDG_STATE_HOME/tegmentum/revoked.jti`) —
+//! below, persisted to `$XDG_STATE_HOME/wasmos/revoked.jti`) —
 //! `verify` consults it inline so a revoked jti fails with
 //! `TokenError::Revoked` before the daemon ever trusts the claims.
 

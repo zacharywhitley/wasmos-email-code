@@ -1,10 +1,10 @@
-//! Rust structs mirroring `tegmentum:manifest/types` records, with
+//! Rust structs mirroring `wasmos:manifest/types` records, with
 //! serde derives.
 //!
 //! The composition description is described by
-//! `wit/deps/tegmentum-manifest/types.wit`. This module is one
+//! `wit/deps/wasmos-manifest/types.wit`. This module is one
 //! **source** of that description — a baked-in JSON file reader —
-//! in the sense of `tegmentum:manifest/source.wit`. YAML, XML, a
+//! in the sense of `wasmos:manifest/source.wit`. YAML, XML, a
 //! database query, or a wasm component that computes the manifest
 //! at call time are all equally valid sources; the runner accepts
 //! a `deployment-manifest` record and doesn't care where it came
@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 // -----------------------------------------------------------------------------
 
 /// A content-addressed component artifact. See
-/// `tegmentum:manifest/types.component-ref`.
+/// `wasmos:manifest/types.component-ref`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComponentRef {
     /// Content digest — `"<algo>:<hex>"`. Verified against the
@@ -71,7 +71,7 @@ pub struct WorkloadRef {
     pub path: Option<PathBuf>,
 }
 
-/// A capability grant — mirrors `tegmentum:runtime/types.capability`.
+/// A capability grant — mirrors `wasmos:runtime/types.capability`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Capability {
     pub name: String,
@@ -90,7 +90,7 @@ pub struct PlugStep {
     pub output_digest: String,
 }
 
-/// A wasi:filesystem preopen — see `tegmentum:manifest/types.preopen`.
+/// A wasi:filesystem preopen — see `wasmos:manifest/types.preopen`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Preopen {
     #[serde(rename = "host-path")]
@@ -106,18 +106,18 @@ pub enum CompositionStep {
     Plug(PlugStep),
 }
 
-/// The full manifest — mirrors `tegmentum:manifest/types.deployment-manifest`.
+/// The full manifest — mirrors `wasmos:manifest/types.deployment-manifest`.
 ///
 /// Three required fields (control-plane, controller, target).
 /// Everything else defaults to a safe empty/absent value.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeploymentManifest {
     /// The component that runs the target. Exports
-    /// `tegmentum:runtime/control`. Required.
+    /// `wasmos:runtime/control`. Required.
     #[serde(rename = "control-plane")]
     pub control_plane: ComponentRef,
 
-    /// The admission gate. Exports `tegmentum:admission/control`.
+    /// The admission gate. Exports `wasmos:admission/control`.
     /// A trivial allow-all controller is a valid choice — policy
     /// is never absent, just sometimes permissive. Required.
     pub controller: ComponentRef,
@@ -156,7 +156,7 @@ pub struct DeploymentManifest {
     pub preopens: Vec<Preopen>,
 
     /// Backend features required for this manifest to run. Runner
-    /// consults `tegmentum:runtime/info.get-info` after loading the
+    /// consults `wasmos:runtime/info.get-info` after loading the
     /// control-plane and refuses to proceed if any listed feature
     /// is missing. Absent → `[]` → runs against any backend.
     #[serde(default, rename = "required-features")]
@@ -258,7 +258,7 @@ fn resolve_component(c: &mut ComponentRef, base: &Path) {
 }
 
 /// Compute `"blake3:<hex>"` for a byte slice. Convention used by
-/// digest strings throughout tegmentum.
+/// digest strings throughout wasmos.
 pub fn blake3_of(bytes: &[u8]) -> String {
     format!("blake3:{}", blake3::hash(bytes).to_hex())
 }

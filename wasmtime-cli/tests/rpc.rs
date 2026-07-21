@@ -2,7 +2,7 @@
 //!
 //! Spawns the daemon's server loop in-process on a temp Unix socket,
 //! mints an HMAC token against a session, then invokes the CLI as a
-//! subprocess with `TEGMENTUM_DAEMON_SOCKET` and `WASMOS_TOKEN`
+//! subprocess with `WASMOS_DAEMON_SOCKET` and `WASMOS_TOKEN`
 //! set. Confirms the CLI shipped the target bytes over RPC and got
 //! back the exit code the guest returned.
 
@@ -92,7 +92,7 @@ async fn cli_backend_rpc_routes_through_daemon_and_returns_exit_code() {
             .arg("--backend")
             .arg("rpc")
             .arg(&tmp_arg)
-            .env("TEGMENTUM_DAEMON_SOCKET", &socket_env)
+            .env("WASMOS_DAEMON_SOCKET", &socket_env)
             .env("WASMOS_TOKEN", tokstr)
             .output()
             .expect("spawn cli")

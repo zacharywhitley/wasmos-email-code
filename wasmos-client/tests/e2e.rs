@@ -180,7 +180,7 @@ async fn cross_session_isolation() {
         .unwrap();
 }
 
-/// Send one raw request frame and read one raw reply. The tegmentum-
+/// Send one raw request frame and read one raw reply. The wasmos-
 /// client crate doesn't expose a `token_revoke` helper yet — the
 /// scope-enforcement work owns that surface — so this test drives
 /// the socket directly to prove the server handler is wired.

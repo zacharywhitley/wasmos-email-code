@@ -1,4 +1,4 @@
-//! Implementation of the `tegmentum:manifest/runner` interface.
+//! Implementation of the `wasmos:manifest/runner` interface.
 //!
 //! Parses a `deployment-manifest`, verifies component digests,
 //! executes composition steps, consults the admission controller
@@ -15,7 +15,7 @@
 //! Today the runner still executes the target via ambient wasmtime
 //! rather than routing through the declared `control-plane`. The
 //! manifest schema is honest about intent; enforcement (CLI hands
-//! target to control-plane via `tegmentum:runtime/control`) is a
+//! target to control-plane via `wasmos:runtime/control`) is a
 //! follow-up. See `run_manifest` docs.
 
 pub mod admission;
@@ -91,7 +91,7 @@ pub struct RunOptions {
 /// exit code.
 ///
 /// The runner IS the enforcement point for admission decisions.
-/// Every executor obligation the `tegmentum:admission/control.wit`
+/// Every executor obligation the `wasmos:admission/control.wit`
 /// docstring places on "the layer above" is enforced here.
 pub async fn run(manifest_path: &Path, opts: &RunOptions) -> Result<i32> {
     let man = DeploymentManifest::from_json_file(manifest_path)
@@ -119,7 +119,7 @@ pub async fn run_manifest(man: &DeploymentManifest, opts: &RunOptions) -> Result
     };
 
     // Load + probe the control-plane. If the declared control-plane
-    // doesn't export tegmentum:runtime or its constructor traps,
+    // doesn't export wasmos:runtime or its constructor traps,
     // this surfaces early — before admission consult or target
     // execution.
     let cp_path = man.control_plane.path.as_ref().ok_or_else(|| {
@@ -128,7 +128,7 @@ pub async fn run_manifest(man: &DeploymentManifest, opts: &RunOptions) -> Result
     let mut cp = control_plane::load(cp_path).await
         .context("loading control-plane")?;
     control_plane::probe(&mut cp).await
-        .context("probing control-plane's tegmentum:runtime/control")?;
+        .context("probing control-plane's wasmos:runtime/control")?;
     eprintln!(
         "manifest: control-plane {} loaded and probed",
         man.control_plane.name.as_deref().unwrap_or(&man.control_plane.digest),

@@ -1,8 +1,8 @@
-//! Admission consultation — calls a `tegmentum:admission/control`
+//! Admission consultation — calls a `wasmos:admission/control`
 //! controller before workloads are published.
 //!
 //! Scope: strictly a client of the admission WIT surface. The
-//! executor obligations (`wit/deps/tegmentum-admission/control.wit`)
+//! executor obligations (`wit/deps/wasmos-admission/control.wit`)
 //! that need to be enforced HERE, in `consult` and its callers:
 //!
 //! 1. **Cap subsetting.** `intersect_with_requested` narrows the
@@ -78,15 +78,15 @@ pub async fn consult(
         .map_err(anyhow::Error::from)
         .context("instantiating admission controller")?;
 
-    // Resolve `tegmentum:admission/control@0.1.0`.admit — the
+    // Resolve `wasmos:admission/control@0.1.0`.admit — the
     // controller MUST export this interface. get_export returns
     // (ComponentItem, ComponentExportIndex); we only care about the
     // index when walking down into the interface's sub-exports.
     let (_ctrl_kind, ctrl_idx) = instance
-        .get_export(&mut store, None, "tegmentum:admission/control@0.1.0")
+        .get_export(&mut store, None, "wasmos:admission/control@0.1.0")
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "admission controller does not export tegmentum:admission/control@0.1.0"
+                "admission controller does not export wasmos:admission/control@0.1.0"
             )
         })?;
     let (_admit_kind, admit_idx) = instance
@@ -113,7 +113,7 @@ pub async fn consult(
     parse_decision(&results[0]).map(|outcome| enforce_subset(outcome, requested_caps))
 }
 
-/// Build a `tegmentum:admission/types.workload-request` Val::Record.
+/// Build a `wasmos:admission/types.workload-request` Val::Record.
 fn build_workload_request(
     digest: &str,
     caps: &[Capability],
@@ -131,7 +131,7 @@ fn build_workload_request(
     ])
 }
 
-/// Build a `tegmentum:runtime/types.capability` Val::Record from a
+/// Build a `wasmos:runtime/types.capability` Val::Record from a
 /// manifest Capability.
 fn capability_val(c: &Capability) -> Val {
     Val::Record(vec![

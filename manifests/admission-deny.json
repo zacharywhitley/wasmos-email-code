@@ -3,19 +3,19 @@
     "control-plane": {
         "digest": "blake3:0bf4a0139a160d69a223aa4c323e1eb33c65c566f3bef90ee6dd5e0c5641f9ca",
         "name": "adapter-wasmtime",
-        "satisfies": "tegmentum:runtime/control (over host:wasmtime)",
+        "satisfies": "wasmos:runtime/control (over host:wasmtime)",
         "path": "../target/wasm32-unknown-unknown/release/adapter_wasmtime.wasm"
     },
     "controller": {
         "digest": "blake3:da3cd40cc693f1d08698418f25c9b89b33ab6448bf5bedb3a81cdff311c42677",
         "name": "guest-demo-admission",
-        "satisfies": "tegmentum:admission/control (metadata-driven policy)",
+        "satisfies": "wasmos:admission/control (metadata-driven policy)",
         "path": "../target/wasm32-unknown-unknown/release/guest_demo_admission.wasm"
     },
     "target": {
         "digest": "blake3:a18961a2705a2017639ad1be8c16e8f19fea3f1d64416ad0cf1100b774dfd874",
         "name": "portable-run-composed",
-        "satisfies": "wasi:cli/run + tegmentum:runtime/run",
+        "satisfies": "wasi:cli/run + wasmos:runtime/run",
         "path": "../target/wasm32-unknown-unknown/release/portable_run_composed.wasm"
     },
     "workloads": [
