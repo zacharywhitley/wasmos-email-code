@@ -12,8 +12,8 @@ default = []
 wamr = ["dep:host-wamr", "host-wamr/wamr"]
 
 [dependencies]
-wasmos-runtime = { path = ".." }
-host-wamr = { path = "../crates/host-wamr", optional = true }
+wasmos-runtime = { git = "https://github.com/tegmentum/wasmos-runtime.git", rev = "58373de923bfc2cd4cf9dae90d3de202bb799707" }
+host-wamr = { git = "https://github.com/tegmentum/wasmos-runtime.git", rev = "58373de923bfc2cd4cf9dae90d3de202bb799707", optional = true }
 wasmtime = "46.0.1"
 wasmtime-wasi = "46.0.1"
 anyhow = "1.0"

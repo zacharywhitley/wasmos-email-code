@@ -1,0 +1,17 @@
+/target/
+Cargo.lock
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# Build artifacts
+*.wasm
+*.wat
+!wasmtime-cli/examples/*.wat
+!examples/guest-demo-seed/wit/*.wit
+!manifests/artifacts/*.wasm
+
+# Composer wasi:filesystem preopens — already covered by
+# composer/.gitignore locally.

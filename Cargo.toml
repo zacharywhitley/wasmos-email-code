@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/*",
+    "examples/*",
+    "manifest-runner",
+    "wasmos-client",
+    "wasmos-daemon",
+    "wasmos-rpc-codec",
+    "wasmosctl",
+    "wasmtime-cli",
+]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+# ---------------------------------------------------------------------------
+# Local-dev overrides — UNCOMMENT to point at sibling wasmos-runtime checkout
+# ---------------------------------------------------------------------------
+# During day-to-day development you often want wasmos to consume a working
+# copy of wasmos-runtime rather than the pinned git revision. Uncomment the
+# lines below and adjust the path to your local wasmos-runtime checkout.
+#
+# The default (locked-down) posture is git-dep-by-SHA: reproducible, but
+# a full remote fetch on first build.
+#
+

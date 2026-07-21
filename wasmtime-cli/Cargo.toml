@@ -16,7 +16,7 @@ name = "wasmtime-cli"
 path = "src/main.rs"
 
 [dependencies]
-wasmos-runtime = { path = ".." }
+wasmos-runtime = { git = "https://github.com/tegmentum/wasmos-runtime.git", rev = "58373de923bfc2cd4cf9dae90d3de202bb799707" }
 manifest-runner = { path = "../manifest-runner" }
 wasmtime = "46.0.1"
 wasmtime-wasi = "46.0.1"
