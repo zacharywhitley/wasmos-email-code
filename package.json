@@ -31,6 +31,9 @@
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:deno": "deno test --allow-read --allow-env --allow-net --allow-ffi test/deno/",
+    "test:bun": "bun test test/bun/",
+    "test:all": "npm test && npm run test:deno && npm run test:bun",
     "prepare": "tsup",
     "prepublishOnly": "npm run build"
   },
