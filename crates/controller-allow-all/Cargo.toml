@@ -1,0 +1,21 @@
+[package]
+name = "controller-allow-all"
+version = "0.1.0"
+edition = "2024"
+description = "Trivial admission controller — allows every workload with its full requested cap set. For deployments that want zero policy without the manifest lying about it."
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "controller:allow-all"
+
+[package.metadata.component.target]
+path = "wit"
+
+[package.metadata.component.target.dependencies]
+"tegmentum:admission" = { path = "../../wit/deps/tegmentum-admission" }
+"tegmentum:runtime"   = { path = "../../wit/deps/tegmentum-runtime" }
