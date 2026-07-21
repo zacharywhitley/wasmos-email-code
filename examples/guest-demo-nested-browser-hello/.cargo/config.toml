@@ -1,0 +1,6 @@
+# wasm32-unknown-unknown avoids the WASI-preview1 imports that
+# wasm32-wasip1 pulls in via Rust std. This guest doesn't need any
+# WASI — its only import is browser:console, satisfied JS-side by
+# wasi-polyfill's getBrowserConsoleImports().
+[build]
+target = "wasm32-unknown-unknown"

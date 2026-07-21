@@ -1,0 +1,34 @@
+/// Minimal vendored WIT for the `browser:console` MVP surface.
+///
+/// wasi-polyfill's `getBrowserConsoleImports()` exports the full
+/// browser console (log-structured, groups, timers, table, count,
+/// assert, …). This WIT declares only the single `log` entry the
+/// hello-world nested guest actually imports — jco resolves imports
+/// by name so declaring less is fine and the polyfill's extra keys
+/// are simply ignored at instantiate time.
+///
+/// The package is unversioned intentionally: wasi-polyfill emits
+/// import bundles keyed as `browser:console/console` (no `@x.y.z`
+/// suffix), so the guest must import an unversioned interface for
+/// jco's generated destructure to match the polyfill's output.
+package browser:console;
+
+interface console {
+    /// Log level. Wire format: kebab-case string labels — the
+    /// polyfill's LogLevel is `'debug' | 'info' | 'warn' | 'error' |
+    /// 'trace'` and jco encodes WIT enums as the same lowercase-kebab
+    /// discriminant strings on the JS side, so the two ends line up
+    /// without a translation layer.
+    enum log-level {
+        debug,
+        info,
+        warn,
+        error,
+        trace,
+    }
+
+    /// Log a single message at the given level. The polyfill routes
+    /// each level to the matching `console.<level>()` (see
+    /// wasi-polyfill/src/browser/console.ts :: getBrowserConsoleImports).
+    log: func(level: log-level, message: string);
+}

@@ -1,0 +1,19 @@
+package guest:demo-loader-browser;
+
+/// Loader variant for the browser-hello nested guest — proves the
+/// browser Web API cap slice reaches a nested end-to-end.
+///
+/// Structurally identical to `guest-demo-loader`. The only material
+/// differences are the embedded nested (`guest-demo-nested-browser-
+/// hello.wasm`) and the cap grant (`browser:console` instead of
+/// `wasi`). The invocation and return path is the same 42-shaped
+/// assertion.
+world demo-loader-browser {
+    import wasmos:runtime/types@0.1.0;
+    import wasmos:runtime/control@0.1.0;
+
+    /// Runs the demo. Instantiates the embedded browser-hello
+    /// nested, grants `browser:console`, calls `add(20, 22)`,
+    /// returns 42 (nested logs a message before returning).
+    export run: func() -> s32;
+}

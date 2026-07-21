@@ -1,0 +1,20 @@
+package guest:demo-nested-browser-hello;
+
+/// The browser-hello nested guest — an `add` shim that also logs a
+/// message via `browser:console/console.log` before returning.
+///
+/// Serves as the MVP proof that the browser Web API cap slice
+/// (`browser:console`, `browser:fetch`, `browser:storage`) wires
+/// through end-to-end: a control plane grants `browser:console` to
+/// the linker, wasmbrowsers's `buildBrowserImports` translates that
+/// into wasi-polyfill's console import bundle, and the log call
+/// surfaces on the browser's actual devtools console (which the
+/// Playwright test observes via `page.on('console')`).
+world nested-browser-hello {
+    import browser:console/console;
+
+    /// Adds two i32s after logging "hello from nested browser guest"
+    /// at INFO level. The return value stays deterministic so the
+    /// test assertion can pin on 42.
+    export add: func(a: s32, b: s32) -> s32;
+}

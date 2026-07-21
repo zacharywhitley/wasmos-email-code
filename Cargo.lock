@@ -1073,7 +1073,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest-demo-loader-browser"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen-rt",
+]
+
+[[package]]
 name = "guest-demo-nested"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen-rt",
+]
+
+[[package]]
+name = "guest-demo-nested-browser-hello"
 version = "0.1.0"
 dependencies = [
  "wit-bindgen-rt",

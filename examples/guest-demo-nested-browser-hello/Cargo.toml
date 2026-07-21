@@ -1,0 +1,20 @@
+[package]
+name = "guest-demo-nested-browser-hello"
+version = "0.1.0"
+edition = "2024"
+description = "Nested guest that logs via browser:console — MVP proof for the browser Web API cap slice"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "guest:demo-nested-browser-hello"
+
+[package.metadata.component.target]
+path = "wit"
+
+[package.metadata.component.target.dependencies]
+"browser:console" = { path = "../../wit/deps/browser-console" }
