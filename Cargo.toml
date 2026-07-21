@@ -26,8 +26,8 @@ sha2 = "0.10"
 subtle = "2"
 getrandom = "0.2"
 base64 = "0.22"
-secure-log = { path = "../../secure-log/crates/secure-log" }
-secure-log-sqlite = { path = "../../secure-log/crates/secure-log-sqlite" }
+secure-log = { git = "https://github.com/tegmentum/secure-log.git", rev = "bae6d82be4c0078e24688238cc3c23c41c6c211b", package = "secure-log" }
+secure-log-sqlite = { git = "https://github.com/tegmentum/secure-log.git", rev = "bae6d82be4c0078e24688238cc3c23c41c6c211b", package = "secure-log-sqlite" }
 
 [dev-dependencies]
 wat = "1"
