@@ -1,0 +1,31 @@
+package host:js@0.1.0;
+
+/// Cloudflare Workers bindings surface. Guests that grant workers:*
+/// caps use these resources to reach env.MY_KV / env.MY_R2 / etc.
+///
+/// Phase A scope (this file): `kv-namespace` resource + `lookup-kv`
+/// only. Methods are sync-signatured per host:js's overall
+/// sync-import contract, but the real CF KV API is async — the JS
+/// implementation throws "not yet wired" until we bump host:js to
+/// @0.2.0 with async methods (JSPI-based). See the workers-caps
+/// design memo.
+///
+/// Adapter-js imports this interface at the outer world level so
+/// the JS host is forced to provide it — nested guests that want
+/// KV won't have to bring their own linker plumbing.
+interface workers {
+    use types.{error};
+
+    resource kv-namespace {
+        /// Fetch a value by key. Returns none for missing keys.
+        /// Phase A: throws "not yet wired" — needs host:js@0.2.0 async.
+        get: func(key: string) -> result<option<list<u8>>, error>;
+        put: func(key: string, value: list<u8>) -> result<_, error>;
+        delete: func(key: string) -> result<_, error>;
+    }
+
+    /// Retrieve a KV namespace binding by wrangler name. Returns
+    /// none if either (a) no grant covers this scope, or (b)
+    /// no request-scoped env is active (call from outside a request).
+    lookup-kv: func(name: string) -> option<kv-namespace>;
+}

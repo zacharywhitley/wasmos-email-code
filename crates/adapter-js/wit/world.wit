@@ -19,6 +19,11 @@ world adapter {
     import host:js/store@0.1.0;
     import host:js/component@0.1.0;
     import host:js/features@0.1.0;
+    // Cloudflare Workers-only surface. Adapter-js doesn't use it
+    // today — importing here forces the JS host to provide it, so a
+    // future nested guest can `use host:js/workers.{lookup-kv}`
+    // without extra linker plumbing.
+    import host:js/workers@0.1.0;
 
     // === Exposed to portable control planes ===
     export wasmos:runtime/types@0.1.0;

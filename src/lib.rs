@@ -2362,8 +2362,18 @@ impl w::component::HostComponentLinker for HostState {
 }
 
 /// Dispatch a cap NAME to the corresponding linker registration.
-/// Kept in sync with `manifest-runner::KNOWN_CAPS` — the name set
-/// there is the source of truth for what an embedder accepts.
+/// Authoritative post-reorg registry — every name a frontend
+/// (adapter-js / adapter-wamr / adapter-wasmtime) hands to
+/// `grant_cap` must appear here or be rejected.
+///
+/// Browser and Workers-runtime caps (`browser:*`, `workers:*`) are
+/// accepted as no-ops on the native wasmtime backend because they
+/// have no in-process analogue. Actual dispatch happens JS-side —
+/// wasmbrowsers wires wasi-polyfill's `browser/*` import bundles,
+/// wasmworkers wires Workers bindings via `host:js/workers`.
+/// Accepting the names here keeps a single portable control plane's
+/// manifest valid across all backends (e.g. a CI cross-target check
+/// parsing the same manifest under adapter-wasmtime).
 fn apply_named_cap(
     linker: &mut wasmtime::component::Linker<GuestStoreState>,
     name: &str,
@@ -2384,6 +2394,17 @@ fn apply_named_cap(
         "component" | "cache" | "logging" | "compiler" | "profiling"
         | "debug" | "gc" | "threads" | "module-compile"
         | "trap-unknown-imports" => Ok(()),
+        // Cloudflare-Workers-specific caps. Dispatch happens JS-side
+        // (via `host:js/workers`); the wasmtime backend accepts the
+        // name as a no-op so a manifest that grants `workers:kv` for
+        // a Worker deployment stays valid when the same manifest is
+        // parsed by the wasmtime host (e.g. a CI cross-target check).
+        // The Workers runtime is the only backend that can honor it.
+        "workers:kv" => Ok(()),
+        // Browser Web API caps — MVP slice (console + fetch + storage).
+        // No-op on native wasmtime; wasmbrowsers dispatches to
+        // wasi-polyfill/browser/* getters at nested-instantiate time.
+        "browser:console" | "browser:fetch" | "browser:storage" => Ok(()),
         other => Err(wasmtime::Error::msg(format!(
             "unknown cap {other:?}"
         ))),
