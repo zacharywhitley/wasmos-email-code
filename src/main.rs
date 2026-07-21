@@ -11,7 +11,7 @@
 //!
 //! Every subcommand except `whoami` needs a live daemon and a token
 //! with the `admin` scope. `whoami` is deliberately offline: it just
-//! base64-decodes `$TEGMENTUM_TOKEN` for display (see the warning
+//! base64-decodes `$WASMOS_TOKEN` for display (see the warning
 //! banner in the output).
 
 use std::path::PathBuf;
@@ -44,7 +44,7 @@ enum Cmd {
     },
     /// Daemon-wide health probe.
     Status,
-    /// Print the contents of `$TEGMENTUM_TOKEN` — offline; no daemon
+    /// Print the contents of `$WASMOS_TOKEN` — offline; no daemon
     /// contact and no signature check.
     Whoami,
 }
@@ -142,9 +142,9 @@ async fn run_status(socket: Option<PathBuf>) -> anyhow::Result<()> {
 
 async fn connect(socket: Option<PathBuf>) -> anyhow::Result<Client> {
     let socket_path = socket.unwrap_or_else(paths::default_socket_path);
-    let token = std::env::var("TEGMENTUM_TOKEN").map_err(|_| {
+    let token = std::env::var("WASMOS_TOKEN").map_err(|_| {
         anyhow::anyhow!(
-            "TEGMENTUM_TOKEN is not set. Mint one with `wasmos-daemon issue-token --scope admin` and export it."
+            "WASMOS_TOKEN is not set. Mint one with `wasmos-daemon issue-token --scope admin` and export it."
         )
     })?;
     Client::connect(&socket_path, &token)
