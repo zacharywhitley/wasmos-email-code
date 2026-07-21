@@ -1,0 +1,16 @@
+package guest:demo-embedder-info;
+
+/// Consumer of `host:wasmtime@0.11.0`. Proves the LATEST bindings
+/// are wired: calling `embedder-name` returns a real string from
+/// the embedder, and the run() function reports the length of what
+/// it got back.
+///
+/// Would return 0 (or fail to instantiate) if wasmtime-wit-impl
+/// only registered the 0.10.0 surface — nothing else in the workspace
+/// serves 0.11.0's added function.
+world demo-embedder-info {
+    import host:wasmtime/runtime-info@0.11.0;
+
+    /// Returns `embedder-name`'s length as an s32.
+    export run: func() -> s32;
+}
