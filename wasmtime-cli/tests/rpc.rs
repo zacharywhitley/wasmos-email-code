@@ -2,7 +2,7 @@
 //!
 //! Spawns the daemon's server loop in-process on a temp Unix socket,
 //! mints an HMAC token against a session, then invokes the CLI as a
-//! subprocess with `TEGMENTUM_DAEMON_SOCKET` and `TEGMENTUM_TOKEN`
+//! subprocess with `TEGMENTUM_DAEMON_SOCKET` and `WASMOS_TOKEN`
 //! set. Confirms the CLI shipped the target bytes over RPC and got
 //! back the exit code the guest returned.
 
@@ -93,7 +93,7 @@ async fn cli_backend_rpc_routes_through_daemon_and_returns_exit_code() {
             .arg("rpc")
             .arg(&tmp_arg)
             .env("TEGMENTUM_DAEMON_SOCKET", &socket_env)
-            .env("TEGMENTUM_TOKEN", tokstr)
+            .env("WASMOS_TOKEN", tokstr)
             .output()
             .expect("spawn cli")
     })
@@ -125,8 +125,8 @@ async fn cli_backend_rpc_without_token_errors_cleanly() {
             .arg("--backend")
             .arg("rpc")
             .arg(&tmp_arg)
-            // Deliberately unset TEGMENTUM_TOKEN — CLI should refuse.
-            .env_remove("TEGMENTUM_TOKEN")
+            // Deliberately unset WASMOS_TOKEN — CLI should refuse.
+            .env_remove("WASMOS_TOKEN")
             .output()
             .expect("spawn cli")
     })
@@ -137,10 +137,10 @@ async fn cli_backend_rpc_without_token_errors_cleanly() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success(),
-        "CLI should fail without TEGMENTUM_TOKEN"
+        "CLI should fail without WASMOS_TOKEN"
     );
     assert!(
-        stderr.contains("TEGMENTUM_TOKEN"),
+        stderr.contains("WASMOS_TOKEN"),
         "stderr should mention the missing env var; got: {stderr:?}"
     );
 }

@@ -29,7 +29,7 @@ pub struct WhoAmI {
 /// Errors from the offline decode path.
 #[derive(Debug)]
 pub enum WhoAmIError {
-    /// `$TEGMENTUM_TOKEN` is unset or empty.
+    /// `$WASMOS_TOKEN` is unset or empty.
     NoToken,
     /// The token bytes didn't parse.
     Decode(token::TokenError),
@@ -40,7 +40,7 @@ impl std::fmt::Display for WhoAmIError {
         match self {
             WhoAmIError::NoToken => write!(
                 f,
-                "TEGMENTUM_TOKEN is not set. Mint one with `wasmos-daemon issue-token`."
+                "WASMOS_TOKEN is not set. Mint one with `wasmos-daemon issue-token`."
             ),
             WhoAmIError::Decode(e) => write!(f, "decode token: {e}"),
         }
@@ -64,9 +64,9 @@ pub fn whoami_from_token(token_str: &str) -> Result<WhoAmI, WhoAmIError> {
     })
 }
 
-/// Pull `$TEGMENTUM_TOKEN` and run `whoami_from_token` on it.
+/// Pull `$WASMOS_TOKEN` and run `whoami_from_token` on it.
 pub fn whoami_from_env() -> Result<WhoAmI, WhoAmIError> {
-    let raw = std::env::var("TEGMENTUM_TOKEN").ok().filter(|s| !s.is_empty());
+    let raw = std::env::var("WASMOS_TOKEN").ok().filter(|s| !s.is_empty());
     let raw = raw.ok_or(WhoAmIError::NoToken)?;
     whoami_from_token(&raw)
 }
@@ -211,7 +211,7 @@ mod tests {
     }
 
     // Not testing `whoami_from_env` directly — cargo runs tests
-    // multi-threaded by default and mutating `TEGMENTUM_TOKEN` from
+    // multi-threaded by default and mutating `WASMOS_TOKEN` from
     // one test would race with anything else that reads it. Env
     // wiring is exercised via the wasmosctl e2e tests, which use
     // a subprocess.

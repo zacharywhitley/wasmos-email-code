@@ -17,7 +17,7 @@
 //! 1h).
 //!
 //! `issue-token` prints a printable token to stdout. Store it in
-//! `$TEGMENTUM_TOKEN` for clients to pick up.
+//! `$WASMOS_TOKEN` for clients to pick up.
 //!
 //! `revoke-token` appends a jti to the daemon's on-disk revocation
 //! denylist. A running daemon that already loaded the file at startup
