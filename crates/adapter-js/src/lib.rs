@@ -229,13 +229,21 @@ const FEATURES: &[&str] = &[
     //   - wasm:gc                       (host support varies)
 ];
 
+/// Cached view of `host:js/features/list-features()`. Docstring on that
+/// import guarantees stability across calls within a process lifetime,
+/// so a single wasm→JS crossing at first use is enough.
+fn cached_host_features() -> &'static Vec<String> {
+    static CACHE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(hb::features::list_features)
+}
+
 impl InfoGuest for Component {
     fn get_info() -> RuntimeInfo {
         // Merge hardcoded baseline with whatever the JS host
         // additionally advertises via host:js/features. The union
         // is what tegmentum:runtime callers see.
         let mut features: Vec<String> = FEATURES.iter().map(|s| (*s).into()).collect();
-        features.extend(hb::features::list_features());
+        features.extend(cached_host_features().iter().cloned());
         RuntimeInfo {
             name: "browser".into(),
             // adapter-js's own version. Distinct from the JS
@@ -248,7 +256,7 @@ impl InfoGuest for Component {
 
     fn supports(feature: String) -> bool {
         FEATURES.contains(&feature.as_str())
-            || hb::features::list_features().iter().any(|f| f == &feature)
+            || cached_host_features().iter().any(|f| f == &feature)
     }
 }
 
