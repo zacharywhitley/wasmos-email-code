@@ -1,0 +1,179 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 3
+  RUSTFLAGS: -D warnings
+
+jobs:
+  fmt-clippy:
+    name: fmt + clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt,clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  check:
+    name: cargo check (default + no-default-features)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo check (default features)
+        run: cargo check --workspace --all-targets
+      - name: cargo check (no-default-features)
+        run: cargo check --workspace --no-default-features
+
+  test:
+    name: cargo test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test
+        run: cargo test --workspace
+
+  build-guests:
+    name: build-guests (${{ matrix.crate }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        crate:
+          - adapter-js
+          - adapter-wamr
+          - adapter-wasmtime
+          - guest-demo
+          - guest-demo-actor
+          - guest-demo-admission
+          - guest-demo-compose-consumer
+          - guest-demo-compose-dynlink
+          - guest-demo-loader
+          - guest-demo-nested
+          - guest-demo-portable
+          - guest-demo-portable-run
+          - guest-nested-endpoint-provider
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: build-guests-${{ matrix.crate }}
+      - name: Install cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+      - name: Install cargo-component
+        run: cargo binstall --no-confirm --force cargo-component@0.21.1
+      # guest-demo-loader embeds guest-demo-nested.wasm via include_bytes!,
+      # so nested must be built first inside the same shard.
+      - name: Pre-build guest-demo-nested (loader dep)
+        if: matrix.crate == 'guest-demo-loader'
+        run: cargo component build --release -p guest-demo-nested
+      - name: cargo component build
+        run: cargo component build --release -p ${{ matrix.crate }}
+      - name: Upload built .wasm
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-${{ matrix.crate }}
+          path: target/wasm32-unknown-unknown/release/*.wasm
+          if-no-files-found: error
+          retention-days: 7
+
+  wasm-validate:
+    name: wasm-validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: build-guests
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+      - name: Install wasm-tools
+        run: cargo binstall --no-confirm --force wasm-tools
+      - name: Download built .wasm artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: wasm-*
+          path: wasm-artifacts
+          merge-multiple: true
+      - name: List artifacts
+        run: ls -la wasm-artifacts
+      - name: wasm-tools validate + wit dump
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for w in wasm-artifacts/*.wasm; do
+            echo "=== validate: $w ==="
+            wasm-tools validate "$w"
+            echo "=== component wit: $w ==="
+            wasm-tools component wit "$w"
+          done
+
+  wac-compose-smoke:
+    name: wac-compose-smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: build-guests
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+      - name: Install wac-cli + wasm-tools
+        run: |
+          cargo binstall --no-confirm --force wac-cli@0.10.1
+          cargo binstall --no-confirm --force wasm-tools
+      - name: Download built .wasm artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: wasm-*
+          path: wasm-artifacts
+          merge-multiple: true
+      - name: List artifacts
+        run: ls -la wasm-artifacts
+      - name: Compose adapter_js + guest_demo_portable
+        run: |
+          set -euo pipefail
+          wac plug --plug wasm-artifacts/adapter_js.wasm \
+            wasm-artifacts/guest_demo_portable.wasm \
+            -o composed-portable.wasm
+          wasm-tools validate composed-portable.wasm
+      - name: Compose adapter_js + guest_demo_loader
+        run: |
+          set -euo pipefail
+          wac plug --plug wasm-artifacts/adapter_js.wasm \
+            wasm-artifacts/guest_demo_loader.wasm \
+            -o composed-loader.wasm
+          wasm-tools validate composed-loader.wasm
+      - name: Upload composed artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: composed-smoke
+          path: composed-*.wasm
+          retention-days: 7
