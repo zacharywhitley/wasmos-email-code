@@ -1,0 +1,201 @@
+# wit-js-bindgen — design note
+
+Scope, non-goals, and MVP shape for the WIT → JavaScript / TypeScript
+bindings generator. Written before any code — the goal is to make the
+tool's shape reason-about-able and to make the coupling with
+`@tegmentum/wasm-cm` explicit.
+
+- Status: **Draft**.
+- Referenced by: [`README.md`](../README.md),
+  [`release-cadence.md`](release-cadence.md).
+
+## The jco split
+
+jco has historically bundled two concerns into one tool:
+
+- **Operation A — Component Model understanding.** Parse component
+  binaries, validate them, extract types, compute canonical-ABI lift
+  and lower recipes, manage resources, execute components. Fundamentally
+  target-agnostic — a component `.wasm` file is the same object whether
+  the eventual host is JS, Python, or a Rust embedder.
+- **Operation B — Language binding emission.** Given a WIT world (or
+  the WIT recovered from a component), emit host-language glue that
+  marshals values across the canonical ABI. This is target-specific —
+  every language does it differently.
+
+`wasm-cm` owns Operation A. This tool owns Operation B, for
+JavaScript. Other bindgen tools (`wit-rust-bindgen` upstream, various
+Go / Python / Ruby generators) own B for their respective languages.
+
+The clean split matters for two reasons that keep showing up in
+practice:
+
+1. **Runtime footprint.** Consumers of just the bindings don't want
+   the whole CM runtime pulled in. A build-time tool that emits JS
+   doesn't need to embed an interpreter.
+2. **Reuse across ABIs.** If the tool speaks WIT natively (not
+   "component binaries with WIT recovered from them"), it can be
+   pointed at any WIT source of truth — a service definition, a
+   guest-authored crate, a WASI spec — and produce bindings without
+   needing a compiled component in the picture.
+
+## Scope
+
+**In scope:**
+
+- Accept WIT input (files, packages, or an IR handed off from
+  wasm-cm's parser).
+- Emit TypeScript type definitions for the world's exports and imports.
+- Emit JavaScript marshaling code that lifts and lowers values through
+  the component-model canonical ABI, matching wasm-cm's implementation
+  exactly.
+- CLI entry point (`wit-js-bindgen <wit-file> -o <out-dir>`).
+- Node-callable library entry point for build tools.
+- Long-term: compile the tool itself to wasm so it can run in the
+  browser / Workers at request time when needed (parallels wasm-cm's
+  own thesis).
+
+**Out of scope:**
+
+- Executing components (that's wasm-cm's job).
+- Emitting bindings for languages other than JavaScript / TypeScript.
+- Transpiling components (that's jco's / jco-transpile's territory;
+  their scope is (Operation A ∪ Operation B), ours is B alone).
+- Runtime introspection or reflection over live components.
+- Producing anything other than source text — no bundling, no
+  minification, no packaging.
+
+## Non-goals worth naming
+
+- **Not a jco fork.** jco solves a superset problem with a
+  different architecture. wit-js-bindgen aims at a smaller,
+  sharper artifact.
+- **Not a WIT parser from scratch.** WIT parsing lives in
+  `wasm-cm/crates/wasmcm-parser`. This tool consumes what that crate
+  produces (or an IR derived from it), never re-parses independently.
+- **Not a canonical-ABI implementation.** Canonical-ABI lift and
+  lower rules live in `wasm-cm/crates/wasmcm-canonical`. This tool
+  emits JS that calls into that logic (at build time) or embeds the
+  lift/lower recipes it received from that crate (in the generated
+  source).
+
+## Coupling with wasm-cm
+
+The "canonical" in canonical ABI does most of the work here — two
+implementations that both correctly follow the spec at the same
+version will agree by construction. Structural coupling shortens
+the remaining risks (spec-version drift, ambiguities in
+under-specified corners) to zero:
+
+**wit-js-bindgen depends on wasm-cm's crates for the canonical-ABI
+implementation.** Specifically:
+
+- `wasmcm-parser` — WIT lexing / parsing (if consuming raw WIT text).
+- `wasmcm-types` — the WIT type system + associated invariants.
+- `wasmcm-canonical` — lift / lower rules, offset math, encoding
+  decisions. This is the load-bearing shared truth. Never
+  re-implemented here.
+- `wasmcm-ir` — the canonical-form representation this tool prefers
+  to receive as input.
+
+Divergence is not a coordination problem — it's a shared-code
+guarantee. Bug fixed once in `wasmcm-canonical`, both wasm side and
+generated JS side benefit; spec version bumped once, both bump
+together.
+
+## IR handoff format
+
+Preferred input mode: a `wasmcm-ir::World` value (or serialized form)
+already produced by wasm-cm. Advantages:
+
+- Skips redundant parsing.
+- Guarantees identical WIT semantics between wasm-cm and this tool
+  (same parser, same validation, same type identity).
+- Enables the runtime-in-wasm story down the road: a Worker holds a
+  wasm-cm instance that has parsed a component's WIT, hands the IR
+  to a wasm-compiled wit-js-bindgen instance, receives JS source
+  text, evaluates it to link the component's exports to caller JS.
+
+Fallback input mode: raw WIT text or a WIT package directory. Handled
+by calling into `wasmcm-parser` directly. Same code path downstream.
+
+The IR format itself is owned by wasm-cm
+([ADR-003 — Component IR](https://github.com/tegmentum/wasm-cm/blob/main/docs/decisions/ADR-003-component-ir.md)),
+not this tool. Format evolution follows wasm-cm's versioning; this
+tool declares a compatible IR range in its `Cargo.toml`.
+
+## JS emission conventions
+
+Load-bearing decisions the tool commits to, subject to revision
+before v1.0:
+
+- **Module format:** ES modules. Emit `.mjs` or `.js` (with
+  `"type": "module"`) — no CommonJS output.
+- **TypeScript:** always emit `.d.ts` alongside JS; the JS is
+  callable from plain JavaScript, the `.d.ts` is optional but
+  strongly recommended.
+- **Async surface:** methods that map to synchronous canonical-ABI
+  operations return values directly; methods on `future<T>` or
+  `stream<T>` return `Promise<T>` and `AsyncIterable<T>`
+  respectively. The `--async-mode` split from jco is not exposed;
+  we pick the correct behavior per WIT signature.
+- **Resource lifetime:** WIT `resource` types become JS classes with
+  a `[Symbol.dispose]` method (matching ECMAScript's explicit
+  resource management proposal) + a `drop()` fallback for
+  environments without dispose semantics.
+- **Records:** emitted as plain JS objects with WIT field names in
+  camelCase (WIT's kebab-case source, camelCase JS output).
+- **Variants:** emitted as `{ tag: "case-name", val?: … }` (matching
+  jco's shape — pragmatic, since existing consumers know this
+  pattern).
+- **Options:** JS `undefined` for `none`, the raw value for `some`.
+- **Results:** `{ tag: "ok" | "err", val: … }` (matching jco).
+- **Enums:** plain string literal types.
+- **Flags:** JS object with boolean fields.
+- **Char / string:** JS `string` (assume UTF-16 on the JS side;
+  canonical-ABI handles the transcoding to the wasm-side encoding).
+- **Numeric widths:** `s8`..`s32` → JS `number`; `u8`..`u32` → JS
+  `number`; `s64`/`u64` → JS `bigint`; `f32`/`f64` → JS `number`.
+
+## MVP milestone
+
+The smallest thing that can prove the tool is real:
+
+1. Consume a WIT world with primitive types + records + option +
+   result (no resources, no async, no lists).
+2. Emit a `<world-name>.js` + `<world-name>.d.ts` pair.
+3. Round-trip test: hand-write a wasm-cm component that exports the
+   world; use the generated JS to call it; verify values arrive
+   correctly on both sides.
+
+Once that passes: extend to lists, variants, enums, flags, then
+resources, then async (`future` / `stream`). Each extension gets its
+own contract test that survives wasm-cm IR revisions.
+
+## Not decided in this doc
+
+- **CLI structure.** Whether one binary or a small kit; whether it
+  exposes wasm-cm's IR dump as a separate command; flag surface for
+  emission tweaks (target `browser` vs `node` differences, JSPI
+  hints, etc.).
+- **Runtime-callable shape.** Whether the tool ships an npm package
+  wrapping a wasm build (browser + Workers callable) or stays
+  build-time-only initially.
+- **Test harness.** What proves emission matches wasm-cm's canonical
+  behavior across the WIT type universe — probably contract tests
+  hand-authored in both directions, but the exact shape is a
+  Milestone-1-planning decision.
+- **First integration target.** Whether `wasmos-host-js` moves to
+  consuming generated bindings on Day 1 or waits until the MVP
+  covers the full WIT surface it currently uses.
+
+## References
+
+- [`wasm-cm`](https://github.com/tegmentum/wasm-cm) — Component
+  Model implementation this tool couples with.
+- [Component Model canonical ABI spec](https://github.com/WebAssembly/component-model/blob/main/design/mvp/CanonicalABI.md)
+  — the source of truth both sides implement.
+- [WIT reference](https://component-model.bytecodealliance.org/design/wit.html)
+  — the language this tool consumes.
+- [jco](https://github.com/bytecodealliance/jco) — upstream
+  transpiler; the tool this design responds to and separates from.
