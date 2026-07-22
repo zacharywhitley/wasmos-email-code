@@ -65,6 +65,30 @@ practice:
 - Producing anything other than source text — no bundling, no
   minification, no packaging.
 
+## World composition (`include`)
+
+Supported end-to-end. wit-parser resolves `include` statements at
+parse time by flattening the included world's imports and exports
+into the child world; the emitter walks the composed set and never
+sees `include` as its own item kind. Consequences:
+
+- **Basic includes** (`include parent`) merge parent's imports and
+  exports into child. Child's own items come first in wit-parser's
+  iteration order; included items follow.
+- **Renames** (`include parent with { foo as bar }`) apply at flatten
+  time. The renamed name propagates through to both the JS surface
+  and the wasm-side import/export key. Note the WIT parser rejects
+  a trailing `;` after the closing brace — `with { ... }` is
+  statement-terminating on its own.
+- **Transitive includes** flatten transparently; a grandchild seeing
+  A → B → C behaves as if it declared A + B + C's items directly.
+- **Cross-package includes** (`include upstream:base/base`) require
+  the input to be a WIT package directory with `deps/upstream/` on
+  disk; wit-parser can't resolve external packages from a single
+  file input.
+
+Fixture coverage: 50–53 (basic / rename / transitive / cross-package).
+
 ## Non-goals worth naming
 
 - **Not a jco fork.** jco solves a superset problem with a

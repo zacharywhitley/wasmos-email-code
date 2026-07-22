@@ -1,0 +1,18 @@
+// 52-include-transitive — chained includes A → B → C. wit-parser
+// flattens transparently; the leaf world (grandchild) sees the union
+// of all three worlds' items with no explicit walk.
+package local:demo;
+
+world grandparent {
+  export tick: func() -> u32;
+}
+
+world parent {
+  include grandparent;
+  export ping: func() -> string;
+}
+
+world grandchild {
+  include parent;
+  export pong: func() -> string;
+}

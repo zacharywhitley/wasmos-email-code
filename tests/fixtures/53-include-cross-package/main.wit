@@ -1,0 +1,9 @@
+// 53-include-cross-package — a world including a world from a
+// different package. Fixture is a WIT directory (not a single file)
+// so wit-parser can resolve `upstream:base/base` via `deps/upstream/`.
+package local:main;
+
+world app {
+  include upstream:base/base;
+  export tick: func() -> u32;
+}

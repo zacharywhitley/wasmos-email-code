@@ -4,20 +4,20 @@ WIT → JavaScript / TypeScript bindings generator, aligned with
 [`@tegmentum/wasm-cm`](https://github.com/tegmentum/wasm-cm)'s
 canonical ABI implementation.
 
-**Status:** MVP + interfaces + resources + **async** — emits `.mjs` +
-`.d.ts` for WIT worlds using primitives, strings, lists, records,
-tuples, enums, flags, variants, options, results, interface-typed
-imports and exports, inline interfaces, cross-interface `use`,
-resources (guest-exported classes and host-imported handle-tabled
-classes, constructors, methods, statics, `own`/`borrow`,
-`[Symbol.dispose]` lifecycle), and `future<T>` / `stream<T>` /
-`error-context` (async funcs → `Promise<T>`; streams →
-`AsyncIterable<T>`; handle-tabled waitables on the wire). Subtask
-scheduler is caller-supplied runtime; JSPI or a shim is required to
-actually run async wire end-to-end. World composition (`include`) is
-the next iteration. Design
-lives in [`docs/design.md`](docs/design.md); release-cadence
-coordination with wasm-cm in
+**Status:** MVP + interfaces + resources + async + **`include`** —
+emits `.mjs` + `.d.ts` for WIT worlds using primitives, strings, lists,
+records, tuples, enums, flags, variants, options, results,
+interface-typed imports and exports, inline interfaces,
+cross-interface `use`, resources (guest-exported classes and
+host-imported handle-tabled classes, constructors, methods, statics,
+`own`/`borrow`, `[Symbol.dispose]` lifecycle), `future<T>` /
+`stream<T>` / `error-context` (async funcs → `Promise<T>`; streams →
+`AsyncIterable<T>`; handle-tabled waitables on the wire), and world
+composition via `include` (basic, `with { ... as ... }` rename,
+transitive, and cross-package). Subtask scheduler is caller-supplied
+runtime; JSPI or a shim is required to actually run async wire
+end-to-end. Design lives in [`docs/design.md`](docs/design.md);
+release-cadence coordination with wasm-cm in
 [`docs/release-cadence.md`](docs/release-cadence.md).
 
 ## Usage

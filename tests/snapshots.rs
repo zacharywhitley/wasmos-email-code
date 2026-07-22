@@ -12,25 +12,33 @@ fn expected_dir() -> PathBuf {
 }
 
 fn run(name: &str) {
-    let wit = fixtures_dir().join(format!("{name}.wit"));
-    let (resolve, worlds) = load_wit(&wit).expect("load");
-    let world = select_world(&resolve, &worlds, None).expect("select");
-    let out = generate(&resolve, world).expect("generate");
+    run_named(name, None);
+}
 
-    let dir = expected_dir().join(name);
-    let expected_js = fs::read_to_string(dir.join(format!("{}.mjs", out.world_name)))
-        .expect("expected mjs missing");
-    let expected_ts = fs::read_to_string(dir.join(format!("{}.d.ts", out.world_name)))
-        .expect("expected d.ts missing");
+fn run_named(name: &str, world: Option<&str>) {
+    let file = fixtures_dir().join(format!("{name}.wit"));
+    let dir = fixtures_dir().join(name);
+    let input = if dir.is_dir() { dir } else { file };
+
+    let (resolve, worlds) = load_wit(&input).expect("load");
+    let world_id = select_world(&resolve, &worlds, world).expect("select");
+    let out = generate(&resolve, world_id).expect("generate");
+
+    let expected_root = expected_dir().join(name);
+    let expected_js = expected_root.join(format!("{}.mjs", out.world_name));
+    let expected_ts = expected_root.join(format!("{}.d.ts", out.world_name));
 
     if std::env::var("BLESS").is_ok() {
-        fs::write(dir.join(format!("{}.mjs", out.world_name)), &out.js).unwrap();
-        fs::write(dir.join(format!("{}.d.ts", out.world_name)), &out.ts).unwrap();
+        fs::create_dir_all(&expected_root).unwrap();
+        fs::write(&expected_js, &out.js).unwrap();
+        fs::write(&expected_ts, &out.ts).unwrap();
         return;
     }
 
-    assert_eq!(out.js, expected_js, "js mismatch for {name}");
-    assert_eq!(out.ts, expected_ts, "ts mismatch for {name}");
+    let expected_js_s = fs::read_to_string(&expected_js).expect("expected mjs missing");
+    let expected_ts_s = fs::read_to_string(&expected_ts).expect("expected d.ts missing");
+    assert_eq!(out.js, expected_js_s, "js mismatch for {name}");
+    assert_eq!(out.ts, expected_ts_s, "ts mismatch for {name}");
 }
 
 #[test] fn string_in()             { run("03-string-in"); }
@@ -54,3 +62,7 @@ fn run(name: &str) {
 #[test] fn stream_record()         { run("42-stream-record"); }
 #[test] fn async_cancel()          { run("43-async-cancel"); }
 #[test] fn error_context()         { run("44-error-context"); }
+#[test] fn include_basic()         { run_named("50-include-basic",     Some("child")); }
+#[test] fn include_rename()        { run_named("51-include-rename",    Some("child")); }
+#[test] fn include_transitive()    { run_named("52-include-transitive", Some("grandchild")); }
+#[test] fn include_cross_package() { run_named("53-include-cross-package", Some("app")); }
