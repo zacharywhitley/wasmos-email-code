@@ -1,0 +1,18 @@
+[package]
+name = "wasi-p2-common"
+description = "Shared types and host-primitive extern bindings for the wasi-p2-* portable Rust WASI 0.2 crates."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[lints]
+workspace = true
+
+[features]
+default = []

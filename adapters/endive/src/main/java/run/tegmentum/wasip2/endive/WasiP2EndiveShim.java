@@ -1,0 +1,429 @@
+package run.tegmentum.wasip2.endive;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.Function;
+import run.endive.runtime.ExportFunction;
+import run.endive.runtime.ImportFunction;
+import run.endive.runtime.ImportValues;
+import run.endive.runtime.Instance;
+import run.endive.runtime.Memory;
+import run.endive.runtime.WasmFunctionHandle;
+import run.endive.wasm.Parser;
+import run.endive.wasm.WasmEngineException;
+import run.endive.wasm.WasmModule;
+import run.endive.wasm.types.FunctionImport;
+import run.endive.wasm.types.FunctionType;
+import run.endive.wasm.types.Import;
+import run.endive.wasm.types.ImportSection;
+import run.endive.wasm.types.TypeSection;
+
+/**
+ * Wires a wasi-p2-*.wasm module's {@code wasip2_host.*} imports to a
+ * {@link HostPrimitives} implementation, then instantiates it on
+ * Endive.
+ *
+ * <p>The shim knows the ~30 leaf primitives in
+ * {@code wit/host-primitives.wit} by name: for each name in the loaded
+ * module's import section under {@code wasip2_host}, it looks up a
+ * matching Java lambda and registers it as an Endive
+ * {@link ImportFunction}. Any {@code wasip2_host.*} import the module
+ * asks for that this shim does not implement causes construction to
+ * fail loudly — better than trapping at first call.</p>
+ *
+ * <h2>Byte transport</h2>
+ *
+ * <p>Every primitive that would return a string or byte-list on the
+ * WIT side is decomposed into a {@code *_len} query followed by a
+ * {@code *_read(index, out_ptr, out_cap)} write. The shim borrows the
+ * guest's exported {@code memory} to copy the bytes into. This keeps
+ * the sandwich free of any wit-bindgen / cabi_realloc runtime
+ * requirement.</p>
+ *
+ * <h2>Exit</h2>
+ *
+ * <p>{@link HostPrimitives#procExit(int)} throws {@link ExitTrap}. The
+ * import lambda for {@code proc_exit} rethrows it as a
+ * {@link WasmEngineException} so Endive unwinds the instance
+ * cleanly. Callers can check for it after invoking
+ * {@link #run(String, long...)}.</p>
+ */
+public final class WasiP2EndiveShim {
+
+    /** Wasm import module name every wasi-p2-* crate targets. */
+    public static final String HOST_MODULE = "wasip2_host";
+
+    /**
+     * Trap-shaped exception thrown out of {@code proc_exit}. Captured
+     * here to signal "clean exit" rather than "unlinked call".
+     */
+    public static final class ExitTrap extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        private final int status;
+
+        public ExitTrap(int status) {
+            super("wasi:cli/exit.exit(" + status + ")");
+            this.status = status;
+        }
+
+        public int status() {
+            return status;
+        }
+    }
+
+    private final HostPrimitives host;
+    private final Instance instance;
+    private final Memory memory;
+
+    private WasiP2EndiveShim(HostPrimitives host, Instance instance, Memory memory) {
+        this.host = host;
+        this.instance = instance;
+        this.memory = memory;
+    }
+
+    // ------------------------------------------------------------------
+    // Construction / loading.
+    // ------------------------------------------------------------------
+
+    /** Load a wasi-p2-*.wasm blob from bytes and instantiate it. */
+    public static WasiP2EndiveShim load(byte[] wasmBytes, HostPrimitives host) {
+        WasmModule module = Parser.parse(wasmBytes);
+        // Two-phase instantiation because import lambdas need the memory,
+        // but the memory only exists after Instance is built. We create a
+        // placeholder MemoryBox that every import closes over, then fill
+        // it in once the instance exists.
+        MemoryBox mbox = new MemoryBox();
+        ImportValues.Builder ivb = ImportValues.builder();
+        Map<String, ImportBinder> binders = binders();
+
+        ImportSection imports = module.importSection();
+        TypeSection types = module.typeSection();
+        for (int i = 0; i < imports.importCount(); i++) {
+            Import imp = imports.getImport(i);
+            if (!HOST_MODULE.equals(imp.module())) {
+                // Not our concern — other WIT interfaces (or shared linking
+                // wiring) would be resolved by a different shim.
+                continue;
+            }
+            if (!(imp instanceof FunctionImport)) {
+                continue;
+            }
+            FunctionImport fi = (FunctionImport) imp;
+            FunctionType ft = types.getType(fi.typeIndex());
+            ImportBinder binder = binders.get(fi.name());
+            if (binder == null) {
+                throw new IllegalStateException(
+                        "wasi-p2 module imports " + HOST_MODULE + "." + fi.name()
+                                + " but the Endive shim has no binding for it");
+            }
+            WasmFunctionHandle handle = binder.bind(host, mbox);
+            ivb.addFunction(new ImportFunction(HOST_MODULE, fi.name(), ft, handle));
+        }
+
+        Instance inst = Instance.builder(module).withImportValues(ivb.build()).build();
+        Memory mem = inst.exports().memory("memory");
+        mbox.set(mem);
+        return new WasiP2EndiveShim(host, inst, mem);
+    }
+
+    /**
+     * Load a wasi-p2-*.wasm blob from a filesystem path. Convenience.
+     */
+    public static WasiP2EndiveShim load(Path wasm, HostPrimitives host) throws IOException {
+        return load(Files.readAllBytes(wasm), host);
+    }
+
+    /**
+     * Locate a wasi-p2-*.wasm blob by module basename (e.g.
+     * {@code "wasi_p2_clocks"}). Search order:
+     *
+     * <ol>
+     *   <li>{@code -Dwasi.p2.rs.wasm.<name>=/absolute/path}</li>
+     *   <li>{@code -Dwasi.p2.rs.wasm.dir=/absolute/path}, joined with the
+     *       filename {@code <name>.wasm}</li>
+     *   <li>classpath resource {@code /<name>.wasm}</li>
+     *   <li>fallback filesystem paths relative to
+     *       {@code adapters/endive/}</li>
+     * </ol>
+     *
+     * Returns {@code null} when nothing matches — callers use this to
+     * skip a test cleanly on a fresh checkout.
+     */
+    public static byte[] locateWasmOrNull(String basename) {
+        String override = System.getProperty("wasi.p2.rs.wasm." + basename);
+        if (override != null && !override.isEmpty()) {
+            return readOrNull(Paths.get(override));
+        }
+        String dir = System.getProperty("wasi.p2.rs.wasm.dir");
+        if (dir != null && !dir.isEmpty()) {
+            byte[] b = readOrNull(Paths.get(dir, basename + ".wasm"));
+            if (b != null) {
+                return b;
+            }
+        }
+        try (InputStream is = WasiP2EndiveShim.class.getResourceAsStream("/" + basename + ".wasm")) {
+            if (is != null) {
+                return is.readAllBytes();
+            }
+        } catch (IOException e) {
+            // fall through
+        }
+        String[] fallbacks = {
+                "../../target/wasm32-unknown-unknown/release/" + basename + ".wasm",
+                "target/wasm32-unknown-unknown/release/" + basename + ".wasm",
+        };
+        for (String rel : fallbacks) {
+            byte[] b = readOrNull(Paths.get(rel));
+            if (b != null) {
+                return b;
+            }
+        }
+        return null;
+    }
+
+    private static byte[] readOrNull(Path p) {
+        try {
+            return Files.isRegularFile(p) ? Files.readAllBytes(p) : null;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Guest export access.
+    // ------------------------------------------------------------------
+
+    public Instance instance() {
+        return instance;
+    }
+
+    public Memory memory() {
+        return memory;
+    }
+
+    /** Call an exported function by name with {@code long[]} args. */
+    public long[] run(String exportName, long... args) {
+        ExportFunction f = instance.exports().function(exportName);
+        return f.apply(args);
+    }
+
+    // ------------------------------------------------------------------
+    // Import binders.
+    //
+    // One entry per primitive in wit/host-primitives.wit. Each entry
+    // builds a WasmFunctionHandle that reads the guest args, calls the
+    // matching HostPrimitives method, and writes any bytes back into
+    // guest memory. Byte transports use the (len, read) pair
+    // established by the Rust side in wasi-p2-common::host_primitives.
+    // ------------------------------------------------------------------
+
+    @FunctionalInterface
+    private interface ImportBinder {
+        WasmFunctionHandle bind(HostPrimitives host, MemoryBox mbox);
+    }
+
+    private static Map<String, ImportBinder> binders() {
+        Map<String, ImportBinder> m = new HashMap<>();
+
+        // Args.
+        m.put("args_count", (h, mb) -> (inst, args) -> new long[] { h.argsCount() });
+        m.put("args_get_len", stringLen(HostPrimitives::argsGet));
+        m.put("args_get_read", stringRead(HostPrimitives::argsGet));
+
+        // Env.
+        m.put("env_count", (h, mb) -> (inst, args) -> new long[] { h.envCount() });
+        m.put("env_name_len", stringLen(HostPrimitives::envNameAt));
+        m.put("env_name_read", stringRead(HostPrimitives::envNameAt));
+        m.put("env_value_len", stringLen(HostPrimitives::envValueAt));
+        m.put("env_value_read", stringRead(HostPrimitives::envValueAt));
+
+        // Exit.
+        m.put("proc_exit", (h, mb) -> (inst, args) -> {
+            int status = (int) args[0];
+            try {
+                h.procExit(status);
+            } catch (ExitTrap et) {
+                throw new WasmEngineException(et.getMessage());
+            }
+            throw new WasmEngineException("proc_exit returned"); // unreachable
+        });
+
+        // Clocks.
+        m.put("clock_monotonic_now_ns",
+                (h, mb) -> (inst, args) -> new long[] { h.clockMonotonicNowNs() });
+        m.put("clock_wall_now_ns",
+                (h, mb) -> (inst, args) -> new long[] { h.clockWallNowNs() });
+        m.put("clock_monotonic_resolution_ns",
+                (h, mb) -> (inst, args) -> new long[] { h.clockMonotonicResolutionNs() });
+
+        // Random.
+        m.put("random_get_bytes", (h, mb) -> (inst, args) -> {
+            int outPtr = (int) args[0];
+            int outLen = (int) args[1];
+            byte[] bytes = h.randomGetBytes(outLen);
+            mb.get().write(outPtr, bytes);
+            return new long[0];
+        });
+
+        // Stdio.
+        m.put("stream_stdin_read", (h, mb) -> (inst, args) -> {
+            int outPtr = (int) args[0];
+            int outCap = (int) args[1];
+            byte[] bytes = h.streamStdinRead(outCap);
+            if (bytes == null) {
+                return new long[] { HostErrorCode.IO.code() };
+            }
+            mb.get().write(outPtr, bytes);
+            return new long[] { bytes.length };
+        });
+        m.put("stream_stdout_write", bytesInWithResult(h -> h::streamStdoutWrite));
+        m.put("stream_stderr_write", bytesInWithResult(h -> h::streamStderrWrite));
+
+        // Filesystem.
+        m.put("fs_preopen_count",
+                (h, mb) -> (inst, args) -> new long[] { h.fsPreopenCount() });
+        m.put("fs_preopen_name_len", stringLen(HostPrimitives::fsPreopenName));
+        m.put("fs_preopen_name_read", stringRead(HostPrimitives::fsPreopenName));
+        m.put("fs_open", (h, mb) -> (inst, args) -> {
+            int dir = (int) args[0];
+            int pathPtr = (int) args[1];
+            int pathLen = (int) args[2];
+            int flags = (int) args[3];
+            byte[] path = mb.get().readBytes(pathPtr, pathLen);
+            return new long[] { h.fsOpen(dir, path, flags) };
+        });
+        m.put("fs_read", (h, mb) -> (inst, args) -> {
+            int fd = (int) args[0];
+            int outPtr = (int) args[1];
+            int outCap = (int) args[2];
+            byte[] bytes = h.fsRead(fd, outCap);
+            if (bytes == null) {
+                return new long[] { HostErrorCode.IO.code() };
+            }
+            mb.get().write(outPtr, bytes);
+            return new long[] { bytes.length };
+        });
+        m.put("fs_write", (h, mb) -> (inst, args) -> {
+            int fd = (int) args[0];
+            int inPtr = (int) args[1];
+            int inLen = (int) args[2];
+            byte[] bytes = mb.get().readBytes(inPtr, inLen);
+            return new long[] { h.fsWrite(fd, bytes) };
+        });
+        m.put("fs_close", (h, mb) -> (inst, args) -> new long[] { h.fsClose((int) args[0]) });
+        m.put("fs_stat", (h, mb) -> (inst, args) -> {
+            int fd = (int) args[0];
+            int outPtr = (int) args[1];
+            HostPrimitives.FsStat st = h.fsStat(fd);
+            if (st == null) {
+                return new long[] { HostErrorCode.IO.code() };
+            }
+            Memory mem = mb.get();
+            mem.writeI32(outPtr, st.kind().ordinal());
+            mem.writeI32(outPtr + 4, 0);
+            mem.writeLong(outPtr + 8, st.sizeBytes());
+            mem.writeLong(outPtr + 16, st.mtimeNs());
+            return new long[] { 0 };
+        });
+
+        return m;
+    }
+
+    // ------------------------------------------------------------------
+    // Byte-transport helpers.
+    // ------------------------------------------------------------------
+
+    /**
+     * Length-side of a {@code (name_at, len, read)} triple: takes a
+     * {@code (u32 index) -> u32 len} shape.
+     */
+    private static ImportBinder stringLen(BiFunctionIntBytes bytesOf) {
+        return (h, mb) -> (inst, args) -> {
+            int index = (int) args[0];
+            byte[] b = bytesOf.apply(h, index);
+            return new long[] { b == null ? 0 : b.length };
+        };
+    }
+
+    /**
+     * Read-side of a {@code (name_at, len, read)} triple: takes a
+     * {@code (u32 index, u32 ptr, u32 cap) -> u32 written} shape.
+     */
+    private static ImportBinder stringRead(BiFunctionIntBytes bytesOf) {
+        return (h, mb) -> (inst, args) -> {
+            int index = (int) args[0];
+            int outPtr = (int) args[1];
+            int outCap = (int) args[2];
+            byte[] b = bytesOf.apply(h, index);
+            if (b == null) {
+                return new long[] { 0 };
+            }
+            int n = Math.min(b.length, outCap);
+            if (n > 0) {
+                mb.get().write(outPtr, n == b.length ? b : java.util.Arrays.copyOf(b, n));
+            }
+            return new long[] { n };
+        };
+    }
+
+    /**
+     * Binder for a {@code (u32 in_ptr, u32 in_len) -> i32 result} import
+     * where {@code result} is a HostErrorCode-encoded return code.
+     */
+    private static ImportBinder bytesInWithResult(Function<HostPrimitives, ByteWriter> extractor) {
+        return (h, mb) -> {
+            ByteWriter w = extractor.apply(h);
+            return (inst, args) -> {
+                int inPtr = (int) args[0];
+                int inLen = (int) args[1];
+                byte[] bytes = mb.get().readBytes(inPtr, inLen);
+                return new long[] { w.write(bytes) };
+            };
+        };
+    }
+
+    /** Extracts a method reference {@code HostPrimitives::foo(int, byte[])}. */
+    @FunctionalInterface
+    private interface BiFunctionIntBytes {
+        byte[] apply(HostPrimitives host, int index);
+    }
+
+    /** Adapter for {@code streamStdoutWrite}-shaped methods. */
+    @FunctionalInterface
+    private interface ByteWriter {
+        int write(byte[] bytes);
+    }
+
+    /**
+     * Late-binding holder for the guest's exported linear memory: the
+     * import lambdas capture a reference to this at build time, and
+     * the shim fills it in once {@code Instance} exists (which is
+     * strictly after the imports are built).
+     */
+    private static final class MemoryBox {
+        private Memory memory;
+
+        void set(Memory memory) {
+            this.memory = memory;
+        }
+
+        Memory get() {
+            if (memory == null) {
+                throw new IllegalStateException(
+                        "wasip2_host import invoked before memory was resolved");
+            }
+            return memory;
+        }
+    }
+
+    /** Handy for tests / demos. */
+    public static String utf8(byte[] bytes) {
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+}

@@ -1,0 +1,35 @@
+# Rust
+/target
+**/*.rs.bk
+Cargo.lock.tmp
+*.pdb
+
+# Java / Maven
+target/
+*.class
+.classpath
+.project
+.settings/
+*.jar
+!examples/**/*.jar
+!**/src/test/resources/**/*.jar
+
+# IDEs and editors
+.idea/
+*.iml
+.vscode/
+*.swp
+*.swo
+*~
+
+# macOS / OS cruft
+.DS_Store
+Thumbs.db
+
+# Local overrides
+.env
+.envrc
+.direnv/
+
+# Local Cargo config extras (keep the checked-in one if we add it)
+/.cargo/config.local.toml

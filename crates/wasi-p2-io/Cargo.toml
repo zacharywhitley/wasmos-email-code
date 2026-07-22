@@ -1,0 +1,18 @@
+[package]
+name = "wasi-p2-io"
+description = "Placeholder crate: wasi:io/streams + wasi:io/poll + wasi:io/error over wasip2:host/primitives (not yet implemented)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasi-p2-common = { path = "../wasi-p2-common" }
+
+[lints]
+workspace = true
