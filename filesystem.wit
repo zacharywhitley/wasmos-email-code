@@ -15,38 +15,42 @@ package browser:filesystem@0.1.0;
 /// wasip2:host/primitives filesystem ops for the wasi-p2-rs
 /// sandwich.
 
-variant fs-error {
-    /// No such file, directory, or descriptor.
-    not-found,
-    /// Caller lacks the required capability.
-    permission-denied,
-    /// Bad path shape, closed fd, wrong open-flags, ...
-    invalid-argument,
-    /// Underlying I/O failed. String is host-supplied; not part of
-    /// the stable ABI.
-    io(string),
-    /// Anything else the host cannot classify.
-    other(string),
-}
+interface types {
+    variant fs-error {
+        /// No such file, directory, or descriptor.
+        not-found,
+        /// Caller lacks the required capability.
+        permission-denied,
+        /// Bad path shape, closed fd, wrong open-mode, ...
+        invalid-argument,
+        /// Underlying I/O failed. String is host-supplied; not part of
+        /// the stable ABI.
+        io(string),
+        /// Anything else the host cannot classify.
+        other(string),
+    }
 
-variant kind {
-    regular-file,
-    directory,
-    symlink,
-    other,
-}
+    variant kind {
+        regular-file,
+        directory,
+        symlink,
+        other,
+    }
 
-record stat {
-    kind: kind,
-    size-bytes: u64,
-    mtime-ns: u64,
-}
+    record file-stat {
+        kind: kind,
+        size-bytes: u64,
+        mtime-ns: u64,
+    }
 
-flags open-flags {
-    read,
-    write,
-    create,
-    truncate,
+    /// Called `oflags` to match WASI naming and avoid the reserved
+    /// `flags` keyword suffix that a name like `open-flags` would trip.
+    flags oflags {
+        read,
+        write,
+        create,
+        truncate,
+    }
 }
 
 /// Preopened directories the host is willing to expose. Each id in
@@ -58,9 +62,10 @@ interface preopens {
 }
 
 interface files {
+    use types.{fs-error, file-stat, oflags};
     /// Open a file at `path` under preopen-id `dir` with the given
     /// flags. Returns an opaque descriptor id.
-    open: func(dir: u32, path: string, flags: open-flags) -> result<u32, fs-error>;
+    open: func(dir: u32, path: string, mode: oflags) -> result<u32, fs-error>;
     /// Read up to `max-len` bytes at the descriptor's current offset.
     /// Empty list = EOF.
     read: func(fd: u32, max-len: u32) -> result<list<u8>, fs-error>;
@@ -68,10 +73,11 @@ interface files {
     /// accepted.
     write: func(fd: u32, bytes: list<u8>) -> result<u32, fs-error>;
     close: func(fd: u32) -> result<_, fs-error>;
-    stat: func(fd: u32) -> result<stat, fs-error>;
+    stat: func(fd: u32) -> result<file-stat, fs-error>;
 }
 
 world filesystem-host {
+    export types;
     export preopens;
     export files;
 }
