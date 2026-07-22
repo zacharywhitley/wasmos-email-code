@@ -1,4 +1,10 @@
-import { HostError, ExitTrap } from "./errors.mjs";
+import {
+    HostError,
+    ExitTrap,
+    bitsToOpenFlags,
+    fsErrorToHostError,
+    ioErrorToHostError,
+} from "./errors.mjs";
 
 const utf8 = new TextEncoder();
 const utf8Dec = new TextDecoder("utf-8", { fatal: false });
@@ -26,13 +32,28 @@ function readUtf8(memBox, ptr, len) {
 }
 
 export function createPrimitives(browserImpls, memBox, descriptors) {
-    const { crypto: cr, time, console: con, process: proc, fs, preopens } = browserImpls;
+    const impls = browserImpls;
 
-    const argsBytes = proc.args.map((a) => utf8.encode(a));
-    const envEntries = Object.entries(proc.env);
-    const envNames = envEntries.map(([k]) => utf8.encode(k));
-    const envValues = envEntries.map(([, v]) => utf8.encode(String(v)));
-    const preopenNames = preopens.map((p) => utf8.encode(p));
+    const argsCount = impls.process.args.count() >>> 0;
+    const argsBytes = new Array(argsCount);
+    for (let i = 0; i < argsCount; i++) {
+        argsBytes[i] = utf8.encode(impls.process.args.get(i));
+    }
+
+    const envCount = impls.process.env.count() >>> 0;
+    const envNames = new Array(envCount);
+    const envValues = new Array(envCount);
+    for (let i = 0; i < envCount; i++) {
+        const [n, v] = impls.process.env.getAt(i);
+        envNames[i] = utf8.encode(n);
+        envValues[i] = utf8.encode(v);
+    }
+
+    const preopenCount = impls.filesystem.preopens.count() >>> 0;
+    const preopenNames = new Array(preopenCount);
+    for (let i = 0; i < preopenCount; i++) {
+        preopenNames[i] = utf8.encode(impls.filesystem.preopens.name(i));
+    }
 
     return {
         args_count: () => argsBytes.length >>> 0,
@@ -47,7 +68,7 @@ export function createPrimitives(browserImpls, memBox, descriptors) {
             return writeBytesInto(memBox, outPtr, outCap, b);
         },
 
-        env_count: () => envEntries.length >>> 0,
+        env_count: () => envNames.length >>> 0,
         env_name_len: (index) => (envNames[index >>> 0]?.length ?? 0) >>> 0,
         env_name_read: (index, outPtr, outCap) => {
             const b = envNames[index >>> 0];
@@ -62,50 +83,57 @@ export function createPrimitives(browserImpls, memBox, descriptors) {
         },
         env_lookup_len: (namePtr, nameLen) => {
             const name = readUtf8(memBox, namePtr, nameLen);
-            const v = Object.prototype.hasOwnProperty.call(proc.env, name) ? proc.env[name] : undefined;
+            const v = impls.process.env.lookup(name);
             if (v === undefined) return -1 | 0;
             return utf8.encode(String(v)).length | 0;
         },
         env_lookup_read: (namePtr, nameLen, outPtr, outCap) => {
             const name = readUtf8(memBox, namePtr, nameLen);
-            const v = Object.prototype.hasOwnProperty.call(proc.env, name) ? proc.env[name] : undefined;
+            const v = impls.process.env.lookup(name);
             if (v === undefined) return 0;
             return writeBytesInto(memBox, outPtr, outCap, utf8.encode(String(v)));
         },
 
         proc_exit: (status) => {
-            proc.exit(status >>> 0);
+            impls.process.exit.exit(status >>> 0);
             throw new ExitTrap(status);
         },
 
-        clock_monotonic_now_ns: () => time.monotonicNowNs(),
-        clock_wall_now_ns: () => time.wallNowNs(),
-        clock_monotonic_resolution_ns: () => time.monotonicResolutionNs(),
+        clock_monotonic_now_ns: () => impls.time.monotonic.now(),
+        clock_wall_now_ns: () => {
+            const dt = impls.time.wall.now();
+            return BigInt(dt.seconds) * 1_000_000_000n + BigInt(dt.nanoseconds);
+        },
+        clock_monotonic_resolution_ns: () => impls.time.monotonic.resolution(),
 
         random_get_bytes: (outPtr, outLen) => {
-            const bytes = cr.getRandomBytes(outLen >>> 0);
+            const bytes = impls.crypto.getRandomBytes(outLen >>> 0);
             memU8(memBox).set(bytes, outPtr);
         },
 
         stream_stdin_read: (outPtr, outCap) => {
-            const bytes = proc.stdinRead(outCap >>> 0);
-            if (!bytes) return HostError.IO;
+            let bytes;
+            try {
+                bytes = impls.stdio.stdin.read(outCap >>> 0);
+            } catch (e) {
+                return ioErrorToHostError(e);
+            }
             return writeBytesInto(memBox, outPtr, outCap, bytes);
         },
         stream_stdout_write: (bytesPtr, bytesLen) => {
             const bytes = readBytes(memBox, bytesPtr, bytesLen);
             try {
-                return con.writeStdout(bytes) | 0;
-            } catch {
-                return HostError.IO;
+                return impls.stdio.stdout.write(bytes) | 0;
+            } catch (e) {
+                return ioErrorToHostError(e);
             }
         },
         stream_stderr_write: (bytesPtr, bytesLen) => {
             const bytes = readBytes(memBox, bytesPtr, bytesLen);
             try {
-                return con.writeStderr(bytes) | 0;
-            } catch {
-                return HostError.IO;
+                return impls.stdio.stderr.write(bytes) | 0;
+            } catch (e) {
+                return ioErrorToHostError(e);
             }
         },
 
@@ -116,48 +144,74 @@ export function createPrimitives(browserImpls, memBox, descriptors) {
             if (!b) return 0;
             return writeBytesInto(memBox, outPtr, outCap, b);
         },
-        fs_open: (dir, pathPtr, pathLen, openFlags) => {
+        fs_open: (dir, pathPtr, pathLen, openFlagsBits) => {
             const path = readUtf8(memBox, pathPtr, pathLen);
-            const result = fs.open(dir >>> 0, path, openFlags >>> 0);
-            if (result.err !== undefined) return result.err | 0;
-            return descriptors.insert({ kind: "file", handle: result.handle, path }) | 0;
+            const flags = bitsToOpenFlags(openFlagsBits >>> 0);
+            let handle;
+            try {
+                handle = impls.filesystem.files.open(dir >>> 0, path, flags);
+            } catch (e) {
+                return fsErrorToHostError(e);
+            }
+            return descriptors.insert({ handle, path }) | 0;
         },
         fs_read: (fd, outPtr, outCap) => {
             const entry = descriptors.get(fd >>> 0);
             if (!entry) return HostError.INVALID_ARGUMENT;
-            const result = fs.read(entry.handle, outCap >>> 0);
-            if (result.err !== undefined) return result.err | 0;
-            return writeBytesInto(memBox, outPtr, outCap, result.bytes);
+            let bytes;
+            try {
+                bytes = impls.filesystem.files.read(entry.handle, outCap >>> 0);
+            } catch (e) {
+                return fsErrorToHostError(e);
+            }
+            return writeBytesInto(memBox, outPtr, outCap, bytes);
         },
         fs_write: (fd, bytesPtr, bytesLen) => {
             const entry = descriptors.get(fd >>> 0);
             if (!entry) return HostError.INVALID_ARGUMENT;
             const bytes = readBytes(memBox, bytesPtr, bytesLen);
-            const result = fs.write(entry.handle, bytes);
-            if (result.err !== undefined) return result.err | 0;
-            return result.written | 0;
+            try {
+                return impls.filesystem.files.write(entry.handle, bytes) | 0;
+            } catch (e) {
+                return fsErrorToHostError(e);
+            }
         },
         fs_close: (fd) => {
             const entry = descriptors.remove(fd >>> 0);
             if (!entry) return HostError.INVALID_ARGUMENT;
-            const result = fs.close(entry.handle);
-            if (result && result.err !== undefined) return result.err | 0;
+            try {
+                impls.filesystem.files.close(entry.handle);
+            } catch (e) {
+                return fsErrorToHostError(e);
+            }
             return 0;
         },
         fs_stat: (fd, outPtr) => {
             const entry = descriptors.get(fd >>> 0);
             if (!entry) return HostError.INVALID_ARGUMENT;
-            const result = fs.stat(entry.handle);
-            if (result.err !== undefined) return result.err | 0;
+            let stat;
+            try {
+                stat = impls.filesystem.files.stat(entry.handle);
+            } catch (e) {
+                return fsErrorToHostError(e);
+            }
+            const kindCode = STAT_KIND[stat.kind] ?? STAT_KIND.other;
             const dv = memDV(memBox);
-            dv.setUint32(outPtr, result.kind >>> 0, true);
+            dv.setUint32(outPtr, kindCode >>> 0, true);
             dv.setUint32(outPtr + 4, 0, true);
-            dv.setBigUint64(outPtr + 8, BigInt(result.sizeBytes), true);
-            dv.setBigUint64(outPtr + 16, BigInt(result.mtimeNs), true);
+            dv.setBigUint64(outPtr + 8, BigInt(stat.sizeBytes), true);
+            dv.setBigUint64(outPtr + 16, BigInt(stat.mtimeNs), true);
             return 0;
         },
     };
 }
+
+const STAT_KIND = Object.freeze({
+    "regular-file": 0,
+    directory: 1,
+    symlink: 2,
+    other: 3,
+});
 
 export const KNOWN_PRIMITIVES = [
     "args_count", "args_get_len", "args_get_read",

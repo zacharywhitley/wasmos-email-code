@@ -1,3 +1,5 @@
+import { FsError } from "./errors.mjs";
+
 export function defaultCrypto() {
     return {
         getRandomBytes(len) {
@@ -5,90 +7,121 @@ export function defaultCrypto() {
             if (len > 0) globalThis.crypto.getRandomValues(out);
             return out;
         },
+        getRandomU64() {
+            const buf = new Uint8Array(8);
+            globalThis.crypto.getRandomValues(buf);
+            return new DataView(buf.buffer).getBigUint64(0, true);
+        },
     };
 }
 
 export function defaultTime() {
     return {
-        monotonicNowNs() {
-            return BigInt(Math.round(globalThis.performance.now() * 1e6));
+        monotonic: {
+            now() {
+                return BigInt(Math.round(globalThis.performance.now() * 1e6));
+            },
+            resolution() {
+                return 1_000n;
+            },
         },
-        wallNowNs() {
-            return BigInt(Date.now()) * 1_000_000n;
-        },
-        monotonicResolutionNs() {
-            return 1_000n;
+        wall: {
+            now() {
+                const ms = Date.now();
+                return {
+                    seconds: BigInt(Math.floor(ms / 1000)),
+                    nanoseconds: (ms % 1000) * 1_000_000,
+                };
+            },
         },
     };
 }
 
 export function defaultConsole() {
-    const out = [];
-    const err = [];
-    const drain = (buf, sink) => {
-        if (buf.length === 0) return;
-        sink(buf.join(""));
-        buf.length = 0;
-    };
-    const push = (buf, bytes) => {
-        const s = new TextDecoder("utf-8").decode(bytes);
-        buf.push(s);
-        let idx = buf.length - 1;
-        while ((idx = buf[idx].indexOf("\n")) >= 0) {
-            const joined = buf.join("");
-            const nl = joined.indexOf("\n");
-            const line = joined.slice(0, nl);
-            const rest = joined.slice(nl + 1);
-            buf.length = 0;
-            if (rest.length > 0) buf.push(rest);
-            return line;
-        }
-        return null;
-    };
     return {
-        writeStdout(bytes) {
-            const line = push(out, bytes);
-            if (line !== null) globalThis.console.log(line);
-            return bytes.length;
-        },
-        writeStderr(bytes) {
-            const line = push(err, bytes);
-            if (line !== null) globalThis.console.error(line);
-            return bytes.length;
-        },
-        flush() {
-            drain(out, (s) => globalThis.console.log(s));
-            drain(err, (s) => globalThis.console.error(s));
+        write(level, message) {
+            const sink = globalThis.console[level] ?? globalThis.console.log;
+            sink.call(globalThis.console, message);
         },
     };
 }
 
 export function defaultProcess() {
     return {
-        args: [],
-        env: Object.create(null),
-        stdinRead: (_maxLen) => new Uint8Array(0),
-        exit: (_status) => {},
-        preopens: [],
+        args: {
+            count() { return 0; },
+            get(_i) { throw new Error("browser:process/args.get: out of range"); },
+        },
+        env: {
+            count() { return 0; },
+            getAt(_i) { throw new Error("browser:process/env.getAt: out of range"); },
+            lookup(_name) { return undefined; },
+        },
+        exit: {
+            exit(_status) {},
+        },
     };
 }
 
-export function defaultFs() {
+export function defaultStdio() {
+    const bufs = { out: [], err: [] };
+    const flushLines = (buf, sink) => {
+        const joined = buf.join("");
+        buf.length = 0;
+        let idx = joined.indexOf("\n");
+        if (idx < 0) {
+            if (joined.length > 0) buf.push(joined);
+            return;
+        }
+        let rest = joined;
+        while ((idx = rest.indexOf("\n")) >= 0) {
+            sink(rest.slice(0, idx));
+            rest = rest.slice(idx + 1);
+        }
+        if (rest.length > 0) buf.push(rest);
+    };
+    const decoder = new TextDecoder("utf-8");
+    const write = (bufKey, bytes, sink) => {
+        bufs[bufKey].push(decoder.decode(bytes));
+        flushLines(bufs[bufKey], sink);
+        return bytes.length;
+    };
     return {
-        open(_dir, _path, _flags) {
-            return { err: -1 };
+        stdin: {
+            read(_maxLen) { return new Uint8Array(0); },
         },
-        read(_fd, _maxLen) {
-            return { err: -3 };
+        stdout: {
+            write(bytes) { return write("out", bytes, (line) => globalThis.console.log(line)); },
         },
-        write(_fd, _bytes) {
-            return { err: -3 };
+        stderr: {
+            write(bytes) { return write("err", bytes, (line) => globalThis.console.error(line)); },
         },
-        close(_fd) {
-            return { err: -3 };
+    };
+}
+
+export function defaultFilesystem() {
+    return {
+        preopens: {
+            count() { return 0; },
+            name(_i) { throw new Error("browser:filesystem/preopens.name: out of range"); },
         },
-        stat(_fd) {
-            return { err: -3 };
+        files: {
+            open(_dir, _path, _flags) { throw new FsError("not-found"); },
+            read(_fd, _maxLen) { throw new FsError("invalid-argument"); },
+            write(_fd, _bytes) { throw new FsError("invalid-argument"); },
+            close(_fd) { throw new FsError("invalid-argument"); },
+            stat(_fd) { throw new FsError("invalid-argument"); },
         },
+    };
+}
+
+export function defaultBrowserImpls() {
+    return {
+        crypto: defaultCrypto(),
+        time: defaultTime(),
+        console: defaultConsole(),
+        process: defaultProcess(),
+        stdio: defaultStdio(),
+        filesystem: defaultFilesystem(),
     };
 }

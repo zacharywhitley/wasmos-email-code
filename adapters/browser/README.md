@@ -23,13 +23,14 @@ target host instead of the JVM.
                             v
 +--------------------------------------------------+
 |  JavaScript shim  (this package)                 |
-|  implements host-primitives against browser APIs |
-|  no native code, no polyfills                    |
+|  routes primitives to browser-wit interfaces     |
 +---------------------------+----------------------+
+                            |  browser:crypto / :time / :console
+                            |  browser:process / :stdio / :filesystem
                             v
 +--------------------------------------------------+
-|  browser globals  (crypto, performance, Date,    |
-|                    console, fetch, ...)          |
+|  browser-shaped host (real browser, Deno, Bun,   |
+|  Node, Cloudflare Workers, ...)                  |
 +--------------------------------------------------+
 ```
 
@@ -54,42 +55,65 @@ const nanos = instance.exports.wasi_clocks_monotonic_now();
 console.log(`monotonic now = ${nanos} ns`);
 ```
 
-Overriding the browser-facing implementations:
+## browserImpls shape
+
+Every field is optional; defaults are browser-global-backed and safe on
+web pages. Each nested slot corresponds exactly to a WIT interface in
+[`tegmentum/browser-wit`](https://github.com/tegmentum/browser-wit) —
+swap in your own impl to override behavior for that capability.
 
 ```js
+import { createShim, FsError, IoError } from "@tegmentum/wasi-p2-browser";
+
 const shim = createShim({
+    // browser:crypto
     crypto: {
-        getRandomBytes(n) { return myPrng(n); },
+        getRandomBytes(len) { return myPrng(len); },
+        getRandomU64() { return myPrng64(); },
     },
+    // browser:time
     time: {
-        monotonicNowNs() { return BigInt(myClock()); },
-        wallNowNs() { return BigInt(Date.now()) * 1_000_000n; },
-        monotonicResolutionNs() { return 1n; },
+        monotonic: { now() { return BigInt(myClock()); },
+                     resolution() { return 1n; } },
+        wall:      { now() { return { seconds: 1_700_000_000n, nanoseconds: 0 }; } },
     },
+    // browser:console  — text-level log routing, level enum
     console: {
-        writeStdout(bytes) { myLogger.info(bytes); return bytes.length; },
-        writeStderr(bytes) { myLogger.error(bytes); return bytes.length; },
+        write(level, message) { myLogger[level](message); },
     },
+    // browser:process
     process: {
-        args: ["myapp", "--flag"],
-        env: { PATH: "/opt/bin", HOME: "/home/user" },
-        stdinRead: (maxLen) => new Uint8Array(0),
-        exit: (status) => { /* observer only; ExitTrap is thrown either way */ },
+        args: { count: () => 2, get: (i) => ["myapp", "--flag"][i] },
+        env:  { count: () => 1,
+                getAt: (i) => ["PATH", "/opt/bin"],
+                lookup: (name) => name === "PATH" ? "/opt/bin" : undefined },
+        exit: { exit(status) { /* observer only; ExitTrap is thrown either way */ } },
     },
-    fs: {
-        open(dir, path, flags) { /* return { handle } or { err } */ },
-        read(handle, maxLen) { /* return { bytes } or { err } */ },
-        write(handle, bytes) { /* return { written } or { err } */ },
-        close(handle) { return {}; },
-        stat(handle) { /* return { kind, sizeBytes, mtimeNs } or { err } */ },
+    // browser:stdio  — byte-level; default line-buffers to console.log/error
+    stdio: {
+        stdin:  { read: (maxLen) => new Uint8Array(0) },
+        stdout: { write: (bytes) => bytes.length },
+        stderr: { write: (bytes) => bytes.length },
     },
-    preopens: ["/"],
+    // browser:filesystem
+    filesystem: {
+        preopens: { count: () => 1, name: (i) => "/" },
+        files: {
+            open(dir, path, flags) { /* return u32 or throw FsError */ },
+            read(fd, maxLen)       { /* return Uint8Array or throw FsError */ },
+            write(fd, bytes)       { /* return u32 accepted or throw FsError */ },
+            close(fd)              { /* return undefined or throw FsError */ },
+            stat(fd)               { /* return { kind, sizeBytes, mtimeNs } or throw FsError */ },
+        },
+    },
 });
 ```
 
-Every field is optional. Defaults use `globalThis.crypto`, `performance.now`,
-`Date.now`, `console`, an empty environment, EOF stdin, and a filesystem
-that always returns `NOT_FOUND`.
+Errors from `stdio` and `filesystem` impls are signalled by throwing
+`IoError(tag)` / `FsError(tag, detail?)` — the shim maps them to the
+host-primitives `host-error` variant. `open-flags` reach the impl as a
+`browser:filesystem`-shaped object `{ read, write, create, truncate }`
+(booleans), not the raw bit-mask the guest passes.
 
 ## Bare-core vs component-model mode
 
@@ -101,20 +125,9 @@ end to end.
 **Component-model mode** — the `wasi-p2-*-cm` sibling components that
 import `wasip2:host/primitives@0.1.0` in canonical-ABI form — is future
 work. Once [`tegmentum/wit-js-bindgen`](https://github.com/tegmentum/wit-js-bindgen)
-grows a lit for the `host-primitives.wit` world, the shim can pick up
-the generated JS glue and satisfy the component-model import shape too.
-The primitive functions themselves stay unchanged; only the import
-namespace changes.
-
-## Gaps between host-primitives and browser-wit today
-
-[`tegmentum/browser-wit`](https://github.com/tegmentum/browser-wit) ships
-four packages today: `browser:crypto`, `browser:time`, `browser:console`,
-`browser:fetch`. Those cover ~5 of the ~26 primitives. The rest
-(`args_*`, `env_*`, `proc_exit`, `stream_stdin_read`, `fs_*`) live in
-this adapter's private `process` / `fs` surfaces until browser-wit
-grows corresponding interfaces (candidates: `browser:process`,
-`browser:stdio`, `browser:storage`).
+emits glue for `host-primitives.wit`, the shim's per-interface impls
+can be handed to that glue's imports bag verbatim. The primitive
+functions themselves stay unchanged; only the import namespace changes.
 
 ## Import-name convention
 
@@ -139,17 +152,18 @@ The clocks smoke test is skipped (not failed) if
 
 ## The tegmentum wasm ecosystem
 
-Eight repos, one concern each:
+Nine repos, one concern each:
 
 | Repo | Concern |
 |------|---------|
 | [`tegmentum/wasmos`](https://github.com/tegmentum/wasmos) | Portable `wasmos:runtime` WIT contract + native adapters (wasmtime, wamr, js) + example guests |
 | [`tegmentum/wasm-cm`](https://github.com/tegmentum/wasm-cm) | Component Model implementation, portable, runs as wasm above a small core-engine ABI |
 | [`tegmentum/wit-js-bindgen`](https://github.com/tegmentum/wit-js-bindgen) | WIT → JavaScript/TypeScript bindings generator, aligned with wasm-cm's canonical ABI |
-| [`tegmentum/browser-wit`](https://github.com/tegmentum/browser-wit) | WIT contracts for cross-browser Web platform capabilities (fetch, crypto, time, console, …) |
+| [`tegmentum/browser-wit`](https://github.com/tegmentum/browser-wit) | WIT contracts for cross-browser Web platform capabilities (fetch, crypto, time, console, process, stdio, filesystem) |
 | [`tegmentum/wasmos-host-js`](https://github.com/tegmentum/wasmos-host-js) | Shared JS host runtime — `host:js` implementation, cap system, wasi-plumbing |
 | [`tegmentum/wasmbrowsers`](https://github.com/tegmentum/wasmbrowsers) | WasmOS on browsers — deploy target, Playwright cross-browser tests |
 | [`tegmentum/wasmworkers`](https://github.com/tegmentum/wasmworkers) | WasmOS on Cloudflare Workers — deploy target, workerd tests |
+| [`tegmentum/wasi-p2-rs`](https://github.com/tegmentum/wasi-p2-rs) | Portable Rust WASI 0.2 — wasm-cm's ADR-001 pattern applied to WASI; adapters for Endive (Java) and browser (this package) |
 | [`tegmentum/wasi-polyfill`](https://github.com/tegmentum/wasi-polyfill) | WASI 0.2 surface for JS runtimes (migrating to modular wasm components) |
 
 ## License

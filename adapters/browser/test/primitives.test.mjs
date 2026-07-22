@@ -1,6 +1,30 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createShim, HostError, ExitTrap, KNOWN_PRIMITIVES } from "../src/index.mjs";
+import {
+    createShim,
+    HostError,
+    FsError,
+    IoError,
+    ExitTrap,
+    KNOWN_PRIMITIVES,
+} from "../src/index.mjs";
+
+function argsFromArray(list) {
+    return { count: () => list.length, get: (i) => list[i] };
+}
+
+function envFromObject(obj) {
+    const entries = Object.entries(obj);
+    return {
+        count: () => entries.length,
+        getAt: (i) => entries[i],
+        lookup: (name) => (Object.prototype.hasOwnProperty.call(obj, name) ? obj[name] : undefined),
+    };
+}
+
+function preopensFromArray(list) {
+    return { count: () => list.length, name: (i) => list[i] };
+}
 
 function newHarness(userImpls = {}) {
     const shim = createShim(userImpls);
@@ -27,7 +51,9 @@ test("args_count defaults to 0", () => {
 });
 
 test("args round-trip: count + len + read", () => {
-    const { p, u8 } = newHarness({ process: { args: ["hello", "world"] } });
+    const { p, u8 } = newHarness({
+        process: { args: argsFromArray(["hello", "world"]), env: envFromObject({}), exit: { exit() {} } },
+    });
     assert.equal(p.args_count(), 2);
     assert.equal(p.args_get_len(0), 5);
     assert.equal(p.args_get_len(1), 5);
@@ -37,14 +63,22 @@ test("args round-trip: count + len + read", () => {
 });
 
 test("args_get_read truncates when outCap is smaller", () => {
-    const { p, u8 } = newHarness({ process: { args: ["abcdef"] } });
+    const { p, u8 } = newHarness({
+        process: { args: argsFromArray(["abcdef"]), env: envFromObject({}), exit: { exit() {} } },
+    });
     const n = p.args_get_read(0, 200, 3);
     assert.equal(n, 3);
     assert.equal(new TextDecoder().decode(u8.subarray(200, 203)), "abc");
 });
 
 test("env_count and env_name/value round-trip", () => {
-    const { p, u8 } = newHarness({ process: { env: { PATH: "/usr/bin", USER: "alice" } } });
+    const { p, u8 } = newHarness({
+        process: {
+            args: argsFromArray([]),
+            env: envFromObject({ PATH: "/usr/bin", USER: "alice" }),
+            exit: { exit() {} },
+        },
+    });
     assert.equal(p.env_count(), 2);
     assert.equal(p.env_name_len(0), 4);
     p.env_name_read(0, 300, 4);
@@ -54,7 +88,13 @@ test("env_count and env_name/value round-trip", () => {
 });
 
 test("env_lookup returns -1 for missing key, length for present", () => {
-    const { p, u8 } = newHarness({ process: { env: { FOO: "bar" } } });
+    const { p, u8 } = newHarness({
+        process: {
+            args: argsFromArray([]),
+            env: envFromObject({ FOO: "bar" }),
+            exit: { exit() {} },
+        },
+    });
     u8.set(new TextEncoder().encode("nope"), 400);
     assert.equal(p.env_lookup_len(400, 4), -1);
     u8.set(new TextEncoder().encode("FOO"), 410);
@@ -67,6 +107,19 @@ test("env_lookup returns -1 for missing key, length for present", () => {
 test("proc_exit throws ExitTrap carrying the status code", () => {
     const { p } = newHarness();
     assert.throws(() => p.proc_exit(42), (e) => e instanceof ExitTrap && e.status === 42);
+});
+
+test("proc_exit calls impls.process.exit.exit before throwing", () => {
+    let observed = null;
+    const { p } = newHarness({
+        process: {
+            args: argsFromArray([]),
+            env: envFromObject({}),
+            exit: { exit(s) { observed = s; } },
+        },
+    });
+    assert.throws(() => p.proc_exit(7));
+    assert.equal(observed, 7);
 });
 
 test("clock_monotonic_now_ns advances on repeated calls", () => {
@@ -83,6 +136,16 @@ test("clock_wall_now_ns returns positive nanoseconds", () => {
     const now = p.clock_wall_now_ns();
     assert.equal(typeof now, "bigint");
     assert.ok(now > 0n);
+});
+
+test("clock_wall_now_ns composes seconds + nanoseconds from wall.now()", () => {
+    const { p } = newHarness({
+        time: {
+            monotonic: { now: () => 0n, resolution: () => 1n },
+            wall: { now: () => ({ seconds: 1_700_000_000n, nanoseconds: 500_000 }) },
+        },
+    });
+    assert.equal(p.clock_wall_now_ns(), 1_700_000_000_000_500_000n);
 });
 
 test("clock_monotonic_resolution_ns returns positive u64", () => {
@@ -115,12 +178,37 @@ test("stream_stdin_read returns 0 by default (EOF)", () => {
     assert.equal(n, 0);
 });
 
+test("stream_stdin_read returns bytes from a real reader", () => {
+    const { p, u8 } = newHarness({
+        stdio: {
+            stdin: { read: (n) => new TextEncoder().encode("abcde".slice(0, n)) },
+            stdout: { write: (b) => b.length },
+            stderr: { write: (b) => b.length },
+        },
+    });
+    const n = p.stream_stdin_read(2000, 3);
+    assert.equal(n, 3);
+    assert.equal(new TextDecoder().decode(u8.subarray(2000, 2003)), "abc");
+});
+
+test("stream_stdin_read maps IoError to HostError.IO", () => {
+    const { p } = newHarness({
+        stdio: {
+            stdin: { read: () => { throw new IoError("closed"); } },
+            stdout: { write: (b) => b.length },
+            stderr: { write: (b) => b.length },
+        },
+    });
+    assert.equal(p.stream_stdin_read(2100, 8), HostError.IO);
+});
+
 test("stream_stdout_write echoes back bytes-accepted", () => {
     const written = [];
     const { p, u8 } = newHarness({
-        console: {
-            writeStdout: (bytes) => { written.push(bytes.length); return bytes.length; },
-            writeStderr: () => 0,
+        stdio: {
+            stdin: { read: () => new Uint8Array(0) },
+            stdout: { write: (bytes) => { written.push(bytes.length); return bytes.length; } },
+            stderr: { write: () => 0 },
         },
     });
     u8.set(new TextEncoder().encode("hi\n"), 900);
@@ -131,9 +219,10 @@ test("stream_stdout_write echoes back bytes-accepted", () => {
 
 test("stream_stdout_write returns IO error when impl throws", () => {
     const { p, u8 } = newHarness({
-        console: {
-            writeStdout: () => { throw new Error("io"); },
-            writeStderr: () => 0,
+        stdio: {
+            stdin: { read: () => new Uint8Array(0) },
+            stdout: { write: () => { throw new Error("io"); } },
+            stderr: { write: () => 0 },
         },
     });
     u8.set(new TextEncoder().encode("x"), 1000);
@@ -141,29 +230,70 @@ test("stream_stdout_write returns IO error when impl throws", () => {
     assert.equal(n, HostError.IO);
 });
 
+test("stream_stderr_write routes to stdio.stderr, not stdio.stdout", () => {
+    const seen = { out: 0, err: 0 };
+    const { p, u8 } = newHarness({
+        stdio: {
+            stdin: { read: () => new Uint8Array(0) },
+            stdout: { write: (b) => { seen.out += b.length; return b.length; } },
+            stderr: { write: (b) => { seen.err += b.length; return b.length; } },
+        },
+    });
+    u8.set(new TextEncoder().encode("err!"), 1050);
+    p.stream_stderr_write(1050, 4);
+    assert.equal(seen.err, 4);
+    assert.equal(seen.out, 0);
+});
+
 test("fs_preopen_count defaults to 0", () => {
     const { p } = newHarness();
     assert.equal(p.fs_preopen_count(), 0);
 });
 
-test("fs_open on default fs returns NOT_FOUND", () => {
+test("fs_open on default filesystem returns NOT_FOUND", () => {
     const { p, u8 } = newHarness();
     u8.set(new TextEncoder().encode("f.txt"), 1100);
     const rc = p.fs_open(0, 1100, 5, 0b0001);
     assert.equal(rc, HostError.NOT_FOUND);
 });
 
-test("fs open/read/close roundtrip with a fake fs", () => {
-    const files = {};
-    let nextHandle = 1;
-    const fs = {
-        open: (_dir, path, _flags) => ({ handle: nextHandle++ }),
-        read: (h, cap) => ({ bytes: new TextEncoder().encode("data") }),
-        write: () => ({ err: HostError.INVALID_ARGUMENT }),
-        close: () => ({}),
-        stat: () => ({ kind: 0, sizeBytes: 4, mtimeNs: 1234n }),
-    };
-    const { p, u8, dv } = newHarness({ fs, preopens: ["/"] });
+test("fs_open passes open-flags decoded to browser:filesystem shape", () => {
+    let seen = null;
+    const { p, u8 } = newHarness({
+        filesystem: {
+            preopens: preopensFromArray(["/"]),
+            files: {
+                open: (dir, path, flags) => { seen = { dir, path, flags }; return 42; },
+                read: () => new Uint8Array(0),
+                write: () => 0,
+                close: () => {},
+                stat: () => ({ kind: "regular-file", sizeBytes: 0n, mtimeNs: 0n }),
+            },
+        },
+    });
+    u8.set(new TextEncoder().encode("a"), 1150);
+    p.fs_open(0, 1150, 1, 0b1111);
+    assert.deepEqual(seen, {
+        dir: 0,
+        path: "a",
+        flags: { read: true, write: true, create: true, truncate: true },
+    });
+});
+
+test("fs open/read/close roundtrip with a fake browser:filesystem impl", () => {
+    let nextHandle = 100;
+    const { p, u8, dv } = newHarness({
+        filesystem: {
+            preopens: preopensFromArray(["/"]),
+            files: {
+                open: (_dir, _path, _flags) => nextHandle++,
+                read: (_h, _cap) => new TextEncoder().encode("data"),
+                write: (_h, _b) => { throw new FsError("invalid-argument"); },
+                close: (_h) => {},
+                stat: (_h) => ({ kind: "regular-file", sizeBytes: 4n, mtimeNs: 1234n }),
+            },
+        },
+    });
     u8.set(new TextEncoder().encode("f.txt"), 1200);
     const fd = p.fs_open(0, 1200, 5, 0b0001);
     assert.ok(fd >= 3);
@@ -176,6 +306,24 @@ test("fs open/read/close roundtrip with a fake fs", () => {
     assert.equal(dv.getBigUint64(1408, true), 4n);
     assert.equal(dv.getBigUint64(1416, true), 1234n);
     assert.equal(p.fs_close(fd), 0);
+});
+
+test("fs_read maps FsError variant tags to HostError codes", () => {
+    const { p, u8 } = newHarness({
+        filesystem: {
+            preopens: preopensFromArray(["/"]),
+            files: {
+                open: () => 1,
+                read: () => { throw new FsError("permission-denied"); },
+                write: () => 0,
+                close: () => {},
+                stat: () => ({ kind: "other", sizeBytes: 0n, mtimeNs: 0n }),
+            },
+        },
+    });
+    u8.set(new TextEncoder().encode("x"), 1500);
+    const fd = p.fs_open(0, 1500, 1, 0);
+    assert.equal(p.fs_read(fd, 1600, 8), HostError.PERMISSION_DENIED);
 });
 
 test("linkTo throws on unknown wasip2_host import", () => {

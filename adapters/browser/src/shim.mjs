@@ -1,12 +1,6 @@
 import { createPrimitives, KNOWN_PRIMITIVES } from "./primitives.mjs";
 import { createDescriptorTable } from "./descriptor-table.mjs";
-import {
-    defaultCrypto,
-    defaultTime,
-    defaultConsole,
-    defaultProcess,
-    defaultFs,
-} from "./default-impls.mjs";
+import { defaultBrowserImpls } from "./default-impls.mjs";
 import { ExitTrap } from "./errors.mjs";
 
 const HOST_MODULE = "wasip2_host";
@@ -22,14 +16,15 @@ class MemoryBox {
 }
 
 function mergeImpls(user) {
+    const d = defaultBrowserImpls();
     const u = user ?? {};
     return {
-        crypto: u.crypto ?? defaultCrypto(),
-        time: u.time ?? defaultTime(),
-        console: u.console ?? defaultConsole(),
-        process: { ...defaultProcess(), ...(u.process ?? {}) },
-        fs: u.fs ?? defaultFs(),
-        preopens: u.preopens ?? [],
+        crypto:     u.crypto     ?? d.crypto,
+        time:       u.time       ?? d.time,
+        console:    u.console    ?? d.console,
+        process:    u.process    ?? d.process,
+        stdio:      u.stdio      ?? d.stdio,
+        filesystem: u.filesystem ?? d.filesystem,
     };
 }
 
