@@ -1,0 +1,15 @@
+// 30-host-resource — host-defined resource imported by the component.
+// Host provides a Session class; component calls into it.
+package local:demo;
+
+interface logger {
+  resource session {
+    constructor(name: string);
+    log: func(msg: string);
+    end: func() -> u32;
+  }
+}
+
+world w {
+  import logger;
+}

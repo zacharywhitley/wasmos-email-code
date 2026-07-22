@@ -1,0 +1,17 @@
+// 14-counter-dtor — WIT surface identical to 12. Destructor is not
+// user-visible in WIT syntax, so the emitted output matches 12 byte-
+// for-byte. Kept as a separate fixture to preserve parity with the
+// wasm-cm test corpus.
+package local:demo;
+
+interface counters {
+  resource counter {
+    constructor(initial: u32);
+    increment: func();
+    value: func() -> u32;
+  }
+}
+
+world w {
+  export counters;
+}

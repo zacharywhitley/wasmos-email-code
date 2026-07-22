@@ -1,0 +1,17 @@
+// 31-borrow-vs-own — mix of borrow<T> and own<T> on the same guest-
+// exported resource type. Both lower to a single i32 handle; the wire
+// difference (ownership transfer) is not surfaced in the JS types.
+package local:demo;
+
+interface tokens {
+  resource token {
+    constructor(value: string);
+    read: func() -> string;
+  }
+  lend: func(t: borrow<token>) -> u32;
+  claim: func(t: token) -> string;
+}
+
+world w {
+  export tokens;
+}

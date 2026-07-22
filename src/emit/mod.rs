@@ -1,13 +1,14 @@
 //! Shared emission scaffolding.
 //!
 //! Walks the world's imports/exports (including interface-typed ones)
-//! to build a type closure and a per-interface function inventory.
+//! to build a type closure, per-interface function inventory, and
+//! resource inventory (methods routed off their enclosing interface).
 
 use anyhow::{anyhow, Result};
 use indexmap::{IndexMap, IndexSet};
 use wit_parser::{
-    Function, InterfaceId, Resolve, Type, TypeDef, TypeDefKind, TypeId, TypeOwner, WorldId,
-    WorldItem, WorldKey,
+    Function, FunctionKind, Handle, InterfaceId, Resolve, Type, TypeDef, TypeDefKind, TypeId,
+    TypeOwner, WorldId, WorldItem, WorldKey,
 };
 
 pub mod js;
@@ -21,6 +22,7 @@ pub struct Ctx<'a> {
     pub export_ifaces: Vec<IfaceGroup<'a>>,
     pub import_funcs: Vec<(String, &'a Function)>,
     pub export_funcs: Vec<(String, &'a Function)>,
+    pub resources: Vec<ResourceInfo<'a>>,
 }
 
 pub struct IfaceGroup<'a> {
@@ -28,6 +30,20 @@ pub struct IfaceGroup<'a> {
     pub iface_id: InterfaceId,
     pub funcs: Vec<(String, &'a Function)>,
     pub ts_name: String,
+    pub resources: Vec<TypeId>,
+}
+
+pub struct ResourceInfo<'a> {
+    pub type_id: TypeId,
+    pub wit_name: String,
+    pub ts_class: String,
+    pub slug: String,
+    pub owner_ns: Option<String>,
+    pub owner_iface: Option<InterfaceId>,
+    pub exported: bool,
+    pub constructor: Option<&'a Function>,
+    pub methods: Vec<&'a Function>,
+    pub statics: Vec<&'a Function>,
 }
 
 impl<'a> Ctx<'a> {
@@ -63,6 +79,8 @@ impl<'a> Ctx<'a> {
         let mut ordered: Vec<_> = visited.into_iter().collect();
         ordered.sort_by_key(|id| id.index());
 
+        let resources = collect_resources(resolve, &ordered, &import_ifaces, &export_ifaces);
+
         Ok(Ctx {
             resolve,
             world,
@@ -71,6 +89,7 @@ impl<'a> Ctx<'a> {
             export_ifaces,
             import_funcs,
             export_funcs,
+            resources,
         })
     }
 
@@ -90,6 +109,10 @@ impl<'a> Ctx<'a> {
                 TypeOwner::World(_) | TypeOwner::Interface(_)
             )
     }
+
+    pub fn resource_for(&self, id: TypeId) -> Option<&ResourceInfo<'a>> {
+        self.resources.iter().find(|r| r.type_id == id)
+    }
 }
 
 fn collect_side<'a>(
@@ -101,22 +124,21 @@ fn collect_side<'a>(
     for (key, item) in map {
         match item {
             WorldItem::Function(f) => {
-                funcs.push((key_name(resolve, key), f));
+                if matches!(f.kind, FunctionKind::Freestanding) {
+                    funcs.push((key_name(resolve, key), f));
+                }
             }
             WorldItem::Interface { id, .. } => {
                 let ns = resolve.name_world_key(key);
                 let iface = &resolve.interfaces[*id];
-                let funcs: Vec<_> = iface
-                    .functions
-                    .iter()
-                    .map(|(n, f)| (n.clone(), f))
-                    .collect();
+                let (fn_only, resource_ids) = partition_iface_funcs(iface);
                 let ts_name = iface_ts_name(resolve, key, *id);
                 ifaces.push(IfaceGroup {
                     ns,
                     iface_id: *id,
-                    funcs,
+                    funcs: fn_only,
                     ts_name,
+                    resources: resource_ids,
                 });
             }
             WorldItem::Type { .. } => {}
@@ -124,6 +146,25 @@ fn collect_side<'a>(
     }
     ifaces.sort_by(|a, b| a.ns.cmp(&b.ns));
     Ok((ifaces, funcs))
+}
+
+fn partition_iface_funcs(
+    iface: &wit_parser::Interface,
+) -> (Vec<(String, &Function)>, Vec<TypeId>) {
+    let free: Vec<_> = iface
+        .functions
+        .iter()
+        .filter(|(_, f)| matches!(f.kind, FunctionKind::Freestanding))
+        .map(|(n, f)| (n.clone(), f))
+        .collect();
+    let mut res_ids: Vec<TypeId> = iface
+        .types
+        .values()
+        .copied()
+        .filter(|_| true)
+        .collect();
+    res_ids.sort_by_key(|id| id.index());
+    (free, res_ids)
 }
 
 pub fn key_name(_resolve: &Resolve, k: &WorldKey) -> String {
@@ -203,10 +244,16 @@ fn walk_typedef(resolve: &Resolve, id: TypeId, out: &mut IndexSet<TypeId>) {
         }
         TypeDefKind::List(ty) => walk_type(resolve, ty, out),
         TypeDefKind::Type(ty) => walk_type(resolve, ty, out),
-        TypeDefKind::Enum(_) | TypeDefKind::Flags(_) => {}
+        TypeDefKind::Handle(h) => {
+            let inner = match h {
+                Handle::Own(id) | Handle::Borrow(id) => *id,
+            };
+            walk_typedef(resolve, inner, out);
+        }
         TypeDefKind::Resource
-        | TypeDefKind::Handle(_)
-        | TypeDefKind::Future(_)
+        | TypeDefKind::Enum(_)
+        | TypeDefKind::Flags(_) => {}
+        TypeDefKind::Future(_)
         | TypeDefKind::Stream(_)
         | TypeDefKind::Map(_, _)
         | TypeDefKind::FixedLengthList(_, _)
@@ -218,9 +265,6 @@ fn reject_unsupported(resolve: &Resolve, id: TypeId) -> Result<()> {
     let td = &resolve.types[id];
     let label = td.name.clone().unwrap_or_else(|| format!("anon-{}", id.index()));
     match &td.kind {
-        TypeDefKind::Resource | TypeDefKind::Handle(_) => Err(anyhow!(
-            "resource types (`{label}`) are not yet supported — planned for the next iteration"
-        )),
         TypeDefKind::Future(_) | TypeDefKind::Stream(_) => Err(anyhow!(
             "async types (future/stream on `{label}`) are not yet supported"
         )),
@@ -229,4 +273,81 @@ fn reject_unsupported(resolve: &Resolve, id: TypeId) -> Result<()> {
         )),
         _ => Ok(()),
     }
+}
+
+fn collect_resources<'a>(
+    resolve: &'a Resolve,
+    closure: &[TypeId],
+    imports: &[IfaceGroup<'a>],
+    exports: &[IfaceGroup<'a>],
+) -> Vec<ResourceInfo<'a>> {
+    use heck::ToUpperCamelCase;
+    let mut out: Vec<ResourceInfo<'a>> = Vec::new();
+    for id in closure {
+        let td = &resolve.types[*id];
+        if !matches!(td.kind, TypeDefKind::Resource) {
+            continue;
+        }
+        let wit_name = match &td.name {
+            Some(n) => n.clone(),
+            None => continue,
+        };
+        let owner_iface_id = match td.owner {
+            TypeOwner::Interface(i) => Some(i),
+            _ => None,
+        };
+        let (owner_ns, exported) = match owner_iface_id {
+            Some(iid) => {
+                if let Some(g) = exports.iter().find(|g| g.iface_id == iid) {
+                    (Some(g.ns.clone()), true)
+                } else if let Some(g) = imports.iter().find(|g| g.iface_id == iid) {
+                    (Some(g.ns.clone()), false)
+                } else {
+                    let iface = &resolve.interfaces[iid];
+                    let ns = iface
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| format!("iface{}", iid.index()));
+                    (Some(ns), true)
+                }
+            }
+            None => (None, true),
+        };
+        let mut constructor = None;
+        let mut methods = Vec::new();
+        let mut statics = Vec::new();
+        if let Some(iid) = owner_iface_id {
+            let iface = &resolve.interfaces[iid];
+            let mut fns: Vec<_> = iface.functions.values().collect();
+            fns.sort_by(|a, b| a.name.cmp(&b.name));
+            for f in fns {
+                match f.kind {
+                    FunctionKind::Constructor(rid) if rid == *id => constructor = Some(f),
+                    FunctionKind::Method(rid) if rid == *id => methods.push(f),
+                    FunctionKind::Static(rid) if rid == *id => statics.push(f),
+                    _ => {}
+                }
+            }
+        }
+        out.push(ResourceInfo {
+            type_id: *id,
+            ts_class: wit_name.to_upper_camel_case(),
+            slug: sanitize_slug_local(&wit_name),
+            wit_name,
+            owner_ns,
+            owner_iface: owner_iface_id,
+            exported,
+            constructor,
+            methods,
+            statics,
+        });
+    }
+    out.sort_by(|a, b| a.wit_name.cmp(&b.wit_name));
+    out
+}
+
+fn sanitize_slug_local(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+        .collect()
 }

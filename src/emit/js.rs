@@ -3,11 +3,11 @@ use std::fmt::Write;
 
 use anyhow::Result;
 use wit_parser::{
-    Enum, Field, Flags, FlagsRepr, Function, Record, Resolve, Result_, Tuple, Type, TypeDefKind,
-    TypeId, Variant, WorldId,
+    Enum, Field, Flags, FlagsRepr, Function, Handle, Record, Resolve, Result_, Tuple, Type,
+    TypeDefKind, TypeId, Variant, WorldId,
 };
 
-use super::Ctx;
+use super::{Ctx, ResourceInfo};
 use crate::marshal::JS_RUNTIME;
 use crate::names::{safe_ident, safe_type};
 
@@ -27,6 +27,7 @@ pub fn emit(resolve: &Resolve, world: WorldId) -> Result<String> {
 fn emit_type_helpers(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     let mut emitted: HashSet<String> = HashSet::new();
     emit_prim_string_helpers(out)?;
+    emit_handle_layout_const(out)?;
     for id in &ctx.type_closure {
         let td = ctx.typedef(*id);
         let name = type_slug(ctx, *id);
@@ -45,10 +46,18 @@ fn emit_type_helpers(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             TypeDefKind::Option(inner) => emit_option_helpers(ctx, &name, inner, out)?,
             TypeDefKind::Result(r) => emit_result_helpers(ctx, &name, r, out)?,
             TypeDefKind::List(inner) => emit_list_helpers(ctx, &name, inner, out)?,
+            TypeDefKind::Resource | TypeDefKind::Handle(_) => {}
             TypeDefKind::Type(_) => {}
             _ => {}
         }
     }
+    Ok(())
+}
+
+fn emit_handle_layout_const(out: &mut String) -> Result<()> {
+    writeln!(out, "const _size_handle = 4;")?;
+    writeln!(out, "const _align_handle = 4;")?;
+    writeln!(out)?;
     Ok(())
 }
 
@@ -392,7 +401,14 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     writeln!(out, "export async function instantiate(module, imports = {{}}) {{")?;
     writeln!(out, "    module = _resolveModule(module);")?;
     writeln!(out, "    if (module && typeof module.then === \"function\") module = await module;")?;
-    writeln!(out, "    let _memory, _realloc;")?;
+    writeln!(out, "    let _memory, _realloc, _instance;")?;
+
+    for r in &ctx.resources {
+        if !r.exported {
+            writeln!(out, "    const _ht_{} = _makeHandleTable();", r.slug)?;
+        }
+    }
+
     writeln!(out, "    const _wasmImports = {{}};")?;
 
     writeln!(out, "    _wasmImports[\"$root\"] = {{}};")?;
@@ -417,14 +433,32 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             emit_import_body(ctx, &ctx_name, &src_lookup, f, "        ", out)?;
             writeln!(out, "    }};")?;
         }
+        for rid in &g.resources {
+            if let Some(r) = ctx.resource_for(*rid) {
+                if !r.exported {
+                    emit_imported_resource_binds(ctx, r, out)?;
+                }
+            }
+        }
     }
 
-    writeln!(out, "    const _instance = await WebAssembly.instantiate(module, _wasmImports);")?;
+    writeln!(out, "    const _instance_ = await WebAssembly.instantiate(module, _wasmImports);")?;
+    writeln!(out, "    _instance = _instance_;")?;
     writeln!(out, "    _memory = _instance.exports.memory;")?;
     writeln!(
         out,
         "    _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;"
     )?;
+
+    let has_exported = ctx.resources.iter().any(|r| r.exported);
+    if has_exported {
+        writeln!(out, "    const _wrapToken = Symbol(\"wrap\");")?;
+    }
+    for r in &ctx.resources {
+        if r.exported {
+            emit_exported_resource_class(ctx, r, out)?;
+        }
+    }
 
     writeln!(out, "    const _exports = {{}};")?;
     for (name, f) in &ctx.export_funcs {
@@ -434,6 +468,19 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     }
     for g in &ctx.export_ifaces {
         writeln!(out, "    _exports[{}] = {{}};", js_string(&g.ns))?;
+        for rid in &g.resources {
+            if let Some(r) = ctx.resource_for(*rid) {
+                if r.exported {
+                    writeln!(
+                        out,
+                        "    _exports[{}][{}] = {};",
+                        js_string(&g.ns),
+                        js_string(&r.ts_class),
+                        r.ts_class
+                    )?;
+                }
+            }
+        }
         for (fname, f) in &g.funcs {
             let core_name = format!("{}#{}", g.ns, fname);
             writeln!(
@@ -446,9 +493,321 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             writeln!(out, "    }};")?;
         }
     }
+    for r in &ctx.resources {
+        if r.exported && r.owner_iface.is_none() {
+            writeln!(
+                out,
+                "    _exports[{}] = {};",
+                js_string(&r.ts_class),
+                r.ts_class
+            )?;
+        }
+    }
     writeln!(out, "    return _exports;")?;
     writeln!(out, "}}")?;
     Ok(())
+}
+
+fn emit_exported_resource_class(
+    ctx: &Ctx<'_>,
+    r: &ResourceInfo<'_>,
+    out: &mut String,
+) -> Result<()> {
+    let class = &r.ts_class;
+    let ns = r
+        .owner_ns
+        .clone()
+        .unwrap_or_default();
+    let core_prefix = if ns.is_empty() { String::new() } else { format!("{ns}#") };
+    writeln!(out, "    class {class} {{")?;
+    writeln!(out, "        constructor(...args) {{")?;
+    writeln!(out, "            if (args.length === 1 && args[0] && args[0].__wrap === _wrapToken) {{")?;
+    writeln!(out, "                this._handle = args[0].handle;")?;
+    writeln!(out, "                return;")?;
+    writeln!(out, "            }}")?;
+    if let Some(c) = r.constructor {
+        let core = format!("{core_prefix}[constructor]{}", r.wit_name);
+        let mut prelude = String::new();
+        let mut arg_exprs: Vec<String> = Vec::new();
+        let mut fresh = 0usize;
+        for (i, p) in c.params.iter().enumerate() {
+            let js = format!("args[{i}]");
+            emit_flat_lower(
+                ctx,
+                &p.ty,
+                &js,
+                "            ",
+                &mut prelude,
+                &mut arg_exprs,
+                &mut fresh,
+            )?;
+        }
+        out.push_str(&prelude);
+        writeln!(
+            out,
+            "            this._handle = _instance.exports[{}]({});",
+            js_string(&core),
+            arg_exprs.join(", ")
+        )?;
+    } else {
+        writeln!(
+            out,
+            "            throw new Error(\"{}: no WIT constructor\");",
+            class
+        )?;
+    }
+    writeln!(out, "        }}")?;
+    let wrap_token = "_wrapToken";
+    writeln!(out, "        static _wrap(handle) {{")?;
+    writeln!(out, "            return new {class}({{ __wrap: {wrap_token}, handle }});")?;
+    writeln!(out, "        }}")?;
+    for m in &r.methods {
+        let short = short_name(&m.name);
+        let core = format!("{core_prefix}[method]{}.{}", r.wit_name, short);
+        emit_resource_method(ctx, class, &core, m, false, out)?;
+    }
+    for s in &r.statics {
+        let short = short_name(&s.name);
+        let core = format!("{core_prefix}[static]{}.{}", r.wit_name, short);
+        emit_resource_method(ctx, class, &core, s, true, out)?;
+    }
+    let drop_core = format!("{core_prefix}[resource-drop]{}", r.wit_name);
+    writeln!(out, "        drop() {{")?;
+    writeln!(out, "            if (this._handle === 0) return;")?;
+    writeln!(
+        out,
+        "            const h = this._handle; this._handle = 0;"
+    )?;
+    writeln!(
+        out,
+        "            _instance.exports[{}](h);",
+        js_string(&drop_core)
+    )?;
+    writeln!(out, "        }}")?;
+    writeln!(out, "        [Symbol.dispose]() {{ this.drop(); }}")?;
+    writeln!(out, "    }}")?;
+    Ok(())
+}
+
+fn emit_resource_method(
+    ctx: &Ctx<'_>,
+    _class: &str,
+    core_name: &str,
+    f: &Function,
+    is_static: bool,
+    out: &mut String,
+) -> Result<()> {
+    let short = short_name(&f.name);
+    let ident = safe_ident(&short);
+    let keyword = if is_static { "static " } else { "" };
+    writeln!(out, "        {keyword}{ident}(...args) {{")?;
+    let flat_result = f.result.as_ref().map(|t| flat_slots(ctx, t)).unwrap_or(0);
+    let indirect_result = flat_result > 1;
+    let mut prelude = String::new();
+    let mut arg_exprs: Vec<String> = Vec::new();
+    let mut fresh = 0usize;
+    let indent = "            ";
+    let params_skip = if is_static { 0 } else { 1 };
+    if !is_static {
+        arg_exprs.push("this._handle".into());
+    }
+    for (i, p) in f.params.iter().skip(params_skip).enumerate() {
+        let js = format!("args[{i}]");
+        emit_flat_lower(
+            ctx,
+            &p.ty,
+            &js,
+            indent,
+            &mut prelude,
+            &mut arg_exprs,
+            &mut fresh,
+        )?;
+    }
+    let ret_ty_name = if indirect_result {
+        let ret_ty = f.result.as_ref().unwrap();
+        let name = type_slug_ty(ctx, ret_ty);
+        writeln!(
+            prelude,
+            "{indent}const _retPtr = _realloc(0, 0, _align_{name}, _size_{name});"
+        )?;
+        arg_exprs.push("_retPtr".into());
+        Some(name)
+    } else {
+        None
+    };
+    out.push_str(&prelude);
+    let call = format!(
+        "_instance.exports[{}]({})",
+        js_string(core_name),
+        arg_exprs.join(", ")
+    );
+    match (&f.result, indirect_result) {
+        (None, _) => writeln!(out, "{indent}{call};")?,
+        (Some(_), true) => {
+            let name = ret_ty_name.unwrap();
+            writeln!(out, "{indent}{call};")?;
+            writeln!(out, "{indent}return _lift_{name}(_memory, _retPtr);")?;
+        }
+        (Some(ty), false) => {
+            let lifted = lift_flat_scalar_with_ctx(ctx, ty, &call);
+            writeln!(out, "{indent}return {lifted};")?;
+        }
+    }
+    writeln!(out, "        }}")?;
+    Ok(())
+}
+
+fn emit_imported_resource_binds(
+    ctx: &Ctx<'_>,
+    r: &ResourceInfo<'_>,
+    out: &mut String,
+) -> Result<()> {
+    let ns = r.owner_ns.clone().unwrap_or_default();
+    let ns_key = js_string(&ns);
+    let class_lookup = format!(
+        "(imports[{ns_key}] ?? {{}}).{}",
+        r.ts_class
+    );
+    let indent = "        ";
+    if let Some(c) = r.constructor {
+        let core = format!("[constructor]{}", r.wit_name);
+        writeln!(
+            out,
+            "    _wasmImports[{ns_key}][{}] = (...args) => {{",
+            js_string(&core)
+        )?;
+        let mut lifted = Vec::new();
+        let mut cursor = 0usize;
+        for p in &c.params {
+            let (expr, n) = lift_flat_expr(ctx, &p.ty, "args", cursor);
+            lifted.push(expr);
+            cursor += n;
+        }
+        writeln!(
+            out,
+            "{indent}const _cls = {class_lookup};"
+        )?;
+        writeln!(
+            out,
+            "{indent}if (!_cls) throw new Error(\"missing imported class: {ns}.{}\");",
+            r.ts_class
+        )?;
+        writeln!(
+            out,
+            "{indent}const _inst = new _cls({});",
+            lifted.join(", ")
+        )?;
+        writeln!(out, "{indent}return _ht_{}.insert(_inst);", r.slug)?;
+        writeln!(out, "    }};")?;
+    }
+    for m in &r.methods {
+        let short = short_name(&m.name);
+        let core = format!("[method]{}.{}", r.wit_name, short);
+        writeln!(
+            out,
+            "    _wasmImports[{ns_key}][{}] = (...args) => {{",
+            js_string(&core)
+        )?;
+        writeln!(
+            out,
+            "{indent}const _self = _ht_{}.get(args[0]);",
+            r.slug
+        )?;
+        let mut lifted = Vec::new();
+        let mut cursor = 1usize;
+        for p in m.params.iter().skip(1) {
+            let (expr, n) = lift_flat_expr(ctx, &p.ty, "args", cursor);
+            lifted.push(expr);
+            cursor += n;
+        }
+        let call = format!("_self.{}({})", safe_ident(&short), lifted.join(", "));
+        emit_import_result(ctx, &call, &m.result, cursor, indent, out)?;
+        writeln!(out, "    }};")?;
+    }
+    for s in &r.statics {
+        let short = short_name(&s.name);
+        let core = format!("[static]{}.{}", r.wit_name, short);
+        writeln!(
+            out,
+            "    _wasmImports[{ns_key}][{}] = (...args) => {{",
+            js_string(&core)
+        )?;
+        let mut lifted = Vec::new();
+        let mut cursor = 0usize;
+        for p in &s.params {
+            let (expr, n) = lift_flat_expr(ctx, &p.ty, "args", cursor);
+            lifted.push(expr);
+            cursor += n;
+        }
+        writeln!(
+            out,
+            "{indent}const _cls = {class_lookup};"
+        )?;
+        writeln!(
+            out,
+            "{indent}if (!_cls) throw new Error(\"missing imported class: {ns}.{}\");",
+            r.ts_class
+        )?;
+        let call = format!("_cls.{}({})", safe_ident(&short), lifted.join(", "));
+        emit_import_result(ctx, &call, &s.result, cursor, indent, out)?;
+        writeln!(out, "    }};")?;
+    }
+    let drop_core = format!("[resource-drop]{}", r.wit_name);
+    writeln!(
+        out,
+        "    _wasmImports[{ns_key}][{}] = (handle) => {{",
+        js_string(&drop_core)
+    )?;
+    writeln!(out, "{indent}const _inst = _ht_{}.remove(handle);", r.slug)?;
+    writeln!(out, "{indent}_dropHandle(_inst);")?;
+    writeln!(out, "    }};")?;
+    Ok(())
+}
+
+fn emit_import_result(
+    ctx: &Ctx<'_>,
+    call: &str,
+    result: &Option<Type>,
+    cursor: usize,
+    indent: &str,
+    out: &mut String,
+) -> Result<()> {
+    let flat_result = result.as_ref().map(|t| flat_slots(ctx, t)).unwrap_or(0);
+    let indirect = flat_result > 1;
+    if indirect {
+        let ret_ty = result.as_ref().unwrap();
+        let name = type_slug_ty(ctx, ret_ty);
+        writeln!(out, "{indent}const _r = {call};")?;
+        writeln!(
+            out,
+            "{indent}_lower_{name}(_memory, _realloc, args[{cursor}], _r);"
+        )?;
+    } else {
+        match result {
+            None => writeln!(out, "{indent}{call};")?,
+            Some(ty) => {
+                let lowered = lower_flat_scalar_return(ctx, ty, call);
+                writeln!(out, "{indent}return {lowered};")?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn lower_flat_scalar_return(ctx: &Ctx<'_>, ty: &Type, expr: &str) -> String {
+    if is_handle_type(ctx, ty) {
+        return handle_lower_expr(ctx, ty, expr);
+    }
+    match ty {
+        Type::Bool => format!("({expr}) ? 1 : 0"),
+        Type::S8 | Type::S16 | Type::S32 | Type::U8 | Type::U16 | Type::U32 => {
+            format!("({expr}) | 0")
+        }
+        Type::S64 | Type::U64 => format!("BigInt({expr})"),
+        Type::F32 | Type::F64 => format!("+({expr})"),
+        Type::Char => format!("({expr}).codePointAt(0)"),
+        _ => expr.into(),
+    }
 }
 
 fn emit_export_body(
@@ -520,7 +879,7 @@ fn emit_export_body(
             writeln!(out, "{indent}return _lift_{name}(_memory, _retPtr);")?;
         }
         (Some(ty), false) => {
-            let lifted = lift_flat_scalar(ty, &format!("{call}"));
+            let lifted = lift_flat_scalar_with_ctx(ctx, ty, &format!("{call}"));
             writeln!(out, "{indent}return {lifted};")?;
         }
     }
@@ -567,7 +926,10 @@ fn emit_import_body(
     } else {
         match &f.result {
             None => writeln!(out, "{indent}{call};")?,
-            Some(_) => writeln!(out, "{indent}return {call};")?,
+            Some(ty) => {
+                let lowered = lower_flat_scalar_return(ctx, ty, &call);
+                writeln!(out, "{indent}return {lowered};")?;
+            }
         }
     }
     Ok(())
@@ -596,6 +958,10 @@ fn emit_flat_lower(
     arg_exprs: &mut Vec<String>,
     fresh: &mut usize,
 ) -> Result<()> {
+    if is_handle_type(ctx, ty) {
+        arg_exprs.push(handle_lower_expr(ctx, ty, js_val));
+        return Ok(());
+    }
     match ty {
         Type::Bool => arg_exprs.push(format!("({js_val}) ? 1 : 0")),
         Type::S8 | Type::S16 | Type::S32 | Type::U8 | Type::U16 | Type::U32 => {
@@ -664,6 +1030,9 @@ fn fresh_var(prefix: &str, ctr: &mut usize) -> String {
 }
 
 fn lift_flat_expr(ctx: &Ctx<'_>, ty: &Type, arr: &str, cursor: usize) -> (String, usize) {
+    if is_handle_type(ctx, ty) {
+        return (handle_lift_expr(ctx, ty, &format!("{arr}[{cursor}]")), 1);
+    }
     match ty {
         Type::Bool => (format!("{arr}[{cursor}] !== 0"), 1),
         Type::S8 => (format!("(({arr}[{cursor}] << 24) >> 24)"), 1),
@@ -734,7 +1103,10 @@ fn lift_flat_expr(ctx: &Ctx<'_>, ty: &Type, arr: &str, cursor: usize) -> (String
     }
 }
 
-fn lift_flat_scalar(ty: &Type, expr: &str) -> String {
+fn lift_flat_scalar_with_ctx(ctx: &Ctx<'_>, ty: &Type, expr: &str) -> String {
+    if is_handle_type(ctx, ty) {
+        return handle_lift_expr(ctx, ty, expr);
+    }
     match ty {
         Type::Bool => format!("(({expr}) !== 0)"),
         Type::S8 => format!("((({expr}) << 24) >> 24)"),
@@ -751,6 +1123,9 @@ fn lift_flat_scalar(ty: &Type, expr: &str) -> String {
 }
 
 fn lift_expr(ctx: &Ctx<'_>, ty: &Type, m: &str, p: &str) -> String {
+    if is_handle_type(ctx, ty) {
+        return handle_lift_expr(ctx, ty, &format!("_readU32({m}, {p})"));
+    }
     match ty {
         Type::Bool => format!("(_readU8({m}, {p}) !== 0)"),
         Type::S8 => format!("_readS8({m}, {p})"),
@@ -780,6 +1155,9 @@ fn lift_expr(ctx: &Ctx<'_>, ty: &Type, m: &str, p: &str) -> String {
 }
 
 fn lower_stmt(ctx: &Ctx<'_>, ty: &Type, m: &str, r: &str, p: &str, v: &str) -> String {
+    if is_handle_type(ctx, ty) {
+        return format!("_writeU32({m}, {p}, {})", handle_lower_expr(ctx, ty, v));
+    }
     match ty {
         Type::Bool => format!("_writeU8({m}, {p}, ({v}) ? 1 : 0)"),
         Type::S8 => format!("_writeS8({m}, {p}, {v})"),
@@ -808,6 +1186,66 @@ fn lower_stmt(ctx: &Ctx<'_>, ty: &Type, m: &str, r: &str, p: &str, v: &str) -> S
     }
 }
 
+fn is_handle_type(ctx: &Ctx<'_>, ty: &Type) -> bool {
+    if let Type::Id(id) = ty {
+        let td = ctx.typedef(*id);
+        match &td.kind {
+            TypeDefKind::Handle(_) | TypeDefKind::Resource => true,
+            TypeDefKind::Type(inner) => is_handle_type(ctx, inner),
+            _ => false,
+        }
+    } else {
+        false
+    }
+}
+
+fn handle_resource_id(ctx: &Ctx<'_>, ty: &Type) -> Option<TypeId> {
+    if let Type::Id(id) = ty {
+        let td = ctx.typedef(*id);
+        match &td.kind {
+            TypeDefKind::Handle(h) => Some(match h {
+                Handle::Own(id) | Handle::Borrow(id) => *id,
+            }),
+            TypeDefKind::Resource => Some(*id),
+            TypeDefKind::Type(inner) => handle_resource_id(ctx, inner),
+            _ => None,
+        }
+    } else {
+        None
+    }
+}
+
+fn handle_lift_expr(ctx: &Ctx<'_>, ty: &Type, handle_expr: &str) -> String {
+    let rid = match handle_resource_id(ctx, ty) {
+        Some(id) => id,
+        None => return handle_expr.to_string(),
+    };
+    match ctx.resource_for(rid) {
+        Some(r) if r.exported => format!("{}._wrap({handle_expr})", r.ts_class),
+        Some(r) => format!("_ht_{}.get({handle_expr})", r.slug),
+        None => handle_expr.to_string(),
+    }
+}
+
+fn handle_lower_expr(ctx: &Ctx<'_>, ty: &Type, js_val: &str) -> String {
+    let rid = match handle_resource_id(ctx, ty) {
+        Some(id) => id,
+        None => return format!("({js_val}) | 0"),
+    };
+    match ctx.resource_for(rid) {
+        Some(r) if r.exported => format!("({js_val})._handle"),
+        Some(r) => format!("_ht_{}.insert({js_val})", r.slug),
+        None => format!("({js_val}) | 0"),
+    }
+}
+
+fn short_name(full: &str) -> String {
+    match full.rfind('.') {
+        Some(i) => full[i + 1..].to_string(),
+        None => full.to_string(),
+    }
+}
+
 fn contains_variant(ctx: &Ctx<'_>, ty: &Type) -> bool {
     if let Type::Id(id) = ty {
         let td = ctx.typedef(*id);
@@ -825,6 +1263,9 @@ fn contains_variant(ctx: &Ctx<'_>, ty: &Type) -> bool {
 }
 
 fn flat_slots(ctx: &Ctx<'_>, ty: &Type) -> usize {
+    if is_handle_type(ctx, ty) {
+        return 1;
+    }
     match ty {
         Type::Bool
         | Type::S8
@@ -874,6 +1315,9 @@ fn flat_slots(ctx: &Ctx<'_>, ty: &Type) -> usize {
 }
 
 pub fn size_of(ctx: &Ctx<'_>, ty: &Type) -> usize {
+    if is_handle_type(ctx, ty) {
+        return 4;
+    }
     match ty {
         Type::Bool | Type::S8 | Type::U8 => 1,
         Type::S16 | Type::U16 => 2,
@@ -911,6 +1355,9 @@ pub fn size_of(ctx: &Ctx<'_>, ty: &Type) -> usize {
 }
 
 pub fn align_of(ctx: &Ctx<'_>, ty: &Type) -> usize {
+    if is_handle_type(ctx, ty) {
+        return 4;
+    }
     match ty {
         Type::Bool | Type::S8 | Type::U8 => 1,
         Type::S16 | Type::U16 => 2,

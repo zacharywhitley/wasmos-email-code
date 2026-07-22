@@ -2,9 +2,9 @@ use std::collections::HashSet;
 use std::fmt::Write;
 
 use anyhow::Result;
-use wit_parser::{Resolve, Type, TypeDefKind, TypeId, WorldId};
+use wit_parser::{Handle, Resolve, Type, TypeDefKind, TypeId, WorldId};
 
-use super::{Ctx, IfaceGroup};
+use super::{Ctx, IfaceGroup, ResourceInfo};
 use crate::names::{safe_ident, safe_type};
 
 pub fn emit(resolve: &Resolve, world: WorldId) -> Result<String> {
@@ -15,6 +15,7 @@ pub fn emit(resolve: &Resolve, world: WorldId) -> Result<String> {
     writeln!(out)?;
 
     emit_type_defs(&ctx, &mut out)?;
+    emit_resource_classes(&ctx, &mut out)?;
     emit_iface_types(&ctx, &mut out)?;
     emit_imports_iface(&ctx, &mut out)?;
     emit_exports_iface(&ctx, &mut out)?;
@@ -114,6 +115,7 @@ fn emit_type_defs(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
                 writeln!(out, "export type {ts_name} = {};", alias)?;
                 writeln!(out)?;
             }
+            TypeDefKind::Resource => {}
             _ => {
                 writeln!(out, "export type {ts_name} = unknown;")?;
                 writeln!(out)?;
@@ -121,6 +123,97 @@ fn emit_type_defs(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn emit_resource_classes(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
+    for r in &ctx.resources {
+        if r.exported {
+            emit_exported_class(ctx, r, out)?;
+        } else {
+            emit_imported_class(ctx, r, out)?;
+        }
+    }
+    Ok(())
+}
+
+fn emit_exported_class(ctx: &Ctx<'_>, r: &ResourceInfo<'_>, out: &mut String) -> Result<()> {
+    writeln!(out, "export class {} {{", r.ts_class)?;
+    if let Some(c) = r.constructor {
+        writeln!(out, "    constructor{};", ts_params(ctx, c, false))?;
+    }
+    for m in &r.methods {
+        let short = short_name(&m.name);
+        let params = ts_params(ctx, m, true);
+        let ret = ts_ret(ctx, m);
+        writeln!(out, "    {}{}: {};", safe_ident(&short), params, ret)?;
+    }
+    for s in &r.statics {
+        let short = short_name(&s.name);
+        let params = ts_params(ctx, s, false);
+        let ret = ts_ret(ctx, s);
+        writeln!(out, "    static {}{}: {};", safe_ident(&short), params, ret)?;
+    }
+    writeln!(out, "    drop(): void;")?;
+    writeln!(out, "    [Symbol.dispose](): void;")?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn emit_imported_class(ctx: &Ctx<'_>, r: &ResourceInfo<'_>, out: &mut String) -> Result<()> {
+    let inst = format!("{}Instance", r.ts_class);
+    let ctor = format!("{}Constructor", r.ts_class);
+    writeln!(out, "export interface {inst} {{")?;
+    for m in &r.methods {
+        let short = short_name(&m.name);
+        let params = ts_params(ctx, m, true);
+        let ret = ts_ret(ctx, m);
+        writeln!(out, "    {}{}: {};", safe_ident(&short), params, ret)?;
+    }
+    writeln!(out, "    [Symbol.dispose]?(): void;")?;
+    writeln!(out, "    drop?(): void;")?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    writeln!(out, "export interface {ctor} {{")?;
+    if let Some(c) = r.constructor {
+        writeln!(out, "    new {}: {inst};", ts_params(ctx, c, false))?;
+    } else {
+        writeln!(out, "    new (): {inst};")?;
+    }
+    for s in &r.statics {
+        let short = short_name(&s.name);
+        let params = ts_params(ctx, s, false);
+        let ret = ts_ret(ctx, s);
+        writeln!(out, "    {}{}: {};", safe_ident(&short), params, ret)?;
+    }
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn short_name(full: &str) -> String {
+    match full.rfind('.') {
+        Some(i) => full[i + 1..].to_string(),
+        None => full.to_string(),
+    }
+}
+
+fn ts_params(ctx: &Ctx<'_>, f: &wit_parser::Function, skip_self: bool) -> String {
+    let skip = if skip_self { 1 } else { 0 };
+    let params: Vec<_> = f
+        .params
+        .iter()
+        .skip(skip)
+        .map(|p| format!("{}: {}", safe_ident(&p.name), ts_type(ctx, &p.ty)))
+        .collect();
+    format!("({})", params.join(", "))
+}
+
+fn ts_ret(ctx: &Ctx<'_>, f: &wit_parser::Function) -> String {
+    match &f.result {
+        Some(ty) => ts_type(ctx, ty),
+        None => "void".to_string(),
+    }
 }
 
 fn emit_iface_types(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
@@ -136,6 +229,16 @@ fn emit_iface_types(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
 
 fn emit_one_iface_type(ctx: &Ctx<'_>, g: &IfaceGroup<'_>, out: &mut String) -> Result<()> {
     writeln!(out, "export interface {} {{", g.ts_name)?;
+    for rid in &g.resources {
+        if let Some(r) = ctx.resource_for(*rid) {
+            let ty = if r.exported {
+                format!("typeof {}", r.ts_class)
+            } else {
+                format!("{}Constructor", r.ts_class)
+            };
+            writeln!(out, "    {}: {};", r.ts_class, ty)?;
+        }
+    }
     for (name, f) in &g.funcs {
         writeln!(out, "    {}: {};", safe_ident(name), ts_func(ctx, f))?;
     }
@@ -169,6 +272,9 @@ fn emit_exports_iface(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     }
     for (name, f) in &ctx.export_funcs {
         writeln!(out, "    {}: {};", safe_ident(name), ts_func(ctx, f))?;
+    }
+    for r in ctx.resources.iter().filter(|r| r.exported && r.owner_iface.is_none()) {
+        writeln!(out, "    {}: typeof {};", r.ts_class, r.ts_class)?;
     }
     writeln!(out, "}}")?;
     writeln!(out)?;
@@ -211,6 +317,15 @@ pub fn ts_type(ctx: &Ctx<'_>, ty: &Type) -> String {
 
 fn ts_type_id(ctx: &Ctx<'_>, id: TypeId) -> String {
     let td = ctx.typedef(id);
+    if let TypeDefKind::Handle(h) = &td.kind {
+        let rid = match h {
+            Handle::Own(id) | Handle::Borrow(id) => *id,
+        };
+        return handle_ts_type(ctx, rid);
+    }
+    if let TypeDefKind::Resource = &td.kind {
+        return handle_ts_type(ctx, id);
+    }
     if let Some(name) = &td.name {
         return safe_type(name);
     }
@@ -236,5 +351,19 @@ fn ts_type_id(ctx: &Ctx<'_>, id: TypeId) -> String {
         }
         TypeDefKind::Type(ty) => ts_type(ctx, ty),
         _ => "unknown".into(),
+    }
+}
+
+fn handle_ts_type(ctx: &Ctx<'_>, resource_id: TypeId) -> String {
+    match ctx.resource_for(resource_id) {
+        Some(r) if r.exported => r.ts_class.clone(),
+        Some(r) => format!("{}Instance", r.ts_class),
+        None => {
+            let td = ctx.typedef(resource_id);
+            td.name
+                .as_ref()
+                .map(|n| safe_type(n))
+                .unwrap_or_else(|| "unknown".into())
+        }
     }
 }

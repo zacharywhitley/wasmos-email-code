@@ -80,6 +80,36 @@ function _resolveModule(module) {
     throw new Error("instantiate: first arg must be a WebAssembly.Module or a Promise<Module>");
 }
 
+function _makeHandleTable() {
+    const slots = [null];
+    const free = [];
+    return {
+        insert(v) {
+            if (free.length > 0) { const i = free.pop(); slots[i] = v; return i; }
+            slots.push(v);
+            return slots.length - 1;
+        },
+        get(i) {
+            const v = slots[i];
+            if (v === null || v === undefined) throw new Error("handle " + i + " not found");
+            return v;
+        },
+        remove(i) {
+            const v = slots[i];
+            if (v === null || v === undefined) throw new Error("handle " + i + " not found");
+            slots[i] = null;
+            free.push(i);
+            return v;
+        },
+    };
+}
+
+function _dropHandle(inst) {
+    if (!inst) return;
+    if (typeof inst[Symbol.dispose] === "function") inst[Symbol.dispose]();
+    else if (typeof inst.drop === "function") inst.drop();
+}
+
 const _size_prim_string = 8;
 const _align_prim_string = 4;
 function _lift_prim_string(m, p) {
@@ -91,10 +121,13 @@ function _lower_prim_string(m, r, p, v) {
     _writeU32(m, p + 4, _s[1]);
 }
 
+const _size_handle = 4;
+const _align_handle = 4;
+
 export async function instantiate(module, imports = {}) {
     module = _resolveModule(module);
     if (module && typeof module.then === "function") module = await module;
-    let _memory, _realloc;
+    let _memory, _realloc, _instance;
     const _wasmImports = {};
     _wasmImports["$root"] = {};
     _wasmImports["local:demo/config"] = {};
@@ -106,7 +139,8 @@ export async function instantiate(module, imports = {}) {
     _wasmImports["local:demo/logger"]["log"] = (...args) => {
         (((imports["local:demo/logger"] ?? {})["log"]) ?? (() => { throw new Error("missing import: local:demo/logger.log"); }))(_readString(_memory, args[0], args[1]));
     };
-    const _instance = await WebAssembly.instantiate(module, _wasmImports);
+    const _instance_ = await WebAssembly.instantiate(module, _wasmImports);
+    _instance = _instance_;
     _memory = _instance.exports.memory;
     _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;
     const _exports = {};

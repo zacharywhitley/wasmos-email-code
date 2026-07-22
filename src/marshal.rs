@@ -82,4 +82,34 @@ function _resolveModule(module) {
     if (module && typeof module.then === "function") return module;
     throw new Error("instantiate: first arg must be a WebAssembly.Module or a Promise<Module>");
 }
+
+function _makeHandleTable() {
+    const slots = [null];
+    const free = [];
+    return {
+        insert(v) {
+            if (free.length > 0) { const i = free.pop(); slots[i] = v; return i; }
+            slots.push(v);
+            return slots.length - 1;
+        },
+        get(i) {
+            const v = slots[i];
+            if (v === null || v === undefined) throw new Error("handle " + i + " not found");
+            return v;
+        },
+        remove(i) {
+            const v = slots[i];
+            if (v === null || v === undefined) throw new Error("handle " + i + " not found");
+            slots[i] = null;
+            free.push(i);
+            return v;
+        },
+    };
+}
+
+function _dropHandle(inst) {
+    if (!inst) return;
+    if (typeof inst[Symbol.dispose] === "function") inst[Symbol.dispose]();
+    else if (typeof inst.drop === "function") inst.drop();
+}
 "#;

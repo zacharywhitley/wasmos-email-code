@@ -200,6 +200,18 @@ Landed post-MVP, tested against snapshot fixtures:
 - **Multi-interface worlds** — any mix of interface + world-level
   imports and exports; deterministic emission order (interfaces
   sorted by fully-qualified identifier).
+- **Resources** (interface-owned). Guest-exported resources become
+  JS classes with a real WIT constructor, instance methods (`self`
+  handle threaded implicitly), static methods, and `drop()` /
+  `[Symbol.dispose]()` that call `[resource-drop]RES`. Host-imported
+  resources: user supplies a class in the imports bag; a per-resource
+  handle table maps guest-facing i32 handles to JS instances, wired
+  through `[constructor]`, `[method]`, `[static]`, and
+  `[resource-drop]` wasm imports. `own<T>` and `borrow<T>` share the
+  same JS class type — the wire is identical (single i32 handle),
+  and MVP does not enforce transfer semantics past the call
+  boundary. World-level bare resources are not yet handled (they
+  must sit inside an interface).
 
 ## Not decided in this doc
 

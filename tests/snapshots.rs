@@ -44,3 +44,8 @@ fn run(name: &str) {
 #[test] fn export_iface()          { run("21-export-iface"); }
 #[test] fn use_cross_iface()       { run("22-use-cross-iface"); }
 #[test] fn multi_iface()           { run("23-multi-iface"); }
+#[test] fn counter_resource()      { run("12-counter-resource"); }
+#[test] fn counter_dtor()          { run("14-counter-dtor"); }
+#[test] fn host_resource()         { run("30-host-resource"); }
+#[test] fn borrow_vs_own()         { run("31-borrow-vs-own"); }
+#[test] fn static_method()         { run("32-static-method"); }

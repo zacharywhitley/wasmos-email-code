@@ -4,11 +4,14 @@ WIT → JavaScript / TypeScript bindings generator, aligned with
 [`@tegmentum/wasm-cm`](https://github.com/tegmentum/wasm-cm)'s
 canonical ABI implementation.
 
-**Status:** MVP + interfaces — emits `.mjs` + `.d.ts` for WIT worlds
-using primitives, strings, lists, records, tuples, enums, flags,
-variants, options, results, **interface-typed imports and exports**,
-inline interfaces, and cross-interface `use`. Resources, `future<T>`,
-`stream<T>`, and world composition are the next iterations. Design
+**Status:** MVP + interfaces + resources — emits `.mjs` + `.d.ts` for
+WIT worlds using primitives, strings, lists, records, tuples, enums,
+flags, variants, options, results, interface-typed imports and
+exports, inline interfaces, cross-interface `use`, and **resources**
+(guest-exported classes and host-imported handle-tabled classes,
+constructors, methods, statics, `own`/`borrow`, `[Symbol.dispose]`
+lifecycle). `future<T>`, `stream<T>`, and world composition are the
+next iterations. Design
 lives in [`docs/design.md`](docs/design.md); release-cadence
 coordination with wasm-cm in
 [`docs/release-cadence.md`](docs/release-cadence.md).
