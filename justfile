@@ -8,6 +8,10 @@ set shell := ["bash", "-cu"]
 
 WASM_TARGET := "wasm32-unknown-unknown"
 WASM_CRATES := "wasi-p2-common wasi-p2-cli wasi-p2-clocks wasi-p2-random wasi-p2-io wasi-p2-filesystem"
+# Crates whose cdylib output is turned into a real Component Model
+# component via `wasm-tools component new` — see `just build-components`.
+CM_CRATES := "wasi-p2-cli-cm wasi-p2-clocks-cm wasi-p2-random-cm"
+DIST_DIR := "dist"
 
 # Default: fast host-side smoke.
 default: check
@@ -20,11 +24,41 @@ check:
 test:
     cargo test --workspace --all-features
 
-# Cross-compile every wasi-p2-* crate + the example to wasm32-unknown-unknown.
-build-wasm:
+# Cross-compile every wasi-p2-* crate + the example to
+# wasm32-unknown-unknown. Produces:
+#   * bare core modules under target/{{WASM_TARGET}}/release/*.wasm
+#     (what the Endive shim smoke test loads).
+#   * real Component Model components under {{DIST_DIR}}/*.component.wasm
+#     (what a downstream `wasmcm-runtime` / wasmtime / `wasm-tools compose`
+#     pipeline links against).
+build-wasm: build-cores build-components
+
+# Just the bare core modules — Endive shape-proof surface.
+build-cores:
     cargo build --workspace --target {{WASM_TARGET}} --release
-    @echo "wasm artifacts:"
+    @echo "wasm core artifacts:"
     @find target/{{WASM_TARGET}}/release -maxdepth 1 -name '*.wasm' -print
+
+# Componentize every *-cm crate: `cargo build` its cdylib, run
+# `wasm-tools component new` on the result, land the output in
+# {{DIST_DIR}}/<basename>.component.wasm.
+build-components:
+    @mkdir -p {{DIST_DIR}}
+    @command -v wasm-tools >/dev/null 2>&1 || { \
+        echo "error: wasm-tools not on PATH; install from https://github.com/bytecodealliance/wasm-tools" >&2; \
+        exit 1; \
+    }
+    @for c in {{CM_CRATES}}; do \
+        core="target/{{WASM_TARGET}}/release/$(echo $c | tr - _).wasm"; \
+        out="{{DIST_DIR}}/$(echo $c | sed 's/-cm$$//' | tr - _).component.wasm"; \
+        if [ ! -f "$core" ]; then \
+            echo "error: missing $core -- run 'just build-cores' first" >&2; exit 1; \
+        fi; \
+        wasm-tools component new "$core" -o "$out"; \
+        echo "  $out"; \
+    done
+    @echo "component artifacts:"
+    @ls -la {{DIST_DIR}}
 
 # Clippy pedantic across the workspace, warnings-as-errors.
 lint:
@@ -49,7 +83,38 @@ mvn-test:
 # built wasi-p2-clocks.wasm and run the shape-proof smoke test).
 e2e: build-wasm mvn-test
 
+# Regenerate the wit-parser-driven host-primitives bindings.
+#
+# `tools/host-primitives-codegen` reads `wit/host-primitives.wit` and
+# writes:
+#   - crates/wasi-p2-common/src/generated_host_primitives.rs
+#   - adapters/endive/src/main/java/run/tegmentum/wasip2/endive/generated/HostPrimitivesInterface.java
+#
+# The tool crate is intentionally OUTSIDE the Cargo workspace (it depends
+# on wit-parser, which does not cross-compile to wasm32-unknown-unknown),
+# so we invoke it directly with cargo from its own directory. After
+# emitting, `cargo fmt` normalises the Rust file and `mvn spotless:apply`
+# runs google-java-format over the generated Java so the on-disk file
+# always matches what `mvn verify` / CI's `spotless:check` would accept.
+codegen:
+    cd tools/host-primitives-codegen && cargo run --release --quiet
+    cargo fmt -p wasi-p2-common
+    mvn -q -f adapters/endive/pom.xml spotless:apply
+
+# CI drift-check: rerun `codegen` and fail loudly if the generated files
+# differ from what is committed. Catches "author changed WIT but forgot
+# to regenerate" during code review.
+ci-check: codegen
+    @if ! git diff --exit-code -- crates/wasi-p2-common/src/generated_host_primitives.rs \
+            adapters/endive/src/main/java/run/tegmentum/wasip2/endive/generated/HostPrimitivesInterface.java; then \
+        echo "error: generated host-primitives bindings are out of sync with wit/host-primitives.wit"; \
+        echo "hint: run 'just codegen' and commit the diff." >&2; \
+        exit 1; \
+    fi
+
 # Housekeeping.
 clean:
     cargo clean
+    rm -rf {{DIST_DIR}}
     cd adapters/endive && mvn -q clean
+    cd tools/host-primitives-codegen && cargo clean

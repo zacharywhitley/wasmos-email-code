@@ -74,6 +74,49 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.2.5</version>
             </plugin>
+            <!--
+                 Spotless: formats hand-written and generated Java through
+                 google-java-format. Bound to the `verify` phase so `mvn test`
+                 (fast inner loop) is NOT slowed down by a format check, but
+                 `mvn verify` (and CI) fails on drift.
+
+                 The `just codegen` recipe runs `mvn spotless:apply` after
+                 emitting the generated HostPrimitivesInterface.java, so the
+                 generator output lands already-formatted on disk.
+            -->
+            <plugin>
+                <groupId>com.diffplug.spotless</groupId>
+                <artifactId>spotless-maven-plugin</artifactId>
+                <version>2.44.0</version>
+                <configuration>
+                    <java>
+                        <includes>
+                            <include>src/main/java/**/*.java</include>
+                            <include>src/test/java/**/*.java</include>
+                        </includes>
+                        <!--
+                             google-java-format 1.27.0 supports JDK 21-25's
+                             internal javac API surface; older 1.22.x fails
+                             on JDK 25 with a NoSuchMethodError against
+                             Log$DeferredDiagnosticHandler#getDiagnostics.
+                             The formatter's OUTPUT is still Java 11-safe.
+                        -->
+                        <googleJavaFormat>
+                            <version>1.27.0</version>
+                            <style>GOOGLE</style>
+                        </googleJavaFormat>
+                    </java>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>spotless-check</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>check</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
         </plugins>
     </build>
 </project>
