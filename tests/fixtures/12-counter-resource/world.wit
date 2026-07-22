@@ -1,0 +1,13 @@
+// 12-counter-resource — component with a single resource type.
+//
+// Exercises M6 minimum: resource identity, per-instance table,
+// generational handle safety across constructor / method / drop.
+package local:demo;
+
+world w {
+  resource counter {
+    constructor(initial: u32);
+    increment: func();
+    value: func() -> u32;
+  }
+}

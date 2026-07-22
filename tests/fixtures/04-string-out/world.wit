@@ -1,0 +1,9 @@
+// 04-string-out — component returns a string. Exercises the
+// `post-return` canon option: the caller has to invoke it after
+// draining the returned (ptr, len) pair so the guest can free the
+// realloc'd buffer.
+package local:demo;
+
+world w {
+  export hello: func() -> string;
+}

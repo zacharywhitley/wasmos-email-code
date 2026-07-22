@@ -1,0 +1,42 @@
+[package]
+name = "wasmcm-runtime-guest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Guest-side WasmCM runtime: cdylib compiled to wasm32-unknown-unknown and driven by a host loader over the wasmcm:host/core-engine WIT."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasmcm-host-api  = { workspace = true }
+wasmcm-canonical = { workspace = true }
+wasmcm-ir        = { workspace = true }
+wasmcm-parser    = { workspace = true }
+wasmcm-validator = { workspace = true }
+wasmcm-runtime   = { workspace = true }
+wasmcm-resources = { workspace = true }
+
+# The workspace-level lints deny `unsafe_code`. This crate exists to
+# translate C ABI extern imports into HostEngine calls and to publish
+# C ABI extern exports for the dispatcher-frame v1 wire format —
+# unavoidable `unsafe` at the boundary. Override at the crate level.
+[lints.rust]
+unsafe_code = "allow"
+missing_docs = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+doc_markdown = "allow"
+# The guest never has a hosted panic strategy; abort on any panic.
+# Naming the fields on wasmcm_alloc/dispatch feels over-specified given
+# they are C ABI shims.
+missing_safety_doc = "allow"
+missing_errors_doc = "allow"
+
+# Release-profile tuning for the wasm blob (LTO, opt-level "z",
+# panic=abort, symbol strip) lives on the workspace root, not here — a
+# non-root Cargo.toml's profile block is ignored with a warning. See
+# the crate README for the recommended out-of-workspace build recipe.

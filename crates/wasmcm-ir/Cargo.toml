@@ -1,0 +1,11 @@
+[package]
+name = "wasmcm-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "WasmCM Component IR — stable execution IR consumed by the runtime."
+
+[lints]
+workspace = true

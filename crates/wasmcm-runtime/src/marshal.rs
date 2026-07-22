@@ -1,0 +1,2207 @@
+//! Recursive Component-Model value marshalling for Milestone 4.
+//!
+//! The M3 runtime handled twelve scalar arms end-to-end by delegating
+//! to [`wasmcm_canonical::flat_lift`] / [`wasmcm_canonical::flat_lower`]
+//! for a single flat slot. M4 grows that surface to the full aggregate
+//! vocabulary. That growth cannot happen at the canonical-ABI layer
+//! alone: strings and lists need access to guest linear memory (via the
+//! canon-opt `(memory M)`) and to a caller-supplied allocator (via
+//! `(realloc R)`), neither of which the pure canonical crate can
+//! materialise on its own.
+//!
+//! This module owns that bridge. It walks the [`wasmcm_ir::ValType`]
+//! shape of a func's params / results, dispatches each leaf to either
+//! the canonical scalar helpers or to engine-mediated memory ops, and
+//! produces `Vec<CoreValue>` sequences that the runtime feeds to
+//! [`wasmcm_host_api::HostEngine::call`].
+//!
+//! # Flat vs memory conventions
+//!
+//! For arg / result *packing*:
+//! - A func's params or results ride *flat* when their concatenated
+//!   flat sequence fits inside [`wasmcm_canonical::MAX_FLAT_PARAMS`] /
+//!   [`wasmcm_canonical::MAX_FLAT_RESULTS`]. Each flat slot is one
+//!   core arg or result.
+//! - When they don't fit, the params / results *spill* into linear
+//!   memory as a single tuple, and the flat wire carries just one
+//!   pointer.
+//!
+//! For individual *aggregate values*, we always recurse structurally —
+//! a `record { x: f32, y: f32 }` param whose function's overall params
+//! ride flat still lowers to its two `f32` slots via
+//! [`lower_flat_value`]. Strings and lists within a flat param
+//! contribute their `(ptr, len)` pair after the payload has been
+//! realloc'd + written into guest memory.
+//!
+//! # Engine access
+//!
+//! The runtime's canonical helpers take `&mut [u8]` slices for memory
+//! access, but wasmcm's [`HostEngine`] surface exposes only bulk
+//! `memory_read` / `memory_write` calls (adapters like wasmtime cannot
+//! hand out a raw mutable slice into guest memory across a
+//! `Func::call`). Rather than shoehorn the canonical helpers around
+//! that mismatch, this module implements load / store directly against
+//! the engine methods for every aggregate variant we support at M4.
+
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+
+use wasmcm_canonical::{
+    align_up, alignment, alignment_list, alignment_of_enum, alignment_of_flags,
+    alignment_of_record, alignment_of_tuple, alignment_of_variant, discriminant_size, flatten,
+    flatten_enum, flatten_flags, flatten_list, flatten_record, flatten_tuple, flatten_variant,
+    size_of, size_of_enum, size_of_flags, size_of_list, size_of_record, size_of_tuple,
+    size_of_variant, variant_payload_offset, CanonError, ComponentValue, CoreFlatType,
+    CoreValue, FieldLayout, ResourceHandle, StringEncoding, CANON_ABI_MAX_STRING_BYTES, UTF16_TAG,
+};
+use wasmcm_host_api::{FuncHandle, HostEngine, MemoryHandle, Value};
+use wasmcm_ir::{
+    Component, DefValType, PrimValType, RecordField, ResourceId, TypeDef, TypeIdx, ValType,
+    VariantCase,
+};
+use wasmcm_resources::{InstanceOwner, ResourceTable};
+
+use crate::RuntimeError;
+
+/// M6 resource-lift/lower bag threaded through every recursive
+/// marshalling call. Holds mutable access to the per-resource-type
+/// tables plus the `typeidx -> ResourceId` map that resolves
+/// `own<T>` / `borrow<T>` targets in constant time.
+///
+/// At M6 the wire's `i32` for `own<T>` / `borrow<T>` is translated
+/// to and from the underlying `rep_value` inside the runtime: the
+/// guest core func sees the rep, the host sees a
+/// [`ComponentValue::Own`] / [`ComponentValue::Borrow`] wrapping the
+/// runtime-allocated [`ResourceHandle`]. This diverges from the
+/// pure Canonical-ABI story (where the guest sees the handle and
+/// calls `canon resource.rep` to reach the rep) but keeps the fixture
+/// hand-authorable — the full guest-side canon-builtin import wiring
+/// lands with the M7 cross-component transfer round.
+pub(crate) struct ResourceCtx<'a> {
+    pub(crate) tables: &'a mut BTreeMap<ResourceId, ResourceTable>,
+    pub(crate) type_idx_to_id: &'a BTreeMap<u32, ResourceId>,
+    pub(crate) owner: InstanceOwner,
+}
+
+impl ResourceCtx<'_> {
+    fn resource_id(&self, ty: TypeIdx) -> Result<ResourceId, RuntimeError> {
+        self.type_idx_to_id
+            .get(&ty.0)
+            .copied()
+            .ok_or(RuntimeError::UnknownResourceType { type_idx: ty })
+    }
+
+    fn new_own(&mut self, ty: TypeIdx, rep_value: u64) -> Result<ResourceHandle, RuntimeError> {
+        let id = self.resource_id(ty)?;
+        let table = self
+            .tables
+            .get_mut(&id)
+            .ok_or(RuntimeError::UnknownResourceType { type_idx: ty })?;
+        // Ignore the owner slot for M6 — every table in an instance
+        // shares `owner`, so mismatches are impossible. The table's
+        // API still records the owner alongside each entry for the
+        // M7 cross-instance transfer round.
+        let _ = self.owner;
+        Ok(table.new_own(rep_value)?)
+    }
+
+    fn rep_of(&self, ty: TypeIdx, handle: ResourceHandle) -> Result<u64, RuntimeError> {
+        let id = self.resource_id(ty)?;
+        let table = self
+            .tables
+            .get(&id)
+            .ok_or(RuntimeError::UnknownResourceType { type_idx: ty })?;
+        Ok(table.rep(handle)?)
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Type walker.
+//
+// Recursively resolves size / alignment / flat-type sequence for a
+// component-level ValType by chasing `TypeIdx` references through
+// `component.types`. Aggregate arms outside the M4 scope surface as
+// `RuntimeError::Unsupported` with a diagnostic naming the offending
+// arm.
+// -----------------------------------------------------------------------------
+
+/// Compute the canonical-ABI size of a value type.
+pub(crate) fn size_of_vt(component: &Component, vt: &ValType) -> Result<u32, RuntimeError> {
+    match vt {
+        ValType::Prim(p) => Ok(size_of(p)),
+        ValType::Ref(_) => size_of_def(component, resolve_def(component, vt)?),
+    }
+}
+
+/// Compute the canonical-ABI alignment of a value type.
+pub(crate) fn align_of_vt(component: &Component, vt: &ValType) -> Result<u32, RuntimeError> {
+    match vt {
+        ValType::Prim(p) => Ok(alignment(p)),
+        ValType::Ref(_) => align_of_def(component, resolve_def(component, vt)?),
+    }
+}
+
+/// Compute the canonical-ABI flat-type sequence for a value type.
+pub(crate) fn flatten_vt(
+    component: &Component,
+    vt: &ValType,
+) -> Result<Vec<CoreFlatType>, RuntimeError> {
+    match vt {
+        ValType::Prim(p) => Ok(flatten(p)),
+        ValType::Ref(_) => flatten_def(component, resolve_def(component, vt)?),
+    }
+}
+
+/// Combined layout (align + size) descriptor for use with the canonical
+/// aggregate helpers.
+fn field_layout_vt(
+    component: &Component,
+    vt: &ValType,
+) -> Result<FieldLayout, RuntimeError> {
+    Ok(FieldLayout {
+        align: align_of_vt(component, vt)?,
+        size: size_of_vt(component, vt)?,
+    })
+}
+
+fn resolve_def<'a>(
+    component: &'a Component,
+    vt: &ValType,
+) -> Result<&'a DefValType, RuntimeError> {
+    let ValType::Ref(idx) = vt else {
+        return Err(RuntimeError::Unsupported(
+            "resolve_def called on a primitive value type".into(),
+        ));
+    };
+    // Route through `types_by_idx` — the aggregate types the M4
+    // fixtures reference are declared once (`component.types[k]`) and
+    // then re-projected via `(export "name" (type $t))`, which grows
+    // the typeidx space. Reading `component.types.get(idx.0)` directly
+    // hits the producer vector, whose length no longer matches the
+    // logical typeidx space, so re-projected records / flags / enums
+    // silently resolve to the wrong entry (or `None`). The
+    // `resolve_type_def` helper in `crate::lib` already does the
+    // dispatch — reuse it.
+    let td = crate::resolve_type_def(component, *idx).ok_or_else(|| {
+        RuntimeError::Unsupported(format!(
+            "value type references type index {} which is outside the type space",
+            idx.0
+        ))
+    })?;
+    match td {
+        TypeDef::Defined(dvt) => Ok(dvt),
+        _ => Err(RuntimeError::Unsupported(format!(
+            "type index {} does not resolve to a defined value type",
+            idx.0
+        ))),
+    }
+}
+
+fn size_of_def(component: &Component, dvt: &DefValType) -> Result<u32, RuntimeError> {
+    match dvt {
+        DefValType::Prim(p) => Ok(size_of(p)),
+        DefValType::Record(fields) => {
+            let layouts = record_field_layouts(component, fields)?;
+            Ok(size_of_record(&layouts))
+        }
+        DefValType::Tuple(elements) => {
+            let layouts = tuple_element_layouts(component, elements)?;
+            Ok(size_of_tuple(&layouts))
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        DefValType::Flags(labels) => Ok(size_of_flags(labels.len() as u32)),
+        #[allow(clippy::cast_possible_truncation)]
+        DefValType::Enum(cases) => Ok(size_of_enum(cases.len() as u32)),
+        DefValType::List(_) => Ok(size_of_list(0, 0)),
+        DefValType::Variant(cases) => {
+            let payloads = variant_payload_layouts(component, cases)?;
+            Ok(size_of_variant(&payloads))
+        }
+        DefValType::Option(inner) => {
+            let some = field_layout_vt(component, inner)?;
+            let payloads = [None, Some(some)];
+            Ok(size_of_variant(&payloads))
+        }
+        DefValType::Result { ok, err } => {
+            let payloads = result_case_layouts(component, ok.as_deref(), err.as_deref())?;
+            Ok(size_of_variant(&payloads))
+        }
+        // M6: `own<T>` and `borrow<T>` are a single-slot i32 handle on
+        // the wire, per CanonicalABI.md §Element Size.
+        DefValType::Own(_) | DefValType::Borrow(_) => Ok(4),
+        other => Err(RuntimeError::Unsupported(format!(
+            "size_of not implemented at M4 for {}",
+            def_kind_str(other)
+        ))),
+    }
+}
+
+fn align_of_def(component: &Component, dvt: &DefValType) -> Result<u32, RuntimeError> {
+    match dvt {
+        DefValType::Prim(p) => Ok(alignment(p)),
+        DefValType::Record(fields) => {
+            let layouts = record_field_layouts(component, fields)?;
+            Ok(alignment_of_record(&layouts))
+        }
+        DefValType::Tuple(elements) => {
+            let layouts = tuple_element_layouts(component, elements)?;
+            Ok(alignment_of_tuple(&layouts))
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        DefValType::Flags(labels) => Ok(alignment_of_flags(labels.len() as u32)),
+        #[allow(clippy::cast_possible_truncation)]
+        DefValType::Enum(cases) => Ok(alignment_of_enum(cases.len() as u32)),
+        DefValType::List(_) => Ok(alignment_list()),
+        DefValType::Variant(cases) => {
+            let payloads = variant_payload_layouts(component, cases)?;
+            Ok(alignment_of_variant(&payloads))
+        }
+        DefValType::Option(inner) => {
+            let some = field_layout_vt(component, inner)?;
+            let payloads = [None, Some(some)];
+            Ok(alignment_of_variant(&payloads))
+        }
+        DefValType::Result { ok, err } => {
+            let payloads = result_case_layouts(component, ok.as_deref(), err.as_deref())?;
+            Ok(alignment_of_variant(&payloads))
+        }
+        // M6: same shape as `size_of_def`.
+        DefValType::Own(_) | DefValType::Borrow(_) => Ok(4),
+        other => Err(RuntimeError::Unsupported(format!(
+            "alignment not implemented at M4 for {}",
+            def_kind_str(other)
+        ))),
+    }
+}
+
+fn flatten_def(
+    component: &Component,
+    dvt: &DefValType,
+) -> Result<Vec<CoreFlatType>, RuntimeError> {
+    match dvt {
+        DefValType::Prim(p) => Ok(flatten(p)),
+        DefValType::Record(fields) => {
+            let mut flats: Vec<Vec<CoreFlatType>> = Vec::with_capacity(fields.len());
+            for f in fields {
+                flats.push(flatten_vt(component, &f.ty)?);
+            }
+            Ok(flatten_record(flats.iter().map(Vec::as_slice)))
+        }
+        DefValType::Tuple(elements) => {
+            let mut flats: Vec<Vec<CoreFlatType>> = Vec::with_capacity(elements.len());
+            for e in elements {
+                flats.push(flatten_vt(component, e)?);
+            }
+            Ok(flatten_tuple(flats.iter().map(Vec::as_slice)))
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        DefValType::Flags(labels) => Ok(flatten_flags(labels.len() as u32)),
+        #[allow(clippy::cast_possible_truncation)]
+        DefValType::Enum(cases) => Ok(flatten_enum(cases.len() as u32)),
+        DefValType::List(_) => Ok(flatten_list()),
+        DefValType::Variant(cases) => {
+            let case_flats = variant_case_flats(component, cases)?;
+            let borrowed: Vec<Option<&[CoreFlatType]>> =
+                case_flats.iter().map(|o| o.as_deref()).collect();
+            Ok(flatten_variant(&borrowed))
+        }
+        DefValType::Option(inner) => {
+            let some_flat = flatten_vt(component, inner)?;
+            let borrowed: [Option<&[CoreFlatType]>; 2] = [None, Some(&some_flat)];
+            Ok(flatten_variant(&borrowed))
+        }
+        DefValType::Result { ok, err } => {
+            let ok_flat = match ok {
+                None => None,
+                Some(v) => Some(flatten_vt(component, v)?),
+            };
+            let err_flat = match err {
+                None => None,
+                Some(v) => Some(flatten_vt(component, v)?),
+            };
+            let borrowed: [Option<&[CoreFlatType]>; 2] =
+                [ok_flat.as_deref(), err_flat.as_deref()];
+            Ok(flatten_variant(&borrowed))
+        }
+        // M6: `own<T>` / `borrow<T>` flatten to a single i32 slot per
+        // CanonicalABI.md §Flattening. Under M6's runtime-side handle
+        // <-> rep translation the wire value is the underlying rep,
+        // not the handle — but the wire type is unchanged.
+        DefValType::Own(_) | DefValType::Borrow(_) => Ok(vec![CoreFlatType::I32]),
+        other => Err(RuntimeError::Unsupported(format!(
+            "flatten not implemented at M4 for {}",
+            def_kind_str(other)
+        ))),
+    }
+}
+
+/// Materialise the (ok, err) case layout pair a `result<T, E>` needs
+/// for variant-substrate layout math. Handles the four presence-arm
+/// combinations (both / ok-only / err-only / neither).
+fn result_case_layouts(
+    component: &Component,
+    ok: Option<&ValType>,
+    err: Option<&ValType>,
+) -> Result<[Option<FieldLayout>; 2], RuntimeError> {
+    let ok_l = match ok {
+        None => None,
+        Some(v) => Some(field_layout_vt(component, v)?),
+    };
+    let err_l = match err {
+        None => None,
+        Some(v) => Some(field_layout_vt(component, v)?),
+    };
+    Ok([ok_l, err_l])
+}
+
+fn record_field_layouts(
+    component: &Component,
+    fields: &[RecordField],
+) -> Result<Vec<FieldLayout>, RuntimeError> {
+    let mut out = Vec::with_capacity(fields.len());
+    for f in fields {
+        out.push(field_layout_vt(component, &f.ty)?);
+    }
+    Ok(out)
+}
+
+fn tuple_element_layouts(
+    component: &Component,
+    elements: &[ValType],
+) -> Result<Vec<FieldLayout>, RuntimeError> {
+    let mut out = Vec::with_capacity(elements.len());
+    for e in elements {
+        out.push(field_layout_vt(component, e)?);
+    }
+    Ok(out)
+}
+
+/// Compute each variant case's payload layout — `None` for payload-less
+/// cases. Used by `size_of_variant`, `alignment_of_variant`, and the
+/// memory-mode `variant_payload_offset` computation from the canonical
+/// crate.
+fn variant_payload_layouts(
+    component: &Component,
+    cases: &[VariantCase],
+) -> Result<Vec<Option<FieldLayout>>, RuntimeError> {
+    let mut out = Vec::with_capacity(cases.len());
+    for c in cases {
+        out.push(match &c.ty {
+            None => None,
+            Some(vt) => Some(field_layout_vt(component, vt)?),
+        });
+    }
+    Ok(out)
+}
+
+/// Compute each variant case's flat-type sequence — `None` for payload-
+/// less cases. Owned Vecs (rather than `&[CoreFlatType]`) because the
+/// callback-driven canonical helpers borrow the flats *by slice* for the
+/// duration of the call; we materialise the borrows just before invoking
+/// them via `case_flats_to_borrowed`.
+fn variant_case_flats(
+    component: &Component,
+    cases: &[VariantCase],
+) -> Result<Vec<Option<Vec<CoreFlatType>>>, RuntimeError> {
+    let mut out = Vec::with_capacity(cases.len());
+    for c in cases {
+        out.push(match &c.ty {
+            None => None,
+            Some(vt) => Some(flatten_vt(component, vt)?),
+        });
+    }
+    Ok(out)
+}
+
+/// Look up a variant case's position by label and return the index +
+/// the owned case reference. Used by the flat / memory lower and store
+/// paths.
+fn variant_case_index(
+    component: &Component,
+    cases: &[VariantCase],
+    label: &str,
+) -> Result<usize, RuntimeError> {
+    for (i, c) in cases.iter().enumerate() {
+        let name = label_of(component, c.name)?;
+        if name == label {
+            return Ok(i);
+        }
+    }
+    Err(RuntimeError::Canonical(CanonError::UnknownVariantCase(label.into())))
+}
+
+fn def_kind_str(dvt: &DefValType) -> &'static str {
+    match dvt {
+        DefValType::Prim(_) => "prim",
+        DefValType::Record(_) => "record",
+        DefValType::Variant(_) => "variant",
+        DefValType::List(_) => "list",
+        DefValType::Tuple(_) => "tuple",
+        DefValType::Flags(_) => "flags",
+        DefValType::Enum(_) => "enum",
+        DefValType::Option(_) => "option",
+        DefValType::Result { .. } => "result",
+        DefValType::Own(_) => "own",
+        DefValType::Borrow(_) => "borrow",
+        DefValType::Stream(_) => "stream (deferred)",
+        DefValType::Future(_) => "future (deferred)",
+        DefValType::Map { .. } => "map (deferred)",
+        DefValType::FixedLengthList { .. } => "fixed-length list (deferred)",
+        DefValType::ErrorContext => "error-context (deferred)",
+    }
+}
+
+fn label_of(component: &Component, id: wasmcm_ir::StringId) -> Result<&str, RuntimeError> {
+    component.strings.get(id).ok_or_else(|| {
+        RuntimeError::Unsupported("string table missing an interned label".into())
+    })
+}
+
+// -----------------------------------------------------------------------------
+// realloc convenience.
+//
+// The Canonical ABI's realloc convention is a 4-arg core func returning
+// a single `i32`. Wrap `engine.call` in the `(orig_ptr, orig_size, align,
+// new_size) -> new_ptr` shape the aggregate helpers expect.
+// -----------------------------------------------------------------------------
+
+/// Call the guest's `realloc` for a fresh allocation. `orig_ptr` and
+/// `orig_size` are passed as zero to signal "new allocation" per the
+/// CM Explainer / `CanonicalABI.md` `store_string_dynamic` convention.
+pub(crate) fn call_realloc(
+    engine: &mut impl HostEngine,
+    realloc: FuncHandle,
+    align: u32,
+    size: u32,
+) -> Result<u32, RuntimeError> {
+    #[allow(clippy::cast_possible_wrap)]
+    let args = [
+        Value::I32(0),
+        Value::I32(0),
+        Value::I32(align as i32),
+        Value::I32(size as i32),
+    ];
+    let results = engine.call(realloc, &args)?;
+    match results.as_slice() {
+        [Value::I32(ptr)] => {
+            #[allow(clippy::cast_sign_loss)]
+            Ok(*ptr as u32)
+        }
+        other => Err(RuntimeError::Unsupported(format!(
+            "realloc returned {} core values; expected exactly one i32",
+            other.len()
+        ))),
+    }
+}
+
+// -----------------------------------------------------------------------------
+// String encode / decode.
+//
+// The canonical crate's `encode_string` / `decode_bytes` are private to
+// its `mem` module. Reimplement here so the runtime can drive the
+// realloc / memory ops without going through the canonical crate's
+// `mem: &mut [u8]` interface (which does not fit wasmtime's bulk
+// `memory_read` / `memory_write` API).
+// -----------------------------------------------------------------------------
+
+fn encode_string(s: &str, encoding: StringEncoding) -> Result<(Vec<u8>, u32, u32), RuntimeError> {
+    match encoding {
+        StringEncoding::Utf8 => {
+            let bytes = s.as_bytes();
+            if bytes.len() as u64 > CANON_ABI_MAX_STRING_BYTES {
+                return Err(RuntimeError::Unsupported(
+                    "utf-8 string exceeds MAX_STRING_BYTES".into(),
+                ));
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let tagged = bytes.len() as u32;
+            Ok((bytes.to_vec(), tagged, 1))
+        }
+        StringEncoding::Utf16 => {
+            let units: Vec<u16> = s.encode_utf16().collect();
+            let byte_len = units.len().saturating_mul(2);
+            if byte_len as u64 > CANON_ABI_MAX_STRING_BYTES {
+                return Err(RuntimeError::Unsupported(
+                    "utf-16 string exceeds MAX_STRING_BYTES".into(),
+                ));
+            }
+            let mut out = Vec::with_capacity(byte_len);
+            for u in &units {
+                out.extend_from_slice(&u.to_le_bytes());
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let tagged = units.len() as u32;
+            Ok((out, tagged, 2))
+        }
+        StringEncoding::Latin1Utf16 => {
+            // Try latin-1 first: every code point must fit in a u8.
+            if s.chars().all(|c| (c as u32) <= 0xFF) {
+                let mut out = Vec::with_capacity(s.chars().count());
+                for c in s.chars() {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let b = c as u32 as u8;
+                    out.push(b);
+                }
+                if out.len() as u64 > CANON_ABI_MAX_STRING_BYTES {
+                    return Err(RuntimeError::Unsupported(
+                        "latin-1 string exceeds MAX_STRING_BYTES".into(),
+                    ));
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                let tagged = out.len() as u32;
+                Ok((out, tagged, 1))
+            } else {
+                let units: Vec<u16> = s.encode_utf16().collect();
+                let byte_len = units.len().saturating_mul(2);
+                if byte_len as u64 > CANON_ABI_MAX_STRING_BYTES {
+                    return Err(RuntimeError::Unsupported(
+                        "utf-16 (latin1+utf16) string exceeds MAX_STRING_BYTES".into(),
+                    ));
+                }
+                let mut out = Vec::with_capacity(byte_len);
+                for u in &units {
+                    out.extend_from_slice(&u.to_le_bytes());
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                let tagged = (units.len() as u32) | UTF16_TAG;
+                Ok((out, tagged, 2))
+            }
+        }
+    }
+}
+
+fn decode_string(
+    bytes: &[u8],
+    declared: StringEncoding,
+    tagged: u32,
+) -> Result<String, RuntimeError> {
+    let effective = match declared {
+        StringEncoding::Utf8 => StringEncoding::Utf8,
+        StringEncoding::Utf16 => StringEncoding::Utf16,
+        StringEncoding::Latin1Utf16 => {
+            if tagged & UTF16_TAG == 0 {
+                StringEncoding::Latin1Utf16
+            } else {
+                StringEncoding::Utf16
+            }
+        }
+    };
+    match effective {
+        StringEncoding::Utf8 => core::str::from_utf8(bytes)
+            .map(ToString::to_string)
+            .map_err(|_| {
+                RuntimeError::Canonical(CanonError::TypeMismatch {
+                    expected: "valid utf-8",
+                    found: "invalid utf-8",
+                })
+            }),
+        StringEncoding::Utf16 => {
+            if !bytes.len().is_multiple_of(2) {
+                return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                    expected: "even byte count for utf-16",
+                    found: "odd byte count",
+                }));
+            }
+            let units: Vec<u16> = bytes
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            let mut out = String::with_capacity(units.len());
+            for r in core::char::decode_utf16(units) {
+                let c = r.map_err(|e| {
+                    RuntimeError::Canonical(CanonError::InvalidChar(u32::from(
+                        e.unpaired_surrogate(),
+                    )))
+                })?;
+                out.push(c);
+            }
+            Ok(out)
+        }
+        StringEncoding::Latin1Utf16 => {
+            // At this point `tagged` had the utf-16 bit clear, so bytes
+            // are 1 code point per byte in ISO/Latin-1. Every byte
+            // 0x00..=0xFF is a valid USV — surrogates start at 0xD800.
+            let mut out = String::with_capacity(bytes.len());
+            for &b in bytes {
+                out.push(char::from(b));
+            }
+            Ok(out)
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Flat lowering — component value → core arg sequence.
+// -----------------------------------------------------------------------------
+
+/// Convert a canonical [`CoreValue`] into a host-facing [`Value`]. The
+/// canonical ABI's flat vocabulary is a four-arm subset of the seven-
+/// arm core-Wasm value set, so this mapping is total.
+fn cv_to_host(cv: CoreValue) -> Value {
+    match cv {
+        CoreValue::I32(x) => Value::I32(x),
+        CoreValue::I64(x) => Value::I64(x),
+        CoreValue::F32(x) => Value::F32(x),
+        CoreValue::F64(x) => Value::F64(x),
+    }
+}
+
+fn host_to_cv(v: Value) -> Result<CoreValue, RuntimeError> {
+    match v {
+        Value::I32(x) => Ok(CoreValue::I32(x)),
+        Value::I64(x) => Ok(CoreValue::I64(x)),
+        Value::F32(x) => Ok(CoreValue::F32(x)),
+        Value::F64(x) => Ok(CoreValue::F64(x)),
+        Value::V128(_) | Value::FuncRef(_) | Value::ExternRef(_) => Err(RuntimeError::Canonical(
+            CanonError::TypeMismatch {
+                expected: "canonical flat scalar",
+                found: "non-flat core value (v128/funcref/externref)",
+            },
+        )),
+    }
+}
+
+/// Lower a component value into its flat core-value sequence,
+/// side-effecting the guest via `realloc` and `memory_write` for any
+/// string / list payloads encountered along the way.
+///
+/// This is the M4 replacement for the M3 `flat_lower(&value)` path,
+/// extended with memory-aware aggregate handling.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+pub(crate) fn lower_flat_value(
+    component: &Component,
+    vt: &ValType,
+    value: &ComponentValue,
+    engine: &mut impl HostEngine,
+    memory: Option<MemoryHandle>,
+    realloc: Option<FuncHandle>,
+    encoding: StringEncoding,
+    resources: &mut ResourceCtx<'_>,
+) -> Result<Vec<CoreValue>, RuntimeError> {
+    // Scalars have a trivial, memory-independent flat form. Route them
+    // through the canonical `flat_lower` directly.
+    if let ValType::Prim(p) = vt {
+        return match p {
+            PrimValType::String => lower_flat_string(engine, memory, realloc, encoding, value),
+            PrimValType::ErrorContext => Err(RuntimeError::Unsupported(
+                "error-context is deferred (M4)".into(),
+            )),
+            _ => Ok(scalar_lower(vt, value)?),
+        };
+    }
+    let dvt = resolve_def(component, vt)?;
+    match dvt {
+        DefValType::Prim(p) => match p {
+            PrimValType::String => lower_flat_string(engine, memory, realloc, encoding, value),
+            PrimValType::ErrorContext => Err(RuntimeError::Unsupported(
+                "error-context is deferred (M4)".into(),
+            )),
+            _ => Ok(scalar_lower(&ValType::Prim(*p), value)?),
+        },
+        DefValType::Record(fields) => {
+            let ComponentValue::Record(field_values) = value else {
+                return Err(type_mismatch("record", value));
+            };
+            if field_values.len() != fields.len() {
+                return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                    expected: "record with declared field count",
+                    found: "record with mismatched field count",
+                }));
+            }
+            let mut out = Vec::new();
+            for (declared, (val_name, val)) in fields.iter().zip(field_values.iter()) {
+                let decl_name = label_of(component, declared.name)?;
+                if decl_name != val_name.as_str() {
+                    return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                        expected: "record field name matches type declaration",
+                        found: "record field name mismatch",
+                    }));
+                }
+                let mut sub = lower_flat_value(
+                    component,
+                    &declared.ty,
+                    val,
+                    engine,
+                    memory,
+                    realloc,
+                    encoding,
+                    resources,
+                )?;
+                out.append(&mut sub);
+            }
+            Ok(out)
+        }
+        DefValType::Tuple(elements) => {
+            let ComponentValue::Tuple(element_values) = value else {
+                return Err(type_mismatch("tuple", value));
+            };
+            if element_values.len() != elements.len() {
+                return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                    expected: "tuple with declared element count",
+                    found: "tuple with mismatched element count",
+                }));
+            }
+            let mut out = Vec::new();
+            for (elem_ty, val) in elements.iter().zip(element_values.iter()) {
+                let mut sub = lower_flat_value(
+                    component, elem_ty, val, engine, memory, realloc, encoding, resources,
+                )?;
+                out.append(&mut sub);
+            }
+            Ok(out)
+        }
+        DefValType::Flags(labels) => {
+            let ComponentValue::Flags(set) = value else {
+                return Err(type_mismatch("flags", value));
+            };
+            let label_strs = resolve_labels(component, labels)?;
+            let borrowed: Vec<&str> = label_strs.iter().map(String::as_str).collect();
+            // `set` is validated inside the canonical helper; the `_ = set;`
+            // discard keeps the destructure explicit for the reader.
+            let _ = set;
+            Ok(wasmcm_canonical::flat_lower_flags(&borrowed, value)?)
+        }
+        DefValType::Enum(cases) => {
+            let case_strs = resolve_labels(component, cases)?;
+            let borrowed: Vec<&str> = case_strs.iter().map(String::as_str).collect();
+            Ok(wasmcm_canonical::flat_lower_enum(&borrowed, value)?)
+        }
+        DefValType::List(elem_ty) => {
+            let ComponentValue::List(items) = value else {
+                return Err(type_mismatch("list", value));
+            };
+            let memory =
+                memory.ok_or_else(|| unsupported_missing("list", "memory"))?;
+            let realloc = realloc
+                .ok_or_else(|| unsupported_missing("list", "realloc"))?;
+            let elem_size = size_of_vt(component, elem_ty)?;
+            let elem_align = align_of_vt(component, elem_ty)?;
+            #[allow(clippy::cast_possible_truncation)]
+            let count = items.len() as u32;
+            let ptr = if count == 0 {
+                0
+            } else {
+                let total = elem_size
+                    .checked_mul(count)
+                    .ok_or_else(|| unsupported_overflow("list payload size"))?;
+                let ptr = call_realloc(engine, realloc, elem_align, total)?;
+                for (i, item) in items.iter().enumerate() {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let step = (i as u32)
+                        .checked_mul(elem_size)
+                        .ok_or_else(|| unsupported_overflow("list element step"))?;
+                    let addr = ptr
+                        .checked_add(step)
+                        .ok_or_else(|| unsupported_overflow("list element address"))?;
+                    store_value_at(
+                        component, elem_ty, item, engine, memory, addr, realloc, encoding,
+                        resources,
+                    )?;
+                }
+                ptr
+            };
+            #[allow(clippy::cast_possible_wrap)]
+            Ok(vec![CoreValue::I32(ptr as i32), CoreValue::I32(count as i32)])
+        }
+        DefValType::Variant(cases) => lower_flat_variant(
+            component, cases, value, engine, memory, realloc, encoding, resources,
+        ),
+        DefValType::Option(inner) => {
+            let ComponentValue::Option(opt) = value else {
+                return Err(type_mismatch("option", value));
+            };
+            let some_flat = flatten_vt(component, inner)?;
+            let payload_slots: Vec<CoreValue> = match opt.as_deref() {
+                None => Vec::new(),
+                Some(pv) => lower_flat_value(
+                    component, inner, pv, engine, memory, realloc, encoding, resources,
+                )?,
+            };
+            // Delegate to the canonical helper. Reduces to
+            // `flat_lower_variant` with cases `[("none", None), ("some",
+            // Some(some_flat))]`; the closure is invoked at most once,
+            // for the "some" case, with the payload slots we
+            // pre-computed above (this avoids threading engine access
+            // into the closure).
+            Ok(wasmcm_canonical::flat_lower_option(
+                &some_flat,
+                value,
+                |_v| Ok(payload_slots.clone()),
+            )?)
+        }
+        DefValType::Result { ok, err } => {
+            let ComponentValue::Result(r) = value else {
+                return Err(type_mismatch("result", value));
+            };
+            let ok_flat = match ok {
+                None => None,
+                Some(v) => Some(flatten_vt(component, v)?),
+            };
+            let err_flat = match err {
+                None => None,
+                Some(v) => Some(flatten_vt(component, v)?),
+            };
+            let payload_slots: Vec<CoreValue> = match r {
+                Ok(None) | Err(None) => Vec::new(),
+                Ok(Some(pv)) => {
+                    let ok_ty = ok.as_deref().ok_or(RuntimeError::Canonical(
+                        CanonError::TypeMismatch {
+                            expected: "result type declares an ok payload",
+                            found: "value has ok payload but result type does not",
+                        },
+                    ))?;
+                    lower_flat_value(
+                        component, ok_ty, pv, engine, memory, realloc, encoding, resources,
+                    )?
+                }
+                Err(Some(pv)) => {
+                    let err_ty = err.as_deref().ok_or(RuntimeError::Canonical(
+                        CanonError::TypeMismatch {
+                            expected: "result type declares an err payload",
+                            found: "value has err payload but result type does not",
+                        },
+                    ))?;
+                    lower_flat_value(
+                        component, err_ty, pv, engine, memory, realloc, encoding, resources,
+                    )?
+                }
+            };
+            // Route through `flat_lower_variant` with a single dispatch
+            // closure so we only borrow the pre-computed payload slots
+            // once (using `flat_lower_result`'s two-closure API would
+            // require two mutable borrows of the same `payload_slots`).
+            let cases_for_lower: [(&str, Option<&[CoreFlatType]>); 2] = [
+                ("ok", ok_flat.as_deref()),
+                ("err", err_flat.as_deref()),
+            ];
+            let variant = wasmcm_canonical::result_to_variant(value)?;
+            let lowered = wasmcm_canonical::flat_lower_variant(
+                &cases_for_lower,
+                &variant,
+                move |_idx, _v| Ok(payload_slots.clone()),
+            )?;
+            Ok(lowered)
+        }
+        // M6: lower `own<T>` / `borrow<T>` by translating the
+        // host-side handle to the underlying rep value, then
+        // reinterpreting the u32 rep bit-pattern as an i32 on the
+        // flat wire. See `ResourceCtx` for the rationale behind
+        // sending the rep (not the handle) across the boundary at
+        // M6.
+        DefValType::Own(target) => {
+            let ComponentValue::Own(handle) = value else {
+                return Err(type_mismatch("own", value));
+            };
+            let rep = resources.rep_of(*target, *handle)?;
+            Ok(vec![CoreValue::I32(rep_to_i32(rep))])
+        }
+        DefValType::Borrow(target) => {
+            let ComponentValue::Borrow(handle) = value else {
+                return Err(type_mismatch("borrow", value));
+            };
+            let rep = resources.rep_of(*target, *handle)?;
+            Ok(vec![CoreValue::I32(rep_to_i32(rep))])
+        }
+        other => Err(RuntimeError::Unsupported(format!(
+            "flat-lower not implemented at M4 for {}",
+            def_kind_str(other)
+        ))),
+    }
+}
+
+/// Reinterpret a resource `rep_value` — always a zero-extended
+/// [`CoreValType::I32`] rep at M6 — as an `i32` for the flat wire.
+/// Panics on any rep that does not fit in `u32` (impossible for M6
+/// where every declared resource has `rep i32`, but a `u64`-typed
+/// rep would surface here first).
+#[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+fn rep_to_i32(rep: u64) -> i32 {
+    // Only the low 32 bits of `rep` are ever populated at M6.
+    (rep as u32) as i32
+}
+
+/// Flat-lower a `variant` value by pre-computing the payload's flat
+/// slots (via a recursive [`lower_flat_value`] call) and delegating
+/// coercion + discriminant + join-slot padding to
+/// [`wasmcm_canonical::flat_lower_variant`].
+///
+/// The two-phase split keeps the canonical helper's callback closure
+/// engine-free — it just returns the pre-computed slots — which
+/// sidesteps having to smuggle engine access + `RuntimeError` through
+/// `Result<_, CanonError>`.
+#[allow(clippy::too_many_arguments)]
+fn lower_flat_variant(
+    component: &Component,
+    cases: &[VariantCase],
+    value: &ComponentValue,
+    engine: &mut impl HostEngine,
+    memory: Option<MemoryHandle>,
+    realloc: Option<FuncHandle>,
+    encoding: StringEncoding,
+    resources: &mut ResourceCtx<'_>,
+) -> Result<Vec<CoreValue>, RuntimeError> {
+    let ComponentValue::Variant { case, payload, .. } = value else {
+        return Err(type_mismatch("variant", value));
+    };
+    let case_flats = variant_case_flats(component, cases)?;
+    let labels: Vec<String> = cases
+        .iter()
+        .map(|c| label_of(component, c.name).map(ToString::to_string))
+        .collect::<Result<_, _>>()?;
+    let idx = variant_case_index(component, cases, case.as_str())?;
+    let payload_slots: Vec<CoreValue> = match (payload.as_deref(), cases[idx].ty.as_ref()) {
+        (Some(pv), Some(payload_ty)) => {
+            lower_flat_value(component, payload_ty, pv, engine, memory, realloc, encoding, resources)?
+        }
+        (None, None) => Vec::new(),
+        (Some(_), None) => {
+            return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                expected: "payload-less variant case",
+                found: "variant case with payload",
+            }));
+        }
+        (None, Some(_)) => {
+            return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                expected: "variant case with payload",
+                found: "payload-less variant value",
+            }));
+        }
+    };
+    let borrowed: Vec<Option<&[CoreFlatType]>> = case_flats.iter().map(|o| o.as_deref()).collect();
+    let cases_for_lower: Vec<(&str, Option<&[CoreFlatType]>)> = labels
+        .iter()
+        .zip(borrowed.iter())
+        .map(|(l, f)| (l.as_str(), *f))
+        .collect();
+    Ok(wasmcm_canonical::flat_lower_variant(
+        &cases_for_lower,
+        value,
+        move |_i, _v| Ok(payload_slots.clone()),
+    )?)
+}
+
+fn scalar_lower(vt: &ValType, value: &ComponentValue) -> Result<Vec<CoreValue>, RuntimeError> {
+    let flat = wasmcm_canonical::flat_lower(value);
+    if flat.is_empty() {
+        return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+            expected: "scalar-lower produces a flat slot",
+            found: "aggregate value on scalar path",
+        }));
+    }
+    let _ = vt;
+    Ok(flat)
+}
+
+fn lower_flat_string(
+    engine: &mut impl HostEngine,
+    memory: Option<MemoryHandle>,
+    realloc: Option<FuncHandle>,
+    encoding: StringEncoding,
+    value: &ComponentValue,
+) -> Result<Vec<CoreValue>, RuntimeError> {
+    let ComponentValue::Str(s) = value else {
+        return Err(type_mismatch("string", value));
+    };
+    let memory = memory.ok_or_else(|| unsupported_missing("string", "memory"))?;
+    let realloc = realloc.ok_or_else(|| unsupported_missing("string", "realloc"))?;
+    let (payload, tagged, align) = encode_string(s, encoding)?;
+    #[allow(clippy::cast_possible_truncation)]
+    let payload_len = payload.len() as u32;
+    let ptr = if payload_len == 0 {
+        0
+    } else {
+        let p = call_realloc(engine, realloc, align, payload_len)?;
+        engine.memory_write(memory, u64::from(p), &payload)?;
+        p
+    };
+    #[allow(clippy::cast_possible_wrap)]
+    Ok(vec![
+        CoreValue::I32(ptr as i32),
+        CoreValue::I32(tagged as i32),
+    ])
+}
+
+fn resolve_labels(
+    component: &Component,
+    ids: &[wasmcm_ir::StringId],
+) -> Result<Vec<String>, RuntimeError> {
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        out.push(label_of(component, *id)?.to_string());
+    }
+    Ok(out)
+}
+
+fn type_mismatch(expected: &'static str, found: &ComponentValue) -> RuntimeError {
+    RuntimeError::Canonical(CanonError::TypeMismatch {
+        expected,
+        found: found.kind_str(),
+    })
+}
+
+fn unsupported_missing(kind: &str, opt: &str) -> RuntimeError {
+    RuntimeError::Unsupported(format!(
+        "canon lift for a {kind} value requires {opt}, but the export's canon opts did not \
+         supply one"
+    ))
+}
+
+fn unsupported_overflow(what: &str) -> RuntimeError {
+    RuntimeError::Unsupported(format!("{what} overflowed u32"))
+}
+
+// -----------------------------------------------------------------------------
+// Flat lifting — core result sequence → component value.
+// -----------------------------------------------------------------------------
+
+/// Lift a component value out of a flat core-value slice, reading
+/// string / list payloads out of guest memory when the type demands it.
+///
+/// `cursor` is advanced by the number of flat slots consumed.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+pub(crate) fn lift_flat_value(
+    component: &Component,
+    vt: &ValType,
+    core_vals: &[CoreValue],
+    cursor: &mut usize,
+    engine: &mut impl HostEngine,
+    memory: Option<MemoryHandle>,
+    encoding: StringEncoding,
+    resources: &mut ResourceCtx<'_>,
+) -> Result<ComponentValue, RuntimeError> {
+    let flat = flatten_vt(component, vt)?;
+    let start = *cursor;
+    let end = start
+        .checked_add(flat.len())
+        .ok_or_else(|| unsupported_overflow("flat cursor"))?;
+    if end > core_vals.len() {
+        return Err(RuntimeError::Canonical(CanonError::FlatArityMismatch {
+            expected: flat.len(),
+            found: core_vals.len().saturating_sub(start),
+        }));
+    }
+    let slice = &core_vals[start..end];
+    *cursor = end;
+
+    if let ValType::Prim(p) = vt {
+        return match p {
+            PrimValType::String => lift_flat_string(engine, memory, encoding, slice),
+            PrimValType::ErrorContext => Err(RuntimeError::Unsupported(
+                "error-context is deferred (M4)".into(),
+            )),
+            _ => Ok(wasmcm_canonical::flat_lift(p, slice)?),
+        };
+    }
+    let dvt = resolve_def(component, vt)?;
+    match dvt {
+        DefValType::Prim(p) => match p {
+            PrimValType::String => lift_flat_string(engine, memory, encoding, slice),
+            PrimValType::ErrorContext => Err(RuntimeError::Unsupported(
+                "error-context is deferred (M4)".into(),
+            )),
+            _ => Ok(wasmcm_canonical::flat_lift(p, slice)?),
+        },
+        DefValType::Record(fields) => {
+            let mut sub_cursor = 0usize;
+            let mut out = Vec::with_capacity(fields.len());
+            for f in fields {
+                let name = label_of(component, f.name)?.to_string();
+                let val = lift_flat_value(
+                    component,
+                    &f.ty,
+                    slice,
+                    &mut sub_cursor,
+                    engine,
+                    memory,
+                    encoding,
+                    resources,
+                )?;
+                out.push((name, val));
+            }
+            Ok(ComponentValue::Record(out))
+        }
+        DefValType::Tuple(elements) => {
+            let mut sub_cursor = 0usize;
+            let mut out = Vec::with_capacity(elements.len());
+            for elem in elements {
+                let val = lift_flat_value(
+                    component,
+                    elem,
+                    slice,
+                    &mut sub_cursor,
+                    engine,
+                    memory,
+                    encoding,
+                    resources,
+                )?;
+                out.push(val);
+            }
+            Ok(ComponentValue::Tuple(out))
+        }
+        DefValType::Flags(labels) => {
+            let label_strs = resolve_labels(component, labels)?;
+            let borrowed: Vec<&str> = label_strs.iter().map(String::as_str).collect();
+            let mut sub_cursor = 0usize;
+            Ok(wasmcm_canonical::flat_lift_flags(
+                &borrowed,
+                slice,
+                &mut sub_cursor,
+            )?)
+        }
+        DefValType::Enum(cases) => {
+            let case_strs = resolve_labels(component, cases)?;
+            let borrowed: Vec<&str> = case_strs.iter().map(String::as_str).collect();
+            let mut sub_cursor = 0usize;
+            Ok(wasmcm_canonical::flat_lift_enum(
+                &borrowed,
+                slice,
+                &mut sub_cursor,
+            )?)
+        }
+        DefValType::List(elem_ty) => {
+            let memory =
+                memory.ok_or_else(|| unsupported_missing("list", "memory"))?;
+            let (ptr, count) = pair_i32(slice)?;
+            load_list(
+                component, elem_ty, engine, memory, ptr, count, encoding, resources,
+            )
+        }
+        DefValType::Variant(cases) => {
+            lift_flat_variant(component, cases, slice, engine, memory, encoding, resources)
+        }
+        DefValType::Option(inner) => {
+            let some_flat = flatten_vt(component, inner)?;
+            // Delegate through the canonical helper. The callback fires
+            // at most once (for the "some" case); we smuggle
+            // [`RuntimeError`] out via a [`RefCell`] because
+            // `flat_lift_option`'s callback signature returns
+            // [`CanonError`].
+            let smuggled: core::cell::RefCell<Option<RuntimeError>> =
+                core::cell::RefCell::new(None);
+            let mut sub_cursor = 0usize;
+            let out = wasmcm_canonical::flat_lift_option(
+                &some_flat,
+                slice,
+                &mut sub_cursor,
+                |coerced_slots| {
+                    let mut c = 0usize;
+                    match lift_flat_value(
+                        component,
+                        inner,
+                        coerced_slots,
+                        &mut c,
+                        engine,
+                        memory,
+                        encoding,
+                        resources,
+                    ) {
+                        Ok(v) => Ok(v),
+                        Err(e) => {
+                            *smuggled.borrow_mut() = Some(e);
+                            Err(CanonError::TypeMismatch {
+                                expected: "runtime error smuggled",
+                                found: "runtime error smuggled",
+                            })
+                        }
+                    }
+                },
+            );
+            if let Some(re) = smuggled.into_inner() {
+                return Err(re);
+            }
+            Ok(out?)
+        }
+        DefValType::Result { ok, err } => {
+            let ok_flat = match ok {
+                None => None,
+                Some(v) => Some(flatten_vt(component, v)?),
+            };
+            let err_flat = match err {
+                None => None,
+                Some(v) => Some(flatten_vt(component, v)?),
+            };
+            // Route through `flat_lift_variant` with a single dispatch
+            // closure so we only borrow `engine` once (using
+            // `flat_lift_result`'s two-closure API would require two
+            // mutable borrows of the same engine reference).
+            let cases_for_lift: [(&str, Option<&[CoreFlatType]>); 2] = [
+                ("ok", ok_flat.as_deref()),
+                ("err", err_flat.as_deref()),
+            ];
+            let smuggled: core::cell::RefCell<Option<RuntimeError>> =
+                core::cell::RefCell::new(None);
+            let mut sub_cursor = 0usize;
+            let variant = wasmcm_canonical::flat_lift_variant(
+                &cases_for_lift,
+                slice,
+                &mut sub_cursor,
+                |case_idx, coerced_slots| {
+                    let payload_ty = if case_idx == 0 {
+                        ok.as_deref().ok_or(CanonError::TypeMismatch {
+                            expected: "result ok payload declared",
+                            found: "no ok type but callback fired for ok",
+                        })?
+                    } else {
+                        err.as_deref().ok_or(CanonError::TypeMismatch {
+                            expected: "result err payload declared",
+                            found: "no err type but callback fired for err",
+                        })?
+                    };
+                    let mut c = 0usize;
+                    match lift_flat_value(
+                        component,
+                        payload_ty,
+                        coerced_slots,
+                        &mut c,
+                        engine,
+                        memory,
+                        encoding,
+                        resources,
+                    ) {
+                        Ok(v) => Ok(v),
+                        Err(e) => {
+                            *smuggled.borrow_mut() = Some(e);
+                            Err(CanonError::TypeMismatch {
+                                expected: "runtime error smuggled",
+                                found: "runtime error smuggled",
+                            })
+                        }
+                    }
+                },
+            );
+            if let Some(re) = smuggled.into_inner() {
+                return Err(re);
+            }
+            Ok(wasmcm_canonical::variant_to_result(variant?)?)
+        }
+        // M6: lift `own<T>` by allocating a fresh handle in the
+        // target resource's table with `rep_value = i32 slot value`.
+        // The guest core func returns a rep — see `ResourceCtx` — so
+        // we treat the returned `i32` as the rep and mint a handle.
+        DefValType::Own(target) => {
+            let rep = handle_slot_i32(slice)?;
+            let handle = resources.new_own(*target, u64::from(rep))?;
+            Ok(ComponentValue::Own(handle))
+        }
+        // M6: `borrow<T>` lift is unusual — a borrow flowing back
+        // from the guest to the host implies the guest is returning
+        // a temporarily-lent handle. Not exercised at M6; surface a
+        // clean Unsupported so the diagnostic points at the missing
+        // wire.
+        DefValType::Borrow(_) => Err(RuntimeError::Unsupported(
+            "lifting a borrow<T> return value is deferred beyond M6".into(),
+        )),
+        other => Err(RuntimeError::Unsupported(format!(
+            "flat-lift not implemented at M4 for {}",
+            def_kind_str(other)
+        ))),
+    }
+}
+
+/// Extract the u32 rep the guest returned in a single-i32 flat slot,
+/// used by the `own<T>` / `borrow<T>` lift path.
+#[allow(clippy::cast_sign_loss)]
+fn handle_slot_i32(slice: &[CoreValue]) -> Result<u32, RuntimeError> {
+    match slice {
+        [CoreValue::I32(v)] => Ok(*v as u32),
+        _ => Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+            expected: "single-i32 resource handle/rep slot",
+            found: "different flat shape",
+        })),
+    }
+}
+
+/// Flat-lift a `variant` value. Same "pre-compute what we can" pattern
+/// as [`lower_flat_variant`], but for lift we cannot know the case
+/// until we read the discriminant off the wire — the payload has to
+/// be lifted from *inside* the canonical helper's callback. We smuggle
+/// any [`RuntimeError`] the recursive lift produces through a
+/// [`core::cell::RefCell`] because the callback signature is fixed at
+/// `Result<_, CanonError>`.
+fn lift_flat_variant(
+    component: &Component,
+    cases: &[VariantCase],
+    slice: &[CoreValue],
+    engine: &mut impl HostEngine,
+    memory: Option<MemoryHandle>,
+    encoding: StringEncoding,
+    resources: &mut ResourceCtx<'_>,
+) -> Result<ComponentValue, RuntimeError> {
+    let case_flats = variant_case_flats(component, cases)?;
+    let labels: Vec<String> = cases
+        .iter()
+        .map(|c| label_of(component, c.name).map(ToString::to_string))
+        .collect::<Result<_, _>>()?;
+    let borrowed: Vec<Option<&[CoreFlatType]>> = case_flats.iter().map(|o| o.as_deref()).collect();
+    let cases_for_lift: Vec<(&str, Option<&[CoreFlatType]>)> = labels
+        .iter()
+        .zip(borrowed.iter())
+        .map(|(l, f)| (l.as_str(), *f))
+        .collect();
+
+    let smuggled: core::cell::RefCell<Option<RuntimeError>> =
+        core::cell::RefCell::new(None);
+    let mut sub_cursor = 0usize;
+    let out = wasmcm_canonical::flat_lift_variant(
+        &cases_for_lift,
+        slice,
+        &mut sub_cursor,
+        |case_idx, coerced_slots| {
+            let payload_ty = cases[case_idx]
+                .ty
+                .as_ref()
+                .expect("callback only fires when case has payload");
+            let mut c = 0usize;
+            match lift_flat_value(
+                component,
+                payload_ty,
+                coerced_slots,
+                &mut c,
+                engine,
+                memory,
+                encoding,
+                resources,
+            ) {
+                Ok(v) => Ok(v),
+                Err(e) => {
+                    *smuggled.borrow_mut() = Some(e);
+                    Err(CanonError::TypeMismatch {
+                        expected: "runtime error smuggled",
+                        found: "runtime error smuggled",
+                    })
+                }
+            }
+        },
+    );
+    if let Some(re) = smuggled.into_inner() {
+        return Err(re);
+    }
+    Ok(out?)
+}
+
+fn lift_flat_string(
+    engine: &mut impl HostEngine,
+    memory: Option<MemoryHandle>,
+    encoding: StringEncoding,
+    slice: &[CoreValue],
+) -> Result<ComponentValue, RuntimeError> {
+    let memory = memory.ok_or_else(|| unsupported_missing("string", "memory"))?;
+    let (ptr, tagged) = pair_i32(slice)?;
+    let s = load_string(engine, memory, ptr, tagged, encoding)?;
+    Ok(ComponentValue::Str(s))
+}
+
+fn pair_i32(slice: &[CoreValue]) -> Result<(u32, u32), RuntimeError> {
+    match slice {
+        [CoreValue::I32(a), CoreValue::I32(b)] => {
+            #[allow(clippy::cast_sign_loss)]
+            Ok((*a as u32, *b as u32))
+        }
+        _ => Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+            expected: "(i32, i32) pair",
+            found: "different flat shape",
+        })),
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Memory-mode load / store (recursive; engine-mediated).
+// -----------------------------------------------------------------------------
+
+/// Store a value at `offset` in guest linear memory. Aggregate values
+/// recurse; string / list payloads go through `realloc` + a targeted
+/// `memory_write`.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+pub(crate) fn store_value_at(
+    component: &Component,
+    vt: &ValType,
+    value: &ComponentValue,
+    engine: &mut impl HostEngine,
+    memory: MemoryHandle,
+    offset: u32,
+    realloc: FuncHandle,
+    encoding: StringEncoding,
+    resources: &mut ResourceCtx<'_>,
+) -> Result<(), RuntimeError> {
+    if let ValType::Prim(p) = vt {
+        return store_prim_at(component, *p, value, engine, memory, offset, realloc, encoding);
+    }
+    let dvt = resolve_def(component, vt)?;
+    match dvt {
+        DefValType::Prim(p) => {
+            store_prim_at(component, *p, value, engine, memory, offset, realloc, encoding)
+        }
+        DefValType::Record(fields) => {
+            let ComponentValue::Record(field_values) = value else {
+                return Err(type_mismatch("record", value));
+            };
+            if field_values.len() != fields.len() {
+                return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                    expected: "record with declared field count",
+                    found: "record with mismatched field count",
+                }));
+            }
+            let mut cursor = offset;
+            for (declared, (val_name, val)) in fields.iter().zip(field_values.iter()) {
+                let decl_name = label_of(component, declared.name)?;
+                if decl_name != val_name.as_str() {
+                    return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                        expected: "record field name matches type declaration",
+                        found: "record field name mismatch",
+                    }));
+                }
+                let field_align = align_of_vt(component, &declared.ty)?;
+                let field_size = size_of_vt(component, &declared.ty)?;
+                cursor = align_up(cursor, field_align);
+                store_value_at(
+                    component,
+                    &declared.ty,
+                    val,
+                    engine,
+                    memory,
+                    cursor,
+                    realloc,
+                    encoding,
+                    resources,
+                )?;
+                cursor = cursor.saturating_add(field_size);
+            }
+            Ok(())
+        }
+        DefValType::Tuple(elements) => {
+            let ComponentValue::Tuple(element_values) = value else {
+                return Err(type_mismatch("tuple", value));
+            };
+            if element_values.len() != elements.len() {
+                return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                    expected: "tuple with declared element count",
+                    found: "tuple with mismatched element count",
+                }));
+            }
+            let mut cursor = offset;
+            for (elem_ty, val) in elements.iter().zip(element_values.iter()) {
+                let elem_align = align_of_vt(component, elem_ty)?;
+                let elem_size = size_of_vt(component, elem_ty)?;
+                cursor = align_up(cursor, elem_align);
+                store_value_at(
+                    component, elem_ty, val, engine, memory, cursor, realloc, encoding,
+                    resources,
+                )?;
+                cursor = cursor.saturating_add(elem_size);
+            }
+            Ok(())
+        }
+        DefValType::Flags(labels) => {
+            let label_strs = resolve_labels(component, labels)?;
+            let borrowed: Vec<&str> = label_strs.iter().map(String::as_str).collect();
+            let ComponentValue::Flags(set) = value else {
+                return Err(type_mismatch("flags", value));
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let n = labels.len() as u32;
+            let need = size_of_flags(n);
+            if need == 0 {
+                if let Some(first) = set.first() {
+                    return Err(RuntimeError::Canonical(CanonError::UnknownFlagLabel(
+                        first.clone(),
+                    )));
+                }
+                return Ok(());
+            }
+            let mut scratch = vec![0u8; need as usize];
+            wasmcm_canonical::store_flags(&borrowed, set, &mut scratch, 0)?;
+            engine.memory_write(memory, u64::from(offset), &scratch)?;
+            Ok(())
+        }
+        DefValType::Enum(cases) => {
+            let case_strs = resolve_labels(component, cases)?;
+            let borrowed: Vec<&str> = case_strs.iter().map(String::as_str).collect();
+            #[allow(clippy::cast_possible_truncation)]
+            let n = cases.len() as u32;
+            let width = discriminant_size(n);
+            let mut scratch = vec![0u8; width as usize];
+            wasmcm_canonical::store_enum(&borrowed, value, &mut scratch, 0)?;
+            engine.memory_write(memory, u64::from(offset), &scratch)?;
+            Ok(())
+        }
+        DefValType::List(elem_ty) => {
+            let ComponentValue::List(items) = value else {
+                return Err(type_mismatch("list", value));
+            };
+            let elem_size = size_of_vt(component, elem_ty)?;
+            let elem_align = align_of_vt(component, elem_ty)?;
+            #[allow(clippy::cast_possible_truncation)]
+            let count = items.len() as u32;
+            let ptr = if count == 0 {
+                0
+            } else {
+                let total = elem_size
+                    .checked_mul(count)
+                    .ok_or_else(|| unsupported_overflow("list payload size"))?;
+                let ptr = call_realloc(engine, realloc, elem_align, total)?;
+                for (i, item) in items.iter().enumerate() {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let step = (i as u32)
+                        .checked_mul(elem_size)
+                        .ok_or_else(|| unsupported_overflow("list element step"))?;
+                    let addr = ptr
+                        .checked_add(step)
+                        .ok_or_else(|| unsupported_overflow("list element address"))?;
+                    store_value_at(
+                        component, elem_ty, item, engine, memory, addr, realloc, encoding,
+                        resources,
+                    )?;
+                }
+                ptr
+            };
+            let mut header = [0u8; 8];
+            header[..4].copy_from_slice(&ptr.to_le_bytes());
+            header[4..].copy_from_slice(&count.to_le_bytes());
+            engine.memory_write(memory, u64::from(offset), &header)?;
+            Ok(())
+        }
+        DefValType::Variant(cases) => store_variant_at(
+            component, cases, value, engine, memory, offset, realloc, encoding, resources,
+        ),
+        DefValType::Option(inner) => {
+            let ComponentValue::Option(_) = value else {
+                return Err(type_mismatch("option", value));
+            };
+            // Despecialize `option<T>` to `variant { none, some(T) }`
+            // and reuse the variant memory-store path. Case labels are
+            // fixed strings; we synthesise a pseudo-VariantCase list
+            // via a helper that carries the payload valtype but no
+            // interned label (labels are read only for lookup, and the
+            // dispatch happens through the value's own Option arm).
+            let variant = wasmcm_canonical::option_to_variant(value)?;
+            store_option_or_result_variant(
+                component,
+                &[("none", None), ("some", Some(inner))],
+                &variant,
+                engine,
+                memory,
+                offset,
+                realloc,
+                encoding,
+                resources,
+            )
+        }
+        DefValType::Result { ok, err } => {
+            let ComponentValue::Result(_) = value else {
+                return Err(type_mismatch("result", value));
+            };
+            let variant = wasmcm_canonical::result_to_variant(value)?;
+            store_option_or_result_variant(
+                component,
+                &[("ok", ok.as_deref()), ("err", err.as_deref())],
+                &variant,
+                engine,
+                memory,
+                offset,
+                realloc,
+                encoding,
+                resources,
+            )
+        }
+        // M6: memory-mode store for a bare `own<T>` / `borrow<T>` writes
+        // the underlying rep at `offset` (four bytes, little-endian).
+        // `own<T>` embedded in an aggregate is exercised only when a
+        // future fixture returns/accepts records containing resources
+        // — for M6 the fixture uses flat mode exclusively, but the
+        // helper is symmetric with `lift`.
+        DefValType::Own(target) => {
+            let ComponentValue::Own(handle) = value else {
+                return Err(type_mismatch("own", value));
+            };
+            let rep = resources.rep_of(*target, *handle)?;
+            #[allow(clippy::cast_possible_truncation)]
+            let bytes = (rep as u32).to_le_bytes();
+            engine.memory_write(memory, u64::from(offset), &bytes)?;
+            Ok(())
+        }
+        DefValType::Borrow(target) => {
+            let ComponentValue::Borrow(handle) = value else {
+                return Err(type_mismatch("borrow", value));
+            };
+            let rep = resources.rep_of(*target, *handle)?;
+            #[allow(clippy::cast_possible_truncation)]
+            let bytes = (rep as u32).to_le_bytes();
+            engine.memory_write(memory, u64::from(offset), &bytes)?;
+            Ok(())
+        }
+        other => Err(RuntimeError::Unsupported(format!(
+            "memory-store not implemented at M4 for {}",
+            def_kind_str(other)
+        ))),
+    }
+}
+
+/// Memory-mode store for a `variant`. Writes the discriminant (width per
+/// [`discriminant_size`]) then the selected case's payload at
+/// `variant_payload_offset` past `offset`. The union-style layout means
+/// the payload region is sized for the widest case, and the trailing
+/// bytes of shorter payloads are left as-is — matching the canonical
+/// crate's `store_variant`.
+#[allow(clippy::too_many_arguments)]
+fn store_variant_at(
+    component: &Component,
+    cases: &[VariantCase],
+    value: &ComponentValue,
+    engine: &mut impl HostEngine,
+    memory: MemoryHandle,
+    offset: u32,
+    realloc: FuncHandle,
+    encoding: StringEncoding,
+    resources: &mut ResourceCtx<'_>,
+) -> Result<(), RuntimeError> {
+    let ComponentValue::Variant { case, payload, .. } = value else {
+        return Err(type_mismatch("variant", value));
+    };
+    let idx = variant_case_index(component, cases, case.as_str())?;
+    let selected = &cases[idx];
+    match (payload.is_some(), selected.ty.is_some()) {
+        (true, true) | (false, false) => {}
+        (true, false) => {
+            return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                expected: "payload-less variant case",
+                found: "variant case with payload",
+            }));
+        }
+        (false, true) => {
+            return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                expected: "variant case with payload",
+                found: "payload-less variant value",
+            }));
+        }
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let n_cases = cases.len() as u32;
+    let width = discriminant_size(n_cases);
+    #[allow(clippy::cast_possible_truncation)]
+    let raw = idx as u32;
+    write_discriminant(engine, memory, offset, width, raw)?;
+    let payloads = variant_payload_layouts(component, cases)?;
+    let payload_off = offset.saturating_add(variant_payload_offset(&payloads));
+    if let (Some(payload_val), Some(payload_ty)) = (payload.as_deref(), selected.ty.as_ref()) {
+        store_value_at(
+            component,
+            payload_ty,
+            payload_val,
+            engine,
+            memory,
+            payload_off,
+            realloc,
+            encoding,
+            resources,
+        )?;
+    }
+    Ok(())
+}
+
+/// Memory-mode store for the `option<T>` / `result<T, E>`
+/// despecialization: caller supplies a synthetic case list
+/// `[(label, Option<&ValType>)]` and the pre-despecialized
+/// `ComponentValue::Variant`. Shares layout with [`store_variant_at`]
+/// via a per-call synthesis of the payload layouts.
+#[allow(clippy::too_many_arguments)]
+fn store_option_or_result_variant(
+    component: &Component,
+    cases: &[(&str, Option<&ValType>)],
+    value: &ComponentValue,
+    engine: &mut impl HostEngine,
+    memory: MemoryHandle,
+    offset: u32,
+    realloc: FuncHandle,
+    encoding: StringEncoding,
+    resources: &mut ResourceCtx<'_>,
+) -> Result<(), RuntimeError> {
+    let ComponentValue::Variant { case, payload, .. } = value else {
+        return Err(type_mismatch("variant (despecialized)", value));
+    };
+    let idx = cases
+        .iter()
+        .position(|(l, _)| *l == case.as_str())
+        .ok_or_else(|| {
+            RuntimeError::Canonical(CanonError::UnknownVariantCase(case.clone()))
+        })?;
+    let (_, case_ty) = cases[idx];
+    match (payload.is_some(), case_ty.is_some()) {
+        (true, true) | (false, false) => {}
+        (true, false) => {
+            return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                expected: "payload-less variant case",
+                found: "variant case with payload",
+            }));
+        }
+        (false, true) => {
+            return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                expected: "variant case with payload",
+                found: "payload-less variant value",
+            }));
+        }
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let n_cases = cases.len() as u32;
+    let width = discriminant_size(n_cases);
+    #[allow(clippy::cast_possible_truncation)]
+    let raw = idx as u32;
+    write_discriminant(engine, memory, offset, width, raw)?;
+    let mut payloads: Vec<Option<FieldLayout>> = Vec::with_capacity(cases.len());
+    for (_, ty) in cases {
+        payloads.push(match ty {
+            None => None,
+            Some(v) => Some(field_layout_vt(component, v)?),
+        });
+    }
+    let payload_off = offset.saturating_add(variant_payload_offset(&payloads));
+    if let (Some(payload_val), Some(payload_ty)) = (payload.as_deref(), case_ty) {
+        store_value_at(
+            component,
+            payload_ty,
+            payload_val,
+            engine,
+            memory,
+            payload_off,
+            realloc,
+            encoding,
+            resources,
+        )?;
+    }
+    Ok(())
+}
+
+/// Write a variant's / enum's discriminant to guest memory at `offset`
+/// using the width dictated by [`discriminant_size`].
+fn write_discriminant(
+    engine: &mut impl HostEngine,
+    memory: MemoryHandle,
+    offset: u32,
+    width: u32,
+    raw: u32,
+) -> Result<(), RuntimeError> {
+    match width {
+        1 => {
+            #[allow(clippy::cast_possible_truncation)]
+            let byte = [raw as u8];
+            engine.memory_write(memory, u64::from(offset), &byte)?;
+        }
+        2 => {
+            #[allow(clippy::cast_possible_truncation)]
+            let half = (raw as u16).to_le_bytes();
+            engine.memory_write(memory, u64::from(offset), &half)?;
+        }
+        _ => {
+            let word = raw.to_le_bytes();
+            engine.memory_write(memory, u64::from(offset), &word)?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn store_prim_at(
+    _component: &Component,
+    p: PrimValType,
+    value: &ComponentValue,
+    engine: &mut impl HostEngine,
+    memory: MemoryHandle,
+    offset: u32,
+    realloc: FuncHandle,
+    encoding: StringEncoding,
+) -> Result<(), RuntimeError> {
+    match p {
+        PrimValType::String => {
+            let ComponentValue::Str(s) = value else {
+                return Err(type_mismatch("string", value));
+            };
+            let (payload, tagged, align) = encode_string(s, encoding)?;
+            #[allow(clippy::cast_possible_truncation)]
+            let payload_len = payload.len() as u32;
+            let ptr = if payload_len == 0 {
+                0
+            } else {
+                let p = call_realloc(engine, realloc, align, payload_len)?;
+                engine.memory_write(memory, u64::from(p), &payload)?;
+                p
+            };
+            let mut header = [0u8; 8];
+            header[..4].copy_from_slice(&ptr.to_le_bytes());
+            header[4..].copy_from_slice(&tagged.to_le_bytes());
+            engine.memory_write(memory, u64::from(offset), &header)?;
+            Ok(())
+        }
+        PrimValType::ErrorContext => Err(RuntimeError::Unsupported(
+            "error-context is deferred (M4)".into(),
+        )),
+        _ => {
+            let size = size_of(&p);
+            let mut scratch = vec![0u8; size as usize];
+            wasmcm_canonical::store_scalar(value, &mut scratch, 0)?;
+            engine.memory_write(memory, u64::from(offset), &scratch)?;
+            Ok(())
+        }
+    }
+}
+
+/// Load a value at `offset` in guest linear memory. Symmetric to
+/// [`store_value_at`]; strings and lists dereference their embedded
+/// header pointers and read the payload out of the same memory handle.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(crate) fn load_value_at(
+    component: &Component,
+    vt: &ValType,
+    engine: &mut impl HostEngine,
+    memory: MemoryHandle,
+    offset: u32,
+    encoding: StringEncoding,
+    resources: &mut ResourceCtx<'_>,
+) -> Result<ComponentValue, RuntimeError> {
+    if let ValType::Prim(p) = vt {
+        return load_prim_at(component, *p, engine, memory, offset, encoding);
+    }
+    let dvt = resolve_def(component, vt)?;
+    match dvt {
+        DefValType::Prim(p) => load_prim_at(component, *p, engine, memory, offset, encoding),
+        DefValType::Record(fields) => {
+            let mut cursor = offset;
+            let mut out = Vec::with_capacity(fields.len());
+            for f in fields {
+                let name = label_of(component, f.name)?.to_string();
+                let field_align = align_of_vt(component, &f.ty)?;
+                let field_size = size_of_vt(component, &f.ty)?;
+                cursor = align_up(cursor, field_align);
+                let val = load_value_at(
+                    component, &f.ty, engine, memory, cursor, encoding, resources,
+                )?;
+                cursor = cursor.saturating_add(field_size);
+                out.push((name, val));
+            }
+            Ok(ComponentValue::Record(out))
+        }
+        DefValType::Tuple(elements) => {
+            let mut cursor = offset;
+            let mut out = Vec::with_capacity(elements.len());
+            for elem in elements {
+                let elem_align = align_of_vt(component, elem)?;
+                let elem_size = size_of_vt(component, elem)?;
+                cursor = align_up(cursor, elem_align);
+                let val = load_value_at(
+                    component, elem, engine, memory, cursor, encoding, resources,
+                )?;
+                cursor = cursor.saturating_add(elem_size);
+                out.push(val);
+            }
+            Ok(ComponentValue::Tuple(out))
+        }
+        DefValType::Flags(labels) => {
+            let label_strs = resolve_labels(component, labels)?;
+            let borrowed: Vec<&str> = label_strs.iter().map(String::as_str).collect();
+            #[allow(clippy::cast_possible_truncation)]
+            let n = labels.len() as u32;
+            let need = size_of_flags(n);
+            if need == 0 {
+                return Ok(ComponentValue::Flags(Vec::new()));
+            }
+            let bytes = engine.memory_read(memory, u64::from(offset), u64::from(need))?;
+            Ok(wasmcm_canonical::load_flags(&borrowed, &bytes, 0)?)
+        }
+        DefValType::Enum(cases) => {
+            let case_strs = resolve_labels(component, cases)?;
+            let borrowed: Vec<&str> = case_strs.iter().map(String::as_str).collect();
+            #[allow(clippy::cast_possible_truncation)]
+            let n = cases.len() as u32;
+            let width = discriminant_size(n);
+            let bytes = engine.memory_read(memory, u64::from(offset), u64::from(width))?;
+            Ok(wasmcm_canonical::load_enum(&borrowed, &bytes, 0)?)
+        }
+        DefValType::List(elem_ty) => {
+            let header = engine.memory_read(memory, u64::from(offset), 8)?;
+            let mut ptr_b = [0u8; 4];
+            let mut cnt_b = [0u8; 4];
+            ptr_b.copy_from_slice(&header[0..4]);
+            cnt_b.copy_from_slice(&header[4..8]);
+            let ptr = u32::from_le_bytes(ptr_b);
+            let count = u32::from_le_bytes(cnt_b);
+            load_list(
+                component, elem_ty, engine, memory, ptr, count, encoding, resources,
+            )
+        }
+        DefValType::Variant(cases) => {
+            load_variant_at(component, cases, engine, memory, offset, encoding, resources)
+        }
+        DefValType::Option(inner) => {
+            // Despecialize option<T> to variant { none, some(T) }, load
+            // as a variant, then reshape the resulting
+            // `ComponentValue::Variant` back into a
+            // `ComponentValue::Option` for ergonomic parity with the
+            // oracle.
+            let v = load_option_or_result_variant_at(
+                component,
+                &[("none", None), ("some", Some(inner))],
+                engine,
+                memory,
+                offset,
+                encoding,
+                resources,
+            )?;
+            Ok(wasmcm_canonical::variant_to_option(v)?)
+        }
+        DefValType::Result { ok, err } => {
+            let v = load_option_or_result_variant_at(
+                component,
+                &[("ok", ok.as_deref()), ("err", err.as_deref())],
+                engine,
+                memory,
+                offset,
+                encoding,
+                resources,
+            )?;
+            Ok(wasmcm_canonical::variant_to_result(v)?)
+        }
+        // M6: read 4 bytes at `offset`, treat as the rep and mint a
+        // fresh handle in the target resource's table.
+        DefValType::Own(target) => {
+            let bytes = engine.memory_read(memory, u64::from(offset), 4)?;
+            let rep =
+                u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            let handle = resources.new_own(*target, u64::from(rep))?;
+            Ok(ComponentValue::Own(handle))
+        }
+        DefValType::Borrow(_) => Err(RuntimeError::Unsupported(
+            "memory-mode load of a borrow<T> is deferred beyond M6".into(),
+        )),
+        other => Err(RuntimeError::Unsupported(format!(
+            "memory-load not implemented at M4 for {}",
+            def_kind_str(other)
+        ))),
+    }
+}
+
+/// Memory-mode load for a `variant`. Symmetric to [`store_variant_at`]:
+/// reads the discriminant, validates it against `cases.len()`, then
+/// dispatches to `load_value_at` for the selected case's payload at
+/// `offset + variant_payload_offset(payload_layouts)`.
+#[allow(clippy::too_many_arguments)]
+fn load_variant_at(
+    component: &Component,
+    cases: &[VariantCase],
+    engine: &mut impl HostEngine,
+    memory: MemoryHandle,
+    offset: u32,
+    encoding: StringEncoding,
+    resources: &mut ResourceCtx<'_>,
+) -> Result<ComponentValue, RuntimeError> {
+    #[allow(clippy::cast_possible_truncation)]
+    let n_cases = cases.len() as u32;
+    let width = discriminant_size(n_cases);
+    let raw = read_discriminant(engine, memory, offset, width)?;
+    if raw >= n_cases {
+        return Err(RuntimeError::Canonical(CanonError::InvalidVariantCase {
+            discriminant: raw,
+            cases: n_cases,
+        }));
+    }
+    let case = &cases[raw as usize];
+    let case_label = label_of(component, case.name)?.to_string();
+    let payloads = variant_payload_layouts(component, cases)?;
+    let payload_off = offset.saturating_add(variant_payload_offset(&payloads));
+    let payload_val = match &case.ty {
+        None => None,
+        Some(payload_ty) => Some(alloc::boxed::Box::new(load_value_at(
+            component,
+            payload_ty,
+            engine,
+            memory,
+            payload_off,
+            encoding,
+            resources,
+        )?)),
+    };
+    Ok(ComponentValue::Variant {
+        case: case_label,
+        case_index: raw,
+        payload: payload_val,
+    })
+}
+
+/// Memory-mode load for the option / result despecialization —
+/// synthesises a variant from a `[(label, Option<&ValType>)]` slice and
+/// returns the corresponding [`ComponentValue::Variant`]. Callers wrap
+/// with [`wasmcm_canonical::variant_to_option`] or
+/// [`wasmcm_canonical::variant_to_result`] as needed.
+#[allow(clippy::too_many_arguments)]
+fn load_option_or_result_variant_at(
+    component: &Component,
+    cases: &[(&str, Option<&ValType>)],
+    engine: &mut impl HostEngine,
+    memory: MemoryHandle,
+    offset: u32,
+    encoding: StringEncoding,
+    resources: &mut ResourceCtx<'_>,
+) -> Result<ComponentValue, RuntimeError> {
+    #[allow(clippy::cast_possible_truncation)]
+    let n_cases = cases.len() as u32;
+    let width = discriminant_size(n_cases);
+    let raw = read_discriminant(engine, memory, offset, width)?;
+    if raw >= n_cases {
+        return Err(RuntimeError::Canonical(CanonError::InvalidVariantCase {
+            discriminant: raw,
+            cases: n_cases,
+        }));
+    }
+    let (case_label, case_ty) = cases[raw as usize];
+    let mut payloads: Vec<Option<FieldLayout>> = Vec::with_capacity(cases.len());
+    for (_, ty) in cases {
+        payloads.push(match ty {
+            None => None,
+            Some(v) => Some(field_layout_vt(component, v)?),
+        });
+    }
+    let payload_off = offset.saturating_add(variant_payload_offset(&payloads));
+    let payload_val = match case_ty {
+        None => None,
+        Some(payload_ty) => Some(alloc::boxed::Box::new(load_value_at(
+            component,
+            payload_ty,
+            engine,
+            memory,
+            payload_off,
+            encoding,
+            resources,
+        )?)),
+    };
+    Ok(ComponentValue::Variant {
+        case: case_label.into(),
+        case_index: raw,
+        payload: payload_val,
+    })
+}
+
+/// Read a variant's / enum's discriminant from guest memory at `offset`
+/// using the width dictated by [`discriminant_size`], and zero-extend
+/// to `u32`.
+fn read_discriminant(
+    engine: &mut impl HostEngine,
+    memory: MemoryHandle,
+    offset: u32,
+    width: u32,
+) -> Result<u32, RuntimeError> {
+    let bytes = engine.memory_read(memory, u64::from(offset), u64::from(width))?;
+    let raw = match width {
+        1 => u32::from(bytes[0]),
+        2 => u32::from(u16::from_le_bytes([bytes[0], bytes[1]])),
+        _ => u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+    };
+    Ok(raw)
+}
+
+fn load_prim_at(
+    _component: &Component,
+    p: PrimValType,
+    engine: &mut impl HostEngine,
+    memory: MemoryHandle,
+    offset: u32,
+    encoding: StringEncoding,
+) -> Result<ComponentValue, RuntimeError> {
+    match p {
+        PrimValType::String => {
+            let header = engine.memory_read(memory, u64::from(offset), 8)?;
+            let mut ptr_b = [0u8; 4];
+            let mut tag_b = [0u8; 4];
+            ptr_b.copy_from_slice(&header[0..4]);
+            tag_b.copy_from_slice(&header[4..8]);
+            let ptr = u32::from_le_bytes(ptr_b);
+            let tagged = u32::from_le_bytes(tag_b);
+            let s = load_string(engine, memory, ptr, tagged, encoding)?;
+            Ok(ComponentValue::Str(s))
+        }
+        PrimValType::ErrorContext => Err(RuntimeError::Unsupported(
+            "error-context is deferred (M4)".into(),
+        )),
+        _ => {
+            let size = size_of(&p);
+            let bytes = engine.memory_read(memory, u64::from(offset), u64::from(size))?;
+            Ok(wasmcm_canonical::load_scalar(&p, &bytes, 0)?)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_list(
+    component: &Component,
+    elem_ty: &ValType,
+    engine: &mut impl HostEngine,
+    memory: MemoryHandle,
+    ptr: u32,
+    count: u32,
+    encoding: StringEncoding,
+    resources: &mut ResourceCtx<'_>,
+) -> Result<ComponentValue, RuntimeError> {
+    if count == 0 {
+        return Ok(ComponentValue::List(Vec::new()));
+    }
+    let elem_size = size_of_vt(component, elem_ty)?;
+    let mut out = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let step = i
+            .checked_mul(elem_size)
+            .ok_or_else(|| unsupported_overflow("list element step"))?;
+        let addr = ptr
+            .checked_add(step)
+            .ok_or_else(|| unsupported_overflow("list element address"))?;
+        out.push(load_value_at(
+            component, elem_ty, engine, memory, addr, encoding, resources,
+        )?);
+    }
+    Ok(ComponentValue::List(out))
+}
+
+fn load_string(
+    engine: &mut impl HostEngine,
+    memory: MemoryHandle,
+    ptr: u32,
+    tagged: u32,
+    encoding: StringEncoding,
+) -> Result<String, RuntimeError> {
+    let byte_len = match encoding {
+        StringEncoding::Utf8 => tagged,
+        StringEncoding::Utf16 => tagged
+            .checked_mul(2)
+            .ok_or_else(|| unsupported_overflow("utf-16 byte length"))?,
+        StringEncoding::Latin1Utf16 => {
+            if tagged & UTF16_TAG == 0 {
+                tagged
+            } else {
+                (tagged ^ UTF16_TAG)
+                    .checked_mul(2)
+                    .ok_or_else(|| unsupported_overflow("latin1+utf16 byte length"))?
+            }
+        }
+    };
+    if byte_len == 0 {
+        return Ok(String::new());
+    }
+    let bytes = engine.memory_read(memory, u64::from(ptr), u64::from(byte_len))?;
+    decode_string(&bytes, encoding, tagged)
+}
+
+// -----------------------------------------------------------------------------
+// Public entry points used by lib.rs.
+// -----------------------------------------------------------------------------
+
+/// Convert a flat [`CoreValue`] sequence into the host-facing
+/// [`Value`] vector that the engine's `call` expects.
+pub(crate) fn to_host_values(vals: Vec<CoreValue>) -> Vec<Value> {
+    vals.into_iter().map(cv_to_host).collect()
+}
+
+/// Convert a host-facing [`Value`] slice back into a canonical
+/// [`CoreValue`] vector. Errors on non-flat variants (v128 / funcref /
+/// externref) — the canonical ABI's flat vocabulary is a strict subset
+/// of the core-Wasm value set.
+pub(crate) fn from_host_values(vals: &[Value]) -> Result<Vec<CoreValue>, RuntimeError> {
+    vals.iter().copied().map(host_to_cv).collect()
+}

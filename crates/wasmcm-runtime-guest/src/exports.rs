@@ -1,0 +1,648 @@
+//! C ABI exports.
+//!
+//! These are the functions the host loader looks up by name. Every
+//! `wasmcm_*` symbol here is stable across the ABI version encoded by
+//! [`crate::runtime_state::ABI_VERSION`].
+
+#![allow(
+    clippy::cast_ptr_alignment,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless,
+    clippy::match_same_arms,
+    clippy::manual_let_else,
+)]
+
+use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+use wasmcm_canonical::ComponentValue;
+use wasmcm_runtime::RuntimeError;
+
+use crate::allocator::{dispatch_alloc, dispatch_free};
+use crate::codec;
+use crate::dispatch;
+use crate::host_imports as h;
+use crate::runtime_state::{with_state, ABI_VERSION};
+
+// -----------------------------------------------------------------------------
+// Version
+// -----------------------------------------------------------------------------
+
+/// Guest ABI version — see [`ABI_VERSION`]. Called by the host loader
+/// once at attach time.
+///
+/// # Safety
+///
+/// Trivial: takes no arguments and reads a compile-time constant.
+#[no_mangle]
+pub extern "C" fn wasmcm_abi_version() -> u32 {
+    ABI_VERSION
+}
+
+// -----------------------------------------------------------------------------
+// Dispatcher-frame v1 required trio.
+// -----------------------------------------------------------------------------
+
+/// Allocate `size` bytes of dispatch scratch, aligned to `align`.
+///
+/// See `docs/dispatcher-frame.md` §Required guest exports.
+///
+/// # Safety
+///
+/// This is a C ABI export — the guest and host cooperate on LIFO
+/// pop / push discipline.
+#[no_mangle]
+pub extern "C" fn wasmcm_alloc(size: u32, align: u32) -> u32 {
+    if size == 0 {
+        return 0;
+    }
+    // SAFETY: aligns are validated inside `dispatch_alloc`.
+    unsafe { dispatch_alloc(size as usize, align as usize) as u32 }
+}
+
+/// Free a scratch region previously returned by [`wasmcm_alloc`].
+///
+/// # Safety
+///
+/// LIFO. Must not free out of order — see the dispatcher-frame doc.
+#[no_mangle]
+pub extern "C" fn wasmcm_free(ptr: u32, size: u32) {
+    if ptr == 0 || size == 0 {
+        return;
+    }
+    // SAFETY: paired with a prior wasmcm_alloc.
+    unsafe { dispatch_free(ptr as *mut u8, size as usize) };
+}
+
+/// Invoke the callback whose id was assigned at binding time.
+///
+/// See `docs/dispatcher-frame.md`.
+///
+/// # Safety
+///
+/// `arg_ptr` MUST point into the dispatch scratch region and be
+/// correctly framed for the callback's registered signature.
+#[no_mangle]
+pub extern "C" fn wasmcm_dispatch(callback_id: u64, arg_ptr: u32) -> u32 {
+    // SAFETY: leaf export; dispatch::dispatch is safe wrt allocator.
+    unsafe { dispatch::dispatch(callback_id, arg_ptr) }
+}
+
+// -----------------------------------------------------------------------------
+// Higher-level runtime entry points.
+// -----------------------------------------------------------------------------
+
+/// Parse component bytes into a registered [`ComponentHandle`].
+///
+/// `bytes_ptr` / `bytes_len` describe a buffer in guest memory
+/// (usually written there by the host via [`wasmcm_alloc`] +
+/// `HostEngine::memory_write`).
+///
+/// Returns the component-handle on success, or `0` on failure. Detailed
+/// error information is not yet plumbed back through the ABI — a
+/// follow-on adds an error-out slot mirroring the host-side error
+/// protocol. For M11 the coarse "success / fail" signal is enough for
+/// the Endive smoke test.
+///
+/// # Safety
+///
+/// `bytes_ptr..bytes_ptr+bytes_len` must be a valid range in guest
+/// memory.
+#[no_mangle]
+pub extern "C" fn wasmcm_parse(bytes_ptr: u32, bytes_len: u32) -> u32 {
+    // SAFETY: caller warrants the range.
+    let bytes = unsafe {
+        core::slice::from_raw_parts(bytes_ptr as *const u8, bytes_len as usize)
+    };
+    let parsed = match wasmcm_parser::parse(bytes) {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    // SAFETY: leaf export, no re-entrancy.
+    unsafe {
+        with_state(|state| state.register_component(Arc::new(parsed)).0)
+    }
+}
+
+/// Instantiate a component previously returned by [`wasmcm_parse`].
+///
+/// Returns the instance-handle on success, `0` on failure.
+///
+/// # Safety
+///
+/// `component_handle` must be a value returned by an earlier
+/// `wasmcm_parse` call on this guest.
+#[no_mangle]
+pub extern "C" fn wasmcm_instantiate(component_handle: u32) -> u32 {
+    // SAFETY: leaf export.
+    unsafe {
+        with_state(|state| {
+            let Some(component) = state
+                .components
+                .get(component_handle as usize)
+                .and_then(Option::as_ref)
+                .cloned()
+            else {
+                return 0;
+            };
+            match state.runtime.instantiate(component) {
+                Ok(inst) => state.register_instance(inst).0,
+                Err(_) => 0,
+            }
+        })
+    }
+}
+
+/// Call a named component export.
+///
+/// `arg_frame_ptr` / `arg_frame_len` is the component-value argument
+/// list encoded as a length-prefixed buffer of `ComponentValue`
+/// serialisations (schema in `docs/engine-onboarding.md` §Component
+/// value wire format). For M11 this entry point supports the empty
+/// signature only — a follow-on wires in the full component-value
+/// codec.
+///
+/// Returns a result-frame pointer allocated on the dispatch stack, or
+/// `0` on failure or empty result. The host frees the frame via
+/// [`wasmcm_free`].
+///
+/// # Safety
+///
+/// See parameter contracts above.
+#[no_mangle]
+pub extern "C" fn wasmcm_call_export(
+    instance_handle: u32,
+    name_ptr: u32,
+    name_len: u32,
+    _arg_frame_ptr: u32,
+) -> u32 {
+    // SAFETY: caller warrants the name buffer.
+    let name_bytes = unsafe {
+        core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize)
+    };
+    let Ok(name) = core::str::from_utf8(name_bytes) else {
+        return 0;
+    };
+
+    // SAFETY: leaf export.
+    unsafe {
+        with_state(|state| {
+            let Some(instance) = state
+                .instances
+                .get_mut(instance_handle as usize)
+                .and_then(Option::as_mut)
+            else {
+                return 0;
+            };
+            // For M11 the arg frame is not yet decoded; we only support
+            // zero-arg exports. Extending this to the full component
+            // value codec is the follow-on that pairs with the Endive
+            // component test.
+            let args: [ComponentValue; 0] = [];
+            let engine_ptr: *mut _ = state.runtime.engine_mut();
+            let Ok(results) = instance.call_export(&mut *engine_ptr, name, &args) else {
+                // Every runtime failure collapses to "0" on the wire.
+                // Detailed diagnostics land through the follow-on
+                // error-out slot; for M11 the coarse signal is what
+                // the smoke test needs.
+                let _ = RuntimeError::MissingExport(alloc::string::String::new());
+                return 0;
+            };
+            encode_result_frame(&results)
+        })
+    }
+}
+
+/// Legacy length-prefixed result-frame encoder retained for the v1
+/// [`wasmcm_call_export`] shim. Every [`ComponentValue`] variant is
+/// serialised as its tag byte followed by a fixed-width payload — the
+/// v1 encoder punts on non-scalar payloads and returns `0` if any
+/// non-scalar arm shows up. The full [`codec`] handles those in the v2
+/// path.
+///
+/// Layout (u32 count | { u8 tag, 3 pad, u64 payload } * count).
+fn encode_result_frame(results: &[ComponentValue]) -> u32 {
+    if results.is_empty() {
+        return 0;
+    }
+    let entry_size = 12; // u32 tag + u64 payload, padded to 4-byte multiple
+    let total = 4 + entry_size * results.len();
+    // SAFETY: dispatch scratch; host frees with wasmcm_free.
+    let ptr = unsafe { dispatch_alloc(total, 8) };
+    if ptr.is_null() {
+        return 0;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    unsafe {
+        core::ptr::write_unaligned(ptr.cast::<u32>(), results.len() as u32);
+    }
+    for (i, r) in results.iter().enumerate() {
+        let entry = unsafe { ptr.add(4 + i * entry_size) };
+        let (tag, payload): (u8, u64) = match r {
+            ComponentValue::Bool(b) => (0, u64::from(*b)),
+            #[allow(clippy::cast_sign_loss)]
+            ComponentValue::S8(v) => (1, u64::from(*v as u8)),
+            ComponentValue::U8(v) => (2, u64::from(*v)),
+            #[allow(clippy::cast_sign_loss)]
+            ComponentValue::S16(v) => (3, u64::from(*v as u16)),
+            ComponentValue::U16(v) => (4, u64::from(*v)),
+            #[allow(clippy::cast_sign_loss)]
+            ComponentValue::S32(v) => (5, u64::from(*v as u32)),
+            ComponentValue::U32(v) => (6, u64::from(*v)),
+            #[allow(clippy::cast_sign_loss)]
+            ComponentValue::S64(v) => (7, *v as u64),
+            ComponentValue::U64(v) => (8, *v),
+            ComponentValue::F32(v) => (9, u64::from(v.to_bits())),
+            ComponentValue::F64(v) => (10, v.to_bits()),
+            ComponentValue::Char(c) => (11, u64::from(*c as u32)),
+            _ => {
+                // Non-scalar aggregate: bail out. This is the M11
+                // follow-on scope. Release the buffer so we do not
+                // leak dispatch scratch.
+                unsafe { dispatch_free(ptr, total) };
+                return 0;
+            }
+        };
+        unsafe {
+            core::ptr::write_unaligned(entry.cast::<u8>(), tag);
+            core::ptr::write_unaligned(entry.add(4).cast::<u64>(), payload);
+        }
+    }
+    ptr as u32
+}
+
+// -----------------------------------------------------------------------------
+// v2 exports.
+//
+// The v2 family adds an `out_err_ptr` argument mirroring the host-side
+// error protocol (`u32 tag | u32 payload_len | u32 payload_ptr | u32
+// trap_subtag` — 16 bytes total). On any failure path the guest writes
+// a non-zero tag plus, when a message is available, a payload buffer
+// allocated on the dispatch scratch stack. The host frees that payload
+// via `wasmcm_free(payload_ptr, payload_len)` once it has copied the
+// bytes out.
+//
+// v1 symbols remain published for backward compatibility; they collapse
+// every failure to `0` and always operate on empty argument frames.
+// -----------------------------------------------------------------------------
+
+/// Write a fully-formed error into the caller's `out_err_ptr` slot.
+/// The slot is a fixed 16-byte layout (`u32 tag | u32 payload_len |
+/// u32 payload_ptr | u32 trap_subtag`).
+///
+/// `tag` is one of the [`h::HOST_ERR_*`] constants. `msg` (may be empty)
+/// is copied into a dispatch-scratch buffer whose lifetime spans until
+/// the host calls [`wasmcm_free`] on `(payload_ptr, payload_len)`.
+/// `trap_subtag` is only meaningful when `tag == HOST_ERR_TRAP`.
+///
+/// Silently no-ops if `out_err_ptr == 0` — callers that pass a null
+/// slot have opted out of detailed diagnostics.
+fn write_err(out_err_ptr: u32, tag: u32, msg: &str, trap_subtag: u32) {
+    if out_err_ptr == 0 {
+        return;
+    }
+    let (payload_ptr, payload_len) = if msg.is_empty() {
+        (0u32, 0u32)
+    } else {
+        // SAFETY: dispatch_alloc with 1-byte alignment; the host frees
+        // via wasmcm_free(payload_ptr, payload_len).
+        let bytes = msg.as_bytes();
+        let ptr = unsafe { dispatch_alloc(bytes.len(), 1) };
+        if ptr.is_null() {
+            (0u32, 0u32)
+        } else {
+            // SAFETY: buffer just allocated at `bytes.len()`.
+            unsafe {
+                core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            (ptr as u32, bytes.len() as u32)
+        }
+    };
+    // SAFETY: caller warrants a 16-byte writable region at out_err_ptr.
+    unsafe {
+        let slot = out_err_ptr as *mut u8;
+        core::ptr::write_unaligned(slot.cast::<u32>(), tag);
+        core::ptr::write_unaligned(slot.add(4).cast::<u32>(), payload_len);
+        core::ptr::write_unaligned(slot.add(8).cast::<u32>(), payload_ptr);
+        core::ptr::write_unaligned(slot.add(12).cast::<u32>(), trap_subtag);
+    }
+}
+
+/// Map a [`RuntimeError`] to a `(host_err_tag, message, trap_subtag)`
+/// triple for [`write_err`]. Kept next to the v2 exports so the shape
+/// stays in one place.
+fn err_of_runtime(e: &RuntimeError) -> (u32, String, u32) {
+    match e {
+        RuntimeError::Engine(inner) => match inner {
+            wasmcm_host_api::Error::Malformed(s) => (h::HOST_ERR_MALFORMED, s.clone(), 0),
+            wasmcm_host_api::Error::Invalid(s) => (h::HOST_ERR_INVALID, s.clone(), 0),
+            wasmcm_host_api::Error::Unlinkable(s) => (h::HOST_ERR_UNLINKABLE, s.clone(), 0),
+            wasmcm_host_api::Error::Uninstantiable(s) => {
+                (h::HOST_ERR_UNINSTANTIABLE, s.clone(), 0)
+            }
+            wasmcm_host_api::Error::Compile(s) => (h::HOST_ERR_COMPILE, s.clone(), 0),
+            wasmcm_host_api::Error::Trap(code) => {
+                let (sub, msg) = match code {
+                    wasmcm_host_api::TrapCode::Unreachable => {
+                        (h::HOST_TRAP_UNREACHABLE, String::new())
+                    }
+                    wasmcm_host_api::TrapCode::MemoryOutOfBounds => {
+                        (h::HOST_TRAP_MEMORY_OUT_OF_BOUNDS, String::new())
+                    }
+                    wasmcm_host_api::TrapCode::TableOutOfBounds => {
+                        (h::HOST_TRAP_TABLE_OUT_OF_BOUNDS, String::new())
+                    }
+                    wasmcm_host_api::TrapCode::IndirectCallTypeMismatch => {
+                        (h::HOST_TRAP_INDIRECT_CALL_TYPE_MISMATCH, String::new())
+                    }
+                    wasmcm_host_api::TrapCode::IntegerDivideByZero => {
+                        (h::HOST_TRAP_INTEGER_DIVIDE_BY_ZERO, String::new())
+                    }
+                    wasmcm_host_api::TrapCode::IntegerOverflow => {
+                        (h::HOST_TRAP_INTEGER_OVERFLOW, String::new())
+                    }
+                    wasmcm_host_api::TrapCode::InvalidConversionToInteger => {
+                        (h::HOST_TRAP_INVALID_CONVERSION_TO_INTEGER, String::new())
+                    }
+                    wasmcm_host_api::TrapCode::NullReference => {
+                        (h::HOST_TRAP_NULL_REFERENCE, String::new())
+                    }
+                    wasmcm_host_api::TrapCode::CastFailure => {
+                        (h::HOST_TRAP_CAST_FAILURE, String::new())
+                    }
+                    wasmcm_host_api::TrapCode::StackOverflow => {
+                        (h::HOST_TRAP_STACK_OVERFLOW, String::new())
+                    }
+                    wasmcm_host_api::TrapCode::Interrupted => {
+                        (h::HOST_TRAP_INTERRUPTED, String::new())
+                    }
+                    wasmcm_host_api::TrapCode::Other(s) => (h::HOST_TRAP_OTHER, s.clone()),
+                };
+                (h::HOST_ERR_TRAP, msg, sub)
+            }
+            wasmcm_host_api::Error::UnsupportedFeature(s) => {
+                (h::HOST_ERR_UNSUPPORTED, s.clone(), 0)
+            }
+            wasmcm_host_api::Error::InvalidHandle => {
+                (h::HOST_ERR_INVALID_HANDLE, String::new(), 0)
+            }
+            wasmcm_host_api::Error::Io(s) => (h::HOST_ERR_IO, s.clone(), 0),
+        },
+        RuntimeError::Canonical(_)
+        | RuntimeError::MissingExport(_)
+        | RuntimeError::NotALift(_)
+        | RuntimeError::TypeMismatch { .. }
+        | RuntimeError::PostReturnDebtViolation(_)
+        | RuntimeError::MissingPostReturn { .. }
+        | RuntimeError::Resource(_)
+        | RuntimeError::Unsupported(_)
+        | RuntimeError::UnknownResourceType { .. }
+        | RuntimeError::UnsatisfiedImport { .. }
+        | RuntimeError::ImportedExportMissing { .. } => {
+            (h::HOST_ERR_INVALID, alloc::format!("{e}"), 0)
+        }
+    }
+}
+
+/// Parse component bytes into a registered [`ComponentHandle`].
+///
+/// v2 variant of [`wasmcm_parse`] — reports parse failures through
+/// `out_err_ptr` using the same wire format as the host-side error
+/// slot.
+///
+/// # Safety
+///
+/// See [`wasmcm_parse`]. `out_err_ptr` must point at a writable 16-byte
+/// region in guest memory (or be zero to opt out of diagnostics).
+#[no_mangle]
+pub extern "C" fn wasmcm_parse_v2(bytes_ptr: u32, bytes_len: u32, out_err_ptr: u32) -> u32 {
+    // SAFETY: caller warrants the range.
+    let bytes = unsafe {
+        core::slice::from_raw_parts(bytes_ptr as *const u8, bytes_len as usize)
+    };
+    let parsed = match wasmcm_parser::parse(bytes) {
+        Ok(c) => c,
+        Err(e) => {
+            write_err(out_err_ptr, h::HOST_ERR_MALFORMED, &alloc::format!("{e}"), 0);
+            return 0;
+        }
+    };
+    // SAFETY: leaf export, no re-entrancy.
+    unsafe { with_state(|state| state.register_component(Arc::new(parsed)).0) }
+}
+
+/// Instantiate a component previously returned by [`wasmcm_parse`] or
+/// [`wasmcm_parse_v2`]. v2 variant of [`wasmcm_instantiate`].
+///
+/// # Safety
+///
+/// See [`wasmcm_instantiate`]. `out_err_ptr` mirrors [`wasmcm_parse_v2`].
+#[no_mangle]
+pub extern "C" fn wasmcm_instantiate_v2(component_handle: u32, out_err_ptr: u32) -> u32 {
+    // SAFETY: leaf export.
+    unsafe {
+        with_state(|state| {
+            let Some(component) = state
+                .components
+                .get(component_handle as usize)
+                .and_then(Option::as_ref)
+                .cloned()
+            else {
+                write_err(
+                    out_err_ptr,
+                    h::HOST_ERR_INVALID_HANDLE,
+                    "component handle out of range",
+                    0,
+                );
+                return 0;
+            };
+            match state.runtime.instantiate(component) {
+                Ok(inst) => state.register_instance(inst).0,
+                Err(e) => {
+                    let (tag, msg, sub) = err_of_runtime(&e);
+                    write_err(out_err_ptr, tag, &msg, sub);
+                    0
+                }
+            }
+        })
+    }
+}
+
+/// Call a named component export, honouring the full argument codec
+/// and reporting failures through `out_err_ptr`.
+///
+/// `arg_frame_ptr` / `arg_frame_len` is a [`codec::encode_frame`]
+/// buffer of [`ComponentValue`] arguments. When `arg_frame_len == 0`
+/// the codec treats the arguments as empty (matching the M11 v1
+/// behaviour of the legacy [`wasmcm_call_export`]).
+///
+/// Returns a result frame pointer on success. The buffer begins with a
+/// `u32 total_bytes_including_header` header — the host reads it,
+/// consumes the frame via [`codec::decode_frame`], then calls
+/// [`wasmcm_free`] with `(ptr, total_bytes)`. `0` is returned when the
+/// export has no results (zero-length return list) *and* no error was
+/// raised — the host checks `out_err_ptr` to disambiguate.
+///
+/// # Safety
+///
+/// See [`wasmcm_call_export`]. `out_err_ptr` must reference a writable
+/// 16-byte region (or be zero to opt out of diagnostics).
+#[no_mangle]
+pub extern "C" fn wasmcm_call_export_v2(
+    instance_handle: u32,
+    name_ptr: u32,
+    name_len: u32,
+    arg_frame_ptr: u32,
+    arg_frame_len: u32,
+    out_err_ptr: u32,
+) -> u32 {
+    // SAFETY: caller warrants the name buffer.
+    let name_bytes = unsafe {
+        core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize)
+    };
+    let Ok(name) = core::str::from_utf8(name_bytes) else {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID,
+            "export name is not valid utf-8",
+            0,
+        );
+        return 0;
+    };
+
+    // SAFETY: caller warrants the arg buffer range.
+    let arg_bytes = if arg_frame_len == 0 {
+        &[][..]
+    } else {
+        unsafe {
+            core::slice::from_raw_parts(arg_frame_ptr as *const u8, arg_frame_len as usize)
+        }
+    };
+    let args = match codec::decode_frame(arg_bytes) {
+        Ok(a) => a,
+        Err(e) => {
+            write_err(out_err_ptr, h::HOST_ERR_INVALID, &e.to_string(), 0);
+            return 0;
+        }
+    };
+
+    // SAFETY: leaf export.
+    unsafe {
+        with_state(|state| {
+            let Some(instance) = state
+                .instances
+                .get_mut(instance_handle as usize)
+                .and_then(Option::as_mut)
+            else {
+                write_err(
+                    out_err_ptr,
+                    h::HOST_ERR_INVALID_HANDLE,
+                    "instance handle out of range",
+                    0,
+                );
+                return 0;
+            };
+            let engine_ptr: *mut _ = state.runtime.engine_mut();
+            let results = match instance.call_export(&mut *engine_ptr, name, &args) {
+                Ok(r) => r,
+                Err(e) => {
+                    let (tag, msg, sub) = err_of_runtime(&e);
+                    write_err(out_err_ptr, tag, &msg, sub);
+                    return 0;
+                }
+            };
+            if results.is_empty() {
+                return 0;
+            }
+            // Encode into a Vec, then copy into the dispatch-scratch
+            // buffer the host will read+free.
+            let frame = codec::encode_frame(&results);
+            let ptr = dispatch_alloc(frame.len(), 4);
+            if ptr.is_null() {
+                write_err(
+                    out_err_ptr,
+                    h::HOST_ERR_IO,
+                    "dispatch scratch exhausted encoding result frame",
+                    0,
+                );
+                return 0;
+            }
+            core::ptr::copy_nonoverlapping(frame.as_ptr(), ptr, frame.len());
+            ptr as u32
+        })
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Introspection helpers.
+// -----------------------------------------------------------------------------
+
+/// Number of exports bound on the instance handle. Returns `0` for a
+/// bogus handle. Useful for the Endive smoke test to assert that a
+/// component's exports were discovered.
+///
+/// # Safety
+///
+/// See [`wasmcm_instantiate`].
+#[no_mangle]
+pub extern "C" fn wasmcm_instance_export_count(instance_handle: u32) -> u32 {
+    // SAFETY: leaf export.
+    unsafe {
+        with_state(|state| {
+            state
+                .instances
+                .get(instance_handle as usize)
+                .and_then(Option::as_ref)
+                .map_or(0, |i| {
+                    #[allow(clippy::cast_possible_truncation)]
+                    {
+                        i.export_names().len() as u32
+                    }
+                })
+        })
+    }
+}
+
+/// Write the `index`th export name (UTF-8, no null terminator) into
+/// `out_ptr` up to `out_cap` bytes. Returns the number of bytes
+/// written (`0` if index out of range).
+///
+/// # Safety
+///
+/// `out_ptr..out_ptr+out_cap` must be a valid guest-memory range.
+#[no_mangle]
+pub extern "C" fn wasmcm_instance_export_name(
+    instance_handle: u32,
+    index: u32,
+    out_ptr: u32,
+    out_cap: u32,
+) -> u32 {
+    // SAFETY: leaf export.
+    unsafe {
+        with_state(|state| {
+            let Some(inst) = state
+                .instances
+                .get(instance_handle as usize)
+                .and_then(Option::as_ref)
+            else {
+                return 0;
+            };
+            let names: Vec<&str> = inst.export_names();
+            let Some(name) = names.get(index as usize) else {
+                return 0;
+            };
+            let bytes = name.as_bytes();
+            let n = core::cmp::min(bytes.len(), out_cap as usize);
+            // SAFETY: caller warrants the buffer range.
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr as *mut u8, n);
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                n as u32
+            }
+        })
+    }
+}

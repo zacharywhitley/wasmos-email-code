@@ -1,0 +1,20 @@
+[package]
+name = "wasmcm-adapter-gen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Milestone 10 POC — generated core-Wasm adapters for canon lift/lower."
+
+[dependencies]
+thiserror = { workspace = true }
+wasm-encoder = { version = "0.252", default-features = false }
+wasmcm-canonical = { workspace = true }
+wasmcm-ir = { workspace = true }
+
+[dev-dependencies]
+wasmparser = { workspace = true }
+
+[lints]
+workspace = true

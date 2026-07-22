@@ -1,0 +1,28 @@
+[package]
+name = "wasmcm-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Top-level runtime: instantiation planner, execution driver, dispatcher glue."
+
+[dependencies]
+thiserror = { workspace = true }
+wasmcm-ir = { workspace = true }
+wasmcm-canonical = { workspace = true }
+wasmcm-host-api = { workspace = true }
+wasmcm-resources = { workspace = true }
+
+[dev-dependencies]
+# Needed only by the M3 exit-criterion integration test — the runtime
+# proper never sees an adapter-specific type past construction.
+wasmcm-parser = { workspace = true }
+wasmcm-adapter-wasmtime-core = { path = "../../adapters/wasmtime-core", version = "0.0.1" }
+# M6 tests pattern-match on `ResourceError::StaleHandle` — pull the
+# crate in as a dev-dep so the test file can name the arm without
+# leaking it through the runtime crate's non-dev API.
+wasmcm-resources = { workspace = true }
+
+[lints]
+workspace = true

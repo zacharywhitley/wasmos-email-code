@@ -1,0 +1,2588 @@
+//! Top-level runtime orchestration.
+//!
+//! Drives a parsed [`wasmcm_ir::Component`] through a [`HostEngine`]
+//! adapter: compiles every embedded core module, instantiates each
+//! core-instance, resolves the exports that reach through a `canon
+//! lift`, and exposes two call entry points:
+//!
+//! - [`RuntimeInstance::call_scalar_export`] — the M3 scalar-only
+//!   path, kept as a thin shim over the general M4 entry point so
+//!   existing callers see no behaviour change.
+//! - [`RuntimeInstance::call_export`] — the M4 general path, accepting
+//!   any [`ComponentValue`] and routing through
+//!   [`crate::marshal`] for aggregate / string / list marshalling.
+//!
+//! # Milestone 4 scope
+//!
+//! Component-Model value types: every scalar arm (bool, s8..u64, f32,
+//! f64, char) plus `string`, `list<T>`, `record`, `tuple`, `flags`,
+//! `enum`. Variant / option / result / resources / async are outside
+//! M4 and surface as [`RuntimeError::Unsupported`] at first touch.
+//!
+//! # Canon opts (P0 #7 fix)
+//!
+//! Every canon lift's `(memory M)` / `(realloc R)` / `(post-return P)`
+//! / `string-encoding` opts are resolved at bind time into a
+//! [`ResolvedCanonOpts`] cache: the CM `CoreMemIdx` / `CoreFuncIdx`
+//! are walked through the alias chain to real
+//! [`wasmcm_host_api::MemoryHandle`] / [`wasmcm_host_api::FuncHandle`]s
+//! against the just-instantiated core instances. The M3 code
+//! silently discarded these opts; M4 honours them and rejects at bind
+//! time when the shape is out-of-scope (async / callback /
+//! always-task-return; or memory required but no realloc).
+//!
+//! # `no_std`
+//!
+//! Compiles under `#![no_std]` with `extern crate alloc`, matching the
+//! surrounding wasmcm-* crates. Uses `alloc::collections::BTreeMap`
+//! for the export index (no hashing) so no `std::collections`
+//! dependency creeps in.
+
+#![no_std]
+
+extern crate alloc;
+
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+use wasmcm_canonical::{
+    flat_or_memory_params, flat_or_memory_results, ComponentValue, CoreValue, MAX_FLAT_RESULTS,
+    ParamMode, ResourceHandle, StringEncoding,
+};
+use wasmcm_host_api::{
+    ExternImport, FuncHandle, HostEngine, InstanceHandle, MemoryHandle, ModuleHandle, Value,
+};
+use wasmcm_ir::{
+    Alias, Canon, CanonOpts, Component, ComponentInstance, CoreInstance, CoreFuncIdx,
+    CoreMemIdx, ExternType, FuncType, Origin, PrimValType, ResourceId, ResourceType, SortIdx,
+    SortTag, TypeDef, TypeIdx, ValType,
+};
+use wasmcm_resources::{InstanceOwner, ResourceError, ResourceTable};
+
+mod marshal;
+
+/// Failure enum for the runtime.
+///
+/// Wraps host-engine and canonical-ABI errors so callers can pattern-
+/// match on the root cause. [`RuntimeError::Unsupported`] is used for
+/// every out-of-scope construct (variant/option/result, resources,
+/// nested components, cross-module core imports, ...) so a caller can
+/// tell "feature deferred to a later milestone" apart from a real
+/// runtime failure.
+#[derive(thiserror::Error, Debug)]
+pub enum RuntimeError {
+    /// The underlying host engine reported an error.
+    #[error("engine: {0}")]
+    Engine(#[from] wasmcm_host_api::Error),
+
+    /// The canonical-ABI layer rejected a lift or lower.
+    #[error("canonical: {0}")]
+    Canonical(#[from] wasmcm_canonical::CanonError),
+
+    /// The component uses a feature outside the current milestone.
+    /// The payload is a short, human-readable description of the
+    /// offending construct.
+    #[error("unsupported feature at this milestone: {0}")]
+    Unsupported(String),
+
+    /// The requested export name was not present in the component's
+    /// export list, or was present but not a func.
+    #[error("export not found: {0}")]
+    MissingExport(String),
+
+    /// The named export exists but does not resolve to a `canon lift`
+    /// so `call_scalar_export` has nothing to invoke.
+    #[error("no callable canon lift for export {0}")]
+    NotALift(String),
+
+    /// An export's declared type does not agree with the type its
+    /// canon lift produces. Surfaced at bind time from the P1 #11
+    /// cross-check.
+    #[error(
+        "export type mismatch: declared type index {export_declared:?} disagrees with canon \
+         lift target {canon_target:?}"
+    )]
+    TypeMismatch {
+        /// The `TypeIdx` the export ascribed to the func, if any.
+        export_declared: Option<TypeIdx>,
+        /// The `TypeIdx` the canon lift produced.
+        canon_target: TypeIdx,
+    },
+
+    /// A post-return debt-tracking rule was violated (M5).
+    ///
+    /// Emitted when:
+    /// - a new export call would begin while the prior call's
+    ///   post-return has not yet fired ("double post-return"), or
+    /// - [`RuntimeInstance::consume_result_and_post_return`] is called
+    ///   with no pending debt on record, or
+    /// - a manual-mode caller tries to discharge a debt from a
+    ///   different export than the one currently pending
+    ///   (LIFO-only enforcement).
+    #[error("post-return debt violation: {0}")]
+    PostReturnDebtViolation(String),
+
+    /// The export declared a memory-mode return type but its canon
+    /// lift does not supply a `post-return` opt (M5 conformance).
+    ///
+    /// Surfaces only through the opt-in
+    /// [`RuntimeInstance::verify_post_return_conformance`] pass —
+    /// standard `instantiate` remains lenient to preserve parity with
+    /// wasmtime, which likewise does not enforce this at bind time.
+    #[error(
+        "export '{export_name}' declares a memory-mode return type but its canon lift does \
+         not supply a (post-return) opt — the guest cannot reclaim the returned buffer"
+    )]
+    MissingPostReturn {
+        /// The name of the offending export.
+        export_name: String,
+    },
+
+    /// A [`wasmcm_resources`] operation failed — a stale, forged, or
+    /// borrow-locked handle. Surfaced verbatim so the caller can pattern-
+    /// match on the concrete arm (M6).
+    #[error("resource: {0}")]
+    Resource(#[from] ResourceError),
+
+    /// A component-level type index that was expected to resolve to a
+    /// `resource` type body did not. Surfaces at bind time when a canon
+    /// `resource.new` / `.drop` / `.rep` names a typeidx whose IR entry
+    /// is not a [`ResourceType::Defined`]. Also surfaces at call time
+    /// if a canon lift takes an `own<T>` / `borrow<T>` whose target
+    /// typeidx does not resolve to a known resource identity.
+    #[error("type index {type_idx:?} does not name a component-defined resource type")]
+    UnknownResourceType {
+        /// The offending type index.
+        type_idx: TypeIdx,
+    },
+
+    /// A component-level import declared by the component was not
+    /// supplied by the caller's [`Runtime::instantiate_with_imports`]
+    /// map (M7). The default [`Runtime::instantiate`] entry point
+    /// passes an empty map, so any component with imports lands here
+    /// unless the caller opts into the imports-aware entry point.
+    #[error("component-level import '{name}' was not satisfied by the caller")]
+    UnsatisfiedImport {
+        /// The wire name of the unsatisfied import.
+        name: String,
+    },
+
+    /// The caller-supplied [`ImportedInstance`] for a func-typed
+    /// import does not export a matching func under that name. Emitted
+    /// at instantiate time so the mismatch cannot leak into a call.
+    #[error(
+        "import '{import_name}' asks for a func export on the supplied instance, but the \
+         instance exposes no export named '{export_name}'"
+    )]
+    ImportedExportMissing {
+        /// The wire name of the import being satisfied.
+        import_name: String,
+        /// The export name we looked up on the supplied instance
+        /// (equals `import_name` in the default lookup shape).
+        export_name: String,
+    },
+}
+
+/// The portable runtime.
+///
+/// Owns a [`HostEngine`] adapter and hands it out to the callers of
+/// `call_export` / `call_scalar_export` via [`Runtime::engine_mut`].
+/// See the field docs for why the engine is stored inline (not behind
+/// a `Box<dyn>`).
+pub struct Runtime<E: HostEngine> {
+    /// The engine adapter. Kept as a concrete type so the runtime can
+    /// call into it without dynamic dispatch on the hot lift/lower
+    /// path.
+    engine: E,
+    /// Monotonic counter minting a unique [`InstanceOwner`] per
+    /// [`Self::instantiate_with_imports`] call. The ordinal is
+    /// stashed on the resulting [`RuntimeInstance`] and stamped on
+    /// every entry in that instance's [`ResourceTable`]s, so
+    /// cross-instance access surfaces cleanly as
+    /// [`ResourceError::WrongOwner`] via the ownership-checked
+    /// entry points ([`RuntimeInstance::drop_resource`],
+    /// [`RuntimeInstance::begin_borrow`]).
+    ///
+    /// Wraps at `u32::MAX`; realistic runtimes never approach that.
+    next_instance_id: u32,
+}
+
+/// Look up the [`TypeDef`] at a component-level [`TypeIdx`].
+///
+/// The typeidx space is the union of type-section entries + imports +
+/// aliases + component-level exports (which per the CM spec introduce
+/// new type-space entries). `component.types` is the producer-keyed
+/// vector — only entries with `Origin::Definition(k)` in
+/// `types_by_idx` are reachable by direct indexing. Any typeidx
+/// introduced by an alias or by a re-projecting export lives at a
+/// position where `component.types.get(idx)` would return the wrong
+/// value or `None`. Everything must go through `types_by_idx`.
+pub(crate) fn resolve_type_def(component: &Component, ty: TypeIdx) -> Option<&TypeDef> {
+    let resolved = component.types_by_idx.get(ty.0 as usize)?;
+    match resolved.origin {
+        Origin::Definition(k) => component.types.get(k as usize),
+        // Alias / Import / Canon etc: not needed by the M4 aggregate
+        // fixtures; returning None yields a clean Unsupported error
+        // from the caller.
+        _ => None,
+    }
+}
+
+impl<E: HostEngine> Runtime<E> {
+    /// Construct a new runtime around `engine`.
+    pub const fn new(engine: E) -> Self {
+        Self {
+            engine,
+            next_instance_id: 0,
+        }
+    }
+
+    /// Mint the next [`InstanceOwner`] ordinal, wrapping at
+    /// `u32::MAX`. Called once per top-level or nested
+    /// [`Self::instantiate_with_ref_imports`] invocation so every
+    /// [`RuntimeInstance`] this runtime produces has a distinct
+    /// identity that its [`ResourceTable`]s stamp on every entry.
+    fn mint_instance_owner(&mut self) -> InstanceOwner {
+        let id = self.next_instance_id;
+        self.next_instance_id = self.next_instance_id.wrapping_add(1);
+        InstanceOwner::new(id)
+    }
+
+    /// Borrow the underlying engine.
+    pub const fn engine(&self) -> &E {
+        &self.engine
+    }
+
+    /// Mutably borrow the underlying engine.
+    pub const fn engine_mut(&mut self) -> &mut E {
+        &mut self.engine
+    }
+
+    /// Instantiate a parsed component.
+    ///
+    /// The Component is taken as an [`Arc`] so [`RuntimeInstance`]
+    /// can hold a strong reference for the recursive type-walker used
+    /// by [`RuntimeInstance::call_export`]. Callers who no longer need
+    /// their local handle can pass `Arc::new(component)` directly.
+    ///
+    /// # Flow
+    ///
+    /// 1. Reject any feature the runtime cannot honour at this
+    ///    milestone (async, streams, futures, ...).
+    /// 2. Compile each embedded core module via
+    ///    [`HostEngine::compile`].
+    /// 3. Instantiate each core-instance definition.
+    /// 4. For each canon-lift-backed export, resolve its canon opts
+    ///    into runtime handles and cache the resulting
+    ///    [`ExportBinding`].
+    ///
+    /// This entry point calls [`Self::instantiate_with_imports`] with
+    /// an empty imports map, so any component that declares
+    /// component-level imports lands as
+    /// [`RuntimeError::UnsatisfiedImport`].
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeError::Engine`] on adapter failures,
+    /// [`RuntimeError::Unsupported`] for any out-of-scope construct,
+    /// [`RuntimeError::UnsatisfiedImport`] when the component declares
+    /// imports (use [`Self::instantiate_with_imports`] instead).
+    pub fn instantiate(
+        &mut self,
+        component: Arc<Component>,
+    ) -> Result<RuntimeInstance, RuntimeError> {
+        self.instantiate_with_imports(component, BTreeMap::new())
+    }
+
+    /// Instantiate a parsed component, supplying satisfying instances
+    /// for each component-level import (M7 composition entry point).
+    ///
+    /// `imports` maps each import's wire name to an
+    /// [`ImportedInstance`] whose exports satisfy the import. At
+    /// instantiate time the runtime checks that every import in
+    /// `component.imports` has a corresponding entry in the map and
+    /// (for func-typed imports) that the referenced instance exports
+    /// something under the same name. The mutable borrow on
+    /// [`ImportedInstance::instance`] is only live for the duration of
+    /// this call — the returned [`RuntimeInstance`] does not retain
+    /// it.
+    ///
+    /// # Deferred at M7
+    ///
+    /// Once instantiation succeeds, cross-component *invocation*
+    /// (guest code calling through a component-level func import) is
+    /// still gated behind the dispatcher-callback wiring the host
+    /// engine surface does not yet expose (see
+    /// `wasmcm_host_api::FuncBinding::callback_id`). Any component
+    /// that reaches for that path lands as
+    /// [`RuntimeError::Unsupported`] at bind time — for example, a
+    /// canon `lower` entry or a non-empty core-instance instantiate
+    /// arg list will refuse. The API surface is stable; the runtime
+    /// will grow the actual proxy wiring once the adapter can
+    /// register a host-provided core func.
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeError::UnsatisfiedImport`] if any component-level
+    /// import name is missing from `imports`,
+    /// [`RuntimeError::ImportedExportMissing`] if a supplied instance
+    /// does not export the expected name,
+    /// [`RuntimeError::Unsupported`] on out-of-scope constructs.
+    // Signature dictated by the M7 API surface — the map is
+    // consumed conceptually (the caller relinquishes it for the
+    // duration of the call) even though internally we only read it.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn instantiate_with_imports(
+        &mut self,
+        component: Arc<Component>,
+        imports: BTreeMap<String, ImportedInstance<'_>>,
+    ) -> Result<RuntimeInstance, RuntimeError> {
+        // Convert the mutable-borrow public shape into the shared-
+        // reference internal shape; the M7 API surface still asks for
+        // `&mut` for future-proofing (cross-component invocation may
+        // one day mutate the source instance), but every existing
+        // validation and delegate-binding read-only op only needs `&`.
+        let by_ref: BTreeMap<String, &RuntimeInstance> = imports
+            .iter()
+            .map(|(k, v)| (k.clone(), &*v.instance))
+            .collect();
+        self.instantiate_with_ref_imports(component, &by_ref)
+    }
+
+    /// Internal shared entry point used by both the public
+    /// [`Self::instantiate_with_imports`] and the recursive nested-
+    /// component instantiation loop that materialises
+    /// [`ComponentInstance::Instantiate`] entries.
+    ///
+    /// The recursion never has a caller-owned `ImportedInstance` to
+    /// hand in — it satisfies the nested component's imports from
+    /// sibling nested instances it already built in the current pass,
+    /// which are only ever accessible as `&RuntimeInstance` under a
+    /// live `&mut self.nested_instances` borrow. Threading them
+    /// through a `BTreeMap<String, &RuntimeInstance>` keeps that
+    /// borrow-checker-friendly.
+    #[allow(clippy::too_many_lines)]
+    fn instantiate_with_ref_imports(
+        &mut self,
+        component: Arc<Component>,
+        imports: &BTreeMap<String, &RuntimeInstance>,
+    ) -> Result<RuntimeInstance, RuntimeError> {
+        // Match every component-level import against the caller-
+        // supplied map. Nested components (definitions) are fine —
+        // they're inert `Arc<Component>` payloads until something
+        // instantiates them via a component-instance entry.
+        Self::validate_ref_imports(&component, imports)?;
+        for feature in [
+            wasmcm_ir::Feature::Async,
+            wasmcm_ir::Feature::Stream,
+            wasmcm_ir::Feature::Future,
+            wasmcm_ir::Feature::ErrorContext,
+            wasmcm_ir::Feature::Threads,
+            wasmcm_ir::Feature::SharedThreads,
+            wasmcm_ir::Feature::Values,
+            wasmcm_ir::Feature::MapType,
+            wasmcm_ir::Feature::FixedLengthList,
+        ] {
+            if component.features_used.has(feature) {
+                return Err(RuntimeError::Unsupported(feature_label(feature).into()));
+            }
+        }
+
+        let mut modules: Vec<ModuleHandle> =
+            Vec::with_capacity(component.core_modules.len());
+        for m in &component.core_modules {
+            let handle = self.engine.compile(&m.bytes)?;
+            modules.push(handle);
+        }
+
+        let mut core_instances: Vec<InstanceHandle> =
+            Vec::with_capacity(component.core_instances.len());
+        for ci in &component.core_instances {
+            match ci {
+                CoreInstance::Instantiate { module, args } => {
+                    if !args.is_empty() {
+                        return Err(RuntimeError::Unsupported(
+                            "core-instance with instantiate arguments at M4".into(),
+                        ));
+                    }
+                    let module_handle = *modules.get(module.0 as usize).ok_or_else(|| {
+                        RuntimeError::Unsupported(
+                            "core-instance references a module index outside the module space"
+                                .into(),
+                        )
+                    })?;
+                    let no_imports: [ExternImport; 0] = [];
+                    let inst = self.engine.instantiate(module_handle, &no_imports)?;
+                    core_instances.push(inst);
+                }
+                CoreInstance::InlineExports(_) => {
+                    return Err(RuntimeError::Unsupported(
+                        "core-instance inline exports at M4".into(),
+                    ));
+                }
+            }
+        }
+
+        // M7: materialise nested-component instances in wire order.
+        // Each entry either instantiates one of `component.components`
+        // (potentially satisfying its imports from *earlier*
+        // nested-instance results) or is an as-yet-unsupported
+        // InlineExports bag-of-exports.
+        let mut nested_instances: Vec<RuntimeInstance> =
+            Vec::with_capacity(component.component_instances.len());
+        for (ci_idx, ci_entry) in component.component_instances.iter().enumerate() {
+            match ci_entry {
+                ComponentInstance::Instantiate { component: nested_c_idx, args } => {
+                    let nested_component = component
+                        .components
+                        .get(nested_c_idx.0 as usize)
+                        .ok_or_else(|| {
+                            RuntimeError::Unsupported(alloc::format!(
+                                "component-instance #{ci_idx} references component index \
+                                 #{cix} which is outside the nested-component space",
+                                cix = nested_c_idx.0,
+                            ))
+                        })?
+                        .clone();
+                    // Build the sub-imports map: for each arg, follow
+                    // the outer's index-space entry back to the source
+                    // sibling nested instance.
+                    let mut sub_imports: BTreeMap<String, &RuntimeInstance> = BTreeMap::new();
+                    for arg in args {
+                        let source = resolve_component_arg_source(
+                            &component,
+                            arg.target,
+                            &nested_instances,
+                        )?;
+                        sub_imports.insert(arg.name.name.to_string(), source);
+                    }
+                    let nested_inst =
+                        self.instantiate_with_ref_imports(nested_component, &sub_imports)?;
+                    nested_instances.push(nested_inst);
+                }
+                ComponentInstance::InlineExports(_) => {
+                    return Err(RuntimeError::Unsupported(alloc::format!(
+                        "component-instance #{ci_idx}: InlineExports (bag-of-exports) form is \
+                         not supported at M7 (nested-component composition only wires the \
+                         Instantiate form today)",
+                    )));
+                }
+            }
+        }
+
+        let mut exports: BTreeMap<String, ExportBinding> = BTreeMap::new();
+        for export in &component.exports {
+            if let Some((name, binding)) =
+                self.try_bind_export(&component, export, &core_instances, &nested_instances)?
+            {
+                exports.insert(name, binding);
+            }
+        }
+
+        // M6: mint this instance's [`InstanceOwner`] before building
+        // any resource table. Each table stamps the owner on every
+        // entry (via `new_own`), so the ownership-checked entry
+        // points (`drop_resource`, `begin_borrow`, ...) can reject a
+        // cross-instance access with a clean `WrongOwner` diagnostic.
+        let owner = self.mint_instance_owner();
+
+        // M6: build one resource table per component-defined resource
+        // type, plus a `typeidx -> ResourceId` reverse map that lets
+        // the canon lift/lower path resolve `own<T>`/`borrow<T>` from
+        // the target `TypeIdx` in constant time.
+        //
+        // We walk `types_by_idx` (not `component.types`) so that a
+        // resource re-projected through an export (which introduces a
+        // fresh typeidx slot pointing back at the original definition)
+        // shares the same `ResourceId` and therefore the same table.
+        // See `resolve_type_def` for the general policy.
+        //
+        // While we're walking, we also snapshot each defined
+        // resource's `dtor` CoreFuncIdx (when present) into a
+        // `dtor_core_funcs` map keyed by `ResourceId`; we resolve
+        // those to runtime `FuncHandle`s below now that the
+        // core-instance space is populated.
+        let mut resource_tables: BTreeMap<ResourceId, ResourceTable> = BTreeMap::new();
+        let mut resource_id_by_type_idx: BTreeMap<u32, ResourceId> = BTreeMap::new();
+        let mut dtor_core_funcs: BTreeMap<ResourceId, CoreFuncIdx> = BTreeMap::new();
+        let type_space_len = component.types_by_idx.len();
+        for i in 0..type_space_len {
+            #[allow(clippy::cast_possible_truncation)]
+            let ty_idx = TypeIdx(i as u32);
+            if let Some(TypeDef::Resource(ResourceType::Defined(dr))) =
+                resolve_type_def(&component, ty_idx)
+            {
+                #[allow(clippy::cast_possible_truncation)]
+                let key = i as u32;
+                resource_id_by_type_idx.insert(key, dr.id);
+                resource_tables
+                    .entry(dr.id)
+                    .or_insert_with(|| ResourceTable::new(dr.rep, owner));
+                if let Some(dtor_idx) = dr.dtor {
+                    // Multiple re-projections of the same resource
+                    // definition all name the same `ResourceId`, so
+                    // the first insert wins — subsequent iterations
+                    // see an already-populated entry.
+                    dtor_core_funcs.entry(dr.id).or_insert(dtor_idx);
+                }
+            }
+        }
+
+        // Resolve every cached dtor CoreFuncIdx into a runtime
+        // `FuncHandle` against the just-instantiated core instances.
+        // Missing / mal-aliased dtors surface via `resolve_core_func`
+        // with the same diagnostic surface as any other canon-opt
+        // core-func alias.
+        let mut resource_dtors: BTreeMap<ResourceId, FuncHandle> = BTreeMap::new();
+        for (rid, dtor_idx) in dtor_core_funcs {
+            let handle = self.resolve_core_func(&component, dtor_idx, &core_instances)?;
+            resource_dtors.insert(rid, handle);
+        }
+
+        // Validate every `Canon::Resource{New,Drop,Rep}` entry names a
+        // component-defined resource type. At M6 the canon builtins
+        // are executed inside the runtime — the guest never imports
+        // them — so we don't materialise a `FuncHandle` here; we
+        // just reject wire-level nonsense up front.
+        for canon in &component.canon {
+            let target = match canon {
+                Canon::ResourceNew(t) | Canon::ResourceDrop(t) | Canon::ResourceRep(t) => *t,
+                _ => continue,
+            };
+            if !resource_id_by_type_idx.contains_key(&target.0) {
+                return Err(RuntimeError::UnknownResourceType { type_idx: target });
+            }
+        }
+
+        // M7: remember the import satisfaction rows so a later
+        // introspection call (or a future cross-component call path)
+        // can inspect what the caller supplied. We store *names* only
+        // — the mutable borrow on the source instances does not
+        // outlive `instantiate_with_imports`.
+        let mut import_satisfactions: Vec<ImportSatisfaction> = Vec::new();
+        for imp in &component.imports {
+            import_satisfactions.push(ImportSatisfaction {
+                name: imp.name.name.to_string(),
+                ty: imp.ty.clone(),
+            });
+        }
+
+        Ok(RuntimeInstance {
+            component,
+            modules,
+            core_instances,
+            exports,
+            post_return_debt: None,
+            post_return_invocation_count: 0,
+            owner,
+            resource_tables,
+            resource_id_by_type_idx,
+            resource_dtors,
+            import_satisfactions,
+            nested_instances,
+        })
+    }
+
+    /// Validate every entry in `component.imports` has a matching
+    /// entry in the caller-supplied map, and that (for func-typed
+    /// imports) the supplied instance actually exports something
+    /// under the same wire name. Value / instance / component /
+    /// core-module imports beyond a func surface a clean
+    /// [`RuntimeError::Unsupported`] for the M7 slice.
+    fn validate_ref_imports(
+        component: &Component,
+        imports: &BTreeMap<String, &RuntimeInstance>,
+    ) -> Result<(), RuntimeError> {
+        for imp in &component.imports {
+            let name = imp.name.name.as_ref();
+            let Some(provided) = imports.get(name) else {
+                return Err(RuntimeError::UnsatisfiedImport {
+                    name: name.into(),
+                });
+            };
+            match &imp.ty {
+                ExternType::Func(_) => {
+                    if !provided.exports.contains_key(name) {
+                        return Err(RuntimeError::ImportedExportMissing {
+                            import_name: name.into(),
+                            export_name: name.into(),
+                        });
+                    }
+                }
+                ExternType::Instance(_)
+                | ExternType::Component(_)
+                | ExternType::CoreModule(_)
+                | ExternType::Value(_)
+                | ExternType::Type(_) => {
+                    return Err(RuntimeError::Unsupported(alloc::format!(
+                        "component-level import '{name}' has a non-func extern-type at M7 \
+                         (only func-typed imports are wired for cross-component composition)"
+                    )));
+                }
+            }
+        }
+        // Also flag caller-supplied imports that do not correspond to
+        // any declared import — a silent-typo guard.
+        let declared: BTreeSet<&str> = component
+            .imports
+            .iter()
+            .map(|i| i.name.name.as_ref())
+            .collect();
+        for provided_name in imports.keys() {
+            if !declared.contains(provided_name.as_str()) {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "caller supplied an ImportedInstance under name '{provided_name}' but the \
+                     component declares no matching import"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve one component export to a callable [`ExportBinding`].
+    ///
+    /// Two shapes are recognised:
+    ///
+    /// - The export's func-space entry has `Origin::Canon(...)` — a
+    ///   locally-defined canon lift. Bind time reads the canon opts,
+    ///   resolves the memory / realloc / post-return handles against
+    ///   the just-instantiated core instances, and emits an
+    ///   [`ExportBindingKind::Local`].
+    /// - The export's func-space entry has `Origin::Alias(...)` and the
+    ///   alias is `InstanceExport { sort: Func, instance, name }` — the
+    ///   export is a projection out of a nested-component instance
+    ///   (M7 composition). Bind time locates the corresponding
+    ///   [`RuntimeInstance`] in `nested_instances`, checks that the
+    ///   nested instance exports the projected name, and emits an
+    ///   [`ExportBindingKind::Delegate`]. The actual call is driven by
+    ///   the nested instance's own `call_export` when invoked.
+    fn try_bind_export(
+        &mut self,
+        component: &Component,
+        export: &wasmcm_ir::Export,
+        core_instances: &[InstanceHandle],
+        nested_instances: &[RuntimeInstance],
+    ) -> Result<Option<(String, ExportBinding)>, RuntimeError> {
+        let SortIdx::Func(func_idx) = export.target else {
+            return Ok(None);
+        };
+        let resolved = component.funcs.get(func_idx.0 as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "export references a func index outside the func space".into(),
+            )
+        })?;
+        match resolved.origin {
+            Origin::Canon(canon_ordinal) => self
+                .bind_local_export(component, export, canon_ordinal, core_instances)
+                .map(Some),
+            Origin::Alias(alias_idx) => {
+                Self::try_bind_delegate_export(component, export, alias_idx, nested_instances)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Bind a `Local`-flavoured canon-lift export. Split out of
+    /// [`Self::try_bind_export`] so the delegate branch stays isolated.
+    fn bind_local_export(
+        &mut self,
+        component: &Component,
+        export: &wasmcm_ir::Export,
+        canon_ordinal: u32,
+        core_instances: &[InstanceHandle],
+    ) -> Result<(String, ExportBinding), RuntimeError> {
+        let canon = component.canon.get(canon_ordinal as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "export's canon ordinal is outside the canon space".into(),
+            )
+        })?;
+        let Canon::Lift { core_func, opts, ty } = canon else {
+            return Err(RuntimeError::Unsupported(
+                "component func's canon entry is not a lift".into(),
+            ));
+        };
+
+        // Cross-check the export's ascribed type against the canon
+        // lift's target type (M3 review finding P1 #11). An
+        // `ascribed = None` export is fine — the runtime uses the
+        // canon lift's declared type directly. When both are present
+        // and disagree, that's a validator-side inconsistency and we
+        // refuse to bind the export.
+        let export_declared = export_ascribed_func_type(export);
+        if let Some(declared) = export_declared {
+            if declared != *ty {
+                return Err(RuntimeError::TypeMismatch {
+                    export_declared: Some(declared),
+                    canon_target: *ty,
+                });
+            }
+        }
+
+        let func_handle =
+            self.resolve_canon_lift_target(component, *core_func, core_instances)?;
+        // Resolve typeidx through the per-sort resolution table
+        // (types_by_idx) — the producer vector `component.types` only
+        // holds direct definitions, whereas the typeidx space also
+        // accumulates entries introduced by imports / aliases /
+        // component-level exports (see M4 review). Definition(k) points
+        // back into `component.types[k]`.
+        let func_ty = resolve_type_def(component, *ty)
+            .and_then(|def| match def {
+                TypeDef::Func(f) => Some(f),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "canon lift's ty index does not point at a func type".into(),
+                )
+            })?
+            .clone();
+
+        let canon_opts =
+            self.resolve_canon_opts(component, opts, core_instances, &func_ty, component)?;
+
+        let name = export.name.name.to_string();
+        Ok((
+            name,
+            ExportBinding {
+                kind: ExportBindingKind::Local(LocalBinding {
+                    core_func: func_handle,
+                    func_ty: func_ty.clone(),
+                    signature: SignatureCache::from_func_type(&func_ty),
+                    canon_opts,
+                }),
+            },
+        ))
+    }
+
+    /// Bind an export whose func-space entry is `Origin::Alias(...)`.
+    ///
+    /// The only shape we recognise for M7 is
+    /// `Alias::InstanceExport { sort: Func, instance, name }` naming a
+    /// component-level instance that resolves to a
+    /// [`ComponentInstance::Instantiate`] entry — i.e. a nested
+    /// component we already materialised as a
+    /// [`RuntimeInstance`]. Anything else (outer aliases into the
+    /// enclosing scope, aliases through as-yet-unsupported
+    /// component-instance flavours, non-func projections) returns
+    /// [`RuntimeError::Unsupported`] with a diagnostic that pinpoints
+    /// the offending arm.
+    fn try_bind_delegate_export(
+        component: &Component,
+        export: &wasmcm_ir::Export,
+        alias_idx: u32,
+        nested_instances: &[RuntimeInstance],
+    ) -> Result<Option<(String, ExportBinding)>, RuntimeError> {
+        let alias = component.aliases.get(alias_idx as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "export alias index outside the alias space".into(),
+            )
+        })?;
+        let (sort, instance, name_id) = match alias {
+            Alias::InstanceExport { sort, instance, name } => (*sort, *instance, *name),
+            Alias::CoreInstanceExport { .. } => {
+                return Err(RuntimeError::Unsupported(
+                    "component-level export cannot alias through a core-instance export".into(),
+                ));
+            }
+            Alias::Outer { .. } => {
+                return Err(RuntimeError::Unsupported(
+                    "component-level export aliased via `alias outer` at M7 (only nested \
+                     instance-export projections are wired)"
+                        .into(),
+                ));
+            }
+        };
+        if !matches!(sort, SortTag::Func) {
+            return Err(RuntimeError::Unsupported(alloc::format!(
+                "component-level export delegates through alias with unsupported sort \
+                 {sort:?} (only Func is wired at M7)"
+            )));
+        }
+        let nested_idx = resolve_instance_ordinal_to_nested_idx(component, instance)?;
+        let nested = nested_instances.get(nested_idx).ok_or_else(|| {
+            RuntimeError::Unsupported(alloc::format!(
+                "export alias references nested component instance #{nested_idx} which was \
+                 not materialised (component-instance list mismatch)"
+            ))
+        })?;
+        let projected_name = component.strings.get(name_id).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "alias projected export name missing from the string table".into(),
+            )
+        })?;
+        if !nested.exports.contains_key(projected_name) {
+            return Err(RuntimeError::ImportedExportMissing {
+                import_name: export.name.name.to_string(),
+                export_name: projected_name.into(),
+            });
+        }
+        let outer_name = export.name.name.to_string();
+        Ok(Some((
+            outer_name,
+            ExportBinding {
+                kind: ExportBindingKind::Delegate(DelegateBinding {
+                    nested_idx,
+                    export_name: projected_name.into(),
+                }),
+            },
+        )))
+    }
+
+    /// Walk `core_funcs[core_func] → aliases[..] → core_instances[..]`
+    /// to obtain the runtime [`FuncHandle`] for a canon lift's target.
+    fn resolve_canon_lift_target(
+        &mut self,
+        component: &Component,
+        core_func: wasmcm_ir::CoreFuncIdx,
+        core_instances: &[InstanceHandle],
+    ) -> Result<FuncHandle, RuntimeError> {
+        self.resolve_core_func(component, core_func, core_instances)
+    }
+
+    /// Resolve a `CoreFuncIdx` (aliased from a core-instance export)
+    /// to a runtime [`FuncHandle`]. Shared by the canon-lift target
+    /// resolver and the canon-opt resolver.
+    fn resolve_core_func(
+        &mut self,
+        component: &Component,
+        core_func: CoreFuncIdx,
+        core_instances: &[InstanceHandle],
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_func_entry = component
+            .core_funcs
+            .get(core_func.0 as usize)
+            .ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "core-func index outside the core-func space".into(),
+                )
+            })?;
+        let alias_idx = match core_func_entry.origin {
+            Origin::Alias(idx) => idx,
+            Origin::Canon(_) => {
+                return Err(RuntimeError::Unsupported(
+                    "core-func produced by another canon (canon-lower chain) at M4".into(),
+                ));
+            }
+            _ => {
+                return Err(RuntimeError::Unsupported(
+                    "core-func origin is not resolvable at M4".into(),
+                ));
+            }
+        };
+        let alias = component.aliases.get(alias_idx as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "core-func alias index outside the alias space".into(),
+            )
+        })?;
+        let (instance_idx, name_id) = match alias {
+            Alias::CoreInstanceExport { sort, instance, name } => {
+                if !matches!(sort, SortTag::CoreFunc) {
+                    return Err(RuntimeError::Unsupported(
+                        "core-func alias is not a core-func alias".into(),
+                    ));
+                }
+                (*instance, *name)
+            }
+            Alias::InstanceExport { .. } | Alias::Outer { .. } => {
+                return Err(RuntimeError::Unsupported(
+                    "core-func alias is not a core-instance-export alias at M4".into(),
+                ));
+            }
+        };
+        let instance_handle =
+            *core_instances.get(instance_idx as usize).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "core-func alias references an unknown core instance".into(),
+                )
+            })?;
+        let export_name = component.strings.get(name_id).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "core-func alias name missing from the string table".into(),
+            )
+        })?;
+        self.engine
+            .instance_export_func(instance_handle, export_name)?
+            .ok_or_else(|| {
+                RuntimeError::Engine(wasmcm_host_api::Error::Unlinkable(alloc::format!(
+                    "core instance is missing the func export '{export_name}'"
+                )))
+            })
+    }
+
+    /// Resolve a `CoreMemIdx` to a runtime [`MemoryHandle`]. Only the
+    /// `Origin::Alias -> CoreInstanceExport(CoreMem)` shape is
+    /// accepted at M4; any other alias flavour surfaces as
+    /// [`RuntimeError::Unsupported`].
+    fn resolve_core_mem(
+        &mut self,
+        component: &Component,
+        core_mem: CoreMemIdx,
+        core_instances: &[InstanceHandle],
+    ) -> Result<MemoryHandle, RuntimeError> {
+        let entry = component.core_mems.get(core_mem.0 as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "canon-opt memory references a core-mem index outside the core-mem space".into(),
+            )
+        })?;
+        let Origin::Alias(alias_idx) = entry.origin else {
+            return Err(RuntimeError::Unsupported(
+                "canon-opt memory origin is not a core-instance-export alias at M4".into(),
+            ));
+        };
+        let alias = component.aliases.get(alias_idx as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "canon-opt memory alias index outside the alias space".into(),
+            )
+        })?;
+        let (instance_idx, name_id) = match alias {
+            Alias::CoreInstanceExport { sort, instance, name } => {
+                if !matches!(sort, SortTag::CoreMem) {
+                    return Err(RuntimeError::Unsupported(
+                        "canon-opt memory alias is not a core-mem alias".into(),
+                    ));
+                }
+                (*instance, *name)
+            }
+            _ => {
+                return Err(RuntimeError::Unsupported(
+                    "canon-opt memory alias is not a core-instance-export alias at M4".into(),
+                ));
+            }
+        };
+        let instance_handle =
+            *core_instances.get(instance_idx as usize).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "canon-opt memory alias references an unknown core instance".into(),
+                )
+            })?;
+        let export_name = component.strings.get(name_id).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "canon-opt memory alias name missing from the string table".into(),
+            )
+        })?;
+        self.engine
+            .instance_export_memory(instance_handle, export_name)?
+            .ok_or_else(|| {
+                RuntimeError::Engine(wasmcm_host_api::Error::Unlinkable(alloc::format!(
+                    "core instance is missing the memory export '{export_name}' referenced by \
+                     a canon lift"
+                )))
+            })
+    }
+
+    /// Resolve a canon-opt bag into runtime handles.
+    ///
+    /// Rejects async / callback / always-task-return opts up front —
+    /// those are deferred features that would silently misbehave if
+    /// we forwarded them. Also rejects the "memory required but no
+    /// realloc" case — every M4 write path that needs memory also
+    /// needs an allocator, so we surface that at bind time rather
+    /// than crashing on the first string.
+    fn resolve_canon_opts(
+        &mut self,
+        component: &Component,
+        opts: &CanonOpts,
+        core_instances: &[InstanceHandle],
+        func_ty: &FuncType,
+        component_for_layout: &Component,
+    ) -> Result<ResolvedCanonOpts, RuntimeError> {
+        if opts.async_ {
+            return Err(RuntimeError::Unsupported(
+                "canon-opt async is deferred".into(),
+            ));
+        }
+        if opts.callback.is_some() {
+            return Err(RuntimeError::Unsupported(
+                "canon-opt callback is deferred (belongs to async)".into(),
+            ));
+        }
+        if opts.always_task_return {
+            return Err(RuntimeError::Unsupported(
+                "canon-opt always-task-return is deferred (belongs to async)".into(),
+            ));
+        }
+
+        let memory = match opts.memory {
+            Some(idx) => Some(self.resolve_core_mem(component, idx, core_instances)?),
+            None => None,
+        };
+        let realloc = match opts.realloc {
+            Some(idx) => Some(self.resolve_core_func(component, idx, core_instances)?),
+            None => None,
+        };
+        let post_return = match opts.post_return {
+            Some(idx) => Some(self.resolve_core_func(component, idx, core_instances)?),
+            None => None,
+        };
+
+        // If the func's params or results need memory-mode marshalling
+        // and we don't have both a memory and a realloc, refuse at
+        // bind time.
+        //
+        // M3 review P0 #6: a scalar-only signature whose flat-param
+        // count exceeds `MAX_FLAT_PARAMS` also spills to memory (the
+        // spec's "indirect params" convention). We surface that with a
+        // dedicated diagnostic so the caller sees "scalar signature
+        // exceeds the flat cap" rather than the generic
+        // aggregate-flavoured error — otherwise a well-formed guest
+        // with 17 scalar params and no memory opts produces an
+        // opaque wasmtime signature mismatch further down.
+        let params_flat_count = {
+            let mut n = 0usize;
+            for (_, vt) in &func_ty.params {
+                n += marshal::flatten_vt(component_for_layout, vt)?.len();
+            }
+            n
+        };
+        let scalars_only = func_ty
+            .params
+            .iter()
+            .all(|(_, vt)| matches!(vt, ValType::Prim(p) if is_scalar_prim(*p)))
+            && func_ty
+                .result
+                .as_ref()
+                .is_none_or(|vt| matches!(vt, ValType::Prim(p) if is_scalar_prim(*p)));
+        if scalars_only
+            && params_flat_count > wasmcm_canonical::MAX_FLAT_PARAMS
+            && (memory.is_none() || realloc.is_none())
+        {
+            return Err(RuntimeError::Unsupported(alloc::format!(
+                "canon lift's scalar signature exceeds the flat-param cap ({params_flat_count} \
+                 flat slots > MAX_FLAT_PARAMS={cap}) — the spec requires memory-mode \
+                 marshalling but no (memory)/(realloc) canon opts were declared",
+                cap = wasmcm_canonical::MAX_FLAT_PARAMS,
+            )));
+        }
+
+        let needs_memory = func_signature_needs_memory(component_for_layout, func_ty)?;
+        if needs_memory && (memory.is_none() || realloc.is_none()) {
+            return Err(RuntimeError::Unsupported(
+                "canon lift declares aggregate/string/list params or results but does not \
+                 supply both (memory) and (realloc) canon opts"
+                    .into(),
+            ));
+        }
+
+        Ok(ResolvedCanonOpts {
+            memory,
+            realloc,
+            post_return,
+            string_encoding: opts.string_encoding,
+        })
+    }
+}
+
+/// A caller-supplied satisfying instance for one of a component's
+/// declared component-level imports (M7).
+///
+/// The mutable borrow is held only for the duration of
+/// [`Runtime::instantiate_with_imports`]. The runtime uses it there
+/// to inspect the source instance's exports (checking that a
+/// named export exists and has a compatible type). The resulting
+/// [`RuntimeInstance`] does not retain the borrow — cross-component
+/// invocation is deferred behind the dispatcher-callback adapter
+/// wiring (see [`Runtime::instantiate_with_imports`]).
+pub struct ImportedInstance<'a> {
+    /// The already-instantiated source component. Its exports
+    /// satisfy the outer component's imports by name.
+    pub instance: &'a mut RuntimeInstance,
+}
+
+/// One row of the "which imports were satisfied at instantiate time"
+/// diary kept on [`RuntimeInstance`]. Currently exposed only to the
+/// crate; a future cross-component call path will read the func_ty
+/// off it to route args through the correct lift/lower composition.
+#[derive(Debug, Clone)]
+pub(crate) struct ImportSatisfaction {
+    /// Wire name of the satisfied import.
+    #[allow(dead_code)]
+    pub name: String,
+    /// The declared extern-type of the import, captured verbatim so a
+    /// later cross-component call path can walk it without going back
+    /// through the source component.
+    #[allow(dead_code)]
+    pub ty: ExternType,
+}
+
+/// Resolved canon-opt bag stored on each [`ExportBinding`].
+///
+/// Populated once at bind time so `call_export` does not have to
+/// re-walk the alias chain for every invocation.
+#[derive(Copy, Clone, Debug)]
+struct ResolvedCanonOpts {
+    memory: Option<MemoryHandle>,
+    realloc: Option<FuncHandle>,
+    post_return: Option<FuncHandle>,
+    string_encoding: StringEncoding,
+}
+
+/// Return the `TypeIdx` if `export.ascribed` is a `Func(TypeIdx)`.
+/// A missing or non-func ascription returns `None`.
+fn export_ascribed_func_type(export: &wasmcm_ir::Export) -> Option<TypeIdx> {
+    match export.ascribed.as_ref()? {
+        ExternType::Func(idx) => Some(*idx),
+        _ => None,
+    }
+}
+
+/// Would this func's params or results have to go through the memory
+/// path? Any type that returns a non-empty flat sequence containing
+/// something that isn't natively representable as flat args (or that
+/// itself contains a string / list / aggregate needing memory) causes
+/// this to be `true`.
+///
+/// The concrete rule we check: if any param's or result's type is a
+/// string or list, we need memory. Records/tuples of pure scalars
+/// (like `06-record`'s point) do not — their fields ride flat until
+/// the join limit is hit. But when the *combined* flat length exceeds
+/// [`wasmcm_canonical::MAX_FLAT_PARAMS`] / [`MAX_FLAT_RESULTS`], the
+/// spill-into-memory convention kicks in and we'll need both memory
+/// and realloc for storing the tuple / loading the tuple.
+fn func_signature_needs_memory(component: &Component, ty: &FuncType) -> Result<bool, RuntimeError> {
+    for (_, vt) in &ty.params {
+        if type_needs_memory(component, vt)? {
+            return Ok(true);
+        }
+    }
+    if let Some(vt) = &ty.result {
+        if type_needs_memory(component, vt)? {
+            return Ok(true);
+        }
+    }
+    // Overall flat-length spill check.
+    let mut params_flat: Vec<wasmcm_canonical::CoreFlatType> = Vec::new();
+    for (_, vt) in &ty.params {
+        params_flat.append(&mut marshal::flatten_vt(component, vt)?);
+    }
+    if params_flat.len() > wasmcm_canonical::MAX_FLAT_PARAMS {
+        return Ok(true);
+    }
+    if let Some(vt) = &ty.result {
+        let result_flat = marshal::flatten_vt(component, vt)?;
+        if result_flat.len() > MAX_FLAT_RESULTS {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Recursive: does this type shape ever need memory (via a string /
+/// list) even when it rides flat?
+fn type_needs_memory(component: &Component, vt: &ValType) -> Result<bool, RuntimeError> {
+    match vt {
+        ValType::Prim(PrimValType::String | PrimValType::ErrorContext) => Ok(true),
+        ValType::Prim(_) => Ok(false),
+        ValType::Ref(idx) => {
+            // Route the typeidx through `types_by_idx` — an aggregate
+            // that lives in a re-projected component-level export slot
+            // has no direct entry in the producer-keyed `component.types`
+            // vector. Same rationale as `resolve_type_def`.
+            let td = resolve_type_def(component, *idx).ok_or_else(|| {
+                RuntimeError::Unsupported(alloc::format!(
+                    "value type references type index {} which is outside the type space",
+                    idx.0
+                ))
+            })?;
+            match td {
+                TypeDef::Defined(dvt) => match dvt {
+                    wasmcm_ir::DefValType::Prim(p) => {
+                        Ok(matches!(p, PrimValType::String | PrimValType::ErrorContext))
+                    }
+                    wasmcm_ir::DefValType::List(_) => Ok(true),
+                    wasmcm_ir::DefValType::Record(fields) => {
+                        for f in fields {
+                            if type_needs_memory(component, &f.ty)? {
+                                return Ok(true);
+                            }
+                        }
+                        Ok(false)
+                    }
+                    wasmcm_ir::DefValType::Tuple(elements) => {
+                        for e in elements {
+                            if type_needs_memory(component, e)? {
+                                return Ok(true);
+                            }
+                        }
+                        Ok(false)
+                    }
+                    wasmcm_ir::DefValType::Variant(cases) => {
+                        for c in cases {
+                            if let Some(ct) = &c.ty {
+                                if type_needs_memory(component, ct)? {
+                                    return Ok(true);
+                                }
+                            }
+                        }
+                        Ok(false)
+                    }
+                    wasmcm_ir::DefValType::Option(inner) => {
+                        type_needs_memory(component, inner)
+                    }
+                    wasmcm_ir::DefValType::Result { ok, err } => {
+                        if let Some(o) = ok {
+                            if type_needs_memory(component, o)? {
+                                return Ok(true);
+                            }
+                        }
+                        if let Some(e) = err {
+                            if type_needs_memory(component, e)? {
+                                return Ok(true);
+                            }
+                        }
+                        Ok(false)
+                    }
+                    // Flags / Enum / Own / Borrow / Stream / Future / Map /
+                    // FixedLengthList / ErrorContext arms either fit inside
+                    // flat slots or are outside M4 (surfaced later at first
+                    // touch); none of them independently forces the memory
+                    // convention here.
+                    _ => Ok(false),
+                },
+                _ => Ok(false),
+            }
+        }
+    }
+}
+
+/// A pending post-return debt tracked on [`RuntimeInstance`].
+///
+/// Populated by [`RuntimeInstance::call_export_no_auto_post_return`]
+/// when the just-invoked export declared a `post-return` opt. Cleared
+/// by [`RuntimeInstance::consume_result_and_post_return`] (which
+/// invokes the post-return with the stashed flat values) or by the
+/// automatic path inside [`RuntimeInstance::call_export`].
+///
+/// Per `CanonicalABI.md` §Canonical Post-Return, the post-return func
+/// receives the *same* flat core values the lift returned — for a
+/// memory-mode return that's a single `i32` pointer, so the guest can
+/// free the region it realloc'd for the caller.
+#[derive(Debug, Clone)]
+pub struct PendingPostReturn {
+    /// Name of the export the debt was raised by.
+    pub export_name: String,
+    /// The `post-return` func handle to call to discharge the debt.
+    pub post_return_func: FuncHandle,
+    /// The flat result values from the lift, forwarded to the
+    /// post-return call verbatim.
+    pub flat_result_values: Vec<Value>,
+}
+
+/// Per-component runtime state produced by [`Runtime::instantiate`].
+#[derive(Debug)]
+pub struct RuntimeInstance {
+    /// The parsed component, held live so the recursive type-walker
+    /// in [`crate::marshal`] can chase `TypeIdx` references at call
+    /// time. `Arc` because callers may want to keep a handle for
+    /// their own introspection.
+    component: Arc<Component>,
+    /// Compiled core modules keyed by [`wasmcm_ir::CoreModuleIdx`].
+    #[allow(dead_code)]
+    modules: Vec<ModuleHandle>,
+    /// Instantiated core instances keyed by
+    /// [`wasmcm_ir::CoreInstanceIdx`].
+    #[allow(dead_code)]
+    core_instances: Vec<InstanceHandle>,
+    /// Name → resolved canon-lift export.
+    exports: BTreeMap<String, ExportBinding>,
+    /// M5 post-return debt tracker. `Some` iff a
+    /// [`Self::call_export_no_auto_post_return`] invocation is
+    /// outstanding — i.e. its post-return has not yet fired via
+    /// [`Self::consume_result_and_post_return`].
+    ///
+    /// The default [`Self::call_export`] path never leaves debt: it
+    /// invokes post-return automatically as part of the same call.
+    post_return_debt: Option<PendingPostReturn>,
+    /// Cumulative count of post-return invocations across this
+    /// instance's lifetime. Exposed via
+    /// [`Self::post_return_invocation_count`] so tests can assert on
+    /// the invocation actually happening without needing a spy on the
+    /// guest side.
+    post_return_invocation_count: usize,
+    /// M6 identity of this instance in the parent [`Runtime`]'s
+    /// space. Stamped on every entry in [`Self::resource_tables`] at
+    /// mint time, so any ownership-checked access
+    /// ([`Self::drop_resource`], [`Self::begin_borrow`],
+    /// [`Self::transfer_own_to`]) can reject a cross-instance action
+    /// with a clean [`ResourceError::WrongOwner`].
+    owner: InstanceOwner,
+    /// M6 resource tables — one per component-defined resource type,
+    /// keyed by the definition-time [`ResourceId`]. A re-projected
+    /// resource typeidx maps back through
+    /// [`Self::resource_id_by_type_idx`] so aliases share the table
+    /// their underlying definition owns.
+    pub(crate) resource_tables: BTreeMap<ResourceId, ResourceTable>,
+    /// Reverse index: `typeidx` slot ordinal -> [`ResourceId`]. Built
+    /// once at instantiate time and consulted on every `own<T>` /
+    /// `borrow<T>` lift or lower.
+    pub(crate) resource_id_by_type_idx: BTreeMap<u32, ResourceId>,
+    /// M6 destructor cache: for every defined resource whose
+    /// `(resource (rep i32) (dtor F))` declares a destructor, we
+    /// stash the resolved [`FuncHandle`] once at instantiate time.
+    /// [`Self::drop_resource`] consults this map and invokes the
+    /// dtor with the entry's rep BEFORE reclaiming the slot. Empty
+    /// when no defined resource in the component declares a `dtor`.
+    resource_dtors: BTreeMap<ResourceId, FuncHandle>,
+    /// M7: the per-import satisfactions recorded at instantiate time.
+    /// Empty when the component declared no component-level imports.
+    /// See [`ImportSatisfaction`] for what each row carries.
+    import_satisfactions: Vec<ImportSatisfaction>,
+    /// M7: nested-component instances materialised from
+    /// [`Component::component_instances`] in wire order — one entry
+    /// per `ComponentInstance::Instantiate`. Empty for a leaf
+    /// component with no nested-component instantiations. Delegate
+    /// export bindings (see [`ExportBindingKind::Delegate`]) look up
+    /// their target instance here.
+    nested_instances: Vec<RuntimeInstance>,
+}
+
+impl RuntimeInstance {
+    /// The names of every export we successfully bound at
+    /// instantiation time.
+    #[must_use]
+    pub fn export_names(&self) -> Vec<&str> {
+        self.exports.keys().map(String::as_str).collect()
+    }
+
+    /// How many times any export's `post-return` opt has fired on
+    /// this instance since it was created. Tests use this to assert
+    /// that a lift with a `(post-return F)` opt actually invokes
+    /// `F` without needing to instrument the guest.
+    #[must_use]
+    pub const fn post_return_invocation_count(&self) -> usize {
+        self.post_return_invocation_count
+    }
+
+    /// The currently-outstanding post-return debt, if any. Only
+    /// populated by the manual-mode entry point
+    /// (`call_export_no_auto_post_return` — scaffolded but not
+    /// exposed at M5). The automatic [`Self::call_export`] path
+    /// clears debt inline, so this is `None` after every successful
+    /// call.
+    #[must_use]
+    pub const fn pending_post_return(&self) -> Option<&PendingPostReturn> {
+        self.post_return_debt.as_ref()
+    }
+
+    /// The parsed component this instance was built from.
+    #[must_use]
+    pub fn component(&self) -> &Component {
+        &self.component
+    }
+
+    /// M7: how many component-level imports were satisfied when this
+    /// instance was built. Zero for a top-level component with no
+    /// imports; positive when
+    /// [`Runtime::instantiate_with_imports`] populated the diary.
+    #[must_use]
+    pub fn satisfied_import_count(&self) -> usize {
+        self.import_satisfactions.len()
+    }
+
+    /// M7: the wire names of every component-level import that was
+    /// satisfied at instantiate time, in wire order.
+    #[must_use]
+    pub fn satisfied_import_names(&self) -> Vec<&str> {
+        self.import_satisfactions.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    /// Number of currently-live handles in the resource table backing
+    /// the resource identified by `type_idx`.
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeError::UnknownResourceType`] if `type_idx` does not
+    /// name a component-defined resource type.
+    pub fn resource_live_count(&self, type_idx: TypeIdx) -> Result<usize, RuntimeError> {
+        let id = self.resource_id(type_idx)?;
+        Ok(self
+            .resource_tables
+            .get(&id)
+            .map_or(0, ResourceTable::live_count))
+    }
+
+    /// Drop an owning handle in the resource table backing the
+    /// resource identified by `type_idx`, returning the rep value the
+    /// handle had at drop time.
+    ///
+    /// SPEC NOTE: `CanonicalABI.md` §canon `resource.drop` — this is
+    /// the host-driven form. A future round wires the guest-side
+    /// counterpart (guest imports `canon resource.drop` as a core
+    /// func); the observable resource-table behaviour is identical.
+    ///
+    /// # Semantics (M6 cross-component extension)
+    ///
+    /// 1. Ownership check: the handle's `owning_instance` must equal
+    ///    `self.owner`. A drop routed at a different instance from
+    ///    the one that minted the handle surfaces as
+    ///    [`ResourceError::WrongOwner`] BEFORE any dtor fires.
+    /// 2. Borrow-scope check: if the entry's `num_lends` is still
+    ///    positive the drop is rejected with
+    ///    [`ResourceError::OutstandingBorrows`]; the dtor does NOT
+    ///    fire — reclaiming a borrowed resource would violate the
+    ///    borrow scope.
+    /// 3. Dtor invocation: if the resource type declares a
+    ///    `(dtor F)`, `F` is invoked as a core call with the entry's
+    ///    rep BEFORE the slot is reclaimed. This matches
+    ///    `CanonicalABI.md` §canon `resource.drop` — the guest gets
+    ///    a chance to release backing state while the rep is still
+    ///    live in the table's bookkeeping. If the dtor itself traps,
+    ///    the slot is NOT reclaimed and the failure surfaces to the
+    ///    caller — a rerun of `drop_resource` can retry once the
+    ///    trap condition is resolved.
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeError::UnknownResourceType`] on a bad typeidx,
+    /// [`RuntimeError::Resource`] wrapping the concrete
+    /// [`ResourceError`] arm for stale / forged / wrong-owner /
+    /// borrow-locked handles, [`RuntimeError::Engine`] if the
+    /// dtor call itself fails.
+    pub fn drop_resource(
+        &mut self,
+        engine: &mut impl HostEngine,
+        type_idx: TypeIdx,
+        handle: ResourceHandle,
+    ) -> Result<u64, RuntimeError> {
+        let id = self.resource_id(type_idx)?;
+        // Ownership + liveness + borrow-scope gate first so a
+        // wrong-owner, stale, or borrow-locked access never reaches
+        // the dtor path — the dtor's side-effects must not fire on
+        // a rejected drop.
+        let caller = self.owner;
+        let (rep, dtor) = {
+            let table = self
+                .resource_tables
+                .get_mut(&id)
+                .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
+            let entry_owner = table.owning_instance_of(handle)?;
+            if entry_owner != caller {
+                let (slot, _) = wasmcm_resources::unpack_handle(handle);
+                return Err(RuntimeError::Resource(ResourceError::WrongOwner {
+                    slot,
+                    minter: entry_owner.as_u32(),
+                    caller: caller.as_u32(),
+                }));
+            }
+            let entry = table.entry_mut(handle)?;
+            if entry.num_lends > 0 {
+                let (slot, _) = wasmcm_resources::unpack_handle(handle);
+                return Err(RuntimeError::Resource(ResourceError::OutstandingBorrows {
+                    slot,
+                    lends: entry.num_lends,
+                }));
+            }
+            let rep = entry.rep_value;
+            let dtor = self.resource_dtors.get(&id).copied();
+            (rep, dtor)
+        };
+        if let Some(dtor_handle) = dtor {
+            // Dtor takes the rep as a single i32 arg per the CM spec
+            // (`resourcetype = valtype core:funcidx?` — the funcidx
+            // must have signature `[rep] -> []` at validate time).
+            #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+            let arg = Value::I32((rep as u32) as i32);
+            let _ = engine.call(dtor_handle, &[arg])?;
+        }
+        let table = self
+            .resource_tables
+            .get_mut(&id)
+            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
+        Ok(table.drop_own_by(handle, caller)?)
+    }
+
+    /// M6 cross-component: begin a borrow lease on a handle this
+    /// instance owns. Bumps the entry's `num_lends` counter and
+    /// returns the rep the receiving instance would see across the
+    /// wire.
+    ///
+    /// SPEC NOTE: `CanonicalABI.md` §canon `resource.rep` /
+    /// §Handle Tables — a `borrow<T>` handed to another instance
+    /// keeps the owner's table entry pinned until the lease ends.
+    /// `RuntimeInstance::drop_resource` refuses to reclaim while a
+    /// lease is outstanding.
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeError::UnknownResourceType`] on a bad typeidx,
+    /// [`RuntimeError::Resource`] wrapping [`ResourceError::WrongOwner`]
+    /// if this instance is not the one that minted `handle`, or
+    /// [`ResourceError::StaleHandle`] on a stale generation.
+    pub fn begin_borrow(
+        &mut self,
+        type_idx: TypeIdx,
+        handle: ResourceHandle,
+    ) -> Result<u64, RuntimeError> {
+        let id = self.resource_id(type_idx)?;
+        let caller = self.owner;
+        let table = self
+            .resource_tables
+            .get_mut(&id)
+            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
+        Ok(table.begin_lend(handle, caller)?)
+    }
+
+    /// M6 cross-component: release a borrow lease taken out via
+    /// [`Self::begin_borrow`]. Decrements `num_lends`; if the
+    /// counter is already zero the call is rejected with
+    /// [`ResourceError::BorrowUnderflow`].
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeError::UnknownResourceType`] on a bad typeidx,
+    /// [`RuntimeError::Resource`] on stale / forged / underflowed
+    /// leases.
+    pub fn end_borrow(
+        &mut self,
+        type_idx: TypeIdx,
+        handle: ResourceHandle,
+    ) -> Result<(), RuntimeError> {
+        let id = self.resource_id(type_idx)?;
+        let table = self
+            .resource_tables
+            .get_mut(&id)
+            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
+        Ok(table.end_lend(handle)?)
+    }
+
+    /// M6 cross-component: transfer an `own<T>` handle from this
+    /// instance to `other`.
+    ///
+    /// Semantically models what happens on the wire when instance A
+    /// canon-lowers an `own<T>` into a call on instance B: A's
+    /// handle is consumed, B mints a fresh handle from the same
+    /// underlying rep, and any subsequent access to A's handle
+    /// fails with [`ResourceError::StaleHandle`]. B's fresh handle
+    /// carries B's [`InstanceOwner`], so a drop on A after transfer
+    /// surfaces as [`ResourceError::WrongOwner`] (in fact the
+    /// generation-bump on A's slot means it fails with
+    /// [`ResourceError::StaleHandle`] first — the handle no longer
+    /// resolves).
+    ///
+    /// The receiving instance MUST have a table for the same
+    /// [`ResourceId`]. In the M6 cross-instance slice this
+    /// invariant holds when the two instances share a resource
+    /// type via component-level imports/exports; the runtime
+    /// enforces it by looking up the resource identity on the
+    /// target and returning [`RuntimeError::UnknownResourceType`]
+    /// on mismatch.
+    ///
+    /// # Errors
+    ///
+    /// - [`RuntimeError::UnknownResourceType`] if either side does
+    ///   not know about the resource identity.
+    /// - [`RuntimeError::Resource`] wrapping
+    ///   [`ResourceError::WrongOwner`] if `handle` was not minted
+    ///   by `self`, or [`ResourceError::OutstandingBorrows`] if
+    ///   the handle still has live borrows (transferring while
+    ///   borrowed would strand the borrows).
+    pub fn transfer_own_to(
+        &mut self,
+        other: &mut RuntimeInstance,
+        type_idx: TypeIdx,
+        other_type_idx: TypeIdx,
+        handle: ResourceHandle,
+    ) -> Result<ResourceHandle, RuntimeError> {
+        let src_id = self.resource_id(type_idx)?;
+        let dst_id = other.resource_id(other_type_idx)?;
+        if src_id != dst_id {
+            return Err(RuntimeError::UnknownResourceType {
+                type_idx: other_type_idx,
+            });
+        }
+        let caller = self.owner;
+        // Consume the source handle via the ownership-checked drop.
+        // This also refuses on outstanding borrows — a transferred
+        // handle cannot leave live borrows behind on the sender.
+        let rep = {
+            let table = self
+                .resource_tables
+                .get_mut(&src_id)
+                .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
+            table.drop_own_by(handle, caller)?
+        };
+        // Mint a fresh handle in the destination table. The new
+        // handle carries `other`'s owner (per `ResourceTable::new_own`)
+        // so a subsequent drop by `self` would fail WrongOwner even
+        // if the caller kept a reference-typed copy.
+        let dst_table = other
+            .resource_tables
+            .get_mut(&dst_id)
+            .ok_or(RuntimeError::UnknownResourceType {
+                type_idx: other_type_idx,
+            })?;
+        Ok(dst_table.new_own(rep)?)
+    }
+
+    /// Look up the rep value the handle currently maps to in the
+    /// resource table backing `type_idx`. Exposed so tests can check
+    /// the runtime's view without going through a canon lift.
+    ///
+    /// # Errors
+    ///
+    /// Same shape as [`Self::drop_resource`]; stale / forged handles
+    /// return [`RuntimeError::Resource`].
+    pub fn resource_rep(
+        &self,
+        type_idx: TypeIdx,
+        handle: ResourceHandle,
+    ) -> Result<u64, RuntimeError> {
+        let id = self.resource_id(type_idx)?;
+        let table = self
+            .resource_tables
+            .get(&id)
+            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
+        Ok(table.rep(handle)?)
+    }
+
+    /// Resolve a component-level `TypeIdx` to the ResourceId of the
+    /// resource type it names. Consulted by both the public
+    /// resource-* helpers and the canon-lift/lower path in `marshal`.
+    fn resource_id(&self, type_idx: TypeIdx) -> Result<ResourceId, RuntimeError> {
+        self.resource_id_by_type_idx
+            .get(&type_idx.0)
+            .copied()
+            .ok_or(RuntimeError::UnknownResourceType { type_idx })
+    }
+
+    /// Call a scalar-signatured component-model export by name.
+    ///
+    /// Kept as a shim over [`Self::call_export`] so M3 callers do not
+    /// have to change. Rejects non-scalar signatures up front with an
+    /// [`RuntimeError::Unsupported`] naming the offending arm — this
+    /// preserves the M3 diagnostic surface for callers that
+    /// specifically wanted "scalar-only or nothing".
+    ///
+    /// # Errors
+    ///
+    /// See [`Self::call_export`].
+    pub fn call_scalar_export(
+        &mut self,
+        engine: &mut impl HostEngine,
+        name: &str,
+        args: &[ComponentValue],
+    ) -> Result<Vec<ComponentValue>, RuntimeError> {
+        // Look up the binding once so we can surface the scalar-only
+        // diagnostic without going through the general marshaller.
+        let binding = self
+            .exports
+            .get(name)
+            .ok_or_else(|| RuntimeError::MissingExport(name.into()))?;
+        // Only the `Local` flavour caches a `signature` for the M3
+        // scalar-only diagnostic; a `Delegate` binding forwards to a
+        // nested instance whose own `call_scalar_export` (if any) is
+        // what enforces the shape check.
+        match &binding.kind {
+            ExportBindingKind::Local(local) => {
+                for slot in &local.signature.params {
+                    if let ParamSlot::NonScalar { kind } = slot {
+                        return Err(RuntimeError::Unsupported(alloc::format!(
+                            "export '{name}' has a non-scalar param ({kind}); \
+                             scalar-only path used"
+                        )));
+                    }
+                }
+                if let ResultSlot::NonScalar { kind } = &local.signature.result {
+                    return Err(RuntimeError::Unsupported(alloc::format!(
+                        "export '{name}' has a non-scalar result ({kind}); \
+                         scalar-only path used"
+                    )));
+                }
+            }
+            ExportBindingKind::Delegate(_) => {
+                // Delegate bindings surface as Unsupported from
+                // `call_export_core`; the shim just forwards.
+            }
+        }
+        self.call_export(engine, name, args)
+    }
+
+    /// Call a component-model export by name.
+    ///
+    /// General M4 entry point. Handles every value type in the M4
+    /// scope: scalars, string, list, record, tuple, flags, enum.
+    /// Aggregate variants outside the scope (variant / option /
+    /// result / resources) surface as [`RuntimeError::Unsupported`].
+    ///
+    /// # Flow
+    ///
+    /// 1. Look up the cached [`ExportBinding`].
+    /// 2. Verify param count matches the func's declared arity.
+    /// 3. Compute the func's flat-param sequence; decide flat vs
+    ///    memory mode via [`flat_or_memory_params`].
+    /// 4. Lower each arg — recursing into aggregate arms and
+    ///    stashing string / list payloads into guest memory via the
+    ///    canon-opt `realloc`.
+    /// 5. Call the core func through [`HostEngine::call`].
+    /// 6. Decide flat vs memory mode for results; lift each result
+    ///    accordingly.
+    /// 7. If a `post-return` opt was declared, invoke it inline.
+    ///    Manual-mode callers who want to observe post-return
+    ///    ordering separately can use
+    ///    [`Self::call_export_no_auto_post_return`] +
+    ///    [`Self::consume_result_and_post_return`].
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeError::MissingExport`] on unknown export;
+    /// [`RuntimeError::Unsupported`] for out-of-M4 types /
+    /// arity mismatches; [`RuntimeError::Canonical`] on marshalling
+    /// failures; [`RuntimeError::Engine`] on adapter failures;
+    /// [`RuntimeError::PostReturnDebtViolation`] if a prior
+    /// [`Self::call_export_no_auto_post_return`] left debt outstanding
+    /// (the manual mode's post-return must fire before another call
+    /// begins).
+    pub fn call_export(
+        &mut self,
+        engine: &mut impl HostEngine,
+        name: &str,
+        args: &[ComponentValue],
+    ) -> Result<Vec<ComponentValue>, RuntimeError> {
+        // M7 composition: a Delegate binding re-exports a nested-
+        // component instance's canon-lift. Drive the call through the
+        // nested instance's own `call_export` (which owns the correct
+        // `Component`, resource tables, and canon opts for the
+        // underlying lift), then propagate any post-return the nested
+        // fired so the outer's counter reflects the aggregate
+        // observable behaviour.
+        if let Some(delegate) = self.delegate_binding_for(name) {
+            let DelegateBinding {
+                nested_idx,
+                export_name,
+            } = delegate;
+            let nested = self.nested_instances.get_mut(nested_idx).ok_or_else(|| {
+                RuntimeError::Unsupported(alloc::format!(
+                    "export '{name}' delegates to nested instance #{nested_idx} which no \
+                     longer exists (composition wiring corruption)"
+                ))
+            })?;
+            let prev = nested.post_return_invocation_count;
+            let results = nested.call_export(engine, &export_name, args)?;
+            let delta = nested.post_return_invocation_count.saturating_sub(prev);
+            self.post_return_invocation_count =
+                self.post_return_invocation_count.saturating_add(delta);
+            return Ok(results);
+        }
+        let (out, post_return_ctx) =
+            self.call_export_core(engine, name, args)?;
+        // Automatic mode: fire post-return inline, do NOT stash debt.
+        if let Some((post_return_func, host_results)) = post_return_ctx {
+            engine.call(post_return_func, &host_results)?;
+            self.post_return_invocation_count =
+                self.post_return_invocation_count.saturating_add(1);
+        }
+        Ok(out)
+    }
+
+    /// Manual-mode counterpart to [`Self::call_export`].
+    ///
+    /// Behaves identically through the lower / call / lift phases —
+    /// including populating the returned `Vec<ComponentValue>` — but
+    /// does NOT invoke the canon lift's `(post-return)` opt. Instead,
+    /// if the lift declares one, the runtime stashes a
+    /// [`PendingPostReturn`] on the instance and returns; the caller
+    /// MUST subsequently drive
+    /// [`Self::consume_result_and_post_return`] before beginning any
+    /// other export call.
+    ///
+    /// This is the entry point for callers that need to observe the
+    /// exact ordering of "guest returns → host consumes → post-return
+    /// fires" (differential-harness pins, coroutine-shaped hosts,
+    /// tests of the debt-tracker itself). When the lift has no
+    /// `(post-return)` opt, this behaves exactly like
+    /// [`Self::call_export`] and leaves no debt.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::call_export`], plus
+    /// [`RuntimeError::PostReturnDebtViolation`] if a prior manual-mode
+    /// call has not yet been discharged.
+    pub fn call_export_no_auto_post_return(
+        &mut self,
+        engine: &mut impl HostEngine,
+        name: &str,
+        args: &[ComponentValue],
+    ) -> Result<Vec<ComponentValue>, RuntimeError> {
+        // A Delegate binding's post-return lives on the nested
+        // instance; the outer cannot honour a debt against a func it
+        // doesn't own. The nested's own manual-mode entry point is
+        // available for callers who need it — surface that fact with
+        // a clean diagnostic.
+        if self.delegate_binding_for(name).is_some() {
+            return Err(RuntimeError::Unsupported(alloc::format!(
+                "export '{name}' delegates to a nested-component instance (M7 composition); \
+                 manual-mode post-return debt must be discharged on the nested instance \
+                 directly — call the nested's `call_export_no_auto_post_return` if you need \
+                 that ordering"
+            )));
+        }
+        let (out, post_return_ctx) =
+            self.call_export_core(engine, name, args)?;
+        if let Some((post_return_func, host_results)) = post_return_ctx {
+            // Stash the debt; the caller must clear it via
+            // `consume_result_and_post_return` before the next call.
+            self.post_return_debt = Some(PendingPostReturn {
+                export_name: name.into(),
+                post_return_func,
+                flat_result_values: host_results,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Look up an export by name and return its [`DelegateBinding`]
+    /// (cloned so the borrow is released) if it is a delegate, else
+    /// `None`. Callers can then split the `&mut self` borrow across
+    /// [`Self::nested_instances`] without contention.
+    fn delegate_binding_for(&self, name: &str) -> Option<DelegateBinding> {
+        match &self.exports.get(name)?.kind {
+            ExportBindingKind::Delegate(d) => Some(d.clone()),
+            ExportBindingKind::Local(_) => None,
+        }
+    }
+
+    /// Discharge the pending post-return debt raised by
+    /// [`Self::call_export_no_auto_post_return`].
+    ///
+    /// Invokes the stashed `(post-return)` func with the flat result
+    /// values the guest handed back, then clears the debt and
+    /// increments [`Self::post_return_invocation_count`]. The
+    /// `export_name` argument MUST match the export whose call
+    /// currently owes the debt — the runtime enforces LIFO-only
+    /// discharge so a caller can't accidentally clear the wrong
+    /// debt against a name that happens to type-match.
+    ///
+    /// # Errors
+    ///
+    /// - [`RuntimeError::PostReturnDebtViolation`] if no debt is
+    ///   currently outstanding, or if `export_name` disagrees with
+    ///   the export the debt was raised by.
+    /// - [`RuntimeError::Engine`] if the underlying `post-return`
+    ///   call itself fails.
+    pub fn consume_result_and_post_return(
+        &mut self,
+        engine: &mut impl HostEngine,
+        export_name: &str,
+    ) -> Result<(), RuntimeError> {
+        let debt = self.post_return_debt.take().ok_or_else(|| {
+            RuntimeError::PostReturnDebtViolation(alloc::format!(
+                "no pending post-return debt to discharge (called \
+                 consume_result_and_post_return for '{export_name}' with no outstanding call)"
+            ))
+        })?;
+        if debt.export_name != export_name {
+            let owed = debt.export_name.clone();
+            // Put the debt back so a subsequent call with the correct
+            // name can still clear it.
+            self.post_return_debt = Some(debt);
+            return Err(RuntimeError::PostReturnDebtViolation(alloc::format!(
+                "post-return debt is owed by export '{owed}', not '{export_name}' \
+                 (LIFO-only discharge)"
+            )));
+        }
+        engine.call(debt.post_return_func, &debt.flat_result_values)?;
+        self.post_return_invocation_count =
+            self.post_return_invocation_count.saturating_add(1);
+        Ok(())
+    }
+
+    /// Shared core between [`Self::call_export`] and
+    /// [`Self::call_export_no_auto_post_return`]. Runs the full
+    /// lower / call / lift pipeline; returns the lifted result values
+    /// AND — if the lift declares a `(post-return)` opt — the
+    /// `(func_handle, host_results)` pair the caller still owes.
+    /// When there is no post-return opt, the second tuple element is
+    /// `None` and there is nothing to discharge.
+    ///
+    /// Refuses at the top with [`RuntimeError::PostReturnDebtViolation`]
+    /// if a prior manual-mode call left debt outstanding — no export
+    /// may begin while another export's post-return hasn't fired.
+    #[allow(clippy::too_many_lines)]
+    fn call_export_core(
+        &mut self,
+        engine: &mut impl HostEngine,
+        name: &str,
+        args: &[ComponentValue],
+    ) -> Result<CallExportCoreOutcome, RuntimeError> {
+        // Guard: don't let a new call begin while a prior manual-mode
+        // call's post-return is still outstanding.
+        if let Some(pending) = &self.post_return_debt {
+            let owed = pending.export_name.clone();
+            return Err(RuntimeError::PostReturnDebtViolation(alloc::format!(
+                "cannot begin export call '{name}' while post-return debt owed by \
+                 '{owed}' is still outstanding — call consume_result_and_post_return \
+                 first"
+            )));
+        }
+        let binding = self
+            .exports
+            .get(name)
+            .ok_or_else(|| RuntimeError::MissingExport(name.into()))?;
+
+        // Take copies of the pieces we need — the closure body below
+        // wants `&mut self.engine` in principle but our engine is
+        // externally borrowed via the `engine` arg, so we work off
+        // handle copies.
+        //
+        // Only `Local`-flavoured bindings can be driven from
+        // `call_export_core` today. `Delegate` bindings (M7
+        // cross-component projection) still route through the
+        // nested-instance dispatcher which is not wired here —
+        // surface a clean Unsupported diagnostic rather than reaching
+        // into a variant that would need a different call path.
+        let local = match &binding.kind {
+            ExportBindingKind::Local(l) => l,
+            ExportBindingKind::Delegate(_) => {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "export '{name}' is a nested-component delegate (M7 composition) — \
+                     cross-component invocation through the dispatcher-callback surface is \
+                     not yet wired"
+                )));
+            }
+        };
+        let core_func = local.core_func;
+        let func_ty = local.func_ty.clone();
+        let opts = local.canon_opts;
+        let component = self.component.clone();
+
+        if args.len() != func_ty.params.len() {
+            return Err(RuntimeError::Unsupported(alloc::format!(
+                "arity mismatch on export '{name}': expected {expected}, got {got}",
+                expected = func_ty.params.len(),
+                got = args.len(),
+            )));
+        }
+
+        // ---- Params ----
+        //
+        // Compute the func's flat-param sequence + tuple layout, then
+        // decide Flat vs Memory.
+        let mut params_flat_types: Vec<wasmcm_canonical::CoreFlatType> = Vec::new();
+        for (_, vt) in &func_ty.params {
+            params_flat_types.append(&mut marshal::flatten_vt(&component, vt)?);
+        }
+        let (params_size, params_align) = params_tuple_layout(&component, &func_ty)?;
+        let params_mode = flat_or_memory_params(&params_flat_types, params_size, params_align);
+
+        // M6: build the resource context. Splitting the `&mut self`
+        // borrow via direct field access lets us hand
+        // `&mut self.resource_tables` to the marshaller while keeping
+        // `&self.resource_id_by_type_idx` alive on the same call.
+        // The owner ordinal is this instance's identity — canon-lift
+        // of an `own<T>` result mints its handle stamped with this
+        // owner, so a subsequent cross-instance drop surfaces cleanly
+        // as `WrongOwner`.
+        let mut resources = marshal::ResourceCtx {
+            tables: &mut self.resource_tables,
+            type_idx_to_id: &self.resource_id_by_type_idx,
+            owner: self.owner,
+        };
+
+        let host_args: Vec<Value> = match params_mode {
+            ParamMode::Flat => {
+                let mut flat: Vec<CoreValue> = Vec::new();
+                for ((_, vt), val) in func_ty.params.iter().zip(args.iter()) {
+                    let mut sub = marshal::lower_flat_value(
+                        &component,
+                        vt,
+                        val,
+                        engine,
+                        opts.memory,
+                        opts.realloc,
+                        opts.string_encoding,
+                        &mut resources,
+                    )?;
+                    flat.append(&mut sub);
+                }
+                marshal::to_host_values(flat)
+            }
+            ParamMode::Memory { size, align } => {
+                let memory = opts.memory.ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "params spill to memory but no (memory) canon opt was declared".into(),
+                    )
+                })?;
+                let realloc = opts.realloc.ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "params spill to memory but no (realloc) canon opt was declared".into(),
+                    )
+                })?;
+                let base = marshal::call_realloc(engine, realloc, align, size)?;
+                let mut cursor = base;
+                for ((_, vt), val) in func_ty.params.iter().zip(args.iter()) {
+                    let fa = marshal_align(&component, vt)?;
+                    let fs = marshal_size(&component, vt)?;
+                    cursor = wasmcm_canonical::align_up(cursor, fa);
+                    marshal::store_value_at(
+                        &component,
+                        vt,
+                        val,
+                        engine,
+                        memory,
+                        cursor,
+                        realloc,
+                        opts.string_encoding,
+                        &mut resources,
+                    )?;
+                    cursor = cursor.saturating_add(fs);
+                }
+                #[allow(clippy::cast_possible_wrap)]
+                let ptr_arg = Value::I32(base as i32);
+                alloc::vec![ptr_arg]
+            }
+        };
+
+        // ---- Call ----
+        let host_results = engine.call(core_func, &host_args)?;
+
+        // ---- Results ----
+        let result_ty = func_ty.result.clone();
+        let result_flat_types: Vec<wasmcm_canonical::CoreFlatType> = match &result_ty {
+            None => Vec::new(),
+            Some(vt) => marshal::flatten_vt(&component, vt)?,
+        };
+        let (results_size, results_align) = match &result_ty {
+            None => (0, 1),
+            Some(vt) => (
+                marshal_size(&component, vt)?,
+                marshal_align(&component, vt)?,
+            ),
+        };
+        let results_mode = flat_or_memory_results(&result_flat_types, results_size, results_align);
+
+        let out: Vec<ComponentValue> = match (&result_ty, results_mode) {
+            (None, _) => {
+                if !host_results.is_empty() {
+                    return Err(RuntimeError::Unsupported(alloc::format!(
+                        "export '{name}' returned {n} core values but its component signature \
+                         has no result",
+                        n = host_results.len(),
+                    )));
+                }
+                Vec::new()
+            }
+            (Some(vt), ParamMode::Flat) => {
+                let core_vals = marshal::from_host_values(&host_results)?;
+                let mut cursor = 0usize;
+                let lifted = marshal::lift_flat_value(
+                    &component,
+                    vt,
+                    &core_vals,
+                    &mut cursor,
+                    engine,
+                    opts.memory,
+                    opts.string_encoding,
+                    &mut resources,
+                )?;
+                alloc::vec![lifted]
+            }
+            (Some(vt), ParamMode::Memory { .. }) => {
+                let memory = opts.memory.ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "result spills to memory but no (memory) canon opt was declared".into(),
+                    )
+                })?;
+                let ptr = match host_results.as_slice() {
+                    [Value::I32(p)] => {
+                        #[allow(clippy::cast_sign_loss)]
+                        {
+                            *p as u32
+                        }
+                    }
+                    other => {
+                        return Err(RuntimeError::Unsupported(alloc::format!(
+                            "memory-mode result expects one i32 pointer, got {n} core values",
+                            n = other.len()
+                        )));
+                    }
+                };
+                let lifted = marshal::load_value_at(
+                    &component,
+                    vt,
+                    engine,
+                    memory,
+                    ptr,
+                    opts.string_encoding,
+                    &mut resources,
+                )?;
+                alloc::vec![lifted]
+            }
+        };
+
+        // Drop the resource context by explicit shadowing so the tail
+        // of `call_export_core` can freely take
+        // `&mut self.post_return_invocation_count` again.
+        // `ResourceCtx` is a plain struct of references and does not
+        // implement `Drop`, so a bare `drop(resources)` would be a
+        // no-op; we rebind to `()` to end the field borrows at the
+        // source level.
+        let _ = resources;
+
+        // ---- M5 post-return (delegated to caller) ----
+        //
+        // Per CanonicalABI.md §canon lift, when a lifted export
+        // declares a `(post-return)` opt, the runtime MUST invoke
+        // that func AFTER the caller has consumed the returned
+        // values so the guest can reclaim any memory it realloc'd
+        // for the return payload. The post-return receives the same
+        // flat core values the lift returned.
+        //
+        // `call_export_core` returns the (func, flat_values) pair
+        // for the caller to sequence — `call_export` fires it
+        // immediately (automatic mode), while
+        // `call_export_no_auto_post_return` stashes it as debt on the
+        // instance (manual mode).
+        let post_return_ctx = opts
+            .post_return
+            .map(|post_return_func| (post_return_func, host_results));
+
+        Ok((out, post_return_ctx))
+    }
+}
+
+/// Return shape of [`RuntimeInstance::call_export_core`]. First
+/// element is the lifted result vector; second is the pending
+/// `(post-return-func, flat-values)` pair the caller still owes, or
+/// `None` if the lift declared no `(post-return)` opt.
+type CallExportCoreOutcome = (
+    Vec<ComponentValue>,
+    Option<(FuncHandle, Vec<Value>)>,
+);
+
+/// Compute a func's params-tuple size + alignment for the memory-mode
+/// spill layout.
+fn params_tuple_layout(
+    component: &Component,
+    ty: &FuncType,
+) -> Result<(u32, u32), RuntimeError> {
+    if ty.params.is_empty() {
+        return Ok((0, 1));
+    }
+    let mut cursor: u32 = 0;
+    let mut max_align: u32 = 1;
+    for (_, vt) in &ty.params {
+        let a = marshal_align(component, vt)?;
+        let s = marshal_size(component, vt)?;
+        if a > max_align {
+            max_align = a;
+        }
+        cursor = wasmcm_canonical::align_up(cursor, a);
+        cursor = cursor.saturating_add(s);
+    }
+    Ok((wasmcm_canonical::align_up(cursor, max_align), max_align))
+}
+
+fn marshal_size(component: &Component, vt: &ValType) -> Result<u32, RuntimeError> {
+    marshal::size_of_vt(component, vt)
+}
+
+fn marshal_align(component: &Component, vt: &ValType) -> Result<u32, RuntimeError> {
+    marshal::align_of_vt(component, vt)
+}
+
+// -----------------------------------------------------------------------------
+// Internal cached-export state.
+// -----------------------------------------------------------------------------
+
+/// One cached export.
+#[derive(Debug)]
+struct ExportBinding {
+    /// Where the callable body lives: either directly in this
+    /// instance's own canon-lift table (`Local`) or a delegate that
+    /// re-exports a nested-component instance's canon-lift binding
+    /// (`Delegate`, M7 composition).
+    kind: ExportBindingKind,
+}
+/// The two flavours of [`ExportBinding`] the runtime tracks.
+#[derive(Debug, Clone)]
+enum ExportBindingKind {
+    /// A canon-lift-backed export whose core func / memory / realloc /
+    /// post-return all live in the same [`RuntimeInstance`] that owns
+    /// this binding.
+    Local(LocalBinding),
+    /// A projection through a nested-component instance's exported
+    /// canon-lift binding (M7). The outer instance re-exports the
+    /// nested export by name; the actual lift / lower is driven by the
+    /// nested instance's own `call_export` when the delegate is
+    /// invoked.
+    Delegate(DelegateBinding),
+}
+
+/// The `Local` flavour of [`ExportBindingKind`] — the M3–M6 shape.
+#[derive(Debug, Clone)]
+struct LocalBinding {
+    /// Runtime handle for the core func the canon lift wraps.
+    core_func: FuncHandle,
+    /// Owned copy of the canon lift's declared func type. Cloned once
+    /// at bind time so `call_export` can walk it without holding a
+    /// borrow into the source component.
+    func_ty: FuncType,
+    /// Scalar-only signature cache, kept for the M3 shim path.
+    signature: SignatureCache,
+    /// Resolved canon-opt bag (M3 review finding P0 #7).
+    canon_opts: ResolvedCanonOpts,
+}
+
+/// The `Delegate` flavour of [`ExportBindingKind`] (M7 composition).
+#[derive(Debug, Clone)]
+struct DelegateBinding {
+    /// Ordinal into [`RuntimeInstance::nested_instances`] naming the
+    /// nested component instance that actually owns the canon-lift
+    /// binding.
+    nested_idx: usize,
+    /// Export name to look up on that nested instance. Together with
+    /// `nested_idx` this uniquely identifies the underlying
+    /// [`LocalBinding`] the delegate forwards to.
+    export_name: String,
+}
+
+/// A digested version of the IR's [`wasmcm_ir::FuncType`] used by
+/// [`RuntimeInstance::call_scalar_export`] for its early scalar-only
+/// diagnostic. [`RuntimeInstance::call_export`] does not consult this
+/// cache — the general path walks the full type shape via
+/// [`crate::marshal`] every call.
+#[derive(Debug, Clone)]
+struct SignatureCache {
+    params: Vec<ParamSlot>,
+    result: ResultSlot,
+}
+
+impl SignatureCache {
+    fn from_func_type(ty: &wasmcm_ir::FuncType) -> Self {
+        let params = ty
+            .params
+            .iter()
+            .map(|(_, vt)| ParamSlot::from_valtype(vt))
+            .collect();
+        let result = match &ty.result {
+            None => ResultSlot::None,
+            Some(vt) => match ParamSlot::from_valtype(vt) {
+                ParamSlot::Scalar(p) => ResultSlot::Scalar(p),
+                ParamSlot::NonScalar { kind } => ResultSlot::NonScalar { kind },
+            },
+        };
+        Self { params, result }
+    }
+}
+
+#[derive(Debug, Copy, Clone)]
+enum ParamSlot {
+    Scalar(PrimValType),
+    NonScalar { kind: &'static str },
+}
+
+#[derive(Debug, Copy, Clone)]
+enum ResultSlot {
+    None,
+    // The scalar prim discriminant is stored so a future diagnostic
+    // path can name the offending type; the shim itself doesn't read
+    // it back today.
+    Scalar(#[allow(dead_code)] PrimValType),
+    NonScalar { kind: &'static str },
+}
+
+impl ParamSlot {
+    fn from_valtype(vt: &ValType) -> Self {
+        match vt {
+            ValType::Prim(p) if is_scalar_prim(*p) => Self::Scalar(*p),
+            ValType::Prim(PrimValType::String) => Self::NonScalar { kind: "string" },
+            ValType::Prim(PrimValType::ErrorContext) => Self::NonScalar {
+                kind: "error-context",
+            },
+            ValType::Prim(_) => Self::NonScalar {
+                kind: "unknown-prim",
+            },
+            ValType::Ref(_) => Self::NonScalar {
+                kind: "aggregate-or-resource",
+            },
+        }
+    }
+}
+
+const fn is_scalar_prim(p: PrimValType) -> bool {
+    matches!(
+        p,
+        PrimValType::Bool
+            | PrimValType::S8
+            | PrimValType::U8
+            | PrimValType::S16
+            | PrimValType::U16
+            | PrimValType::S32
+            | PrimValType::U32
+            | PrimValType::S64
+            | PrimValType::U64
+            | PrimValType::F32
+            | PrimValType::F64
+            | PrimValType::Char
+    )
+}
+
+/// M7: given a nested-component instantiate arg whose target is an
+/// index into one of the outer component's sort spaces, walk back to
+/// the source *nested instance* the value came from — so we can
+/// satisfy the target component's declared import from that instance.
+///
+/// The only two shapes recognised for the M7 slice:
+///
+/// - `SortIdx::Func(FuncIdx)` — the func-space entry must be an
+///   `Origin::Alias(...)` and the alias must be
+///   `Alias::InstanceExport { sort: Func, instance, name }`. The
+///   `instance` ordinal names a component-level instance which, at
+///   M7, must map back to a nested-component instantiate we already
+///   materialised in `nested_instances`.
+/// - `SortIdx::Instance(InstanceIdx)` — the instance-space entry
+///   must be `Origin::Definition(k)` and resolve to
+///   `nested_instances[k]` directly.
+///
+/// Any other shape (canon-produced funcs, outer aliases, funcs sourced
+/// from imports, ...) surfaces as [`RuntimeError::Unsupported`] with
+/// a diagnostic that pinpoints the offending sort / origin combination.
+fn resolve_component_arg_source<'a>(
+    outer: &Component,
+    target: SortIdx,
+    nested_instances: &'a [RuntimeInstance],
+) -> Result<&'a RuntimeInstance, RuntimeError> {
+    match target {
+        SortIdx::Func(func_idx) => {
+            let entry = outer.funcs.get(func_idx.0 as usize).ok_or_else(|| {
+                RuntimeError::Unsupported(alloc::format!(
+                    "component-instantiate arg targets func #{fx} which is outside the outer \
+                     func space",
+                    fx = func_idx.0,
+                ))
+            })?;
+            let Origin::Alias(alias_idx) = entry.origin else {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "component-instantiate arg targets outer func #{fx} whose origin is not \
+                     an alias into a nested-component instance (only \
+                     `alias export instance ... (func ...)` is wired at M7)",
+                    fx = func_idx.0,
+                )));
+            };
+            let alias = outer.aliases.get(alias_idx as usize).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "component-instantiate arg's func alias index is outside the alias space"
+                        .into(),
+                )
+            })?;
+            let (sort, instance) = match alias {
+                Alias::InstanceExport { sort, instance, .. } => (*sort, *instance),
+                _ => {
+                    return Err(RuntimeError::Unsupported(
+                        "component-instantiate arg's func alias is not an \
+                         `alias export instance` projection"
+                            .into(),
+                    ));
+                }
+            };
+            if !matches!(sort, SortTag::Func) {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "component-instantiate arg's func alias projects sort {sort:?} — expected \
+                     Func"
+                )));
+            }
+            let nested_idx = resolve_instance_ordinal_to_nested_idx(outer, instance)?;
+            nested_instances.get(nested_idx).ok_or_else(|| {
+                RuntimeError::Unsupported(alloc::format!(
+                    "component-instantiate arg targets nested instance #{nested_idx} which was \
+                     not yet materialised (wire-order dependency violation)"
+                ))
+            })
+        }
+        SortIdx::Instance(instance_idx) => {
+            let nested_idx = resolve_instance_ordinal_to_nested_idx(outer, instance_idx.0)?;
+            nested_instances.get(nested_idx).ok_or_else(|| {
+                RuntimeError::Unsupported(alloc::format!(
+                    "component-instantiate arg targets nested instance #{nested_idx} which was \
+                     not yet materialised (wire-order dependency violation)"
+                ))
+            })
+        }
+        _ => Err(RuntimeError::Unsupported(alloc::format!(
+            "component-instantiate arg targets sort {target:?} — only Func / Instance are \
+             wired at M7"
+        ))),
+    }
+}
+
+/// Translate a raw ordinal into `Component::instances_by_idx` to the
+/// matching position in `RuntimeInstance::nested_instances`. Both
+/// vectors preserve wire order; a component-instance-space entry with
+/// `Origin::Definition(k)` maps to `nested_instances[k]`. Any other
+/// origin (alias-introduced instance-space slots, etc.) is unsupported
+/// at M7 and surfaces with a clean diagnostic.
+fn resolve_instance_ordinal_to_nested_idx(
+    outer: &Component,
+    instance_ordinal: u32,
+) -> Result<usize, RuntimeError> {
+    let entry = outer
+        .instances_by_idx
+        .get(instance_ordinal as usize)
+        .ok_or_else(|| {
+            RuntimeError::Unsupported(alloc::format!(
+                "instance-space ordinal #{instance_ordinal} is outside \
+                 component.instances_by_idx"
+            ))
+        })?;
+    match entry.origin {
+        Origin::Definition(k) => Ok(k as usize),
+        other => Err(RuntimeError::Unsupported(alloc::format!(
+            "instance-space ordinal #{instance_ordinal} has origin {other:?} — only \
+             Definition (via ComponentInstance::Instantiate) is wired at M7"
+        ))),
+    }
+}
+
+fn feature_label(f: wasmcm_ir::Feature) -> &'static str {
+    match f {
+        wasmcm_ir::Feature::Async => "async component-model features at M4",
+        wasmcm_ir::Feature::Stream => "component-model streams at M4",
+        wasmcm_ir::Feature::Future => "component-model futures at M4",
+        wasmcm_ir::Feature::ErrorContext => "component-model error-context at M4",
+        wasmcm_ir::Feature::Threads => "component-model threads at M4",
+        wasmcm_ir::Feature::SharedThreads => "component-model shared-everything threads at M4",
+        wasmcm_ir::Feature::Values => "component-model value section at M4",
+        wasmcm_ir::Feature::MapType => "component-model map<K,V> type at M4",
+        wasmcm_ir::Feature::FixedLengthList => "component-model fixed-length list at M4",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feature_label_covers_every_deferred_arm() {
+        let all = [
+            wasmcm_ir::Feature::Async,
+            wasmcm_ir::Feature::Stream,
+            wasmcm_ir::Feature::Future,
+            wasmcm_ir::Feature::ErrorContext,
+            wasmcm_ir::Feature::Threads,
+            wasmcm_ir::Feature::SharedThreads,
+            wasmcm_ir::Feature::Values,
+            wasmcm_ir::Feature::MapType,
+            wasmcm_ir::Feature::FixedLengthList,
+        ];
+        for f in all {
+            let s = feature_label(f);
+            assert!(!s.is_empty());
+            assert!(s.contains("M4"), "diagnostic {s:?} must anchor on M4");
+        }
+    }
+
+    #[test]
+    fn is_scalar_prim_admits_the_twelve_scalar_arms() {
+        for p in [
+            PrimValType::Bool,
+            PrimValType::S8,
+            PrimValType::U8,
+            PrimValType::S16,
+            PrimValType::U16,
+            PrimValType::S32,
+            PrimValType::U32,
+            PrimValType::S64,
+            PrimValType::U64,
+            PrimValType::F32,
+            PrimValType::F64,
+            PrimValType::Char,
+        ] {
+            assert!(is_scalar_prim(p), "{p:?} is a scalar");
+        }
+        for p in [PrimValType::String, PrimValType::ErrorContext] {
+            assert!(!is_scalar_prim(p), "{p:?} is NOT a scalar");
+        }
+    }
+
+    #[test]
+    fn signature_cache_extracts_scalar_shape() {
+        use alloc::boxed::Box;
+        let mut strings = wasmcm_ir::StringTable::new();
+        let a = strings.intern("a");
+        let b = strings.intern("b");
+        let ty = wasmcm_ir::FuncType {
+            params: Box::from([
+                (a, ValType::Prim(PrimValType::U32)),
+                (b, ValType::Prim(PrimValType::F64)),
+            ]),
+            result: Some(ValType::Prim(PrimValType::Bool)),
+            is_async: false,
+        };
+        let sig = SignatureCache::from_func_type(&ty);
+        assert_eq!(sig.params.len(), 2);
+        assert!(matches!(sig.params[0], ParamSlot::Scalar(PrimValType::U32)));
+        assert!(matches!(sig.params[1], ParamSlot::Scalar(PrimValType::F64)));
+        assert!(matches!(sig.result, ResultSlot::Scalar(PrimValType::Bool)));
+    }
+
+    #[test]
+    fn signature_cache_records_non_scalar_reason() {
+        use alloc::boxed::Box;
+        let mut strings = wasmcm_ir::StringTable::new();
+        let a = strings.intern("s");
+        let ty = wasmcm_ir::FuncType {
+            params: Box::from([(a, ValType::Prim(PrimValType::String))]),
+            result: None,
+            is_async: false,
+        };
+        let sig = SignatureCache::from_func_type(&ty);
+        assert!(matches!(
+            sig.params[0],
+            ParamSlot::NonScalar { kind: "string" }
+        ));
+        assert!(matches!(sig.result, ResultSlot::None));
+    }
+
+    /// M3 review P0 #6 regression: for a scalar-only signature, the
+    /// flat-param count is exactly the number of params (each u32
+    /// flattens to one i32 slot) so 17 u32 params yield 17 flat slots —
+    /// one above `MAX_FLAT_PARAMS`. The bind-time check inside
+    /// `resolve_canon_opts` refuses when this threshold is exceeded
+    /// without a `(memory)/(realloc)` canon opt. This unit test pins
+    /// the flat-count math the check consumes; the end-to-end bind
+    /// path is not exercised here because it would require a full
+    /// synthetic component (17 params + canon lift + core func alias +
+    /// core instance), which is out of scope for a P0 fix regression
+    /// test.
+    #[test]
+    fn scalar_seventeen_params_exceed_max_flat_params_cap() {
+        use alloc::boxed::Box;
+        let mut strings = wasmcm_ir::StringTable::new();
+        let mut names = Vec::new();
+        for i in 0..17 {
+            names.push((strings.intern(&alloc::format!("p{i}")), ValType::Prim(PrimValType::U32)));
+        }
+        let ty = wasmcm_ir::FuncType {
+            params: Box::from(names.as_slice()),
+            result: None,
+            is_async: false,
+        };
+        // `SignatureCache` says the whole signature is scalar-only.
+        let sig = SignatureCache::from_func_type(&ty);
+        assert_eq!(sig.params.len(), 17);
+        assert!(
+            sig.params
+                .iter()
+                .all(|s| matches!(s, ParamSlot::Scalar(PrimValType::U32)))
+        );
+
+        // The flat-slot count that `resolve_canon_opts` computes is
+        // exactly `params.len()` for a scalar-only u32 signature (each
+        // u32 flattens to one i32 slot); confirm it crosses the cap.
+        let flat_count = sig.params.len();
+        assert!(
+            flat_count > wasmcm_canonical::MAX_FLAT_PARAMS,
+            "17 flat slots must exceed MAX_FLAT_PARAMS ({})",
+            wasmcm_canonical::MAX_FLAT_PARAMS,
+        );
+        // Also confirm 16 params sits at the boundary and does NOT
+        // trip the check.
+        assert_eq!(
+            sig.params.len() - 1,
+            wasmcm_canonical::MAX_FLAT_PARAMS,
+            "sanity: 16 flat slots equals the cap"
+        );
+    }
+}

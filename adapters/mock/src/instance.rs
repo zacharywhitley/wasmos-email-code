@@ -1,0 +1,120 @@
+//! Instance state and per-resource handle allocation.
+//!
+//! An [`InstanceState`] is what the engine stores in its instance
+//! table after a successful `instantiate`. It groups the concrete
+//! backing objects (memories, tables, globals) for the instance's
+//! own exports and the resolved import bindings that were supplied
+//! at instantiate time.
+//!
+//! Functions are stored in per-instance function tables and referred
+//! to by [`FuncEntry`] variants:
+//!
+//! - `Host` — a function defined by the descriptor (Rust closure).
+//! - `Dispatched` — a function import satisfied via a numeric
+//!   callback id, dispatched through
+//!   [`crate::MockEngine::register_dispatcher`].
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use wasmcm_host_api::handle::{FuncHandle, GlobalHandle, MemoryHandle, TableHandle};
+use wasmcm_host_api::value::{FuncType, ImportKey};
+
+use crate::module::MockFnBody;
+use crate::storage::{GlobalStore, MemoryStore, TableStore};
+
+/// One entry in the per-instance function table.
+#[derive(Clone)]
+pub enum FuncEntry {
+    /// A function whose body is a hand-authored Rust closure.
+    Host {
+        /// The advertised signature.
+        ty: FuncType,
+        /// The Rust closure.
+        body: MockFnBody,
+    },
+    /// A function import satisfied via the dispatcher callback pattern.
+    Dispatched {
+        /// The signature declared by the importing module.
+        ty: FuncType,
+        /// The callback id supplied at bind time.
+        callback_id: u64,
+    },
+}
+
+impl FuncEntry {
+    /// The function's signature, regardless of variant.
+    #[must_use]
+    pub fn ty(&self) -> &FuncType {
+        match self {
+            Self::Host { ty, .. } | Self::Dispatched { ty, .. } => ty,
+        }
+    }
+}
+
+impl std::fmt::Debug for FuncEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Host { ty, .. } => f
+                .debug_struct("Host")
+                .field("ty", ty)
+                .field("body", &"<closure>")
+                .finish(),
+            Self::Dispatched { ty, callback_id } => f
+                .debug_struct("Dispatched")
+                .field("ty", ty)
+                .field("callback_id", callback_id)
+                .finish(),
+        }
+    }
+}
+
+/// Everything the mock engine remembers about one live instance.
+#[derive(Debug)]
+pub struct InstanceState {
+    /// Human-readable name (module descriptor namespace). Used only
+    /// in Debug / diagnostics.
+    pub descriptor_hash: Vec<u8>,
+    /// Named function exports. Names map to handles in the per-engine
+    /// function table.
+    pub func_exports: HashMap<String, FuncHandle>,
+    /// Named memory exports.
+    pub memory_exports: HashMap<String, MemoryHandle>,
+    /// Named table exports.
+    pub table_exports: HashMap<String, TableHandle>,
+    /// Named global exports.
+    pub global_exports: HashMap<String, GlobalHandle>,
+    /// Resolved import bindings, keyed by `(module, name)`. Present
+    /// for introspection only; the engine treats imports as ordinary
+    /// per-instance function-table entries once resolved.
+    #[allow(dead_code)]
+    pub imports: HashMap<ImportKey, ResolvedImport>,
+}
+
+/// The concrete host reference an import resolved to.
+#[derive(Clone, Debug)]
+pub enum ResolvedImport {
+    /// Function import: reserved a callback slot and a func handle.
+    Func {
+        /// Callback id supplied at bind time.
+        callback_id: u64,
+        /// The synthetic func handle installed for this import.
+        handle: FuncHandle,
+    },
+    /// Memory import — reuses the caller-supplied handle.
+    Memory(MemoryHandle),
+    /// Table import — reuses the caller-supplied handle.
+    Table(TableHandle),
+    /// Global import — reuses the caller-supplied handle.
+    Global(GlobalHandle),
+}
+
+/// Storage backing for a single memory. Wrapped in Arc<Mutex> so
+/// that the engine can hand out multiple handle-based accesses
+/// (borrow-checker satisfies) without re-borrowing the engine mutex
+/// on every op.
+pub type SharedMemory = Arc<Mutex<MemoryStore>>;
+/// See [`SharedMemory`].
+pub type SharedTable = Arc<Mutex<TableStore>>;
+/// See [`SharedMemory`].
+pub type SharedGlobal = Arc<Mutex<GlobalStore>>;

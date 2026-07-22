@@ -1,0 +1,187 @@
+# WasmCM task runner. Requires https://github.com/casey/just.
+# Tool versions are pinned in docs/toolchain.md.
+
+default:
+    @just --list
+
+# Build every crate in the workspace, no tests.
+check:
+    cargo check --workspace --all-targets
+
+# Run the full test suite (ignored tests excluded — those need M1 code).
+test:
+    cargo test --workspace
+
+# Same, including ignored differential tests (Milestone 1+ only).
+test-all:
+    cargo test --workspace -- --include-ignored
+
+# Clippy at pedantic warning level, warnings as errors.
+lint:
+    cargo clippy --workspace --all-targets -- -D warnings
+
+# Auto-format.
+fmt:
+    cargo fmt --all
+
+# Verify formatting without applying changes (CI mode).
+fmt-check:
+    cargo fmt --all -- --check
+
+# Regenerate every fixture from its .wat source using pinned wasm-tools.
+# Fails fast if wasm-tools is missing or the pinned version doesn't match.
+# See docs/toolchain.md.
+regenerate-fixtures:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v wasm-tools >/dev/null 2>&1; then
+        echo "error: wasm-tools not on PATH. See docs/toolchain.md." >&2
+        exit 1
+    fi
+    for src in tests/fixtures/*/source.wat; do
+        dir=$(dirname "$src")
+        out="$dir/component.wasm"
+        echo "  $src -> $out"
+        wasm-tools parse "$src" -o "$out"
+    done
+
+# Run the differential harness (WasmCM vs wasmparser oracle for M1).
+differential:
+    cargo test -p wasmcm-differential -- --include-ignored --nocapture
+
+# Fetch external Component Model corpora (wasm-tools + wasmtime) and
+# stage them under tests/corpus/ for the differential harness to consume.
+# Corpus files are large + derived — see docs/toolchain.md; this recipe
+# is idempotent (re-run safe) and gitignored output-only.
+fetch-corpus:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    for bin in wasm-tools git python3; do
+        if ! command -v "$bin" >/dev/null 2>&1; then
+            echo "error: $bin not on PATH. See docs/toolchain.md." >&2
+            exit 1
+        fi
+    done
+
+    ROOT="$(git rev-parse --show-toplevel)"
+    UPSTREAM="$ROOT/target/corpus/upstream"
+    CORPUS="$ROOT/tests/corpus"
+    mkdir -p "$UPSTREAM" "$CORPUS"
+
+    clone_shallow() {
+        local url="$1"
+        local dest="$2"
+        if [ -d "$dest/.git" ]; then
+            echo "skip clone: $dest already present"
+        else
+            echo "clone: $url -> $dest"
+            git clone --depth 1 "$url" "$dest"
+        fi
+    }
+
+    clone_shallow https://github.com/bytecodealliance/wasm-tools "$UPSTREAM/wasm-tools"
+    clone_shallow https://github.com/bytecodealliance/wasmtime  "$UPSTREAM/wasmtime"
+
+    # ---- wasm-tools: extract each .wast into per-basename dirs ----
+    WT_SRC="$UPSTREAM/wasm-tools/tests/cli/component-model"
+    WT_OUT="$CORPUS/wasm-tools"
+    if [ ! -d "$WT_SRC" ]; then
+        echo "error: expected $WT_SRC after clone" >&2
+        exit 1
+    fi
+    rm -rf "$WT_OUT"
+    mkdir -p "$WT_OUT"
+
+    wt_accept=0
+    wt_reject=0
+    skipped_list="$(mktemp)"
+    trap 'rm -f "$skipped_list"' EXIT
+
+    while IFS= read -r wast; do
+        rel="${wast#"$WT_SRC/"}"
+        base="${rel%.wast}"
+        base="${base//\//_}"
+        outdir="$WT_OUT/$base"
+        stagedir="$outdir/.stage"
+        mkdir -p "$stagedir"
+        manifest="$outdir/manifest.json"
+        errlog="$outdir/.err"
+        if ! wasm-tools json-from-wast "$wast" \
+                --wasm-dir "$stagedir" --output "$manifest" 2>"$errlog"; then
+            reason="$(tr '\n' ' ' <"$errlog" | cut -c1-160)"
+            printf '  %s: %s\n' "$rel" "$reason" >>"$skipped_list"
+            rm -rf "$outdir"
+            continue
+        fi
+        rm -f "$errlog"
+        mkdir -p "$outdir/expect-reject"
+        counts=$(python3 - "$manifest" "$stagedir" "$outdir" "$outdir/expect-reject" <<'PY'
+    import json, os, shutil, sys
+    manifest, stage, accept_dir, reject_dir = sys.argv[1:]
+    with open(manifest) as f:
+        data = json.load(f)
+    REJECT = {"assert_invalid", "assert_malformed", "assert_unlinkable"}
+    n_accept = n_reject = 0
+    placed = set()
+    for cmd in data.get("commands", []):
+        fn = cmd.get("filename")
+        if not fn or not fn.endswith(".wasm"):
+            continue
+        src = os.path.join(stage, fn)
+        if not os.path.isfile(src) or fn in placed:
+            continue
+        placed.add(fn)
+        base = os.path.basename(fn)
+        if cmd.get("type") in REJECT:
+            shutil.copyfile(src, os.path.join(reject_dir, base))
+            n_reject += 1
+        elif cmd.get("type") == "module":
+            shutil.copyfile(src, os.path.join(accept_dir, base))
+            n_accept += 1
+    print(f"{n_accept} {n_reject}")
+    PY
+        )
+        set -- $counts
+        local_accept="$1"
+        local_reject="$2"
+        wt_accept=$((wt_accept + local_accept))
+        wt_reject=$((wt_reject + local_reject))
+        rm -rf "$stagedir"
+        [ "$local_reject" -eq 0 ] && rmdir "$outdir/expect-reject" 2>/dev/null || true
+        if [ "$local_accept" -eq 0 ] && [ "$local_reject" -eq 0 ]; then
+            rm -rf "$outdir"
+        fi
+    done < <(find "$WT_SRC" -type f -name '*.wast' | sort)
+
+    # ---- wasmtime: mirror wit-component's components/ tree ----
+    WM_SRC="$UPSTREAM/wasmtime/crates/wit-component/tests/components"
+    WM_OUT="$CORPUS/wasmtime"
+    rm -rf "$WM_OUT"
+    mkdir -p "$WM_OUT"
+    wm_count=0
+    if [ -d "$WM_SRC" ]; then
+        while IFS= read -r wasm; do
+            rel="${wasm#"$WM_SRC/"}"
+            dst="$WM_OUT/$rel"
+            mkdir -p "$(dirname "$dst")"
+            cp "$wasm" "$dst"
+            wm_count=$((wm_count + 1))
+        done < <(find "$WM_SRC" -type f -name '*.wasm' | sort)
+    else
+        echo "warning: $WM_SRC missing after clone; skipping wasmtime copy" >&2
+    fi
+
+    echo
+    echo "--- corpus summary ---"
+    echo "wasm-tools accept:        $wt_accept .wasm"
+    echo "wasm-tools expect-reject: $wt_reject .wasm"
+    echo "wasmtime wit-component:   $wm_count .wasm"
+    if [ -s "$skipped_list" ]; then
+        echo
+        echo "skipped wasm-tools .wast files (json-from-wast declined):"
+        cat "$skipped_list"
+    fi
+
+# End-to-end quality gate.
+ci: fmt-check check lint test

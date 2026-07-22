@@ -1,0 +1,392 @@
+//! The [`HostEngine`] trait — the whole boundary in one place.
+//!
+//! Every method mirrors a WIT primitive from
+//! `wasmcm:host/core-engine@0.1.0`. Grouping is by resource kind
+//! (modules / instances / functions / memory / tables / globals /
+//! introspection), matching the WIT file's section order.
+//!
+//! Design notes:
+//!
+//! - **Single trait, not sub-traits or per-resource impl blocks.**
+//!   Adapters implement the whole surface (~38 methods) as one unit,
+//!   which matches the WIT semantics — a single "core engine" resource
+//!   supplies every operation. Sub-traits would fragment the impl and
+//!   force downstream `Box<dyn Trait>` types to combine bounds.
+//! - **Handles are `Copy` and passed by value.** They are 8 bytes and
+//!   have no aliasing rules; passing them by reference would just add
+//!   indirection. The WIT `borrow<t>` semantics — the callee does not
+//!   own the handle — are preserved implicitly because handles cannot
+//!   be `Drop`ped in Rust; only the adapter's underlying table entry
+//!   has a lifetime.
+//! - **No wit-bindgen dependency.** The surface is small enough that
+//!   hand-written bindings beat generated ones on ergonomics and let
+//!   us keep the crate `no_std` + `thiserror`-only.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::capabilities::EngineCapabilities;
+use crate::error::Error;
+use crate::extern_import::ExternImport;
+use crate::handle::{
+    FuncHandle, GlobalHandle, InstanceHandle, MemoryHandle, ModuleHandle, TableHandle,
+};
+use crate::value::{ExternalType, FuncType, GlobalType, ImportKey, MemoryType, TableType, Value};
+
+/// The complete host-facing core-Wasm engine interface.
+///
+/// Adapters (e.g. `adapters/mock`, `adapters/wasmtime-core`,
+/// `adapters/endive/...`) implement this trait once. Downstream
+/// runtime code programs against `dyn HostEngine` — no adapter-
+/// specific types leak past this boundary.
+///
+/// Every operation is fallible where the WIT return type is
+/// `result<_, error>`. Operations declared infallible in the WIT
+/// (`func-type-of`, `memory-size-pages`, `module-imports`, ...) are
+/// infallible here too. When an adapter cannot produce a value the
+/// WIT declared infallible, that is a bug on the adapter's side —
+/// it should have failed earlier at compile / instantiate.
+///
+/// This trait uses `dyn`-object-friendly method shapes (`&self`,
+/// no generic type parameters, no `impl Trait`) so that
+/// `Box<dyn HostEngine>` and `&dyn HostEngine` are legal.
+pub trait HostEngine {
+    // -----------------------------------------------------------------
+    // Introspection.
+    // -----------------------------------------------------------------
+
+    /// Which core-Wasm proposals the underlying engine supports.
+    /// Called at guest startup to reject components whose required
+    /// features are absent.
+    fn engine_capabilities(&self) -> EngineCapabilities;
+
+    // -----------------------------------------------------------------
+    // Modules.
+    // -----------------------------------------------------------------
+
+    /// Compile a core-Wasm module from its binary encoding.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Malformed`], [`Error::Invalid`], or [`Error::Compile`]
+    /// per the underlying engine.
+    fn compile(&self, bytes: &[u8]) -> Result<ModuleHandle, Error>;
+
+    /// Enumerate the `(module, name, type)` imports declared by the
+    /// module.
+    fn module_imports(&self, m: ModuleHandle) -> Vec<(ImportKey, ExternalType)>;
+
+    /// Enumerate the `(name, type)` exports declared by the module.
+    fn module_exports(&self, m: ModuleHandle) -> Vec<(String, ExternalType)>;
+
+    // -----------------------------------------------------------------
+    // Resource release (WIT `resource-drop` semantics).
+    //
+    // Adapters implement these to reclaim the underlying table slot
+    // and invalidate the handle. Default implementations are the
+    // conservative "handle unknown" answer so an adapter that has
+    // not yet wired up drops still compiles — that's a bug the
+    // adapter must fix before shipping (see M2 wasmtime-core review
+    // finding #2 in docs/milestones/m2-artifacts/wasmtime-review.md).
+    // -----------------------------------------------------------------
+
+    /// Release a module handle. Idempotent on success; subsequent uses
+    /// of the same handle fail generation-check.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidHandle`] on a stale or unknown handle.
+    fn release_module(&self, _m: ModuleHandle) -> Result<(), Error> {
+        Err(Error::InvalidHandle)
+    }
+
+    /// Release an instance handle.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidHandle`] on a stale or unknown handle.
+    fn release_instance(&self, _i: InstanceHandle) -> Result<(), Error> {
+        Err(Error::InvalidHandle)
+    }
+
+    /// Release a function handle.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidHandle`] on a stale or unknown handle.
+    fn release_func(&self, _f: FuncHandle) -> Result<(), Error> {
+        Err(Error::InvalidHandle)
+    }
+
+    /// Release a memory handle.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidHandle`] on a stale or unknown handle.
+    fn release_memory(&self, _m: MemoryHandle) -> Result<(), Error> {
+        Err(Error::InvalidHandle)
+    }
+
+    /// Release a table handle.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidHandle`] on a stale or unknown handle.
+    fn release_table(&self, _t: TableHandle) -> Result<(), Error> {
+        Err(Error::InvalidHandle)
+    }
+
+    /// Release a global handle.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidHandle`] on a stale or unknown handle.
+    fn release_global(&self, _g: GlobalHandle) -> Result<(), Error> {
+        Err(Error::InvalidHandle)
+    }
+
+    // -----------------------------------------------------------------
+    // Instances.
+    // -----------------------------------------------------------------
+
+    /// Instantiate a module with the given imports. Runs the start
+    /// function if present.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unlinkable`] if imports do not match; [`Error::Uninstantiable`]
+    /// if start traps or segment init fails; [`Error::Trap`] if a
+    /// start function traps.
+    fn instantiate(
+        &self,
+        m: ModuleHandle,
+        imports: &[ExternImport],
+    ) -> Result<InstanceHandle, Error>;
+
+    /// Look up an exported function by name. `Ok(None)` means the
+    /// export exists but is not a function; adapters that want to be
+    /// stricter may prefer to return an error.
+    ///
+    /// # Errors
+    ///
+    /// Adapter-defined; typically only for stale handles.
+    fn instance_export_func(
+        &self,
+        i: InstanceHandle,
+        name: &str,
+    ) -> Result<Option<FuncHandle>, Error>;
+
+    /// Look up an exported memory by name.
+    ///
+    /// # Errors
+    ///
+    /// Adapter-defined; typically only for stale handles.
+    fn instance_export_memory(
+        &self,
+        i: InstanceHandle,
+        name: &str,
+    ) -> Result<Option<MemoryHandle>, Error>;
+
+    /// Look up an exported table by name.
+    ///
+    /// # Errors
+    ///
+    /// Adapter-defined; typically only for stale handles.
+    fn instance_export_table(
+        &self,
+        i: InstanceHandle,
+        name: &str,
+    ) -> Result<Option<TableHandle>, Error>;
+
+    /// Look up an exported global by name.
+    ///
+    /// # Errors
+    ///
+    /// Adapter-defined; typically only for stale handles.
+    fn instance_export_global(
+        &self,
+        i: InstanceHandle,
+        name: &str,
+    ) -> Result<Option<GlobalHandle>, Error>;
+
+    // -----------------------------------------------------------------
+    // Functions.
+    // -----------------------------------------------------------------
+
+    /// The signature of an exported function.
+    fn func_type_of(&self, f: FuncHandle) -> FuncType;
+
+    /// Reference / semantic call path. Every value crosses the host
+    /// boundary individually. Hot paths are expected to be replaced
+    /// by guest-generated adapters (Milestone 10) that call this only
+    /// for uncommon shapes.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Trap`] if the callee traps; [`Error::InvalidHandle`]
+    /// if `f` is stale.
+    fn call(&self, f: FuncHandle, args: &[Value]) -> Result<Vec<Value>, Error>;
+
+    // -----------------------------------------------------------------
+    // Memory.
+    // -----------------------------------------------------------------
+
+    /// The memory's declared type.
+    fn memory_type_of(&self, m: MemoryHandle) -> MemoryType;
+    /// Current size in Wasm pages (64 KiB each).
+    fn memory_size_pages(&self, m: MemoryHandle) -> u64;
+    /// Grow the memory by `delta_pages` pages; returns previous size
+    /// on success.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the engine refuses (e.g. maximum exceeded).
+    fn memory_grow(&self, m: MemoryHandle, delta_pages: u64) -> Result<u64, Error>;
+
+    /// Bulk-copy `length` bytes out of the memory starting at
+    /// `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] on out-of-bounds ranges.
+    fn memory_read(&self, m: MemoryHandle, offset: u64, length: u64) -> Result<Vec<u8>, Error>;
+
+    /// Bulk-copy `bytes.len()` bytes into memory at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] on out-of-bounds ranges.
+    fn memory_write(&self, m: MemoryHandle, offset: u64, bytes: &[u8]) -> Result<(), Error>;
+
+    /// Read a `u8` at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] on out-of-bounds.
+    fn memory_read_u8(&self, m: MemoryHandle, offset: u64) -> Result<u8, Error>;
+    /// Read a little-endian `u16` at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] on out-of-bounds.
+    fn memory_read_u16(&self, m: MemoryHandle, offset: u64) -> Result<u16, Error>;
+    /// Read a little-endian `u32` at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] on out-of-bounds.
+    fn memory_read_u32(&self, m: MemoryHandle, offset: u64) -> Result<u32, Error>;
+    /// Read a little-endian `u64` at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] on out-of-bounds.
+    fn memory_read_u64(&self, m: MemoryHandle, offset: u64) -> Result<u64, Error>;
+    /// Read a little-endian IEEE-754 binary32 at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] on out-of-bounds.
+    fn memory_read_f32(&self, m: MemoryHandle, offset: u64) -> Result<f32, Error>;
+    /// Read a little-endian IEEE-754 binary64 at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] on out-of-bounds.
+    fn memory_read_f64(&self, m: MemoryHandle, offset: u64) -> Result<f64, Error>;
+
+    /// Write a `u8` at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] on out-of-bounds.
+    fn memory_write_u8(&self, m: MemoryHandle, offset: u64, v: u8) -> Result<(), Error>;
+    /// Write a little-endian `u16` at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] on out-of-bounds.
+    fn memory_write_u16(&self, m: MemoryHandle, offset: u64, v: u16) -> Result<(), Error>;
+    /// Write a little-endian `u32` at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] on out-of-bounds.
+    fn memory_write_u32(&self, m: MemoryHandle, offset: u64, v: u32) -> Result<(), Error>;
+    /// Write a little-endian `u64` at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] on out-of-bounds.
+    fn memory_write_u64(&self, m: MemoryHandle, offset: u64, v: u64) -> Result<(), Error>;
+    /// Write a little-endian IEEE-754 binary32 at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] on out-of-bounds.
+    fn memory_write_f32(&self, m: MemoryHandle, offset: u64, v: f32) -> Result<(), Error>;
+    /// Write a little-endian IEEE-754 binary64 at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] on out-of-bounds.
+    fn memory_write_f64(&self, m: MemoryHandle, offset: u64, v: f64) -> Result<(), Error>;
+
+    // -----------------------------------------------------------------
+    // Tables.
+    // -----------------------------------------------------------------
+
+    /// The table's declared type.
+    fn table_type_of(&self, t: TableHandle) -> TableType;
+    /// Current number of elements.
+    fn table_size(&self, t: TableHandle) -> u32;
+    /// Grow the table by `delta` slots, initialised to `init`.
+    /// Returns the previous size on success.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the engine refuses (e.g. maximum exceeded).
+    fn table_grow(&self, t: TableHandle, delta: u32, init: Value) -> Result<u32, Error>;
+    /// Read the element at `index`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Trap`] with [`crate::error::TrapCode::TableOutOfBounds`]
+    /// or [`Error::Io`] on out-of-bounds, per adapter policy.
+    fn table_get(&self, t: TableHandle, index: u32) -> Result<Value, Error>;
+    /// Write `v` to the element at `index`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Trap`] with [`crate::error::TrapCode::TableOutOfBounds`]
+    /// or [`Error::Io`] on out-of-bounds, per adapter policy.
+    fn table_set(&self, t: TableHandle, index: u32, v: Value) -> Result<(), Error>;
+
+    // -----------------------------------------------------------------
+    // Globals.
+    // -----------------------------------------------------------------
+
+    /// The global's declared type.
+    fn global_type_of(&self, g: GlobalHandle) -> GlobalType;
+    /// Read the global's current value.
+    fn global_get(&self, g: GlobalHandle) -> Value;
+    /// Write `v` to the global. Adapters enforce the mutable-flag
+    /// themselves — writing to an immutable global surfaces as an
+    /// error, not a silent no-op.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] on attempted write to an immutable global.
+    fn global_set(&self, g: GlobalHandle, v: Value) -> Result<(), Error>;
+}
+
+// NOTE (deferred): the WIT interface also declares a `guest-dispatch`
+// resource with a constructor `(dispatcher-instance, export-name)` for
+// wiring up the host → guest callback path. We deliberately do not
+// place that on `HostEngine`: it is an adapter-session state object,
+// not a per-call operation. Adapter crates carry their own
+// `install_guest_dispatch` on top of their concrete engine type; the
+// wasmcm-runtime will pull it in via a small companion trait once
+// there is a real callsite (Milestone 3 / dispatcher wiring). Keeping
+// it off the trait now avoids baking a shape we may want to change
+// once the runtime side exists.

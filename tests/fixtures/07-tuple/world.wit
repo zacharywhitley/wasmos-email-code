@@ -1,0 +1,9 @@
+// 07-tuple — swap the two elements of a (u32, string) pair.
+// Exercises: tuple type on both param and result. Tuples despecialize
+// to records with numeric field names, so they are still structural
+// (no need to export the type at the component boundary).
+package local:demo;
+
+world w {
+  export swap: func(t: tuple<u32, string>) -> tuple<string, u32>;
+}

@@ -1,0 +1,54 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/wasmcm-loc",
+    "crates/wasmcm-types",
+    "crates/wasmcm-parser",
+    "crates/wasmcm-validator",
+    "crates/wasmcm-ir",
+    "crates/wasmcm-linker",
+    "crates/wasmcm-canonical",
+    "crates/wasmcm-adapter-gen",
+    "crates/wasmcm-resources",
+    "crates/wasmcm-runtime",
+    "crates/wasmcm-runtime-guest",
+    "crates/wasmcm-host-api",
+    "crates/wasmcm-cli",
+    "adapters/mock",
+    "adapters/wasmtime-core",
+    "tests/differential",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/tegmentum/wasm-cm"
+authors = ["Tegmentum"]
+
+# Shared dependencies. Pinned to the versions the M1 design was written
+# against; see docs/toolchain.md for the story on why these numbers.
+[workspace.dependencies]
+wasmparser = { version = "0.254", default-features = false, features = ["validate", "component-model", "hash-collections"] }
+thiserror = "2"
+miette = { version = "7", features = ["fancy"] }
+
+wasmcm-loc       = { path = "crates/wasmcm-loc",       version = "0.0.1" }
+wasmcm-types     = { path = "crates/wasmcm-types",     version = "0.0.1" }
+wasmcm-ir        = { path = "crates/wasmcm-ir",        version = "0.0.1" }
+wasmcm-parser    = { path = "crates/wasmcm-parser",    version = "0.0.1" }
+wasmcm-validator = { path = "crates/wasmcm-validator", version = "0.0.1" }
+wasmcm-linker    = { path = "crates/wasmcm-linker",    version = "0.0.1" }
+wasmcm-canonical = { path = "crates/wasmcm-canonical", version = "0.0.1" }
+wasmcm-resources = { path = "crates/wasmcm-resources", version = "0.0.1" }
+wasmcm-runtime   = { path = "crates/wasmcm-runtime",   version = "0.0.1" }
+wasmcm-host-api  = { path = "crates/wasmcm-host-api",  version = "0.0.1" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# "WasmCM" is a product name, not a code identifier.
+doc_markdown = "allow"

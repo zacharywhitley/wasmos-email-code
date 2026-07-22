@@ -1,0 +1,20 @@
+/target
+# Nested target/ dirs — Endive's Maven build, per-crate target/ if the
+# workspace is broken up later. Matches at any depth.
+**/target/
+**/*.rs.bk
+Cargo.lock.bak
+
+# External Component Model corpora fetched by `just fetch-corpus`.
+# Large + derived — reproducible from upstream, not committed.
+/tests/corpus/
+/target/corpus/
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db

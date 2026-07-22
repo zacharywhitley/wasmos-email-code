@@ -1,0 +1,713 @@
+//! Aggregate wire codec for [`ComponentValue`] argument / result frames.
+//!
+//! # Wire format
+//!
+//! The codec is a self-describing tagged encoding: every value is
+//! `[u32 tag | payload...]` where `tag` is one of the [`TAG_*`]
+//! constants and the payload shape depends on the arm.
+//!
+//! All integers are little-endian; unaligned reads/writes are used so
+//! no padding is inserted between fields.
+//!
+//! Frame layout (used by `wasmcm_call_export_v2` for both args and
+//! results):
+//!
+//! ```text
+//! [u32 total_bytes_including_header] [u32 count] [encoded_value * count]
+//! ```
+//!
+//! `total_bytes_including_header` is the exact size the host should
+//! pass to `wasmcm_free` after consuming the frame. `count == 0` and
+//! `total_bytes == 8` is the empty frame.
+//!
+//! Per-arm payload:
+//!
+//! | Tag        | Arm        | Payload |
+//! |------------|------------|---------|
+//! | 0  Bool    | `bool`     | `u8 (0 or 1)` |
+//! | 1  S8      | `s8`       | `i8` |
+//! | 2  U8      | `u8`       | `u8` |
+//! | 3  S16     | `s16`      | `i16 LE` |
+//! | 4  U16     | `u16`      | `u16 LE` |
+//! | 5  S32     | `s32`      | `i32 LE` |
+//! | 6  U32     | `u32`      | `u32 LE` |
+//! | 7  S64     | `s64`      | `i64 LE` |
+//! | 8  U64     | `u64`      | `u64 LE` |
+//! | 9  F32     | `f32`      | `u32 bits LE` (NaN payload preserved) |
+//! | 10 F64     | `f64`      | `u64 bits LE` |
+//! | 11 Char    | `char`     | `u32 codepoint LE` |
+//! | 12 String  | `string`   | `u32 byte_len LE, u8 * byte_len` |
+//! | 13 List    | `list<T>`  | `u32 count LE, encoded_value * count` |
+//! | 14 Record  | `record`   | `u32 field_count LE, {u32 name_len, name_bytes, encoded_value} * field_count` |
+//! | 15 Tuple   | `tuple`    | `u32 count LE, encoded_value * count` |
+//! | 16 Variant | `variant`  | `u32 case_index LE, u32 name_len, name_bytes, u8 has_payload, encoded_value?` |
+//! | 17 Option  | `option`   | `u8 has_value, encoded_value?` |
+//! | 18 Result  | `result`   | `u8 is_ok, u8 has_payload, encoded_value?` |
+//! | 19 Flags   | `flags`    | `u32 label_count LE, {u32 len, u8 * len} * label_count` |
+//! | 20 Enum    | `enum`     | `u32 case_index LE, u32 name_len, name_bytes` |
+//! | 21 Own     | `own<T>`   | `u32 handle LE` |
+//! | 22 Borrow  | `borrow<T>`| `u32 handle LE` |
+//!
+//! The encoding is intentionally verbose (labels + indices for enum /
+//! variant, name-tagged record fields): the guest cannot consult the
+//! host's parsed component type table when servicing an export call,
+//! so the wire format must carry enough information for round-trip
+//! reconstruction on its own.
+
+extern crate alloc;
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use wasmcm_canonical::{ComponentValue, ResourceHandle};
+
+/// Tag: [`ComponentValue::Bool`].
+pub const TAG_BOOL: u32 = 0;
+/// Tag: [`ComponentValue::S8`].
+pub const TAG_S8: u32 = 1;
+/// Tag: [`ComponentValue::U8`].
+pub const TAG_U8: u32 = 2;
+/// Tag: [`ComponentValue::S16`].
+pub const TAG_S16: u32 = 3;
+/// Tag: [`ComponentValue::U16`].
+pub const TAG_U16: u32 = 4;
+/// Tag: [`ComponentValue::S32`].
+pub const TAG_S32: u32 = 5;
+/// Tag: [`ComponentValue::U32`].
+pub const TAG_U32: u32 = 6;
+/// Tag: [`ComponentValue::S64`].
+pub const TAG_S64: u32 = 7;
+/// Tag: [`ComponentValue::U64`].
+pub const TAG_U64: u32 = 8;
+/// Tag: [`ComponentValue::F32`].
+pub const TAG_F32: u32 = 9;
+/// Tag: [`ComponentValue::F64`].
+pub const TAG_F64: u32 = 10;
+/// Tag: [`ComponentValue::Char`].
+pub const TAG_CHAR: u32 = 11;
+/// Tag: [`ComponentValue::Str`].
+pub const TAG_STRING: u32 = 12;
+/// Tag: [`ComponentValue::List`].
+pub const TAG_LIST: u32 = 13;
+/// Tag: [`ComponentValue::Record`].
+pub const TAG_RECORD: u32 = 14;
+/// Tag: [`ComponentValue::Tuple`].
+pub const TAG_TUPLE: u32 = 15;
+/// Tag: [`ComponentValue::Variant`].
+pub const TAG_VARIANT: u32 = 16;
+/// Tag: [`ComponentValue::Option`].
+pub const TAG_OPTION: u32 = 17;
+/// Tag: [`ComponentValue::Result`].
+pub const TAG_RESULT: u32 = 18;
+/// Tag: [`ComponentValue::Flags`].
+pub const TAG_FLAGS: u32 = 19;
+/// Tag: [`ComponentValue::Enum`].
+pub const TAG_ENUM: u32 = 20;
+/// Tag: [`ComponentValue::Own`].
+pub const TAG_OWN: u32 = 21;
+/// Tag: [`ComponentValue::Borrow`].
+pub const TAG_BORROW: u32 = 22;
+
+/// Codec error surfaced when a frame is malformed or truncated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodecError {
+    /// The buffer ended before the value did.
+    Truncated,
+    /// A `char` payload was not a Unicode scalar value.
+    InvalidChar(u32),
+    /// A `string` / `flag label` / `record field name` payload was not
+    /// valid UTF-8.
+    InvalidUtf8,
+    /// The leading `u32 tag` did not match any known [`TAG_*`] value.
+    UnknownTag(u32),
+    /// A boolean / option / result discriminant byte was outside the
+    /// `{0, 1}` range.
+    InvalidDiscriminant(u8),
+}
+
+impl core::fmt::Display for CodecError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Truncated => f.write_str("codec: buffer truncated"),
+            Self::InvalidChar(cp) => write!(f, "codec: invalid char codepoint 0x{cp:x}"),
+            Self::InvalidUtf8 => f.write_str("codec: invalid utf-8 in string payload"),
+            Self::UnknownTag(t) => write!(f, "codec: unknown value tag {t}"),
+            Self::InvalidDiscriminant(b) => write!(f, "codec: invalid discriminant byte {b}"),
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Encoder — writes into a growable byte buffer. The exports allocate a
+// dispatch-scratch region sized to the buffer's length once encoding is
+// complete.
+// -----------------------------------------------------------------------------
+
+/// Encode `values` as a top-level frame with the layout described at
+/// the top of this module: `[u32 total_bytes][u32 count][value*]`.
+///
+/// The returned vector's length equals its embedded `total_bytes`
+/// header, so the caller can hand it straight to a `dispatch_alloc`
+/// site with `alloc(vec.len(), 4)` and copy.
+#[must_use]
+pub fn encode_frame(values: &[ComponentValue]) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(16 + values.len() * 8);
+    // Reserve space for the header (patched at the end).
+    buf.extend_from_slice(&[0u8; 4]); // total bytes placeholder
+    #[allow(clippy::cast_possible_truncation)]
+    buf.extend_from_slice(&(values.len() as u32).to_le_bytes());
+    for v in values {
+        encode_value(&mut buf, v);
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let total = buf.len() as u32;
+    buf[..4].copy_from_slice(&total.to_le_bytes());
+    buf
+}
+
+/// Encode a single [`ComponentValue`] into `buf` (tag + payload).
+///
+/// The match arm per ComponentValue variant makes this function long
+/// by design; splitting into per-arm helpers would obscure the wire
+/// layout that a reader needs to see at a glance.
+#[allow(clippy::too_many_lines)]
+pub fn encode_value(buf: &mut Vec<u8>, v: &ComponentValue) {
+    match v {
+        ComponentValue::Bool(b) => {
+            put_u32(buf, TAG_BOOL);
+            buf.push(u8::from(*b));
+        }
+        #[allow(clippy::cast_sign_loss)]
+        ComponentValue::S8(x) => {
+            put_u32(buf, TAG_S8);
+            buf.push(*x as u8);
+        }
+        ComponentValue::U8(x) => {
+            put_u32(buf, TAG_U8);
+            buf.push(*x);
+        }
+        ComponentValue::S16(x) => {
+            put_u32(buf, TAG_S16);
+            buf.extend_from_slice(&x.to_le_bytes());
+        }
+        ComponentValue::U16(x) => {
+            put_u32(buf, TAG_U16);
+            buf.extend_from_slice(&x.to_le_bytes());
+        }
+        ComponentValue::S32(x) => {
+            put_u32(buf, TAG_S32);
+            buf.extend_from_slice(&x.to_le_bytes());
+        }
+        ComponentValue::U32(x) => {
+            put_u32(buf, TAG_U32);
+            buf.extend_from_slice(&x.to_le_bytes());
+        }
+        ComponentValue::S64(x) => {
+            put_u32(buf, TAG_S64);
+            buf.extend_from_slice(&x.to_le_bytes());
+        }
+        ComponentValue::U64(x) => {
+            put_u32(buf, TAG_U64);
+            buf.extend_from_slice(&x.to_le_bytes());
+        }
+        ComponentValue::F32(x) => {
+            put_u32(buf, TAG_F32);
+            buf.extend_from_slice(&x.to_bits().to_le_bytes());
+        }
+        ComponentValue::F64(x) => {
+            put_u32(buf, TAG_F64);
+            buf.extend_from_slice(&x.to_bits().to_le_bytes());
+        }
+        ComponentValue::Char(c) => {
+            put_u32(buf, TAG_CHAR);
+            put_u32(buf, u32::from(*c));
+        }
+        ComponentValue::Str(s) => {
+            put_u32(buf, TAG_STRING);
+            put_bytes(buf, s.as_bytes());
+        }
+        ComponentValue::List(items) => {
+            put_u32(buf, TAG_LIST);
+            put_len(buf, items.len());
+            for item in items {
+                encode_value(buf, item);
+            }
+        }
+        ComponentValue::Record(fields) => {
+            put_u32(buf, TAG_RECORD);
+            put_len(buf, fields.len());
+            for (name, value) in fields {
+                put_bytes(buf, name.as_bytes());
+                encode_value(buf, value);
+            }
+        }
+        ComponentValue::Tuple(items) => {
+            put_u32(buf, TAG_TUPLE);
+            put_len(buf, items.len());
+            for item in items {
+                encode_value(buf, item);
+            }
+        }
+        ComponentValue::Variant {
+            case,
+            case_index,
+            payload,
+        } => {
+            put_u32(buf, TAG_VARIANT);
+            put_u32(buf, *case_index);
+            put_bytes(buf, case.as_bytes());
+            match payload {
+                Some(inner) => {
+                    buf.push(1);
+                    encode_value(buf, inner);
+                }
+                None => buf.push(0),
+            }
+        }
+        ComponentValue::Option(inner) => {
+            put_u32(buf, TAG_OPTION);
+            match inner {
+                Some(v) => {
+                    buf.push(1);
+                    encode_value(buf, v);
+                }
+                None => buf.push(0),
+            }
+        }
+        ComponentValue::Result(r) => {
+            put_u32(buf, TAG_RESULT);
+            match r {
+                Ok(payload) => {
+                    buf.push(1); // is_ok
+                    match payload {
+                        Some(v) => {
+                            buf.push(1);
+                            encode_value(buf, v);
+                        }
+                        None => buf.push(0),
+                    }
+                }
+                Err(payload) => {
+                    buf.push(0); // is_err
+                    match payload {
+                        Some(v) => {
+                            buf.push(1);
+                            encode_value(buf, v);
+                        }
+                        None => buf.push(0),
+                    }
+                }
+            }
+        }
+        ComponentValue::Flags(labels) => {
+            put_u32(buf, TAG_FLAGS);
+            put_len(buf, labels.len());
+            for label in labels {
+                put_bytes(buf, label.as_bytes());
+            }
+        }
+        ComponentValue::Enum { case, case_index } => {
+            put_u32(buf, TAG_ENUM);
+            put_u32(buf, *case_index);
+            put_bytes(buf, case.as_bytes());
+        }
+        ComponentValue::Own(h) => {
+            put_u32(buf, TAG_OWN);
+            put_u32(buf, h.0);
+        }
+        ComponentValue::Borrow(h) => {
+            put_u32(buf, TAG_BORROW);
+            put_u32(buf, h.0);
+        }
+        // Non-exhaustive guard: any arm added upstream lands here so
+        // the codec fails closed rather than silently miscoding.
+        _ => {
+            put_u32(buf, u32::MAX);
+        }
+    }
+}
+
+fn put_u32(buf: &mut Vec<u8>, v: u32) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn put_len(buf: &mut Vec<u8>, n: usize) {
+    buf.extend_from_slice(&(n as u32).to_le_bytes());
+}
+
+fn put_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
+    put_len(buf, bytes.len());
+    buf.extend_from_slice(bytes);
+}
+
+// -----------------------------------------------------------------------------
+// Decoder — pull-parses out of a byte slice with an in/out cursor.
+// -----------------------------------------------------------------------------
+
+/// Decode a top-level frame. Mirror of [`encode_frame`].
+///
+/// Accepts an empty input (`bytes.is_empty() == true`) as the empty
+/// frame — the exports use this to allow callers to pass `arg_frame_len
+/// = 0` when the export takes no arguments without needing to write a
+/// header at all.
+pub fn decode_frame(bytes: &[u8]) -> Result<Vec<ComponentValue>, CodecError> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut cur = 0usize;
+    let _total = get_u32(bytes, &mut cur)?;
+    let count = get_u32(bytes, &mut cur)? as usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        out.push(decode_value(bytes, &mut cur)?);
+    }
+    Ok(out)
+}
+
+/// Decode a single value at the current cursor position.
+///
+/// Same rationale as [`encode_value`] for the length: the per-tag arms
+/// are the wire schema and should stay adjacent.
+#[allow(clippy::too_many_lines)]
+pub fn decode_value(bytes: &[u8], cur: &mut usize) -> Result<ComponentValue, CodecError> {
+    let tag = get_u32(bytes, cur)?;
+    Ok(match tag {
+        TAG_BOOL => ComponentValue::Bool(match get_u8(bytes, cur)? {
+            0 => false,
+            1 => true,
+            b => return Err(CodecError::InvalidDiscriminant(b)),
+        }),
+        #[allow(clippy::cast_possible_wrap)]
+        TAG_S8 => ComponentValue::S8(get_u8(bytes, cur)? as i8),
+        TAG_U8 => ComponentValue::U8(get_u8(bytes, cur)?),
+        TAG_S16 => ComponentValue::S16(i16::from_le_bytes(get_arr::<2>(bytes, cur)?)),
+        TAG_U16 => ComponentValue::U16(u16::from_le_bytes(get_arr::<2>(bytes, cur)?)),
+        TAG_S32 => ComponentValue::S32(i32::from_le_bytes(get_arr::<4>(bytes, cur)?)),
+        TAG_U32 => ComponentValue::U32(u32::from_le_bytes(get_arr::<4>(bytes, cur)?)),
+        TAG_S64 => ComponentValue::S64(i64::from_le_bytes(get_arr::<8>(bytes, cur)?)),
+        TAG_U64 => ComponentValue::U64(u64::from_le_bytes(get_arr::<8>(bytes, cur)?)),
+        TAG_F32 => ComponentValue::F32(f32::from_bits(u32::from_le_bytes(get_arr::<4>(bytes, cur)?))),
+        TAG_F64 => ComponentValue::F64(f64::from_bits(u64::from_le_bytes(get_arr::<8>(bytes, cur)?))),
+        TAG_CHAR => {
+            let cp = get_u32(bytes, cur)?;
+            let c = char::from_u32(cp).ok_or(CodecError::InvalidChar(cp))?;
+            ComponentValue::Char(c)
+        }
+        TAG_STRING => ComponentValue::Str(get_string(bytes, cur)?),
+        TAG_LIST => {
+            let count = get_u32(bytes, cur)? as usize;
+            let mut items = Vec::with_capacity(count);
+            for _ in 0..count {
+                items.push(decode_value(bytes, cur)?);
+            }
+            ComponentValue::List(items)
+        }
+        TAG_RECORD => {
+            let count = get_u32(bytes, cur)? as usize;
+            let mut fields = Vec::with_capacity(count);
+            for _ in 0..count {
+                let name = get_string(bytes, cur)?;
+                let value = decode_value(bytes, cur)?;
+                fields.push((name, value));
+            }
+            ComponentValue::Record(fields)
+        }
+        TAG_TUPLE => {
+            let count = get_u32(bytes, cur)? as usize;
+            let mut items = Vec::with_capacity(count);
+            for _ in 0..count {
+                items.push(decode_value(bytes, cur)?);
+            }
+            ComponentValue::Tuple(items)
+        }
+        TAG_VARIANT => {
+            let case_index = get_u32(bytes, cur)?;
+            let case = get_string(bytes, cur)?;
+            let has_payload = get_u8(bytes, cur)?;
+            let payload = match has_payload {
+                0 => None,
+                1 => Some(Box::new(decode_value(bytes, cur)?)),
+                b => return Err(CodecError::InvalidDiscriminant(b)),
+            };
+            ComponentValue::Variant {
+                case,
+                case_index,
+                payload,
+            }
+        }
+        TAG_OPTION => match get_u8(bytes, cur)? {
+            0 => ComponentValue::Option(None),
+            1 => ComponentValue::Option(Some(Box::new(decode_value(bytes, cur)?))),
+            b => return Err(CodecError::InvalidDiscriminant(b)),
+        },
+        TAG_RESULT => {
+            let is_ok = get_u8(bytes, cur)?;
+            let has_payload = get_u8(bytes, cur)?;
+            let payload = match has_payload {
+                0 => None,
+                1 => Some(Box::new(decode_value(bytes, cur)?)),
+                b => return Err(CodecError::InvalidDiscriminant(b)),
+            };
+            match is_ok {
+                1 => ComponentValue::Result(Ok(payload)),
+                0 => ComponentValue::Result(Err(payload)),
+                b => return Err(CodecError::InvalidDiscriminant(b)),
+            }
+        }
+        TAG_FLAGS => {
+            let count = get_u32(bytes, cur)? as usize;
+            let mut labels = Vec::with_capacity(count);
+            for _ in 0..count {
+                labels.push(get_string(bytes, cur)?);
+            }
+            ComponentValue::Flags(labels)
+        }
+        TAG_ENUM => {
+            let case_index = get_u32(bytes, cur)?;
+            let case = get_string(bytes, cur)?;
+            ComponentValue::Enum { case, case_index }
+        }
+        TAG_OWN => ComponentValue::Own(ResourceHandle(get_u32(bytes, cur)?)),
+        TAG_BORROW => ComponentValue::Borrow(ResourceHandle(get_u32(bytes, cur)?)),
+        other => return Err(CodecError::UnknownTag(other)),
+    })
+}
+
+fn get_u8(bytes: &[u8], cur: &mut usize) -> Result<u8, CodecError> {
+    if *cur >= bytes.len() {
+        return Err(CodecError::Truncated);
+    }
+    let v = bytes[*cur];
+    *cur += 1;
+    Ok(v)
+}
+
+fn get_u32(bytes: &[u8], cur: &mut usize) -> Result<u32, CodecError> {
+    Ok(u32::from_le_bytes(get_arr::<4>(bytes, cur)?))
+}
+
+fn get_arr<const N: usize>(bytes: &[u8], cur: &mut usize) -> Result<[u8; N], CodecError> {
+    if *cur + N > bytes.len() {
+        return Err(CodecError::Truncated);
+    }
+    let mut out = [0u8; N];
+    out.copy_from_slice(&bytes[*cur..*cur + N]);
+    *cur += N;
+    Ok(out)
+}
+
+fn get_string(bytes: &[u8], cur: &mut usize) -> Result<String, CodecError> {
+    let len = get_u32(bytes, cur)? as usize;
+    if *cur + len > bytes.len() {
+        return Err(CodecError::Truncated);
+    }
+    let s = core::str::from_utf8(&bytes[*cur..*cur + len])
+        .map_err(|_| CodecError::InvalidUtf8)?
+        .into();
+    *cur += len;
+    Ok(s)
+}
+
+// -----------------------------------------------------------------------------
+// Tests. Kept next to the codec so a codec churn stays self-contained.
+// -----------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::string::ToString;
+    use alloc::vec;
+
+    fn roundtrip(v: &ComponentValue) {
+        let mut buf = Vec::new();
+        encode_value(&mut buf, v);
+        let mut cur = 0;
+        let back = decode_value(&buf, &mut cur).expect("decode");
+        assert_eq!(cur, buf.len(), "consumed all bytes for {v:?}");
+        assert_eq!(&back, v, "roundtrip {v:?}");
+    }
+
+    #[test]
+    fn scalar_roundtrips() {
+        roundtrip(&ComponentValue::Bool(false));
+        roundtrip(&ComponentValue::Bool(true));
+        roundtrip(&ComponentValue::S8(-1));
+        roundtrip(&ComponentValue::S8(i8::MIN));
+        roundtrip(&ComponentValue::U8(0));
+        roundtrip(&ComponentValue::U8(u8::MAX));
+        roundtrip(&ComponentValue::S16(i16::MIN));
+        roundtrip(&ComponentValue::U16(u16::MAX));
+        roundtrip(&ComponentValue::S32(-42));
+        roundtrip(&ComponentValue::U32(0xdead_beef));
+        roundtrip(&ComponentValue::S64(i64::MIN));
+        roundtrip(&ComponentValue::U64(u64::MAX));
+        // NaN bit-pattern preservation.
+        roundtrip(&ComponentValue::F32(f32::from_bits(0x7fc0_0001)));
+        roundtrip(&ComponentValue::F64(f64::from_bits(0x7ff8_0000_0000_0001)));
+        roundtrip(&ComponentValue::Char('a'));
+        roundtrip(&ComponentValue::Char('\u{1F600}'));
+    }
+
+    #[test]
+    fn string_roundtrip() {
+        roundtrip(&ComponentValue::Str(String::new()));
+        roundtrip(&ComponentValue::Str("hello, world".to_string()));
+        roundtrip(&ComponentValue::Str("naïveté \u{1F600}".to_string()));
+    }
+
+    #[test]
+    fn list_roundtrip() {
+        roundtrip(&ComponentValue::List(vec![]));
+        roundtrip(&ComponentValue::List(vec![
+            ComponentValue::U32(1),
+            ComponentValue::U32(2),
+            ComponentValue::U32(3),
+        ]));
+        // Nested list.
+        roundtrip(&ComponentValue::List(vec![
+            ComponentValue::List(vec![ComponentValue::U8(1), ComponentValue::U8(2)]),
+            ComponentValue::List(vec![ComponentValue::U8(3)]),
+        ]));
+    }
+
+    #[test]
+    fn record_roundtrip() {
+        roundtrip(&ComponentValue::Record(vec![
+            ("x".to_string(), ComponentValue::S32(-1)),
+            ("y".to_string(), ComponentValue::Str("hi".to_string())),
+        ]));
+    }
+
+    #[test]
+    fn tuple_roundtrip() {
+        roundtrip(&ComponentValue::Tuple(vec![
+            ComponentValue::Bool(true),
+            ComponentValue::U16(7),
+            ComponentValue::Str("t".to_string()),
+        ]));
+    }
+
+    #[test]
+    fn variant_roundtrip() {
+        roundtrip(&ComponentValue::Variant {
+            case: "some".to_string(),
+            case_index: 1,
+            payload: Some(Box::new(ComponentValue::U32(42))),
+        });
+        roundtrip(&ComponentValue::Variant {
+            case: "none".to_string(),
+            case_index: 0,
+            payload: None,
+        });
+    }
+
+    #[test]
+    fn option_roundtrip() {
+        roundtrip(&ComponentValue::Option(None));
+        roundtrip(&ComponentValue::Option(Some(Box::new(ComponentValue::Str(
+            "x".to_string(),
+        )))));
+    }
+
+    #[test]
+    fn result_roundtrip() {
+        roundtrip(&ComponentValue::Result(Ok(None)));
+        roundtrip(&ComponentValue::Result(Ok(Some(Box::new(
+            ComponentValue::U32(1),
+        )))));
+        roundtrip(&ComponentValue::Result(Err(None)));
+        roundtrip(&ComponentValue::Result(Err(Some(Box::new(
+            ComponentValue::Str("bad".to_string()),
+        )))));
+    }
+
+    #[test]
+    fn flags_roundtrip() {
+        roundtrip(&ComponentValue::Flags(vec![]));
+        roundtrip(&ComponentValue::Flags(vec![
+            "read".to_string(),
+            "write".to_string(),
+        ]));
+    }
+
+    #[test]
+    fn enum_roundtrip() {
+        roundtrip(&ComponentValue::Enum {
+            case: "green".to_string(),
+            case_index: 1,
+        });
+    }
+
+    #[test]
+    fn own_borrow_roundtrip() {
+        roundtrip(&ComponentValue::Own(ResourceHandle(7)));
+        roundtrip(&ComponentValue::Borrow(ResourceHandle(u32::MAX)));
+    }
+
+    #[test]
+    fn frame_roundtrip_empty() {
+        let vals: Vec<ComponentValue> = Vec::new();
+        let bytes = encode_frame(&vals);
+        assert_eq!(bytes.len(), 8, "empty frame header only");
+        // Total-bytes header equals actual buffer length.
+        let total = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        assert_eq!(total as usize, bytes.len());
+        let back = decode_frame(&bytes).expect("decode");
+        assert_eq!(back, vals);
+    }
+
+    #[test]
+    fn frame_roundtrip_mixed() {
+        let vals = vec![
+            ComponentValue::U32(1),
+            ComponentValue::Str("hi".to_string()),
+            ComponentValue::List(vec![ComponentValue::Bool(true)]),
+        ];
+        let bytes = encode_frame(&vals);
+        let total = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        assert_eq!(total as usize, bytes.len());
+        assert_eq!(decode_frame(&bytes).expect("decode"), vals);
+    }
+
+    #[test]
+    fn decode_frame_empty_input() {
+        // Zero-length input is treated as an empty frame — the exports
+        // accept `arg_frame_len == 0` for zero-arg calls.
+        assert!(decode_frame(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn decode_rejects_truncated() {
+        // A tag byte with no payload.
+        let mut buf = Vec::new();
+        put_u32(&mut buf, TAG_U32);
+        // Missing 4-byte payload.
+        assert_eq!(
+            decode_value(&buf, &mut 0).unwrap_err(),
+            CodecError::Truncated
+        );
+    }
+
+    #[test]
+    fn decode_rejects_unknown_tag() {
+        let mut buf = Vec::new();
+        put_u32(&mut buf, 0xFFFF_FFFE);
+        assert!(matches!(
+            decode_value(&buf, &mut 0).unwrap_err(),
+            CodecError::UnknownTag(_)
+        ));
+    }
+
+    #[test]
+    fn decode_rejects_bad_char() {
+        let mut buf = Vec::new();
+        put_u32(&mut buf, TAG_CHAR);
+        put_u32(&mut buf, 0x11_0000); // out of Unicode range
+        assert!(matches!(
+            decode_value(&buf, &mut 0).unwrap_err(),
+            CodecError::InvalidChar(_)
+        ));
+    }
+}

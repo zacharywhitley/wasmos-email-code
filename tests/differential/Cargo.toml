@@ -1,0 +1,37 @@
+[package]
+name = "wasmcm-differential"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Differential-testing harness. Compares wasmcm parse/validate against wasmparser (as a stand-in oracle) and, in later milestones, against Wasmtime Component execution."
+
+# Wasmtime here is a SECOND, independently-featured use of the 47.0.2 pin the
+# workspace already builds against for `adapters/wasmtime-core`. That adapter
+# deliberately excludes `component-model` per ADR-002; this crate turns it back
+# ON because the differential oracle for M3+ execution parity MUST talk to
+# wasmtime's native Component API. The two feature-sets compile independently
+# and never share a linker instance — the boundary is preserved by staying in
+# this test-only crate.
+[dependencies]
+wasmparser = { workspace = true }
+wasmcm-parser = { workspace = true }
+wasmcm-validator = { workspace = true }
+# M3 execution-parity harness depends on the portable runtime + canonical
+# ABI value type + the wasmtime-core adapter that drives them. Kept in
+# `[dependencies]` (not `[dev-dependencies]`) so `pub fn execute_parity`
+# is available to anything that consumes this crate as a library.
+wasmcm-runtime = { workspace = true }
+wasmcm-canonical = { workspace = true }
+wasmcm-adapter-wasmtime-core = { path = "../../adapters/wasmtime-core", version = "0.0.1" }
+wasmtime = { version = "47.0.2", default-features = false, features = ["cranelift", "runtime", "std", "component-model", "gc", "gc-drc"] }
+# WAST-directive parser used by the M12 sweep tests. `wast` is the same
+# crate wasmtime/wasm-tools use to parse their own .wast fixtures; we
+# pin `254` to line up with the workspace `wasmparser = "0.254"`.
+# Component-model directives require the default feature set.
+wast = "254"
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

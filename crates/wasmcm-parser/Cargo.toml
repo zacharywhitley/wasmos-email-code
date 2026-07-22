@@ -1,0 +1,19 @@
+[package]
+name = "wasmcm-parser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Component binary decoder. Uses wasmparser as a parse-event source and translates into wasmcm-ir."
+
+[dependencies]
+# Enable the `features` sub-feature so we can drive
+# `wasmparser::WasmFeatures` at runtime (per M1 design snippet).
+wasmparser = { workspace = true, features = ["features"] }
+thiserror = { workspace = true }
+wasmcm-loc = { workspace = true }
+wasmcm-ir = { workspace = true }
+
+[lints]
+workspace = true
