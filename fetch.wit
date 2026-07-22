@@ -1,0 +1,73 @@
+package browser:fetch@0.1.0;
+
+/// HTTP client via the Fetch API. Deliberately narrow: enough to
+/// call REST endpoints and stream response bodies, not enough to
+/// reach into every corner of `Request`/`Response`.
+///
+/// Servers (route handlers) belong in `wasi:http/incoming-handler`,
+/// not here — this interface is strictly client-side.
+///
+/// Streaming: request bodies are eager (`list<u8>` at send time),
+/// response bodies are lazy (`body-stream` resource read in chunks).
+/// Asymmetric on purpose — browsers stream downloads well but
+/// streaming uploads still requires HTTP/2 + a `duplex: 'half'` opt-in.
+interface fetch {
+    enum method {
+        get,
+        head,
+        post,
+        put,
+        %delete,
+        patch,
+        options,
+    }
+
+    /// One key/value header pair. Repeated headers are represented
+    /// as multiple entries with the same key, matching the Fetch API's
+    /// `Headers` iteration order.
+    record header {
+        name: string,
+        value: string,
+    }
+
+    record request {
+        method: method,
+        url: string,
+        headers: list<header>,
+        body: option<list<u8>>,
+    }
+
+    record response-head {
+        status: u16,
+        headers: list<header>,
+    }
+
+    /// Lazy response body. Read chunks until `read` returns
+    /// `none`, at which point the resource is complete and can be
+    /// dropped.
+    resource body-stream {
+        read: func(max-bytes: u32) -> option<list<u8>>;
+    }
+
+    variant fetch-error {
+        /// Network-level failure (DNS, TCP, TLS, CORS, aborted).
+        /// String is host-formatted and NOT part of the stable ABI.
+        network(string),
+        /// Response headers exceeded browser cap. String is the same
+        /// caveat as `network`.
+        headers-too-large(string),
+        /// Malformed URL.
+        invalid-url,
+    }
+
+    variant fetch-result {
+        ok(tuple<response-head, body-stream>),
+        err(fetch-error),
+    }
+
+    send: func(req: request) -> fetch-result;
+}
+
+world fetch-host {
+    export fetch;
+}

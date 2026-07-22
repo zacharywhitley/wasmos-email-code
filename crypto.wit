@@ -1,0 +1,28 @@
+package browser:crypto@0.1.0;
+
+/// Random-bytes source. Backed by `crypto.getRandomValues` in every
+/// modern browser and by `crypto.randomUUID` / `crypto.randomBytes`
+/// equivalents in workers/deno/node when they run in browser-emulation
+/// mode.
+///
+/// This interface intentionally does NOT expose SubtleCrypto — hashing,
+/// signing, key derivation, and key wrapping are separate concerns and
+/// will live in `browser:subtle-crypto` once their WIT shape settles.
+interface random {
+    /// Fill a fresh byte buffer of the requested length with
+    /// cryptographically-strong random bytes. The host MUST NOT return
+    /// bytes shorter than `len`; if it cannot satisfy the request the
+    /// component traps at the canonical-ABI layer.
+    ///
+    /// Length ceiling is 65_536, matching the browser
+    /// QuotaExceededError threshold. Callers requesting more should loop.
+    get-random-bytes: func(len: u32) -> list<u8>;
+
+    /// Random u64 — convenience for callers that would otherwise
+    /// allocate an 8-byte list. Same entropy source as get-random-bytes.
+    get-random-u64: func() -> u64;
+}
+
+world crypto-host {
+    export random;
+}

@@ -1,0 +1,39 @@
+package browser:time@0.1.0;
+
+/// Monotonic clock. Backed by `performance.now()`. The origin is
+/// unspecified and may drift between page reloads — callers use this
+/// only for measuring durations, never for wall-clock reasoning.
+///
+/// Nanoseconds even though `performance.now()` returns milliseconds:
+/// the ABI is expressed in ns to match `wasi:clocks/monotonic-clock`
+/// and to leave headroom if the host later plumbs
+/// `performance.timeOrigin` + high-resolution timers.
+interface monotonic {
+    /// Nanoseconds since some unspecified epoch. Guaranteed to be
+    /// non-decreasing within a single component instance's lifetime.
+    now: func() -> u64;
+
+    /// Nominal resolution in ns. Browsers clamp `performance.now`
+    /// to ≥100µs (100_000ns) under Spectre mitigations; this reports
+    /// the *actual* effective resolution, not the theoretical one.
+    resolution: func() -> u64;
+}
+
+/// Wall-clock time. Backed by `Date.now()`. Subject to NTP jumps,
+/// leap seconds, and user clock changes — use `monotonic` for
+/// intervals, this for user-facing timestamps.
+interface wall {
+    /// Datetime in seconds + nanoseconds since Unix epoch.
+    record datetime {
+        seconds: u64,
+        nanoseconds: u32,
+    }
+
+    now: func() -> datetime;
+    resolution: func() -> datetime;
+}
+
+world time-host {
+    export monotonic;
+    export wall;
+}
