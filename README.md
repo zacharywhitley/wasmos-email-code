@@ -134,6 +134,22 @@ filesystem) implementation. See
 [`docs/architecture.md`](docs/architecture.md) for what belongs
 where and why.
 
+## The tegmentum wasm ecosystem
+
+Nine repos, one concern each:
+
+| Repo | Concern |
+|------|---------|
+| [`tegmentum/wasmos`](https://github.com/tegmentum/wasmos) | Portable `wasmos:runtime` WIT contract + native adapters (wasmtime, wamr, js) + example guests |
+| [`tegmentum/wasm-cm`](https://github.com/tegmentum/wasm-cm) | Component Model implementation, portable, runs as wasm above a small core-engine ABI |
+| [`tegmentum/wit-js-bindgen`](https://github.com/tegmentum/wit-js-bindgen) | WIT → JavaScript/TypeScript bindings generator, aligned with wasm-cm's canonical ABI |
+| [`tegmentum/browser-wit`](https://github.com/tegmentum/browser-wit) | WIT contracts for cross-browser Web platform capabilities (fetch, crypto, time, console, …) |
+| [`tegmentum/wasmos-host-js`](https://github.com/tegmentum/wasmos-host-js) | Shared JS host runtime — `host:js` implementation, cap system, wasi-plumbing |
+| [`tegmentum/wasmbrowsers`](https://github.com/tegmentum/wasmbrowsers) | WasmOS on browsers — deploy target, Playwright cross-browser tests |
+| [`tegmentum/wasmworkers`](https://github.com/tegmentum/wasmworkers) | WasmOS on Cloudflare Workers — deploy target, workerd tests |
+| [`tegmentum/wasi-p2-rs`](https://github.com/tegmentum/wasi-p2-rs) | **This repo** — portable Rust WASI 0.2; wasm-cm's ADR-001 pattern applied to WASI |
+| [`tegmentum/wasi-polyfill`](https://github.com/tegmentum/wasi-polyfill) | WASI 0.2 surface for JS runtimes (migrating to modular wasm components) |
+
 ## Licence
 
 Apache-2.0 (see [`LICENSE`](LICENSE)).
