@@ -1,9 +1,10 @@
+use std::collections::HashSet;
 use std::fmt::Write;
 
 use anyhow::Result;
-use wit_parser::{Resolve, Type, TypeDefKind, TypeId, WorldId, WorldItem};
+use wit_parser::{Resolve, Type, TypeDefKind, TypeId, WorldId};
 
-use super::{world_key_name, Ctx};
+use super::{Ctx, IfaceGroup};
 use crate::names::{safe_ident, safe_type};
 
 pub fn emit(resolve: &Resolve, world: WorldId) -> Result<String> {
@@ -14,6 +15,7 @@ pub fn emit(resolve: &Resolve, world: WorldId) -> Result<String> {
     writeln!(out)?;
 
     emit_type_defs(&ctx, &mut out)?;
+    emit_iface_types(&ctx, &mut out)?;
     emit_imports_iface(&ctx, &mut out)?;
     emit_exports_iface(&ctx, &mut out)?;
     emit_instantiate_decl(&ctx, &mut out)?;
@@ -21,13 +23,17 @@ pub fn emit(resolve: &Resolve, world: WorldId) -> Result<String> {
 }
 
 fn emit_type_defs(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
+    let mut emitted: HashSet<String> = HashSet::new();
     for id in &ctx.type_closure {
-        if !ctx.is_named_in_world(*id) {
+        if !ctx.is_named(*id) {
             continue;
         }
         let td = ctx.typedef(*id);
         let Some(name) = &td.name else { continue };
         let ts_name = safe_type(name);
+        if !emitted.insert(ts_name.clone()) {
+            continue;
+        }
         match &td.kind {
             TypeDefKind::Record(r) => {
                 writeln!(out, "export interface {ts_name} {{")?;
@@ -101,7 +107,11 @@ fn emit_type_defs(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
                 writeln!(out)?;
             }
             TypeDefKind::Type(ty) => {
-                writeln!(out, "export type {ts_name} = {};", ts_type(ctx, ty))?;
+                let alias = ts_type(ctx, ty);
+                if alias == ts_name {
+                    continue;
+                }
+                writeln!(out, "export type {ts_name} = {};", alias)?;
                 writeln!(out)?;
             }
             _ => {
@@ -113,24 +123,39 @@ fn emit_type_defs(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     Ok(())
 }
 
+fn emit_iface_types(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
+    let mut seen: HashSet<String> = HashSet::new();
+    for g in ctx.import_ifaces.iter().chain(ctx.export_ifaces.iter()) {
+        if !seen.insert(g.ts_name.clone()) {
+            continue;
+        }
+        emit_one_iface_type(ctx, g, out)?;
+    }
+    Ok(())
+}
+
+fn emit_one_iface_type(ctx: &Ctx<'_>, g: &IfaceGroup<'_>, out: &mut String) -> Result<()> {
+    writeln!(out, "export interface {} {{", g.ts_name)?;
+    for (name, f) in &g.funcs {
+        writeln!(out, "    {}: {};", safe_ident(name), ts_func(ctx, f))?;
+    }
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    Ok(())
+}
+
 fn emit_imports_iface(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
-    let imports: Vec<_> = ctx
-        .world_ref()
-        .imports
-        .iter()
-        .filter_map(|(k, v)| match v {
-            WorldItem::Function(f) => Some((k, f)),
-            _ => None,
-        })
-        .collect();
-    if imports.is_empty() {
+    if ctx.import_funcs.is_empty() && ctx.import_ifaces.is_empty() {
         writeln!(out, "export type Imports = Record<string, never>;")?;
         writeln!(out)?;
         return Ok(());
     }
     writeln!(out, "export interface Imports {{")?;
-    for (k, f) in imports {
-        writeln!(out, "    {}: {};", safe_ident(&world_key_name(k, ctx.resolve)), ts_func(ctx, f))?;
+    for g in &ctx.import_ifaces {
+        writeln!(out, "    \"{}\": {};", g.ns, g.ts_name)?;
+    }
+    for (name, f) in &ctx.import_funcs {
+        writeln!(out, "    {}: {};", safe_ident(name), ts_func(ctx, f))?;
     }
     writeln!(out, "}}")?;
     writeln!(out)?;
@@ -139,15 +164,11 @@ fn emit_imports_iface(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
 
 fn emit_exports_iface(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     writeln!(out, "export interface Exports {{")?;
-    for (k, item) in &ctx.world_ref().exports {
-        if let WorldItem::Function(f) = item {
-            writeln!(
-                out,
-                "    {}: {};",
-                safe_ident(&world_key_name(k, ctx.resolve)),
-                ts_func(ctx, f)
-            )?;
-        }
+    for g in &ctx.export_ifaces {
+        writeln!(out, "    \"{}\": {};", g.ns, g.ts_name)?;
+    }
+    for (name, f) in &ctx.export_funcs {
+        writeln!(out, "    {}: {};", safe_ident(name), ts_func(ctx, f))?;
     }
     writeln!(out, "}}")?;
     writeln!(out)?;

@@ -40,3 +40,7 @@ fn run(name: &str) {
 #[test] fn variant_option_result() { run("08-variant-option-result"); }
 #[test] fn flags_enum()            { run("09-flags-enum"); }
 #[test] fn nested_records()        { run("10-nested-records"); }
+#[test] fn import_iface()          { run("20-import-iface"); }
+#[test] fn export_iface()          { run("21-export-iface"); }
+#[test] fn use_cross_iface()       { run("22-use-cross-iface"); }
+#[test] fn multi_iface()           { run("23-multi-iface"); }

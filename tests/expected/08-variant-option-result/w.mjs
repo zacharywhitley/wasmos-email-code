@@ -80,6 +80,17 @@ function _resolveModule(module) {
     throw new Error("instantiate: first arg must be a WebAssembly.Module or a Promise<Module>");
 }
 
+const _size_prim_string = 8;
+const _align_prim_string = 4;
+function _lift_prim_string(m, p) {
+    return _readString(m, _readU32(m, p), _readU32(m, p + 4));
+}
+function _lower_prim_string(m, r, p, v) {
+    const _s = _writeString(m, r, v);
+    _writeU32(m, p, _s[0]);
+    _writeU32(m, p + 4, _s[1]);
+}
+
 const _size_Status = 12;
 const _align_Status = 4;
 const _payoff_Status = 4;
@@ -142,20 +153,20 @@ export async function instantiate(module, imports = {}) {
     module = _resolveModule(module);
     if (module && typeof module.then === "function") module = await module;
     let _memory, _realloc;
-    const _wasmImports = { "$root": {
-    } };
+    const _wasmImports = {};
+    _wasmImports["$root"] = {};
     const _instance = await WebAssembly.instantiate(module, _wasmImports);
     _memory = _instance.exports.memory;
     _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;
-    return {
-        process: (...args) => {
-            const _argPtr0 = _realloc(0, 0, _align_Status, _size_Status);
-            _lower_Status(_memory, _realloc, _argPtr0, args[0]);
-            const _argPtr1 = _realloc(0, 0, _align_anon1, _size_anon1);
-            _lower_anon1(_memory, _realloc, _argPtr1, args[1]);
-            const _retPtr = _realloc(0, 0, _align_anon2, _size_anon2);
-            _instance.exports["process"](_argPtr0, _argPtr1, _retPtr);
-            return _lift_anon2(_memory, _retPtr);
-        },
+    const _exports = {};
+    _exports["process"] = (...args) => {
+        const _argPtr0 = _realloc(0, 0, _align_Status, _size_Status);
+        _lower_Status(_memory, _realloc, _argPtr0, args[0]);
+        const _argPtr1 = _realloc(0, 0, _align_anon1, _size_anon1);
+        _lower_anon1(_memory, _realloc, _argPtr1, args[1]);
+        const _retPtr = _realloc(0, 0, _align_anon2, _size_anon2);
+        _instance.exports["process"](_argPtr0, _argPtr1, _retPtr);
+        return _lift_anon2(_memory, _retPtr);
     };
+    return _exports;
 }

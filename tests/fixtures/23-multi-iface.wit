@@ -1,0 +1,24 @@
+package local:demo;
+
+interface logger {
+  log: func(msg: string);
+}
+
+interface config {
+  get: func(key: string) -> string;
+}
+
+interface metrics {
+  incr: func(name: string, n: u32);
+}
+
+interface health {
+  status: func() -> string;
+}
+
+world w {
+  import logger;
+  import config;
+  export metrics;
+  export health;
+}

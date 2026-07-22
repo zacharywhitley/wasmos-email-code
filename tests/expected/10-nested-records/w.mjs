@@ -80,6 +80,17 @@ function _resolveModule(module) {
     throw new Error("instantiate: first arg must be a WebAssembly.Module or a Promise<Module>");
 }
 
+const _size_prim_string = 8;
+const _align_prim_string = 4;
+function _lift_prim_string(m, p) {
+    return _readString(m, _readU32(m, p), _readU32(m, p + 4));
+}
+function _lower_prim_string(m, r, p, v) {
+    const _s = _writeString(m, r, v);
+    _writeU32(m, p, _s[0]);
+    _writeU32(m, p + 4, _s[1]);
+}
+
 const _size_Inner = 8;
 const _align_Inner = 4;
 function _lift_Inner(m, p) {
@@ -127,15 +138,15 @@ export async function instantiate(module, imports = {}) {
     module = _resolveModule(module);
     if (module && typeof module.then === "function") module = await module;
     let _memory, _realloc;
-    const _wasmImports = { "$root": {
-    } };
+    const _wasmImports = {};
+    _wasmImports["$root"] = {};
     const _instance = await WebAssembly.instantiate(module, _wasmImports);
     _memory = _instance.exports.memory;
     _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;
-    return {
-        process: (...args) => {
-            const _l0 = _writeList(_memory, _realloc, args[0], _elemSize_anon2, _elemAlign_anon2, _writeElem_anon2);
-            _instance.exports["process"](_l0[0], _l0[1]);
-        },
+    const _exports = {};
+    _exports["process"] = (...args) => {
+        const _l0 = _writeList(_memory, _realloc, args[0], _elemSize_anon2, _elemAlign_anon2, _writeElem_anon2);
+        _instance.exports["process"](_l0[0], _l0[1]);
     };
+    return _exports;
 }

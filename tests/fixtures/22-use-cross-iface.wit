@@ -1,0 +1,15 @@
+package local:demo;
+
+interface types {
+  record point { x: f32, y: f32 }
+}
+
+interface geometry {
+  use types.{point};
+  translate: func(p: point, dx: f32, dy: f32) -> point;
+}
+
+world w {
+  import geometry;
+  export run: func() -> u32;
+}

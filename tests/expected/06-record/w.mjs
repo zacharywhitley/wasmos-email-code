@@ -80,6 +80,17 @@ function _resolveModule(module) {
     throw new Error("instantiate: first arg must be a WebAssembly.Module or a Promise<Module>");
 }
 
+const _size_prim_string = 8;
+const _align_prim_string = 4;
+function _lift_prim_string(m, p) {
+    return _readString(m, _readU32(m, p), _readU32(m, p + 4));
+}
+function _lower_prim_string(m, r, p, v) {
+    const _s = _writeString(m, r, v);
+    _writeU32(m, p, _s[0]);
+    _writeU32(m, p + 4, _s[1]);
+}
+
 const _size_Point = 8;
 const _align_Point = 4;
 function _lift_Point(m, p) {
@@ -97,16 +108,16 @@ export async function instantiate(module, imports = {}) {
     module = _resolveModule(module);
     if (module && typeof module.then === "function") module = await module;
     let _memory, _realloc;
-    const _wasmImports = { "$root": {
-    } };
+    const _wasmImports = {};
+    _wasmImports["$root"] = {};
     const _instance = await WebAssembly.instantiate(module, _wasmImports);
     _memory = _instance.exports.memory;
     _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;
-    return {
-        translate: (...args) => {
-            const _retPtr = _realloc(0, 0, _align_Point, _size_Point);
-            _instance.exports["translate"](+((args[0]).x), +((args[0]).y), _retPtr);
-            return _lift_Point(_memory, _retPtr);
-        },
+    const _exports = {};
+    _exports["translate"] = (...args) => {
+        const _retPtr = _realloc(0, 0, _align_Point, _size_Point);
+        _instance.exports["translate"](+((args[0]).x), +((args[0]).y), _retPtr);
+        return _lift_Point(_memory, _retPtr);
     };
+    return _exports;
 }

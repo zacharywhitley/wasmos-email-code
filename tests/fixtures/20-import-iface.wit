@@ -1,0 +1,11 @@
+package local:demo;
+
+interface counter {
+  bump: func(by: u32) -> u32;
+  get: func() -> u32;
+}
+
+world w {
+  import counter;
+  export tick: func() -> u32;
+}

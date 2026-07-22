@@ -183,6 +183,24 @@ Once that passes: extend to lists, variants, enums, flags, then
 resources, then async (`future` / `stream`). Each extension gets its
 own contract test that survives wasm-cm IR revisions.
 
+## Supported today
+
+Landed post-MVP, tested against snapshot fixtures:
+
+- **Interface-typed imports and exports.** Interface imports appear
+  to JS as `imports["pkg:name/iface"] = { fnName: … }`; interface
+  exports appear as nested objects `exports["pkg:name/iface"].fnName`.
+  Wasm-side namespacing matches the wit-component convention
+  (`pkg:name/iface` for imports, `pkg:name/iface#fn` for exports).
+- **Inline interfaces** (`import x: interface { … }`) — namespaced
+  by the local name `x`.
+- **Cross-interface `use`** — `use A.{foo}` in interface B resolves
+  transitively; each type gets one canonical lift/lower helper,
+  reused from every interface that references it.
+- **Multi-interface worlds** — any mix of interface + world-level
+  imports and exports; deterministic emission order (interfaces
+  sorted by fully-qualified identifier).
+
 ## Not decided in this doc
 
 - **CLI structure.** Whether one binary or a small kit; whether it

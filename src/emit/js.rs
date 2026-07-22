@@ -1,12 +1,13 @@
+use std::collections::HashSet;
 use std::fmt::Write;
 
 use anyhow::Result;
 use wit_parser::{
     Enum, Field, Flags, FlagsRepr, Function, Record, Resolve, Result_, Tuple, Type, TypeDefKind,
-    TypeId, Variant, WorldId, WorldItem,
+    TypeId, Variant, WorldId,
 };
 
-use super::{world_key_name, Ctx};
+use super::Ctx;
 use crate::marshal::JS_RUNTIME;
 use crate::names::{safe_ident, safe_type};
 
@@ -24,9 +25,17 @@ pub fn emit(resolve: &Resolve, world: WorldId) -> Result<String> {
 }
 
 fn emit_type_helpers(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
+    let mut emitted: HashSet<String> = HashSet::new();
+    emit_prim_string_helpers(out)?;
     for id in &ctx.type_closure {
         let td = ctx.typedef(*id);
         let name = type_slug(ctx, *id);
+        if matches!(td.kind, TypeDefKind::Type(_)) {
+            continue;
+        }
+        if !emitted.insert(name.clone()) {
+            continue;
+        }
         match &td.kind {
             TypeDefKind::Record(r) => emit_record_helpers(ctx, &name, r, out)?,
             TypeDefKind::Tuple(t) => emit_tuple_helpers(ctx, &name, t, out)?,
@@ -40,6 +49,24 @@ fn emit_type_helpers(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             _ => {}
         }
     }
+    Ok(())
+}
+
+fn emit_prim_string_helpers(out: &mut String) -> Result<()> {
+    writeln!(out, "const _size_prim_string = 8;")?;
+    writeln!(out, "const _align_prim_string = 4;")?;
+    writeln!(out, "function _lift_prim_string(m, p) {{")?;
+    writeln!(
+        out,
+        "    return _readString(m, _readU32(m, p), _readU32(m, p + 4));"
+    )?;
+    writeln!(out, "}}")?;
+    writeln!(out, "function _lower_prim_string(m, r, p, v) {{")?;
+    writeln!(out, "    const _s = _writeString(m, r, v);")?;
+    writeln!(out, "    _writeU32(m, p, _s[0]);")?;
+    writeln!(out, "    _writeU32(m, p + 4, _s[1]);")?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
     Ok(())
 }
 
@@ -362,50 +389,64 @@ fn emit_list_helpers(ctx: &Ctx<'_>, name: &str, inner: &Type, out: &mut String) 
 }
 
 fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
-    let imports: Vec<_> = ctx
-        .world_ref()
-        .imports
-        .iter()
-        .filter_map(|(k, v)| match v {
-            WorldItem::Function(f) => Some((world_key_name(k, ctx.resolve), f)),
-            _ => None,
-        })
-        .collect();
-    let exports: Vec<_> = ctx
-        .world_ref()
-        .exports
-        .iter()
-        .filter_map(|(k, v)| match v {
-            WorldItem::Function(f) => Some((world_key_name(k, ctx.resolve), f)),
-            _ => None,
-        })
-        .collect();
-
     writeln!(out, "export async function instantiate(module, imports = {{}}) {{")?;
     writeln!(out, "    module = _resolveModule(module);")?;
     writeln!(out, "    if (module && typeof module.then === \"function\") module = await module;")?;
     writeln!(out, "    let _memory, _realloc;")?;
-    writeln!(out, "    const _wasmImports = {{ \"$root\": {{")?;
-    for (name, f) in &imports {
-        writeln!(out, "        \"{}\": (...args) => {{", name)?;
-        emit_import_body(ctx, name, f, "            ", out)?;
-        writeln!(out, "        }},")?;
+    writeln!(out, "    const _wasmImports = {{}};")?;
+
+    writeln!(out, "    _wasmImports[\"$root\"] = {{}};")?;
+    for (name, f) in &ctx.import_funcs {
+        let src_lookup = format!("imports[{}]", js_string(name));
+        writeln!(out, "    _wasmImports[\"$root\"][{}] = (...args) => {{", js_string(name))?;
+        emit_import_body(ctx, name, &src_lookup, f, "        ", out)?;
+        writeln!(out, "    }};")?;
     }
-    writeln!(out, "    }} }};")?;
+
+    for g in &ctx.import_ifaces {
+        writeln!(out, "    _wasmImports[{}] = {{}};", js_string(&g.ns))?;
+        for (fname, f) in &g.funcs {
+            let src_lookup = format!("(imports[{}] ?? {{}})[{}]", js_string(&g.ns), js_string(fname));
+            writeln!(
+                out,
+                "    _wasmImports[{}][{}] = (...args) => {{",
+                js_string(&g.ns),
+                js_string(fname)
+            )?;
+            let ctx_name = format!("{}.{fname}", g.ns);
+            emit_import_body(ctx, &ctx_name, &src_lookup, f, "        ", out)?;
+            writeln!(out, "    }};")?;
+        }
+    }
+
     writeln!(out, "    const _instance = await WebAssembly.instantiate(module, _wasmImports);")?;
     writeln!(out, "    _memory = _instance.exports.memory;")?;
     writeln!(
         out,
         "    _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;"
     )?;
-    writeln!(out, "    return {{")?;
-    for (name, f) in &exports {
-        let js_name = safe_ident(&name);
-        writeln!(out, "        {js_name}: (...args) => {{")?;
-        emit_export_body(ctx, name, f, "            ", out)?;
-        writeln!(out, "        }},")?;
+
+    writeln!(out, "    const _exports = {{}};")?;
+    for (name, f) in &ctx.export_funcs {
+        writeln!(out, "    _exports[{}] = (...args) => {{", js_string(name))?;
+        emit_export_body(ctx, name, f, "        ", out)?;
+        writeln!(out, "    }};")?;
     }
-    writeln!(out, "    }};")?;
+    for g in &ctx.export_ifaces {
+        writeln!(out, "    _exports[{}] = {{}};", js_string(&g.ns))?;
+        for (fname, f) in &g.funcs {
+            let core_name = format!("{}#{}", g.ns, fname);
+            writeln!(
+                out,
+                "    _exports[{}][{}] = (...args) => {{",
+                js_string(&g.ns),
+                js_string(fname)
+            )?;
+            emit_export_body(ctx, &core_name, f, "        ", out)?;
+            writeln!(out, "    }};")?;
+        }
+    }
+    writeln!(out, "    return _exports;")?;
     writeln!(out, "}}")?;
     Ok(())
 }
@@ -465,8 +506,8 @@ fn emit_export_body(
 
     out.push_str(&prelude);
     let call = format!(
-        "_instance.exports[\"{}\"]({})",
-        core_name,
+        "_instance.exports[{}]({})",
+        js_string(core_name),
         arg_exprs.join(", ")
     );
     match (&f.result, indirect_result) {
@@ -488,7 +529,8 @@ fn emit_export_body(
 
 fn emit_import_body(
     ctx: &Ctx<'_>,
-    name: &str,
+    ctx_name: &str,
+    source_lookup: &str,
     f: &Function,
     indent: &str,
     out: &mut String,
@@ -497,7 +539,7 @@ fn emit_import_body(
     let indirect_result = flat_result > 1;
     let mut js_args = Vec::new();
     let mut cursor = 0usize;
-    for (_i, p) in f.params.iter().enumerate() {
+    for p in f.params.iter() {
         let slots = flat_slots(ctx, &p.ty);
         if slots <= 16 && !contains_variant(ctx, &p.ty) {
             let (lift_src, consumed) = lift_flat_expr(ctx, &p.ty, "args", cursor);
@@ -509,12 +551,11 @@ fn emit_import_body(
             cursor += 1;
         }
     }
-    let call = format!(
-        "(imports[\"{}\"] ?? (() => {{ throw new Error(\"missing import: {}\"); }}))({})",
-        name,
-        name,
-        js_args.join(", ")
+    let miss = format!(
+        "(() => {{ throw new Error({}); }})",
+        js_string(&format!("missing import: {ctx_name}"))
     );
+    let call = format!("(({source_lookup}) ?? {miss})({})", js_args.join(", "));
     if indirect_result {
         let ret_ty = f.result.as_ref().unwrap();
         let ret_name = type_slug_ty(ctx, ret_ty);
@@ -530,6 +571,20 @@ fn emit_import_body(
         }
     }
     Ok(())
+}
+
+fn js_string(s: &str) -> String {
+    let escaped: String = s
+        .chars()
+        .flat_map(|c| match c {
+            '\\' => "\\\\".chars().collect::<Vec<_>>(),
+            '"' => "\\\"".chars().collect(),
+            '\n' => "\\n".chars().collect(),
+            '\r' => "\\r".chars().collect(),
+            c => vec![c],
+        })
+        .collect();
+    format!("\"{escaped}\"")
 }
 
 fn emit_flat_lower(

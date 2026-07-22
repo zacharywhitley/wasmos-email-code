@@ -4,12 +4,14 @@ WIT → JavaScript / TypeScript bindings generator, aligned with
 [`@tegmentum/wasm-cm`](https://github.com/tegmentum/wasm-cm)'s
 canonical ABI implementation.
 
-**Status:** MVP — emits `.mjs` + `.d.ts` for WIT worlds using
-primitives, strings, lists, records, tuples, enums, flags, variants,
-options, and results. Resources, `future<T>`, `stream<T>`, and
-interface imports/exports are not yet implemented. Design lives in
-[`docs/design.md`](docs/design.md); release-cadence coordination
-with wasm-cm in [`docs/release-cadence.md`](docs/release-cadence.md).
+**Status:** MVP + interfaces — emits `.mjs` + `.d.ts` for WIT worlds
+using primitives, strings, lists, records, tuples, enums, flags,
+variants, options, results, **interface-typed imports and exports**,
+inline interfaces, and cross-interface `use`. Resources, `future<T>`,
+`stream<T>`, and world composition are the next iterations. Design
+lives in [`docs/design.md`](docs/design.md); release-cadence
+coordination with wasm-cm in
+[`docs/release-cadence.md`](docs/release-cadence.md).
 
 ## Usage
 
@@ -28,9 +30,18 @@ import { instantiate } from "./w.mjs";
 
 const module = await WebAssembly.compile(coreBytes);
 const exports = await instantiate(module, {
-    // one JS function per world import, keyed by kebab-case name
+    // world-level imports keyed by kebab-case name
+    "log": (msg) => console.log(msg),
+    // interface-typed imports keyed by fully-qualified interface id
+    "wasi:io/streams": {
+        "read": (stream, len) => /* ... */,
+    },
 });
-exports.translate({ x: 1.0, y: 2.0 });
+
+// world-level exports called directly
+exports.tick();
+// interface-typed exports on nested objects, indexed by interface id
+exports["wasi:http/incoming-handler"].handle(req);
 ```
 
 Runtime canonical-ABI helpers (string transcode, list marshal,
