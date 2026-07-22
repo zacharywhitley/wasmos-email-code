@@ -148,8 +148,21 @@ before v1.0:
 - **Async surface:** methods that map to synchronous canonical-ABI
   operations return values directly; methods on `future<T>` or
   `stream<T>` return `Promise<T>` and `AsyncIterable<T>`
-  respectively. The `--async-mode` split from jco is not exposed;
-  we pick the correct behavior per WIT signature.
+  respectively. Async-marked functions (`async func`) always return
+  `Promise<T>` on the JS side. The `--async-mode` split from jco is
+  not exposed; we pick the correct behavior per WIT signature.
+- **Future / stream wire:** waitables are i32 handles on the wire;
+  the runtime keeps a `_futureTable` / `_streamTable` (freelist-
+  backed like resources) that maps handles to Promise / AsyncIterable
+  instances. `_liftFuture` / `_lowerFuture` and
+  `_liftStream` / `_lowerStream` bridge the boundary. Actually
+  running the async wire against a live wasm requires a **subtask
+  scheduler** the caller supplies — JSPI in the browser / Node 22+,
+  or a shim elsewhere. wit-js-bindgen emits the call sites; it does
+  not embed the scheduler.
+- **Error-context:** emitted as `class ErrorContext extends Error`
+  with a `debugMessage()` accessor per the CM spec. Handle-table
+  backed (`_errCtxTable`) like resources.
 - **Resource lifetime:** WIT `resource` types become JS classes with
   a `[Symbol.dispose]` method (matching ECMAScript's explicit
   resource management proposal) + a `drop()` fallback for
@@ -212,6 +225,18 @@ Landed post-MVP, tested against snapshot fixtures:
   and MVP does not enforce transfer semantics past the call
   boundary. World-level bare resources are not yet handled (they
   must sit inside an interface).
+- **`future<T>` / `stream<T>` / `error-context` — type surface and
+  wire scaffolding.** Async-marked functions return `Promise<T>`;
+  `future<T>` typedefs map to `Promise<T>`; `stream<T>` to
+  `AsyncIterable<T>`; `error-context` to `class ErrorContext extends
+  Error`. Handle tables (`_futureTable`, `_streamTable`,
+  `_errCtxTable`) sit in the inlined runtime and mediate the i32-
+  handle wire in both directions. **What is not embedded:** the
+  subtask scheduler (start-subtask / task-wait / cancel dance). The
+  caller supplies that runtime — JSPI in the browser and Node 22+, a
+  polyfill or a synchronous-Promise-drain shim elsewhere. Fixtures
+  40–44 cover future-scalar, stream-bytes, stream-record,
+  async-cancel, and error-context type shapes.
 
 ## Not decided in this doc
 

@@ -14,6 +14,7 @@ pub fn emit(resolve: &Resolve, world: WorldId) -> Result<String> {
     writeln!(out, "// world: {}", ctx.world_ref().name)?;
     writeln!(out)?;
 
+    emit_error_context_class(&ctx, &mut out)?;
     emit_type_defs(&ctx, &mut out)?;
     emit_resource_classes(&ctx, &mut out)?;
     emit_iface_types(&ctx, &mut out)?;
@@ -21,6 +22,67 @@ pub fn emit(resolve: &Resolve, world: WorldId) -> Result<String> {
     emit_exports_iface(&ctx, &mut out)?;
     emit_instantiate_decl(&ctx, &mut out)?;
     Ok(out)
+}
+
+fn uses_error_context(ctx: &Ctx<'_>) -> bool {
+    fn ty_uses(ctx: &Ctx<'_>, ty: &Type) -> bool {
+        match ty {
+            Type::ErrorContext => true,
+            Type::Id(id) => {
+                let td = ctx.typedef(*id);
+                match &td.kind {
+                    TypeDefKind::Option(t) | TypeDefKind::List(t) | TypeDefKind::Type(t) => {
+                        ty_uses(ctx, t)
+                    }
+                    TypeDefKind::Result(r) => {
+                        r.ok.as_ref().map_or(false, |t| ty_uses(ctx, t))
+                            || r.err.as_ref().map_or(false, |t| ty_uses(ctx, t))
+                    }
+                    TypeDefKind::Tuple(t) => t.types.iter().any(|t| ty_uses(ctx, t)),
+                    TypeDefKind::Variant(v) => v
+                        .cases
+                        .iter()
+                        .any(|c| c.ty.as_ref().map_or(false, |t| ty_uses(ctx, t))),
+                    TypeDefKind::Record(r) => r.fields.iter().any(|f| ty_uses(ctx, &f.ty)),
+                    TypeDefKind::Future(Some(t)) | TypeDefKind::Stream(Some(t)) => ty_uses(ctx, t),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+    let world = ctx.world_ref();
+    for (_, item) in world.imports.iter().chain(world.exports.iter()) {
+        if let wit_parser::WorldItem::Function(f) = item {
+            if f.params.iter().any(|p| ty_uses(ctx, &p.ty))
+                || f.result.as_ref().map_or(false, |t| ty_uses(ctx, t))
+            {
+                return true;
+            }
+        }
+    }
+    for g in ctx.import_ifaces.iter().chain(ctx.export_ifaces.iter()) {
+        let iface = &ctx.resolve.interfaces[g.iface_id];
+        for f in iface.functions.values() {
+            if f.params.iter().any(|p| ty_uses(ctx, &p.ty))
+                || f.result.as_ref().map_or(false, |t| ty_uses(ctx, t))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn emit_error_context_class(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
+    if !uses_error_context(ctx) {
+        return Ok(());
+    }
+    writeln!(out, "export class ErrorContext extends Error {{")?;
+    writeln!(out, "    debugMessage(): string;")?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    Ok(())
 }
 
 fn emit_type_defs(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
@@ -210,9 +272,14 @@ fn ts_params(ctx: &Ctx<'_>, f: &wit_parser::Function, skip_self: bool) -> String
 }
 
 fn ts_ret(ctx: &Ctx<'_>, f: &wit_parser::Function) -> String {
-    match &f.result {
+    let base = match &f.result {
         Some(ty) => ts_type(ctx, ty),
         None => "void".to_string(),
+    };
+    if f.kind.is_async() && !base.starts_with("Promise<") {
+        format!("Promise<{base}>")
+    } else {
+        base
     }
 }
 
@@ -295,9 +362,14 @@ fn ts_func(ctx: &Ctx<'_>, f: &wit_parser::Function) -> String {
         .iter()
         .map(|p| format!("{}: {}", safe_ident(&p.name), ts_type(ctx, &p.ty)))
         .collect();
-    let ret = match &f.result {
+    let base = match &f.result {
         Some(ty) => ts_type(ctx, ty),
         None => "void".to_string(),
+    };
+    let ret = if f.kind.is_async() && !base.starts_with("Promise<") {
+        format!("Promise<{base}>")
+    } else {
+        base
     };
     format!("({}) => {}", params.join(", "), ret)
 }
@@ -310,7 +382,7 @@ pub fn ts_type(ctx: &Ctx<'_>, ty: &Type) -> String {
         Type::F32 | Type::F64 => "number".into(),
         Type::Char => "string".into(),
         Type::String => "string".into(),
-        Type::ErrorContext => "unknown".into(),
+        Type::ErrorContext => "ErrorContext".into(),
         Type::Id(id) => ts_type_id(ctx, *id),
     }
 }
@@ -350,6 +422,10 @@ fn ts_type_id(ctx: &Ctx<'_>, id: TypeId) -> String {
             format!("[{}]", parts.join(", "))
         }
         TypeDefKind::Type(ty) => ts_type(ctx, ty),
+        TypeDefKind::Future(Some(ty)) => format!("Promise<{}>", ts_type(ctx, ty)),
+        TypeDefKind::Future(None) => "Promise<void>".into(),
+        TypeDefKind::Stream(Some(ty)) => format!("AsyncIterable<{}>", ts_type(ctx, ty)),
+        TypeDefKind::Stream(None) => "AsyncIterable<void>".into(),
         _ => "unknown".into(),
     }
 }

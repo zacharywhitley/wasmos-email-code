@@ -1,0 +1,9 @@
+package local:demo;
+
+world w {
+  record event {
+    id: u64,
+    payload: string,
+  }
+  export subscribe: async func(topic: string) -> stream<event>;
+}

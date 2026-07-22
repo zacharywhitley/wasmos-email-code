@@ -124,7 +124,10 @@ fn collect_side<'a>(
     for (key, item) in map {
         match item {
             WorldItem::Function(f) => {
-                if matches!(f.kind, FunctionKind::Freestanding) {
+                if matches!(
+                    f.kind,
+                    FunctionKind::Freestanding | FunctionKind::AsyncFreestanding
+                ) {
                     funcs.push((key_name(resolve, key), f));
                 }
             }
@@ -154,7 +157,12 @@ fn partition_iface_funcs(
     let free: Vec<_> = iface
         .functions
         .iter()
-        .filter(|(_, f)| matches!(f.kind, FunctionKind::Freestanding))
+        .filter(|(_, f)| {
+            matches!(
+                f.kind,
+                FunctionKind::Freestanding | FunctionKind::AsyncFreestanding
+            )
+        })
         .map(|(n, f)| (n.clone(), f))
         .collect();
     let mut res_ids: Vec<TypeId> = iface
@@ -250,12 +258,15 @@ fn walk_typedef(resolve: &Resolve, id: TypeId, out: &mut IndexSet<TypeId>) {
             };
             walk_typedef(resolve, inner, out);
         }
+        TypeDefKind::Future(inner) | TypeDefKind::Stream(inner) => {
+            if let Some(ty) = inner {
+                walk_type(resolve, ty, out);
+            }
+        }
         TypeDefKind::Resource
         | TypeDefKind::Enum(_)
         | TypeDefKind::Flags(_) => {}
-        TypeDefKind::Future(_)
-        | TypeDefKind::Stream(_)
-        | TypeDefKind::Map(_, _)
+        TypeDefKind::Map(_, _)
         | TypeDefKind::FixedLengthList(_, _)
         | TypeDefKind::Unknown => {}
     }
@@ -265,9 +276,6 @@ fn reject_unsupported(resolve: &Resolve, id: TypeId) -> Result<()> {
     let td = &resolve.types[id];
     let label = td.name.clone().unwrap_or_else(|| format!("anon-{}", id.index()));
     match &td.kind {
-        TypeDefKind::Future(_) | TypeDefKind::Stream(_) => Err(anyhow!(
-            "async types (future/stream on `{label}`) are not yet supported"
-        )),
         TypeDefKind::Map(_, _) | TypeDefKind::FixedLengthList(_, _) => Err(anyhow!(
             "`{label}`: map / fixed-length-list are not yet supported"
         )),

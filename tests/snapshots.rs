@@ -49,3 +49,8 @@ fn run(name: &str) {
 #[test] fn host_resource()         { run("30-host-resource"); }
 #[test] fn borrow_vs_own()         { run("31-borrow-vs-own"); }
 #[test] fn static_method()         { run("32-static-method"); }
+#[test] fn future_scalar()         { run("40-future-scalar"); }
+#[test] fn stream_bytes()          { run("41-stream-bytes"); }
+#[test] fn stream_record()         { run("42-stream-record"); }
+#[test] fn async_cancel()          { run("43-async-cancel"); }
+#[test] fn error_context()         { run("44-error-context"); }

@@ -414,7 +414,8 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     writeln!(out, "    _wasmImports[\"$root\"] = {{}};")?;
     for (name, f) in &ctx.import_funcs {
         let src_lookup = format!("imports[{}]", js_string(name));
-        writeln!(out, "    _wasmImports[\"$root\"][{}] = (...args) => {{", js_string(name))?;
+        let prefix = if f.kind.is_async() { "async " } else { "" };
+        writeln!(out, "    _wasmImports[\"$root\"][{}] = {prefix}(...args) => {{", js_string(name))?;
         emit_import_body(ctx, name, &src_lookup, f, "        ", out)?;
         writeln!(out, "    }};")?;
     }
@@ -423,9 +424,10 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         writeln!(out, "    _wasmImports[{}] = {{}};", js_string(&g.ns))?;
         for (fname, f) in &g.funcs {
             let src_lookup = format!("(imports[{}] ?? {{}})[{}]", js_string(&g.ns), js_string(fname));
+            let prefix = if f.kind.is_async() { "async " } else { "" };
             writeln!(
                 out,
-                "    _wasmImports[{}][{}] = (...args) => {{",
+                "    _wasmImports[{}][{}] = {prefix}(...args) => {{",
                 js_string(&g.ns),
                 js_string(fname)
             )?;
@@ -462,7 +464,8 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
 
     writeln!(out, "    const _exports = {{}};")?;
     for (name, f) in &ctx.export_funcs {
-        writeln!(out, "    _exports[{}] = (...args) => {{", js_string(name))?;
+        let prefix = if f.kind.is_async() { "async " } else { "" };
+        writeln!(out, "    _exports[{}] = {prefix}(...args) => {{", js_string(name))?;
         emit_export_body(ctx, name, f, "        ", out)?;
         writeln!(out, "    }};")?;
     }
@@ -483,9 +486,10 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         }
         for (fname, f) in &g.funcs {
             let core_name = format!("{}#{}", g.ns, fname);
+            let prefix = if f.kind.is_async() { "async " } else { "" };
             writeln!(
                 out,
-                "    _exports[{}][{}] = (...args) => {{",
+                "    _exports[{}][{}] = {prefix}(...args) => {{",
                 js_string(&g.ns),
                 js_string(fname)
             )?;
@@ -806,6 +810,15 @@ fn lower_flat_scalar_return(ctx: &Ctx<'_>, ty: &Type, expr: &str) -> String {
         Type::S64 | Type::U64 => format!("BigInt({expr})"),
         Type::F32 | Type::F64 => format!("+({expr})"),
         Type::Char => format!("({expr}).codePointAt(0)"),
+        Type::ErrorContext => format!("_lowerErrorContext({expr})"),
+        Type::Id(id) => {
+            let td = ctx.typedef(*id);
+            match &td.kind {
+                TypeDefKind::Future(_) => format!("_lowerFuture({expr})"),
+                TypeDefKind::Stream(_) => format!("_lowerStream({expr})"),
+                _ => expr.into(),
+            }
+        }
         _ => expr.into(),
     }
 }
@@ -979,10 +992,12 @@ fn emit_flat_lower(
             arg_exprs.push(format!("{tmp}[0]"));
             arg_exprs.push(format!("{tmp}[1]"));
         }
-        Type::ErrorContext => arg_exprs.push("0".into()),
+        Type::ErrorContext => arg_exprs.push(format!("_lowerErrorContext({js_val})")),
         Type::Id(id) => {
             let td = ctx.typedef(*id);
             match &td.kind {
+                TypeDefKind::Future(_) => arg_exprs.push(format!("_lowerFuture({js_val})")),
+                TypeDefKind::Stream(_) => arg_exprs.push(format!("_lowerStream({js_val})")),
                 TypeDefKind::Record(r) => {
                     for f in &r.fields {
                         let fv = format!("({js_val}).{}", safe_ident(&f.name));
@@ -1048,10 +1063,12 @@ fn lift_flat_expr(ctx: &Ctx<'_>, ty: &Type, arr: &str, cursor: usize) -> (String
             format!("_readString(_memory, {arr}[{cursor}], {arr}[{}])", cursor + 1),
             2,
         ),
-        Type::ErrorContext => (format!("{arr}[{cursor}]"), 1),
+        Type::ErrorContext => (format!("_liftErrorContext({arr}[{cursor}])"), 1),
         Type::Id(id) => {
             let td = ctx.typedef(*id);
             match &td.kind {
+                TypeDefKind::Future(_) => return (format!("_liftFuture({arr}[{cursor}])"), 1),
+                TypeDefKind::Stream(_) => return (format!("_liftStream({arr}[{cursor}])"), 1),
                 TypeDefKind::Record(r) => {
                     let mut used = 0usize;
                     let mut parts = Vec::new();
@@ -1118,6 +1135,15 @@ fn lift_flat_scalar_with_ctx(ctx: &Ctx<'_>, ty: &Type, expr: &str) -> String {
         Type::S64 | Type::U64 => expr.into(),
         Type::F32 | Type::F64 => expr.into(),
         Type::Char => format!("String.fromCodePoint({expr})"),
+        Type::ErrorContext => format!("_liftErrorContext({expr})"),
+        Type::Id(id) => {
+            let td = ctx.typedef(*id);
+            match &td.kind {
+                TypeDefKind::Future(_) => format!("_liftFuture({expr})"),
+                TypeDefKind::Stream(_) => format!("_liftStream({expr})"),
+                _ => expr.into(),
+            }
+        }
         _ => expr.into(),
     }
 }
@@ -1142,11 +1168,17 @@ fn lift_expr(ctx: &Ctx<'_>, ty: &Type, m: &str, p: &str) -> String {
         Type::String => format!(
             "_readString({m}, _readU32({m}, {p}), _readU32({m}, ({p}) + 4))"
         ),
-        Type::ErrorContext => "0".into(),
+        Type::ErrorContext => format!("_liftErrorContext(_readU32({m}, {p}))"),
         Type::Id(id) => {
             let td = ctx.typedef(*id);
             if let TypeDefKind::Type(inner) = &td.kind {
                 return lift_expr(ctx, inner, m, p);
+            }
+            if let TypeDefKind::Future(_) = &td.kind {
+                return format!("_liftFuture(_readU32({m}, {p}))");
+            }
+            if let TypeDefKind::Stream(_) = &td.kind {
+                return format!("_liftStream(_readU32({m}, {p}))");
             }
             let name = type_slug(ctx, *id);
             format!("_lift_{name}({m}, {p})")
@@ -1174,11 +1206,17 @@ fn lower_stmt(ctx: &Ctx<'_>, ty: &Type, m: &str, r: &str, p: &str, v: &str) -> S
         Type::String => format!(
             "{{ const _s = _writeString({m}, {r}, {v}); _writeU32({m}, {p}, _s[0]); _writeU32({m}, ({p}) + 4, _s[1]); }}"
         ),
-        Type::ErrorContext => format!("_writeU32({m}, {p}, 0)"),
+        Type::ErrorContext => format!("_writeU32({m}, {p}, _lowerErrorContext({v}))"),
         Type::Id(id) => {
             let td = ctx.typedef(*id);
             if let TypeDefKind::Type(inner) = &td.kind {
                 return lower_stmt(ctx, inner, m, r, p, v);
+            }
+            if let TypeDefKind::Future(_) = &td.kind {
+                return format!("_writeU32({m}, {p}, _lowerFuture({v}))");
+            }
+            if let TypeDefKind::Stream(_) = &td.kind {
+                return format!("_writeU32({m}, {p}, _lowerStream({v}))");
             }
             let name = type_slug(ctx, *id);
             format!("_lower_{name}({m}, {r}, {p}, {v})")
@@ -1308,6 +1346,7 @@ fn flat_slots(ctx: &Ctx<'_>, ty: &Type) -> usize {
                     1 + ok.max(err)
                 }
                 TypeDefKind::Type(inner) => flat_slots(ctx, inner),
+                TypeDefKind::Future(_) | TypeDefKind::Stream(_) => 1,
                 _ => 1,
             }
         }
@@ -1348,6 +1387,7 @@ pub fn size_of(ctx: &Ctx<'_>, ty: &Type) -> usize {
                     r.ok.as_ref().into_iter().chain(r.err.as_ref()),
                 ),
                 TypeDefKind::Type(inner) => size_of(ctx, inner),
+                TypeDefKind::Future(_) | TypeDefKind::Stream(_) => 4,
                 _ => 0,
             }
         }
@@ -1398,6 +1438,7 @@ pub fn align_of(ctx: &Ctx<'_>, ty: &Type) -> usize {
                     a
                 }
                 TypeDefKind::Type(inner) => align_of(ctx, inner),
+                TypeDefKind::Future(_) | TypeDefKind::Stream(_) => 4,
                 _ => 1,
             }
         }

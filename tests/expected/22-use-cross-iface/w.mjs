@@ -110,6 +110,48 @@ function _dropHandle(inst) {
     else if (typeof inst.drop === "function") inst.drop();
 }
 
+const _futureTable = _makeHandleTable();
+const _streamTable = _makeHandleTable();
+const _errCtxTable = _makeHandleTable();
+
+class ErrorContext extends Error {
+    constructor(message) { super(message ?? ""); this.name = "ErrorContext"; }
+    debugMessage() { return this.message; }
+}
+
+function _liftErrorContext(handle) {
+    if (handle === 0) return new ErrorContext("");
+    try { return _errCtxTable.get(handle); }
+    catch { return new ErrorContext("errctx#" + handle); }
+}
+function _lowerErrorContext(err) {
+    if (err == null) return 0;
+    const e = err instanceof ErrorContext ? err : new ErrorContext(String(err?.message ?? err));
+    return _errCtxTable.insert(e);
+}
+
+function _liftFuture(handle) {
+    if (handle === 0) return Promise.resolve(undefined);
+    try { return _futureTable.get(handle); }
+    catch { return Promise.reject(new Error("future#" + handle + " not registered")); }
+}
+function _lowerFuture(p) {
+    const promise = (p && typeof p.then === "function") ? p : Promise.resolve(p);
+    return _futureTable.insert(promise);
+}
+
+function _liftStream(handle) {
+    if (handle === 0) return (async function* () {})();
+    try { return _streamTable.get(handle); }
+    catch { return (async function* () { throw new Error("stream#" + handle + " not registered"); })(); }
+}
+function _lowerStream(iter) {
+    const it = iter && typeof iter[Symbol.asyncIterator] === "function"
+        ? iter
+        : (async function* () { for (const v of (iter ?? [])) yield v; })();
+    return _streamTable.insert(it);
+}
+
 const _size_prim_string = 8;
 const _align_prim_string = 4;
 function _lift_prim_string(m, p) {
