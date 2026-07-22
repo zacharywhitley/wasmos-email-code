@@ -1,0 +1,23 @@
+{
+    "name": "@tegmentum/wasi-p2-browser",
+    "version": "0.0.1",
+    "description": "Browser / Node / Deno / Bun / CF Workers adapter for wasi-p2-rs — the JS edge of the sandwich.",
+    "type": "module",
+    "private": true,
+    "license": "Apache-2.0",
+    "main": "./src/index.mjs",
+    "exports": {
+        ".": "./src/index.mjs"
+    },
+    "engines": {
+        "node": ">=20"
+    },
+    "scripts": {
+        "test": "node --test 'test/**/*.test.mjs'"
+    },
+    "files": [
+        "src/",
+        "README.md",
+        "LICENSE"
+    ]
+}
