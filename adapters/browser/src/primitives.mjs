@@ -1,3 +1,4 @@
+// @ts-nocheck — internal wasm-boundary code; public API shape is checked via generated/index.d.ts
 import {
     HostError,
     ExitTrap,
@@ -31,6 +32,11 @@ function readUtf8(memBox, ptr, len) {
     return utf8Dec.decode(memU8(memBox).subarray(ptr, ptr + (len >>> 0)));
 }
 
+/**
+ * @param {import("../generated").BrowserImpls} browserImpls
+ * @param {{ get(): WebAssembly.Memory }} memBox
+ * @param {ReturnType<typeof import("./descriptor-table.mjs").createDescriptorTable>} descriptors
+ */
 export function createPrimitives(browserImpls, memBox, descriptors) {
     const impls = browserImpls;
 

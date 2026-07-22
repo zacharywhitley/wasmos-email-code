@@ -1,5 +1,8 @@
 import { FsError } from "./errors.mjs";
 
+/** @typedef {import("../generated").BrowserImpls} BrowserImpls */
+
+/** @returns {BrowserImpls["crypto"]} */
 export function defaultCrypto() {
     return {
         getRandomBytes(len) {
@@ -15,6 +18,7 @@ export function defaultCrypto() {
     };
 }
 
+/** @returns {BrowserImpls["time"]} */
 export function defaultTime() {
     return {
         monotonic: {
@@ -37,6 +41,7 @@ export function defaultTime() {
     };
 }
 
+/** @returns {BrowserImpls["console"]} */
 export function defaultConsole() {
     return {
         write(level, message) {
@@ -46,6 +51,7 @@ export function defaultConsole() {
     };
 }
 
+/** @returns {BrowserImpls["process"]} */
 export function defaultProcess() {
     return {
         args: {
@@ -63,8 +69,14 @@ export function defaultProcess() {
     };
 }
 
+/** @returns {BrowserImpls["stdio"]} */
 export function defaultStdio() {
+    /** @type {{ out: string[]; err: string[] }} */
     const bufs = { out: [], err: [] };
+    /**
+     * @param {string[]} buf
+     * @param {(line: string) => void} sink
+     */
     const flushLines = (buf, sink) => {
         const joined = buf.join("");
         buf.length = 0;
@@ -81,6 +93,11 @@ export function defaultStdio() {
         if (rest.length > 0) buf.push(rest);
     };
     const decoder = new TextDecoder("utf-8");
+    /**
+     * @param {"out"|"err"} bufKey
+     * @param {Uint8Array} bytes
+     * @param {(line: string) => void} sink
+     */
     const write = (bufKey, bytes, sink) => {
         bufs[bufKey].push(decoder.decode(bytes));
         flushLines(bufs[bufKey], sink);
@@ -99,6 +116,7 @@ export function defaultStdio() {
     };
 }
 
+/** @returns {BrowserImpls["filesystem"]} */
 export function defaultFilesystem() {
     return {
         preopens: {
@@ -115,6 +133,7 @@ export function defaultFilesystem() {
     };
 }
 
+/** @returns {BrowserImpls} */
 export function defaultBrowserImpls() {
     return {
         crypto: defaultCrypto(),

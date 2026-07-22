@@ -7,7 +7,11 @@ const HOST_MODULE = "wasip2_host";
 const KNOWN = new Set(KNOWN_PRIMITIVES);
 
 class MemoryBox {
-    constructor() { this._m = null; }
+    constructor() {
+        /** @type {WebAssembly.Memory | null} */
+        this._m = null;
+    }
+    /** @param {WebAssembly.Memory} m */
     set(m) { this._m = m; }
     get() {
         if (!this._m) throw new Error(`${HOST_MODULE} import invoked before memory was resolved`);
@@ -15,6 +19,10 @@ class MemoryBox {
     }
 }
 
+/**
+ * @param {Partial<import("../generated").BrowserImpls>} [user]
+ * @returns {import("../generated").BrowserImpls}
+ */
 function mergeImpls(user) {
     const d = defaultBrowserImpls();
     const u = user ?? {};
@@ -28,13 +36,16 @@ function mergeImpls(user) {
     };
 }
 
+/** @param {Partial<import("../generated").BrowserImpls>} [userImpls] */
 export function createShim(userImpls) {
     const impls = mergeImpls(userImpls);
     const memBox = new MemoryBox();
     const descriptors = createDescriptorTable();
     const primitives = createPrimitives(impls, memBox, descriptors);
 
+    /** @param {WebAssembly.Module} module */
     function linkTo(module) {
+        /** @type {Set<string>} */
         const wanted = new Set();
         for (const imp of WebAssembly.Module.imports(module)) {
             if (imp.module !== HOST_MODULE) continue;
@@ -45,11 +56,13 @@ export function createShim(userImpls) {
             }
             wanted.add(imp.name);
         }
+        /** @type {Record<string, Function>} */
         const bag = Object.create(null);
-        for (const name of wanted) bag[name] = primitives[name];
+        for (const name of wanted) bag[name] = /** @type {Record<string, Function>} */ (primitives)[name];
         return { [HOST_MODULE]: bag };
     }
 
+    /** @param {WebAssembly.Module | Promise<WebAssembly.Module>} moduleOrPromise */
     async function linkAndInstantiate(moduleOrPromise) {
         const module = await moduleOrPromise;
         const imports = linkTo(module);
@@ -68,6 +81,7 @@ export function createShim(userImpls) {
         descriptors,
         linkTo,
         linkAndInstantiate,
+        /** @param {WebAssembly.Memory} memory */
         _setMemory(memory) { memBox.set(memory); },
     };
 }

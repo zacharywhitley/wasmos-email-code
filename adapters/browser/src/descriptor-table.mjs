@@ -1,3 +1,4 @@
+// @ts-nocheck — internal wasm-boundary code; public API shape is checked via generated/index.d.ts
 export function createDescriptorTable() {
     const slots = [null, null, null, null];
     const free = [];

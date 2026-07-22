@@ -1,3 +1,4 @@
+// @ts-nocheck — internal wasm-boundary code; public API shape is checked via generated/index.d.ts
 export const HostError = Object.freeze({
     NOT_FOUND: -1,
     PERMISSION_DENIED: -2,

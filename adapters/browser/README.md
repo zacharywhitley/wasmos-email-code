@@ -139,6 +139,43 @@ Strings and byte lists cross as `(len, read)` pairs — the guest calls
 [architecture doc](../../docs/architecture.md#the-shape-of-wasip2hostprimitives)
 for the reasoning.
 
+## Generated bindings
+
+`generated/` holds [wit-js-bindgen](https://github.com/tegmentum/wit-js-bindgen)
+output for each [browser-wit](https://github.com/tegmentum/browser-wit)
+package — one `<world>.d.ts` + `<world>.mjs` pair per package under
+`generated/<pkg>/`. Plus a hand-authored `generated/index.d.ts` that
+composes the two shapes the adapter cares about:
+
+- `BrowserImplsWit` — strict WIT-conforming shape. Methods returning
+  `result<T, E>` are `{tag:"ok",val:T} | {tag:"err",val:E}`. A wasm
+  component satisfying browser-wit exposes exactly this.
+- `BrowserImpls` — the adapter-side shape. Methods that would return
+  `result<T, E>` throw `FsError`/`IoError` instead — idiomatic JS.
+  See `src/errors.mjs` for the classes; the adapter maps them to
+  `host-error` at the wasm boundary.
+
+The generated `.mjs` files are NOT used at runtime today — only the
+`.d.ts` shapes back the JSDoc annotations on `src/default-impls.mjs`
+and `src/shim.mjs`, enforced by `npm run typecheck`. Wiring the
+generated `.mjs` runtime (CM-mode instantiation) is future work,
+blocked on a component-model instantiator on the browser side.
+
+Regenerate after any browser-wit change:
+
+```sh
+# From wasi-p2-rs root:
+just wit-bindgen
+
+# Or with an override binary:
+WIT_JS_BINDGEN=/path/to/wit-js-bindgen \
+BROWSER_WIT_DIR=../browser-wit \
+  just wit-bindgen
+```
+
+The generated files are committed. A diff after `just wit-bindgen`
+shows shape drift explicitly during code review.
+
 ## Testing
 
 ```sh

@@ -13,10 +13,15 @@
         "node": ">=20"
     },
     "scripts": {
-        "test": "node --test 'test/**/*.test.mjs'"
+        "test": "npm run typecheck && node --test 'test/**/*.test.mjs'",
+        "typecheck": "tsc -p tsconfig.json"
+    },
+    "devDependencies": {
+        "typescript": "^5.4.0"
     },
     "files": [
         "src/",
+        "generated/",
         "README.md",
         "LICENSE"
     ]
