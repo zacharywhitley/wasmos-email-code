@@ -1,0 +1,27 @@
+[package]
+name = "wit-js-bindgen"
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "WIT → JavaScript/TypeScript bindings generator, aligned with wasm-cm's canonical ABI"
+repository = "https://github.com/tegmentum/wit-js-bindgen"
+authors = ["Tegmentum"]
+
+[[bin]]
+name = "wit-js-bindgen"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+wit-parser = "0.254"
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+heck = "0.5"
+indexmap = "2"
+
+[dev-dependencies]
+insta = "1"
+
+[workspace]

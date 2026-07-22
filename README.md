@@ -4,9 +4,38 @@ WIT → JavaScript / TypeScript bindings generator, aligned with
 [`@tegmentum/wasm-cm`](https://github.com/tegmentum/wasm-cm)'s
 canonical ABI implementation.
 
-**Status:** scaffolded (no implementation yet). Design lives in
+**Status:** MVP — emits `.mjs` + `.d.ts` for WIT worlds using
+primitives, strings, lists, records, tuples, enums, flags, variants,
+options, and results. Resources, `future<T>`, `stream<T>`, and
+interface imports/exports are not yet implemented. Design lives in
 [`docs/design.md`](docs/design.md); release-cadence coordination
 with wasm-cm in [`docs/release-cadence.md`](docs/release-cadence.md).
+
+## Usage
+
+```
+wit-js-bindgen <WIT_PATH> [--world <NAME>] --out <OUT_DIR>
+```
+
+`WIT_PATH` is a `.wit` file or a WIT package directory. `--world`
+defaults to the sole world in the package. Output is
+`<world>.mjs` + `<world>.d.ts` under `<OUT_DIR>`.
+
+The emitted module exposes one entry point:
+
+```js
+import { instantiate } from "./w.mjs";
+
+const module = await WebAssembly.compile(coreBytes);
+const exports = await instantiate(module, {
+    // one JS function per world import, keyed by kebab-case name
+});
+exports.translate({ x: 1.0, y: 2.0 });
+```
+
+Runtime canonical-ABI helpers (string transcode, list marshal,
+record layout, variant discriminant, flags pack) are inlined into
+each generated `.mjs` — no companion npm package to install.
 
 ## What this owns
 

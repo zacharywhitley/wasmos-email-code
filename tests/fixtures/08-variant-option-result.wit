@@ -1,0 +1,15 @@
+// 08-variant-option-result — combined coverage for the three
+// discriminated types.
+// Exercises: user-defined variant (`status`); the structural
+// `option<T>` and `result<T, E>` shortcuts (which despecialize to
+// variants); mixing a payload'd case with a payload-less case in the
+// same variant.
+package local:demo;
+
+world w {
+  variant status {
+    ok,
+    error(string),
+  }
+  export process: func(s: status, hint: option<u32>) -> result<string, u32>;
+}

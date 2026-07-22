@@ -103,6 +103,17 @@ guarantee. Bug fixed once in `wasmcm-canonical`, both wasm side and
 generated JS side benefit; spec version bumped once, both bump
 together.
 
+## WIT text input (MVP note)
+
+The MVP uses upstream `wit-parser` (bytecode-alliance/wasm-tools) as
+its WIT-text front-end. `wasmcm-parser` decodes component *binaries*
+via `wasmparser`; it has no WIT-text parser today. A shared WIT-text
+parser in `wasm-cm` — which would let both projects trust the same
+source-of-truth for WIT lexing, type identity, and package
+resolution — is a follow-up. Until then, the coupling with `wasm-cm`
+is agreement on the canonical-ABI spec version and on the emission
+conventions listed below (matched to jco for consumer familiarity).
+
 ## IR handoff format
 
 Preferred input mode: a `wasmcm-ir::World` value (or serialized form)
