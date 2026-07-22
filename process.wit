@@ -1,0 +1,36 @@
+package browser:process@0.1.0;
+
+/// Process arguments — the strings a launcher passed at start time.
+/// Browsers have no argv, but embedders (Deno, Bun, Node with browser
+/// polyfills, custom launchers) do. Empty by default on web pages.
+interface args {
+    /// Number of arguments, including any "program name" at index 0.
+    count: func() -> u32;
+    /// Fetch argument at `index`. Traps out of range.
+    get: func(index: u32) -> string;
+}
+
+/// Process environment variables. Same story as `args` — browsers
+/// have no env, but embedders do (Deno reads Deno.env, Bun reads
+/// process.env, etc.). Empty by default on web pages.
+interface env {
+    count: func() -> u32;
+    /// Return the (name, value) pair at `index`.
+    get-at: func(index: u32) -> tuple<string, string>;
+    /// Look up a value by name.
+    lookup: func(name: string) -> option<string>;
+}
+
+/// Terminate the process. Browsers have no meaningful "exit" — the
+/// default impl throws a distinguished JS Error that the caller can
+/// catch to unwind the wasm instance cleanly. Server-shaped hosts
+/// (Deno, Bun, Node) map this to their platform's exit call.
+interface exit {
+    exit: func(status: u32);
+}
+
+world process-host {
+    export args;
+    export env;
+    export exit;
+}

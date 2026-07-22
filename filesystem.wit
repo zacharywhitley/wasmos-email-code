@@ -1,0 +1,77 @@
+package browser:filesystem@0.1.0;
+
+/// Filesystem access, opaque-handle style.
+///
+/// The browser side is expected to implement this on top of OPFS
+/// (Origin Private File System) or the newer File System Access API
+/// where preopens are user-granted directory handles. Server hosts
+/// implement it directly against their native fs (Deno.readFile,
+/// node:fs/promises, Bun.file, ...).
+///
+/// The design is deliberately narrow — opaque u32 descriptors,
+/// byte-level reads and writes, host-side path resolution. Higher-
+/// level filesystem semantics (rights, streaming, poll) live in the
+/// caller (wasi:filesystem, node:fs shims, ...). Matches the shape of
+/// wasip2:host/primitives filesystem ops for the wasi-p2-rs
+/// sandwich.
+
+variant fs-error {
+    /// No such file, directory, or descriptor.
+    not-found,
+    /// Caller lacks the required capability.
+    permission-denied,
+    /// Bad path shape, closed fd, wrong open-flags, ...
+    invalid-argument,
+    /// Underlying I/O failed. String is host-supplied; not part of
+    /// the stable ABI.
+    io(string),
+    /// Anything else the host cannot classify.
+    other(string),
+}
+
+variant kind {
+    regular-file,
+    directory,
+    symlink,
+    other,
+}
+
+record stat {
+    kind: kind,
+    size-bytes: u64,
+    mtime-ns: u64,
+}
+
+flags open-flags {
+    read,
+    write,
+    create,
+    truncate,
+}
+
+/// Preopened directories the host is willing to expose. Each id in
+/// [0, count) is a valid `dir` argument to `files.open`.
+interface preopens {
+    count: func() -> u32;
+    /// Human-readable name (e.g. "/", "/tmp", "workspace").
+    name: func(index: u32) -> string;
+}
+
+interface files {
+    /// Open a file at `path` under preopen-id `dir` with the given
+    /// flags. Returns an opaque descriptor id.
+    open: func(dir: u32, path: string, flags: open-flags) -> result<u32, fs-error>;
+    /// Read up to `max-len` bytes at the descriptor's current offset.
+    /// Empty list = EOF.
+    read: func(fd: u32, max-len: u32) -> result<list<u8>, fs-error>;
+    /// Write bytes at the descriptor's current offset. Returns count
+    /// accepted.
+    write: func(fd: u32, bytes: list<u8>) -> result<u32, fs-error>;
+    close: func(fd: u32) -> result<_, fs-error>;
+    stat: func(fd: u32) -> result<stat, fs-error>;
+}
+
+world filesystem-host {
+    export preopens;
+    export files;
+}

@@ -45,6 +45,9 @@ requirements.
 | `browser:time@0.1.0` | `monotonic`, `wall` | `performance.now`, `Date.now` |
 | `browser:console@0.1.0` | `console` | `console.log/error/warn/info/debug` |
 | `browser:fetch@0.1.0` | `fetch` | `fetch()` + streaming response body |
+| `browser:process@0.1.0` | `args`, `env`, `exit` | Process args / env / exit — empty defaults on web, real on Deno/Bun/Node |
+| `browser:stdio@0.1.0` | `stdin`, `stdout`, `stderr` | Byte-level stdio; default binds to `console.log`/`console.error` |
+| `browser:filesystem@0.1.0` | `preopens`, `files` | Opaque-descriptor fs; OPFS on web, native fs on server-shaped hosts |
 
 Placeholders for the rest of the migration surface (canvas, dom,
 storage, events, media, notifications, geolocation, clipboard,
@@ -62,7 +65,10 @@ browser-wit/
 ├── crypto.wit                 browser:crypto@0.1.0
 ├── time.wit                   browser:time@0.1.0
 ├── console.wit                browser:console@0.1.0
-└── fetch.wit                  browser:fetch@0.1.0
+├── fetch.wit                  browser:fetch@0.1.0
+├── process.wit                browser:process@0.1.0
+├── stdio.wit                  browser:stdio@0.1.0
+└── filesystem.wit             browser:filesystem@0.1.0
 ```
 
 Each WIT file is a self-contained package declaration. Consumers
