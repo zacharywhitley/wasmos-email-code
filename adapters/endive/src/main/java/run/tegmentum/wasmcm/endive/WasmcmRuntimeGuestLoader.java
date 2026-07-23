@@ -111,6 +111,13 @@ public final class WasmcmRuntimeGuestLoader {
     private static final int HOST_EBK_TABLE = 3;
     private static final int HOST_EBK_GLOBAL = 4;
 
+    // Wall 9 extern-type kinds for the module import/export descriptor
+    // codec — mirror wasmcm_runtime_guest::host_imports::HOST_ETK_*.
+    private static final int HOST_ETK_FUNC = 1;
+    private static final int HOST_ETK_MEMORY = 2;
+    private static final int HOST_ETK_TABLE = 3;
+    private static final int HOST_ETK_GLOBAL = 4;
+
     // Value-type tags — mirror wasmcm_runtime_guest::host_imports::HOST_VT_*.
     private static final int HOST_VT_I32 = 0;
     private static final int HOST_VT_I64 = 1;
@@ -636,6 +643,10 @@ public final class WasmcmRuntimeGuestLoader {
         h.put("host_memory_write", this::hostMemoryWrite);
         h.put("wasmcm_host_call", this::wasmcmHostCall);
         h.put("host_create_host_func", this::hostCreateHostFunc);
+        h.put("host_module_imports_count", this::hostModuleImportsCount);
+        h.put("host_module_exports_count", this::hostModuleExportsCount);
+        h.put("host_module_import_at", this::hostModuleImportAt);
+        h.put("host_module_export_at", this::hostModuleExportAt);
         return h;
     }
 
@@ -998,6 +1009,198 @@ public final class WasmcmRuntimeGuestLoader {
         } catch (Error.Thrown e) {
             writeErr(errPtr, e.error());
             return new long[] { 0L };
+        }
+    }
+
+    // ----- host_module_imports_count(u64 mh) -> u32 -----
+    //
+    // Wall 9: enumerate the compiled module's import table. Returns 0
+    // on a stale / unknown handle (matches the trait's infallible
+    // contract on the Rust side).
+    private long[] hostModuleImportsCount(Instance inst, long... args) {
+        long mhRaw = args[0];
+        ModuleHandle mh = modulesByRaw.get(mhRaw);
+        if (mh == null) {
+            return new long[] { 0L };
+        }
+        List<HostEngine.Pair<ImportKey, ExternalType>> list = adapter.moduleImports(mh);
+        return new long[] { (long) list.size() };
+    }
+
+    // ----- host_module_exports_count(u64 mh) -> u32 -----
+    private long[] hostModuleExportsCount(Instance inst, long... args) {
+        long mhRaw = args[0];
+        ModuleHandle mh = modulesByRaw.get(mhRaw);
+        if (mh == null) {
+            return new long[] { 0L };
+        }
+        List<HostEngine.Pair<String, ExternalType>> list = adapter.moduleExports(mh);
+        return new long[] { (long) list.size() };
+    }
+
+    // ----- host_module_import_at(u64 mh, u32 i, u32 out_ptr, u32 out_cap) -> u32 -----
+    //
+    // Wall 9: descriptor codec. Returns the number of bytes needed to
+    // encode the ith import descriptor and writes them into (out_ptr,
+    // out_cap) iff cap >= needed AND out_ptr != 0. Wire layout is
+    // documented on the Rust extern declaration in
+    // wasmcm_runtime_guest::host_imports.
+    private long[] hostModuleImportAt(Instance inst, long... args) {
+        long mhRaw = args[0];
+        int index = (int) args[1];
+        int outPtr = (int) args[2];
+        int outCap = (int) args[3];
+        ModuleHandle mh = modulesByRaw.get(mhRaw);
+        if (mh == null) {
+            return new long[] { 0L };
+        }
+        List<HostEngine.Pair<ImportKey, ExternalType>> list = adapter.moduleImports(mh);
+        if (index < 0 || index >= list.size()) {
+            return new long[] { 0L };
+        }
+        HostEngine.Pair<ImportKey, ExternalType> row = list.get(index);
+        byte[] bytes = encodeImportDescriptor(row.first(), row.second());
+        if (outPtr != 0 && outCap >= bytes.length) {
+            memory.write(outPtr, bytes);
+        }
+        return new long[] { (long) bytes.length };
+    }
+
+    // ----- host_module_export_at(u64 mh, u32 i, u32 out_ptr, u32 out_cap) -> u32 -----
+    private long[] hostModuleExportAt(Instance inst, long... args) {
+        long mhRaw = args[0];
+        int index = (int) args[1];
+        int outPtr = (int) args[2];
+        int outCap = (int) args[3];
+        ModuleHandle mh = modulesByRaw.get(mhRaw);
+        if (mh == null) {
+            return new long[] { 0L };
+        }
+        List<HostEngine.Pair<String, ExternalType>> list = adapter.moduleExports(mh);
+        if (index < 0 || index >= list.size()) {
+            return new long[] { 0L };
+        }
+        HostEngine.Pair<String, ExternalType> row = list.get(index);
+        byte[] bytes = encodeExportDescriptor(row.first(), row.second());
+        if (outPtr != 0 && outCap >= bytes.length) {
+            memory.write(outPtr, bytes);
+        }
+        return new long[] { (long) bytes.length };
+    }
+
+    /**
+     * Wire-encode an import descriptor per the wall-9 layout on
+     * {@code host_module_import_at}:
+     * {@code u32 mod_len | u32 name_len | u32 kind | u32 payload_len |
+     * u8[mod_len] | u8[name_len] | u8[payload_len]}.
+     */
+    private static byte[] encodeImportDescriptor(ImportKey key, ExternalType ext) {
+        byte[] modBytes = key.module().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] nameBytes = key.name().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int kind = externTypeKind(ext);
+        byte[] payload = encodeExternPayload(ext);
+        java.nio.ByteBuffer bb = java.nio.ByteBuffer
+                .allocate(16 + modBytes.length + nameBytes.length + payload.length)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(modBytes.length);
+        bb.putInt(nameBytes.length);
+        bb.putInt(kind);
+        bb.putInt(payload.length);
+        bb.put(modBytes);
+        bb.put(nameBytes);
+        bb.put(payload);
+        return bb.array();
+    }
+
+    /**
+     * Wire-encode an export descriptor per the wall-9 layout on
+     * {@code host_module_export_at}.
+     */
+    private static byte[] encodeExportDescriptor(String name, ExternalType ext) {
+        byte[] nameBytes = name.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int kind = externTypeKind(ext);
+        byte[] payload = encodeExternPayload(ext);
+        java.nio.ByteBuffer bb = java.nio.ByteBuffer
+                .allocate(12 + nameBytes.length + payload.length)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(nameBytes.length);
+        bb.putInt(kind);
+        bb.putInt(payload.length);
+        bb.put(nameBytes);
+        bb.put(payload);
+        return bb.array();
+    }
+
+    private static int externTypeKind(ExternalType ext) {
+        switch (ext.kind()) {
+            case FUNC:
+                return HOST_ETK_FUNC;
+            case MEMORY:
+                return HOST_ETK_MEMORY;
+            case TABLE:
+                return HOST_ETK_TABLE;
+            case GLOBAL:
+                return HOST_ETK_GLOBAL;
+            default:
+                throw new IllegalStateException("unknown extern kind " + ext.kind());
+        }
+    }
+
+    /**
+     * Encode the kind-specific payload for an ExternalType. Layouts:
+     * see the Rust extern declaration on
+     * {@code host_module_import_at} for the authoritative reference.
+     */
+    private static byte[] encodeExternPayload(ExternalType ext) {
+        switch (ext.kind()) {
+            case FUNC: {
+                FuncType ft = ext.func();
+                int paramsLen = ft.params().size();
+                int resultsLen = ft.results().size();
+                java.nio.ByteBuffer bb = java.nio.ByteBuffer
+                        .allocate(8 + paramsLen + resultsLen)
+                        .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                bb.putInt(paramsLen);
+                bb.putInt(resultsLen);
+                for (ValType v : ft.params()) {
+                    bb.put((byte) valTypeTag(v));
+                }
+                for (ValType v : ft.results()) {
+                    bb.put((byte) valTypeTag(v));
+                }
+                return bb.array();
+            }
+            case MEMORY: {
+                MemoryType mt = ext.memory();
+                java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(19)
+                        .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                bb.putLong(mt.minPages());
+                bb.putLong(mt.maxPages().orElse(0L));
+                bb.put((byte) (mt.maxPages().isPresent() ? 1 : 0));
+                bb.put((byte) (mt.shared() ? 1 : 0));
+                bb.put((byte) (mt.is64() ? 1 : 0));
+                return bb.array();
+            }
+            case TABLE: {
+                TableType tt = ext.table();
+                java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(10)
+                        .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                bb.put((byte) valTypeTag(tt.element()));
+                bb.put((byte) (tt.max().isPresent() ? 1 : 0));
+                bb.putInt(tt.min());
+                bb.putInt(tt.max().orElse(0));
+                return bb.array();
+            }
+            case GLOBAL: {
+                GlobalType gt = ext.global();
+                java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(2)
+                        .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                bb.put((byte) valTypeTag(gt.content()));
+                bb.put((byte) (gt.mutable() ? 1 : 0));
+                return bb.array();
+            }
+            default:
+                throw new IllegalStateException("unknown extern kind " + ext.kind());
         }
     }
 

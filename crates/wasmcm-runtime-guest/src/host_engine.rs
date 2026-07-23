@@ -56,6 +56,8 @@ use wasmcm_host_api::{
     ModuleHandle, TableHandle, TableType, TrapCode, ValType, Value,
 };
 
+use alloc::string::ToString;
+
 use crate::allocator::{dispatch_alloc, dispatch_free};
 use crate::host_func_registry;
 use crate::host_imports as h;
@@ -260,26 +262,44 @@ impl HostEngine for HostEngineWasm {
         Ok(ModuleHandle::from_raw(raw))
     }
 
-    fn module_imports(&self, _m: ModuleHandle) -> Vec<(ImportKey, ExternalType)> {
-        // Wall 9 gap — the full variable-length import descriptor
-        // decoder + the paired host encoder is a follow-on. Until
-        // it lands, this method returns an empty vector so the guest
-        // never issues the `host_module_imports_count` extern the
-        // Java loader has not yet bound. Downstream: the runtime's
-        // `instantiate_with_ref_imports` will therefore see zero
-        // imports on any compiled module, so a core-instance
-        // `Instantiate { args: non-empty }` whose target module
-        // actually has imports surfaces later at `engine.instantiate`
-        // as `HOST_ERR_UNLINKABLE: missing import ...`. See
-        // `docs/milestones/*` notes on Wall 9 for the follow-on.
-        Vec::new()
+    fn module_imports(&self, m: ModuleHandle) -> Vec<(ImportKey, ExternalType)> {
+        // Wall 9 — walk the module's import table via the
+        // count + write-if-fits _at pair. Wire layout of a single
+        // descriptor row is documented on `h::host_module_import_at`.
+        // SAFETY: extern calls.
+        let count = unsafe { h::host_module_imports_count(m.to_raw()) };
+        let mut out = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let Some(bytes) = read_module_descriptor(|ptr, cap| unsafe {
+                h::host_module_import_at(m.to_raw(), i, ptr, cap)
+            }) else {
+                // A row that fails to encode gets skipped rather than
+                // aborting — the trait is infallible.
+                continue;
+            };
+            if let Some((key, ext)) = decode_import_descriptor(&bytes) {
+                out.push((key, ext));
+            }
+        }
+        out
     }
 
-    fn module_exports(&self, _m: ModuleHandle) -> Vec<(String, ExternalType)> {
-        // Same Wall 9 rationale as `module_imports`. The runtime
-        // consults its parsed IR for export names, not this method,
-        // so an empty return does not break the M4-M11 fixtures.
-        Vec::new()
+    fn module_exports(&self, m: ModuleHandle) -> Vec<(String, ExternalType)> {
+        // Wall 9 — mirror of `module_imports` for the export table.
+        // SAFETY: extern calls.
+        let count = unsafe { h::host_module_exports_count(m.to_raw()) };
+        let mut out = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let Some(bytes) = read_module_descriptor(|ptr, cap| unsafe {
+                h::host_module_export_at(m.to_raw(), i, ptr, cap)
+            }) else {
+                continue;
+            };
+            if let Some((name, ext)) = decode_export_descriptor(&bytes) {
+                out.push((name, ext));
+            }
+        }
+        out
     }
 
     fn release_module(&self, m: ModuleHandle) -> Result<(), Error> {
@@ -979,6 +999,258 @@ fn decode_result_frame(ptr: u32, len: u32) -> Result<Vec<Value>, Error> {
     Ok(out)
 }
 
+// ---- Wall 9: module-descriptor codec ---------------------------------------
+
+/// Read a variable-length descriptor blob written by a
+/// `host_module_{import,export}_at`-shaped extern using the
+/// probe / write-if-fits contract.
+///
+/// The callback is invoked twice: once with `(0, 0)` to learn the
+/// needed size, and — if that size is non-zero — a second time with a
+/// freshly allocated scratch buffer that receives the descriptor
+/// bytes. Returns `None` when the host reports zero bytes needed
+/// (e.g. a bogus module handle or an out-of-range index), which the
+/// callers interpret as "skip this row".
+fn read_module_descriptor<F>(mut call: F) -> Option<alloc::vec::Vec<u8>>
+where
+    F: FnMut(u32, u32) -> u32,
+{
+    let needed = call(0, 0);
+    if needed == 0 {
+        return None;
+    }
+    // SAFETY: dispatch scratch — LIFO free before this function returns.
+    let ptr = unsafe { dispatch_alloc(needed as usize, 4) };
+    if ptr.is_null() {
+        return None;
+    }
+    let written = call(ptr as u32, needed);
+    if written != needed {
+        // Host disagreed with itself between the two calls; treat as
+        // an encoder bug and skip.
+        unsafe { dispatch_free(ptr, needed as usize) };
+        return None;
+    }
+    // SAFETY: the host wrote exactly `needed` bytes at `ptr`.
+    let bytes = unsafe { core::slice::from_raw_parts(ptr, needed as usize) }.to_vec();
+    unsafe { dispatch_free(ptr, needed as usize) };
+    Some(bytes)
+}
+
+/// Decode an import-descriptor blob per the wire layout on
+/// `host_module_import_at`. Returns `None` on any structural violation
+/// (short buffer, unknown kind tag, non-UTF-8 name, etc.) — the trait
+/// contract is infallible so the caller elides the row.
+fn decode_import_descriptor(buf: &[u8]) -> Option<(ImportKey, ExternalType)> {
+    if buf.len() < 16 {
+        return None;
+    }
+    let mod_len = read_u32_le(buf, 0) as usize;
+    let name_len = read_u32_le(buf, 4) as usize;
+    let kind = read_u32_le(buf, 8);
+    let payload_len = read_u32_le(buf, 12) as usize;
+    let mut off = 16usize;
+    let total = off.checked_add(mod_len)?.checked_add(name_len)?.checked_add(payload_len)?;
+    if buf.len() < total {
+        return None;
+    }
+    let module = core::str::from_utf8(&buf[off..off + mod_len]).ok()?.to_string();
+    off += mod_len;
+    let name = core::str::from_utf8(&buf[off..off + name_len]).ok()?.to_string();
+    off += name_len;
+    let payload = &buf[off..off + payload_len];
+    let ext = decode_extern_type(kind, payload)?;
+    Some((ImportKey { module, name }, ext))
+}
+
+/// Decode an export-descriptor blob per the wire layout on
+/// `host_module_export_at`. Same rules as
+/// [`decode_import_descriptor`] minus the `module` field.
+fn decode_export_descriptor(buf: &[u8]) -> Option<(String, ExternalType)> {
+    if buf.len() < 12 {
+        return None;
+    }
+    let name_len = read_u32_le(buf, 0) as usize;
+    let kind = read_u32_le(buf, 4);
+    let payload_len = read_u32_le(buf, 8) as usize;
+    let mut off = 12usize;
+    let total = off.checked_add(name_len)?.checked_add(payload_len)?;
+    if buf.len() < total {
+        return None;
+    }
+    let name = core::str::from_utf8(&buf[off..off + name_len]).ok()?.to_string();
+    off += name_len;
+    let payload = &buf[off..off + payload_len];
+    let ext = decode_extern_type(kind, payload)?;
+    Some((name, ext))
+}
+
+/// Decode a kind-specific payload into an [`ExternalType`].
+fn decode_extern_type(kind: u32, payload: &[u8]) -> Option<ExternalType> {
+    match kind {
+        h::HOST_ETK_FUNC => {
+            if payload.len() < 8 {
+                return None;
+            }
+            let params_len = read_u32_le(payload, 0) as usize;
+            let results_len = read_u32_le(payload, 4) as usize;
+            let head = 8usize;
+            let tail = head.checked_add(params_len)?.checked_add(results_len)?;
+            if payload.len() < tail {
+                return None;
+            }
+            let mut params = Vec::with_capacity(params_len);
+            for i in 0..params_len {
+                params.push(decode_valtype(u32::from(payload[head + i]))?);
+            }
+            let mut results = Vec::with_capacity(results_len);
+            for i in 0..results_len {
+                results.push(decode_valtype(u32::from(payload[head + params_len + i]))?);
+            }
+            Some(ExternalType::Func(FuncType { params, results }))
+        }
+        h::HOST_ETK_MEMORY => {
+            // u64 min | u64 max | u8 has_max | u8 shared | u8 is64 = 19 bytes
+            if payload.len() < 19 {
+                return None;
+            }
+            let min_pages = read_u64_le(payload, 0);
+            let max_raw = read_u64_le(payload, 8);
+            let has_max = payload[16] != 0;
+            let shared = payload[17] != 0;
+            let is64 = payload[18] != 0;
+            Some(ExternalType::Memory(MemoryType {
+                min_pages,
+                max_pages: has_max.then_some(max_raw),
+                shared,
+                is64,
+            }))
+        }
+        h::HOST_ETK_TABLE => {
+            // u8 element | u8 has_max | u32 min | u32 max = 10 bytes
+            if payload.len() < 10 {
+                return None;
+            }
+            let element = decode_valtype(u32::from(payload[0]))?;
+            let has_max = payload[1] != 0;
+            let min = read_u32_le(payload, 2);
+            let max = read_u32_le(payload, 6);
+            Some(ExternalType::Table(TableType {
+                element,
+                min,
+                max: has_max.then_some(max),
+            }))
+        }
+        h::HOST_ETK_GLOBAL => {
+            if payload.len() < 2 {
+                return None;
+            }
+            let content = decode_valtype(u32::from(payload[0]))?;
+            let mutable = payload[1] != 0;
+            Some(ExternalType::Global(GlobalType { content, mutable }))
+        }
+        _ => None,
+    }
+}
+
+/// Serialise an [`ExternalType`] into its kind-specific payload bytes
+/// as the wire layout demands. Symmetric with [`decode_extern_type`];
+/// exists solely so the unit tests can round-trip a fixture through
+/// the decoder without a live host attached.
+#[cfg(test)]
+fn encode_extern_type(ext: &ExternalType) -> (u32, Vec<u8>) {
+    let mut buf = Vec::new();
+    match ext {
+        ExternalType::Func(ft) => {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                buf.extend_from_slice(&(ft.params.len() as u32).to_le_bytes());
+                buf.extend_from_slice(&(ft.results.len() as u32).to_le_bytes());
+            }
+            for p in &ft.params {
+                #[allow(clippy::cast_possible_truncation)]
+                buf.push(encode_valtype(*p) as u8);
+            }
+            for r in &ft.results {
+                #[allow(clippy::cast_possible_truncation)]
+                buf.push(encode_valtype(*r) as u8);
+            }
+            (h::HOST_ETK_FUNC, buf)
+        }
+        ExternalType::Memory(mt) => {
+            buf.extend_from_slice(&mt.min_pages.to_le_bytes());
+            buf.extend_from_slice(&mt.max_pages.unwrap_or(0).to_le_bytes());
+            buf.push(u8::from(mt.max_pages.is_some()));
+            buf.push(u8::from(mt.shared));
+            buf.push(u8::from(mt.is64));
+            (h::HOST_ETK_MEMORY, buf)
+        }
+        ExternalType::Table(tt) => {
+            #[allow(clippy::cast_possible_truncation)]
+            buf.push(encode_valtype(tt.element) as u8);
+            buf.push(u8::from(tt.max.is_some()));
+            buf.extend_from_slice(&tt.min.to_le_bytes());
+            buf.extend_from_slice(&tt.max.unwrap_or(0).to_le_bytes());
+            (h::HOST_ETK_TABLE, buf)
+        }
+        ExternalType::Global(gt) => {
+            #[allow(clippy::cast_possible_truncation)]
+            buf.push(encode_valtype(gt.content) as u8);
+            buf.push(u8::from(gt.mutable));
+            (h::HOST_ETK_GLOBAL, buf)
+        }
+    }
+}
+
+/// Compose an import descriptor blob from its parts, matching the
+/// layout `host_module_import_at` writes. Test-only companion to
+/// [`decode_import_descriptor`].
+#[cfg(test)]
+fn encode_import_descriptor(key: &ImportKey, ext: &ExternalType) -> Vec<u8> {
+    let (kind, payload) = encode_extern_type(ext);
+    let mut buf = Vec::with_capacity(16 + key.module.len() + key.name.len() + payload.len());
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        buf.extend_from_slice(&(key.module.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(key.name.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&kind.to_le_bytes());
+        buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    }
+    buf.extend_from_slice(key.module.as_bytes());
+    buf.extend_from_slice(key.name.as_bytes());
+    buf.extend_from_slice(&payload);
+    buf
+}
+
+/// Compose an export descriptor blob. Test-only companion to
+/// [`decode_export_descriptor`].
+#[cfg(test)]
+fn encode_export_descriptor(name: &str, ext: &ExternalType) -> Vec<u8> {
+    let (kind, payload) = encode_extern_type(ext);
+    let mut buf = Vec::with_capacity(12 + name.len() + payload.len());
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        buf.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&kind.to_le_bytes());
+        buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    }
+    buf.extend_from_slice(name.as_bytes());
+    buf.extend_from_slice(&payload);
+    buf
+}
+
+fn read_u32_le(buf: &[u8], off: usize) -> u32 {
+    let mut b = [0u8; 4];
+    b.copy_from_slice(&buf[off..off + 4]);
+    u32::from_le_bytes(b)
+}
+
+fn read_u64_le(buf: &[u8], off: usize) -> u64 {
+    let mut b = [0u8; 8];
+    b.copy_from_slice(&buf[off..off + 8]);
+    u64::from_le_bytes(b)
+}
+
 fn decode_value(tag: u32, lo: u64, hi: u64) -> Option<Value> {
     Some(match tag {
         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
@@ -1041,5 +1313,147 @@ mod tests {
         ] {
             assert_eq!(decode_valtype(encode_valtype(t)), Some(t));
         }
+    }
+
+    /// Wall 9 — every ExternalType arm must round-trip through the
+    /// import-descriptor codec.
+    #[test]
+    fn import_descriptor_roundtrip_covers_every_extern_type() {
+        let fixtures: alloc::vec::Vec<(ImportKey, ExternalType)> = alloc::vec![
+            (
+                ImportKey {
+                    module: alloc::string::String::from("wasip2:host/primitives@0.1.0"),
+                    name: alloc::string::String::from("clock-monotonic-now-ns"),
+                },
+                ExternalType::Func(FuncType {
+                    params: alloc::vec![ValType::I32, ValType::I64],
+                    results: alloc::vec![ValType::F32],
+                }),
+            ),
+            (
+                ImportKey {
+                    module: alloc::string::String::from("env"),
+                    name: alloc::string::String::from("memory"),
+                },
+                ExternalType::Memory(MemoryType {
+                    min_pages: 4,
+                    max_pages: Some(64),
+                    shared: true,
+                    is64: false,
+                }),
+            ),
+            (
+                ImportKey {
+                    module: alloc::string::String::from(""),
+                    name: alloc::string::String::from("t"),
+                },
+                ExternalType::Table(TableType {
+                    element: ValType::FuncRef,
+                    min: 0,
+                    max: None,
+                }),
+            ),
+            (
+                ImportKey {
+                    module: alloc::string::String::from("m"),
+                    name: alloc::string::String::from(""),
+                },
+                ExternalType::Global(GlobalType {
+                    content: ValType::ExternRef,
+                    mutable: true,
+                }),
+            ),
+        ];
+        for (key, ext) in &fixtures {
+            let bytes = encode_import_descriptor(key, ext);
+            let (back_key, back_ext) = decode_import_descriptor(&bytes)
+                .expect("import descriptor round-trip must decode");
+            assert_eq!(&back_key, key, "key mismatch for {ext:?}");
+            assert_eq!(&back_ext, ext, "extern-type mismatch for {key:?}");
+        }
+    }
+
+    /// Wall 9 — the export codec must round-trip the same four arms
+    /// (minus the module-name field).
+    #[test]
+    fn export_descriptor_roundtrip_covers_every_extern_type() {
+        let fixtures: alloc::vec::Vec<(&str, ExternalType)> = alloc::vec![
+            (
+                "add",
+                ExternalType::Func(FuncType {
+                    params: alloc::vec![ValType::I32, ValType::I32],
+                    results: alloc::vec![ValType::I32],
+                }),
+            ),
+            (
+                "memory",
+                ExternalType::Memory(MemoryType {
+                    min_pages: 1,
+                    max_pages: None,
+                    shared: false,
+                    is64: true,
+                }),
+            ),
+            (
+                "tbl",
+                ExternalType::Table(TableType {
+                    element: ValType::FuncRef,
+                    min: 3,
+                    max: Some(9),
+                }),
+            ),
+            (
+                "g",
+                ExternalType::Global(GlobalType {
+                    content: ValType::I64,
+                    mutable: false,
+                }),
+            ),
+        ];
+        for (name, ext) in &fixtures {
+            let bytes = encode_export_descriptor(name, ext);
+            let (back_name, back_ext) = decode_export_descriptor(&bytes)
+                .expect("export descriptor round-trip must decode");
+            assert_eq!(back_name.as_str(), *name);
+            assert_eq!(&back_ext, ext);
+        }
+    }
+
+    /// A short blob at either the header or the tail is a clean
+    /// "skip this row" signal, not a panic.
+    #[test]
+    fn descriptor_decode_short_buffers_return_none() {
+        assert!(decode_import_descriptor(&[]).is_none());
+        assert!(decode_import_descriptor(&[0u8; 15]).is_none());
+        assert!(decode_export_descriptor(&[]).is_none());
+        assert!(decode_export_descriptor(&[0u8; 11]).is_none());
+
+        // Well-formed header claiming more payload than the buffer
+        // carries must also be rejected.
+        let bytes = encode_import_descriptor(
+            &ImportKey {
+                module: alloc::string::String::from("env"),
+                name: alloc::string::String::from("f"),
+            },
+            &ExternalType::Global(GlobalType {
+                content: ValType::I32,
+                mutable: false,
+            }),
+        );
+        let truncated = &bytes[..bytes.len() - 1];
+        assert!(decode_import_descriptor(truncated).is_none());
+    }
+
+    /// Unknown kind tag surfaces as `None`, not a panic — the trait is
+    /// infallible so the row gets elided.
+    #[test]
+    fn descriptor_decode_unknown_kind_returns_none() {
+        let mut bytes = alloc::vec::Vec::new();
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // mod_len
+        bytes.extend_from_slice(&1u32.to_le_bytes()); // name_len
+        bytes.extend_from_slice(&99u32.to_le_bytes()); // kind (unknown)
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // payload_len
+        bytes.push(b'x');
+        assert!(decode_import_descriptor(&bytes).is_none());
     }
 }

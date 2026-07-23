@@ -257,14 +257,69 @@ extern "C" {
     pub fn host_release_table(table_handle: u64, out_err_ptr: u32) -> u32;
     pub fn host_release_global(global_handle: u64, out_err_ptr: u32) -> u32;
     // ---- Module introspection -------------------------------------
+    //
+    // Wall 9: variable-length import/export descriptor codec.
+    //
+    // The count externs return the number of rows a module declares.
+    // The `_at` externs use a **write-if-fits / always-return-needed**
+    // contract so the guest can size the scratch buffer in one probe
+    // call plus one real call:
+    //   1. Guest calls `host_module_{import,export}_at(m, i, 0, 0)` to
+    //      learn the exact byte length of the descriptor.
+    //   2. Guest allocates that many bytes on dispatch scratch, then
+    //      calls `host_module_{import,export}_at(m, i, ptr, cap)` a
+    //      second time with `cap == needed`. The host writes the
+    //      descriptor and returns the same `needed` value.
+    // Passing `out_cap < needed` skips the write and still returns the
+    // needed size. Passing a bogus module handle returns `0`.
+    //
+    // Import descriptor wire layout (all little-endian, no padding):
+    //   u32 mod_len       - bytes of module-name UTF-8
+    //   u32 name_len      - bytes of item-name UTF-8
+    //   u32 kind          - HOST_ETK_* discriminant (below)
+    //   u32 payload_len   - bytes of the kind-specific payload
+    //   u8[mod_len]       - module-name bytes
+    //   u8[name_len]      - item-name bytes
+    //   u8[payload_len]   - kind-specific payload (see below)
+    //
+    // Export descriptor wire layout: identical minus the mod_len row
+    // (exports have no module namespace):
+    //   u32 name_len
+    //   u32 kind
+    //   u32 payload_len
+    //   u8[name_len]
+    //   u8[payload_len]
+    //
+    // Payload layout per kind:
+    //   Func   (HOST_ETK_FUNC=1):
+    //     u32 params_len
+    //     u32 results_len
+    //     u8[params_len]   - each = HOST_VT_* tag
+    //     u8[results_len]  - each = HOST_VT_* tag
+    //   Memory (HOST_ETK_MEMORY=2), 19 bytes:
+    //     u64 min_pages
+    //     u64 max_pages
+    //     u8  has_max
+    //     u8  shared
+    //     u8  is64
+    //   Table  (HOST_ETK_TABLE=3), 10 bytes:
+    //     u8  element_tag  - HOST_VT_* tag
+    //     u8  has_max
+    //     u32 min
+    //     u32 max
+    //   Global (HOST_ETK_GLOBAL=4), 2 bytes:
+    //     u8 content_tag   - HOST_VT_* tag
+    //     u8 mutable
+
     /// Number of imports on a compiled module.
     pub fn host_module_imports_count(module_handle: u64) -> u32;
     /// Number of exports on a compiled module.
     pub fn host_module_exports_count(module_handle: u64) -> u32;
-    /// Encode the `i`th import into `out_ptr` (variable-length blob;
-    /// see engine-onboarding.md for the layout).
+    /// Encode the `i`th import descriptor. See the wire-layout comment
+    /// above. Returns the number of bytes needed; writes iff `out_cap`
+    /// >= that number and `out_ptr` != 0.
     pub fn host_module_import_at(module_handle: u64, index: u32, out_ptr: u32, out_cap: u32) -> u32;
-    /// Encode the `i`th export into `out_ptr`.
+    /// Encode the `i`th export descriptor.
     pub fn host_module_export_at(module_handle: u64, index: u32, out_ptr: u32, out_cap: u32) -> u32;
 
     // ---- Wall 2: host-provider callback dispatch --------------------
@@ -387,6 +442,21 @@ pub const HOST_EBK_MEMORY: u32 = 2;
 pub const HOST_EBK_TABLE: u32 = 3;
 /// Extern-binding kind: global handle.
 pub const HOST_EBK_GLOBAL: u32 = 4;
+
+// -----------------------------------------------------------------------------
+// Extern-type kinds, matching the Wall 9 import/export descriptor wire
+// layout above. Values reuse the extern-binding numbering deliberately —
+// both discriminate over the same four core-Wasm extern kinds.
+// -----------------------------------------------------------------------------
+
+/// Extern-type kind: function.
+pub const HOST_ETK_FUNC: u32 = 1;
+/// Extern-type kind: memory.
+pub const HOST_ETK_MEMORY: u32 = 2;
+/// Extern-type kind: table.
+pub const HOST_ETK_TABLE: u32 = 3;
+/// Extern-type kind: global.
+pub const HOST_ETK_GLOBAL: u32 = 4;
 
 // -----------------------------------------------------------------------------
 // Non-wasm32 stubs.
