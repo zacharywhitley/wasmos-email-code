@@ -17,6 +17,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "adapter-wasm-cm"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen-rt",
+]
+
+[[package]]
 name = "adapter-wasmtime"
 version = "0.1.0"
 dependencies = [

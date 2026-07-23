@@ -1,0 +1,21 @@
+[package]
+name = "adapter-wasm-cm"
+version = "0.1.0"
+edition = "2024"
+description = "Portable WASM adapter — provides wasmos:runtime/component-model on top of ANY wasmos:runtime/core via wasm-cm's runtime-guest"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "adapter:wasm-cm"
+
+[package.metadata.component.target]
+path = "wit"
+
+[package.metadata.component.target.dependencies]
+"wasmos:runtime" = { path = "wit/deps/wasmos-runtime" }
+"tegmentum:common" = { path = "wit/deps/tegmentum-common" }

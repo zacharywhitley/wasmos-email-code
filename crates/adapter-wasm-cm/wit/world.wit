@@ -1,0 +1,22 @@
+package adapter:wasm-cm;
+
+/// Portable WASM adapter — provides `wasmos:runtime/component-model`
+/// on top of ANY `wasmos:runtime/core` implementation, using
+/// wasm-cm's runtime-guest embedded as a data blob.
+///
+/// BACKEND-AGNOSTIC. Imports only the portable `wasmos:runtime/core`
+/// interface — never `host:wasmtime`, `host:wamr`, or any other
+/// backend-specific WIT. Compose it via `wac plug` with any adapter
+/// that exports `core` and the resulting composition provides
+/// `component-model` too.
+world adapter {
+    // === Consumed from the composed adapter beneath us ===
+    // `core` brings its runtime resource. `component-model` `use`s
+    // `core.{runtime}` so both interfaces share the same resource
+    // identity.
+    import wasmos:runtime/core@0.2.0;
+
+    // === Provided to the portable control plane above us ===
+    export wasmos:runtime/component-model@0.2.0;
+    export wasmos:runtime/info@0.2.0;
+}
