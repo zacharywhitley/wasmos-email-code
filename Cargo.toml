@@ -14,6 +14,7 @@ members = [
     "crates/wasmcm-host-api",
     "crates/wasmcm-cli",
     "crates/wasmcm-transpile",
+    "hosts/rust",
     "adapters/mock",
     "adapters/wasmtime-core",
     "tests/differential",
