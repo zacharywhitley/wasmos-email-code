@@ -1068,6 +1068,7 @@ impl<E: HostEngine> Runtime<E> {
                     num_funcs: *num_funcs,
                     dispatch: alloc::sync::Arc::clone(dispatch),
                 },
+                Some(RefImportSource::Type(type_idx)) => ImportSource::Type(*type_idx),
                 None => {
                     // validate_ref_imports would have rejected this
                     // above; a missing entry here means the walk got
@@ -1123,8 +1124,19 @@ impl<E: HostEngine> Runtime<E> {
     /// runtime accepts both func-typed and instance-typed component
     /// imports — the callback dispatcher advertises `num_funcs` at
     /// bind time and the runtime does not otherwise introspect the
-    /// interface's shape at validation time. Every other extern-type
-    /// (component / core-module / value / type) still lands as
+    /// interface's shape at validation time.
+    ///
+    /// For [`RefImportSource::Type`] slots (Wall 7a) the runtime
+    /// accepts type-typed imports — the supplied `TypeIdx` is
+    /// bounds-checked against the enclosing component's type space
+    /// but no subtype check against the declared [`TypeBound`] is
+    /// performed at this wall (identity-only). Any other extern-type
+    /// on the Type source (Func / Instance / …) is refused because
+    /// the runtime has no way to conjure a callable func / instance
+    /// out of a bare type reference.
+    ///
+    /// Every other extern-type (component / core-module / value /
+    /// non-type Type source combinations …) still lands as
     /// [`RuntimeError::Unsupported`] for both flavours; wiring them
     /// belongs to the same round that closes the canon-lower ⇒
     /// callback dispatch path.
@@ -1176,6 +1188,36 @@ impl<E: HostEngine> Runtime<E> {
                     // named a declared import. No exports-map check
                     // is available (or needed) — the callback owns
                     // the shape opaquely.
+                }
+                (RefImportSource::Type(type_idx), ExternType::Type(_)) => {
+                    // Wall 7a: the shim-component pattern imports
+                    // types (e.g. `import type-pollable (sub
+                    // resource)`) that a nested-component
+                    // Instantiate satisfies with a
+                    // `SortIdx::Type(_)` arg. Identity check only —
+                    // confirm the passed ordinal is in the outer's
+                    // type-space. A full subtype check against the
+                    // declared TypeBound belongs to the same round
+                    // that lands cross-component type equality.
+                    if component
+                        .types_by_idx
+                        .get(type_idx.0 as usize)
+                        .is_none()
+                    {
+                        return Err(RuntimeError::Unsupported(alloc::format!(
+                            "component-level import '{name}' is satisfied by a type ordinal \
+                             #{tix} that is outside the enclosing component's type space",
+                            tix = type_idx.0,
+                        )));
+                    }
+                }
+                (RefImportSource::Type(_), _) => {
+                    return Err(RuntimeError::Unsupported(alloc::format!(
+                        "component-level import '{name}' has extern-type ({:?}) but is \
+                         satisfied by a Type ordinal — Type sources only satisfy Type \
+                         imports (Wall 7a)",
+                        imp.ty,
+                    )));
                 }
                 (
                     _,
@@ -1234,23 +1276,65 @@ impl<E: HostEngine> Runtime<E> {
         core_instances: &[RuntimeCoreInstance],
         nested_instances: &[RuntimeInstance],
     ) -> Result<Option<(String, ExportBinding)>, RuntimeError> {
-        let SortIdx::Func(func_idx) = export.target else {
-            return Ok(None);
-        };
-        let resolved = component.funcs.get(func_idx.0 as usize).ok_or_else(|| {
-            RuntimeError::Unsupported(
-                "export references a func index outside the func space".into(),
-            )
-        })?;
-        match resolved.origin {
-            Origin::Canon(canon_ordinal) => self
-                .bind_local_export(component, export, canon_ordinal, core_instances)
-                .map(Some),
-            Origin::Alias(alias_idx) => {
-                Self::try_bind_delegate_export(component, export, alias_idx, nested_instances)
+        match export.target {
+            SortIdx::Func(func_idx) => {
+                let resolved = component.funcs.get(func_idx.0 as usize).ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "export references a func index outside the func space".into(),
+                    )
+                })?;
+                match resolved.origin {
+                    Origin::Canon(canon_ordinal) => self
+                        .bind_local_export(component, export, canon_ordinal, core_instances)
+                        .map(Some),
+                    Origin::Alias(alias_idx) => Self::try_bind_delegate_export(
+                        component,
+                        export,
+                        alias_idx,
+                        nested_instances,
+                    ),
+                    _ => Ok(None),
+                }
             }
+            SortIdx::Instance(instance_idx) => Self::try_bind_instance_export(
+                component,
+                export,
+                instance_idx.0,
+                nested_instances,
+            ),
             _ => Ok(None),
         }
+    }
+
+    /// Wall 7b: bind an instance-typed export by walking the target
+    /// instance ordinal back to a nested-component
+    /// [`RuntimeInstance`] materialised earlier in the same
+    /// instantiation pass. Emits [`ExportBindingKind::Instance`]
+    /// carrying the nested-instance ordinal. Non-nested-component
+    /// backings (an instance sourced from an outer alias, an as-yet-
+    /// unsupported `Origin::Import` on the instance space, …) surface
+    /// as [`RuntimeError::Unsupported`] with a diagnostic that
+    /// pinpoints the offending arm.
+    fn try_bind_instance_export(
+        component: &Component,
+        export: &wasmcm_ir::Export,
+        instance_ordinal: u32,
+        nested_instances: &[RuntimeInstance],
+    ) -> Result<Option<(String, ExportBinding)>, RuntimeError> {
+        let nested_idx = resolve_instance_ordinal_to_nested_idx(component, instance_ordinal)?;
+        if nested_instances.get(nested_idx).is_none() {
+            return Err(RuntimeError::Unsupported(alloc::format!(
+                "instance-typed export '{name}' references nested component instance \
+                 #{nested_idx} which was not materialised (component-instance list mismatch)",
+                name = export.name.name,
+            )));
+        }
+        Ok(Some((
+            export.name.name.to_string(),
+            ExportBinding {
+                kind: ExportBindingKind::Instance(InstanceExportBinding { nested_idx }),
+            },
+        )))
     }
 
     /// Bind a `Local`-flavoured canon-lift export. Split out of
@@ -1847,6 +1931,13 @@ impl<E: HostEngine> Runtime<E> {
                     "canon-lower target import '{import_name}' is satisfied by an \
                      Instance-backed source — cross-component invocation for this shape \
                      is not wired here"
+                )));
+            }
+            Some(RefImportSource::Type(_)) => {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "canon-lower target import '{import_name}' is satisfied by a Type \
+                     ordinal — a type-typed import can never back a canon-lower (which \
+                     needs a callable func/instance)"
                 )));
             }
             None => {
@@ -2542,6 +2633,17 @@ enum RefImportSource<'a> {
         num_funcs: u32,
         dispatch: HostCallbackDispatch,
     },
+    /// Wall 6: satisfy a type-typed import from a `TypeIdx` in the
+    /// enclosing (outer) component's type space. Produced only by
+    /// [`resolve_component_arg_source`] when a nested-component
+    /// `Instantiate` arg targets `SortIdx::Type(_)` (wit-bindgen 0.36
+    /// shim-component pattern: `(with "import-type-pollable" (type
+    /// $pollable))`). The runtime does not introspect the type — the
+    /// caller-supplied ordinal is checked to be in-bounds and the
+    /// nested component's declared import must itself be
+    /// [`ExternType::Type`]; a full subtype check against the declared
+    /// bound is out of scope for this wall.
+    Type(TypeIdx),
 }
 
 /// One row of the "which imports were satisfied at instantiate time"
@@ -2584,6 +2686,13 @@ pub(crate) enum ImportSource {
         num_funcs: u32,
         dispatch: HostCallbackDispatch,
     },
+    /// Wall 7a: satisfied from a component-level type ordinal passed
+    /// as a nested-component `Instantiate` arg. The stored `TypeIdx`
+    /// points into the enclosing (outer) component's type space and
+    /// is retained for diagnostic / future subtype-check use — the
+    /// dispatch surface never touches a type-typed import.
+    #[allow(dead_code)]
+    Type(TypeIdx),
 }
 
 impl core::fmt::Debug for ImportSatisfaction {
@@ -2596,6 +2705,7 @@ impl core::fmt::Debug for ImportSatisfaction {
                 &match &self.source {
                     ImportSource::Instance => "Instance",
                     ImportSource::HostCallback { .. } => "HostCallback",
+                    ImportSource::Type(_) => "Type",
                 },
             )
             .finish()
@@ -3288,9 +3398,10 @@ impl RuntimeInstance {
                     )));
                 }
             }
-            ExportBindingKind::Delegate(_) => {
-                // Delegate bindings surface as Unsupported from
-                // `call_export_core`; the shim just forwards.
+            ExportBindingKind::Delegate(_) | ExportBindingKind::Instance(_) => {
+                // Delegate + Instance-typed bindings surface as
+                // Unsupported from `call_export_core`; the shim just
+                // forwards.
             }
         }
         self.call_export(engine, name, args)
@@ -3436,7 +3547,7 @@ impl RuntimeInstance {
     fn delegate_binding_for(&self, name: &str) -> Option<DelegateBinding> {
         match &self.exports.get(name)?.kind {
             ExportBindingKind::Delegate(d) => Some(d.clone()),
-            ExportBindingKind::Local(_) => None,
+            ExportBindingKind::Local(_) | ExportBindingKind::Instance(_) => None,
         }
     }
 
@@ -3536,6 +3647,13 @@ impl RuntimeInstance {
                     "export '{name}' is a nested-component delegate (M7 composition) — \
                      cross-component invocation through the dispatcher-callback surface is \
                      not yet wired"
+                )));
+            }
+            ExportBindingKind::Instance(_) => {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "export '{name}' is instance-typed (Wall 7b) — per-func projection out \
+                     of an instance-typed binding is a separate wire; call the projected \
+                     export on the underlying nested instance directly"
                 )));
             }
         };
@@ -3816,7 +3934,7 @@ struct ExportBinding {
     /// (`Delegate`, M7 composition).
     kind: ExportBindingKind,
 }
-/// The two flavours of [`ExportBinding`] the runtime tracks.
+/// The three flavours of [`ExportBinding`] the runtime tracks.
 #[derive(Debug, Clone)]
 enum ExportBindingKind {
     /// A canon-lift-backed export whose core func / memory / realloc /
@@ -3829,6 +3947,27 @@ enum ExportBindingKind {
     /// nested instance's own `call_export` when the delegate is
     /// invoked.
     Delegate(DelegateBinding),
+    /// Wall 7b: an instance-typed export — the outer component
+    /// re-exports a nested-component instance under a wire name (the
+    /// wit-bindgen 0.36 shim-component pattern:
+    /// `(export "wasi:clocks/monotonic-clock@0.2.3" (instance
+    /// $shim-instance))`). The stored `nested_idx` points into
+    /// [`RuntimeInstance::nested_instances`]; per-func projection
+    /// out of the instance-typed binding is a separate wire (call
+    /// paths through it are not yet wired at this milestone).
+    Instance(#[allow(dead_code)] InstanceExportBinding),
+}
+
+/// The `Instance` flavour of [`ExportBindingKind`] (Wall 7b). Holds
+/// the nested-instance ordinal so a future call path can project a
+/// named func out of the underlying [`RuntimeInstance`] without
+/// re-walking the outer component's export list.
+#[derive(Debug, Clone)]
+struct InstanceExportBinding {
+    /// Ordinal into [`RuntimeInstance::nested_instances`] naming the
+    /// nested component instance being re-exported.
+    #[allow(dead_code)]
+    nested_idx: usize,
 }
 
 /// The `Local` flavour of [`ExportBindingKind`] — the M3–M6 shape.
@@ -4215,9 +4354,29 @@ fn resolve_component_arg_source<'a>(
             })?;
             Ok(RefImportSource::Instance(inst))
         }
+        SortIdx::Type(type_idx) => {
+            // Wall 6: wit-bindgen 0.36's shim-component pattern
+            // includes type args alongside func args, e.g.
+            // `(with "import-type-pollable" (type $pollable))`. Walk
+            // the outer's type-space to confirm the ordinal is in
+            // bounds and pass the TypeIdx through — the nested
+            // component's declared import (which must itself be
+            // `ExternType::Type(_)` — enforced by validate_ref_imports)
+            // consumes it as an opaque handle. No subtype check
+            // against the declared TypeBound is performed here; that
+            // arm is orthogonal to closing the instantiation walk.
+            if outer.types_by_idx.get(type_idx.0 as usize).is_none() {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "component-instantiate arg targets type #{tix} which is outside the outer \
+                     type space",
+                    tix = type_idx.0,
+                )));
+            }
+            Ok(RefImportSource::Type(type_idx))
+        }
         _ => Err(RuntimeError::Unsupported(alloc::format!(
-            "component-instantiate arg targets sort {target:?} — only Func / Instance are \
-             wired at M7"
+            "component-instantiate arg targets sort {target:?} — only Func / Instance / Type \
+             are wired at M7"
         ))),
     }
 }

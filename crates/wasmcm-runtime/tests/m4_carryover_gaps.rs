@@ -38,9 +38,9 @@ use wasmcm_ir::instances::{Origin, ResolvedRef};
 use wasmcm_ir::{
     Alias, Canon, CanonOpts, Component, ComponentIdx, ComponentInstance,
     ComponentInstantiateArg, ComponentTypeExtern, CoreFuncIdx, CoreInlineExport, CoreInstance,
-    CoreInstantiateArg, CoreInstanceIdx, CoreModule, ExternAttribute, ExternName, ExternType,
-    FuncIdx, FuncType, Import, InstanceTypeBody, InstanceTypeDecl, PrimValType, SortIdx,
-    SortTag, TypeDef, TypeIdx, ValType,
+    CoreInstantiateArg, CoreInstanceIdx, CoreModule, Export, ExternAttribute, ExternName,
+    ExternType, FuncIdx, FuncType, Import, InstanceIdx, InstanceTypeBody, InstanceTypeDecl,
+    PrimValType, SortIdx, SortTag, TypeBound, TypeDef, TypeIdx, ValType,
 };
 use wasmcm_runtime::{HostCallbackDispatch, HostProviderId, ImportedInstance, Runtime};
 
@@ -483,4 +483,198 @@ fn canon_lift_arg_rejects_non_lift_canon_entry() {
         msg.contains("is not a `canon lift`"),
         "diagnostic must call out the non-Lift shape, got: {msg}",
     );
+}
+
+// -----------------------------------------------------------------------------
+// Wall 6 + 7a: SortIdx::Type args satisfying nested Type imports
+// -----------------------------------------------------------------------------
+
+/// wit-bindgen 0.36's shim-component pattern threads types alongside
+/// funcs as instantiation args (`(with "import-type-pollable" (type
+/// $pollable))`). The shim declares matching `import type` decls
+/// (e.g. `(import "import-type-pollable" (type (sub resource)))`)
+/// which must accept the passed `TypeIdx` at the recursive
+/// `validate_ref_imports` step.
+///
+/// Wall 6 extends `resolve_component_arg_source` to accept
+/// `SortIdx::Type(_)` targets by resolving them to a
+/// `RefImportSource::Type(TypeIdx)`. Wall 7a extends
+/// `validate_ref_imports` to accept those against `ExternType::Type`
+/// imports (identity check on the ordinal — no subtype check
+/// against the declared `TypeBound` at this milestone).
+///
+/// This test proves both wires close: an outer that passes a
+/// locally-defined type as the `import-type-pollable` arg of a
+/// nested-component `Instantiate` no longer bails at either the
+/// arg-source resolver or the nested's validate step.
+#[test]
+fn type_arg_satisfies_nested_type_import() {
+    let outer = build_type_arg_outer_component();
+    let engine = MockEngine::new();
+    let mut rt = Runtime::new(engine);
+    let imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
+    let _inst = rt
+        .instantiate_with_imports(Arc::new(outer), imports)
+        .expect(
+            "outer with a type-typed arg to nested-component Instantiate must instantiate \
+             once Walls 6 + 7a are wired (previously bailed with 'only Func / Instance are \
+             wired' at resolve_component_arg_source)",
+        );
+}
+
+/// Companion negative check: a Type-typed component arg that
+/// targets an out-of-bounds `TypeIdx` must surface a wire-clean
+/// diagnostic rather than a panic.
+#[test]
+fn type_arg_rejects_out_of_bounds_type_ordinal() {
+    let mut outer = build_type_arg_outer_component();
+    // Rewrite the sole component-instance's sole arg's target to
+    // point at a type ordinal outside the outer's type space.
+    if let ComponentInstance::Instantiate { args, .. } = &mut outer.component_instances[0] {
+        args[0].target = SortIdx::Type(TypeIdx(999));
+    } else {
+        panic!("test fixture invariant broken: expected Instantiate");
+    }
+    let engine = MockEngine::new();
+    let mut rt = Runtime::new(engine);
+    let imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
+    let err = rt
+        .instantiate_with_imports(Arc::new(outer), imports)
+        .expect_err("out-of-bounds Type arg ordinal must be refused");
+    let msg = format!("{err}");
+    assert!(
+        msg.contains("type #999") && msg.contains("outside the outer type space"),
+        "diagnostic must pinpoint the offending ordinal, got: {msg}",
+    );
+}
+
+/// Build a minimal outer that exercises Wall 6 + Wall 7a:
+///
+/// - Outer type 0 = `u64` (a Defined type — the arg source).
+/// - Nested component definition: one type-typed import
+///   (`import-type-pollable: (sub resource)`), no exports, no funcs,
+///   no core modules.
+/// - Outer `component_instances[0]` = `Instantiate { component: 0,
+///   args: [ ("import-type-pollable", SortIdx::Type(0)) ] }`.
+fn build_type_arg_outer_component() -> Component {
+    let mut outer = Component::empty(0);
+
+    // Outer type 0: a plain u64. Serves only as an in-bounds handle
+    // the arg-source resolver can pass through.
+    outer.types.push(TypeDef::Defined(
+        wasmcm_ir::DefValType::Prim(PrimValType::U64),
+    ));
+    outer.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+
+    // Nested component: one type-typed import, nothing else.
+    let mut nested = Component::empty(0);
+    nested.imports.push(Import {
+        name: ExternName {
+            name: "import-type-pollable".into(),
+            attrs: Box::from([] as [ExternAttribute; 0]),
+        },
+        ty: ExternType::Type(TypeBound::SubResource),
+    });
+    nested
+        .types_by_idx
+        .push(ResolvedRef::new(Origin::Import(0)));
+    outer.components.push(Arc::new(nested));
+    outer
+        .components_by_idx
+        .push(ResolvedRef::new(Origin::Definition(0)));
+
+    // Component-instance: instantiate the nested with the outer's
+    // type as the `import-type-pollable` arg.
+    outer.component_instances.push(ComponentInstance::Instantiate {
+        component: ComponentIdx(0),
+        args: Box::from([ComponentInstantiateArg {
+            name: ExternName {
+                name: "import-type-pollable".into(),
+                attrs: Box::from([] as [ExternAttribute; 0]),
+            },
+            target: SortIdx::Type(TypeIdx(0)),
+        }]),
+    });
+    outer
+        .instances_by_idx
+        .push(ResolvedRef::new(Origin::Definition(0)));
+
+    outer
+}
+
+// -----------------------------------------------------------------------------
+// Wall 7b: try_bind_export binds instance-typed exports
+// -----------------------------------------------------------------------------
+
+/// wit-bindgen 0.36 re-exports the shim-component-instance from the
+/// outer under a wire name (`(export "wasi:clocks/monotonic-clock@
+/// 0.2.3" (instance $shim-instance))`), which lands as an
+/// `Export { target: SortIdx::Instance(_), ... }` in the outer's
+/// export list. Wall 7b extends `try_bind_export` to materialise
+/// this as an `ExportBindingKind::Instance` holding the
+/// nested-instance ordinal.
+///
+/// This test proves the wire is closed: an outer that re-exports a
+/// nested-component instance under a wire name surfaces that name
+/// through `export_names()` (which reads the built exports map).
+#[test]
+fn instance_typed_export_binds_and_appears_in_names() {
+    let outer = build_instance_reexport_outer_component();
+    let engine = MockEngine::new();
+    let mut rt = Runtime::new(engine);
+    let imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
+    let inst = rt
+        .instantiate_with_imports(Arc::new(outer), imports)
+        .expect(
+            "outer with an instance-typed export re-projecting a nested-component instance \
+             must instantiate once Wall 7b is wired (previously bailed silently by \
+             returning None from try_bind_export)",
+        );
+    let names = inst.export_names();
+    assert!(
+        names.contains(&"reexported-instance"),
+        "instance-typed export name must appear in export_names(), got: {names:?}",
+    );
+}
+
+/// Build a minimal outer that exercises Wall 7b:
+///
+/// - Nested component definition: empty (no imports / no exports /
+///   no core modules).
+/// - Outer `component_instances[0]` = `Instantiate { component: 0,
+///   args: [] }` — the sole nested instance.
+/// - Outer `exports[0]` = `Export { name: "reexported-instance",
+///   target: SortIdx::Instance(0) }` — re-exports the nested
+///   instance under a wire name.
+fn build_instance_reexport_outer_component() -> Component {
+    let mut outer = Component::empty(0);
+
+    // Nested component: empty stub, imports nothing, exports nothing.
+    let nested = Component::empty(0);
+    outer.components.push(Arc::new(nested));
+    outer
+        .components_by_idx
+        .push(ResolvedRef::new(Origin::Definition(0)));
+
+    // Component-instance: instantiate the nested with no args.
+    outer.component_instances.push(ComponentInstance::Instantiate {
+        component: ComponentIdx(0),
+        args: Box::from([] as [ComponentInstantiateArg; 0]),
+    });
+    outer
+        .instances_by_idx
+        .push(ResolvedRef::new(Origin::Definition(0)));
+
+    // Outer export: `"reexported-instance"` targets the nested
+    // instance we just materialised.
+    outer.exports.push(Export {
+        name: ExternName {
+            name: "reexported-instance".into(),
+            attrs: Box::from([] as [ExternAttribute; 0]),
+        },
+        target: SortIdx::Instance(InstanceIdx(0)),
+        ascribed: None,
+    });
+
+    outer
 }
