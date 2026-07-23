@@ -9,6 +9,64 @@ tool's shape reason-about-able and to make the coupling with
 - Referenced by: [`README.md`](../README.md),
   [`release-cadence.md`](release-cadence.md).
 
+## Two roles: consumer and implementer
+
+Any WIT interface has two possible JS emissions. The `--role` flag
+picks which one.
+
+- **`--role=consumer` (default).** JS *calls* a wasm module that
+  exports the WIT. Emits `instantiate(module, imports)` returning
+  typed exports. Output file stem: `<world>.mjs` + `<world>.d.ts`.
+
+- **`--role=implementer`.** JS *satisfies* a WIT that some wasm module
+  imports. Emits `createImportBag(impls, memoryProvider)` returning a
+  `WebAssembly.Imports` bag keyed by interface identifier. Output file
+  stem: `<world>.impl.mjs` + `<world>.impl.d.ts`.
+
+Same WIT, same canonical-ABI math, opposite direction. The consumer's
+`_lift_*` becomes the implementer's argument-lift on the wasm boundary;
+the consumer's `_lower_*` becomes the implementer's return-lower. The
+per-type marshal helpers are shared verbatim.
+
+**Namespace convention.** In implementer mode, the wasm-side key of
+each entry in the emitted bag is the interface identifier
+(e.g. `browser:crypto/random`) — the same shape a consumer wasm module
+would use for its import declarations. No `#` suffix; that's an
+export-side convention.
+
+**Memory boundary.** `createImportBag` takes a `memoryProvider` with
+lazy `memory()` and `realloc(oldPtr, oldSize, align, newSize)`
+callbacks. Both are invoked at every wasm-import call site, not once
+at bag creation — the wasm instance doesn't exist yet when the bag is
+built. Standard usage pattern:
+
+```js
+const box = { instance: null };
+const bag = createImportBag(impls, {
+    memory: () => box.instance.exports.memory,
+    realloc: (o, os, a, s) => box.instance.exports.cabi_realloc(o, os, a, s),
+});
+box.instance = (await WebAssembly.instantiate(module, { ...bag })).instance;
+```
+
+**Symmetric direction walking.** Implementer mode considers both the
+world's imports and its exports as things the JS satisfies. A world
+written as `world foo { export bar; }` (the browser-wit "host world"
+style — the host provides `bar`) and one written as
+`world foo { import bar; }` (the wasm-module-imports-bar style) both
+produce the same implementer bindings for `bar`. This keeps the tool
+usable from both perspectives without forcing a WIT rewrite.
+
+**Combined invocation.** `--role consumer,implementer` emits both
+sides in a single pass — useful for symmetric WITs where the same
+code base holds both an in-JS caller and an in-JS host implementation.
+
+**Out of scope for the roles split.** Async funcs return `Promise<T>`
+in both roles; the subtask scheduler is caller-supplied either way.
+Guest-exported resources in consumer mode remain class-shaped exports;
+implementer mode treats every reachable resource as host-shaped
+(user-supplied class, handle-table-managed).
+
 ## The jco split
 
 jco has historically bundled two concerns into one tool:

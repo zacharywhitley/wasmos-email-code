@@ -23,14 +23,20 @@ release-cadence coordination with wasm-cm in
 ## Usage
 
 ```
-wit-js-bindgen <WIT_PATH> [--world <NAME>] --out <OUT_DIR>
+wit-js-bindgen <WIT_PATH> [--world <NAME>] [--role <ROLES>] --out <OUT_DIR>
 ```
 
 `WIT_PATH` is a `.wit` file or a WIT package directory. `--world`
-defaults to the sole world in the package. Output is
-`<world>.mjs` + `<world>.d.ts` under `<OUT_DIR>`.
+defaults to the sole world in the package. `--role` accepts
+`consumer` (default), `implementer`, or a comma-separated combination.
+Output goes under `<OUT_DIR>`:
 
-The emitted module exposes one entry point:
+- Consumer: `<world>.mjs` + `<world>.d.ts` — call a wasm module that
+  exports the WIT.
+- Implementer: `<world>.impl.mjs` + `<world>.impl.d.ts` — satisfy a
+  WIT that a wasm module imports.
+
+The consumer-role emitted module exposes one entry point:
 
 ```js
 import { instantiate } from "./w.mjs";
@@ -49,6 +55,19 @@ const exports = await instantiate(module, {
 exports.tick();
 // interface-typed exports on nested objects, indexed by interface id
 exports["wasi:http/incoming-handler"].handle(req);
+```
+
+The implementer-role emitted module exposes:
+
+```js
+import { createImportBag } from "./w.impl.mjs";
+
+const box = { instance: null };
+const bag = createImportBag(impls, {
+    memory: () => box.instance.exports.memory,
+    realloc: (o, os, a, s) => box.instance.exports.cabi_realloc(o, os, a, s),
+});
+box.instance = (await WebAssembly.instantiate(module, { ...bag })).instance;
 ```
 
 Runtime canonical-ABI helpers (string transcode, list marshal,

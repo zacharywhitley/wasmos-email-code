@@ -7,19 +7,33 @@
 use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
+use wit_parser::decoding::{decode, DecodedWasm};
 use wit_parser::{Resolve, WorldId};
 
 pub mod emit;
 pub mod marshal;
 pub mod names;
 
+pub use emit::Role;
+
 pub struct Generated {
     pub world_name: String,
     pub js: String,
     pub ts: String,
+    pub role: Role,
 }
 
+/// Load a `.wit` file, a WIT package directory, or a `.wasm` component
+/// (or a WIT-package-encoded-as-wasm). Returns the resolved WIT plus
+/// the candidate worlds to pick from.
+///
+/// Detection is by file extension for `.wasm`; anything else is treated
+/// as WIT text (file) or a package (directory).
 pub fn load_wit(path: &Path) -> Result<(Resolve, Vec<WorldId>)> {
+    if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("wasm") {
+        return load_wasm(path);
+    }
+
     let mut resolve = Resolve::default();
     let pkg = if path.is_dir() {
         let (pkg, _sources) = resolve.push_dir(path).with_context(|| {
@@ -35,6 +49,20 @@ pub fn load_wit(path: &Path) -> Result<(Resolve, Vec<WorldId>)> {
     };
     let worlds = resolve.packages[pkg].worlds.values().copied().collect();
     Ok((resolve, worlds))
+}
+
+fn load_wasm(path: &Path) -> Result<(Resolve, Vec<WorldId>)> {
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("failed to read wasm file: {}", path.display()))?;
+    match decode(&bytes)
+        .with_context(|| format!("failed to decode wasm component: {}", path.display()))?
+    {
+        DecodedWasm::Component(resolve, world) => Ok((resolve, vec![world])),
+        DecodedWasm::WitPackage(resolve, pkg) => {
+            let worlds = resolve.packages[pkg].worlds.values().copied().collect();
+            Ok((resolve, worlds))
+        }
+    }
 }
 
 pub fn select_world(
@@ -74,13 +102,26 @@ pub fn select_world(
     }
 }
 
+/// Emit the default consumer-role bindings for a world. Kept as a
+/// backward-compatible entry point; new callers should prefer
+/// [`generate_with`].
 pub fn generate(resolve: &Resolve, world: WorldId) -> Result<Generated> {
+    generate_with(resolve, world, Role::Consumer)
+}
+
+/// Emit bindings for a world in the requested role.
+///
+/// - `Role::Consumer` — JS *calls* a wasm module that exports the WIT.
+/// - `Role::Implementer` — JS *satisfies* a WIT that some wasm module
+///   imports.
+pub fn generate_with(resolve: &Resolve, world: WorldId, role: Role) -> Result<Generated> {
     let world_name = resolve.worlds[world].name.clone();
-    let js = emit::js::emit(resolve, world)?;
-    let ts = emit::ts::emit(resolve, world)?;
+    let js = emit::js::emit_with(resolve, world, role)?;
+    let ts = emit::ts::emit_with(resolve, world, role)?;
     Ok(Generated {
         world_name,
         js,
         ts,
+        role,
     })
 }

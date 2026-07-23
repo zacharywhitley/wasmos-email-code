@@ -14,6 +14,36 @@ use wit_parser::{
 pub mod js;
 pub mod ts;
 
+/// Which side of the wasm/JS boundary the emitted code sits on.
+///
+/// A single WIT interface has two possible JS emissions — the module
+/// that *calls* a wasm implementation of it, and the module that
+/// *provides* a JS implementation to a wasm module that imports it.
+/// Same marshal math, opposite direction.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Role {
+    Consumer,
+    Implementer,
+}
+
+impl Role {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "consumer" => Ok(Role::Consumer),
+            "implementer" => Ok(Role::Implementer),
+            other => Err(anyhow!(
+                "unknown role `{other}` (expected `consumer` or `implementer`)"
+            )),
+        }
+    }
+    pub fn file_stem_suffix(self) -> &'static str {
+        match self {
+            Role::Consumer => "",
+            Role::Implementer => ".impl",
+        }
+    }
+}
+
 pub struct Ctx<'a> {
     pub resolve: &'a Resolve,
     pub world: WorldId,

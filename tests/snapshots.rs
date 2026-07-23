@@ -1,7 +1,7 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use wit_js_bindgen::{generate, load_wit, select_world};
+use wit_js_bindgen::{generate, generate_with, load_wit, select_world, Role};
 
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -19,8 +19,16 @@ fn run_named(name: &str, world: Option<&str>) {
     let file = fixtures_dir().join(format!("{name}.wit"));
     let dir = fixtures_dir().join(name);
     let input = if dir.is_dir() { dir } else { file };
+    run_input(name, &input, world);
+}
 
-    let (resolve, worlds) = load_wit(&input).expect("load");
+fn run_wasm(name: &str, wasm_name: &str, world: Option<&str>) {
+    let input = fixtures_dir().join("wasm").join(format!("{wasm_name}.wasm"));
+    run_input(name, &input, world);
+}
+
+fn run_input(name: &str, input: &Path, world: Option<&str>) {
+    let (resolve, worlds) = load_wit(input).expect("load");
     let world_id = select_world(&resolve, &worlds, world).expect("select");
     let out = generate(&resolve, world_id).expect("generate");
 
@@ -66,3 +74,64 @@ fn run_named(name: &str, world: Option<&str>) {
 #[test] fn include_rename()        { run_named("51-include-rename",    Some("child")); }
 #[test] fn include_transitive()    { run_named("52-include-transitive", Some("grandchild")); }
 #[test] fn include_cross_package() { run_named("53-include-cross-package", Some("app")); }
+
+// Component-binary input path — WIT recovered from `.wasm` files.
+// Fixtures produced by:
+//   wasm-tools component wit --wasm <fixture>.wit -o wasm/<n>.wasm      (WitPackage path)
+//   wasm-tools component embed ... | wasm-tools component new           (Component path)
+#[test] fn wasm_wit_pkg_record()             { run_wasm("60-record",             "60-record",             None); }
+#[test] fn wasm_wit_pkg_counter_resource()   { run_wasm("61-counter-resource",   "61-counter-resource",   None); }
+#[test] fn wasm_wit_pkg_import_iface()       { run_wasm("62-import-iface",       "62-import-iface",       None); }
+#[test] fn wasm_real_component()             { run_wasm("63-record-component",   "63-record-component",   None); }
+
+// Implementer-role: JS satisfies a WIT that a wasm module imports.
+// Output file suffix is `.impl.` — snapshot dirs mirror.
+#[test] fn impl_basic()       { run_impl("70-impl-basic",       None); }
+#[test] fn impl_resource()    { run_impl("71-impl-resource",    None); }
+#[test] fn impl_multi_iface() { run_impl("72-impl-multi-iface", None); }
+
+fn run_impl(name: &str, world: Option<&str>) {
+    let file = fixtures_dir().join(format!("{name}.wit"));
+    let dir = fixtures_dir().join(name);
+    let input = if dir.is_dir() { dir } else { file };
+
+    let (resolve, worlds) = load_wit(&input).expect("load");
+    let world_id = select_world(&resolve, &worlds, world).expect("select");
+    let out = generate_with(&resolve, world_id, Role::Implementer).expect("generate impl");
+
+    let expected_root = expected_dir().join(name);
+    let expected_js = expected_root.join(format!("{}.impl.mjs", out.world_name));
+    let expected_ts = expected_root.join(format!("{}.impl.d.ts", out.world_name));
+
+    if std::env::var("BLESS").is_ok() {
+        fs::create_dir_all(&expected_root).unwrap();
+        fs::write(&expected_js, &out.js).unwrap();
+        fs::write(&expected_ts, &out.ts).unwrap();
+        return;
+    }
+
+    let expected_js_s = fs::read_to_string(&expected_js).expect("expected impl mjs missing");
+    let expected_ts_s = fs::read_to_string(&expected_ts).expect("expected impl d.ts missing");
+    assert_eq!(out.js, expected_js_s, "impl js mismatch for {name}");
+    assert_eq!(out.ts, expected_ts_s, "impl ts mismatch for {name}");
+}
+
+// A WIT-package-encoded-as-wasm must produce byte-identical output to
+// its source .wit file — the recovered Resolve is meant to be the same
+// object graph. If this drifts, either the encoder or wit-parser changed
+// shape in a way we need to notice.
+#[test]
+fn wasm_and_wit_input_agree() {
+    let wasm = fixtures_dir().join("wasm/60-record.wasm");
+    let wit = fixtures_dir().join("06-record.wit");
+
+    let (r1, w1) = load_wit(&wasm).expect("load wasm");
+    let g1 = generate(&r1, select_world(&r1, &w1, None).unwrap()).expect("gen wasm");
+
+    let (r2, w2) = load_wit(&wit).expect("load wit");
+    let g2 = generate(&r2, select_world(&r2, &w2, None).unwrap()).expect("gen wit");
+
+    assert_eq!(g1.js, g2.js, "js differs between wasm and wit input");
+    assert_eq!(g1.ts, g2.ts, "ts differs between wasm and wit input");
+    assert_eq!(g1.world_name, g2.world_name, "world name differs");
+}
