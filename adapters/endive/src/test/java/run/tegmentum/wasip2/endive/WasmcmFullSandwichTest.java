@@ -63,43 +63,44 @@ import run.tegmentum.wasmcm.endive.WasmcmRuntimeGuestLoader;
  * <p>Task 22 lands the <em>JVM lane</em>: bindings + connector + a positive-assertion end-to-end
  * proof for the currently-supported runtime subset (see {@link #scalarComponentThroughConnector} —
  * a real components-model roundtrip through the same connector shape the sandwich test uses). The
- * sandwich itself is a <em>runtime</em> concern; three separate wasm-cm walls block it, all in the
- * frozen {@code wasm-cm/crates/} tree:
+ * three original Wall-10 sub-walls have all landed in wasm-cm, but sandwich end-to-end exposes a
+ * follow-on Wall 11 that keeps the composition non-runnable today:
  *
  * <ol>
- *   <li><b>Wall 10a — composed sandwich: {@code Origin::Import} on instance space is
- *       unsupported.</b> {@code wac plug} composes clock_reader + wasi_p2_clocks into a single
- *       component whose outer instance-space entries have origin {@code Import} (each nested
- *       component-instance is projected back into the outer as an import). {@code
- *       resolve_instance_ordinal_to_nested_idx} only wires {@code Origin::Definition} today, so the
- *       composed component fails at instantiate-with-imports with {@code "instance-space ordinal #0
- *       has origin Import(0) — only Definition (via ComponentInstance::Instantiate) is wired at
- *       M7"}. See {@code wasm-cm/crates/wasmcm-runtime/src/lib.rs:4493-4499}.
- *   <li><b>Wall 10b — bare app + direct host-callback: canon-lower type-idx out of range when the
- *       imported interface {@code use}s a type from a sibling interface.</b> Loading {@code
- *       clock_reader.component.wasm} directly and satisfying the {@code
- *       wasi:clocks/monotonic-clock@0.2.3} import via a {@link HostProvider} fails at bind time
- *       with {@code "canon-lower target func 'now' in interface TypeIdx(0): local type-idx
- *       TypeIdx(2) out of range (interface has 2 local types)"}. The interface aliases {@code
- *       pollable} from {@code wasi:io/poll} into its local type space, but the {@code
- *       walk_interface_for_func_slot} pass only collects {@code InstanceTypeDecl::Type} entries
- *       into {@code local_types} — it skips {@code Alias} into the type space, so any func whose
- *       param/result-type resolves through the alias fails. See {@code
- *       wasm-cm/crates/wasmcm-runtime/src/lib.rs:2483-2519}.
- *   <li><b>Wall 10c — provider alone: per-func projection out of instance-typed exports is not
- *       wired.</b> {@code wasi_p2_clocks.component.wasm} instantiates cleanly (the
- *       endive4j-provider test proves that), and its exports enumerate as the interface names
- *       {@code wasi:clocks/monotonic-clock@0.2.3} and {@code wasi:clocks/wall-clock@0.2.3}. But
- *       there is no callable {@code #now} projection — {@code call_export_core} rejects
- *       instance-typed bindings with {@code "export 'X' is instance-typed (Wall 7b) — per-func
- *       projection out of an instance-typed binding is a separate wire; call the projected export
- *       on the underlying nested instance directly"}. See {@code
- *       wasm-cm/crates/wasmcm-runtime/src/lib.rs:3652-3658}.
+ *   <li><b>Wall 10a — <em>landed</em>.</b> {@code resolve_component_arg_source} now routes both
+ *       {@code Origin::Import} (composed-sandwich instantiate-arg targeting one of the outer
+ *       component's own imports) and {@code Origin::Alias} (projecting a sibling nested-instance's
+ *       instance-typed export) for {@code SortIdx::Instance(_)}. See {@code
+ *       wasm-cm/crates/wasmcm-runtime/src/lib.rs} (revised {@code resolve_component_arg_source} +
+ *       new {@code clone_ref_import_source}).
+ *   <li><b>Wall 10b — <em>landed</em>.</b> {@code resolve_interface_func_slot} walks every decl
+ *       that grows the interface's local type space in wire order — {@code Type}, {@code
+ *       Alias}-into-Type, and {@code Export}-of-{@code Type(Eq/SubResource)} — and the trampoline's
+ *       {@code scalar_kind_of} chases {@code Ref(TypeIdx(_))} through the local body up to the
+ *       leaf primitive so the scalar-only bridge accepts {@code func () -> instant} where {@code
+ *       instant} is an interface-local type alias for {@code u64}.
+ *   <li><b>Wall 10c — <em>landed</em>.</b> {@code RuntimeInstance::call_export} now detects
+ *       {@code iface.func} / {@code iface#func} dotted names, projects them through {@link
+ *       ExportBindingKind#Instance} bindings, and dispatches on the corresponding nested
+ *       instance. Missing projected names surface as {@code MissingExport("func")} on the
+ *       nested rather than as {@code MissingExport("iface.func")} on the outer.
  * </ol>
  *
- * <p>Any one of the three walls closing (composition support, alias-into-type-space collection, or
- * per-func projection out of instance exports) is enough to make the sandwich runnable — the
- * connector plumbing does not change.
+ * <h3>Wall 11 (composed sandwich blocker)</h3>
+ *
+ * <p>With Walls 10a-c landed, {@code sandwich.component.wasm} advances past
+ * instantiate-with-imports to canon-lower synthesis for the app-side component's imported {@code
+ * wasi:clocks/monotonic-clock@0.2.3} instance. Since that instance is the alias-projected
+ * shim-instance (a {@link RuntimeInstance} produced by the composition's own provider
+ * instantiation), the runtime reaches {@code synthesize_canon_lower_func}'s {@code
+ * RefImportSource::Instance} arm and returns {@code "canon-lower target import
+ * 'wasi:clocks/monotonic-clock@0.2.3' is satisfied by an Instance-backed source — cross-component
+ * invocation for this shape is not wired here"}. See {@code
+ * wasm-cm/crates/wasmcm-runtime/src/lib.rs:1942-1948}. Closing that arm requires two coupled
+ * pieces of runtime work: (1) letting the shim-component's {@code Origin::Import}-sourced
+ * re-exports bind as callable exports on the nested {@link RuntimeInstance}, and (2) walking from
+ * a projected shim's exported func binding back to a {@code FuncHandle} the outer's canon-lower can
+ * mint a scalar trampoline around.
  */
 @DisplayName("wasmcm full sandwich (app -> wasm-cm guest -> wasi-p2 provider -> JvmHostPrimitives)")
 final class WasmcmFullSandwichTest {
@@ -206,11 +207,13 @@ final class WasmcmFullSandwichTest {
 
   @Test
   @Disabled(
-      "Sandwich cannot execute yet: three separate wasm-cm runtime walls remain — "
-          + "(1) Origin::Import on instance space unsupported (composed sandwich path), "
-          + "(2) canon-lower type-idx out of range on interface with `use`d type (bare-app path), "
-          + "(3) per-func projection out of instance-typed exports not wired (provider-only path). "
-          + "See class Javadoc for file:line pointers into wasm-cm/crates/wasmcm-runtime.")
+      "Sandwich cannot execute yet: Walls 10a-c landed but sandwich exposes Wall 11 — "
+          + "cross-component invocation for a canon-lower target whose interface import is "
+          + "satisfied by a projected RuntimeInstance is not wired. Composed sandwich reaches "
+          + "synthesize_canon_lower_func's RefImportSource::Instance arm with "
+          + "\"canon-lower target import 'wasi:clocks/monotonic-clock@0.2.3' is satisfied by an "
+          + "Instance-backed source — cross-component invocation for this shape is not wired here\". "
+          + "See wasm-cm/crates/wasmcm-runtime/src/lib.rs:1942-1948 and class Javadoc.")
   @DisplayName("clock_reader.elapsed(0) roundtrips through the full sandwich")
   void sandwichSketch() throws Exception {
     byte[] guestBytes = WasmcmRuntimeGuestLoader.locateGuestWasmOrNull();
