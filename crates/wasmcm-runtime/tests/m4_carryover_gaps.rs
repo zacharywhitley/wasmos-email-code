@@ -36,10 +36,11 @@ use wasmcm_host_api::engine::HostEngine;
 use wasmcm_host_api::{FuncType as CoreFuncType, ValType as CoreValType, Value};
 use wasmcm_ir::instances::{Origin, ResolvedRef};
 use wasmcm_ir::{
-    Alias, Canon, CanonOpts, Component, ComponentTypeExtern, CoreFuncIdx, CoreInlineExport,
-    CoreInstance, CoreInstantiateArg, CoreInstanceIdx, CoreModule, ExternAttribute, ExternName,
-    ExternType, FuncIdx, FuncType, Import, InstanceTypeBody, InstanceTypeDecl, PrimValType,
-    SortIdx, SortTag, TypeDef, TypeIdx, ValType,
+    Alias, Canon, CanonOpts, Component, ComponentIdx, ComponentInstance,
+    ComponentInstantiateArg, ComponentTypeExtern, CoreFuncIdx, CoreInlineExport, CoreInstance,
+    CoreInstantiateArg, CoreInstanceIdx, CoreModule, ExternAttribute, ExternName, ExternType,
+    FuncIdx, FuncType, Import, InstanceTypeBody, InstanceTypeDecl, PrimValType, SortIdx,
+    SortTag, TypeDef, TypeIdx, ValType,
 };
 use wasmcm_runtime::{HostCallbackDispatch, HostProviderId, ImportedInstance, Runtime};
 
@@ -338,4 +339,148 @@ fn mock_module_descriptor_cb_re_export() -> wasmcm_adapter_mock::module::ModuleD
         }],
         start: None,
     }
+}
+
+// -----------------------------------------------------------------------------
+// Wall 5: canon-lifted outer func passed as a component-instance arg
+// -----------------------------------------------------------------------------
+
+/// wit-bindgen 0.36's shim-component pattern passes a canon-lifted
+/// outer func as an instantiation arg — for example
+/// `(instantiate $shim (with "import-func-now" (func $now)))` where
+/// `$now = (canon lift (core func $main.#now))`. The func-space entry
+/// therefore carries `Origin::Canon(_)` (pointing at a `Canon::Lift`),
+/// not the `Origin::Alias(_)` (into a sibling nested-component
+/// instance) that M7 originally wired.
+///
+/// Wall 5 extends `resolve_component_arg_source` to accept
+/// `Origin::Canon` args by satisfying the target import with a stub
+/// [`RefImportSource::HostCallback`]. This test proves the wire is
+/// closed: an outer with an `Origin::Canon` func passed as an arg to
+/// a nested-component `Instantiate` no longer bails at instantiate
+/// time.
+///
+/// The stub's dispatch traps if invoked — the shim-component pattern
+/// re-exports the arg without calling it, so the trap is only ever
+/// reached by a later call path that isn't wired at this milestone.
+#[test]
+fn canon_lift_arg_satisfies_nested_func_import() {
+    let outer = build_canon_lift_arg_outer_component();
+    let engine = MockEngine::new();
+    let mut rt = Runtime::new(engine);
+    // Outer has no top-level imports — the arg's satisfying source
+    // is synthesised inside the runtime from the canon-lift entry.
+    let imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
+    let _inst = rt
+        .instantiate_with_imports(Arc::new(outer), imports)
+        .expect(
+            "outer with canon-lift-arg-into-nested-component must instantiate once Wall 5 \
+             is wired (previously bailed with 'origin is not an alias into a nested-\
+             component instance')",
+        );
+}
+
+/// Build a minimal outer that exercises the `Origin::Canon` arg
+/// resolver arm:
+///
+/// - Component-level type 0 = `func () -> u64` (shared by the outer
+///   canon-lift and the nested's imported func).
+/// - Nested component definition: one func-typed import (`import-func-
+///   now: () -> u64`), no exports, no core modules. Enough for
+///   `instantiate_with_ref_imports` to walk to completion.
+/// - Outer `canon.push(Canon::Lift { core_func: CoreFuncIdx(0), … })`
+///   — the target ordinal points at a fake core-func slot. The
+///   resolver only checks the canon entry's discriminant, so a
+///   defensive-only CoreFuncIdx is sufficient (nothing dereferences it).
+/// - `funcs[0]` = `Origin::Canon(0)` — the canon-lifted component-
+///   level func the arg will target.
+/// - `components[0]` = the nested definition; `component_instances[0]`
+///   = `Instantiate { component: 0, args: [ ("import-func-now",
+///   SortIdx::Func(0)) ] }`.
+fn build_canon_lift_arg_outer_component() -> Component {
+    let mut outer = Component::empty(0);
+
+    // Type 0 (shared): (func () -> u64).
+    let func_ty = TypeDef::Func(FuncType {
+        params: Box::from([] as [(wasmcm_ir::StringId, ValType); 0]),
+        result: Some(ValType::Prim(PrimValType::U64)),
+        is_async: false,
+    });
+    outer.types.push(func_ty.clone());
+    outer.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+
+    // Nested component: one func-typed import, nothing else.
+    let mut nested = Component::empty(0);
+    nested.types.push(func_ty);
+    nested.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+    nested.imports.push(Import {
+        name: ExternName {
+            name: "import-func-now".into(),
+            attrs: Box::from([] as [ExternAttribute; 0]),
+        },
+        ty: ExternType::Func(TypeIdx(0)),
+    });
+    nested.funcs.push(ResolvedRef::new(Origin::Import(0)));
+    outer.components.push(Arc::new(nested));
+    outer
+        .components_by_idx
+        .push(ResolvedRef::new(Origin::Definition(0)));
+
+    // Canon-lift entry — CoreFuncIdx(0) is intentionally not
+    // materialised (no core module / core instance / core-func slot).
+    // The resolver only reads the discriminant to decide the stub
+    // path is safe to synthesise.
+    outer.canon.push(Canon::Lift {
+        core_func: CoreFuncIdx(0),
+        opts: CanonOpts::default(),
+        ty: TypeIdx(0),
+    });
+
+    // funcs[0] is the canon-lifted component-level func.
+    outer.funcs.push(ResolvedRef::new(Origin::Canon(0)));
+
+    // Component-instance: instantiate the nested with the canon-lifted
+    // func as its `import-func-now` arg.
+    outer.component_instances.push(ComponentInstance::Instantiate {
+        component: ComponentIdx(0),
+        args: Box::from([ComponentInstantiateArg {
+            name: ExternName {
+                name: "import-func-now".into(),
+                attrs: Box::from([] as [ExternAttribute; 0]),
+            },
+            target: SortIdx::Func(FuncIdx(0)),
+        }]),
+    });
+    outer
+        .instances_by_idx
+        .push(ResolvedRef::new(Origin::Definition(0)));
+
+    outer
+}
+
+/// Companion negative check: an outer that points its `Origin::Canon`
+/// arg at a canon entry that is NOT a `Canon::Lift` (i.e. a
+/// well-formed misuse — Lower produces a core-func, not a component-
+/// level func) must surface the wire-clean diagnostic rather than a
+/// panic or a stub dispatch that would hide the wire error.
+#[test]
+fn canon_lift_arg_rejects_non_lift_canon_entry() {
+    let mut outer = build_canon_lift_arg_outer_component();
+    // Rewrite canon[0] from Lift to Lower so the arg-source resolver
+    // takes the "not a Lift" defensive branch.
+    outer.canon[0] = Canon::Lower {
+        func: FuncIdx(0),
+        opts: CanonOpts::default(),
+    };
+    let engine = MockEngine::new();
+    let mut rt = Runtime::new(engine);
+    let imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
+    let err = rt
+        .instantiate_with_imports(Arc::new(outer), imports)
+        .expect_err("Canon::Lower via a component-level func arg must be refused");
+    let msg = format!("{err}");
+    assert!(
+        msg.contains("is not a `canon lift`"),
+        "diagnostic must call out the non-Lift shape, got: {msg}",
+    );
 }

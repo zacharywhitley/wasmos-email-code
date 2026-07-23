@@ -932,7 +932,12 @@ impl<E: HostEngine> Runtime<E> {
                         .clone();
                     // Build the sub-imports map: for each arg, follow
                     // the outer's index-space entry back to the source
-                    // sibling nested instance.
+                    // sibling nested instance (Origin::Alias into a
+                    // sibling nested-component instance) OR to a
+                    // canon-lift-arg HostCallback stub (Origin::Canon
+                    // — wit-bindgen 0.36's shim-component pattern
+                    // passes canon-lifted outer funcs as instantiation
+                    // args, Wall 5).
                     let mut sub_imports: BTreeMap<String, RefImportSource<'_>> =
                         BTreeMap::new();
                     for arg in args {
@@ -941,10 +946,7 @@ impl<E: HostEngine> Runtime<E> {
                             arg.target,
                             &nested_instances,
                         )?;
-                        sub_imports.insert(
-                            arg.name.name.to_string(),
-                            RefImportSource::Instance(source),
-                        );
+                        sub_imports.insert(arg.name.name.to_string(), source);
                     }
                     let nested_inst =
                         self.instantiate_with_ref_imports(nested_component, &sub_imports)?;
@@ -4135,31 +4137,47 @@ const fn is_scalar_prim(p: PrimValType) -> bool {
     )
 }
 
-/// M7: given a nested-component instantiate arg whose target is an
-/// index into one of the outer component's sort spaces, walk back to
-/// the source *nested instance* the value came from — so we can
-/// satisfy the target component's declared import from that instance.
+/// M7 / Wall 5: given a nested-component instantiate arg whose target
+/// is an index into one of the outer component's sort spaces, walk
+/// back to a [`RefImportSource`] the target component's declared
+/// import can consume.
 ///
-/// The only two shapes recognised for the M7 slice:
+/// Recognised shapes:
 ///
-/// - `SortIdx::Func(FuncIdx)` — the func-space entry must be an
-///   `Origin::Alias(...)` and the alias must be
-///   `Alias::InstanceExport { sort: Func, instance, name }`. The
-///   `instance` ordinal names a component-level instance which, at
-///   M7, must map back to a nested-component instantiate we already
-///   materialised in `nested_instances`.
-/// - `SortIdx::Instance(InstanceIdx)` — the instance-space entry
-///   must be `Origin::Definition(k)` and resolve to
-///   `nested_instances[k]` directly.
+/// - `SortIdx::Func(FuncIdx)` with `Origin::Alias(...)` — the alias
+///   must be `Alias::InstanceExport { sort: Func, instance, name }`.
+///   The `instance` ordinal names a component-level instance which
+///   must map back to a nested-component instantiate we already
+///   materialised in `nested_instances`. Returned as
+///   [`RefImportSource::Instance`].
+/// - `SortIdx::Func(FuncIdx)` with `Origin::Canon(canon_ordinal)` —
+///   the outer applied a `canon lift` (typically to expose a main-
+///   module core-func at component level) and now passes that
+///   component-func into a nested component's instantiation.
+///   wit-bindgen 0.36's shim-component pattern relies on this shape:
+///   the shim declares `import-func-<name>: func` and simply re-
+///   exports it under an interface-conventional name.
 ///
-/// Any other shape (canon-produced funcs, outer aliases, funcs sourced
-/// from imports, ...) surfaces as [`RuntimeError::Unsupported`] with
-/// a diagnostic that pinpoints the offending sort / origin combination.
+///   The runtime satisfies this import with a [`RefImportSource::HostCallback`]
+///   whose dispatch traps if invoked. The shim-component pattern
+///   never invokes the passed-in func at instantiate time (it just
+///   re-exports it), so the trap only ever fires if a later call path
+///   drives the shim's exported func through this stub — which is
+///   itself a wire not yet closed. The diagnostic pins the ordinal
+///   so the eventual wire (Wall N+1) knows exactly what to route.
+/// - `SortIdx::Instance(InstanceIdx)` with `Origin::Definition(k)` —
+///   resolves to `nested_instances[k]` directly. Returned as
+///   [`RefImportSource::Instance`].
+///
+/// Any other shape (canon lower on the func-space side, outer aliases,
+/// funcs sourced from imports, ...) surfaces as
+/// [`RuntimeError::Unsupported`] with a diagnostic that pinpoints the
+/// offending sort / origin combination.
 fn resolve_component_arg_source<'a>(
     outer: &Component,
     target: SortIdx,
     nested_instances: &'a [RuntimeInstance],
-) -> Result<&'a RuntimeInstance, RuntimeError> {
+) -> Result<RefImportSource<'a>, RuntimeError> {
     match target {
         SortIdx::Func(func_idx) => {
             let entry = outer.funcs.get(func_idx.0 as usize).ok_or_else(|| {
@@ -4169,58 +4187,129 @@ fn resolve_component_arg_source<'a>(
                     fx = func_idx.0,
                 ))
             })?;
-            let Origin::Alias(alias_idx) = entry.origin else {
-                return Err(RuntimeError::Unsupported(alloc::format!(
-                    "component-instantiate arg targets outer func #{fx} whose origin is not \
-                     an alias into a nested-component instance (only \
-                     `alias export instance ... (func ...)` is wired at M7)",
-                    fx = func_idx.0,
-                )));
-            };
-            let alias = outer.aliases.get(alias_idx as usize).ok_or_else(|| {
-                RuntimeError::Unsupported(
-                    "component-instantiate arg's func alias index is outside the alias space"
-                        .into(),
-                )
-            })?;
-            let (sort, instance) = match alias {
-                Alias::InstanceExport { sort, instance, .. } => (*sort, *instance),
-                _ => {
-                    return Err(RuntimeError::Unsupported(
-                        "component-instantiate arg's func alias is not an \
-                         `alias export instance` projection"
-                            .into(),
-                    ));
+            match entry.origin {
+                Origin::Alias(alias_idx) => {
+                    let inst = resolve_alias_func_arg_to_nested_instance(
+                        outer, alias_idx, nested_instances,
+                    )?;
+                    Ok(RefImportSource::Instance(inst))
                 }
-            };
-            if !matches!(sort, SortTag::Func) {
-                return Err(RuntimeError::Unsupported(alloc::format!(
-                    "component-instantiate arg's func alias projects sort {sort:?} — expected \
-                     Func"
-                )));
+                Origin::Canon(canon_ordinal) => {
+                    canon_lift_arg_host_callback(outer, func_idx.0, canon_ordinal)
+                }
+                other => Err(RuntimeError::Unsupported(alloc::format!(
+                    "component-instantiate arg targets outer func #{fx} whose origin is \
+                     {other:?} — only Alias (sibling nested-instance projection) and Canon \
+                     (canon-lift arg, Wall 5) are wired",
+                    fx = func_idx.0,
+                ))),
             }
-            let nested_idx = resolve_instance_ordinal_to_nested_idx(outer, instance)?;
-            nested_instances.get(nested_idx).ok_or_else(|| {
-                RuntimeError::Unsupported(alloc::format!(
-                    "component-instantiate arg targets nested instance #{nested_idx} which was \
-                     not yet materialised (wire-order dependency violation)"
-                ))
-            })
         }
         SortIdx::Instance(instance_idx) => {
             let nested_idx = resolve_instance_ordinal_to_nested_idx(outer, instance_idx.0)?;
-            nested_instances.get(nested_idx).ok_or_else(|| {
+            let inst = nested_instances.get(nested_idx).ok_or_else(|| {
                 RuntimeError::Unsupported(alloc::format!(
                     "component-instantiate arg targets nested instance #{nested_idx} which was \
                      not yet materialised (wire-order dependency violation)"
                 ))
-            })
+            })?;
+            Ok(RefImportSource::Instance(inst))
         }
         _ => Err(RuntimeError::Unsupported(alloc::format!(
             "component-instantiate arg targets sort {target:?} — only Func / Instance are \
              wired at M7"
         ))),
     }
+}
+
+/// Walk an `Alias::InstanceExport { sort: Func, ... }` component-arg
+/// entry back to the sibling nested [`RuntimeInstance`] the projected
+/// func came from. Extracted so the alias branch of
+/// [`resolve_component_arg_source`] can share the walk with a later
+/// caller if one appears.
+fn resolve_alias_func_arg_to_nested_instance<'a>(
+    outer: &Component,
+    alias_idx: u32,
+    nested_instances: &'a [RuntimeInstance],
+) -> Result<&'a RuntimeInstance, RuntimeError> {
+    let alias = outer.aliases.get(alias_idx as usize).ok_or_else(|| {
+        RuntimeError::Unsupported(
+            "component-instantiate arg's func alias index is outside the alias space".into(),
+        )
+    })?;
+    let (sort, instance) = match alias {
+        Alias::InstanceExport { sort, instance, .. } => (*sort, *instance),
+        _ => {
+            return Err(RuntimeError::Unsupported(
+                "component-instantiate arg's func alias is not an \
+                 `alias export instance` projection"
+                    .into(),
+            ));
+        }
+    };
+    if !matches!(sort, SortTag::Func) {
+        return Err(RuntimeError::Unsupported(alloc::format!(
+            "component-instantiate arg's func alias projects sort {sort:?} — expected Func"
+        )));
+    }
+    let nested_idx = resolve_instance_ordinal_to_nested_idx(outer, instance)?;
+    nested_instances.get(nested_idx).ok_or_else(|| {
+        RuntimeError::Unsupported(alloc::format!(
+            "component-instantiate arg targets nested instance #{nested_idx} which was \
+             not yet materialised (wire-order dependency violation)"
+        ))
+    })
+}
+
+/// Wall 5: build a [`RefImportSource::HostCallback`] stub that
+/// satisfies a nested-component's func-typed import when the outer
+/// component passes in a canon-lifted func (`funcs[K].origin =
+/// Origin::Canon(_)` pointing at a `Canon::Lift`).
+///
+/// The dispatch traps with a wire-clean diagnostic if invoked — every
+/// wit-bindgen 0.36 shim-component seen so far re-exports the passed
+/// func without calling it during instantiation, so a real invocation
+/// only reaches this stub if a later call path drives the shim's
+/// export through the arg. Wiring that call path is a separate wall.
+fn canon_lift_arg_host_callback<'a>(
+    outer: &Component,
+    func_idx: u32,
+    canon_ordinal: u32,
+) -> Result<RefImportSource<'a>, RuntimeError> {
+    let canon_entry = outer.canon.get(canon_ordinal as usize).ok_or_else(|| {
+        RuntimeError::Unsupported(alloc::format!(
+            "component-instantiate arg targets outer func #{func_idx} whose Origin::Canon \
+             ordinal #{canon_ordinal} is outside the canon space",
+        ))
+    })?;
+    match canon_entry {
+        Canon::Lift { .. } => {}
+        _ => {
+            return Err(RuntimeError::Unsupported(alloc::format!(
+                "component-instantiate arg targets outer func #{func_idx} whose canon \
+                 ordinal #{canon_ordinal} is not a `canon lift` entry — only Lift is a \
+                 legal producer of a component-level func (Lower / Resource* / Deferred \
+                 belong to the core-func or resource spaces)"
+            )));
+        }
+    }
+    let diag_owned = alloc::format!(
+        "canon-lift arg wire not yet materialised: outer func #{func_idx} (canon-lift \
+         ordinal #{canon_ordinal}) was accepted at instantiate time as a stub \
+         HostCallback so the shim-component pattern re-exports it cleanly, but the \
+         actual invocation path through the canon-lift's core-func target is Wall N+1"
+    );
+    let dispatch: HostCallbackDispatch = alloc::sync::Arc::new(
+        move |_func_idx_in_iface: u32, _args: &[ComponentValue]|
+            -> Result<Vec<ComponentValue>, RuntimeError> {
+            Err(RuntimeError::Unsupported(diag_owned.clone()))
+        },
+    );
+    Ok(RefImportSource::HostCallback {
+        provider_id: HostProviderId(u32::MAX),
+        num_funcs: 1,
+        dispatch,
+    })
 }
 
 /// Translate a raw ordinal into `Component::instances_by_idx` to the
