@@ -115,6 +115,23 @@ public final class WasmcmRuntimeGuestLoader {
     private final ExportFunction wasmcmCallExportV2;
     private final ExportFunction wasmcmRegisterHostProvider;
 
+    /**
+     * Wall 3: host-callback dispatcher table keyed by the same opaque
+     * {@code provider_handle} the guest received from
+     * {@link #registerHostProvider}. Populated post-construction via
+     * {@link #registerHostCallback}; consulted from the
+     * {@code env.wasmcm_host_call} import handler when the guest's
+     * closure trampolines through it.
+     *
+     * <p>A missing entry (or a null dispatcher on a handle that never
+     * saw a matching {@code registerHostCallback} call) surfaces to
+     * the guest as {@code HOST_ERR_INVALID_HANDLE} — the runtime's
+     * per-callback closure then produces a
+     * {@code RuntimeError::Engine(Error::Io(...))} the caller of
+     * {@code callExport} sees verbatim.</p>
+     */
+    private final Map<Long, HostCallbackDispatcher> hostCallbacks = new HashMap<>();
+
     // Handle-decoding tables (raw u64 <-> typed Java handle). Populated on every
     // adapter round-trip so a stale guest handle surfaces as InvalidHandle.
     private final Map<Long, ModuleHandle> modulesByRaw = new HashMap<>();
@@ -373,6 +390,40 @@ public final class WasmcmRuntimeGuestLoader {
         }
     }
 
+    /**
+     * Wall 3: register a Java-side dispatcher for a previously-
+     * registered host provider handle.
+     *
+     * <p>The dispatcher is invoked whenever the guest reaches
+     * {@code env.wasmcm_host_call} with a matching {@code
+     * provider_handle} — which happens when a component-level import
+     * satisfied via {@code ImportedInstance::HostCallback} triggers a
+     * call from inside the guest runtime (see
+     * {@link HostCallbackDispatcher} for the deferred dispatch
+     * chain).</p>
+     *
+     * <p>Registering under a handle that {@link #registerHostProvider}
+     * did not return is legal — the guest simply never triggers a
+     * call for a handle no {@code instantiateWithImports} pointed at
+     * — but a subsequent call with an unknown handle would still
+     * surface as {@code HOST_ERR_INVALID_HANDLE}. Multiple
+     * registrations under the same handle keep only the last one
+     * (per {@link HashMap#put} semantics); pass {@code null} to
+     * unregister.</p>
+     *
+     * @param providerHandle the opaque handle a prior
+     *     {@link #registerHostProvider} returned.
+     * @param dispatch the Java-side fulfillment closure; {@code null}
+     *     unregisters.
+     */
+    public void registerHostCallback(long providerHandle, HostCallbackDispatcher dispatch) {
+        if (dispatch == null) {
+            hostCallbacks.remove(providerHandle);
+        } else {
+            hostCallbacks.put(providerHandle, dispatch);
+        }
+    }
+
     public WasmcmEndiveAdapter adapter() { return adapter; }
 
     public Instance guest() { return guest; }
@@ -548,6 +599,7 @@ public final class WasmcmRuntimeGuestLoader {
         h.put("host_call", this::hostCall);
         h.put("host_memory_read", this::hostMemoryRead);
         h.put("host_memory_write", this::hostMemoryWrite);
+        h.put("wasmcm_host_call", this::wasmcmHostCall);
         return h;
     }
 
@@ -712,6 +764,100 @@ public final class WasmcmRuntimeGuestLoader {
             writeErr(errPtr, e.error());
             return new long[] { 0L };
         }
+    }
+
+    // ----- wasmcm_host_call(u32 provider_handle, u32 func_idx, u32 args_ptr, u32 args_len,
+    //                        u32 out_results_ptr, u32 out_results_len_ptr, u32 err) -> u32 -----
+    //
+    // Wall 3: routing hook for a component-level import satisfied via
+    // ImportedInstance::HostCallback on the Rust runtime side. The
+    // guest's per-callback closure encodes its ComponentValue args into
+    // the codec frame (see wasmcm_runtime_guest::codec) and calls this
+    // extern; we look up the registered dispatcher for the handle, run
+    // it, allocate a fresh scratch buffer on the guest side for the
+    // response, and hand back (ptr, len) in the out-slots.
+    //
+    // Missing dispatchers surface as HOST_ERR_INVALID_HANDLE; a
+    // HostCallbackException the dispatcher throws surfaces as
+    // HOST_ERR_IO with the exception message copied into a
+    // wasmcm_alloc'd payload slot the guest frees after decoding.
+    // Other unchecked throwables propagate — the caller of the guest
+    // export that triggered the callback (typically callExport) sees
+    // the stack.
+    private long[] wasmcmHostCall(Instance inst, long... args) {
+        int providerHandle = (int) args[0];
+        int funcIdx = (int) args[1];
+        int argsPtr = (int) args[2];
+        int argsLen = (int) args[3];
+        int outResultsPtrSlot = (int) args[4];
+        int outResultsLenSlot = (int) args[5];
+        int errPtr = (int) args[6];
+
+        HostCallbackDispatcher dispatcher = hostCallbacks.get((long) providerHandle);
+        if (dispatcher == null) {
+            writeErrTag(errPtr, HOST_ERR_INVALID_HANDLE);
+            memory.writeI32(outResultsPtrSlot, 0);
+            memory.writeI32(outResultsLenSlot, 0);
+            return new long[] { 0L };
+        }
+
+        byte[] argFrame = argsLen == 0 ? new byte[0] : memory.readBytes(argsPtr, argsLen);
+        byte[] resultFrame;
+        try {
+            resultFrame = dispatcher.dispatch(funcIdx, argFrame);
+        } catch (HostCallbackException e) {
+            writeErrWithMessage(errPtr, HOST_ERR_IO, e.getMessage());
+            memory.writeI32(outResultsPtrSlot, 0);
+            memory.writeI32(outResultsLenSlot, 0);
+            return new long[] { 0L };
+        }
+        if (resultFrame == null) {
+            writeErrWithMessage(
+                    errPtr, HOST_ERR_IO, "HostCallbackDispatcher returned null result frame");
+            memory.writeI32(outResultsPtrSlot, 0);
+            memory.writeI32(outResultsLenSlot, 0);
+            return new long[] { 0L };
+        }
+
+        if (resultFrame.length == 0) {
+            memory.writeI32(outResultsPtrSlot, 0);
+            memory.writeI32(outResultsLenSlot, 0);
+            return new long[] { 0L };
+        }
+        int resultPtr = alloc(resultFrame.length, 4);
+        if (resultPtr == 0) {
+            writeErrWithMessage(
+                    errPtr,
+                    HOST_ERR_IO,
+                    "wasmcm_alloc returned 0 while writing host-callback result frame");
+            memory.writeI32(outResultsPtrSlot, 0);
+            memory.writeI32(outResultsLenSlot, 0);
+            return new long[] { 0L };
+        }
+        memory.write(resultPtr, resultFrame);
+        memory.writeI32(outResultsPtrSlot, resultPtr);
+        memory.writeI32(outResultsLenSlot, resultFrame.length);
+        return new long[] { 0L };
+    }
+
+    private void writeErrWithMessage(int errPtr, int tag, String msg) {
+        if (msg == null || msg.isEmpty()) {
+            writeErrTag(errPtr, tag);
+            return;
+        }
+        byte[] bytes = msg.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int payloadPtr = alloc(bytes.length, 1);
+        if (payloadPtr == 0) {
+            // Best-effort: still write the tag so the guest surfaces a
+            // typed error, even if the message is lost.
+            writeErrTag(errPtr, tag);
+            return;
+        }
+        memory.write(payloadPtr, bytes);
+        memory.writeI32(errPtr, tag);
+        memory.writeI32(errPtr + 4, bytes.length);
+        memory.writeI32(errPtr + 8, payloadPtr);
+        memory.writeI32(errPtr + 12, 0);
     }
 
     // ----- host_memory_write(u64 mh, u64 offset, u32 src_ptr, u64 length, u32 err) -> u32 -----

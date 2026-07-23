@@ -12,14 +12,22 @@
     clippy::cast_lossless,
     clippy::match_same_arms,
     clippy::manual_let_else,
+    // decode_imports_frame declares ROW_LEN inline next to its use so
+    // the wire layout stays visible; hoisting it above the function
+    // body separates the constant from the reader it exists for.
+    clippy::items_after_statements,
 )]
 
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use alloc::collections::BTreeMap;
+
 use wasmcm_canonical::ComponentValue;
-use wasmcm_runtime::RuntimeError;
+use wasmcm_runtime::{
+    HostCallbackDispatch, HostProviderId, ImportedInstance, RuntimeError,
+};
 
 use crate::allocator::{dispatch_alloc, dispatch_free};
 use crate::codec;
@@ -734,18 +742,29 @@ pub extern "C" fn wasmcm_register_host_provider(
 /// `imports_frame_len == 0` (or `count == 0`) this entry point is
 /// exactly equivalent to `wasmcm_instantiate_v2`.
 ///
-/// # Wall 2 gap
+/// # Wall 2 wiring
 ///
-/// The imports frame is decoded, validated (all named providers must
-/// resolve to a registered handle), and forwarded to
-/// [`wasmcm_runtime::Runtime::instantiate`] with an empty
-/// `ImportedInstance` map. `wasmcm-runtime` does not yet expose a
-/// [`wasmcm_runtime::ImportedInstance::HostCallback`] variant so the
-/// provider metadata cannot be threaded through to a canon-lower
-/// binding at this milestone — a component with real component-level
-/// imports lands as [`RuntimeError::UnsatisfiedImport`] with the
-/// specific import name. That is the honest ceiling until Wall 2
-/// wires the callback-satisfaction path in the runtime crate.
+/// Each row of the imports frame is threaded through as an
+/// [`ImportedInstance::HostCallback`] variant on the runtime's
+/// `instantiate_with_imports` map. The closure captures the row's
+/// `provider_handle` and, when the runtime eventually dispatches
+/// through it, marshals the [`ComponentValue`] args into a codec
+/// frame and invokes the [`h::wasmcm_host_call`] extern (Wall 3
+/// resolves that import at bind time to the Java-side
+/// `HostCallbackDispatcher`).
+///
+/// # Deferred dispatch chain
+///
+/// The `HostCallback` slot is validated + recorded at bind time
+/// (Wall 2's exit criterion). The runtime's canon-lower ⇒ core-func
+/// chain that would eventually invoke the closure is still gated
+/// behind the [`wasmcm_runtime`] gaps in
+/// `CoreInstance::Instantiate { args: non-empty }` and
+/// `resolve_core_func` on `Origin::Canon`. A provider component that
+/// declares an imported instance interface will therefore reach
+/// `RuntimeError::Unsupported` from those code paths before the
+/// closure is ever driven. The wall exists so the ABI + wiring is in
+/// place; the deferred runtime pieces close on their own schedule.
 ///
 /// # Safety
 ///
@@ -789,11 +808,11 @@ pub extern "C" fn wasmcm_instantiate_with_imports_v2(
             // registered row. This catches "host passed a stale /
             // zero handle" before we hit the runtime, which cannot
             // consult the provider table itself.
+            let mut import_map: BTreeMap<alloc::string::String, ImportedInstance<'_>> =
+                BTreeMap::new();
             for row in &imports {
-                if state
-                    .host_provider(HostProviderHandle(row.provider_handle))
-                    .is_none()
-                {
+                let Some(entry) = state.host_provider(HostProviderHandle(row.provider_handle))
+                else {
                     let msg = alloc::format!(
                         "imports frame references unknown host provider handle {} for '{}'",
                         row.provider_handle,
@@ -801,16 +820,23 @@ pub extern "C" fn wasmcm_instantiate_with_imports_v2(
                     );
                     write_err(out_err_ptr, h::HOST_ERR_INVALID_HANDLE, &msg, 0);
                     return 0;
-                }
+                };
+                let provider_handle = row.provider_handle;
+                let num_funcs = entry.num_funcs;
+                let dispatch: HostCallbackDispatch =
+                    alloc::sync::Arc::new(move |func_idx, args| {
+                        host_callback_dispatch(provider_handle, func_idx, args)
+                    });
+                import_map.insert(
+                    row.name.to_string(),
+                    ImportedInstance::HostCallback {
+                        provider_id: HostProviderId(provider_handle),
+                        num_funcs,
+                        dispatch,
+                    },
+                );
             }
-            // Wall 2 gap: `wasmcm-runtime` has no
-            // `ImportedInstance::HostCallback` variant yet, so the
-            // provider table cannot influence bind-time linking. The
-            // no-import fast path still works verbatim; a component
-            // with real imports lands cleanly as
-            // `RuntimeError::UnsatisfiedImport(name)`.
-            let _ = imports;
-            match state.runtime.instantiate(component) {
+            match state.runtime.instantiate_with_imports(component, import_map) {
                 Ok(inst) => state.register_instance(inst).0,
                 Err(e) => {
                     let (tag, msg, sub) = err_of_runtime(&e);
@@ -820,6 +846,159 @@ pub extern "C" fn wasmcm_instantiate_with_imports_v2(
             }
         })
     }
+}
+
+/// The per-callback body invoked from an
+/// [`ImportedInstance::HostCallback`] closure the guest built inside
+/// [`wasmcm_instantiate_with_imports_v2`].
+///
+/// Encodes the [`ComponentValue`] args into a codec frame, invokes the
+/// [`h::wasmcm_host_call`] extern (satisfied by the Java side at
+/// bind time — see the runtime-guest loader's registered import
+/// handlers), and decodes the returned frame back into
+/// [`ComponentValue`]s. Any error the host surfaces through the
+/// standard `out_err_ptr` protocol becomes a
+/// [`RuntimeError::Engine(wasmcm_host_api::Error::*)`] via the
+/// `decode_host_err_frame` helper.
+///
+/// # Ceiling
+///
+/// This function is only reachable from a callback the runtime
+/// actually dispatches; today the canon-lower ⇒ callback chain is
+/// still deferred (see the `wasmcm_instantiate_with_imports_v2`
+/// doc-comment). The wire is nonetheless the honest end-state — the
+/// Java side implementing `env.wasmcm_host_call` can exercise it
+/// directly from a test that hand-calls the returned dispatcher on
+/// the `RuntimeInstance` (see `RuntimeInstance::host_callback_dispatch`
+/// on the runtime crate).
+fn host_callback_dispatch(
+    provider_handle: u32,
+    func_idx: u32,
+    args: &[ComponentValue],
+) -> Result<alloc::vec::Vec<ComponentValue>, RuntimeError> {
+    // Encode args into a codec frame. `encode_frame` returns a
+    // heap-owned Vec — we copy into dispatch scratch so the host
+    // extern reads from guest memory and can (in principle) memcpy
+    // the bytes out through its own guest-memory-view API.
+    let args_frame = codec::encode_frame(args);
+    // SAFETY: caller size + align; the frame body starts on 4-byte
+    // alignment via the u32 header.
+    let args_ptr = unsafe { dispatch_alloc(args_frame.len(), 4) };
+    if args_ptr.is_null() {
+        return Err(host_error("dispatch scratch exhausted encoding callback args"));
+    }
+    // SAFETY: buffer just allocated at exactly this length.
+    unsafe {
+        core::ptr::copy_nonoverlapping(args_frame.as_ptr(), args_ptr, args_frame.len());
+    }
+    // Two u32 out-slots for the host-allocated results frame, plus
+    // the 16-byte err slot.
+    let out_ptr_slot = unsafe { dispatch_alloc(4, 4) };
+    let out_len_slot = unsafe { dispatch_alloc(4, 4) };
+    let err_slot = unsafe { dispatch_alloc(16, 4) };
+    if out_ptr_slot.is_null() || out_len_slot.is_null() || err_slot.is_null() {
+        // LIFO free in reverse allocation order.
+        if !err_slot.is_null() {
+            unsafe { dispatch_free(err_slot, 16) };
+        }
+        if !out_len_slot.is_null() {
+            unsafe { dispatch_free(out_len_slot, 4) };
+        }
+        if !out_ptr_slot.is_null() {
+            unsafe { dispatch_free(out_ptr_slot, 4) };
+        }
+        unsafe { dispatch_free(args_ptr, args_frame.len()) };
+        return Err(host_error("dispatch scratch exhausted for callback out-slots"));
+    }
+    // Zero the out-slots so a host that fails without writing them
+    // does not leave dangling stack junk to be interpreted as a
+    // pointer. LIFO free later reclaims them regardless.
+    // SAFETY: freshly-allocated buffers we own for the duration.
+    unsafe {
+        core::ptr::write_bytes(out_ptr_slot, 0, 4);
+        core::ptr::write_bytes(out_len_slot, 0, 4);
+        core::ptr::write_bytes(err_slot, 0, 16);
+    }
+    // SAFETY: extern call; slot pointers are all valid, args frame
+    // is inside guest memory per `dispatch_alloc` contract.
+    #[allow(clippy::cast_possible_truncation)]
+    let _ = unsafe {
+        h::wasmcm_host_call(
+            provider_handle,
+            func_idx,
+            args_ptr as u32,
+            args_frame.len() as u32,
+            out_ptr_slot as u32,
+            out_len_slot as u32,
+            err_slot as u32,
+        )
+    };
+    // Read the tag; on any non-OK tag surface a diagnostic and bail.
+    let tag = unsafe { core::ptr::read_unaligned(err_slot.cast::<u32>()) };
+    if tag != h::HOST_OK {
+        // Best-effort message extraction; matches the standard
+        // 16-byte err-slot layout the guest itself writes.
+        let payload_len = unsafe { core::ptr::read_unaligned(err_slot.add(4).cast::<u32>()) };
+        let payload_ptr = unsafe { core::ptr::read_unaligned(err_slot.add(8).cast::<u32>()) };
+        let msg = if payload_len > 0 && payload_ptr != 0 {
+            let bytes = unsafe {
+                core::slice::from_raw_parts(payload_ptr as *const u8, payload_len as usize)
+            };
+            core::str::from_utf8(bytes).unwrap_or("").to_string()
+        } else {
+            alloc::format!("wasmcm_host_call returned tag {tag}")
+        };
+        // LIFO free.
+        unsafe { dispatch_free(err_slot, 16) };
+        unsafe { dispatch_free(out_len_slot, 4) };
+        unsafe { dispatch_free(out_ptr_slot, 4) };
+        unsafe { dispatch_free(args_ptr, args_frame.len()) };
+        return Err(host_error(&msg));
+    }
+    let result_ptr = unsafe { core::ptr::read_unaligned(out_ptr_slot.cast::<u32>()) };
+    let result_len = unsafe { core::ptr::read_unaligned(out_len_slot.cast::<u32>()) };
+    let results: alloc::vec::Vec<ComponentValue> = if result_len == 0 || result_ptr == 0 {
+        alloc::vec::Vec::new()
+    } else {
+        // SAFETY: host wrote a valid frame at this range (contract).
+        let bytes = unsafe {
+            core::slice::from_raw_parts(result_ptr as *const u8, result_len as usize)
+        };
+        match codec::decode_frame(bytes) {
+            Ok(v) => v,
+            Err(e) => {
+                // LIFO free the scratch we own, then also the
+                // host-side buffer (contract: caller frees).
+                unsafe { dispatch_free(err_slot, 16) };
+                unsafe { dispatch_free(out_len_slot, 4) };
+                unsafe { dispatch_free(out_ptr_slot, 4) };
+                unsafe { dispatch_free(result_ptr as *mut u8, result_len as usize) };
+                unsafe { dispatch_free(args_ptr, args_frame.len()) };
+                return Err(host_error(&alloc::format!(
+                    "wasmcm_host_call result frame decode failed: {e:?}"
+                )));
+            }
+        }
+    };
+    // Free the host-supplied results buffer, then the local scratch.
+    if result_ptr != 0 && result_len != 0 {
+        unsafe { dispatch_free(result_ptr as *mut u8, result_len as usize) };
+    }
+    unsafe { dispatch_free(err_slot, 16) };
+    unsafe { dispatch_free(out_len_slot, 4) };
+    unsafe { dispatch_free(out_ptr_slot, 4) };
+    unsafe { dispatch_free(args_ptr, args_frame.len()) };
+    Ok(results)
+}
+
+/// Wrap a host-callback error into a
+/// [`RuntimeError::Engine`] carrying the caller's message under the
+/// closest matching engine-error arm. `wasmcm_host_api::Error::Io` is
+/// used because a host callback failure is neither a canonical-ABI
+/// nor a component-model shape error — it is a genuinely external
+/// I/O-style failure from the runtime's perspective.
+fn host_error(msg: &str) -> RuntimeError {
+    RuntimeError::Engine(wasmcm_host_api::Error::Io(msg.into()))
 }
 
 /// One decoded row of the `wasmcm_instantiate_with_imports_v2` frame.

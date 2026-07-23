@@ -32,7 +32,9 @@ use wasmcm_ir::{
     Component, ExternAttribute, ExternName, ExternType, FuncType, Import, PrimValType, TypeDef,
     TypeIdx, ValType,
 };
-use wasmcm_runtime::{ImportedInstance, Runtime, RuntimeError};
+use wasmcm_runtime::{
+    HostCallbackDispatch, HostProviderId, ImportedInstance, Runtime, RuntimeError,
+};
 
 fn fixture_path(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -154,7 +156,7 @@ fn instantiate_with_imports_satisfies_a_func_import_from_a_sibling_instance() {
     let mut imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
     imports.insert(
         "add".into(),
-        ImportedInstance {
+        ImportedInstance::Instance {
             instance: &mut source_instance,
         },
     );
@@ -198,7 +200,7 @@ fn instantiate_with_imports_reports_missing_export_on_the_source_instance() {
     let mut imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
     imports.insert(
         "not-add".into(),
-        ImportedInstance {
+        ImportedInstance::Instance {
             instance: &mut source_instance,
         },
     );
@@ -232,7 +234,7 @@ fn spurious_extra_import_in_map_surfaces_as_unsupported() {
     let mut imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
     imports.insert(
         "unexpected".into(),
-        ImportedInstance {
+        ImportedInstance::Instance {
             instance: &mut source_instance,
         },
     );
@@ -363,4 +365,226 @@ fn composition_fixture_use_greet_returns_world() {
         inst.pending_post_return().is_none(),
         "automatic-mode composition must leave no post-return debt"
     );
+}
+
+// ---------------------------------------------------------------------
+// Wall 2 (full-sandwich): ImportedInstance::HostCallback.
+//
+// The classic M7 `Instance` flavour satisfies a component-level import
+// from another RuntimeInstance. Wall 2 adds a `HostCallback` flavour
+// that lets a host-supplied dispatcher stand in for the imported
+// interface — critical for the JVM-side sandwich, where the satisfier
+// lives on the Java side and cannot be represented as a RuntimeInstance.
+//
+// These tests exercise the validation + diary threading for the new
+// arm. The canon-lower ⇒ callback dispatch chain that would actually
+// invoke the closure at runtime is deferred alongside the
+// core-instance-instantiate-args + resolve_core_func-Origin::Canon gaps
+// — see the ImportedInstance doc-comment for the ceiling.
+// ---------------------------------------------------------------------
+
+/// Build a synthetic outer component that declares one component-
+/// level *instance* import called "wasip2:host/primitives" with a
+/// nominally empty instance-type. Exists to exercise the HostCallback
+/// arm's acceptance of instance-typed component imports (the shape
+/// the sandwich actually uses).
+fn outer_with_host_primitives_instance_import() -> Component {
+    let mut c = Component::empty(0);
+    // An instance-type is a TypeDef::Instance backed by an empty
+    // export list — the runtime does not walk into it at validation
+    // time when the slot is a HostCallback (the callback owns the
+    // shape opaquely). Every field is Default-safe.
+    let inst_ty = wasmcm_ir::InstanceTypeBody {
+        decls: Box::from([] as [wasmcm_ir::InstanceTypeDecl; 0]),
+    };
+    c.types.push(TypeDef::Instance(inst_ty));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+    c.imports.push(Import {
+        name: ExternName {
+            name: "wasip2:host/primitives".into(),
+            attrs: Box::from([] as [ExternAttribute; 0]),
+        },
+        ty: ExternType::Instance(TypeIdx(0)),
+    });
+    // instance-space[0] is the import.
+    c.instances_by_idx
+        .push(ResolvedRef::new(Origin::Import(0)));
+    c
+}
+
+#[test]
+fn instantiate_with_imports_accepts_host_callback_for_func_import() {
+    // Basic acceptance: a component with a component-level FUNC
+    // import can be satisfied by a HostCallback slot, and the diary
+    // records the provider id + dispatcher back-lookup.
+    let engine = WasmtimeCoreEngine::new().expect("engine");
+    let mut rt = Runtime::new(engine);
+    let outer = outer_with_add_import();
+    let dispatch: HostCallbackDispatch = std::sync::Arc::new(
+        |_func_idx: u32, _args: &[wasmcm_canonical::ComponentValue]| {
+            Ok(vec![wasmcm_canonical::ComponentValue::U32(42)])
+        },
+    );
+    let mut imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
+    imports.insert(
+        "add".into(),
+        ImportedInstance::HostCallback {
+            provider_id: HostProviderId(7),
+            num_funcs: 1,
+            dispatch: std::sync::Arc::clone(&dispatch),
+        },
+    );
+    let outer_instance = rt
+        .instantiate_with_imports(Arc::new(outer), imports)
+        .expect("HostCallback satisfies a func-typed import");
+    assert_eq!(outer_instance.satisfied_import_count(), 1);
+    assert_eq!(outer_instance.satisfied_import_names(), vec!["add"]);
+    assert_eq!(
+        outer_instance.satisfied_import_provider_id("add"),
+        Some(HostProviderId(7)),
+        "provider id flows into the diary"
+    );
+    assert!(
+        outer_instance.host_callback_dispatch("add").is_some(),
+        "dispatcher is stored on the RuntimeInstance for later dispatch"
+    );
+    // A never-registered name resolves to None on both accessors.
+    assert!(outer_instance
+        .satisfied_import_provider_id("bogus")
+        .is_none());
+    assert!(outer_instance.host_callback_dispatch("bogus").is_none());
+}
+
+#[test]
+fn instantiate_with_imports_accepts_host_callback_for_instance_import() {
+    // The sandwich actually threads an *instance*-typed import (the
+    // wasip2:host/primitives interface) — Wall 2 must accept that
+    // shape when the slot is a HostCallback. The classic Instance
+    // flavour still rejects instance-typed imports (no interface
+    // -level export view surfaced), so the two arms diverge here.
+    let engine = WasmtimeCoreEngine::new().expect("engine");
+    let mut rt = Runtime::new(engine);
+    let outer = outer_with_host_primitives_instance_import();
+    let dispatch: HostCallbackDispatch = std::sync::Arc::new(
+        |_func_idx: u32, _args: &[wasmcm_canonical::ComponentValue]| {
+            Ok(vec![wasmcm_canonical::ComponentValue::U64(99)])
+        },
+    );
+    let mut imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
+    imports.insert(
+        "wasip2:host/primitives".into(),
+        ImportedInstance::HostCallback {
+            provider_id: HostProviderId(1),
+            num_funcs: 4,
+            dispatch,
+        },
+    );
+    let outer_instance = rt
+        .instantiate_with_imports(Arc::new(outer), imports)
+        .expect("HostCallback satisfies an instance-typed import");
+    assert_eq!(
+        outer_instance.satisfied_import_provider_id("wasip2:host/primitives"),
+        Some(HostProviderId(1))
+    );
+}
+
+#[test]
+fn host_callback_dispatch_closure_is_invocable() {
+    // Prove the Arc-cloned closure the runtime stores on the diary is
+    // actually invocable — this guards against accidentally storing a
+    // moved / dropped closure. Uses a shared counter to observe the
+    // call happens; the runtime never invokes the closure itself at
+    // Wall 2 (canon-lower dispatch remains deferred), so the caller
+    // has to drive it to verify the wiring.
+    let engine = WasmtimeCoreEngine::new().expect("engine");
+    let mut rt = Runtime::new(engine);
+    let outer = outer_with_add_import();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let calls_for_closure = std::sync::Arc::clone(&calls);
+    let dispatch: HostCallbackDispatch = std::sync::Arc::new(
+        move |func_idx: u32, args: &[wasmcm_canonical::ComponentValue]| {
+            calls_for_closure.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(func_idx, 0);
+            assert_eq!(args.len(), 2);
+            Ok(vec![wasmcm_canonical::ComponentValue::U32(11)])
+        },
+    );
+    let mut imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
+    imports.insert(
+        "add".into(),
+        ImportedInstance::HostCallback {
+            provider_id: HostProviderId(3),
+            num_funcs: 1,
+            dispatch,
+        },
+    );
+    let inst = rt
+        .instantiate_with_imports(Arc::new(outer), imports)
+        .expect("host callback instantiate ok");
+    let dispatcher = inst.host_callback_dispatch("add").expect("registered");
+    let out = dispatcher(
+        0,
+        &[
+            wasmcm_canonical::ComponentValue::U32(1),
+            wasmcm_canonical::ComponentValue::U32(2),
+        ],
+    )
+    .expect("dispatch ok");
+    assert_eq!(out.len(), 1);
+    assert!(matches!(
+        out[0],
+        wasmcm_canonical::ComponentValue::U32(11)
+    ));
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "closure fired exactly once"
+    );
+}
+
+#[test]
+fn host_callback_still_rejects_unsupported_extern_types() {
+    // A component-level import whose extern-type isn't func or
+    // instance (e.g. a value import) still lands as Unsupported even
+    // when the slot is a HostCallback — the runtime hasn't wired
+    // value / component / core-module / type imports for either arm.
+    let engine = WasmtimeCoreEngine::new().expect("engine");
+    let mut rt = Runtime::new(engine);
+
+    let mut c = Component::empty(0);
+    c.types
+        .push(TypeDef::Defined(wasmcm_ir::DefValType::Prim(
+            PrimValType::U32,
+        )));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+    c.imports.push(Import {
+        name: ExternName {
+            name: "some-value".into(),
+            attrs: Box::from([] as [ExternAttribute; 0]),
+        },
+        ty: ExternType::Value(wasmcm_ir::ValueBound::Type(ValType::Prim(PrimValType::U32))),
+    });
+
+    let dispatch: HostCallbackDispatch = std::sync::Arc::new(|_, _| Ok(vec![]));
+    let mut imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
+    imports.insert(
+        "some-value".into(),
+        ImportedInstance::HostCallback {
+            provider_id: HostProviderId(0),
+            num_funcs: 0,
+            dispatch,
+        },
+    );
+    let err = rt
+        .instantiate_with_imports(Arc::new(c), imports)
+        .expect_err("value-typed imports still Unsupported");
+    match err {
+        RuntimeError::Unsupported(msg) => {
+            assert!(
+                msg.contains("extern-type"),
+                "diagnostic should name the offending arm: {msg}"
+            );
+        }
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
 }

@@ -266,6 +266,52 @@ extern "C" {
     pub fn host_module_import_at(module_handle: u64, index: u32, out_ptr: u32, out_cap: u32) -> u32;
     /// Encode the `i`th export into `out_ptr`.
     pub fn host_module_export_at(module_handle: u64, index: u32, out_ptr: u32, out_cap: u32) -> u32;
+
+    // ---- Wall 2: host-provider callback dispatch --------------------
+    //
+    // `wasmcm_host_call` is the *inverse* of the `host_*` primitives
+    // above: instead of the guest asking the host to run a core-Wasm
+    // primitive, the guest asks the host to fulfil a call into a
+    // component-level import whose satisfier lives outside the guest
+    // (the JVM sandwich's HostCallbackDispatcher, wall 3). See
+    // `ImportedInstance::HostCallback` in `wasmcm-runtime` for the
+    // runtime-side type; the guest's
+    // `wasmcm_instantiate_with_imports_v2` builds a closure that
+    // captures a `provider_handle` and, when the runtime eventually
+    // dispatches through it, marshals args into the `args_frame_ptr`
+    // buffer and invokes this extern.
+    //
+    // Wire encoding is the same value-frame layout the `host_call`
+    // primitive uses (`u32 count | { u32 tag, u32 pad, u64 lo, u64 hi }
+    // * count`), so a host that already implements `host_call` can
+    // share its codec.
+    //
+    // Return: `HOST_OK` on success (results written to
+    // `out_results_ptr` / `out_results_len_ptr` — the host allocates
+    // scratch via `wasmcm_alloc` on the guest side and hands back the
+    // pointer + length pair, then the guest frees it after decoding).
+    // Any non-OK tag surfaces through `out_err_ptr` per the standard
+    // error protocol.
+
+    /// Invoke a host-registered callback dispatcher for a
+    /// component-level import.
+    ///
+    /// Parameters mirror the Java-side `HostCallbackDispatcher`
+    /// interface Wall 3 lands: `provider_handle` names which
+    /// registered dispatcher; `func_idx` names which function slot
+    /// inside the interface (0-based, bounded by the `num_funcs` the
+    /// provider advertised at registration); `args_frame_ptr` /
+    /// `args_frame_len` carry the argument frame in the same layout
+    /// `host_call` uses.
+    pub fn wasmcm_host_call(
+        provider_handle: u32,
+        func_idx: u32,
+        args_frame_ptr: u32,
+        args_frame_len: u32,
+        out_results_ptr: u32,
+        out_results_len_ptr: u32,
+        out_err_ptr: u32,
+    ) -> u32;
 }
 
 // -----------------------------------------------------------------------------
@@ -343,6 +389,15 @@ mod host_stubs {
         fn host_module_exports_count(module_handle: u64) -> u32;
         fn host_module_import_at(module_handle: u64, index: u32, out_ptr: u32, out_cap: u32) -> u32;
         fn host_module_export_at(module_handle: u64, index: u32, out_ptr: u32, out_cap: u32) -> u32;
+        fn wasmcm_host_call(
+            provider_handle: u32,
+            func_idx: u32,
+            args_frame_ptr: u32,
+            args_frame_len: u32,
+            out_results_ptr: u32,
+            out_results_len_ptr: u32,
+            out_err_ptr: u32,
+        ) -> u32;
     }
 }
 

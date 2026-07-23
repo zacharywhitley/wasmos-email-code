@@ -547,14 +547,33 @@ impl<E: HostEngine> Runtime<E> {
         component: Arc<Component>,
         imports: BTreeMap<String, ImportedInstance<'_>>,
     ) -> Result<RuntimeInstance, RuntimeError> {
-        // Convert the mutable-borrow public shape into the shared-
-        // reference internal shape; the M7 API surface still asks for
-        // `&mut` for future-proofing (cross-component invocation may
-        // one day mutate the source instance), but every existing
-        // validation and delegate-binding read-only op only needs `&`.
-        let by_ref: BTreeMap<String, &RuntimeInstance> = imports
+        // Convert the public enum into the crate-private
+        // [`RefImportSource`] shape; the M7 API surface still asks
+        // for `&mut` on the `Instance` variant for future-proofing
+        // (cross-component invocation may one day mutate the source
+        // instance), but every existing validation and delegate-binding
+        // read-only op only needs `&`. Wall 2's `HostCallback` variant
+        // is `Arc`-cloned so the eventual dispatcher lookup on the
+        // built [`RuntimeInstance`] outlives the instantiate call.
+        let by_ref: BTreeMap<String, RefImportSource<'_>> = imports
             .iter()
-            .map(|(k, v)| (k.clone(), &*v.instance))
+            .map(|(k, v)| {
+                let src = match v {
+                    ImportedInstance::Instance { instance } => {
+                        RefImportSource::Instance(instance)
+                    }
+                    ImportedInstance::HostCallback {
+                        provider_id,
+                        num_funcs,
+                        dispatch,
+                    } => RefImportSource::HostCallback {
+                        provider_id: *provider_id,
+                        num_funcs: *num_funcs,
+                        dispatch: alloc::sync::Arc::clone(dispatch),
+                    },
+                };
+                (k.clone(), src)
+            })
             .collect();
         self.instantiate_with_ref_imports(component, &by_ref)
     }
@@ -575,7 +594,7 @@ impl<E: HostEngine> Runtime<E> {
     fn instantiate_with_ref_imports(
         &mut self,
         component: Arc<Component>,
-        imports: &BTreeMap<String, &RuntimeInstance>,
+        imports: &BTreeMap<String, RefImportSource<'_>>,
     ) -> Result<RuntimeInstance, RuntimeError> {
         // Match every component-level import against the caller-
         // supplied map. Nested components (definitions) are fine —
@@ -657,14 +676,18 @@ impl<E: HostEngine> Runtime<E> {
                     // Build the sub-imports map: for each arg, follow
                     // the outer's index-space entry back to the source
                     // sibling nested instance.
-                    let mut sub_imports: BTreeMap<String, &RuntimeInstance> = BTreeMap::new();
+                    let mut sub_imports: BTreeMap<String, RefImportSource<'_>> =
+                        BTreeMap::new();
                     for arg in args {
                         let source = resolve_component_arg_source(
                             &component,
                             arg.target,
                             &nested_instances,
                         )?;
-                        sub_imports.insert(arg.name.name.to_string(), source);
+                        sub_imports.insert(
+                            arg.name.name.to_string(),
+                            RefImportSource::Instance(source),
+                        );
                     }
                     let nested_inst =
                         self.instantiate_with_ref_imports(nested_component, &sub_imports)?;
@@ -766,14 +789,39 @@ impl<E: HostEngine> Runtime<E> {
 
         // M7: remember the import satisfaction rows so a later
         // introspection call (or a future cross-component call path)
-        // can inspect what the caller supplied. We store *names* only
-        // — the mutable borrow on the source instances does not
-        // outlive `instantiate_with_imports`.
+        // can inspect what the caller supplied. We store *names* +
+        // *sources* — the mutable borrow on `Instance`-backed source
+        // instances does not outlive `instantiate_with_imports`, but
+        // the Wall 2 `HostCallback` payload IS retained (Arc-cloned)
+        // so the eventual canon-lower ⇒ callback dispatch has the
+        // closure to hand.
         let mut import_satisfactions: Vec<ImportSatisfaction> = Vec::new();
         for imp in &component.imports {
+            let name = imp.name.name.to_string();
+            let source = match imports.get(&name) {
+                Some(RefImportSource::Instance(_)) => ImportSource::Instance,
+                Some(RefImportSource::HostCallback {
+                    provider_id,
+                    num_funcs,
+                    dispatch,
+                }) => ImportSource::HostCallback {
+                    provider_id: *provider_id,
+                    num_funcs: *num_funcs,
+                    dispatch: alloc::sync::Arc::clone(dispatch),
+                },
+                None => {
+                    // validate_ref_imports would have rejected this
+                    // above; a missing entry here means the walk got
+                    // out of sync with validation. Bail with a clean
+                    // internal diagnostic rather than proceeding with
+                    // a placeholder.
+                    return Err(RuntimeError::UnsatisfiedImport { name });
+                }
+            };
             import_satisfactions.push(ImportSatisfaction {
-                name: imp.name.name.to_string(),
+                name,
                 ty: imp.ty.clone(),
+                source,
             });
         }
 
@@ -808,14 +856,28 @@ impl<E: HostEngine> Runtime<E> {
     }
 
     /// Validate every entry in `component.imports` has a matching
-    /// entry in the caller-supplied map, and that (for func-typed
-    /// imports) the supplied instance actually exports something
-    /// under the same wire name. Value / instance / component /
-    /// core-module imports beyond a func surface a clean
-    /// [`RuntimeError::Unsupported`] for the M7 slice.
+    /// entry in the caller-supplied map, and (for
+    /// [`RefImportSource::Instance`] slots) that the supplied
+    /// instance actually exports something under the same wire name.
+    ///
+    /// For [`RefImportSource::HostCallback`] slots (Wall 2) the
+    /// runtime accepts both func-typed and instance-typed component
+    /// imports — the callback dispatcher advertises `num_funcs` at
+    /// bind time and the runtime does not otherwise introspect the
+    /// interface's shape at validation time. Every other extern-type
+    /// (component / core-module / value / type) still lands as
+    /// [`RuntimeError::Unsupported`] for both flavours; wiring them
+    /// belongs to the same round that closes the canon-lower ⇒
+    /// callback dispatch path.
+    ///
+    /// Instance-typed imports satisfied by [`RefImportSource::Instance`]
+    /// remain rejected as before — an already-instantiated
+    /// [`RuntimeInstance`] does not (at this milestone) surface an
+    /// interface-level bag-of-exports view the runtime could shape-
+    /// check against; that arm's landing is orthogonal.
     fn validate_ref_imports(
         component: &Component,
-        imports: &BTreeMap<String, &RuntimeInstance>,
+        imports: &BTreeMap<String, RefImportSource<'_>>,
     ) -> Result<(), RuntimeError> {
         for imp in &component.imports {
             let name = imp.name.name.as_ref();
@@ -824,23 +886,49 @@ impl<E: HostEngine> Runtime<E> {
                     name: name.into(),
                 });
             };
-            match &imp.ty {
-                ExternType::Func(_) => {
-                    if !provided.exports.contains_key(name) {
+            match (provided, &imp.ty) {
+                (RefImportSource::Instance(inst), ExternType::Func(_)) => {
+                    if !inst.exports.contains_key(name) {
                         return Err(RuntimeError::ImportedExportMissing {
                             import_name: name.into(),
                             export_name: name.into(),
                         });
                     }
                 }
-                ExternType::Instance(_)
-                | ExternType::Component(_)
-                | ExternType::CoreModule(_)
-                | ExternType::Value(_)
-                | ExternType::Type(_) => {
+                (RefImportSource::Instance(_), ExternType::Instance(_)) => {
+                    // The M7 slice still refuses instance-typed
+                    // imports backed by another RuntimeInstance —
+                    // wiring that arm needs the interface-level
+                    // export-view the runtime does not surface today.
                     return Err(RuntimeError::Unsupported(alloc::format!(
-                        "component-level import '{name}' has a non-func extern-type at M7 \
-                         (only func-typed imports are wired for cross-component composition)"
+                        "component-level import '{name}' has an instance extern-type but is \
+                         satisfied by a source RuntimeInstance — only the HostCallback \
+                         flavour (Wall 2) accepts instance-typed imports at this milestone"
+                    )));
+                }
+                (
+                    RefImportSource::HostCallback { .. },
+                    ExternType::Func(_) | ExternType::Instance(_),
+                ) => {
+                    // HostCallback slots accept func-typed and
+                    // instance-typed imports. The callback's declared
+                    // `num_funcs` will be bounds-checked at dispatch
+                    // time; here we only cross-check the caller
+                    // named a declared import. No exports-map check
+                    // is available (or needed) — the callback owns
+                    // the shape opaquely.
+                }
+                (
+                    _,
+                    ExternType::Component(_)
+                    | ExternType::CoreModule(_)
+                    | ExternType::Value(_)
+                    | ExternType::Type(_),
+                ) => {
+                    return Err(RuntimeError::Unsupported(alloc::format!(
+                        "component-level import '{name}' has an extern-type \
+                         ({:?}) that no ImportedInstance flavour wires at this milestone",
+                        imp.ty,
                     )));
                 }
             }
@@ -1452,27 +1540,123 @@ impl<E: HostEngine> Runtime<E> {
     }
 }
 
-/// A caller-supplied satisfying instance for one of a component's
-/// declared component-level imports (M7).
+/// A caller-supplied satisfying source for one of a component's
+/// declared component-level imports (M7 + Wall 2 of the full-sandwich
+/// walls).
 ///
-/// The mutable borrow is held only for the duration of
-/// [`Runtime::instantiate_with_imports`]. The runtime uses it there
-/// to inspect the source instance's exports (checking that a
-/// named export exists and has a compatible type). The resulting
-/// [`RuntimeInstance`] does not retain the borrow — cross-component
-/// invocation is deferred behind the dispatcher-callback adapter
-/// wiring (see [`Runtime::instantiate_with_imports`]).
-pub struct ImportedInstance<'a> {
-    /// The already-instantiated source component. Its exports
-    /// satisfy the outer component's imports by name.
-    pub instance: &'a mut RuntimeInstance,
+/// Two flavours:
+///
+/// - [`Self::Instance`] — the M7 classic. The import is satisfied
+///   from an already-instantiated source [`RuntimeInstance`] whose
+///   exports match the declared import by name. The mutable borrow is
+///   held only for the duration of
+///   [`Runtime::instantiate_with_imports`] — validation reads the
+///   source's exports table; the resulting [`RuntimeInstance`] does
+///   not retain the borrow.
+/// - [`Self::HostCallback`] — Wall 2 of the full-sandwich walls. The
+///   import is satisfied from a host-supplied dispatcher closure that
+///   the runtime can invoke to fulfil calls into the imported
+///   interface. Introduced for the Endive sandwich, where the
+///   satisfier lives on the JVM side and cannot be represented as a
+///   [`RuntimeInstance`]. See [`HostCallbackDispatch`] for the
+///   per-call contract.
+///
+/// ## Wall 2 dispatch ceiling
+///
+/// A [`Self::HostCallback`] slot is validated at bind time (its
+/// declared `num_funcs` and interface name become part of
+/// [`RuntimeInstance::satisfied_import_names`] / the stored dispatcher
+/// table). The runtime's canon-lower ⇒ core-func chain that would
+/// eventually invoke the closure is still deferred alongside the
+/// core-instance-instantiate-args gap in `CoreInstance::Instantiate`
+/// — a component that reaches for it lands as
+/// [`RuntimeError::Unsupported`] with the same diagnostic as before.
+/// The wall exists so the ABI + wiring is in place; the deferred
+/// runtime pieces close on their own schedule.
+pub enum ImportedInstance<'a> {
+    /// M7 classic: satisfy the import from an already-instantiated
+    /// source [`RuntimeInstance`].
+    Instance {
+        /// The already-instantiated source component. Its exports
+        /// satisfy the outer component's imports by name.
+        instance: &'a mut RuntimeInstance,
+    },
+    /// Wall 2: satisfy the import from a host-supplied dispatcher.
+    ///
+    /// The runtime records the tuple and the eventual call path
+    /// (canon-lower ⇒ core import ⇒ callback wire) reaches for the
+    /// stored dispatcher by name. See the type-level doc-comment for
+    /// the milestone ceiling.
+    HostCallback {
+        /// Opaque provider id echoed back through
+        /// [`RuntimeInstance::satisfied_import_provider_id`] so hosts
+        /// that own the id-space (e.g. the wasmcm-runtime-guest side
+        /// that assigns per-provider handles) can trace a satisfied
+        /// import back to their registration.
+        provider_id: HostProviderId,
+        /// Number of function slots the provider advertises. Wall 2
+        /// dispatch (once wired) bounds-checks any func-idx it hands
+        /// through the wire against this value.
+        num_funcs: u32,
+        /// The dispatcher itself. See [`HostCallbackDispatch`] for the
+        /// per-call contract.
+        dispatch: HostCallbackDispatch,
+    },
+}
+
+/// Opaque provider id used to correlate a [`ImportedInstance::HostCallback`]
+/// back to the registration on the host side (Wall 1 guest-side table
+/// + Wall 3 Java-side dispatcher registry).
+///
+/// The runtime never introspects the id — it stores it verbatim and
+/// hands it back through [`RuntimeInstance::satisfied_import_provider_id`]
+/// for diagnostic / cross-check use. The zero value is not treated
+/// specially by the runtime; callers that want a "null" sentinel
+/// should reserve it themselves.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(transparent)]
+pub struct HostProviderId(pub u32);
+
+/// Dispatcher closure for a [`ImportedInstance::HostCallback`]-backed
+/// import (Wall 2).
+///
+/// Given a `func_idx` (0-based position within the interface's
+/// function slots — validated against `num_funcs` at bind time when
+/// the runtime eventually wires the canon-lower ⇒ callback path) and
+/// the args as [`ComponentValue`]s, the closure produces the results
+/// or a [`RuntimeError`]. The runtime never introspects the closure's
+/// shape — it only invokes it, so a Java-side FFI trampoline / a
+/// Rust-native impl / a mock spy all satisfy it identically.
+///
+/// `Send + Sync` because a runtime may in principle be shared across
+/// threads on non-wasm targets. Guest builds on
+/// wasm32-unknown-unknown are single-threaded but pay no penalty for
+/// the bound.
+pub type HostCallbackDispatch = alloc::sync::Arc<
+    dyn Fn(u32, &[ComponentValue]) -> Result<Vec<ComponentValue>, RuntimeError>
+        + Send
+        + Sync,
+>;
+
+/// Internal shared shape of the two [`ImportedInstance`] variants,
+/// used by [`Runtime::instantiate_with_ref_imports`] so the recursive
+/// nested-component loop (which only ever produces `Instance` entries)
+/// and the public entry (which may produce either) share one code
+/// path.
+enum RefImportSource<'a> {
+    Instance(&'a RuntimeInstance),
+    HostCallback {
+        provider_id: HostProviderId,
+        num_funcs: u32,
+        dispatch: HostCallbackDispatch,
+    },
 }
 
 /// One row of the "which imports were satisfied at instantiate time"
 /// diary kept on [`RuntimeInstance`]. Currently exposed only to the
 /// crate; a future cross-component call path will read the func_ty
 /// off it to route args through the correct lift/lower composition.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct ImportSatisfaction {
     /// Wire name of the satisfied import.
     #[allow(dead_code)]
@@ -1482,6 +1666,48 @@ pub(crate) struct ImportSatisfaction {
     /// through the source component.
     #[allow(dead_code)]
     pub ty: ExternType,
+    /// Wall 2: which flavour of [`ImportedInstance`] satisfied the
+    /// import — the [`RuntimeInstance`]-backed classic form or a
+    /// host callback. Delegate-binding + cross-component invocation
+    /// consult this to route calls the right way; the sandwich test
+    /// asserts on it to prove the callback path actually took hold.
+    pub source: ImportSource,
+}
+
+/// The satisfying-source tag on an [`ImportSatisfaction`] diary row.
+/// The `Instance` arm carries no payload (the source instance is not
+/// kept alive past `instantiate_with_imports`); the `HostCallback`
+/// arm keeps its dispatcher live for the lifetime of the built
+/// [`RuntimeInstance`] so a later canon-lower ⇒ callback dispatch
+/// can reach it.
+#[derive(Clone)]
+pub(crate) enum ImportSource {
+    /// Satisfied from another already-instantiated component.
+    #[allow(dead_code)]
+    Instance,
+    /// Satisfied from a host-supplied callback dispatcher (Wall 2).
+    #[allow(dead_code)]
+    HostCallback {
+        provider_id: HostProviderId,
+        num_funcs: u32,
+        dispatch: HostCallbackDispatch,
+    },
+}
+
+impl core::fmt::Debug for ImportSatisfaction {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ImportSatisfaction")
+            .field("name", &self.name)
+            .field("ty", &self.ty)
+            .field(
+                "source",
+                &match &self.source {
+                    ImportSource::Instance => "Instance",
+                    ImportSource::HostCallback { .. } => "HostCallback",
+                },
+            )
+            .finish()
+    }
 }
 
 /// Resolved canon-opt bag stored on each [`ExportBinding`].
@@ -1820,6 +2046,51 @@ impl RuntimeInstance {
     #[must_use]
     pub fn satisfied_import_names(&self) -> Vec<&str> {
         self.import_satisfactions.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    /// Wall 2: for the named component-level import, return the
+    /// [`HostProviderId`] the caller supplied via
+    /// [`ImportedInstance::HostCallback`] — or `None` when the name
+    /// is not declared, when it was satisfied via
+    /// [`ImportedInstance::Instance`] instead, or when this
+    /// [`RuntimeInstance`] was built through the no-imports
+    /// [`Runtime::instantiate`] entry point.
+    ///
+    /// Consumed by hosts that own the provider id-space (e.g. the
+    /// wasmcm-runtime-guest side that assigns per-provider handles)
+    /// to trace a satisfied import back to their registration; tests
+    /// use it to assert the callback flavour actually took hold
+    /// without instrumenting the runtime's internal diary shape.
+    #[must_use]
+    pub fn satisfied_import_provider_id(&self, name: &str) -> Option<HostProviderId> {
+        for row in &self.import_satisfactions {
+            if row.name == name {
+                if let ImportSource::HostCallback { provider_id, .. } = &row.source {
+                    return Some(*provider_id);
+                }
+            }
+        }
+        None
+    }
+
+    /// Wall 2: look up the dispatcher closure the caller supplied for
+    /// a [`ImportedInstance::HostCallback`]-satisfied import.
+    ///
+    /// Returns `None` when the name is not declared or was satisfied
+    /// through [`ImportedInstance::Instance`] instead. Exposed so a
+    /// canon-lower ⇒ callback dispatch path (deferred beyond Wall 2)
+    /// can reach the closure by name at call time; tests exercise it
+    /// directly to prove the Arc-clone made it into the diary.
+    #[must_use]
+    pub fn host_callback_dispatch(&self, name: &str) -> Option<HostCallbackDispatch> {
+        for row in &self.import_satisfactions {
+            if row.name == name {
+                if let ImportSource::HostCallback { dispatch, .. } = &row.source {
+                    return Some(alloc::sync::Arc::clone(dispatch));
+                }
+            }
+        }
+        None
     }
 
     /// Number of currently-live handles in the resource table backing
