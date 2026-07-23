@@ -11,7 +11,7 @@
 //! free of per-import native code and puts import bodies inside the
 //! same guest that runs the CM logic.
 
-use crate::handle::{GlobalHandle, MemoryHandle, TableHandle};
+use crate::handle::{FuncHandle, GlobalHandle, MemoryHandle, TableHandle};
 use crate::value::{FuncType, ImportKey};
 
 /// A function import whose body will be executed by the guest via
@@ -33,7 +33,22 @@ pub struct FuncBinding {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ExternBinding {
     /// Function import supplied via the dispatcher callback pattern.
+    ///
+    /// The adapter marshals args + results across a host-side round
+    /// trip driven by `callback_id`. This is the general-purpose but
+    /// slow path — every invocation crosses the host boundary.
     Func(FuncBinding),
+    /// Function import satisfied directly by an already-exported core
+    /// function of an instance living in the same engine. No host
+    /// round trip: the underlying engine wires the target's compiled
+    /// entry straight into the callee's import slot.
+    ///
+    /// Introduced for the Milestone 10 generated-adapter path — the
+    /// runtime instantiates a tiny adapter module and needs its `f0`
+    /// import to be the exported guest core func the canon-lift wraps.
+    /// The routing is inside the engine (wasmtime cross-instance link,
+    /// mock table lookup), so per-call cost stays engine-native.
+    CoreFunc(FuncHandle),
     /// Memory import backed by an existing memory handle.
     Memory(MemoryHandle),
     /// Table import backed by an existing table handle.

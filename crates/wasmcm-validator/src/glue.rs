@@ -13,7 +13,10 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use wasmparser::{Parser, Payload, ValidPayload, Validator, WasmFeatures};
+use wasmparser::{
+    ComponentAlias, ComponentExternalKind, ComponentTypeRef, Parser, Payload, ValidPayload,
+    Validator, WasmFeatures,
+};
 
 use wasmcm_loc::{ByteOffset, ComponentPath, Location, SectionCtx, Span};
 
@@ -106,6 +109,7 @@ pub fn validate(bytes: &[u8], sink: &mut dyn Sink) -> ValidateResult<ValidationR
     let mut validator = Validator::new_with_features(features);
     let mut counts = SectionCounts::default();
     let mut ctx = ContextTracker::new();
+    let mut restrictions = RestrictionsChecker::new();
 
     let mut parser = Parser::new(0);
     parser.set_features(features);
@@ -155,6 +159,19 @@ pub fn validate(bytes: &[u8], sink: &mut dyn Sink) -> ValidateResult<ValidationR
                 // in the report) is a Milestone 3 decision.
             }
             Err(e) => return report_and_bail(&e, &ctx, sink),
+        }
+
+        // Post-parse restriction pass. Runs at root only (depth == 0);
+        // wasmtime's stricter Component-API rules that the CM binary
+        // spec proper does not enforce — see [`RestrictionsChecker`].
+        // Ordered AFTER `validator.payload` so we only observe payloads
+        // wasmparser already accepted (a P3 canon would have bailed
+        // above and never reached us here, keeping the func-index
+        // tracker consistent with v0.1 semantics).
+        if ctx.depth == 0 {
+            if let Err(kind) = restrictions.observe(&payload) {
+                return report_kind_and_bail(kind, &payload, &ctx, sink);
+            }
         }
 
         ctx.observe_nesting(&payload);
@@ -427,6 +444,174 @@ fn lift_error(e: &wasmparser::BinaryReaderError, ctx: &ContextTracker) -> Valida
         kind: classify(e),
         loc: ctx.location_at(offset),
         construct: None,
+    }
+}
+
+/// Same as [`report_and_bail`] but for a `ValidationErrorKind` produced
+/// by the post-parse restrictions pass (which does not have a
+/// wasmparser error to lift). Uses the current payload's section start
+/// as the reported byte offset.
+fn report_kind_and_bail(
+    kind: ValidationErrorKind,
+    payload: &Payload<'_>,
+    ctx: &ContextTracker,
+    sink: &mut dyn Sink,
+) -> ValidateResult<ValidationReport> {
+    let offset = payload_section_start(payload).unwrap_or(0);
+    let ve = ValidationError {
+        kind,
+        loc: ctx.location_at(offset),
+        construct: None,
+    };
+    let ve_ret = ve.clone();
+    let _ = sink.report(ve);
+    Err(ve_ret)
+}
+
+/// Best-effort byte offset for the start of the section payload, used
+/// as the reported location for restrictions-pass violations. Returns
+/// `None` for payloads that don't carry a range on their SectionLimited.
+fn payload_section_start(payload: &Payload<'_>) -> Option<u32> {
+    let range = match payload {
+        Payload::ComponentImportSection(s) => s.range(),
+        Payload::ComponentExportSection(s) => s.range(),
+        Payload::ComponentAliasSection(s) => s.range(),
+        Payload::ComponentCanonicalSection(s) => s.range(),
+        _ => return None,
+    };
+    u32::try_from(range.start).ok()
+}
+
+/// Wasmtime-strictness restrictions the plain Component-Model binary
+/// spec does not enforce, but that wasmtime rejects during validation
+/// via its Component API and asserts as invalid in the
+/// `misc_testsuite/component-model/` WAST corpus. Mirroring them here
+/// keeps the M12 differential sweep clean instead of piling those cases
+/// into `OracleWasmparserGap`.
+///
+/// The three rules enforced at the *root* component only (nested
+/// subcomponents are exempt — the CM spec permits every shape below):
+/// - Root imports of a `component`-typed extern
+///   (`restrictions.wast:1`, `restrictions.wast:16`, `simple.wast:24`).
+/// - Root exports of a `component`-sorted item
+///   (`restrictions.wast:5`, `simple.wast:30`).
+/// - Root exports of a `func`-sorted item whose target index refers to
+///   a previously-declared root import (`import.wast:1`,
+///   `restrictions.wast:9`).
+///
+/// The `root_func_is_import` vector shadows the root component's
+/// component-level function index space with a per-slot "is this an
+/// import?" bit. Populated by every payload that grows the root func
+/// space in an order-preserving way: import Func entries (`true`),
+/// instance-export aliases of kind Func (`false`), and canonical
+/// section entries (all v0.1 canon variants — lift, lower,
+/// resource.{new,drop,rep} — produce a func, so `false`). Export
+/// entries also grow the space via re-projection; they push `false`
+/// after the reexport check runs.
+struct RestrictionsChecker {
+    root_func_is_import: Vec<bool>,
+}
+
+impl RestrictionsChecker {
+    fn new() -> Self {
+        Self {
+            root_func_is_import: Vec::new(),
+        }
+    }
+
+    /// Inspect a root-level payload. Returns `Err(kind)` on the first
+    /// wasmtime-strictness violation; `Ok(())` otherwise.
+    ///
+    /// Iteration reads through a *clone* of the section reader
+    /// (`SectionLimited` is `Clone` and internally just clones a
+    /// `BinaryReader` — cheap) so the original reader inside the
+    /// `Payload` variant is not consumed. Reader-level decoding errors
+    /// are ignored here — wasmparser already accepted this payload in
+    /// the driver loop above; a re-decode surfacing an error would be a
+    /// wasmparser bug, not something for the restrictions pass to
+    /// diagnose.
+    fn observe(&mut self, payload: &Payload<'_>) -> Result<(), ValidationErrorKind> {
+        match payload {
+            Payload::ComponentImportSection(reader) => {
+                for entry in reader.clone() {
+                    let Ok(entry) = entry else { return Ok(()) };
+                    match entry.ty {
+                        ComponentTypeRef::Component(_) => {
+                            return Err(ValidationErrorKind::RootLevelComponentImport {
+                                name: entry.name.name.into(),
+                            });
+                        }
+                        ComponentTypeRef::Func(_) => {
+                            self.root_func_is_import.push(true);
+                        }
+                        // Other sorts don't grow the component func
+                        // index space (module / instance / value /
+                        // type — each has its own index space).
+                        _ => {}
+                    }
+                }
+            }
+            Payload::ComponentAliasSection(reader) => {
+                for entry in reader.clone() {
+                    let Ok(entry) = entry else { return Ok(()) };
+                    // Only InstanceExport with kind=Func grows the
+                    // component func space. Outer aliases carry
+                    // ComponentOuterAliasKind (CoreModule / CoreType /
+                    // Type / Component — no Func variant), and
+                    // CoreInstanceExport is core-side.
+                    if let ComponentAlias::InstanceExport {
+                        kind: ComponentExternalKind::Func,
+                        ..
+                    } = entry
+                    {
+                        self.root_func_is_import.push(false);
+                    }
+                }
+            }
+            Payload::ComponentCanonicalSection(reader) => {
+                for entry in reader.clone() {
+                    let Ok(_entry) = entry else { return Ok(()) };
+                    // Every v0.1 canon variant (lift, lower,
+                    // resource.new, resource.drop, resource.rep)
+                    // produces exactly one component func. P3
+                    // async/thread canons that don't produce a func
+                    // would have been rejected earlier by the feature
+                    // gate, so we cannot see them here.
+                    self.root_func_is_import.push(false);
+                }
+            }
+            Payload::ComponentExportSection(reader) => {
+                for entry in reader.clone() {
+                    let Ok(entry) = entry else { return Ok(()) };
+                    match entry.kind {
+                        ComponentExternalKind::Component => {
+                            return Err(ValidationErrorKind::RootLevelComponentExport {
+                                name: entry.name.name.into(),
+                            });
+                        }
+                        ComponentExternalKind::Func => {
+                            let is_import = self
+                                .root_func_is_import
+                                .get(entry.index as usize)
+                                .copied()
+                                .unwrap_or(false);
+                            if is_import {
+                                return Err(ValidationErrorKind::ReexportOfImportedFunc {
+                                    name: entry.name.name.into(),
+                                });
+                            }
+                            // Re-export re-projects the target; grow
+                            // the func space with a not-an-import
+                            // slot.
+                            self.root_func_is_import.push(false);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 
@@ -828,5 +1013,130 @@ mod tests {
         // the canon section, same as the async-canon test).
         let section = err.loc.section.expect("section context populated");
         assert_eq!(section.id, 8);
+    }
+
+    // --- M12: wasmtime-strictness restrictions mirrored into
+    // RestrictionsChecker. Each fixture below was produced from a
+    // matching `.wat` in the M12 scratchpad via `wasm-tools parse` and
+    // pasted in raw so the crate stays free of a wasm-tools build dep.
+    // The `.wat` sources are:
+    //
+    //   root_component_import.wat   (import "x" (component))
+    //   root_component_export.wat   (component (export "a"))
+    //   reexport_import.wat         (import "f" (func)) + (export "f" (func 0))
+    //   nested_component_import_ok.wat  (component (import "x" (component)))
+    //
+    // The first three mirror the exact shapes wasmtime asserts as
+    // invalid in `misc_testsuite/component-model/{restrictions,simple,
+    // import}.wast`; the fourth is a control confirming the
+    // restriction is scoped to root (nested subcomponents may still
+    // import a `component`, matching the CM spec).
+
+    /// (component (import "x" (component))) — 21 bytes.
+    const ROOT_COMPONENT_IMPORT: &[u8] = &[
+        0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x03, 0x01, 0x41, 0x00, 0x0a, 0x06,
+        0x01, 0x00, 0x01, 0x78, 0x04, 0x00,
+    ];
+
+    /// (component (component (export "a"))) — 27 bytes.
+    const ROOT_COMPONENT_EXPORT: &[u8] = &[
+        0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x04, 0x08, 0x00, 0x61, 0x73, 0x6d, 0x0d,
+        0x00, 0x01, 0x00, 0x0b, 0x07, 0x01, 0x00, 0x01, 0x61, 0x04, 0x00, 0x00,
+    ];
+
+    /// (component (import "f" (func)) (export "f" (func 0))) — 56 bytes.
+    const REEXPORT_IMPORT: &[u8] = &[
+        0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x05, 0x01, 0x40, 0x00, 0x01, 0x00,
+        0x0a, 0x06, 0x01, 0x00, 0x01, 0x66, 0x01, 0x00, 0x0b, 0x07, 0x01, 0x00, 0x01, 0x66, 0x01,
+        0x00, 0x00, 0x00, 0x16, 0x0e, 0x63, 0x6f, 0x6d, 0x70, 0x6f, 0x6e, 0x65, 0x6e, 0x74, 0x2d,
+        0x6e, 0x61, 0x6d, 0x65, 0x01, 0x05, 0x01, 0x01, 0x00, 0x01, 0x66,
+    ];
+
+    /// (component (component (import "x" (component)))) — 31 bytes.
+    /// Control fixture: the outer component wraps a nested one that
+    /// imports a component. Only the root is restricted, so this must
+    /// validate.
+    const NESTED_COMPONENT_IMPORT_OK: &[u8] = &[
+        0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x04, 0x15, 0x00, 0x61, 0x73, 0x6d, 0x0d,
+        0x00, 0x01, 0x00, 0x07, 0x03, 0x01, 0x41, 0x00, 0x0a, 0x06, 0x01, 0x00, 0x01, 0x78, 0x04,
+        0x00,
+    ];
+
+    #[test]
+    fn root_level_component_import_is_rejected() {
+        let mut sink = BailSink;
+        let err = validate(ROOT_COMPONENT_IMPORT, &mut sink)
+            .expect_err("root import of a `component` extern must be rejected");
+        match err.kind {
+            ValidationErrorKind::RootLevelComponentImport { ref name } => {
+                assert_eq!(name, "x", "restriction must carry the import name");
+            }
+            other => panic!("expected RootLevelComponentImport, got {other:?}"),
+        }
+        // Attributed to the import section (id 10).
+        let section = err.loc.section.expect("section context populated");
+        assert_eq!(section.id, 10);
+        // Root component: empty path.
+        assert!(
+            err.loc.component_path.0.is_empty(),
+            "restriction reports at root, not a nested subcomponent"
+        );
+    }
+
+    #[test]
+    fn root_level_component_export_is_rejected() {
+        let mut sink = BailSink;
+        let err = validate(ROOT_COMPONENT_EXPORT, &mut sink)
+            .expect_err("root export of a nested `component` must be rejected");
+        match err.kind {
+            ValidationErrorKind::RootLevelComponentExport { ref name } => {
+                assert_eq!(name, "a", "restriction must carry the export name");
+            }
+            other => panic!("expected RootLevelComponentExport, got {other:?}"),
+        }
+        let section = err.loc.section.expect("section context populated");
+        assert_eq!(section.id, 11);
+    }
+
+    #[test]
+    fn reexport_of_imported_func_is_rejected() {
+        let mut sink = BailSink;
+        let err = validate(REEXPORT_IMPORT, &mut sink)
+            .expect_err("export re-projecting an imported func must be rejected");
+        match err.kind {
+            ValidationErrorKind::ReexportOfImportedFunc { ref name } => {
+                assert_eq!(name, "f", "restriction must carry the export name");
+            }
+            other => panic!("expected ReexportOfImportedFunc, got {other:?}"),
+        }
+        let section = err.loc.section.expect("section context populated");
+        assert_eq!(section.id, 11);
+    }
+
+    #[test]
+    fn nested_component_import_of_component_is_accepted() {
+        // Same shape as the rejected root fixture, but wrapped in an
+        // outer component. RestrictionsChecker must only fire at
+        // depth == 0, so this validates cleanly.
+        let mut sink = BailSink;
+        validate(NESTED_COMPONENT_IMPORT_OK, &mut sink)
+            .expect("nested component-import must NOT trip the root restriction");
+    }
+
+    #[test]
+    fn accumulate_sink_receives_restriction_error() {
+        // AccumulateSink is the shape `wasmcm validate` (as opposed to
+        // `wasmcm inspect`) uses. A restriction violation must reach it
+        // exactly once, with the categorised kind — not squashed to
+        // `Other`.
+        let mut sink = AccumulateSink::new();
+        let _ = validate(ROOT_COMPONENT_IMPORT, &mut sink)
+            .expect_err("restriction violation must surface as Err");
+        assert_eq!(sink.diagnostics.error_count(), 1);
+        let errs = sink.diagnostics.into_errors();
+        matches!(
+            errs[0].kind,
+            ValidationErrorKind::RootLevelComponentImport { .. }
+        );
     }
 }

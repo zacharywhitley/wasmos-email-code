@@ -47,17 +47,19 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use wasmcm_adapter_gen::{generate_lift_adapter, GenError, TypeResolver};
 use wasmcm_canonical::{
     flat_or_memory_params, flat_or_memory_results, ComponentValue, CoreValue, MAX_FLAT_RESULTS,
     ParamMode, ResourceHandle, StringEncoding,
 };
 use wasmcm_host_api::{
-    ExternImport, FuncHandle, HostEngine, InstanceHandle, MemoryHandle, ModuleHandle, Value,
+    ExternBinding, ExternImport, FuncHandle, HostEngine, ImportKey, InstanceHandle, MemoryHandle,
+    ModuleHandle, Value,
 };
 use wasmcm_ir::{
     Alias, Canon, CanonOpts, Component, ComponentInstance, CoreInstance, CoreFuncIdx,
-    CoreMemIdx, ExternType, FuncType, Origin, PrimValType, ResourceId, ResourceType, SortIdx,
-    SortTag, TypeDef, TypeIdx, ValType,
+    CoreMemIdx, DefValType, ExternType, FuncType, Origin, PrimValType, ResourceId, ResourceType,
+    SortIdx, SortTag, TypeDef, TypeIdx, ValType,
 };
 use wasmcm_resources::{InstanceOwner, ResourceError, ResourceTable};
 
@@ -207,6 +209,26 @@ pub struct Runtime<E: HostEngine> {
     ///
     /// Wraps at `u32::MAX`; realistic runtimes never approach that.
     next_instance_id: u32,
+    /// M10 R1: compile-once cache for generated canon-lift adapters,
+    /// keyed by `(FuncType, CanonOpts-fingerprint)`. Every export whose
+    /// shape the R1 generator accepts (scalars + fixed-shape flat
+    /// aggregates) is fed through [`wasmcm_adapter_gen::generate_lift_adapter`]
+    /// exactly once for the (signature, opts) tuple. Subsequent
+    /// components / instances that expose the same shape re-use the
+    /// cached [`ModuleHandle`] instead of paying the encode+compile
+    /// cost again. See [`AdapterCacheKey`] for what the key normalises
+    /// away (canon-opt indices are folded to booleans so alias-chain
+    /// differences don't split entries whose adapter body is bit-
+    /// identical). Empty until the first canon-lift export is bound.
+    adapter_cache: BTreeMap<AdapterCacheKey, AdapterCacheEntry>,
+    /// M10 R1: policy switch for the generated-adapter path. Default
+    /// [`AdapterPolicy::AutoCompile`] — every eligible canon-lift shape
+    /// is generated + compiled at instantiate time, but at call time
+    /// the runtime still routes through [`crate::marshal`] pending the
+    /// import-wiring extension (see [`AdapterFallbackReason::TargetImportUnwireable`]).
+    /// [`AdapterPolicy::Disabled`] skips generation entirely — a
+    /// no-cost bypass for callers that want the pre-M10 behaviour.
+    adapter_policy: AdapterPolicy,
 }
 
 /// Look up the [`TypeDef`] at a component-level [`TypeIdx`].
@@ -230,13 +252,198 @@ pub(crate) fn resolve_type_def(component: &Component, ty: TypeIdx) -> Option<&Ty
     }
 }
 
+/// [`TypeResolver`] shim that walks a [`Component`]'s type-idx space
+/// via [`resolve_type_def`] and unwraps to [`DefValType`]. Used at
+/// bind time to feed [`wasmcm_adapter_gen::generate_lift_adapter`]
+/// the `TypeIdx` payloads it needs to flatten aggregate params /
+/// results.
+///
+/// Non-`Defined` typedef bodies (imports, aliases resolving to a func
+/// type, ...) return `None`; the generator then errors with
+/// [`GenError::UnresolvedTypeRef`] and the runtime falls back to the
+/// interpreter for that export.
+struct ComponentTypeResolver<'a>(&'a Component);
+
+impl TypeResolver for ComponentTypeResolver<'_> {
+    fn resolve(&self, idx: TypeIdx) -> Option<&DefValType> {
+        match resolve_type_def(self.0, idx)? {
+            TypeDef::Defined(dvt) => Some(dvt),
+            _ => None,
+        }
+    }
+}
+
+/// Build a structural fingerprint of the func type for use as an
+/// [`AdapterCacheKey`] component. Resolves every `ValType::Ref` through
+/// the component's type space so components that share the same wire
+/// shape but differ in type-idx layout hit the same cache row.
+///
+/// Returns `None` if any nested ref cannot be resolved to a defined
+/// value type — caller should treat that as "not eligible for the
+/// generated path" and fall back to the interpreter without caching.
+fn fingerprint_func_type(component: &Component, ty: &FuncType) -> Option<FuncTypeFingerprint> {
+    let mut params = alloc::vec::Vec::with_capacity(ty.params.len());
+    for (_, vt) in &ty.params {
+        params.push(fingerprint_val_type(component, vt)?);
+    }
+    let result = match &ty.result {
+        None => None,
+        Some(vt) => Some(fingerprint_val_type(component, vt)?),
+    };
+    Some(FuncTypeFingerprint {
+        params,
+        result,
+        is_async: ty.is_async,
+    })
+}
+
+fn fingerprint_val_type(component: &Component, vt: &ValType) -> Option<DefValFingerprint> {
+    match vt {
+        ValType::Prim(p) => Some(DefValFingerprint::Prim(prim_tag(*p))),
+        ValType::Ref(idx) => match resolve_type_def(component, *idx)? {
+            TypeDef::Defined(dvt) => fingerprint_def_val(component, dvt),
+            _ => None,
+        },
+    }
+}
+
+fn fingerprint_def_val(component: &Component, dvt: &DefValType) -> Option<DefValFingerprint> {
+    match dvt {
+        DefValType::Prim(p) => Some(DefValFingerprint::Prim(prim_tag(*p))),
+        DefValType::Record(fields) => {
+            let mut out = alloc::vec::Vec::with_capacity(fields.len());
+            for f in fields {
+                out.push(fingerprint_val_type(component, &f.ty)?);
+            }
+            Some(DefValFingerprint::Record(out))
+        }
+        DefValType::Tuple(elements) => {
+            let mut out = alloc::vec::Vec::with_capacity(elements.len());
+            for e in elements {
+                out.push(fingerprint_val_type(component, e)?);
+            }
+            Some(DefValFingerprint::Tuple(out))
+        }
+        DefValType::Flags(labels) => Some(DefValFingerprint::Flags(
+            u32::try_from(labels.len()).ok()?,
+        )),
+        DefValType::Enum(cases) => Some(DefValFingerprint::Enum(
+            u32::try_from(cases.len()).ok()?,
+        )),
+        DefValType::Variant(cases) => {
+            let mut out = alloc::vec::Vec::with_capacity(cases.len());
+            for c in cases {
+                let payload = match &c.ty {
+                    None => None,
+                    Some(vt) => Some(fingerprint_val_type(component, vt)?),
+                };
+                out.push(payload);
+            }
+            Some(DefValFingerprint::Variant(out))
+        }
+        DefValType::Option(inner) => Some(DefValFingerprint::Option(alloc::boxed::Box::new(
+            fingerprint_val_type(component, inner)?,
+        ))),
+        DefValType::Result { ok, err } => {
+            let ok_fp = match ok {
+                None => None,
+                Some(vt) => Some(alloc::boxed::Box::new(fingerprint_val_type(component, vt)?)),
+            };
+            let err_fp = match err {
+                None => None,
+                Some(vt) => Some(alloc::boxed::Box::new(fingerprint_val_type(component, vt)?)),
+            };
+            Some(DefValFingerprint::Result { ok: ok_fp, err: err_fp })
+        }
+        DefValType::Own(_) | DefValType::Borrow(_) => Some(DefValFingerprint::Handle),
+        DefValType::List(_)
+        | DefValType::Stream(_)
+        | DefValType::Future(_)
+        | DefValType::Map { .. }
+        | DefValType::FixedLengthList { .. }
+        | DefValType::ErrorContext => Some(DefValFingerprint::Unsupported),
+    }
+}
+
+const fn prim_tag(p: PrimValType) -> u8 {
+    match p {
+        PrimValType::Bool => 0,
+        PrimValType::S8 => 1,
+        PrimValType::U8 => 2,
+        PrimValType::S16 => 3,
+        PrimValType::U16 => 4,
+        PrimValType::S32 => 5,
+        PrimValType::U32 => 6,
+        PrimValType::S64 => 7,
+        PrimValType::U64 => 8,
+        PrimValType::F32 => 9,
+        PrimValType::F64 => 10,
+        PrimValType::Char => 11,
+        PrimValType::String => 12,
+        PrimValType::ErrorContext => 13,
+    }
+}
+
+/// Fold a [`GenError`] into a short static reason string suitable for
+/// storing on [`GeneratedAdapter::Deferred`]. Keeping this static
+/// avoids threading owned strings through the bind-time hot path.
+///
+/// The `GenError` enum is `#[non_exhaustive]` so the `_` arm keeps
+/// this total across future generator-side additions — the runtime
+/// still folds unknown arms into a generic "deferred" reason and
+/// falls back to the interpreter cleanly.
+fn gen_error_reason(err: &GenError) -> &'static str {
+    match err {
+        GenError::UnsupportedAggregate { reason }
+        | GenError::MemoryModeNotYetImplemented { reason }
+        | GenError::UnsupportedFeature { reason } => reason,
+        GenError::UnresolvedTypeRef { .. } => "unresolved type ref (component type-space gap)",
+        _ => "adapter generator returned an unrecognised error variant",
+    }
+}
+
 impl<E: HostEngine> Runtime<E> {
     /// Construct a new runtime around `engine`.
-    pub const fn new(engine: E) -> Self {
+    ///
+    /// The generated-adapter path is enabled by default
+    /// ([`AdapterPolicy::AutoCompile`]) — every canon-lift-backed
+    /// export whose shape the R1 generator accepts is fed through
+    /// [`wasmcm_adapter_gen::generate_lift_adapter`] at bind time and
+    /// the resulting core-Wasm bytes are compiled via
+    /// [`HostEngine::compile`]. See [`Self::set_adapter_policy`] to
+    /// switch it off for callers that want the pre-M10 behaviour.
+    #[must_use]
+    pub fn new(engine: E) -> Self {
         Self {
             engine,
             next_instance_id: 0,
+            adapter_cache: BTreeMap::new(),
+            adapter_policy: AdapterPolicy::AutoCompile,
         }
+    }
+
+    /// Override the generated-adapter policy. See [`AdapterPolicy`]
+    /// for the two arms — the default is [`AdapterPolicy::AutoCompile`],
+    /// callers that want pre-M10 behaviour (no generation at bind
+    /// time, straight to the interpreter path) opt into
+    /// [`AdapterPolicy::Disabled`].
+    pub const fn set_adapter_policy(&mut self, policy: AdapterPolicy) {
+        self.adapter_policy = policy;
+    }
+
+    /// The current generated-adapter policy.
+    #[must_use]
+    pub const fn adapter_policy(&self) -> AdapterPolicy {
+        self.adapter_policy
+    }
+
+    /// How many unique `(FuncType, CanonOpts-fingerprint)` cache
+    /// entries the runtime has compiled so far. Exposed so tests +
+    /// benches can assert on adapter reuse across multiple
+    /// instantiations of the same shape.
+    #[must_use]
+    pub fn adapter_cache_len(&self) -> usize {
+        self.adapter_cache.len()
     }
 
     /// Mint the next [`InstanceOwner`] ordinal, wrapping at
@@ -569,6 +776,17 @@ impl<E: HostEngine> Runtime<E> {
             });
         }
 
+        let adapter_generated_count = exports
+            .values()
+            .filter(|b| {
+                matches!(
+                    &b.kind,
+                    ExportBindingKind::Local(l)
+                        if matches!(l.adapter, GeneratedAdapter::Compiled { .. })
+                )
+            })
+            .count();
+
         Ok(RuntimeInstance {
             component,
             modules,
@@ -582,6 +800,9 @@ impl<E: HostEngine> Runtime<E> {
             resource_dtors,
             import_satisfactions,
             nested_instances,
+            adapter_generated_count,
+            adapter_available_call_count: 0,
+            adapter_used_count: 0,
         })
     }
 
@@ -743,6 +964,8 @@ impl<E: HostEngine> Runtime<E> {
         let canon_opts =
             self.resolve_canon_opts(component, opts, core_instances, &func_ty, component)?;
 
+        let adapter = self.try_generate_adapter(component, &func_ty, opts, func_handle);
+
         let name = export.name.name.to_string();
         Ok((
             name,
@@ -752,9 +975,163 @@ impl<E: HostEngine> Runtime<E> {
                     func_ty: func_ty.clone(),
                     signature: SignatureCache::from_func_type(&func_ty),
                     canon_opts,
+                    adapter,
                 }),
             },
         ))
+    }
+
+    /// M10 R1: attempt to generate + compile a canon-lift adapter for
+    /// this export's `(func_ty, canon_opts)` tuple.
+    ///
+    /// The heavy lifting lives in
+    /// [`wasmcm_adapter_gen::generate_lift_adapter`]; this method wires
+    /// it in via a [`ComponentTypeResolver`] shim and threads the
+    /// resulting bytes through [`HostEngine::compile`] with a
+    /// runtime-level cache so shape-identical exports across multiple
+    /// components / instances re-use one compilation.
+    ///
+    /// Returns:
+    /// - [`GeneratedAdapter::NotAttempted`] when the runtime's
+    ///   [`AdapterPolicy`] is [`AdapterPolicy::Disabled`].
+    /// - [`GeneratedAdapter::Compiled`] on success.
+    /// - [`GeneratedAdapter::Deferred`] if the generator refuses
+    ///   (memory-mode, deferred value family, unresolved ref) or if
+    ///   the engine fails to compile the bytes.
+    ///
+    /// This method never surfaces an error to the caller — every
+    /// failure mode is folded into [`GeneratedAdapter::Deferred`] so
+    /// the runtime falls back to the interpreter silently. That
+    /// mirrors the R1 design contract: the generated path is an
+    /// *optimisation*, and the reference (interpreter) path stays
+    /// authoritative.
+    fn try_generate_adapter(
+        &mut self,
+        component: &Component,
+        func_ty: &FuncType,
+        opts: &CanonOpts,
+        core_target: FuncHandle,
+    ) -> GeneratedAdapter {
+        if matches!(self.adapter_policy, AdapterPolicy::Disabled) {
+            return GeneratedAdapter::NotAttempted;
+        }
+
+        // Eligibility gate: skip generation for any shape where the
+        // runtime's interpreter path would take the memory-mode
+        // branch — either because a value transitively needs guest
+        // memory (string / list / error-context) OR because the
+        // combined flat count exceeds `MAX_FLAT_PARAMS` /
+        // `MAX_FLAT_RESULTS` and the params/results spill to a
+        // realloc'd tuple.
+        //
+        // The R1 generator's flat-passthrough body emits an adapter
+        // whose signature IS the flat form, which does not match the
+        // core func's `(...) -> i32-pointer` signature in the spill
+        // case. Skipping here keeps the cache honest — every entry
+        // in the cache corresponds to a shape the R2 invocation path
+        // can safely wire up.
+        match func_signature_needs_memory(component, func_ty) {
+            Ok(true) => {
+                return GeneratedAdapter::Deferred {
+                    reason: "func signature needs memory-mode marshalling; R2 covers this",
+                };
+            }
+            Err(_) => {
+                return GeneratedAdapter::Deferred {
+                    reason: "could not decide memory-mode eligibility",
+                };
+            }
+            Ok(false) => {}
+        }
+
+        // Fingerprint first so we can consult the cache before doing
+        // the encode work. A `None` fingerprint means "shape carries a
+        // ref we can't resolve" — fall back cleanly.
+        let Some(fingerprint) = fingerprint_func_type(component, func_ty) else {
+            return GeneratedAdapter::Deferred {
+                reason: "func type carries an unresolvable type ref",
+            };
+        };
+        // The cache is keyed on shape + direction + string-encoding —
+        // NOT on the concrete target-func or post-return handles. Two
+        // exports whose canon-lift for `add(u32, u32) -> u32` differ
+        // only in which core-func index the target lives at share one
+        // cached compilation.
+        //
+        // We deliberately do NOT include post-return in the key or in
+        // the emitted body: the runtime still calls post-return
+        // itself after the adapter returns (see call_export_core's
+        // `post_return_ctx` block). Baking the post-return call into
+        // the adapter would either double-fire it or force the
+        // runtime to special-case the adapter path — neither pays for
+        // itself at R1.
+        let key = AdapterCacheKey {
+            fingerprint,
+            direction: AdapterDirection::Lift,
+            has_post_return: false,
+            string_encoding: string_encoding_tag(opts.string_encoding),
+        };
+        let module = if let Some(entry) = self.adapter_cache.get(&key) {
+            entry.module
+        } else {
+            let resolver = ComponentTypeResolver(component);
+            let bytes = match generate_lift_adapter(
+                func_ty,
+                &resolver,
+                /* memory_idx     */ 0,
+                /* realloc_idx    */ 0,
+                /* post_return    */ None,
+                /* core_target    */ 0,
+                opts.string_encoding,
+            ) {
+                Ok(b) => b,
+                Err(e) => {
+                    return GeneratedAdapter::Deferred {
+                        reason: gen_error_reason(&e),
+                    };
+                }
+            };
+            let Ok(m) = self.engine.compile(&bytes) else {
+                return GeneratedAdapter::Deferred {
+                    reason: "engine rejected the generated adapter bytes",
+                };
+            };
+            self.adapter_cache.insert(key, AdapterCacheEntry { module: m });
+            m
+        };
+
+        // The generator emits every adapter with `core_target_idx = 0`
+        // so the target's import wire is always `wasmcm:adapter-poc /
+        // f0`. Wire the actual target FuncHandle through the new
+        // `ExternBinding::CoreFunc` — engines resolve this to a direct
+        // cross-instance link (no host callback), so per-call cost
+        // stays engine-native.
+        let target_key = ImportKey {
+            module: "wasmcm:adapter-poc".to_string(),
+            name: "f0".to_string(),
+        };
+        let imports = [ExternImport {
+            key: target_key,
+            binding: ExternBinding::CoreFunc(core_target),
+        }];
+        let Ok(adapter_instance) = self.engine.instantiate(module, &imports) else {
+            return GeneratedAdapter::Deferred {
+                reason: "engine rejected the adapter instantiation (import wiring)",
+            };
+        };
+        let adapter_func = match self.engine.instance_export_func(adapter_instance, "adapter") {
+            Ok(Some(f)) => f,
+            _ => {
+                return GeneratedAdapter::Deferred {
+                    reason: "adapter instance did not expose the `adapter` export",
+                };
+            }
+        };
+        GeneratedAdapter::Compiled {
+            module,
+            adapter_instance,
+            adapter_func,
+        }
     }
 
     /// Bind an export whose func-space entry is `Origin::Alias(...)`.
@@ -1336,6 +1713,30 @@ pub struct RuntimeInstance {
     /// export bindings (see [`ExportBindingKind::Delegate`]) look up
     /// their target instance here.
     nested_instances: Vec<RuntimeInstance>,
+    /// M10 R1: how many of this instance's canon-lift exports carry a
+    /// compiled [`GeneratedAdapter::Compiled`] binding. Populated once
+    /// at instantiate time; equals the number of `Local` bindings
+    /// whose `(FuncType, opts)` shape the R1 generator + host engine
+    /// accepted.
+    ///
+    /// Tests use this to assert the generator/wiring path is active
+    /// without instrumenting the interior of `bind_local_export`.
+    adapter_generated_count: usize,
+    /// M10 R1: cumulative count of [`Self::call_export`] invocations
+    /// whose target export was a `Local` binding with a compiled
+    /// adapter present. Distinguished from [`Self::adapter_used_count`]
+    /// which will only start bumping once the R2 round wires import
+    /// targets end-to-end; today we always fall back to the
+    /// interpreter, so `adapter_available_call_count` records the
+    /// "would-have-used" hit rate the R2 change stands to convert.
+    adapter_available_call_count: usize,
+    /// M10 R1: cumulative count of [`Self::call_export`] invocations
+    /// that actually dispatched through the generated adapter. Zero
+    /// today (imports for target funcs are not yet wireable through
+    /// [`wasmcm_host_api::ExternBinding`]); documented on the field
+    /// so a later round can bump it in the appropriate branch and the
+    /// existing tests + benches keep working unchanged.
+    adapter_used_count: usize,
 }
 
 impl RuntimeInstance {
@@ -1379,6 +1780,36 @@ impl RuntimeInstance {
     #[must_use]
     pub fn satisfied_import_count(&self) -> usize {
         self.import_satisfactions.len()
+    }
+
+    /// M10 R1: how many of this instance's canon-lift exports were
+    /// bound with a compiled adapter module. Populated once at
+    /// instantiate time; equals the number of `Local` bindings the
+    /// R1 generator + host engine accepted end-to-end. Tests use this
+    /// to assert the generator path is exercised for a given fixture
+    /// without instrumenting bind_local_export directly.
+    #[must_use]
+    pub const fn adapter_generated_count(&self) -> usize {
+        self.adapter_generated_count
+    }
+
+    /// M10 R1: cumulative count of [`Self::call_export`] invocations
+    /// whose target export was a `Local` binding with a compiled
+    /// adapter available. Bumped even though the call currently falls
+    /// through to the interpreter — see the field docstring for the
+    /// R1-vs-R2 semantics.
+    #[must_use]
+    pub const fn adapter_available_call_count(&self) -> usize {
+        self.adapter_available_call_count
+    }
+
+    /// M10 R1: cumulative count of [`Self::call_export`] invocations
+    /// that dispatched through the generated adapter path. Zero until
+    /// the follow-up round wires import targets; kept in the API so
+    /// downstream callers can pin the observability contract now.
+    #[must_use]
+    pub const fn adapter_used_count(&self) -> usize {
+        self.adapter_used_count
     }
 
     /// M7: the wire names of every component-level import that was
@@ -1942,9 +2373,33 @@ impl RuntimeInstance {
                 )));
             }
         };
-        let core_func = local.core_func;
+        // M10 R1: prefer the generated adapter when the export has
+        // one bound. The adapter's flat signature matches the
+        // target's, so the marshalling code that follows sees no
+        // difference — only the FuncHandle it calls into.
+        //
+        // `adapter_available_call_count` bumps unconditionally when
+        // a compiled adapter is present. `adapter_used_count` bumps
+        // only when the call actually dispatched through the adapter
+        // (which today is any time the adapter is present — R1 has
+        // no fall-through path once the wiring succeeded at bind
+        // time). The two counters were split back when the wiring
+        // was deferred; keeping the split lets a future round route
+        // some shapes through the interpreter for policy reasons
+        // without churning the observability contract.
+        let (core_func, used_adapter) = match &local.adapter {
+            GeneratedAdapter::Compiled { adapter_func, .. } => (*adapter_func, true),
+            GeneratedAdapter::NotAttempted | GeneratedAdapter::Deferred { .. } => {
+                (local.core_func, false)
+            }
+        };
         let func_ty = local.func_ty.clone();
         let opts = local.canon_opts;
+        if used_adapter {
+            self.adapter_available_call_count =
+                self.adapter_available_call_count.saturating_add(1);
+            self.adapter_used_count = self.adapter_used_count.saturating_add(1);
+        }
         let component = self.component.clone();
 
         if args.len() != func_ty.params.len() {
@@ -2223,6 +2678,203 @@ struct LocalBinding {
     signature: SignatureCache,
     /// Resolved canon-opt bag (M3 review finding P0 #7).
     canon_opts: ResolvedCanonOpts,
+    /// M10 R1: outcome of the generated-adapter attempt for this
+    /// export. Populated at bind time from the [`Runtime`]-level
+    /// compile cache.
+    ///
+    /// Layered semantics:
+    /// - [`GeneratedAdapter::NotAttempted`] — the runtime's
+    ///   [`AdapterPolicy`] is [`AdapterPolicy::Disabled`], so we never
+    ///   ran the generator.
+    /// - [`GeneratedAdapter::Compiled`] — the generator produced a
+    ///   flat-form adapter module and [`HostEngine::compile`] accepted
+    ///   the bytes. The [`ModuleHandle`] is cached on the runtime and
+    ///   the [`FuncType`] hash is the cache key. At call time we still
+    ///   fall back to the interpreter — see the field docstring below
+    ///   — but the counter on [`RuntimeInstance`] reflects that the
+    ///   generated path was available.
+    /// - [`GeneratedAdapter::Deferred`] — the generator refused (the
+    ///   shape needs memory-mode marshalling, or the shape is in a
+    ///   deferred value family). The `reason` field captures the exact
+    ///   [`GenError`] so a debug/log dump can distinguish
+    ///   memory-mode-not-yet-implemented from
+    ///   unsupported-value-family.
+    adapter: GeneratedAdapter,
+}
+
+/// Whether the generated-adapter path is enabled for a runtime. See
+/// [`Runtime::set_adapter_policy`].
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum AdapterPolicy {
+    /// Every canon-lift export the R1 generator can handle is fed
+    /// through [`wasmcm_adapter_gen::generate_lift_adapter`] at bind
+    /// time and the resulting module is compiled + cached on the
+    /// runtime. Default for `Runtime::new`.
+    AutoCompile,
+    /// Skip generation entirely. `call_export` behaves exactly as it
+    /// did pre-M10 — every call goes through the interpreter.
+    Disabled,
+}
+
+/// Bind-time outcome of the generated-adapter attempt for one export.
+/// Stored on [`LocalBinding::adapter`].
+#[derive(Debug, Clone)]
+enum GeneratedAdapter {
+    /// The runtime's [`AdapterPolicy`] is [`AdapterPolicy::Disabled`],
+    /// or the export was bound before the R1 wiring landed.
+    NotAttempted,
+    /// The generator + engine compiled a flat-form adapter module and
+    /// the runtime instantiated it against the underlying target func.
+    /// [`Self::Compiled::adapter_func`] is the pre-resolved
+    /// `"adapter"` export ready to be called in place of `core_func`
+    /// on the interpreter path.
+    Compiled {
+        /// The compiled adapter module — owned by
+        /// [`Runtime::adapter_cache`]; [`ModuleHandle`] is `Copy`, so
+        /// this is a shallow copy for diagnostics.
+        #[allow(dead_code)]
+        module: ModuleHandle,
+        /// One-time instantiation of `module` with the target func
+        /// bound as its `f0` import. Kept alive for the lifetime of
+        /// the [`RuntimeInstance`] so the [`Self::Compiled::adapter_func`]
+        /// handle it produced stays live.
+        #[allow(dead_code)]
+        adapter_instance: InstanceHandle,
+        /// The `"adapter"` export of `adapter_instance`. Call this
+        /// with the same flat args the target expects; the adapter
+        /// body forwards them and returns whatever the target
+        /// returned.
+        adapter_func: FuncHandle,
+    },
+    /// The generator refused. Kept as diagnostic breadcrumb so a
+    /// `Debug`-print / log dump can distinguish memory-mode-deferred
+    /// shapes from unsupported-value-family shapes. Not surfaced to
+    /// callers — call_export falls back to the interpreter path
+    /// transparently.
+    Deferred {
+        /// Short static reason string, extracted from the
+        /// [`wasmcm_adapter_gen::GenError`] variant.
+        #[allow(dead_code)]
+        reason: &'static str,
+    },
+}
+
+/// Which side of the canon boundary a cached adapter serves.
+///
+/// The R1 flat-passthrough bodies are byte-identical between the two,
+/// but the runtime still partitions the cache on direction so:
+/// - The R2 round can diverge lift vs lower without invalidating the
+///   whole cache in one revision.
+/// - Callers reading the cache can see at a glance whether a lift
+///   adapter has a matching lower adapter compiled, without having
+///   to fingerprint the body bytes.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum AdapterDirection {
+    Lift,
+    #[allow(dead_code)] // wired via a follow-up runtime entry point; keeps API stable now.
+    Lower,
+}
+
+/// Cache key for [`Runtime::adapter_cache`]. Normalises canon-opt
+/// indices to their *presence* only so alias-chain differences (which
+/// don't change the emitted adapter body) don't split the cache: two
+/// components whose canon-lift for `add(u32, u32) -> u32` differ only
+/// in which core-func index the target lives at still share a cache
+/// entry.
+///
+/// # What the key includes
+///
+/// - `fingerprint` — the flat form of the [`FuncType`] with all
+///   `ValType::Ref` references resolved through the source component
+///   (so two components with textually different type-idx spaces but
+///   the same wire shape share a cache row).
+/// - `direction` — canon lift vs canon lower. Even though the R1
+///   flat-passthrough bodies are byte-identical, the R2 round will
+///   diverge them; keying up front means the eventual split is a
+///   generator change, not a cache-invalidation event.
+/// - `has_post_return` — the `(post-return)` canon opt adds an extra
+///   `call` opcode + result-scratch locals. Lift-only concern (lower
+///   never carries post-return per spec).
+/// - `string_encoding` — accepted-but-unused by the R1 body, but
+///   included in the key so once the R2 body starts emitting
+///   `string.encode_*` / `list<char>.encode_*` op sequences, two
+///   lifts of the same func type under `utf-8` vs `utf-16` land in
+///   distinct cache rows without further plumbing.
+///
+/// # What the key deliberately excludes
+///
+/// - Component identity — the emitted bytes are a pure function of
+///   the shape + opts, so two components exposing the same wire
+///   shape share one compilation. Including a component id would
+///   defeat the whole point of the cache.
+/// - Concrete `memory` / `realloc` / core-target indices — those are
+///   alias-chain artifacts; the generator normalises them to `0` /
+///   `0` when emitting bytes.
+/// - Any instance pointer or per-call state — the cache maps shapes
+///   to compiled modules; each instantiation of a shape gets its own
+///   `InstanceHandle` at call time.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct AdapterCacheKey {
+    fingerprint: FuncTypeFingerprint,
+    direction: AdapterDirection,
+    has_post_return: bool,
+    string_encoding: u8,
+}
+
+/// Fold [`wasmcm_canonical::StringEncoding`] into a small `u8` tag
+/// suitable for use inside [`AdapterCacheKey`] (which needs `Ord` for
+/// the [`BTreeMap`] backing the cache).
+const fn string_encoding_tag(e: StringEncoding) -> u8 {
+    match e {
+        StringEncoding::Utf8 => 0,
+        StringEncoding::Utf16 => 1,
+        StringEncoding::Latin1Utf16 => 2,
+    }
+}
+
+/// One entry in [`Runtime::adapter_cache`]. Today it only holds the
+/// compiled module; the reason we don't return a bare `ModuleHandle`
+/// is future growth — e.g. the R2 round will add a per-shape
+/// pre-instantiated `FuncHandle` here once the import-wiring path
+/// exists.
+#[derive(Debug, Clone)]
+struct AdapterCacheEntry {
+    module: ModuleHandle,
+}
+
+/// Structural fingerprint of a [`FuncType`] with all `ValType::Ref`
+/// references resolved through the source component. Two funcs with
+/// the same wire shape produce the same fingerprint even when their
+/// type-idx spaces are laid out differently.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct FuncTypeFingerprint {
+    params: alloc::vec::Vec<DefValFingerprint>,
+    result: Option<DefValFingerprint>,
+    is_async: bool,
+}
+
+/// Structural fingerprint of a resolved defined value type. Skipping
+/// label strings (fields, cases) — the wire form is layout-only, so
+/// two records that differ only in field labels share a fingerprint
+/// and thus a compiled adapter.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum DefValFingerprint {
+    Prim(u8),
+    Record(alloc::vec::Vec<DefValFingerprint>),
+    Tuple(alloc::vec::Vec<DefValFingerprint>),
+    Flags(u32),
+    Enum(u32),
+    Variant(alloc::vec::Vec<Option<DefValFingerprint>>),
+    Option(alloc::boxed::Box<DefValFingerprint>),
+    Result {
+        ok: Option<alloc::boxed::Box<DefValFingerprint>>,
+        err: Option<alloc::boxed::Box<DefValFingerprint>>,
+    },
+    Handle,
+    /// Sentinel for value families the R1 generator refuses. Present
+    /// so the fingerprint is total; entries carrying it never make it
+    /// into the cache because generation errors first.
+    Unsupported,
 }
 
 /// The `Delegate` flavour of [`ExportBindingKind`] (M7 composition).

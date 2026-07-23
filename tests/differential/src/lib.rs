@@ -18,6 +18,7 @@
 //! component-model-free per ADR-002.
 
 pub mod oracle;
+pub mod wast;
 
 use std::{
     fmt::Write as _,
@@ -1349,5 +1350,134 @@ mod tests {
         assert!(!has_expect_reject_segment(Path::new(
             "tests/corpus/expect-reject-not/foo.wasm"
         )));
+    }
+
+    // -----------------------------------------------------------------
+    // M10 adapter-gen differential test.
+    //
+    // Pin one aggregate-shape fixture (09-flags-enum) as the wasmtime
+    // Component-API oracle and verify that a generated canon-lift
+    // adapter for the same signature agrees end-to-end. The fixture's
+    // `set-perm` has signature `func(p: perm)` where
+    // `perm = flags{read, write, exec}`; its flat form is `(i32) -> ()`.
+    //
+    // Agreement is defined as:
+    //  1. Wasmtime's Component API accepts `set-perm(Flags(["read",
+    //     "write"]))` and returns no results.
+    //  2. `wasmcm-adapter-gen` synthesizes a validating core-Wasm
+    //     module whose exported adapter has signature `(i32) -> ()` —
+    //     the same shape wasmtime lowers the flags argument into —
+    //     and, when instantiated over a nop mock core target, accepts
+    //     the same bit pattern (0b011 for read+write) and returns
+    //     cleanly.
+    //
+    // This is the M10 companion to the M4 execution-parity sweep:
+    // that sweep compares runtime output; this test compares generator
+    // output against wasmtime's native handling of the same fixture.
+    // -----------------------------------------------------------------
+    #[test]
+    fn adapter_gen_agrees_with_wasmtime_on_flags_fixture() {
+        use wasmcm_adapter_gen::{
+            generate_lift_adapter, NoTypeRefs, TypeResolver,
+        };
+        use wasmcm_canonical::StringEncoding;
+        use wasmcm_ir::{
+            DefValType, FuncType, StringTable, TypeIdx,
+            ValType as IrValType,
+        };
+        use wasmtime::component::{Component, Linker, Val};
+
+        let bytes = fs::read(fixture_component_path("09-flags-enum"))
+            .expect("read 09-flags-enum/component.wasm");
+
+        // --- 1. Oracle: wasmtime's Component API executes set-perm.
+        let engine =
+            wasmtime::Engine::new(wasmtime::Config::new().wasm_component_model(true))
+                .expect("wasmtime engine");
+        let component =
+            Component::from_binary(&engine, &bytes).expect("wasmtime accepts fixture");
+        let linker: Linker<()> = Linker::new(&engine);
+        let mut store = wasmtime::Store::new(&engine, ());
+        let instance = linker
+            .instantiate(&mut store, &component)
+            .expect("component instantiates");
+        let set_perm = instance
+            .get_func(&mut store, "set-perm")
+            .expect("set-perm export");
+        let mut oracle_results: Vec<Val> = Vec::new();
+        set_perm
+            .call(
+                &mut store,
+                &[Val::Flags(vec!["read".into(), "write".into()])],
+                &mut oracle_results,
+            )
+            .expect("wasmtime executes set-perm(Flags([read, write]))");
+        assert!(
+            oracle_results.is_empty(),
+            "set-perm signature is `func(p: perm)` — no results"
+        );
+
+        // --- 2. Our adapter: same signature, flat-passthrough emission.
+        // Construct the FuncType by hand from the known WIT shape
+        // (flags { read, write, exec } — 3 labels → single i32 slot).
+        let mut strings = StringTable::new();
+        let p = strings.intern("p");
+        let labels = [
+            strings.intern("read"),
+            strings.intern("write"),
+            strings.intern("exec"),
+        ];
+        let types = vec![DefValType::Flags(Box::new(labels))];
+
+        struct SliceResolver<'a>(&'a [DefValType]);
+        impl TypeResolver for SliceResolver<'_> {
+            fn resolve(&self, idx: TypeIdx) -> Option<&DefValType> {
+                self.0.get(idx.0 as usize)
+            }
+        }
+
+        let ft = FuncType {
+            params: Box::new([(p, IrValType::Ref(TypeIdx(0)))]),
+            result: None,
+            is_async: false,
+        };
+        let _ = NoTypeRefs; // documents the resolver alternative
+        let adapter_bytes = generate_lift_adapter(
+            &ft,
+            &SliceResolver(&types),
+            0,
+            0,
+            None,
+            0,
+            StringEncoding::Utf8,
+        )
+        .expect("adapter generation succeeds");
+
+        // Validate + instantiate the adapter under wasmtime's core
+        // surface (deliberately not the Component API — we want to
+        // test the raw core-Wasm output).
+        let core_engine = wasmtime::Engine::default();
+        let module = wasmtime::Module::new(&core_engine, &adapter_bytes)
+            .expect("wasmtime accepts generated adapter bytes");
+        let mut core_store = wasmtime::Store::new(&core_engine, ());
+        // Track that the mock core target saw the bit pattern
+        // wasmtime lowers `Flags(["read", "write"])` into — that's
+        // bit 0 (read) | bit 1 (write) = 0b011 = 3.
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None::<i32>));
+        let seen_clone = std::sync::Arc::clone(&seen);
+        let mock_target = wasmtime::Func::wrap(&mut core_store, move |b: i32| {
+            *seen_clone.lock().unwrap() = Some(b);
+        });
+        let inst = wasmtime::Instance::new(
+            &mut core_store,
+            &module,
+            &[mock_target.into()],
+        )
+        .expect("adapter instantiates");
+        let adapter_fn = inst
+            .get_typed_func::<i32, ()>(&mut core_store, "adapter")
+            .expect("adapter export has (i32) -> ()");
+        adapter_fn.call(&mut core_store, 0b011).expect("call ok");
+        assert_eq!(*seen.lock().unwrap(), Some(0b011));
     }
 }

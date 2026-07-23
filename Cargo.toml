@@ -39,6 +39,7 @@ wasmcm-parser    = { path = "crates/wasmcm-parser",    version = "0.0.1" }
 wasmcm-validator = { path = "crates/wasmcm-validator", version = "0.0.1" }
 wasmcm-linker    = { path = "crates/wasmcm-linker",    version = "0.0.1" }
 wasmcm-canonical = { path = "crates/wasmcm-canonical", version = "0.0.1" }
+wasmcm-adapter-gen = { path = "crates/wasmcm-adapter-gen", version = "0.0.1" }
 wasmcm-resources = { path = "crates/wasmcm-resources", version = "0.0.1" }
 wasmcm-runtime   = { path = "crates/wasmcm-runtime",   version = "0.0.1" }
 wasmcm-host-api  = { path = "crates/wasmcm-host-api",  version = "0.0.1" }

@@ -24,6 +24,14 @@ wasmcm-validator = { workspace = true }
 # is available to anything that consumes this crate as a library.
 wasmcm-runtime = { workspace = true }
 wasmcm-canonical = { workspace = true }
+wasmcm-host-api = { workspace = true }
+# M10 adapter-gen — used by the fixture-driven adapter differential
+# test that compares a generated canon-lift adapter's behaviour
+# against wasmtime's native Component API on the same fixture. The
+# adapter-gen test builds a FuncType from IR primitives, hence the
+# transitive wasmcm-ir dep here.
+wasmcm-adapter-gen = { workspace = true }
+wasmcm-ir = { workspace = true }
 wasmcm-adapter-wasmtime-core = { path = "../../adapters/wasmtime-core", version = "0.0.1" }
 wasmtime = { version = "47.0.2", default-features = false, features = ["cranelift", "runtime", "std", "component-model", "gc", "gc-drc"] }
 # WAST-directive parser used by the M12 sweep tests. `wast` is the same

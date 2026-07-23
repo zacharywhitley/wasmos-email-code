@@ -127,6 +127,36 @@ pub enum ValidationErrorKind {
         /// Depth of the enclosing scope stack.
         depth: u32,
     },
+    /// Root-level component import of a *component* type. Wasmtime's
+    /// Component API does not implement this shape, and the wasmtime WAST
+    /// sweep asserts it as invalid. The bare CM binary spec does not ban
+    /// it; we mirror wasmtime's stricter rule so v0.1 wasmcm matches
+    /// wasmtime on the shared WAST corpus. See
+    /// `misc_testsuite/component-model/restrictions.wast:1`.
+    #[error("root-level component imports are not supported (import `{name}`)")]
+    RootLevelComponentImport {
+        /// Name of the offending root import.
+        name: String,
+    },
+    /// Root-level component export whose sort is a *component*. Same
+    /// wasmtime-only rule as [`Self::RootLevelComponentImport`]. See
+    /// `misc_testsuite/component-model/restrictions.wast:5`.
+    #[error("exporting a component from the root component is not supported (export `{name}`)")]
+    RootLevelComponentExport {
+        /// Name of the offending root export.
+        name: String,
+    },
+    /// Root-level export re-projects an *imported* function. Wasmtime
+    /// has never implemented this shape (it would require synthesising a
+    /// trampoline for the imported host func) and rejects it during
+    /// validation. See `misc_testsuite/component-model/import.wast:1`.
+    #[error(
+        "component export `{name}` is a reexport of an imported function which is not implemented"
+    )]
+    ReexportOfImportedFunc {
+        /// Name of the offending re-export.
+        name: String,
+    },
     /// Anything else, with a message. Prefer a specific variant when
     /// the category is known.
     #[error("{0}")]

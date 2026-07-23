@@ -66,6 +66,11 @@ The recipe:
 - Shallow-clones `bytecodealliance/wasm-tools` and
   `bytecodealliance/wasmtime` into `target/corpus/upstream/` (git depth
   1, idempotent — re-runs skip existing clones).
+- Runs `git submodule update --init --depth 1 tests/spec_testsuite`
+  inside the wasmtime clone so the WebAssembly `spec_testsuite`
+  submodule is populated (per wasmtime's own contributing-testing
+  docs). The differential test `spec_core_wast_agrees` requires this
+  and SKIPs cleanly if the directory is missing or empty.
 - Extracts every `.wast` under
   `target/corpus/upstream/wasm-tools/tests/cli/component-model/` via
   `wasm-tools json-from-wast`, dropping the positive modules into
@@ -74,10 +79,18 @@ The recipe:
   `tests/corpus/wasm-tools/<basename>/expect-reject/*.wasm`. A per-file
   `manifest.json` is kept alongside so the mapping stays auditable.
   `.wat`-only (non-binary) cases are skipped by design.
-- Mirrors `target/corpus/upstream/wasmtime/crates/wit-component/tests/components/`
-  under `tests/corpus/wasmtime/`, preserving relative paths.
-- Prints a summary (accept + expect-reject counts per source, plus any
-  `.wast` inputs `json-from-wast` declined).
+- Prints a summary (accept + expect-reject counts, plus any `.wast`
+  inputs `json-from-wast` declined).
+
+`wasmtime_cm_wast_agrees`, `wasmtime_misc_wast_agrees`, and
+`spec_core_wast_agrees` in `tests/differential` read directly out of
+`target/corpus/upstream/wasmtime/tests/` — there is no separate
+`tests/corpus/wasmtime/` mirror step. Wasmtime used to ship a
+`crates/wit-component/tests/components/` fixture tree that we mirrored
+under `tests/corpus/wasmtime/`; that subtree was deleted upstream when
+wit-component was folded into wit-bindgen, and the mirror step was
+removed. If a future revival is needed, pin a wasmtime SHA from before
+the removal instead of cloning HEAD.
 
 Requires `wasm-tools`, `git`, and `python3` on `PATH`. Missing tools
 exit non-zero with a clear message; network failures propagate the

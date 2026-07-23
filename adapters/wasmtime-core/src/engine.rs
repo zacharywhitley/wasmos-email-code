@@ -813,6 +813,7 @@ fn build_extern(
             );
             Ok(wasmtime::Extern::Func(func))
         }
+        ExternBinding::CoreFunc(h) => Ok(wasmtime::Extern::Func(tables.func(*h)?)),
         ExternBinding::Memory(h) => Ok(wasmtime::Extern::Memory(tables.memory(*h)?)),
         ExternBinding::Table(h) => Ok(wasmtime::Extern::Table(tables.table(*h)?)),
         ExternBinding::Global(h) => Ok(wasmtime::Extern::Global(tables.global(*h)?)),

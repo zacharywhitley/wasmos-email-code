@@ -24,6 +24,12 @@
 
         <endive.version>1.0.1</endive.version>
         <junit.version>5.10.2</junit.version>
+        <!--
+            jackson-databind is the JSON codec for WitIntrospector, which
+            parses the wasmcm CLI's JSON manifest (inspect wit format=json).
+            2.17.x is the current LTS line and JDK-11-compatible.
+        -->
+        <jackson.version>2.17.2</jackson.version>
     </properties>
 
     <dependencies>
@@ -47,6 +53,19 @@
             <artifactId>compiler</artifactId>
             <version>${endive.version}</version>
             <optional>true</optional>
+        </dependency>
+
+        <!--
+            Jackson databind: lightweight JSON codec used by
+            WitIntrospector to parse the wasmcm CLI's JSON manifest
+            into a WorldManifest DTO. The adapter itself has no other
+            JSON needs; keeping this to a single artifact avoids
+            pulling in the full Jackson stack.
+        -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>${jackson.version}</version>
         </dependency>
 
         <dependency>

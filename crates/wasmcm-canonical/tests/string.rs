@@ -300,6 +300,45 @@ fn load_string_oob_payload_past_end() {
     assert!(matches!(err, CanonError::OutOfBounds { .. }));
 }
 
+// -- alignment ------------------------------------------------------
+
+/// CanonicalABI.md §Loading — `load_string_from_range` traps if
+/// `ptr != align_to(ptr, encoding_alignment)`. For utf-16 that is a
+/// 2-byte alignment on the payload pointer, so an odd `ptr` must fail
+/// with [`CanonError::MisalignedPointer`] before any decode work
+/// happens. Closes M4 review finding #8.
+#[test]
+fn load_string_utf16_misaligned_ptr_traps() {
+    // Header: (ptr = 9, tagged = 2) at offset 0 in a 32-byte buffer.
+    // ptr = 9 is odd, so the utf-16 payload alignment check must trap.
+    let mut mem = vec![0u8; 32];
+    mem[0..4].copy_from_slice(&9u32.to_le_bytes());
+    mem[4..8].copy_from_slice(&2u32.to_le_bytes());
+    // Payload bytes are irrelevant — we should trap before reading them.
+    let err = load_string(&mem, 0, StringEncoding::Utf16).unwrap_err();
+    match err {
+        CanonError::MisalignedPointer { ptr, expected, .. } => {
+            assert_eq!(ptr, 9);
+            assert_eq!(expected, 2);
+        }
+        other => panic!("expected MisalignedPointer, got {other:?}"),
+    }
+}
+
+/// utf-8 payloads have 1-byte alignment, so an odd `ptr` must NOT
+/// trap on alignment — the ordinary bounds+decode path applies. Guards
+/// against overzealous alignment enforcement.
+#[test]
+fn load_string_utf8_odd_ptr_ok() {
+    // ptr = 9, tagged = 5, payload = "hello" at bytes 9..14.
+    let mut mem = vec![0u8; 32];
+    mem[0..4].copy_from_slice(&9u32.to_le_bytes());
+    mem[4..8].copy_from_slice(&5u32.to_le_bytes());
+    mem[9..14].copy_from_slice(b"hello");
+    let s = load_string(&mem, 0, StringEncoding::Utf8).unwrap();
+    assert_eq!(s, "hello");
+}
+
 #[test]
 fn store_string_propagates_realloc_error() {
     let mut mem = vec![0u8; 64];

@@ -44,6 +44,12 @@ use alloc::string::String;
 ///   store a variant whose selected case label is not one of the
 ///   variant type's declared cases. Symmetric to
 ///   [`Self::UnknownEnumCase`] for the same distinction reason.
+/// - [`Self::MisalignedPointer`] — a memory-mode load or store was
+///   handed a `ptr` that is not aligned to the natural alignment
+///   required for the operand type. CanonicalABI.md §Loading /
+///   §Storing mandate that these operations trap on misalignment; the
+///   variant is kept distinct from [`Self::OutOfBounds`] so parity
+///   with wasmtime's own alignment traps is preserved in diagnostics.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 pub enum CanonError {
     /// The raw `u32` is not a Unicode scalar value.
@@ -120,4 +126,21 @@ pub enum CanonError {
     /// does not appear in the variant type.
     #[error("unknown variant case {0:?}")]
     UnknownVariantCase(String),
+
+    /// A memory-mode load or store was handed a `ptr` that violates
+    /// the operand's natural alignment. CanonicalABI.md `§Loading`
+    /// (`load_string_from_range`, `load_list_from_range`) and
+    /// `§Storing` require these traps.
+    #[error(
+        "misaligned pointer {ptr:#x} for {operand}: expected {expected}-byte alignment"
+    )]
+    MisalignedPointer {
+        /// The `ptr` value that was decoded from the operand header.
+        ptr: u32,
+        /// The alignment (bytes) the operation required.
+        expected: u32,
+        /// Human-readable name of the operand type ("utf-16 string
+        /// payload", "list<u32> payload", …).
+        operand: &'static str,
+    },
 }

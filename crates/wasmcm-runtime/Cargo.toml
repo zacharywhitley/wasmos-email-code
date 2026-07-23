@@ -13,6 +13,10 @@ wasmcm-ir = { workspace = true }
 wasmcm-canonical = { workspace = true }
 wasmcm-host-api = { workspace = true }
 wasmcm-resources = { workspace = true }
+# M10 R1: wire the generated-adapter path. Path dep (not surfaced as a
+# workspace dep) because the wiring is internal to the runtime — no
+# other crate needs to name `wasmcm-adapter-gen` yet.
+wasmcm-adapter-gen = { path = "../wasmcm-adapter-gen", version = "0.0.1" }
 
 [dev-dependencies]
 # Needed only by the M3 exit-criterion integration test — the runtime
@@ -23,6 +27,35 @@ wasmcm-adapter-wasmtime-core = { path = "../../adapters/wasmtime-core", version 
 # crate in as a dev-dep so the test file can name the arm without
 # leaking it through the runtime crate's non-dev API.
 wasmcm-resources = { workspace = true }
+# M10 R1 follow-through: criterion for statistical bench harness.
+# Kept feature-minimal (no plotting, no html_reports) so the dep
+# footprint stays small.
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 
 [lints]
 workspace = true
+
+# M10 R1 benches. `harness = false` on the two legacy per-shape
+# benches so they can drive their own timing loops without criterion's
+# libtest shim. Run with:
+#     cargo bench -p wasmcm-runtime --bench scalar_add_generated
+#     cargo bench -p wasmcm-runtime --bench aggregate_record_generated
+[[bench]]
+name = "scalar_add_generated"
+harness = false
+path = "benches/scalar_add_generated.rs"
+
+[[bench]]
+name = "aggregate_record_generated"
+harness = false
+path = "benches/aggregate_record_generated.rs"
+
+# M10 R1 follow-through: criterion-based dispatch bench. Compares the
+# interpreter path against the generated-adapter path across a scalar,
+# an aggregate, and a memory-mode signature. The memory-mode signature
+# MUST fall through to the interpreter (verified by a regression
+# assertion inside the bench file).
+[[bench]]
+name = "adapter_dispatch"
+harness = false
+path = "benches/adapter_dispatch.rs"

@@ -179,18 +179,30 @@ impl MockEngine {
             }),
             dispatcher: Mutex::new(None),
             callbacks: Mutex::new(HashMap::new()),
+            // Default capabilities reflect what the mock actually
+            // implements — not the "advertise every proposal as
+            // available" record the initial cut used. The mock has no
+            // GC value types, no exception values, no shared-memory
+            // semantics, no memory64 page-count enforcement (32-bit
+            // memories are capped at 65536 pages by MemoryStore, which
+            // is what a memory64=false engine would enforce anyway),
+            // no typed-funcref subtyping, and no tail-call semantics —
+            // so all six of those are `false` here. Callers that need
+            // to model a specific engine's feature set explicitly
+            // override via `set_capabilities`. See M2 mock-review
+            // finding #7.
             capabilities: Mutex::new(EngineCapabilities {
                 multi_value: true,
                 reference_types: true,
                 bulk_memory: true,
                 multi_memory: true,
-                memory64: true,
-                function_references: true,
-                gc: true,
-                exceptions: true,
-                threads: true,
+                memory64: false,
+                function_references: false,
+                gc: false,
+                exceptions: false,
+                threads: false,
                 simd: true,
-                tail_call: true,
+                tail_call: false,
             }),
         }
     }
@@ -444,6 +456,38 @@ impl HostEngine for MockEngine {
                     );
                     ResolvedImport::Func {
                         callback_id: fb.callback_id,
+                        handle,
+                    }
+                }
+                (ExternalType::Func(expected_ty), ExternBinding::CoreFunc(h)) => {
+                    // Cross-instance direct func binding (M10 generated-adapter
+                    // path). The mock resolves this by aliasing the target
+                    // entry into this instance's func table.
+                    let mut state = self.state.lock().unwrap();
+                    let entry = state
+                        .funcs
+                        .get(*h)
+                        .map_err(|_| {
+                            Error::Unlinkable(format!(
+                                "mock: import ({} :: {}) references unknown func handle",
+                                key.module, key.name,
+                            ))
+                        })?
+                        .entry
+                        .clone();
+                    let actual_ty = match &entry {
+                        FuncEntry::Host { ty, .. } => ty.clone(),
+                        FuncEntry::Dispatched { ty, .. } => ty.clone(),
+                    };
+                    if actual_ty != *expected_ty {
+                        return Err(Error::Unlinkable(format!(
+                            "mock: import ({} :: {}) core-func-type mismatch",
+                            key.module, key.name,
+                        )));
+                    }
+                    let handle = Self::install_func(&mut state, instance_handle, entry);
+                    ResolvedImport::Func {
+                        callback_id: 0,
                         handle,
                     }
                 }
@@ -843,17 +887,35 @@ mod tests {
 
     /// Building a fresh engine and querying capabilities must not
     /// require any registration; capabilities are configuration, not
-    /// state.
+    /// state. The default record reflects what the mock actually
+    /// implements (see M2 mock-review finding #7): the CM-adjacent
+    /// core proposals it genuinely handles are on, everything the
+    /// mock has no plumbing for is off.
     #[test]
     fn fresh_engine_reports_capabilities() {
         let e = MockEngine::new();
         let caps = e.engine_capabilities();
+
+        // Actually supported.
         assert!(caps.multi_value);
         assert!(caps.reference_types);
+        assert!(caps.bulk_memory);
+        assert!(caps.multi_memory);
+        assert!(caps.simd);
 
+        // Not implemented; the mock must not lie about these.
+        assert!(!caps.memory64);
+        assert!(!caps.function_references);
+        assert!(!caps.gc);
+        assert!(!caps.exceptions);
+        assert!(!caps.threads);
+        assert!(!caps.tail_call);
+
+        // `EngineCapabilities::none()` remains a usable override for
+        // tests that want to model a minimal-capability engine.
         e.set_capabilities(EngineCapabilities::none());
         let caps = e.engine_capabilities();
-        assert!(!caps.multi_value);
+        assert_eq!(caps, EngineCapabilities::none());
     }
 
     /// A `compile` with no prior `register_module` must fail with the

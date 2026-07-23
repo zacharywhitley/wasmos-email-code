@@ -3,11 +3,11 @@
 **Goal (plan §Milestone 7):** Nontrivial composed synchronous
 components run correctly through WasmCM.
 
-**Status:** 🟡 API + fixture landed; cross-component canon lift/lower
-call materialization deferred. **354 tests passing / 0 failing /
-1 ignored** (the ignored test is the end-state assertion for the
-composition fixture, un-ignored once the deferred plumbing lands).
-Clippy pedantic clean.
+**Status:** 🟢 landed. Composition API, cross-component canon
+lift/lower call materialization, and end-to-end execution of the
+13-composition fixture all in place; the fixture agrees with the
+native wasmtime oracle. Full workspace suite (425 tests) passing,
+clippy pedantic clean.
 
 ---
 

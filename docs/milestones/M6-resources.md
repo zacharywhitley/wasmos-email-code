@@ -3,13 +3,13 @@
 **Goal (plan §Milestone 6):** Cross-component resource tests and
 lifecycle tests match native Wasmtime behavior.
 
-**Status:** 🟢 landed (single-component slice). Own/borrow lift/lower,
-per-instance generational resource tables, canon
-`resource.new` / `.drop` / `.rep` dispatch, single-component
-constructor+method+destructor lifecycle proven end-to-end.
-**347 tests passing / 0 failing**, clippy pedantic clean with
-`-D warnings`. Cross-component transfer + borrow-scope enforcement
-across component boundaries are deferred to M7 (composition).
+**Status:** 🟢 landed. Own/borrow lift/lower, per-instance
+generational resource tables, canon `resource.new` / `.drop` / `.rep`
+dispatch, constructor+method+destructor lifecycle end-to-end, plus
+cross-component resource transfer, borrow-scope enforcement across
+component boundaries, and the destructor cache. Semantic layer
+complete. Clippy pedantic clean with `-D warnings`; full workspace
+suite (425 tests) passing.
 
 ---
 

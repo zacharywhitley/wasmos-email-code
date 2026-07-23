@@ -990,8 +990,44 @@ pub fn load_string(
     if byte_len == 0 {
         return Ok(String::new());
     }
+
+    // Alignment check per CanonicalABI.md §Loading —
+    // `load_string_from_range` traps if
+    // `ptr != align_to(ptr, encoding_alignment)`. utf-8 / latin-1 need
+    // 1-byte (trivially met); utf-16 needs 2-byte. The `latin1+utf16`
+    // case has already been demoted to the concrete branch above via
+    // `resolve_tagged_code_units`, so `effective` names the true
+    // encoding of the payload we are about to decode.
+    let expected_align = load_string_ptr_alignment(effective);
+    if expected_align > 1 && !ptr.is_multiple_of(expected_align) {
+        return Err(CanonError::MisalignedPointer {
+            ptr,
+            expected: expected_align,
+            operand: load_string_operand_name(effective),
+        });
+    }
+
     let payload = read_slice(mem, ptr, byte_len)?;
     decode_bytes(payload, effective)
+}
+
+/// Natural alignment required of the string payload `ptr` at load time.
+/// Mirrors `encoding_align`'s intent on the store side.
+const fn load_string_ptr_alignment(effective: StringEncoding) -> u32 {
+    match effective {
+        StringEncoding::Utf8 | StringEncoding::Latin1Utf16 => 1,
+        StringEncoding::Utf16 => 2,
+    }
+}
+
+/// Human-readable operand tag used by [`CanonError::MisalignedPointer`]
+/// for a string payload with a resolved effective encoding.
+const fn load_string_operand_name(effective: StringEncoding) -> &'static str {
+    match effective {
+        StringEncoding::Utf8 => "utf-8 string payload",
+        StringEncoding::Utf16 => "utf-16 string payload",
+        StringEncoding::Latin1Utf16 => "latin-1 string payload",
+    }
 }
 
 /// Store a `string` value into `mem` at `offset`, using `realloc` to

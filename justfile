@@ -83,6 +83,17 @@ fetch-corpus:
     clone_shallow https://github.com/bytecodealliance/wasm-tools "$UPSTREAM/wasm-tools"
     clone_shallow https://github.com/bytecodealliance/wasmtime  "$UPSTREAM/wasmtime"
 
+    # Initialize wasmtime's git submodules (spec_testsuite lives here).
+    # Wasmtime's contributing docs specify `git submodule update --init`;
+    # we pass `--depth 1` so the submodule fetch stays shallow to match
+    # the parent clone. Idempotent: re-running is a no-op once initialized.
+    (
+        cd "$UPSTREAM/wasmtime"
+        git submodule update --init --depth 1 --recommend-shallow \
+            tests/spec_testsuite || \
+            git submodule update --init tests/spec_testsuite
+    )
+
     # ---- wasm-tools: extract each .wast into per-basename dirs ----
     WT_SRC="$UPSTREAM/wasm-tools/tests/cli/component-model"
     WT_OUT="$CORPUS/wasm-tools"
@@ -154,29 +165,18 @@ fetch-corpus:
         fi
     done < <(find "$WT_SRC" -type f -name '*.wast' | sort)
 
-    # ---- wasmtime: mirror wit-component's components/ tree ----
-    WM_SRC="$UPSTREAM/wasmtime/crates/wit-component/tests/components"
-    WM_OUT="$CORPUS/wasmtime"
-    rm -rf "$WM_OUT"
-    mkdir -p "$WM_OUT"
-    wm_count=0
-    if [ -d "$WM_SRC" ]; then
-        while IFS= read -r wasm; do
-            rel="${wasm#"$WM_SRC/"}"
-            dst="$WM_OUT/$rel"
-            mkdir -p "$(dirname "$dst")"
-            cp "$wasm" "$dst"
-            wm_count=$((wm_count + 1))
-        done < <(find "$WM_SRC" -type f -name '*.wasm' | sort)
-    else
-        echo "warning: $WM_SRC missing after clone; skipping wasmtime copy" >&2
-    fi
+    # NOTE: wasmtime previously shipped a `crates/wit-component/tests/components/`
+    # fixture tree that we mirrored under `tests/corpus/wasmtime/`. That
+    # subtree was deleted from wasmtime when wit-component was folded into
+    # wit-bindgen; the differential harness now consumes wasmtime's
+    # `tests/misc_testsuite/component-model` and `tests/spec_testsuite`
+    # trees directly out of `target/corpus/upstream/wasmtime/tests/`, so
+    # no separate mirror step is needed. See docs/toolchain.md.
 
     echo
     echo "--- corpus summary ---"
     echo "wasm-tools accept:        $wt_accept .wasm"
     echo "wasm-tools expect-reject: $wt_reject .wasm"
-    echo "wasmtime wit-component:   $wm_count .wasm"
     if [ -s "$skipped_list" ]; then
         echo
         echo "skipped wasm-tools .wast files (json-from-wast declined):"

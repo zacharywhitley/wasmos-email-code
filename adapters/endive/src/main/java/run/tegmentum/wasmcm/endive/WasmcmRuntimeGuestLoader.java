@@ -252,6 +252,86 @@ public final class WasmcmRuntimeGuestLoader {
 
     public Instance guest() { return guest; }
 
+    /**
+     * Run the {@code wasmcm} CLI against {@code componentPath} to
+     * obtain its declared-world manifest, then verify structural
+     * compatibility with {@code expected} before returning. Intended
+     * to be called by hosts as a pre-flight check before feeding
+     * bytes into {@link #parseComponent}.
+     *
+     * <p>The check is directional — extras in the actual manifest are
+     * tolerated (components commonly declare a superset the host
+     * doesn't care about); everything named in {@code expected}
+     * must be present in the actual manifest with a matching kind
+     * and (where specified) matching signature. See
+     * {@link WorldManifest#structurallyMatches} for the exact rules.</p>
+     *
+     * @return the actual manifest as parsed from the CLI output —
+     *     handy for logging or downstream introspection.
+     * @throws WitMismatchException if the manifest does not match.
+     * @throws java.io.IOException if the CLI is missing or fails to launch.
+     */
+    public static WorldManifest introspectAndVerify(
+            java.nio.file.Path componentPath,
+            WorldManifest expected) throws java.io.IOException {
+        java.nio.file.Path cli = WitIntrospector.locateCli();
+        if (cli == null) {
+            throw new WitIntrospector.WitIntrospectionException(
+                    "wasmcm CLI not found on PATH or via -D"
+                            + WitIntrospector.SYSTEM_PROPERTY
+                            + "; build it with `cargo build -p wasmcm-cli`");
+        }
+        WorldManifest actual = new WitIntrospector(cli).introspect(componentPath);
+        if (!actual.structurallyMatches(expected)) {
+            throw new WitMismatchException(
+                    "component at " + componentPath
+                            + " does not structurally match expected world spec:\n"
+                            + "  expected imports=" + expected.imports()
+                            + " exports=" + expected.exports()
+                            + "\n  actual imports=" + actual.imports()
+                            + " exports=" + actual.exports(),
+                    actual, expected);
+        }
+        return actual;
+    }
+
+    /**
+     * Convenience overload — accept an expected-world spec as raw
+     * WIT source text instead of a pre-built {@link WorldManifest}
+     * DTO. Shells the WIT through {@code wasmcm wit-to-json
+     * --input=stdin} to produce the equivalent DTO, then delegates
+     * to the DTO-based
+     * {@link #introspectAndVerify(java.nio.file.Path, WorldManifest)}.
+     *
+     * <p>Self-contained WIT only: {@code use} clauses across
+     * packages won't resolve on the stdin path — see
+     * {@link WitIntrospector#fromWitSource(String)} for the full
+     * caveat and the file-tree alternative.</p>
+     *
+     * @param componentPath the wasm to introspect.
+     * @param expectedWitSource self-contained WIT text describing
+     *     the world the component must satisfy.
+     * @return the actual manifest parsed from the wasm.
+     * @throws WitMismatchException if the actual manifest doesn't
+     *     match the WIT-derived expected manifest.
+     * @throws java.io.IOException if the CLI is missing or either
+     *     shell-out fails.
+     */
+    public static WorldManifest introspectAndVerify(
+            java.nio.file.Path componentPath,
+            String expectedWitSource) throws java.io.IOException {
+        java.nio.file.Path cli = WitIntrospector.locateCli();
+        if (cli == null) {
+            throw new WitIntrospector.WitIntrospectionException(
+                    "wasmcm CLI not found on PATH or via -D"
+                            + WitIntrospector.SYSTEM_PROPERTY
+                            + "; build it with `cargo build -p wasmcm-cli`");
+        }
+        WorldManifest expected =
+                new WitIntrospector(cli).fromWitSource(expectedWitSource);
+        return introspectAndVerify(componentPath, expected);
+    }
+
     // ---------------------------------------------------------------------
     // Guest-blob discovery.
     // ---------------------------------------------------------------------
