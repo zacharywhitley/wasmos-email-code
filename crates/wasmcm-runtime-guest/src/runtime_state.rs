@@ -5,6 +5,7 @@
 //! is process-scoped from the guest's perspective and never accessed
 //! from more than one thread.
 
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
@@ -33,6 +34,38 @@ pub struct ComponentHandle(pub u32);
 #[repr(transparent)]
 pub struct InstanceHandleGuest(pub u32);
 
+/// Handle handed back to the host after `wasmcm_register_host_provider`.
+/// Opaque identifier the host later stashes in an
+/// `wasmcm_instantiate_with_imports_v2` imports frame to name a
+/// caller-supplied source for a component-level import (Wall 1 of the
+/// full-sandwich walls). Zero is reserved for "no such provider".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct HostProviderHandle(pub u32);
+
+/// One row of the guest's host-provider table.
+///
+/// A host provider is a Java- (or Rust-, or JS-) side satisfier for a
+/// component-level import. The guest never invokes the provider
+/// directly at this milestone; the ABI carrying `HostProviderHandle`
+/// only records that the caller *intends* the named interface to be
+/// backed by a host callback. Wall 2 will teach `wasmcm-runtime` to
+/// route a canon-lower against such an import through
+/// [`wasmcm_host_api::HostEngine::call`] with a synthetic
+/// [`wasmcm_host_api::FuncHandle`] the host maps back to the provider
+/// entry.
+#[derive(Debug, Clone)]
+pub struct HostProviderEntry {
+    /// Wire-level name the caller registered (typically an interface
+    /// id like `"wasip2:host/primitives@0.1.0"`). Kept for
+    /// diagnostics; the guest matches imports by name at bind time.
+    pub name: String,
+    /// Number of function slots the provider announced. Consulted by
+    /// Wall 2's dispatcher to bounds-check the func-idx it receives on
+    /// the callback wire.
+    pub num_funcs: u32,
+}
+
 /// The whole guest's runtime state.
 ///
 /// A single instance lives in a `static`, mutated through interior
@@ -49,6 +82,10 @@ pub struct RuntimeState {
     /// Instantiated runtime instances. Same reserved-slot-0 rule as
     /// [`Self::components`].
     pub instances: Vec<Option<RuntimeInstance>>,
+    /// Host-supplied import providers (Wall 1 of the full-sandwich
+    /// walls). Slot `0` is the reserved "null provider" sentinel so
+    /// [`HostProviderHandle`]s always compare positive on success.
+    pub host_providers: Vec<Option<HostProviderEntry>>,
 }
 
 impl RuntimeState {
@@ -57,7 +94,24 @@ impl RuntimeState {
             runtime: Runtime::new(HostEngineWasm::new()),
             components: alloc::vec![None],
             instances: alloc::vec![None],
+            host_providers: alloc::vec![None],
         }
+    }
+
+    /// Register a host provider row, returning a fresh handle. The
+    /// name is stored verbatim so bind-time lookup can match on
+    /// interface id.
+    pub fn register_host_provider(&mut self, entry: HostProviderEntry) -> HostProviderHandle {
+        let idx = self.host_providers.len();
+        self.host_providers.push(Some(entry));
+        #[allow(clippy::cast_possible_truncation)]
+        HostProviderHandle(idx as u32)
+    }
+
+    /// Look up a registered host provider by handle.
+    #[must_use]
+    pub fn host_provider(&self, h: HostProviderHandle) -> Option<&HostProviderEntry> {
+        self.host_providers.get(h.0 as usize).and_then(Option::as_ref)
     }
 
     /// Register a parsed component, returning a fresh handle.
@@ -123,4 +177,47 @@ pub unsafe fn with_state<R>(f: impl FnOnce(&mut RuntimeState) -> R) -> R {
         *slot = Some(RuntimeState::new());
     }
     f(slot.as_mut().expect("just initialised"))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    /// Slot 0 is the reserved null sentinel; the first registered
+    /// provider must land at slot 1 so downstream `HostProviderHandle`
+    /// values are always positive.
+    #[test]
+    fn host_provider_registration_reserves_slot_zero() {
+        let mut state = RuntimeState::new();
+        assert_eq!(state.host_providers.len(), 1, "sentinel slot present");
+        assert!(state.host_providers[0].is_none(), "slot 0 is null sentinel");
+        let handle = state.register_host_provider(HostProviderEntry {
+            name: alloc::string::String::from("wasip2:host/primitives@0.1.0"),
+            num_funcs: 4,
+        });
+        assert_eq!(handle.0, 1, "first real slot is 1");
+        let looked_up = state.host_provider(handle).expect("registered");
+        assert_eq!(looked_up.name, "wasip2:host/primitives@0.1.0");
+        assert_eq!(looked_up.num_funcs, 4);
+        // Null handle returns None.
+        assert!(state.host_provider(HostProviderHandle(0)).is_none());
+    }
+
+    /// Two registrations produce distinct handles and both stay
+    /// resolvable.
+    #[test]
+    fn host_provider_registrations_distinct() {
+        let mut state = RuntimeState::new();
+        let a = state.register_host_provider(HostProviderEntry {
+            name: alloc::string::String::from("iface:a"),
+            num_funcs: 1,
+        });
+        let b = state.register_host_provider(HostProviderEntry {
+            name: alloc::string::String::from("iface:b"),
+            num_funcs: 2,
+        });
+        assert_ne!(a.0, b.0, "distinct handles");
+        assert_eq!(state.host_provider(a).unwrap().name, "iface:a");
+        assert_eq!(state.host_provider(b).unwrap().name, "iface:b");
+    }
 }

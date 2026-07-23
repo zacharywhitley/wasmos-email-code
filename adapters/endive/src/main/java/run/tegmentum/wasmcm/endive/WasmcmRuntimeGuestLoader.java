@@ -111,7 +111,9 @@ public final class WasmcmRuntimeGuestLoader {
     private final ExportFunction wasmcmFree;
     private final ExportFunction wasmcmParseV2;
     private final ExportFunction wasmcmInstantiateV2;
+    private final ExportFunction wasmcmInstantiateWithImportsV2;
     private final ExportFunction wasmcmCallExportV2;
+    private final ExportFunction wasmcmRegisterHostProvider;
 
     // Handle-decoding tables (raw u64 <-> typed Java handle). Populated on every
     // adapter round-trip so a stale guest handle surfaces as InvalidHandle.
@@ -156,7 +158,11 @@ public final class WasmcmRuntimeGuestLoader {
         this.wasmcmFree = guest.exports().function("wasmcm_free");
         this.wasmcmParseV2 = guest.exports().function("wasmcm_parse_v2");
         this.wasmcmInstantiateV2 = guest.exports().function("wasmcm_instantiate_v2");
+        this.wasmcmInstantiateWithImportsV2 =
+                guest.exports().function("wasmcm_instantiate_with_imports_v2");
         this.wasmcmCallExportV2 = guest.exports().function("wasmcm_call_export_v2");
+        this.wasmcmRegisterHostProvider =
+                guest.exports().function("wasmcm_register_host_provider");
     }
 
     // ---------------------------------------------------------------------
@@ -197,6 +203,125 @@ public final class WasmcmRuntimeGuestLoader {
             return r[0] & 0xFFFFFFFFL;
         } finally {
             free(errPtr, 16);
+        }
+    }
+
+    /**
+     * Register a host provider with the guest.
+     *
+     * <p>A host provider is the caller-supplied satisfier for a
+     * component-level import interface (e.g.
+     * {@code wasip2:host/primitives@0.1.0}). The guest records the
+     * interface name and the number of function slots the provider
+     * exposes, and returns an opaque handle the caller passes back in
+     * {@link #instantiateWithImports}'s import map.</p>
+     *
+     * <p>At this milestone the guest only records the intent — Wall 2
+     * on the Rust side (an {@code ImportedInstance::HostCallback}
+     * variant on {@code wasmcm-runtime}) is what teaches the runtime
+     * to route a canon-lower against such an import through a
+     * host-callback dispatcher. Until Wall 2 lands, a component with
+     * real component-level imports still surfaces as
+     * {@code UnsatisfiedImport} from {@link #instantiateWithImports}.</p>
+     *
+     * @param interfaceName the wire-level interface id the provider
+     *     satisfies (matched by name at component bind time).
+     * @param numFuncs the number of function slots the provider
+     *     exposes. Wall 2 will bounds-check the func-idx dispatched
+     *     through the callback against this cap.
+     * @return a non-zero opaque handle to pass in later import maps.
+     */
+    public long registerHostProvider(String interfaceName, int numFuncs) {
+        byte[] nameBytes = interfaceName.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int namePtr = alloc(nameBytes.length, 1);
+        try {
+            memory.write(namePtr, nameBytes);
+            int errPtr = alloc(16, 4);
+            try {
+                zero(errPtr, 16);
+                long[] r = wasmcmRegisterHostProvider.apply(
+                        (long) namePtr,
+                        (long) nameBytes.length,
+                        (long) numFuncs,
+                        (long) errPtr);
+                checkGuestErr(errPtr, "wasmcm_register_host_provider");
+                return r[0] & 0xFFFFFFFFL;
+            } finally {
+                free(errPtr, 16);
+            }
+        } finally {
+            free(namePtr, nameBytes.length);
+        }
+    }
+
+    /**
+     * Drive {@code wasmcm_instantiate_with_imports_v2} — the imports-aware
+     * counterpart to {@link #instantiate(long)}.
+     *
+     * <p>{@code importsByInterfaceName} maps each component-level import's
+     * wire name (e.g. {@code wasip2:host/primitives@0.1.0}) to the
+     * opaque provider handle a prior {@link #registerHostProvider} call
+     * returned. Passing an empty map is exactly equivalent to
+     * {@link #instantiate(long)}.</p>
+     *
+     * <p>Wire encoding of the imports frame is the one documented on
+     * the guest export: {@code [u32 count]{u32 name_ptr, u32 name_len,
+     * u32 provider_handle}*}. This Java side allocates the name
+     * buffers on the guest's dispatch scratch via {@code wasmcm_alloc},
+     * writes the UTF-8 bytes, then hands the guest a length-prefixed
+     * frame pointing at them.</p>
+     *
+     * @throws IllegalStateException if the guest surfaces an error
+     *     (invalid handle, unknown provider, unsatisfied import, ...)
+     *     via its {@code out_err_ptr} slot.
+     */
+    public long instantiateWithImports(
+            long componentHandle,
+            Map<String, Long> importsByInterfaceName) {
+        int count = importsByInterfaceName.size();
+        if (count == 0) {
+            return instantiate(componentHandle);
+        }
+        // Allocate the name buffers first so we can capture their
+        // pointers into the frame. Track them for LIFO free below.
+        List<int[]> namesAllocated = new ArrayList<>(count);
+        // Frame layout: u32 count | (u32 name_ptr, u32 name_len, u32 provider_handle) * count.
+        int frameLen = 4 + 12 * count;
+        int framePtr = alloc(frameLen, 4);
+        try {
+            memory.writeI32(framePtr, count);
+            int rowBase = framePtr + 4;
+            int i = 0;
+            for (Map.Entry<String, Long> e : importsByInterfaceName.entrySet()) {
+                byte[] nb = e.getKey().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                int np = alloc(nb.length, 1);
+                memory.write(np, nb);
+                namesAllocated.add(new int[] { np, nb.length });
+                memory.writeI32(rowBase + i * 12, np);
+                memory.writeI32(rowBase + i * 12 + 4, nb.length);
+                memory.writeI32(rowBase + i * 12 + 8, (int) (e.getValue() & 0xFFFFFFFFL));
+                i++;
+            }
+            int errPtr = alloc(16, 4);
+            try {
+                zero(errPtr, 16);
+                long[] r = wasmcmInstantiateWithImportsV2.apply(
+                        componentHandle,
+                        (long) framePtr,
+                        (long) frameLen,
+                        (long) errPtr);
+                checkGuestErr(errPtr, "wasmcm_instantiate_with_imports_v2");
+                return r[0] & 0xFFFFFFFFL;
+            } finally {
+                free(errPtr, 16);
+            }
+        } finally {
+            // LIFO: names freed in reverse order of allocation.
+            for (int j = namesAllocated.size() - 1; j >= 0; j--) {
+                int[] np = namesAllocated.get(j);
+                free(np[0], np[1]);
+            }
+            free(framePtr, frameLen);
         }
     }
 

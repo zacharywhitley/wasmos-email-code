@@ -75,5 +75,6 @@ pub mod runtime_state;
 // Re-export the runtime types the exports use.
 pub use host_engine::HostEngineWasm;
 pub use runtime_state::{
-    ComponentHandle, InstanceHandleGuest, RuntimeState, ABI_VERSION,
+    ComponentHandle, HostProviderEntry, HostProviderHandle, InstanceHandleGuest, RuntimeState,
+    ABI_VERSION,
 };

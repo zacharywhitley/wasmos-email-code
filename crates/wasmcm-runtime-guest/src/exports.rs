@@ -25,7 +25,7 @@ use crate::allocator::{dispatch_alloc, dispatch_free};
 use crate::codec;
 use crate::dispatch;
 use crate::host_imports as h;
-use crate::runtime_state::{with_state, ABI_VERSION};
+use crate::runtime_state::{with_state, HostProviderEntry, HostProviderHandle, ABI_VERSION};
 
 // -----------------------------------------------------------------------------
 // Version
@@ -645,4 +645,224 @@ pub extern "C" fn wasmcm_instance_export_name(
             }
         })
     }
+}
+
+// -----------------------------------------------------------------------------
+// Wall 1 (full-sandwich): host-provider registration + instantiate-with-imports.
+//
+// Together these carve out the ABI shape a host uses to say "please
+// satisfy the component's `wasip2:host/primitives@0.1.0` import from
+// the callback table I registered earlier". The Java side of the
+// sandwich calls `wasmcm_register_host_provider` once at setup to
+// stash an interface's name + slot count, then passes the resulting
+// opaque handle back through `wasmcm_instantiate_with_imports_v2`'s
+// imports frame.
+//
+// The frame layout matches the disabled sandwich test's Javadoc:
+// `[u32 count]{u32 name_ptr, u32 name_len, u32 provider_handle}*` —
+// name pointers reference guest memory the host copied strings into
+// via `wasmcm_alloc` + `host_memory_write`.
+//
+// At this milestone the guest only records the intent — Wall 2 (in
+// `wasmcm-runtime`) is what teaches the runtime to actually route a
+// canon-lower against such an import back through a host callback.
+// Until Wall 2 lands, a non-empty imports frame naming a component
+// whose imports the runtime cannot satisfy locally surfaces as
+// [`RuntimeError::UnsatisfiedImport`] with the specific import name —
+// no fake success.
+// -----------------------------------------------------------------------------
+
+/// Register a host provider row in the per-guest provider table.
+///
+/// `name_ptr` / `name_len` points at a UTF-8 buffer in guest memory
+/// (typically the interface id, e.g. `wasip2:host/primitives@0.1.0`).
+/// `num_funcs` is the number of function slots the caller's dispatcher
+/// will accept.
+///
+/// Returns a non-zero opaque handle on success, or `0` on failure with
+/// the reason written into `out_err_ptr` (see [`write_err`]).
+///
+/// The handle is only valid for the lifetime of this guest instance —
+/// it indexes into a `Vec` on the singleton [`RuntimeState`] and does
+/// not survive a re-instantiation of the guest module.
+///
+/// # Safety
+///
+/// See [`wasmcm_parse`]; the name buffer must be a valid guest-memory
+/// range and `out_err_ptr` must reference a writable 16-byte slot (or
+/// be zero to opt out of diagnostics).
+#[no_mangle]
+pub extern "C" fn wasmcm_register_host_provider(
+    name_ptr: u32,
+    name_len: u32,
+    num_funcs: u32,
+    out_err_ptr: u32,
+) -> u32 {
+    // SAFETY: caller warrants the name buffer.
+    let name_bytes = unsafe {
+        core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize)
+    };
+    let Ok(name) = core::str::from_utf8(name_bytes) else {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID,
+            "host provider name is not valid utf-8",
+            0,
+        );
+        return 0;
+    };
+    let entry = HostProviderEntry {
+        name: name.to_string(),
+        num_funcs,
+    };
+    // SAFETY: leaf export.
+    unsafe { with_state(|state| state.register_host_provider(entry).0) }
+}
+
+/// Instantiate a component previously returned by [`wasmcm_parse_v2`],
+/// supplying an imports frame that names host providers to satisfy each
+/// component-level import.
+///
+/// `imports_frame_ptr` / `imports_frame_len` points at a length-prefixed
+/// buffer laid out as `u32 count | { u32 name_ptr, u32 name_len, u32
+/// provider_handle } * count`. Each `name_ptr` slice references guest
+/// memory the host wrote into via [`wasmcm_alloc`] + `host_memory_write`;
+/// each `provider_handle` was returned by a prior
+/// [`wasmcm_register_host_provider`] call.
+///
+/// `wasmcm_instantiate_v2` remains the no-import fast path. When
+/// `imports_frame_len == 0` (or `count == 0`) this entry point is
+/// exactly equivalent to `wasmcm_instantiate_v2`.
+///
+/// # Wall 2 gap
+///
+/// The imports frame is decoded, validated (all named providers must
+/// resolve to a registered handle), and forwarded to
+/// [`wasmcm_runtime::Runtime::instantiate`] with an empty
+/// `ImportedInstance` map. `wasmcm-runtime` does not yet expose a
+/// [`wasmcm_runtime::ImportedInstance::HostCallback`] variant so the
+/// provider metadata cannot be threaded through to a canon-lower
+/// binding at this milestone — a component with real component-level
+/// imports lands as [`RuntimeError::UnsatisfiedImport`] with the
+/// specific import name. That is the honest ceiling until Wall 2
+/// wires the callback-satisfaction path in the runtime crate.
+///
+/// # Safety
+///
+/// See [`wasmcm_instantiate_v2`]. The imports frame range must be a
+/// valid guest-memory span; every embedded `name_ptr` / `name_len`
+/// slice must be too. `out_err_ptr` mirrors the standard error slot.
+#[no_mangle]
+pub extern "C" fn wasmcm_instantiate_with_imports_v2(
+    component_handle: u32,
+    imports_frame_ptr: u32,
+    imports_frame_len: u32,
+    out_err_ptr: u32,
+) -> u32 {
+    // Decode the imports frame up front so a malformed frame surfaces
+    // as a clean HOST_ERR_INVALID before touching the runtime.
+    let imports = match decode_imports_frame(imports_frame_ptr, imports_frame_len) {
+        Ok(v) => v,
+        Err(msg) => {
+            write_err(out_err_ptr, h::HOST_ERR_INVALID, msg, 0);
+            return 0;
+        }
+    };
+    // SAFETY: leaf export.
+    unsafe {
+        with_state(|state| {
+            let Some(component) = state
+                .components
+                .get(component_handle as usize)
+                .and_then(Option::as_ref)
+                .cloned()
+            else {
+                write_err(
+                    out_err_ptr,
+                    h::HOST_ERR_INVALID_HANDLE,
+                    "component handle out of range",
+                    0,
+                );
+                return 0;
+            };
+            // Cross-check every provider handle resolves to a
+            // registered row. This catches "host passed a stale /
+            // zero handle" before we hit the runtime, which cannot
+            // consult the provider table itself.
+            for row in &imports {
+                if state
+                    .host_provider(HostProviderHandle(row.provider_handle))
+                    .is_none()
+                {
+                    let msg = alloc::format!(
+                        "imports frame references unknown host provider handle {} for '{}'",
+                        row.provider_handle,
+                        row.name,
+                    );
+                    write_err(out_err_ptr, h::HOST_ERR_INVALID_HANDLE, &msg, 0);
+                    return 0;
+                }
+            }
+            // Wall 2 gap: `wasmcm-runtime` has no
+            // `ImportedInstance::HostCallback` variant yet, so the
+            // provider table cannot influence bind-time linking. The
+            // no-import fast path still works verbatim; a component
+            // with real imports lands cleanly as
+            // `RuntimeError::UnsatisfiedImport(name)`.
+            let _ = imports;
+            match state.runtime.instantiate(component) {
+                Ok(inst) => state.register_instance(inst).0,
+                Err(e) => {
+                    let (tag, msg, sub) = err_of_runtime(&e);
+                    write_err(out_err_ptr, tag, &msg, sub);
+                    0
+                }
+            }
+        })
+    }
+}
+
+/// One decoded row of the `wasmcm_instantiate_with_imports_v2` frame.
+struct ImportRow<'a> {
+    name: &'a str,
+    provider_handle: u32,
+}
+
+fn decode_imports_frame(ptr: u32, len: u32) -> Result<Vec<ImportRow<'static>>, &'static str> {
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    if len < 4 {
+        return Err("imports frame too short for count header");
+    }
+    // SAFETY: caller warrants the buffer range.
+    let count = unsafe { core::ptr::read_unaligned(ptr as *const u32) };
+    // Each row is (u32 name_ptr, u32 name_len, u32 provider_handle) = 12 bytes.
+    const ROW_LEN: u32 = 12;
+    let expected = 4u32.checked_add(count.checked_mul(ROW_LEN).ok_or("row count overflow")?)
+        .ok_or("frame length overflow")?;
+    if len < expected {
+        return Err("imports frame shorter than declared count implies");
+    }
+    let mut out = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        // SAFETY: bounds-checked via `expected` above.
+        let row_ptr = unsafe { (ptr as *const u8).add(4 + (i * ROW_LEN) as usize) };
+        let name_ptr = unsafe { core::ptr::read_unaligned(row_ptr.cast::<u32>()) };
+        let name_len = unsafe { core::ptr::read_unaligned(row_ptr.add(4).cast::<u32>()) };
+        let provider_handle = unsafe { core::ptr::read_unaligned(row_ptr.add(8).cast::<u32>()) };
+        // SAFETY: name buffer inside guest memory per caller contract.
+        let name_bytes = unsafe {
+            core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize)
+        };
+        let name = core::str::from_utf8(name_bytes)
+            .map_err(|_| "imports frame name is not valid utf-8")?;
+        // Extend the borrow to `'static` — the imports table only
+        // lives on the guest stack for this call; we never store the
+        // borrow past `wasmcm_instantiate_with_imports_v2`'s return.
+        // SAFETY: caller guarantees the name buffer outlives the call.
+        let name: &'static str = unsafe { core::mem::transmute::<&str, &'static str>(name) };
+        out.push(ImportRow { name, provider_handle });
+    }
+    Ok(out)
 }
