@@ -69,6 +69,7 @@ pub mod codec;
 pub mod dispatch;
 pub mod exports;
 pub mod host_engine;
+pub mod host_func_registry;
 pub mod host_imports;
 pub mod runtime_state;
 

@@ -104,6 +104,22 @@ public final class WasmcmRuntimeGuestLoader {
     private static final int HOST_ERR_INVALID_HANDLE = 8;
     private static final int HOST_ERR_IO = 9;
 
+    // Wall 8 extern-binding kinds — mirror
+    // wasmcm_runtime_guest::host_imports::HOST_EBK_*.
+    private static final int HOST_EBK_CORE_FUNC = 1;
+    private static final int HOST_EBK_MEMORY = 2;
+    private static final int HOST_EBK_TABLE = 3;
+    private static final int HOST_EBK_GLOBAL = 4;
+
+    // Value-type tags — mirror wasmcm_runtime_guest::host_imports::HOST_VT_*.
+    private static final int HOST_VT_I32 = 0;
+    private static final int HOST_VT_I64 = 1;
+    private static final int HOST_VT_F32 = 2;
+    private static final int HOST_VT_F64 = 3;
+    private static final int HOST_VT_V128 = 4;
+    private static final int HOST_VT_FUNCREF = 5;
+    private static final int HOST_VT_EXTERNREF = 6;
+
     private final WasmcmEndiveAdapter adapter;
     private final Instance guest;
     private final Memory memory;
@@ -114,6 +130,13 @@ public final class WasmcmRuntimeGuestLoader {
     private final ExportFunction wasmcmInstantiateWithImportsV2;
     private final ExportFunction wasmcmCallExportV2;
     private final ExportFunction wasmcmRegisterHostProvider;
+    /**
+     * Wall 8 — guest export the loader calls back into whenever a
+     * synthesised host func (minted via {@code env.host_create_host_func})
+     * is invoked. May legally be {@code null} on older guest blobs; when
+     * a callback fires we surface a clean diagnostic instead of NPEing.
+     */
+    private final ExportFunction wasmcmDispatchHostFunc;
 
     /**
      * Wall 3: host-callback dispatcher table keyed by the same opaque
@@ -180,6 +203,17 @@ public final class WasmcmRuntimeGuestLoader {
         this.wasmcmCallExportV2 = guest.exports().function("wasmcm_call_export_v2");
         this.wasmcmRegisterHostProvider =
                 guest.exports().function("wasmcm_register_host_provider");
+        // Optional — a guest built before Wall 8 will not export this
+        // symbol. Look it up defensively; the extern-handlers below
+        // surface a clean HOST_ERR_UNSUPPORTED if the guest reaches
+        // for host_create_host_func against such a blob.
+        ExportFunction dispatch;
+        try {
+            dispatch = guest.exports().function("wasmcm_dispatch_host_func");
+        } catch (RuntimeException ignore) {
+            dispatch = null;
+        }
+        this.wasmcmDispatchHostFunc = dispatch;
     }
 
     // ---------------------------------------------------------------------
@@ -594,12 +628,14 @@ public final class WasmcmRuntimeGuestLoader {
         Map<String, WasmFunctionHandle> h = new HashMap<>();
         h.put("host_compile", this::hostCompile);
         h.put("host_instantiate", this::hostInstantiate);
+        h.put("host_instantiate_with_imports", this::hostInstantiateWithImports);
         h.put("host_instance_export_func", this::hostInstanceExportFunc);
         h.put("host_instance_export_memory", this::hostInstanceExportMemory);
         h.put("host_call", this::hostCall);
         h.put("host_memory_read", this::hostMemoryRead);
         h.put("host_memory_write", this::hostMemoryWrite);
         h.put("wasmcm_host_call", this::wasmcmHostCall);
+        h.put("host_create_host_func", this::hostCreateHostFunc);
         return h;
     }
 
@@ -882,6 +918,335 @@ public final class WasmcmRuntimeGuestLoader {
         }
     }
 
+    // ----- host_create_host_func(u64 callback_id, u32 ty_ptr, u32 ty_len, u32 err) -> u64 -----
+    //
+    // Wall 8: the Rust runtime asked us to materialise a real core-engine
+    // FuncHandle backed by the guest closure registered under
+    // `callback_id`. Decode the func-type blob the guest wrote at
+    // `(ty_ptr, ty_len)`, build a synthetic ExportFunction that
+    // trampolines through the guest's `wasmcm_dispatch_host_func` export,
+    // register it on the adapter, and return the raw handle.
+    //
+    // The guest side keeps its own callback registry keyed by
+    // `callback_id`; the Java side does not consult that registry
+    // itself, it just faithfully forwards `callback_id` back on every
+    // trampoline invocation.
+    private long[] hostCreateHostFunc(Instance inst, long... args) {
+        long callbackId = args[0];
+        int tyPtr = (int) args[1];
+        int tyLen = (int) args[2];
+        int errPtr = (int) args[3];
+
+        if (wasmcmDispatchHostFunc == null) {
+            writeErrWithMessage(
+                    errPtr,
+                    HOST_ERR_UNSUPPORTED,
+                    "guest blob does not export wasmcm_dispatch_host_func "
+                            + "(pre-Wall-8 build)");
+            return new long[] { 0L };
+        }
+        FuncType type;
+        try {
+            type = decodeFuncType(tyPtr, tyLen);
+        } catch (RuntimeException e) {
+            writeErrWithMessage(
+                    errPtr,
+                    HOST_ERR_INVALID,
+                    "host_create_host_func: malformed type descriptor: " + e.getMessage());
+            return new long[] { 0L };
+        }
+        ExportFunction trampoline = buildHostFuncTrampoline(callbackId, type);
+        try {
+            FuncHandle fh = adapter.createHostFunc(type, trampoline);
+            long raw = handleToRaw(fh.handle());
+            funcsByRaw.put(raw, fh);
+            return new long[] { raw };
+        } catch (Error.Thrown e) {
+            writeErr(errPtr, e.error());
+            return new long[] { 0L };
+        }
+    }
+
+    // ----- host_instantiate_with_imports(u64 mh, u32 frame_ptr, u32 frame_len, u32 err) -> u64 -----
+    //
+    // Wall 8: imports-aware sibling to host_instantiate. Decode the
+    // frame (see wasmcm_runtime_guest::host_imports docs for wire
+    // layout), map each row to an ExternImport, and drive the adapter.
+    private long[] hostInstantiateWithImports(Instance inst, long... args) {
+        long mhRaw = args[0];
+        int framePtr = (int) args[1];
+        int frameLen = (int) args[2];
+        int errPtr = (int) args[3];
+
+        ModuleHandle mh = modulesByRaw.get(mhRaw);
+        if (mh == null) {
+            writeErrTag(errPtr, HOST_ERR_INVALID_HANDLE);
+            return new long[] { 0L };
+        }
+        List<ExternImport> imports;
+        try {
+            imports = decodeImportsFrame(framePtr, frameLen);
+        } catch (IllegalStateException e) {
+            writeErrWithMessage(errPtr, HOST_ERR_INVALID, e.getMessage());
+            return new long[] { 0L };
+        }
+        try {
+            InstanceHandle ih = adapter.instantiate(mh, imports);
+            long raw = handleToRaw(ih.handle());
+            instancesByRaw.put(raw, ih);
+            return new long[] { raw };
+        } catch (Error.Thrown e) {
+            writeErr(errPtr, e.error());
+            return new long[] { 0L };
+        }
+    }
+
+    /**
+     * Build a synthetic {@link ExportFunction} that, when invoked by
+     * Endive (either through a direct {@code adapter.call} or through
+     * an imported-func bind on another instance), packages its
+     * {@code long[]} args into the wasmcm value-frame wire format and
+     * trampolines back into the guest's {@code
+     * wasmcm_dispatch_host_func} export.
+     *
+     * <p>The result frame the guest writes lives on its dispatch scratch
+     * stack; we read it, decode into {@code long[]}, then free it via
+     * {@code wasmcm_free(ptr, len)} to keep the scratch balanced.</p>
+     */
+    private ExportFunction buildHostFuncTrampoline(long callbackId, FuncType type) {
+        return (long... rawArgs) -> {
+            // Pack args into a value frame. Layout:
+            //   u32 count | { u32 tag, u32 pad, u64 lo, u64 hi } * count
+            int argCount = type.params().size();
+            int argFrameLen = 4 + 24 * argCount;
+            int argFramePtr = argCount == 0 ? 0 : alloc(argFrameLen, 8);
+            try {
+                if (argCount != 0) {
+                    memory.writeI32(argFramePtr, argCount);
+                    int flatIdx = 0;
+                    for (int i = 0; i < argCount; i++) {
+                        ValType vt = type.params().get(i);
+                        int tag = valTypeTag(vt);
+                        long lo;
+                        long hi = 0L;
+                        switch (vt) {
+                            case I32:
+                                lo = ((long) (int) rawArgs[flatIdx++]) & 0xFFFFFFFFL;
+                                break;
+                            case I64:
+                                lo = rawArgs[flatIdx++];
+                                break;
+                            case F32:
+                                lo = ((long) (int) rawArgs[flatIdx++]) & 0xFFFFFFFFL;
+                                break;
+                            case F64:
+                                lo = rawArgs[flatIdx++];
+                                break;
+                            case V128:
+                                lo = rawArgs[flatIdx++];
+                                hi = rawArgs[flatIdx++];
+                                break;
+                            case FUNCREF:
+                            case EXTERNREF:
+                                lo = rawArgs[flatIdx++];
+                                break;
+                            default:
+                                throw new IllegalStateException(vt.name());
+                        }
+                        int base = argFramePtr + 4 + i * 24;
+                        memory.writeI32(base, tag);
+                        memory.writeI32(base + 4, 0);
+                        memory.writeLong(base + 8, lo);
+                        memory.writeLong(base + 16, hi);
+                    }
+                }
+                int outPtrSlot = alloc(4, 4);
+                int outLenSlot = alloc(4, 4);
+                int errPtr = alloc(16, 4);
+                try {
+                    zero(outPtrSlot, 4);
+                    zero(outLenSlot, 4);
+                    zero(errPtr, 16);
+                    wasmcmDispatchHostFunc.apply(
+                            callbackId,
+                            (long) argFramePtr,
+                            (long) argFrameLen,
+                            (long) outPtrSlot,
+                            (long) outLenSlot,
+                            (long) errPtr);
+                    checkGuestErr(errPtr, "wasmcm_dispatch_host_func");
+                    int resultPtr = memory.readInt(outPtrSlot);
+                    int resultLen = memory.readInt(outLenSlot);
+                    long[] flatResults = unpackHostFuncResults(type, resultPtr, resultLen);
+                    if (resultPtr != 0 && resultLen != 0) {
+                        free(resultPtr, resultLen);
+                    }
+                    return flatResults;
+                } finally {
+                    free(errPtr, 16);
+                    free(outLenSlot, 4);
+                    free(outPtrSlot, 4);
+                }
+            } finally {
+                if (argFramePtr != 0) {
+                    free(argFramePtr, argFrameLen);
+                }
+            }
+        };
+    }
+
+    private long[] unpackHostFuncResults(FuncType type, int frameptr, int framelen) {
+        int expected = type.results().size();
+        if (expected == 0 || framelen == 0 || frameptr == 0) {
+            return new long[0];
+        }
+        int count = memory.readInt(frameptr);
+        if (count != expected) {
+            throw new IllegalStateException(
+                    "wasmcm_dispatch_host_func returned " + count
+                            + " results but signature declared " + expected);
+        }
+        int flatWidth = 0;
+        for (ValType vt : type.results()) {
+            flatWidth += (vt == ValType.V128 ? 2 : 1);
+        }
+        long[] flat = new long[flatWidth];
+        int flatIdx = 0;
+        for (int i = 0; i < count; i++) {
+            int base = frameptr + 4 + i * 24;
+            long lo = memory.readLong(base + 8);
+            long hi = memory.readLong(base + 16);
+            ValType vt = type.results().get(i);
+            switch (vt) {
+                case I32:
+                case F32:
+                    flat[flatIdx++] = (int) lo;
+                    break;
+                case I64:
+                case F64:
+                case FUNCREF:
+                case EXTERNREF:
+                    flat[flatIdx++] = lo;
+                    break;
+                case V128:
+                    flat[flatIdx++] = lo;
+                    flat[flatIdx++] = hi;
+                    break;
+                default:
+                    throw new IllegalStateException(vt.name());
+            }
+        }
+        return flat;
+    }
+
+    /** Decode a func-type descriptor at {@code (ptr, len)} — see
+     *  {@code wasmcm_runtime_guest::host_engine} for the wire layout. */
+    private FuncType decodeFuncType(int ptr, int len) {
+        if (len < 8) {
+            throw new IllegalStateException("func-type blob too short: " + len);
+        }
+        int paramsLen = memory.readInt(ptr);
+        int resultsLen = memory.readInt(ptr + 4);
+        if (8 + paramsLen + resultsLen > len) {
+            throw new IllegalStateException(
+                    "func-type blob length header (" + paramsLen + " + " + resultsLen
+                            + ") exceeds buffer length " + len);
+        }
+        List<ValType> params = new ArrayList<>(paramsLen);
+        for (int i = 0; i < paramsLen; i++) {
+            int tag = memory.read(ptr + 8 + i) & 0xFF;
+            params.add(valTypeOfTag(tag));
+        }
+        List<ValType> results = new ArrayList<>(resultsLen);
+        for (int i = 0; i < resultsLen; i++) {
+            int tag = memory.read(ptr + 8 + paramsLen + i) & 0xFF;
+            results.add(valTypeOfTag(tag));
+        }
+        return new FuncType(params, results);
+    }
+
+    private static ValType valTypeOfTag(int tag) {
+        switch (tag) {
+            case HOST_VT_I32: return ValType.I32;
+            case HOST_VT_I64: return ValType.I64;
+            case HOST_VT_F32: return ValType.F32;
+            case HOST_VT_F64: return ValType.F64;
+            case HOST_VT_V128: return ValType.V128;
+            case HOST_VT_FUNCREF: return ValType.FUNCREF;
+            case HOST_VT_EXTERNREF: return ValType.EXTERNREF;
+            default:
+                throw new IllegalStateException("unknown val-type tag " + tag);
+        }
+    }
+
+    /** Decode the imports frame produced by
+     *  {@code HostEngineWasm::instantiate} on a non-empty imports list.
+     *  Row layout: 32 bytes each — see the Rust
+     *  {@code host_instantiate_with_imports} extern for the wire format. */
+    private List<ExternImport> decodeImportsFrame(int ptr, int len) {
+        if (len == 0) {
+            return java.util.Collections.emptyList();
+        }
+        if (len < 4) {
+            throw new IllegalStateException("imports frame too short for count header");
+        }
+        int count = memory.readInt(ptr);
+        int expected = 4 + 32 * count;
+        if (len < expected) {
+            throw new IllegalStateException(
+                    "imports frame shorter than declared count implies (need " + expected + ")");
+        }
+        List<ExternImport> out = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            int rowBase = ptr + 4 + i * 32;
+            int modPtr = memory.readInt(rowBase);
+            int modLen = memory.readInt(rowBase + 4);
+            int namePtr = memory.readInt(rowBase + 8);
+            int nameLen = memory.readInt(rowBase + 12);
+            int kind = memory.readInt(rowBase + 16);
+            long handleRaw = memory.readLong(rowBase + 24);
+            String moduleStr = modLen == 0 ? "" : readString(modPtr, modLen);
+            String nameStr = nameLen == 0 ? "" : readString(namePtr, nameLen);
+            ImportKey key = new ImportKey(moduleStr, nameStr);
+            ExternBinding binding;
+            switch (kind) {
+                case HOST_EBK_CORE_FUNC: {
+                    FuncHandle fh = funcsByRaw.get(handleRaw);
+                    if (fh == null) {
+                        throw new IllegalStateException(
+                                "imports frame references unknown func handle "
+                                        + Long.toUnsignedString(handleRaw)
+                                        + " for (" + moduleStr + ", " + nameStr + ")");
+                    }
+                    binding = ExternBinding.coreFunc(fh);
+                    break;
+                }
+                case HOST_EBK_MEMORY: {
+                    MemoryHandle mh = memoriesByRaw.get(handleRaw);
+                    if (mh == null) {
+                        throw new IllegalStateException(
+                                "imports frame references unknown memory handle "
+                                        + Long.toUnsignedString(handleRaw)
+                                        + " for (" + moduleStr + ", " + nameStr + ")");
+                    }
+                    binding = ExternBinding.memory(mh);
+                    break;
+                }
+                case HOST_EBK_TABLE:
+                case HOST_EBK_GLOBAL:
+                    throw new IllegalStateException(
+                            "imports frame requests binding kind " + kind
+                                    + " for (" + moduleStr + ", " + nameStr
+                                    + ") — table/global bindings not yet wired on this loader");
+                default:
+                    throw new IllegalStateException(
+                            "imports frame carries unknown binding kind " + kind);
+            }
+            out.add(new ExternImport(key, binding));
+        }
+        return out;
+    }
+
     // ---------------------------------------------------------------------
     // Value / handle wire codec.
     // ---------------------------------------------------------------------
@@ -984,6 +1349,14 @@ public final class WasmcmRuntimeGuestLoader {
             case IO: tag = HOST_ERR_IO; break;
             default: tag = HOST_ERR_IO; break;
         }
-        writeErrTag(errPtr, tag);
+        // Round-trip the adapter's message via a wasmcm_alloc'd
+        // payload buffer so the guest surfaces the human-readable text
+        // to callers of `checkGuestErr`, not just the tag.
+        String msg = err.message();
+        if (msg != null && !msg.isEmpty()) {
+            writeErrWithMessage(errPtr, tag, msg);
+        } else {
+            writeErrTag(errPtr, tag);
+        }
     }
 }

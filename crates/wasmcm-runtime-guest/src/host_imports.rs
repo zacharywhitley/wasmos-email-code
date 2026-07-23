@@ -312,7 +312,81 @@ extern "C" {
         out_results_len_ptr: u32,
         out_err_ptr: u32,
     ) -> u32;
+
+    // ---- Wall 8: guest-supplied host-func synthesis ----------------
+    //
+    // Symmetric bridge to `wasmcm_host_call` on the *inverse* wire:
+    // instead of the guest asking the host to invoke a component-level
+    // import, the guest asks the host to *materialise* a real
+    // core-engine `FuncHandle` whose body trampolines back into the
+    // guest (via the `wasmcm_dispatch_host_func` export). The runtime
+    // reaches for this whenever it needs to satisfy a canon-lower ⇒
+    // HostCallback bridge — see `Runtime::mint_host_callback_handle`
+    // in `wasmcm-runtime` for the caller.
+    //
+    // Wire encoding of the func-type blob mirrors the one
+    // `host_func_type_of` writes:
+    //   u32 params_len | u32 results_len
+    //     | u8[params_len]  (each = HOST_VT_* tag)
+    //     | u8[results_len]
+    //
+    // `callback_id` is a guest-assigned non-zero id the host stashes
+    // verbatim and hands back on every subsequent
+    // `wasmcm_dispatch_host_func` invocation. The guest looks the id
+    // up in its host-func registry.
+    /// Ask the host to synthesise a core-engine func handle backed by
+    /// the guest closure with id `callback_id`. Returns the raw
+    /// [`FuncHandle`] as a `u64` on success; `0` and an error tag on
+    /// failure.
+    pub fn host_create_host_func(
+        callback_id: u64,
+        ty_ptr: u32,
+        ty_len: u32,
+        out_err_ptr: u32,
+    ) -> u64;
+
+    // ---- Wall 8: imports-aware instantiate ------------------------
+    //
+    // Extended `host_instantiate` that accepts a non-empty imports
+    // payload naming (module, name, binding-kind, handle) rows. Used
+    // by `HostEngineWasm::instantiate` whenever the runtime hands in
+    // an `ExternBinding::CoreFunc` (from canon-lower synthesis) or a
+    // by-handle Memory/Table/Global. The plain `host_instantiate`
+    // extern remains the empty-imports fast path.
+    //
+    // Frame layout (each row is 32 bytes, aligned to 8 for the tail
+    // `u64` handle):
+    //   u32 count
+    //   [ u32 mod_ptr, u32 mod_len,
+    //     u32 name_ptr, u32 name_len,
+    //     u32 kind, u32 pad,
+    //     u64 handle_raw ] * count
+    //
+    // Kind values:
+    //   1 = CoreFunc, 2 = Memory, 3 = Table, 4 = Global
+    /// Instantiate a compiled module with imports supplied by the
+    /// guest. See the wire layout above.
+    pub fn host_instantiate_with_imports(
+        module_handle: u64,
+        imports_frame_ptr: u32,
+        imports_frame_len: u32,
+        out_err_ptr: u32,
+    ) -> u64;
 }
+
+// -----------------------------------------------------------------------------
+// Extern-binding kinds, matching the `host_instantiate_with_imports`
+// row wire layout above.
+// -----------------------------------------------------------------------------
+
+/// Extern-binding kind: core-engine func handle.
+pub const HOST_EBK_CORE_FUNC: u32 = 1;
+/// Extern-binding kind: memory handle.
+pub const HOST_EBK_MEMORY: u32 = 2;
+/// Extern-binding kind: table handle.
+pub const HOST_EBK_TABLE: u32 = 3;
+/// Extern-binding kind: global handle.
+pub const HOST_EBK_GLOBAL: u32 = 4;
 
 // -----------------------------------------------------------------------------
 // Non-wasm32 stubs.
@@ -398,6 +472,18 @@ mod host_stubs {
             out_results_len_ptr: u32,
             out_err_ptr: u32,
         ) -> u32;
+        fn host_create_host_func(
+            callback_id: u64,
+            ty_ptr: u32,
+            ty_len: u32,
+            out_err_ptr: u32,
+        ) -> u64;
+        fn host_instantiate_with_imports(
+            module_handle: u64,
+            imports_frame_ptr: u32,
+            imports_frame_len: u32,
+            out_err_ptr: u32,
+        ) -> u64;
     }
 }
 

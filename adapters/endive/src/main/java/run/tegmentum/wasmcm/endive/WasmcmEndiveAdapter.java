@@ -172,6 +172,15 @@ public final class WasmcmEndiveAdapter implements HostEngine {
                 case FUNC:
                     ivb.addFunction(buildFuncImport(imp, supplied.binding().func(), types));
                     break;
+                case CORE_FUNC:
+                    // Wall 8 — the runtime hands in a FuncHandle that was
+                    // either aliased from a prior core-instance export or
+                    // synthesised via createHostFunc. Look it up in our
+                    // funcStore and wire an Endive ImportFunction that
+                    // trampolines through the stored ExportFunction.
+                    ivb.addFunction(
+                            buildCoreFuncImport(imp, supplied.binding().coreFunc(), types));
+                    break;
                 case MEMORY:
                 case TABLE:
                 case GLOBAL:
@@ -443,6 +452,57 @@ public final class WasmcmEndiveAdapter implements HostEngine {
     // -----------------------------------------------------------------
     // Import wiring.
     // -----------------------------------------------------------------
+
+    /**
+     * Wall 8 — register a caller-supplied {@link ExportFunction} as an
+     * adapter-owned synthetic core func. The returned {@link FuncHandle}
+     * carries the same generation-checked identity every other
+     * adapter-issued handle does; it can be handed straight back to
+     * {@link #instantiate} inside an {@link ExternBinding#coreFunc}
+     * binding, or invoked via {@link #call(FuncHandle, List)}.
+     *
+     * <p>This is the Java side of the Rust {@code
+     * HostEngineWasm::create_host_func} bridge: the loader binds
+     * {@code env.host_create_host_func} to a handler that walks the
+     * guest-supplied func-type + callback-id, constructs an
+     * {@link ExportFunction} that trampolines back through the guest's
+     * {@code wasmcm_dispatch_host_func} export, and calls this method
+     * to register the resulting func.</p>
+     */
+    public FuncHandle createHostFunc(FuncType type, ExportFunction trampoline) {
+        FuncSlot slot = new FuncSlot(
+                Objects.requireNonNull(trampoline, "trampoline"),
+                Objects.requireNonNull(type, "type"));
+        return new FuncHandle(funcStore.<FuncHandle.Kind>insert(slot));
+    }
+
+    /**
+     * Build an {@link ImportFunction} that satisfies {@code imp} by
+     * routing the call through a previously-registered core func
+     * handle. Wall 8 — used when the runtime wires a synthesised
+     * host func into another core instance as an import.
+     */
+    private ImportFunction buildCoreFuncImport(Import imp, FuncHandle target, TypeSection types) {
+        if (!(imp instanceof FunctionImport)) {
+            throw new Error.Thrown(Error.unlinkable(
+                    "expected function import for " + imp.module() + "." + imp.name()));
+        }
+        FunctionImport fi = (FunctionImport) imp;
+        FunctionType endiveType = types.getType(fi.typeIndex());
+        FuncSlot slot = requireFunc(target);
+        // Sanity check: the target's signature must match the import's
+        // declared type. Prevents a subtle mis-wiring where the runtime
+        // hands in a handle whose stored FuncType disagrees with the
+        // module's declared import — the guest would otherwise trap
+        // deep inside Endive with a much less actionable message.
+        if (!slot.type.equals(toWasmcm(endiveType))) {
+            throw new Error.Thrown(Error.unlinkable(
+                    "core func binding type mismatch for " + imp.module() + "." + imp.name()));
+        }
+        ExportFunction stored = slot.fn;
+        WasmFunctionHandle handle = (Instance instance, long... args) -> stored.apply(args);
+        return new ImportFunction(imp.module(), imp.name(), endiveType, handle);
+    }
 
     private ImportFunction buildFuncImport(Import imp, FuncBinding binding, TypeSection types) {
         if (!(imp instanceof FunctionImport)) {

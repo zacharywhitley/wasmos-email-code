@@ -17,28 +17,28 @@ import org.junit.jupiter.api.Test;
  * flow directly through {@link WasmcmRuntimeGuestLoader} to pin down
  * the JVM lane's honest wall.
  *
- * <p>Where the sibling Rust probe passes cleanly by wiring a
- * {@code WasmtimeCoreEngine} through
- * {@code Runtime::instantiate_with_imports}, the JVM sandwich routes
- * through {@code wasmcm_runtime_guest::host_engine::HostEngineWasm} —
- * the extern-C-backed {@link wasmcm_host_api::HostEngine} the runtime
- * calls from inside the guest wasm. That impl does <em>not</em>
- * override {@code create_host_func} (see
- * {@code crates/wasmcm-runtime-guest/src/host_engine.rs} — no matching
- * fn; the trait default in
- * {@code crates/wasmcm-host-api/src/engine.rs:271} returns
- * {@code Error::UnsupportedFeature("adapter does not implement
- * create_host_func")}). The Rust runtime hits this at
- * {@code crates/wasmcm-runtime/src/lib.rs:2114} inside
- * {@code Runtime::mint_host_callback_handle} while synthesising the
- * canon-lower ⇒ {@code ImportedInstance::HostCallback} core-func
- * bridge — before the extern {@code wasmcm_host_call} return path is
- * ever exercised.</p>
+ * <p>Wall 8 (this round) landed:
+ * {@code HostEngineWasm::create_host_func} now overrides the trait
+ * default and mints a real core-engine {@link FuncHandle} via a new
+ * {@code env.host_create_host_func} extern + companion
+ * {@code wasmcm_dispatch_host_func} export. The paired
+ * {@code HostEngineWasm::instantiate} extension serialises CoreFunc /
+ * Memory / Table / Global handle bindings through
+ * {@code env.host_instantiate_with_imports}.</p>
  *
- * <p>This test locks in that honest wall — if a future change to
- * {@code HostEngineWasm} implements {@code create_host_func} (plus
- * the paired {@code instantiate}-with-func-imports plumbing on both
- * the guest-Rust and Java sides), it will flip loudly.</p>
+ * <p>With Wall 8 out of the way, the JVM sandwich now advances into
+ * Wall 9 — {@code HostEngineWasm::module_imports} at
+ * {@code crates/wasmcm-runtime-guest/src/host_engine.rs:262} still
+ * returns an empty vector (the variable-length import-descriptor
+ * codec is not yet wired on either side of the extern). The runtime's
+ * {@code instantiate_with_ref_imports} at
+ * {@code crates/wasmcm-runtime/src/lib.rs:828} therefore builds an
+ * empty {@code ext_imports} for a target module that actually
+ * declares imports, and the Java adapter's own linker step surfaces
+ * that mismatch as
+ * {@code HOST_ERR_UNLINKABLE: "missing import: <mod>.<name>"}. When
+ * the module_imports introspection lands, flip the assertion to
+ * {@code assertNotEquals(0L, instance)} and add a full-export walk.</p>
  */
 final class WasiClocksProbeTest {
 
@@ -48,7 +48,7 @@ final class WasiClocksProbeTest {
             "git/wasi-p2-rs/dist/wasi_p2_clocks.component.wasm");
 
     @Test
-    void hostEngineWasmDoesNotYetImplementCreateHostFunc() throws IOException {
+    void hostEngineWasmReachesWall9ModuleImportsIntrospection() throws IOException {
         byte[] guest = WasmcmRuntimeGuestLoader.locateGuestWasmOrNull();
         assumeTrue(guest != null, "wasmcm_runtime_guest.wasm not found");
         assumeTrue(Files.isRegularFile(CLOCKS), "wasi_p2_clocks fixture missing: " + CLOCKS);
@@ -75,20 +75,34 @@ final class WasiClocksProbeTest {
         imports.put("wasip2:host/primitives@0.1.0", primsHandle);
         imports.put("wasi:io/poll@0.2.3", pollHandle);
 
+        // Wall 8 cleared: `create_host_func` succeeds and the runtime
+        // synthesises the callback-backed FuncHandle. The next wall
+        // (Wall 9) is the missing module_imports introspection —
+        // surfaces as HOST_ERR_UNLINKABLE (tag=3) with a "missing
+        // import: <interface>.<name>" message coming out of Endive's
+        // own linker.
         IllegalStateException ex = assertThrows(
                 IllegalStateException.class,
                 () -> loader.instantiateWithImports(componentHandle, imports),
-                "instantiation should still fail — HostEngineWasm cannot mint the "
-                        + "callback-backed FuncHandle a HostCallback import requires");
+                "instantiation should fail at Wall 9 (module_imports introspection "
+                        + "not yet wired)");
         String msg = ex.getMessage();
-        // tag=7 == HOST_ERR_UNSUPPORTED. The message text mirrors the
-        // default HostEngine::create_host_func impl at
-        // crates/wasmcm-host-api/src/engine.rs:271-278.
         assertTrue(
-                msg != null && msg.contains("tag=7"),
-                "expected tag=7 (HOST_ERR_UNSUPPORTED) but was: " + msg);
+                msg != null && msg.contains("tag=3"),
+                "expected tag=3 (HOST_ERR_UNLINKABLE) but was: " + msg);
         assertTrue(
-                msg.contains("adapter does not implement create_host_func"),
-                "expected create_host_func gap message but was: " + msg);
+                msg.contains("missing import:"),
+                "expected 'missing import' wall from the linker but was: " + msg);
+        // The specific interface name in the message is a strong signal
+        // Wall 8 actually worked: the runtime got as far as materialising
+        // the CoreFunc binding it wanted to hand in, then discovered the
+        // module wants an import the empty `module_imports` stub can't
+        // enumerate.
+        assertTrue(
+                msg.contains("wasip2:host/primitives")
+                        || msg.contains("wasi:io/poll"),
+                "expected the missing-import message to name a wasi_p2 interface "
+                        + "(confirming we walked past the create_host_func wall); was: "
+                        + msg);
     }
 }

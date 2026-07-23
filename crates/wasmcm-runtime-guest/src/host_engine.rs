@@ -40,18 +40,24 @@
     clippy::cast_sign_loss,
     clippy::cast_lossless,
     clippy::match_same_arms,
+    // The instantiate / call frames encode variable-length rows;
+    // pulling helper structs out into module scope hurts locality more
+    // than it helps.
+    clippy::items_after_statements,
 )]
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use wasmcm_host_api::engine::HostFuncCallback;
 use wasmcm_host_api::{
-    EngineCapabilities, Error, ExternalType, FuncHandle, FuncType, GlobalHandle, GlobalType,
-    HostEngine, ImportKey, InstanceHandle, MemoryHandle, MemoryType, ModuleHandle, TableHandle,
-    TableType, TrapCode, ValType, Value,
+    EngineCapabilities, Error, ExternBinding, ExternImport, ExternalType, FuncHandle, FuncType,
+    GlobalHandle, GlobalType, HostEngine, ImportKey, InstanceHandle, MemoryHandle, MemoryType,
+    ModuleHandle, TableHandle, TableType, TrapCode, ValType, Value,
 };
 
 use crate::allocator::{dispatch_alloc, dispatch_free};
+use crate::host_func_registry;
 use crate::host_imports as h;
 
 /// Size in bytes of the error-out slot allocated for every fallible
@@ -178,9 +184,6 @@ fn decode_trap(subtag: u32, msg: String) -> TrapCode {
 
 // ---------- value / valtype wire encoding ----------
 
-#[allow(dead_code)] // Retained for symmetry with `decode_valtype`;
-// used by the func-type introspection follow-on that will encode a
-// FuncType back to the host.
 fn encode_valtype(t: ValType) -> u32 {
     match t {
         ValType::I32 => h::HOST_VT_I32,
@@ -257,34 +260,25 @@ impl HostEngine for HostEngineWasm {
         Ok(ModuleHandle::from_raw(raw))
     }
 
-    fn module_imports(&self, m: ModuleHandle) -> Vec<(ImportKey, ExternalType)> {
-        // Introspection is optional for M8 correctness — the runtime
-        // uses the parsed IR to know import shapes. We return an empty
-        // list rather than blowing up if the host has not implemented
-        // the introspection primitives; a stricter host may fill this in
-        // later.
-        // SAFETY: extern call.
-        let count = unsafe { h::host_module_imports_count(m.to_raw()) };
-        let mut out = Vec::with_capacity(count as usize);
-        // The variable-length import descriptor is heavier than the
-        // runtime needs at this milestone; leave the shape opaque and
-        // return an empty vector when the host reports zero.
-        if count == 0 {
-            return out;
-        }
-        // A real host walk would allocate a scratch buffer and call
-        // `host_module_import_at` in a loop. Kept as a follow-on since
-        // the runtime does not consult this data.
-        // SAFETY: nothing decoded here.
-        out.clear();
-        out
+    fn module_imports(&self, _m: ModuleHandle) -> Vec<(ImportKey, ExternalType)> {
+        // Wall 9 gap — the full variable-length import descriptor
+        // decoder + the paired host encoder is a follow-on. Until
+        // it lands, this method returns an empty vector so the guest
+        // never issues the `host_module_imports_count` extern the
+        // Java loader has not yet bound. Downstream: the runtime's
+        // `instantiate_with_ref_imports` will therefore see zero
+        // imports on any compiled module, so a core-instance
+        // `Instantiate { args: non-empty }` whose target module
+        // actually has imports surfaces later at `engine.instantiate`
+        // as `HOST_ERR_UNLINKABLE: missing import ...`. See
+        // `docs/milestones/*` notes on Wall 9 for the follow-on.
+        Vec::new()
     }
 
-    fn module_exports(&self, m: ModuleHandle) -> Vec<(String, ExternalType)> {
-        // See `module_imports`. Empty vector is safe — the runtime uses
-        // the IR to know exports.
-        // SAFETY: extern call.
-        let _ = unsafe { h::host_module_exports_count(m.to_raw()) };
+    fn module_exports(&self, _m: ModuleHandle) -> Vec<(String, ExternalType)> {
+        // Same Wall 9 rationale as `module_imports`. The runtime
+        // consults its parsed IR for export names, not this method,
+        // so an empty return does not break the M4-M11 fixtures.
         Vec::new()
     }
 
@@ -307,25 +301,137 @@ impl HostEngine for HostEngineWasm {
         release(g.to_raw(), |h_, e| unsafe { h::host_release_global(h_, e) })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn instantiate(
         &self,
         m: ModuleHandle,
-        imports: &[wasmcm_host_api::ExternImport],
+        imports: &[ExternImport],
     ) -> Result<InstanceHandle, Error> {
-        // We currently support only the empty-imports case; matches the
-        // M4-scope runtime's use of core-instance instantiation. When
-        // component-level imports land in a later milestone, encode the
-        // import list into a scratch frame here.
-        if !imports.is_empty() {
-            return Err(Error::Unlinkable(
-                "wasmcm-runtime-guest cannot forward non-empty imports lists yet (M11 scope)".into(),
-            ));
+        // Fast path: empty imports — matches every core-instance
+        // instantiation up through the M4 scope. Skips the frame
+        // allocation entirely and calls the original `host_instantiate`
+        // extern the host has always exposed.
+        if imports.is_empty() {
+            let err = ErrSlot::new();
+            let raw = unsafe { h::host_instantiate(m.to_raw(), 0, 0, err.ptr()) };
+            if err.read_tag() != h::HOST_OK {
+                return Err(decode_err(&err));
+            }
+            return Ok(InstanceHandle::from_raw(raw));
+        }
+        // Wall 8: encode the imports frame per the wire layout
+        // documented on `host_instantiate_with_imports`.
+        // Row size: 32 bytes, aligned to 8 for the tail u64 handle.
+        const ROW_LEN: usize = 32;
+        let count = imports.len();
+        let frame_len = 4 + ROW_LEN * count;
+        // SAFETY: dispatch scratch; freed below.
+        let frame_ptr = unsafe { dispatch_alloc(frame_len, 8) };
+        if frame_ptr.is_null() {
+            return Err(Error::Io("dispatch scratch exhausted".into()));
+        }
+        // Track allocated name buffers so we can LIFO-free them below.
+        // (module, name) pairs share a single frame — we allocate each
+        // string once and reference it from the row.
+        struct NameSlot {
+            ptr: *mut u8,
+            len: usize,
+        }
+        let mut name_slots: alloc::vec::Vec<NameSlot> =
+            alloc::vec::Vec::with_capacity(count * 2);
+        // Encode count first.
+        #[allow(clippy::cast_possible_truncation)]
+        unsafe {
+            core::ptr::write_unaligned(frame_ptr.cast::<u32>(), count as u32);
+        }
+        // Helper to duplicate a `&str` into dispatch scratch.
+        let copy_str = |s: &str, out: &mut alloc::vec::Vec<NameSlot>| -> Option<(u32, u32)> {
+            let bytes = s.as_bytes();
+            if bytes.is_empty() {
+                return Some((0, 0));
+            }
+            // SAFETY: dispatch scratch; freed by LIFO drop below.
+            let p = unsafe { dispatch_alloc(bytes.len(), 1) };
+            if p.is_null() {
+                return None;
+            }
+            // SAFETY: buffer just allocated at exactly this length.
+            unsafe {
+                core::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+            }
+            out.push(NameSlot {
+                ptr: p,
+                len: bytes.len(),
+            });
+            #[allow(clippy::cast_possible_truncation)]
+            Some((p as u32, bytes.len() as u32))
+        };
+        // Free helper — LIFO frees the name buffers, then the frame.
+        let cleanup = |names: &alloc::vec::Vec<NameSlot>, frame: *mut u8| {
+            for n in names.iter().rev() {
+                // SAFETY: paired with `dispatch_alloc` above.
+                unsafe { dispatch_free(n.ptr, n.len) };
+            }
+            // SAFETY: paired with the frame allocation.
+            unsafe { dispatch_free(frame, frame_len) };
+        };
+        for (i, import) in imports.iter().enumerate() {
+            let (kind, handle_raw) = match &import.binding {
+                ExternBinding::CoreFunc(f) => (h::HOST_EBK_CORE_FUNC, f.to_raw()),
+                ExternBinding::Memory(m) => (h::HOST_EBK_MEMORY, m.to_raw()),
+                ExternBinding::Table(t) => (h::HOST_EBK_TABLE, t.to_raw()),
+                ExternBinding::Global(g) => (h::HOST_EBK_GLOBAL, g.to_raw()),
+                ExternBinding::Func(_) => {
+                    cleanup(&name_slots, frame_ptr);
+                    return Err(Error::UnsupportedFeature(
+                        "wasmcm-runtime-guest cannot forward FuncBinding \
+                         (dispatcher-pattern) imports through host_instantiate_with_imports \
+                         at this milestone — the runtime only produces handle-based bindings \
+                         today"
+                            .into(),
+                    ));
+                }
+            };
+            let (Some((mod_ptr, mod_len)), Some((name_ptr, name_len))) = (
+                copy_str(&import.key.module, &mut name_slots),
+                copy_str(&import.key.name, &mut name_slots),
+            ) else {
+                cleanup(&name_slots, frame_ptr);
+                return Err(Error::Io(
+                    "dispatch scratch exhausted encoding imports name buffer".into(),
+                ));
+            };
+            let row = unsafe { frame_ptr.add(4 + i * ROW_LEN) };
+            // SAFETY: bounded write inside the frame.
+            unsafe {
+                core::ptr::write_unaligned(row.cast::<u32>(), mod_ptr);
+                core::ptr::write_unaligned(row.add(4).cast::<u32>(), mod_len);
+                core::ptr::write_unaligned(row.add(8).cast::<u32>(), name_ptr);
+                core::ptr::write_unaligned(row.add(12).cast::<u32>(), name_len);
+                core::ptr::write_unaligned(row.add(16).cast::<u32>(), kind);
+                core::ptr::write_unaligned(row.add(20).cast::<u32>(), 0);
+                core::ptr::write_unaligned(row.add(24).cast::<u64>(), handle_raw);
+            }
         }
         let err = ErrSlot::new();
-        let raw = unsafe { h::host_instantiate(m.to_raw(), 0, 0, err.ptr()) };
-        if err.read_tag() != h::HOST_OK {
-            return Err(decode_err(&err));
+        #[allow(clippy::cast_possible_truncation)]
+        let raw = unsafe {
+            h::host_instantiate_with_imports(
+                m.to_raw(),
+                frame_ptr as u32,
+                frame_len as u32,
+                err.ptr(),
+            )
+        };
+        let tag = err.read_tag();
+        if tag != h::HOST_OK {
+            let e = decode_err(&err);
+            drop(err);
+            cleanup(&name_slots, frame_ptr);
+            return Err(e);
         }
+        drop(err);
+        cleanup(&name_slots, frame_ptr);
         Ok(InstanceHandle::from_raw(raw))
     }
 
@@ -416,6 +522,67 @@ impl HostEngine for HostEngineWasm {
         // SAFETY: paired with the dispatch_alloc above.
         unsafe { dispatch_free(ptr, size as usize) };
         FuncType { params, results }
+    }
+
+    fn create_host_func(
+        &self,
+        ty: FuncType,
+        callback: HostFuncCallback,
+    ) -> Result<FuncHandle, Error> {
+        // Wall 8 — synthesise a core-engine func handle backed by
+        // `callback`. Stash the closure locally under a fresh id, then
+        // ask the host to mint a real handle whose body will trampoline
+        // back through `wasmcm_dispatch_host_func` on invocation.
+        //
+        // SAFETY: single-threaded target; the registry uses its own
+        // singleton and is not aliased by the outer `with_state`
+        // borrow (see `host_func_registry`).
+        let callback_id = unsafe { host_func_registry::register(callback) };
+        // Serialise the func-type per the layout `host_func_type_of`
+        // writes: `u32 params_len | u32 results_len | u8[params_len] |
+        // u8[results_len]`. Fits in a single scratch allocation.
+        let params_len = ty.params.len();
+        let results_len = ty.results.len();
+        let ty_len = 8 + params_len + results_len;
+        // SAFETY: dispatch scratch; freed below.
+        let ty_ptr = unsafe { dispatch_alloc(ty_len, 4) };
+        if ty_ptr.is_null() {
+            return Err(Error::Io(
+                "dispatch scratch exhausted encoding host-func signature".into(),
+            ));
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        unsafe {
+            core::ptr::write_unaligned(ty_ptr.cast::<u32>(), params_len as u32);
+            core::ptr::write_unaligned(ty_ptr.add(4).cast::<u32>(), results_len as u32);
+        }
+        for (i, p) in ty.params.iter().enumerate() {
+            #[allow(clippy::cast_possible_truncation)]
+            unsafe {
+                *ty_ptr.add(8 + i) = encode_valtype(*p) as u8;
+            }
+        }
+        for (i, r) in ty.results.iter().enumerate() {
+            #[allow(clippy::cast_possible_truncation)]
+            unsafe {
+                *ty_ptr.add(8 + params_len + i) = encode_valtype(*r) as u8;
+            }
+        }
+        let err = ErrSlot::new();
+        #[allow(clippy::cast_possible_truncation)]
+        let raw = unsafe {
+            h::host_create_host_func(callback_id, ty_ptr as u32, ty_len as u32, err.ptr())
+        };
+        let tag = err.read_tag();
+        if tag != h::HOST_OK {
+            let e = decode_err(&err);
+            drop(err);
+            unsafe { dispatch_free(ty_ptr, ty_len) };
+            return Err(e);
+        }
+        drop(err);
+        unsafe { dispatch_free(ty_ptr, ty_len) };
+        Ok(FuncHandle::from_raw(raw))
     }
 
     fn call(&self, f: FuncHandle, args: &[Value]) -> Result<Vec<Value>, Error> {
