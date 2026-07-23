@@ -1,0 +1,16 @@
+package guest:demo-nested-cm;
+
+/// Exercises adapter-wasm-cm's full path: creates a Runtime,
+/// loads an inner component from embedded bytes, instantiates
+/// it, invokes an export with args, decodes the scalar result.
+///
+/// Success condition: run() returns the inner component's
+/// documented answer (add(5,7) = 12). Any error along the way
+/// returns a negative sentinel < 0 to identify the failing step.
+world demo-nested-cm {
+    import wasmos:runtime/types@0.2.0;
+    import wasmos:runtime/component-model@0.2.0;
+    import wasmos:runtime/core@0.2.0;
+
+    export run: func() -> s32;
+}
