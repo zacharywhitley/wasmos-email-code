@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use wasmcm_host_api::engine::HostFuncCallback;
 use wasmcm_host_api::handle::{FuncHandle, GlobalHandle, MemoryHandle, TableHandle};
 use wasmcm_host_api::value::{FuncType, ImportKey};
 
@@ -40,6 +41,21 @@ pub enum FuncEntry {
         /// The callback id supplied at bind time.
         callback_id: u64,
     },
+    /// A callback-backed func synthesized via
+    /// [`wasmcm_host_api::engine::HostEngine::create_host_func`].
+    ///
+    /// Every call goes straight to the stored closure — no dispatcher
+    /// id, no instance context. Introduced for the runtime's
+    /// canon-lower ⇒ `HostCallback` bridge: the wire only needs a
+    /// `FuncHandle` that, when invoked, hands args to a runtime-side
+    /// closure that owns the lift/lower + Java-side dispatch.
+    HostCallback {
+        /// The advertised signature — mock's `typecheck_call` enforces
+        /// the arg types before firing.
+        ty: FuncType,
+        /// The runtime-supplied closure.
+        callback: HostFuncCallback,
+    },
 }
 
 impl FuncEntry {
@@ -47,7 +63,9 @@ impl FuncEntry {
     #[must_use]
     pub fn ty(&self) -> &FuncType {
         match self {
-            Self::Host { ty, .. } | Self::Dispatched { ty, .. } => ty,
+            Self::Host { ty, .. }
+            | Self::Dispatched { ty, .. }
+            | Self::HostCallback { ty, .. } => ty,
         }
     }
 }
@@ -64,6 +82,11 @@ impl std::fmt::Debug for FuncEntry {
                 .debug_struct("Dispatched")
                 .field("ty", ty)
                 .field("callback_id", callback_id)
+                .finish(),
+            Self::HostCallback { ty, .. } => f
+                .debug_struct("HostCallback")
+                .field("ty", ty)
+                .field("callback", &"<Arc<Fn>>")
                 .finish(),
         }
     }

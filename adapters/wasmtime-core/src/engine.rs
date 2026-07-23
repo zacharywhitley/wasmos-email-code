@@ -43,6 +43,7 @@
 
 use core::cell::RefCell;
 
+use wasmcm_host_api::engine::HostFuncCallback;
 use wasmcm_host_api::{
     EngineCapabilities, Error, ExternBinding, ExternImport, ExternalType, FuncBinding, FuncHandle,
     FuncType, GlobalHandle, GlobalType, HostEngine, ImportKey, InstanceHandle, MemoryHandle,
@@ -580,6 +581,101 @@ impl HostEngine for WasmtimeCoreEngine {
             .set(&mut *store, wv)
             .map_err(|e| Error::Invalid(e.to_string()))
     }
+
+    fn create_host_func(
+        &self,
+        ty: FuncType,
+        callback: HostFuncCallback,
+    ) -> Result<FuncHandle, Error> {
+        // Materialize a wasmtime::Func::new whose body is a trampoline
+        // that lifts args to wasmcm `Value`, fires the callback, and
+        // lowers results back. Every argument/result crosses through
+        // the same `value_from_wasmtime` / `value_to_wasmtime` helpers
+        // the reference `call` path uses; no fastpath is worth having
+        // here — this func fires exactly once per import call and any
+        // cost is dwarfed by the callback body itself.
+        let mut store = self.store.borrow_mut();
+        let wt_ty = func_type_to_wasmtime(store.engine(), &ty);
+        let ty_owned = ty.clone();
+        // wasmtime's Func::new closure needs 'static + Fn + Send + Sync.
+        // The HostFuncCallback Arc is 'static + Send + Sync already; we
+        // move a fresh Arc clone in. `Arc::clone` is a refcount bump —
+        // no shared state contention on the hot path.
+        let cb_captured = callback;
+        let func = wasmtime::Func::new(
+            &mut *store,
+            wt_ty,
+            move |caller, args, results| {
+                host_callback_trampoline(caller, &ty_owned, &cb_captured, args, results)
+            },
+        );
+        drop(store);
+        Ok(self.tables.borrow_mut().funcs.insert(func))
+    }
+}
+
+/// Trampoline body for a [`WasmtimeCoreEngine::create_host_func`]
+/// synthesized func. Lifts wasmtime `Val` args into wasmcm `Value`s,
+/// fires the closure, and lowers results back. Any error from the
+/// closure or conversions surfaces as a wasmtime trap whose message
+/// preserves the wasmcm error's `Display`.
+fn host_callback_trampoline(
+    mut caller: wasmtime::Caller<'_, StoreData>,
+    ty: &FuncType,
+    callback: &HostFuncCallback,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<(), wasmtime::Error> {
+    // Lift args. We don't have direct access to the engine's tables
+    // cell here (Caller doesn't expose it), but for the numeric arms
+    // (I32/I64/F32/F64/V128) the conversion is table-free. FuncRef /
+    // ExternRef in a host-callback synthesized func would require
+    // engine-wide tables access — surface a clean trap rather than
+    // silently mishandle.
+    let mut wasmcm_args: Vec<Value> = Vec::with_capacity(args.len());
+    for a in args {
+        wasmcm_args.push(match *a {
+            Val::I32(x) => Value::I32(x),
+            Val::I64(x) => Value::I64(x),
+            Val::F32(bits) => Value::F32(f32::from_bits(bits)),
+            Val::F64(bits) => Value::F64(f64::from_bits(bits)),
+            Val::V128(x) => Value::V128(x.as_u128()),
+            _ => {
+                return Err(wasmtime::Error::msg(
+                    "wasmcm host-callback: reference-typed args are not supported \
+                     inside a synthesized func trampoline",
+                ));
+            }
+        });
+    }
+    let outcome = callback(&wasmcm_args).map_err(|e| wasmtime::Error::msg(e.to_string()))?;
+    if outcome.len() != ty.results.len() {
+        return Err(wasmtime::Error::msg(format!(
+            "wasmcm host-callback: expected {} results, got {}",
+            ty.results.len(),
+            outcome.len(),
+        )));
+    }
+    for (i, (dst, v)) in results.iter_mut().zip(outcome).enumerate() {
+        *dst = match v {
+            Value::I32(x) => Val::I32(x),
+            Value::I64(x) => Val::I64(x),
+            Value::F32(x) => Val::F32(x.to_bits()),
+            Value::F64(x) => Val::F64(x.to_bits()),
+            Value::V128(x) => Val::V128(V128::from(x)),
+            _ => {
+                return Err(wasmtime::Error::msg(format!(
+                    "wasmcm host-callback: reference-typed result at index {i} \
+                     is not supported inside a synthesized func trampoline"
+                )));
+            }
+        };
+    }
+    // `caller` unused today — future revisions that need to read guest
+    // memory (e.g. for aggregate lifts inside the callback) will reach
+    // through it. Suppress the unused warning explicitly.
+    let _ = &mut caller;
+    Ok(())
 }
 
 // -----------------------------------------------------------------------------

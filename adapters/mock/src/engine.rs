@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use wasmcm_host_api::capabilities::EngineCapabilities;
-use wasmcm_host_api::engine::HostEngine;
+use wasmcm_host_api::engine::{HostEngine, HostFuncCallback};
 use wasmcm_host_api::error::{Error, TrapCode};
 use wasmcm_host_api::extern_import::{ExternBinding, ExternImport};
 use wasmcm_host_api::handle::{
@@ -475,11 +475,7 @@ impl HostEngine for MockEngine {
                         })?
                         .entry
                         .clone();
-                    let actual_ty = match &entry {
-                        FuncEntry::Host { ty, .. } | FuncEntry::Dispatched { ty, .. } => {
-                            ty.clone()
-                        }
-                    };
+                    let actual_ty = entry.ty().clone();
                     if actual_ty != *expected_ty {
                         return Err(Error::Unlinkable(format!(
                             "mock: import ({} :: {}) core-func-type mismatch",
@@ -679,6 +675,50 @@ impl HostEngine for MockEngine {
             FuncEntry::Dispatched { callback_id, .. } => {
                 self.dispatch_callback(callback_id, args)?
             }
+            FuncEntry::HostCallback { ty, callback } => {
+                // The callback owns its own dispatch — fire it directly.
+                // Panic-safety: like the `Host` arm, a panic inside the
+                // closure must classify as a trap so `HostEngine::call`
+                // stays total-with-`Result`.
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    callback(args)
+                }));
+                let out = match outcome {
+                    Ok(res) => res?,
+                    Err(payload) => {
+                        let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                            (*s).to_string()
+                        } else if let Some(s) = payload.downcast_ref::<String>() {
+                            s.clone()
+                        } else {
+                            "unknown panic".to_string()
+                        };
+                        return Err(Error::Trap(TrapCode::Other(format!(
+                            "mock host-callback panicked: {msg}",
+                        ))));
+                    }
+                };
+                // Result-type check — the callback's Vec<Value> must
+                // match the declared signature. Mirrors the `Host` arm.
+                if out.len() != ty.results.len() {
+                    return Err(Error::Invalid(format!(
+                        "mock call: host-callback returned {} results, signature \
+                         declares {}",
+                        out.len(),
+                        ty.results.len(),
+                    )));
+                }
+                for (i, (t, v)) in ty.results.iter().zip(out.iter()).enumerate() {
+                    if v.ty() != *t {
+                        return Err(Error::Invalid(format!(
+                            "mock call: host-callback result {i} has type {:?}, \
+                             expected {t:?}",
+                            v.ty(),
+                        )));
+                    }
+                }
+                out
+            }
         };
         Ok(results)
     }
@@ -877,6 +917,27 @@ impl HostEngine for MockEngine {
     fn release_global(&self, g: GlobalHandle) -> Result<(), Error> {
         let mut state = self.state.lock().unwrap();
         state.globals.remove(g).map(|_| ())
+    }
+
+    fn create_host_func(
+        &self,
+        ty: FuncType,
+        callback: HostFuncCallback,
+    ) -> Result<FuncHandle, Error> {
+        // Host-callback funcs are *free-standing* — they don't belong
+        // to any live instance. The mock's per-instance identity on
+        // `InstanceFunc` is diagnostic-only; the call path (see the
+        // `FuncEntry::HostCallback` arm inside `call`) never
+        // dereferences `f.instance`. We stash the null-sentinel handle
+        // here so any future reader can see the intent — nothing to
+        // chase back to.
+        let placeholder_instance: InstanceHandle = wasmcm_host_api::handle::Handle::new(0, 0);
+        let mut state = self.state.lock().unwrap();
+        let handle = state.funcs.insert(InstanceFunc {
+            instance: placeholder_instance,
+            entry: FuncEntry::HostCallback { ty, callback },
+        });
+        Ok(handle)
     }
 }
 

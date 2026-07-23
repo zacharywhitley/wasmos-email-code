@@ -1350,6 +1350,7 @@ dependencies = [
  "criterion",
  "thiserror",
  "wasmcm-adapter-gen",
+ "wasmcm-adapter-mock",
  "wasmcm-adapter-wasmtime-core",
  "wasmcm-canonical",
  "wasmcm-host-api",

@@ -23,6 +23,10 @@ wasmcm-adapter-gen = { path = "../wasmcm-adapter-gen", version = "0.0.1" }
 # proper never sees an adapter-specific type past construction.
 wasmcm-parser = { workspace = true }
 wasmcm-adapter-wasmtime-core = { path = "../../adapters/wasmtime-core", version = "0.0.1" }
+# M4-carryover gap tests exercise the mock adapter's create_host_func
+# implementation and instantiate-with-args wiring through hand-built
+# ModuleDescriptors — cheaper than shipping wasm-tools-encoded fixtures.
+wasmcm-adapter-mock = { path = "../../adapters/mock", version = "0.0.1" }
 # M6 tests pattern-match on `ResourceError::StaleHandle` — pull the
 # crate in as a dev-dep so the test file can name the arm without
 # leaking it through the runtime crate's non-dev API.

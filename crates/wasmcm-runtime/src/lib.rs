@@ -52,14 +52,15 @@ use wasmcm_canonical::{
     flat_or_memory_params, flat_or_memory_results, ComponentValue, CoreValue, MAX_FLAT_RESULTS,
     ParamMode, ResourceHandle, StringEncoding,
 };
+use wasmcm_host_api::engine::HostFuncCallback;
 use wasmcm_host_api::{
-    ExternBinding, ExternImport, FuncHandle, HostEngine, ImportKey, InstanceHandle, MemoryHandle,
-    ModuleHandle, Value,
+    ExternBinding, ExternImport, FuncHandle, GlobalHandle, HostEngine, ImportKey, InstanceHandle,
+    MemoryHandle, ModuleHandle, TableHandle, Value,
 };
 use wasmcm_ir::{
     Alias, Canon, CanonOpts, Component, ComponentInstance, CoreInstance, CoreFuncIdx,
-    CoreMemIdx, DefValType, ExternType, FuncType, Origin, PrimValType, ResourceId, ResourceType,
-    SortIdx, SortTag, TypeDef, TypeIdx, ValType,
+    CoreMemIdx, DefValType, ExternType, FuncType, InstanceTypeDecl, Origin, PrimValType,
+    ResourceId, ResourceType, SortIdx, SortTag, TypeDef, TypeIdx, ValType,
 };
 use wasmcm_resources::{InstanceOwner, ResourceError, ResourceTable};
 
@@ -271,6 +272,147 @@ impl TypeResolver for ComponentTypeResolver<'_> {
             TypeDef::Defined(dvt) => Some(dvt),
             _ => None,
         }
+    }
+}
+
+/// Runtime-side representation of a `component.core_instances[i]`
+/// slot. Two flavours:
+///
+/// - [`Self::Engine`] — the classic form: the runtime called
+///   [`HostEngine::instantiate`] on an underlying core module and holds
+///   the engine's [`InstanceHandle`]. Export lookups (`resolve_core_func`,
+///   `resolve_core_mem`, ...) round-trip through the engine's
+///   `instance_export_*` methods.
+/// - [`Self::Inline`] — the "bag-of-exports" (`CoreInstance::InlineExports`)
+///   form: no engine-side instance exists; the runtime pre-resolved
+///   each inline export at instantiate time into a concrete handle and
+///   stashed the (name → handle) map on [`InlineCoreInstance`]. Export
+///   lookups hit the map directly.
+enum RuntimeCoreInstance {
+    Engine(InstanceHandle),
+    Inline(InlineCoreInstance),
+}
+
+/// Bag-of-exports side of [`RuntimeCoreInstance`]. Each per-sort map
+/// keys `String` (the export name) to a concrete engine-issued handle,
+/// resolved once at instantiate time.
+#[derive(Default)]
+struct InlineCoreInstance {
+    funcs: BTreeMap<String, FuncHandle>,
+    mems: BTreeMap<String, MemoryHandle>,
+    tables: BTreeMap<String, TableHandle>,
+    globals: BTreeMap<String, GlobalHandle>,
+}
+
+impl core::fmt::Debug for RuntimeCoreInstance {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Engine(h) => f.debug_tuple("Engine").field(h).finish(),
+            Self::Inline(_) => f.write_str("Inline(<bag-of-exports>)"),
+        }
+    }
+}
+
+/// Build an [`ExternBinding`] for one core-module import satisfied by
+/// looking up `name` on the arg-supplied source core-instance. Used by
+/// the `CoreInstance::Instantiate` arm to satisfy the target module's
+/// imports (both engine- and inline-instance sources are supported).
+///
+/// The `expected_ty` is the extern-type the target module declared;
+/// we only refuse when the source doesn't have the named item — the
+/// engine's own `instantiate` re-typechecks the produced binding, so
+/// the second cross-check would be redundant here.
+fn extern_binding_from_source(
+    src: &RuntimeCoreInstance,
+    name: &str,
+    expected_ty: &wasmcm_host_api::ExternalType,
+    key: &ImportKey,
+) -> Result<ExternBinding, RuntimeError> {
+    match expected_ty {
+        wasmcm_host_api::ExternalType::Func(_) => match src {
+            RuntimeCoreInstance::Inline(inline) => inline
+                .funcs
+                .get(name)
+                .copied()
+                .map(ExternBinding::CoreFunc)
+                .ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "instantiate arg for ({m} :: {n}) has no matching func export \
+                         '{name}' on the source inline core-instance",
+                        m = key.module,
+                        n = key.name,
+                    ))
+                }),
+            RuntimeCoreInstance::Engine(_) => Err(RuntimeError::Unsupported(alloc::format!(
+                "instantiate arg for ({m} :: {n}) targets an engine-backed core \
+                 instance — resolving the export on the fly needs a &mut engine which \
+                 the arg-binding helper does not carry; wrap the source through an \
+                 explicit alias if you hit this",
+                m = key.module,
+                n = key.name,
+            ))),
+        },
+        wasmcm_host_api::ExternalType::Memory(_) => match src {
+            RuntimeCoreInstance::Inline(inline) => inline
+                .mems
+                .get(name)
+                .copied()
+                .map(ExternBinding::Memory)
+                .ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "instantiate arg for ({m} :: {n}) has no matching memory export \
+                         '{name}' on the source inline core-instance",
+                        m = key.module,
+                        n = key.name,
+                    ))
+                }),
+            RuntimeCoreInstance::Engine(_) => Err(RuntimeError::Unsupported(alloc::format!(
+                "instantiate arg for ({m} :: {n}) targets an engine-backed core \
+                 instance for a memory import — same limitation as the Func arm",
+                m = key.module,
+                n = key.name,
+            ))),
+        },
+        wasmcm_host_api::ExternalType::Table(_) => match src {
+            RuntimeCoreInstance::Inline(inline) => inline
+                .tables
+                .get(name)
+                .copied()
+                .map(ExternBinding::Table)
+                .ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "instantiate arg for ({m} :: {n}) has no table export '{name}'",
+                        m = key.module,
+                        n = key.name,
+                    ))
+                }),
+            RuntimeCoreInstance::Engine(_) => Err(RuntimeError::Unsupported(alloc::format!(
+                "instantiate arg for ({m} :: {n}) targets an engine-backed core \
+                 instance for a table import",
+                m = key.module,
+                n = key.name,
+            ))),
+        },
+        wasmcm_host_api::ExternalType::Global(_) => match src {
+            RuntimeCoreInstance::Inline(inline) => inline
+                .globals
+                .get(name)
+                .copied()
+                .map(ExternBinding::Global)
+                .ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "instantiate arg for ({m} :: {n}) has no global export '{name}'",
+                        m = key.module,
+                        n = key.name,
+                    ))
+                }),
+            RuntimeCoreInstance::Engine(_) => Err(RuntimeError::Unsupported(alloc::format!(
+                "instantiate arg for ({m} :: {n}) targets an engine-backed core \
+                 instance for a global import",
+                m = key.module,
+                n = key.name,
+            ))),
+        },
     }
 }
 
@@ -624,30 +766,145 @@ impl<E: HostEngine> Runtime<E> {
             modules.push(handle);
         }
 
-        let mut core_instances: Vec<InstanceHandle> =
+        let mut core_instances: Vec<RuntimeCoreInstance> =
             Vec::with_capacity(component.core_instances.len());
-        for ci in &component.core_instances {
+        // Track pending canon-lowered core funcs so an
+        // `Origin::Canon(_)` core-func alias can synthesize a
+        // callback-backed [`FuncHandle`] on demand. Populated lazily
+        // — the map only grows when a canon-lower target is actually
+        // referenced by a core-instance's inline export or an
+        // instantiate-arg. See `resolve_core_func` for how the map is
+        // consulted.
+        let mut synthesized_canon_lower_cache: BTreeMap<u32, FuncHandle> = BTreeMap::new();
+        for (ci_idx, ci) in component.core_instances.iter().enumerate() {
             match ci {
                 CoreInstance::Instantiate { module, args } => {
-                    if !args.is_empty() {
-                        return Err(RuntimeError::Unsupported(
-                            "core-instance with instantiate arguments at M4".into(),
-                        ));
-                    }
                     let module_handle = *modules.get(module.0 as usize).ok_or_else(|| {
                         RuntimeError::Unsupported(
                             "core-instance references a module index outside the module space"
                                 .into(),
                         )
                     })?;
-                    let no_imports: [ExternImport; 0] = [];
-                    let inst = self.engine.instantiate(module_handle, &no_imports)?;
-                    core_instances.push(inst);
+                    let inst = if args.is_empty() {
+                        let no_imports: [ExternImport; 0] = [];
+                        self.engine.instantiate(module_handle, &no_imports)?
+                    } else {
+                        // Group args by their `name` — each arg
+                        // supplies items under a module namespace, and
+                        // the target module's import list uses that
+                        // (module_ns, name) pair to name the item.
+                        let mut ns_to_source: BTreeMap<&str, &RuntimeCoreInstance> =
+                            BTreeMap::new();
+                        for arg in args {
+                            let ns = component.strings.get(arg.name).ok_or_else(|| {
+                                RuntimeError::Unsupported(alloc::format!(
+                                    "core-instance #{ci_idx} arg names an interned string \
+                                     missing from the string table",
+                                ))
+                            })?;
+                            let src = core_instances
+                                .get(arg.instance.0 as usize)
+                                .ok_or_else(|| {
+                                    RuntimeError::Unsupported(alloc::format!(
+                                        "core-instance #{ci_idx} arg refers to core-instance \
+                                         #{src} which was not yet materialised (wire-order \
+                                         violation)",
+                                        src = arg.instance.0,
+                                    ))
+                                })?;
+                            if ns_to_source.insert(ns, src).is_some() {
+                                return Err(RuntimeError::Unsupported(alloc::format!(
+                                    "core-instance #{ci_idx} declares two args under the same \
+                                     module namespace '{ns}'"
+                                )));
+                            }
+                        }
+                        // Walk the target module's declared imports
+                        // and satisfy each one from the appropriate
+                        // arg's source instance. Each import is bound
+                        // by-handle via `ExternBinding::{CoreFunc,
+                        // Memory, Table, Global}` — no host callbacks
+                        // involved; the engine wires them directly.
+                        let module_imports = self.engine.module_imports(module_handle);
+                        let mut ext_imports: Vec<ExternImport> =
+                            Vec::with_capacity(module_imports.len());
+                        for (key, ext_ty) in &module_imports {
+                            let src = ns_to_source.get(key.module.as_str()).ok_or_else(|| {
+                                RuntimeError::Unsupported(alloc::format!(
+                                    "core-instance #{ci_idx} instantiate: import ({module} :: \
+                                     {name}) has no matching (with \"{module}\" ...) arg",
+                                    module = key.module,
+                                    name = key.name,
+                                ))
+                            })?;
+                            let binding =
+                                extern_binding_from_source(src, &key.name, ext_ty, key)?;
+                            ext_imports.push(ExternImport {
+                                key: key.clone(),
+                                binding,
+                            });
+                        }
+                        self.engine.instantiate(module_handle, &ext_imports)?
+                    };
+                    core_instances.push(RuntimeCoreInstance::Engine(inst));
                 }
-                CoreInstance::InlineExports(_) => {
-                    return Err(RuntimeError::Unsupported(
-                        "core-instance inline exports at M4".into(),
-                    ));
+                CoreInstance::InlineExports(items) => {
+                    // Bag-of-exports: no engine-side instance is
+                    // created. Each inline export names a SortIdx that
+                    // points into one of the component's sort-specific
+                    // resolution tables; we walk it back to a concrete
+                    // handle right here so `resolve_core_*` doesn't
+                    // have to know whether the answer came from an
+                    // engine call or a pre-computed map.
+                    let mut inline = InlineCoreInstance::default();
+                    for item in items {
+                        let name = component.strings.get(item.name).ok_or_else(|| {
+                            RuntimeError::Unsupported(alloc::format!(
+                                "core-instance #{ci_idx} inline export names an interned \
+                                 string missing from the string table",
+                            ))
+                        })?;
+                        match item.target {
+                            SortIdx::CoreFunc(cfx) => {
+                                let handle = self.resolve_core_func_with_synth(
+                                    &component,
+                                    cfx,
+                                    &core_instances,
+                                    &mut synthesized_canon_lower_cache,
+                                    imports,
+                                )?;
+                                inline.funcs.insert(name.into(), handle);
+                            }
+                            SortIdx::CoreMem(cmx) => {
+                                let handle =
+                                    self.resolve_core_mem(&component, cmx, &core_instances)?;
+                                inline.mems.insert(name.into(), handle);
+                            }
+                            SortIdx::CoreTable(_)
+                            | SortIdx::CoreGlobal(_) => {
+                                // These sorts are not needed by the M4-M11
+                                // fixtures the sandwich exercises today.
+                                // Rather than silently accept, refuse
+                                // with a diagnostic pinning the offending
+                                // sort so a later reader knows the arm
+                                // is a wire gap, not a design choice.
+                                return Err(RuntimeError::Unsupported(alloc::format!(
+                                    "core-instance #{ci_idx} inline export '{name}' targets \
+                                     sort {:?} — only CoreFunc / CoreMem are wired for the \
+                                     bag-of-exports form today",
+                                    item.target
+                                )));
+                            }
+                            other => {
+                                return Err(RuntimeError::Unsupported(alloc::format!(
+                                    "core-instance #{ci_idx} inline export '{name}' targets a \
+                                     non-core sort {other:?} — bag-of-exports may only re-project \
+                                     core items"
+                                )));
+                            }
+                        }
+                    }
+                    core_instances.push(RuntimeCoreInstance::Inline(inline));
                 }
             }
         }
@@ -972,7 +1229,7 @@ impl<E: HostEngine> Runtime<E> {
         &mut self,
         component: &Component,
         export: &wasmcm_ir::Export,
-        core_instances: &[InstanceHandle],
+        core_instances: &[RuntimeCoreInstance],
         nested_instances: &[RuntimeInstance],
     ) -> Result<Option<(String, ExportBinding)>, RuntimeError> {
         let SortIdx::Func(func_idx) = export.target else {
@@ -1001,7 +1258,7 @@ impl<E: HostEngine> Runtime<E> {
         component: &Component,
         export: &wasmcm_ir::Export,
         canon_ordinal: u32,
-        core_instances: &[InstanceHandle],
+        core_instances: &[RuntimeCoreInstance],
     ) -> Result<(String, ExportBinding), RuntimeError> {
         let canon = component.canon.get(canon_ordinal as usize).ok_or_else(|| {
             RuntimeError::Unsupported(
@@ -1302,7 +1559,7 @@ impl<E: HostEngine> Runtime<E> {
         &mut self,
         component: &Component,
         core_func: wasmcm_ir::CoreFuncIdx,
-        core_instances: &[InstanceHandle],
+        core_instances: &[RuntimeCoreInstance],
     ) -> Result<FuncHandle, RuntimeError> {
         self.resolve_core_func(component, core_func, core_instances)
     }
@@ -1310,11 +1567,20 @@ impl<E: HostEngine> Runtime<E> {
     /// Resolve a `CoreFuncIdx` (aliased from a core-instance export)
     /// to a runtime [`FuncHandle`]. Shared by the canon-lift target
     /// resolver and the canon-opt resolver.
+    ///
+    /// Non-`Origin::Canon` shapes go through the classic path — walk
+    /// the alias chain to a `(instance, name)` pair and look up the
+    /// name on the source [`RuntimeCoreInstance`]. `Origin::Canon` is
+    /// rejected here: synthesizing a callback-backed handle needs the
+    /// caller's `HostCallback` map, which this reference-shape signature
+    /// does not carry. Callers on the inline-exports /
+    /// instantiate-with-args path route through
+    /// [`Self::resolve_core_func_with_synth`] instead.
     fn resolve_core_func(
         &mut self,
         component: &Component,
         core_func: CoreFuncIdx,
-        core_instances: &[InstanceHandle],
+        core_instances: &[RuntimeCoreInstance],
     ) -> Result<FuncHandle, RuntimeError> {
         let core_func_entry = component
             .core_funcs
@@ -1324,19 +1590,77 @@ impl<E: HostEngine> Runtime<E> {
                     "core-func index outside the core-func space".into(),
                 )
             })?;
-        let alias_idx = match core_func_entry.origin {
-            Origin::Alias(idx) => idx,
-            Origin::Canon(_) => {
-                return Err(RuntimeError::Unsupported(
-                    "core-func produced by another canon (canon-lower chain) at M4".into(),
-                ));
+        match core_func_entry.origin {
+            Origin::Alias(alias_idx) => {
+                self.resolve_core_func_via_alias(component, alias_idx, core_instances)
             }
-            _ => {
-                return Err(RuntimeError::Unsupported(
-                    "core-func origin is not resolvable at M4".into(),
-                ));
+            Origin::Canon(_) => Err(RuntimeError::Unsupported(
+                "core-func has Origin::Canon in a context where only alias-chain \
+                 resolution is available (callers on the inline-exports / \
+                 instantiate-with-args path go through resolve_core_func_with_synth)"
+                    .into(),
+            )),
+            _ => Err(RuntimeError::Unsupported(
+                "core-func origin is not resolvable via alias-chain".into(),
+            )),
+        }
+    }
+
+    /// Same as [`Self::resolve_core_func`] but also handles the
+    /// `Origin::Canon` case by materialising a callback-backed
+    /// [`FuncHandle`] whose invocation drives the runtime's
+    /// canon-lower ⇒ `HostCallback` bridge.
+    ///
+    /// Cached in `cache` so the same canon-lower ordinal never
+    /// synthesizes twice within one instantiation. Requires the
+    /// caller-supplied `imports` map because the synthesised closure
+    /// needs the [`HostCallbackDispatch`] the caller wired.
+    fn resolve_core_func_with_synth(
+        &mut self,
+        component: &Component,
+        core_func: CoreFuncIdx,
+        core_instances: &[RuntimeCoreInstance],
+        cache: &mut BTreeMap<u32, FuncHandle>,
+        imports: &BTreeMap<String, RefImportSource<'_>>,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_func_entry = component
+            .core_funcs
+            .get(core_func.0 as usize)
+            .ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "core-func index outside the core-func space".into(),
+                )
+            })?;
+        match core_func_entry.origin {
+            Origin::Alias(alias_idx) => {
+                self.resolve_core_func_via_alias(component, alias_idx, core_instances)
             }
-        };
+            Origin::Canon(canon_ordinal) => {
+                if let Some(cached) = cache.get(&canon_ordinal) {
+                    return Ok(*cached);
+                }
+                let handle = self.synthesize_canon_lower_func(
+                    component,
+                    canon_ordinal,
+                    imports,
+                )?;
+                cache.insert(canon_ordinal, handle);
+                Ok(handle)
+            }
+            _ => Err(RuntimeError::Unsupported(
+                "core-func origin is neither Alias nor Canon".into(),
+            )),
+        }
+    }
+
+    /// Shared alias-chain leg of [`Self::resolve_core_func`] and
+    /// [`Self::resolve_core_func_with_synth`].
+    fn resolve_core_func_via_alias(
+        &mut self,
+        component: &Component,
+        alias_idx: u32,
+        core_instances: &[RuntimeCoreInstance],
+    ) -> Result<FuncHandle, RuntimeError> {
         let alias = component.aliases.get(alias_idx as usize).ok_or_else(|| {
             RuntimeError::Unsupported(
                 "core-func alias index outside the alias space".into(),
@@ -1353,28 +1677,349 @@ impl<E: HostEngine> Runtime<E> {
             }
             Alias::InstanceExport { .. } | Alias::Outer { .. } => {
                 return Err(RuntimeError::Unsupported(
-                    "core-func alias is not a core-instance-export alias at M4".into(),
+                    "core-func alias is not a core-instance-export alias".into(),
                 ));
             }
         };
-        let instance_handle =
-            *core_instances.get(instance_idx as usize).ok_or_else(|| {
-                RuntimeError::Unsupported(
-                    "core-func alias references an unknown core instance".into(),
-                )
-            })?;
+        let src = core_instances.get(instance_idx as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "core-func alias references an unknown core instance".into(),
+            )
+        })?;
         let export_name = component.strings.get(name_id).ok_or_else(|| {
             RuntimeError::Unsupported(
                 "core-func alias name missing from the string table".into(),
             )
         })?;
-        self.engine
-            .instance_export_func(instance_handle, export_name)?
+        match src {
+            RuntimeCoreInstance::Engine(inst) => self
+                .engine
+                .instance_export_func(*inst, export_name)?
+                .ok_or_else(|| {
+                    RuntimeError::Engine(wasmcm_host_api::Error::Unlinkable(alloc::format!(
+                        "core instance is missing the func export '{export_name}'"
+                    )))
+                }),
+            RuntimeCoreInstance::Inline(inline) => inline
+                .funcs
+                .get(export_name)
+                .copied()
+                .ok_or_else(|| {
+                    RuntimeError::Engine(wasmcm_host_api::Error::Unlinkable(alloc::format!(
+                        "inline core instance has no func export '{export_name}'"
+                    )))
+                }),
+        }
+    }
+
+    /// Synthesize a [`FuncHandle`] whose invocation drives the
+    /// runtime's canon-lower ⇒ `HostCallback` bridge.
+    ///
+    /// Given a `canon lower` ordinal:
+    ///
+    /// 1. Look up `component.canon[ordinal]` — must be `Canon::Lower{
+    ///    func, opts }`.
+    /// 2. Walk `component.funcs[func]` to its `Alias::InstanceExport`
+    ///    entry and, from there, back to the component-level instance
+    ///    the alias projects out of. That instance MUST have
+    ///    `Origin::Import(k)` — this synthesis only wires imports.
+    /// 3. Look up `imports[import_name]` and require the
+    ///    [`RefImportSource::HostCallback`] flavour — otherwise we
+    ///    have no dispatcher to call.
+    /// 4. Compute the `func_idx` within the interface (the ordinal of
+    ///    the alias's projected name in the imported instance's
+    ///    export list).
+    /// 5. Cache the dispatch + FuncType + func_idx in a closure and
+    ///    call [`HostEngine::create_host_func`] to obtain a
+    ///    [`FuncHandle`] the runtime can hand into a target module's
+    ///    imports via [`ExternBinding::CoreFunc`].
+    ///
+    /// The synthesized closure handles scalar signatures directly
+    /// (Value ⇔ ComponentValue by discriminant match). Aggregate /
+    /// string / list / handle args or results — where the canonical
+    /// ABI would spill through the target module's memory — surface
+    /// as `Error::UnsupportedFeature` at *invocation time*, not at
+    /// synthesis time; that keeps the shape-agnostic wire path open
+    /// for callers whose exercised subset stays scalar (which is
+    /// exactly the wasi:host/primitives case the sandwich test needs).
+    #[allow(clippy::too_many_lines)]
+    fn synthesize_canon_lower_func(
+        &mut self,
+        component: &Component,
+        canon_ordinal: u32,
+        imports: &BTreeMap<String, RefImportSource<'_>>,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let canon = component
+            .canon
+            .get(canon_ordinal as usize)
             .ok_or_else(|| {
-                RuntimeError::Engine(wasmcm_host_api::Error::Unlinkable(alloc::format!(
-                    "core instance is missing the func export '{export_name}'"
-                )))
+                RuntimeError::Unsupported(alloc::format!(
+                    "canon ordinal #{canon_ordinal} outside the canon space",
+                ))
+            })?;
+        let Canon::Lower { func, opts: _ } = canon else {
+            return Err(RuntimeError::Unsupported(alloc::format!(
+                "canon ordinal #{canon_ordinal} referenced as a core-func origin is not \
+                 a canon-lower entry (only Lower produces a callable core-func \
+                 synthesised from the import surface)"
+            )));
+        };
+        // Walk component.funcs[func] to find the underlying alias.
+        let f_entry = component.funcs.get(func.0 as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(alloc::format!(
+                "canon-lower func-idx #{fx} is outside the component-func space",
+                fx = func.0,
+            ))
+        })?;
+        let alias_idx = match f_entry.origin {
+            Origin::Alias(idx) => idx,
+            other => {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "canon-lower target func has origin {other:?} — only Alias into an \
+                     imported instance is wired (canon-lifted or re-canon-lowered \
+                     targets need distinct plumbing)"
+                )));
+            }
+        };
+        let alias = component.aliases.get(alias_idx as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "canon-lower alias index outside the alias space".into(),
+            )
+        })?;
+        let (instance_ordinal, projected_name_id) = match alias {
+            Alias::InstanceExport { sort, instance, name } => {
+                if !matches!(sort, SortTag::Func) {
+                    return Err(RuntimeError::Unsupported(alloc::format!(
+                        "canon-lower target alias projects sort {sort:?} — expected Func",
+                    )));
+                }
+                (*instance, *name)
+            }
+            _ => {
+                return Err(RuntimeError::Unsupported(
+                    "canon-lower target alias is not an `alias export instance` projection"
+                        .into(),
+                ));
+            }
+        };
+        let instance_entry = component
+            .instances_by_idx
+            .get(instance_ordinal as usize)
+            .ok_or_else(|| {
+                RuntimeError::Unsupported(alloc::format!(
+                    "canon-lower alias references instance-space ordinal #{instance_ordinal} \
+                     which is outside instances_by_idx",
+                ))
+            })?;
+        let import_ordinal = match instance_entry.origin {
+            Origin::Import(k) => k,
+            other => {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "canon-lower alias references instance-space ordinal #{instance_ordinal} \
+                     with origin {other:?} — only Import is wired for the HostCallback \
+                     bridge"
+                )));
+            }
+        };
+        let import_entry = component.imports.get(import_ordinal as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(alloc::format!(
+                "canon-lower target imports ordinal #{import_ordinal} which is outside \
+                 the component's import list",
+            ))
+        })?;
+        let import_name = import_entry.name.name.to_string();
+        let projected_name =
+            component.strings.get(projected_name_id).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "canon-lower projected name missing from the string table".into(),
+                )
+            })?;
+        // Look up the caller-supplied source for that import name and
+        // insist on the HostCallback flavour.
+        let (dispatch, num_funcs) = match imports.get(&import_name) {
+            Some(RefImportSource::HostCallback {
+                dispatch, num_funcs, ..
+            }) => (alloc::sync::Arc::clone(dispatch), *num_funcs),
+            Some(RefImportSource::Instance(_)) => {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "canon-lower target import '{import_name}' is satisfied by an \
+                     Instance-backed source — cross-component invocation for this shape \
+                     is not wired here"
+                )));
+            }
+            None => {
+                return Err(RuntimeError::UnsatisfiedImport { name: import_name });
+            }
+        };
+        // Compute `func_idx` = ordinal of `projected_name` in the
+        // interface's export list. Walk the imported instance type
+        // body's decls in wire order and count Export/Func decls.
+        let interface_ty_idx = match &import_entry.ty {
+            ExternType::Instance(idx) => *idx,
+            ExternType::Func(_) => {
+                // Func-typed component-level import: there's only one
+                // func under the name, so func_idx is always 0.
+                let func_ty = Self::func_type_of_canon_lower_target(component, *func)?;
+                let handle = self.mint_host_callback_handle(
+                    &func_ty, dispatch, 0, num_funcs,
+                )?;
+                return Ok(handle);
+            }
+            other => {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "canon-lower target import '{import_name}' has extern-type \
+                     {other:?} — only Instance / Func imports are wired"
+                )));
+            }
+        };
+        let (func_idx_in_interface, func_ty) =
+            resolve_interface_func_slot(component, interface_ty_idx, projected_name)?;
+        let handle = self.mint_host_callback_handle(
+            &func_ty,
+            dispatch,
+            func_idx_in_interface,
+            num_funcs,
+        )?;
+        Ok(handle)
+    }
+
+    /// Materialise the runtime [`FuncType`] for a canon-lower target
+    /// whose extern-type is a bare `Func`. Consulted from
+    /// [`Self::synthesize_canon_lower_func`] when the import is func-
+    /// typed (not instance-typed) — the FuncIdx points directly at the
+    /// imported func, so we just walk `component.funcs[func]` to its
+    /// aliased func-type.
+    fn func_type_of_canon_lower_target(
+        component: &Component,
+        func: wasmcm_ir::FuncIdx,
+    ) -> Result<wasmcm_ir::FuncType, RuntimeError> {
+        // The func's slot in `component.funcs` was introduced by an
+        // Import (see the discriminant in synthesize_canon_lower_func's
+        // caller); the import declared it with an ExternType::Func
+        // whose TypeIdx points at a TypeDef::Func body. Chase that.
+        let entry = component.funcs.get(func.0 as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(alloc::format!(
+                "canon-lower func-idx #{fx} is outside the component-func space",
+                fx = func.0,
+            ))
+        })?;
+        let import_ordinal = match entry.origin {
+            Origin::Import(k) => k,
+            other => {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "canon-lower target func origin {other:?} but func-typed import \
+                     resolution expected Import"
+                )));
+            }
+        };
+        let import = component.imports.get(import_ordinal as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "canon-lower target import ordinal out of range".into(),
+            )
+        })?;
+        let ExternType::Func(type_idx) = &import.ty else {
+            return Err(RuntimeError::Unsupported(
+                "canon-lower target import is not func-typed".into(),
+            ));
+        };
+        let ty = resolve_type_def(component, *type_idx)
+            .and_then(|td| match td {
+                TypeDef::Func(f) => Some(f.clone()),
+                _ => None,
             })
+            .ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "canon-lower target import's type-idx does not resolve to a func \
+                     type"
+                        .into(),
+                )
+            })?;
+        Ok(ty)
+    }
+
+    /// Shared tail of [`Self::synthesize_canon_lower_func`]: construct
+    /// the trampoline closure + register it with the engine to get a
+    /// callback-backed [`FuncHandle`].
+    fn mint_host_callback_handle(
+        &mut self,
+        func_ty: &wasmcm_ir::FuncType,
+        dispatch: HostCallbackDispatch,
+        func_idx_in_interface: u32,
+        num_funcs: u32,
+    ) -> Result<FuncHandle, RuntimeError> {
+        // Wire-time bounds check — the interface's declared func slot
+        // count MUST accommodate this index. Fail here rather than at
+        // per-call time so a misconfigured HostCallback never survives
+        // instantiation.
+        if func_idx_in_interface >= num_funcs {
+            return Err(RuntimeError::Unsupported(alloc::format!(
+                "canon-lower target func_idx={func_idx_in_interface} exceeds the \
+                 HostCallback's declared num_funcs={num_funcs}"
+            )));
+        }
+        // Build the wasmcm-host-api core FuncType from the CM func
+        // signature. Aggregate value types that would spill into
+        // memory (string / list / record with heterogeneous flat
+        // fields / etc.) are refused here at synthesis time — the
+        // scalar-only fast path is what the sandwich exercises.
+        let core_ty = component_func_ty_to_core_scalar(func_ty)?;
+        // Capture what the trampoline needs at call time. The
+        // ComponentValue <-> Value conversion is discriminant-driven
+        // and total for the scalar arms.
+        let param_kinds: Vec<ScalarKind> = func_ty
+            .params
+            .iter()
+            .map(|(_, vt)| scalar_kind_of(vt))
+            .collect::<Result<Vec<_>, _>>()?;
+        let result_kind = match &func_ty.result {
+            None => None,
+            Some(vt) => Some(scalar_kind_of(vt)?),
+        };
+        let dispatch_captured = dispatch;
+        let callback: HostFuncCallback = alloc::sync::Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                if args.len() != param_kinds.len() {
+                    return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                        "wasmcm canon-lower trampoline: expected {} args, got {}",
+                        param_kinds.len(),
+                        args.len(),
+                    )));
+                }
+                let mut cm_args: Vec<ComponentValue> = Vec::with_capacity(args.len());
+                for (v, k) in args.iter().zip(param_kinds.iter()) {
+                    cm_args.push(scalar_value_to_component(*v, *k).map_err(|msg| {
+                        wasmcm_host_api::Error::Invalid(msg)
+                    })?);
+                }
+                let cm_out = (dispatch_captured)(func_idx_in_interface, &cm_args).map_err(
+                    |e| wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!(
+                            "wasmcm HostCallback dispatch (func_idx={func_idx_in_interface}) trapped: {e}",
+                        ),
+                    )),
+                )?;
+                match (result_kind, cm_out.len()) {
+                    (None, 0) => Ok(Vec::new()),
+                    (Some(k), 1) => {
+                        let v =
+                            component_value_to_scalar(&cm_out[0], k).map_err(|msg| {
+                                wasmcm_host_api::Error::Invalid(msg)
+                            })?;
+                        Ok(alloc::vec![v])
+                    }
+                    (None, n) => Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                        "wasmcm canon-lower trampoline: interface declared no result but \
+                         dispatcher returned {n} values",
+                    ))),
+                    (Some(_), n) => Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                        "wasmcm canon-lower trampoline: interface declared one result but \
+                         dispatcher returned {n} values",
+                    ))),
+                }
+            },
+        );
+        let handle = self.engine.create_host_func(core_ty, callback).map_err(RuntimeError::Engine)?;
+        Ok(handle)
     }
 
     /// Resolve a `CoreMemIdx` to a runtime [`MemoryHandle`]. Only the
@@ -1385,7 +2030,7 @@ impl<E: HostEngine> Runtime<E> {
         &mut self,
         component: &Component,
         core_mem: CoreMemIdx,
-        core_instances: &[InstanceHandle],
+        core_instances: &[RuntimeCoreInstance],
     ) -> Result<MemoryHandle, RuntimeError> {
         let entry = component.core_mems.get(core_mem.0 as usize).ok_or_else(|| {
             RuntimeError::Unsupported(
@@ -1417,25 +2062,36 @@ impl<E: HostEngine> Runtime<E> {
                 ));
             }
         };
-        let instance_handle =
-            *core_instances.get(instance_idx as usize).ok_or_else(|| {
-                RuntimeError::Unsupported(
-                    "canon-opt memory alias references an unknown core instance".into(),
-                )
-            })?;
+        let src = core_instances.get(instance_idx as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "canon-opt memory alias references an unknown core instance".into(),
+            )
+        })?;
         let export_name = component.strings.get(name_id).ok_or_else(|| {
             RuntimeError::Unsupported(
                 "canon-opt memory alias name missing from the string table".into(),
             )
         })?;
-        self.engine
-            .instance_export_memory(instance_handle, export_name)?
-            .ok_or_else(|| {
-                RuntimeError::Engine(wasmcm_host_api::Error::Unlinkable(alloc::format!(
-                    "core instance is missing the memory export '{export_name}' referenced by \
-                     a canon lift"
-                )))
-            })
+        match src {
+            RuntimeCoreInstance::Engine(inst) => self
+                .engine
+                .instance_export_memory(*inst, export_name)?
+                .ok_or_else(|| {
+                    RuntimeError::Engine(wasmcm_host_api::Error::Unlinkable(alloc::format!(
+                        "core instance is missing the memory export '{export_name}' referenced \
+                         by a canon lift"
+                    )))
+                }),
+            RuntimeCoreInstance::Inline(inline) => inline
+                .mems
+                .get(export_name)
+                .copied()
+                .ok_or_else(|| {
+                    RuntimeError::Engine(wasmcm_host_api::Error::Unlinkable(alloc::format!(
+                        "inline core instance has no memory export '{export_name}'"
+                    )))
+                }),
+        }
     }
 
     /// Resolve a canon-opt bag into runtime handles.
@@ -1450,7 +2106,7 @@ impl<E: HostEngine> Runtime<E> {
         &mut self,
         component: &Component,
         opts: &CanonOpts,
-        core_instances: &[InstanceHandle],
+        core_instances: &[RuntimeCoreInstance],
         func_ty: &FuncType,
         component_for_layout: &Component,
     ) -> Result<ResolvedCanonOpts, RuntimeError> {
@@ -1538,6 +2194,240 @@ impl<E: HostEngine> Runtime<E> {
             string_encoding: opts.string_encoding,
         })
     }
+}
+
+/// The 12 scalar Component-Model value families the canon-lower
+/// trampoline knows how to lift/lower without spilling to memory.
+/// Every non-scalar signature refuses at synthesis time
+/// (see [`component_func_ty_to_core_scalar`]).
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum ScalarKind {
+    Bool,
+    S8,
+    U8,
+    S16,
+    U16,
+    S32,
+    U32,
+    S64,
+    U64,
+    F32,
+    F64,
+    Char,
+}
+
+/// Classify a component `ValType` into a [`ScalarKind`] or refuse. Used
+/// at synthesis time to precompute the trampoline's per-arg kind list.
+fn scalar_kind_of(vt: &ValType) -> Result<ScalarKind, RuntimeError> {
+    let ValType::Prim(p) = vt else {
+        return Err(RuntimeError::Unsupported(alloc::format!(
+            "canon-lower trampoline: non-scalar val-type {vt:?} (aggregate / string / \
+             list / handle types would spill through the target module's memory — \
+             the scalar-only bridge does not carry that plumbing)"
+        )));
+    };
+    match p {
+        PrimValType::Bool => Ok(ScalarKind::Bool),
+        PrimValType::S8 => Ok(ScalarKind::S8),
+        PrimValType::U8 => Ok(ScalarKind::U8),
+        PrimValType::S16 => Ok(ScalarKind::S16),
+        PrimValType::U16 => Ok(ScalarKind::U16),
+        PrimValType::S32 => Ok(ScalarKind::S32),
+        PrimValType::U32 => Ok(ScalarKind::U32),
+        PrimValType::S64 => Ok(ScalarKind::S64),
+        PrimValType::U64 => Ok(ScalarKind::U64),
+        PrimValType::F32 => Ok(ScalarKind::F32),
+        PrimValType::F64 => Ok(ScalarKind::F64),
+        PrimValType::Char => Ok(ScalarKind::Char),
+        PrimValType::String | PrimValType::ErrorContext => {
+            Err(RuntimeError::Unsupported(alloc::format!(
+                "canon-lower trampoline: scalar-only bridge refuses {p:?}"
+            )))
+        }
+    }
+}
+
+/// Build the wasmcm-host-api core [`wasmcm_host_api::FuncType`] for a
+/// scalar-only CM func signature. `component_func_ty_to_core_scalar` is
+/// used at synthesis time to declare the shape of the callback-backed
+/// [`FuncHandle`] the engine hands back.
+fn component_func_ty_to_core_scalar(
+    ty: &wasmcm_ir::FuncType,
+) -> Result<wasmcm_host_api::FuncType, RuntimeError> {
+    let mut params = Vec::with_capacity(ty.params.len());
+    for (_, vt) in &ty.params {
+        let k = scalar_kind_of(vt)?;
+        params.push(core_valtype_of(k));
+    }
+    let results = match &ty.result {
+        None => Vec::new(),
+        Some(vt) => {
+            let k = scalar_kind_of(vt)?;
+            alloc::vec![core_valtype_of(k)]
+        }
+    };
+    Ok(wasmcm_host_api::FuncType { params, results })
+}
+
+/// Which core-Wasm value type a Component-Model scalar arm flattens to
+/// per `CanonicalABI.md` §Flattening. Used both by
+/// [`component_func_ty_to_core_scalar`] and by the trampoline arms.
+const fn core_valtype_of(k: ScalarKind) -> wasmcm_host_api::ValType {
+    match k {
+        ScalarKind::Bool
+        | ScalarKind::S8
+        | ScalarKind::U8
+        | ScalarKind::S16
+        | ScalarKind::U16
+        | ScalarKind::S32
+        | ScalarKind::U32
+        | ScalarKind::Char => wasmcm_host_api::ValType::I32,
+        ScalarKind::S64 | ScalarKind::U64 => wasmcm_host_api::ValType::I64,
+        ScalarKind::F32 => wasmcm_host_api::ValType::F32,
+        ScalarKind::F64 => wasmcm_host_api::ValType::F64,
+    }
+}
+
+/// Lift a core-Wasm [`Value`] into a [`ComponentValue`] per the scalar
+/// arm's canonical-ABI rules. Refuses on discriminant mismatch.
+fn scalar_value_to_component(v: Value, k: ScalarKind) -> Result<ComponentValue, String> {
+    match (v, k) {
+        (Value::I32(x), ScalarKind::Bool) => Ok(ComponentValue::Bool(x != 0)),
+        #[allow(clippy::cast_possible_truncation)]
+        (Value::I32(x), ScalarKind::S8) => Ok(ComponentValue::S8(x as i8)),
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        (Value::I32(x), ScalarKind::U8) => Ok(ComponentValue::U8(x as u32 as u8)),
+        #[allow(clippy::cast_possible_truncation)]
+        (Value::I32(x), ScalarKind::S16) => Ok(ComponentValue::S16(x as i16)),
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        (Value::I32(x), ScalarKind::U16) => Ok(ComponentValue::U16(x as u32 as u16)),
+        (Value::I32(x), ScalarKind::S32) => Ok(ComponentValue::S32(x)),
+        #[allow(clippy::cast_sign_loss)]
+        (Value::I32(x), ScalarKind::U32) => Ok(ComponentValue::U32(x as u32)),
+        (Value::I32(x), ScalarKind::Char) => {
+            #[allow(clippy::cast_sign_loss)]
+            let raw = x as u32;
+            char::from_u32(raw)
+                .ok_or_else(|| alloc::format!(
+                    "canon-lower trampoline: i32=0x{raw:08x} is not a valid Unicode \
+                     scalar value"
+                ))
+                .map(ComponentValue::Char)
+        }
+        (Value::I64(x), ScalarKind::S64) => Ok(ComponentValue::S64(x)),
+        #[allow(clippy::cast_sign_loss)]
+        (Value::I64(x), ScalarKind::U64) => Ok(ComponentValue::U64(x as u64)),
+        (Value::F32(x), ScalarKind::F32) => Ok(ComponentValue::F32(x)),
+        (Value::F64(x), ScalarKind::F64) => Ok(ComponentValue::F64(x)),
+        (other, want) => Err(alloc::format!(
+            "canon-lower trampoline: core value {other:?} does not match declared \
+             scalar kind {want:?}"
+        )),
+    }
+}
+
+/// Lower a [`ComponentValue`] into a core-Wasm [`Value`] per the
+/// scalar arm's canonical-ABI rules. Refuses on arm mismatch.
+fn component_value_to_scalar(cv: &ComponentValue, k: ScalarKind) -> Result<Value, String> {
+    match (cv, k) {
+        (ComponentValue::Bool(b), ScalarKind::Bool) => Ok(Value::I32(i32::from(*b))),
+        (ComponentValue::S8(x), ScalarKind::S8) => Ok(Value::I32(i32::from(*x))),
+        (ComponentValue::U8(x), ScalarKind::U8) => Ok(Value::I32(i32::from(*x))),
+        (ComponentValue::S16(x), ScalarKind::S16) => Ok(Value::I32(i32::from(*x))),
+        (ComponentValue::U16(x), ScalarKind::U16) => Ok(Value::I32(i32::from(*x))),
+        (ComponentValue::S32(x), ScalarKind::S32) => Ok(Value::I32(*x)),
+        #[allow(clippy::cast_possible_wrap)]
+        (ComponentValue::U32(x), ScalarKind::U32) => Ok(Value::I32(*x as i32)),
+        (ComponentValue::S64(x), ScalarKind::S64) => Ok(Value::I64(*x)),
+        #[allow(clippy::cast_possible_wrap)]
+        (ComponentValue::U64(x), ScalarKind::U64) => Ok(Value::I64(*x as i64)),
+        (ComponentValue::F32(x), ScalarKind::F32) => Ok(Value::F32(*x)),
+        (ComponentValue::F64(x), ScalarKind::F64) => Ok(Value::F64(*x)),
+        (ComponentValue::Char(c), ScalarKind::Char) => {
+            #[allow(clippy::cast_possible_wrap)]
+            Ok(Value::I32(*c as u32 as i32))
+        }
+        (other, want) => Err(alloc::format!(
+            "canon-lower trampoline: dispatcher returned {other:?} but the declared \
+             scalar kind is {want:?}"
+        )),
+    }
+}
+
+/// Walk an interface (instance-typed) component-level import's
+/// declarations and locate the func export named `func_name`. Returns
+/// the 0-based `func_idx` (ordinal within the interface's *function*
+/// slots) plus the func's [`wasmcm_ir::FuncType`]. Refuses on missing
+/// name or non-func export.
+///
+/// The `func_idx` counts only exported functions, matching the
+/// HostCallback's `num_funcs` contract — non-func decls (type imports,
+/// type re-exports) do not consume a slot.
+fn resolve_interface_func_slot(
+    component: &Component,
+    interface_ty_idx: TypeIdx,
+    func_name: &str,
+) -> Result<(u32, wasmcm_ir::FuncType), RuntimeError> {
+    let td = resolve_type_def(component, interface_ty_idx).ok_or_else(|| {
+        RuntimeError::Unsupported(alloc::format!(
+            "canon-lower target interface type-idx {interface_ty_idx:?} does not \
+             resolve to a component-level TypeDef",
+        ))
+    })?;
+    let TypeDef::Instance(instance_body) = td else {
+        return Err(RuntimeError::Unsupported(alloc::format!(
+            "canon-lower target interface type-idx {interface_ty_idx:?} is not an \
+             instance-type"
+        )));
+    };
+    let mut func_slot: u32 = 0;
+    // Interface-scoped type-idx resolution: `ComponentTypeExtern::Func(TypeIdx(i))`
+    // inside the export decl is *local* to the instance-type body —
+    // `i` counts the type-introducing decls (`Type` / `CoreType` /
+    // `Alias`-into-type-space) in wire order, NOT into the outer
+    // component's `types_by_idx`. Build a local index → TypeDef map
+    // first, then use it to resolve export references.
+    let mut local_types: Vec<&TypeDef> = Vec::new();
+    for decl in &instance_body.decls {
+        if let InstanceTypeDecl::Type(body) = decl {
+            local_types.push(body.as_ref());
+        }
+        // CoreType / Alias don't feed the component-type space we
+        // read from ComponentTypeExtern::Func here; skip for now.
+    }
+    for decl in &instance_body.decls {
+        if let InstanceTypeDecl::Export { name, ty } = decl {
+            let wasmcm_ir::ComponentTypeExtern::Func(fnty_idx) = ty else {
+                // Non-func export — does not consume a func slot.
+                continue;
+            };
+            let decl_name = component.strings.get(*name).unwrap_or("");
+            if decl_name == func_name {
+                let td = local_types.get(fnty_idx.0 as usize).copied().ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "canon-lower target func '{func_name}' in interface \
+                         {interface_ty_idx:?}: local type-idx {fnty_idx:?} out of \
+                         range (interface has {n} local types)",
+                        n = local_types.len(),
+                    ))
+                })?;
+                let ty = match td {
+                    TypeDef::Func(f) => f.clone(),
+                    _ => return Err(RuntimeError::Unsupported(alloc::format!(
+                        "canon-lower target func '{func_name}' in interface \
+                         {interface_ty_idx:?}: local type-idx {fnty_idx:?} is not a \
+                         func type"
+                    ))),
+                };
+                return Ok((func_slot, ty));
+            }
+            func_slot = func_slot.saturating_add(1);
+        }
+    }
+    Err(RuntimeError::Unsupported(alloc::format!(
+        "canon-lower target interface {interface_ty_idx:?} does not export a func \
+         named '{func_name}'"
+    )))
 }
 
 /// A caller-supplied satisfying source for one of a component's
@@ -1887,7 +2777,7 @@ pub struct RuntimeInstance {
     /// Instantiated core instances keyed by
     /// [`wasmcm_ir::CoreInstanceIdx`].
     #[allow(dead_code)]
-    core_instances: Vec<InstanceHandle>,
+    core_instances: Vec<RuntimeCoreInstance>,
     /// Name → resolved canon-lift export.
     exports: BTreeMap<String, ExportBinding>,
     /// M5 post-return debt tracker. `Some` iff a

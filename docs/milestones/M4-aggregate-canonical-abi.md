@@ -9,6 +9,15 @@ end-to-end. **314 tests passing / 0 failing**, clippy pedantic clean
 with `-D warnings`. **15/15 differential fixtures reach `AgreedResults`**
 against the wasmtime Component-API oracle — 0 known-failing.
 
+**M4-carryover round (post-M10, sandwich-driver):** the initial M4 sign-off
+deferred four `CoreInstance` / canon-lower shapes that no M4-scope
+fixture exercised. wit-bindgen 0.36 output (as consumed by the M9
+sandwich provider `wasi_p2_clocks.component.wasm`) touches all four,
+so a follow-up round landed them. See the "M4-carryover" section
+below and `crates/wasmcm-runtime/tests/m4_carryover_gaps.rs` for the
+new coverage; `HostEngine::create_host_func` is the new trait method
+that gates gap 3.
+
 A fixup round closed the 6 fixtures that were initially `known_failing`
 post-M4-workflow: (a) typeidx re-projection through `types_by_idx`
 (record / flags / enum / nested-records), (b) variant/option/result
@@ -150,3 +159,84 @@ Prioritised follow-up work:
    canon-opt carrier already knows about `post_return`; M5 formalises
    the semantics (double-post-return, missing-post-return, allocation
    cleanup ordering).
+
+---
+
+## M4-carryover (post-M10, sandwich-driver)
+
+The initial M4 sign-off deferred four wire shapes that no M4-scope
+fixture exercised. wit-bindgen 0.36 emits all four as part of its
+"canon-lower the imports, bag them up, instantiate the main module
+with the bag" flow, so the sandwich provider component
+(`wasi_p2_clocks.component.wasm`) needs them to instantiate at all.
+This round landed the four:
+
+### Gap 1 — `CoreInstance::InlineExports` (bag-of-exports)
+
+Previously refused with `Unsupported("core-instance inline exports at
+M4")`. Now the runtime materialises a per-instance in-memory table
+(`RuntimeCoreInstance::Inline(InlineCoreInstance)`) whose per-sort
+maps (`funcs`, `mems`, `tables`, `globals`) hold the resolved handles
+each inline export points at, walked once at bind time. Downstream
+consumers (`resolve_core_func`, `resolve_core_mem`) consult the enum
+directly — the engine's `instance_export_*` roundtrip is only used
+for the classic `Engine`-backed arm. See `crates/wasmcm-runtime/src/lib.rs`
+around line 660 for the ci-walk, and `resolve_core_func_via_alias` /
+the equivalent `_mem` variant for the consumer side.
+
+### Gap 2 — `CoreInstance::Instantiate { args }` with non-empty args
+
+Previously refused with `Unsupported("core-instance with instantiate
+arguments at M4")`. Now the runtime groups args by module namespace,
+walks the target module's declared imports via `HostEngine::module_imports`,
+and builds an `ExternImport` list satisfying each `(module_ns, name)`
+pair from the appropriate arg-supplied source instance. Cross-instance
+func / memory / table / global bindings all route through
+`ExternBinding::CoreFunc(handle)` etc. Only the `InlineCoreInstance`
+source is currently wired for the by-name lookup (an engine-backed
+arg would need `&mut engine` inside the arg-binding helper, which the
+current shape doesn't carry — surfaces as a clean diagnostic; not
+exercised by wit-bindgen 0.36).
+
+### Gap 3 — `resolve_core_func` handling `Origin::Canon(_)`
+
+Previously refused with `Unsupported("core-func produced by another
+canon (canon-lower chain) at M4")`. Now the runtime synthesises a
+callback-backed `FuncHandle` via a new `HostEngine::create_host_func`
+trait method (added to `wasmcm-host-api`, implemented in both the
+`mock` and `wasmtime-core` adapters). The synthesised handle's
+closure walks the alias / import chain to find the caller-supplied
+`ImportedInstance::HostCallback` dispatcher, computes the func's
+0-based ordinal within the interface's export list, and dispatches
+directly through the closure at call time. Scalar-only signatures
+handled at the trampoline layer; aggregate / string / list / handle
+signatures refused at synthesis time with a clean diagnostic (R2
+territory once a full lift/lower pipeline lives in the closure).
+
+### Gap 4 — dispatch through the synthesised handle
+
+The dispatch is a no-op on the runtime side once gap 3 lands: the
+engine-supplied trampoline invokes the stored `HostCallbackDispatch`
+directly. `call_export_core` does not need a special arm — a
+canon-lowered core func bound as `ExternBinding::CoreFunc(handle)`
+into a target module's imports takes the engine's normal cross-instance
+route. The `mock` adapter's `FuncEntry::HostCallback { ty, callback }`
+variant carries the closure; the `wasmtime-core` adapter's
+`Func::new` closure captures the same `HostFuncCallback` Arc.
+
+### Tests
+
+Landed in `crates/wasmcm-runtime/tests/m4_carryover_gaps.rs`:
+
+- `mock_engine_create_host_func_routes_calls_through_closure` —
+  proves the new trait method actually routes calls.
+- `inline_exports_canon_lower_host_callback_instantiates` —
+  exercises gaps 1 + 3 together on a hand-built component.
+- `core_instance_instantiate_with_args_binds_inline_export` —
+  exercises gap 2 end-to-end against the mock adapter with a
+  hand-encoded core module.
+
+`crates/wasmcm-runtime/tests/probe_wasi_p2_clocks.rs` walks a real
+wit-bindgen-generated `wasi_p2_clocks.component.wasm` through the
+runtime end-to-end; marked `#[ignore]` because the fixture lives in
+the sibling `wasi-p2-rs` checkout.

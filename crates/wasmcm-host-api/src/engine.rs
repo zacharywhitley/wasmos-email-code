@@ -23,6 +23,7 @@
 //!   us keep the crate `no_std` + `thiserror`-only.
 
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::capabilities::EngineCapabilities;
@@ -32,6 +33,19 @@ use crate::handle::{
     FuncHandle, GlobalHandle, InstanceHandle, MemoryHandle, ModuleHandle, TableHandle,
 };
 use crate::value::{ExternalType, FuncType, GlobalType, ImportKey, MemoryType, TableType, Value};
+
+/// Callback closure used by [`HostEngine::create_host_func`] — the
+/// engine invokes it whenever guest code calls the synthesized
+/// [`FuncHandle`]. The closure receives args as core-Wasm [`Value`]s
+/// and returns the results in the same shape.
+///
+/// The signature was frozen deliberately narrow (no `Caller`, no store
+/// handle) so a host that never needs to re-enter the engine from
+/// inside the callback pays no complexity for the escape hatch;
+/// callers that DO need re-entry drive it through their own captured
+/// state, not through a trait-supplied handle.
+pub type HostFuncCallback =
+    Arc<dyn Fn(&[Value]) -> Result<Vec<Value>, Error> + Send + Sync + 'static>;
 
 /// The complete host-facing core-Wasm engine interface.
 ///
@@ -226,6 +240,43 @@ pub trait HostEngine {
     /// [`Error::Trap`] if the callee traps; [`Error::InvalidHandle`]
     /// if `f` is stale.
     fn call(&self, f: FuncHandle, args: &[Value]) -> Result<Vec<Value>, Error>;
+
+    /// Synthesize a [`FuncHandle`] backed by a host-supplied Rust
+    /// closure. The engine invokes the closure whenever guest code (or
+    /// [`Self::call`]) reaches for the returned handle; the closure
+    /// receives the args as core-Wasm [`Value`]s and returns the
+    /// results in the same shape.
+    ///
+    /// This is the escape hatch behind the runtime's
+    /// canon-lower ⇒ `HostCallback` bridge: the runtime hands the
+    /// synthesized handle in through [`ExternBinding::CoreFunc`] when
+    /// instantiating a core module whose imports include the lowered
+    /// wire target, so the guest's `call_indirect` / direct call to
+    /// that import lands back in the runtime's dispatcher closure with
+    /// no per-call detour through the guest.
+    ///
+    /// The default implementation returns [`Error::UnsupportedFeature`]
+    /// — adapters that need the bridge (currently the mock adapter and
+    /// the wasmtime-core adapter) override; adapters that don't
+    /// participate in the CM bridge (a hypothetical read-only
+    /// introspection adapter) fall through cleanly.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnsupportedFeature`] when the adapter doesn't
+    /// implement the callback-backed func synthesis, or adapter-
+    /// specific failure classes (e.g. store already borrowed).
+    ///
+    /// [`ExternBinding::CoreFunc`]: crate::extern_import::ExternBinding::CoreFunc
+    fn create_host_func(
+        &self,
+        _ty: FuncType,
+        _callback: HostFuncCallback,
+    ) -> Result<FuncHandle, Error> {
+        Err(Error::UnsupportedFeature(String::from(
+            "adapter does not implement create_host_func",
+        )))
+    }
 
     // -----------------------------------------------------------------
     // Memory.
