@@ -32,6 +32,7 @@
 
 #[allow(warnings)]
 mod bindings;
+mod marshal;
 mod runtime_guest;
 
 use bindings::exports::wasmos::runtime::component_model::{
@@ -54,28 +55,21 @@ const BYTE_BUF_ALIGN: u32 = 1;
 /// Alignment for the err-slot.
 const ERR_SLOT_ALIGN: u32 = 4;
 
-fn err(category: ErrorCategory, message: impl Into<String>) -> Error {
+pub(crate) fn err(category: ErrorCategory, message: impl Into<String>) -> Error {
     Error { category, message: message.into() }
 }
 
-fn invalid(msg: impl Into<String>) -> Error {
+pub(crate) fn invalid(msg: impl Into<String>) -> Error {
     err(ErrorCategory::InvalidArgument, msg)
 }
 
-fn internal(msg: impl Into<String>) -> Error {
+pub(crate) fn internal(msg: impl Into<String>) -> Error {
     err(ErrorCategory::Internal, msg)
 }
 
-/// Given a shared runtime-guest CoreInstance and an ABI export name,
-/// call it with a single u32 arg. Convenience for `wasmcm_alloc(size)`.
-fn call_i32(rt: &CoreInstance, name: &str, args: &[Value]) -> Result<Vec<Value>, Error> {
-    rt.invoke(name, args)
-}
-
 /// wasmcm_alloc(size, align) -> ptr
-fn wasmcm_alloc(rt: &CoreInstance, size: u32, align: u32) -> Result<u32, Error> {
-    let out = call_i32(
-        rt,
+pub(crate) fn wasmcm_alloc(rt: &CoreInstance, size: u32, align: u32) -> Result<u32, Error> {
+    let out = rt.invoke(
         abi::ALLOC,
         &[Value::VI32(size as i32), Value::VI32(align as i32)],
     )?;
@@ -89,9 +83,8 @@ fn wasmcm_alloc(rt: &CoreInstance, size: u32, align: u32) -> Result<u32, Error> 
 }
 
 /// wasmcm_free(ptr, size) — best-effort; errors ignored.
-fn wasmcm_free(rt: &CoreInstance, ptr: u32, size: u32) {
-    let _ = call_i32(
-        rt,
+pub(crate) fn wasmcm_free(rt: &CoreInstance, ptr: u32, size: u32) {
+    let _ = rt.invoke(
         abi::FREE,
         &[Value::VI32(ptr as i32), Value::VI32(size as i32)],
     );
@@ -284,59 +277,78 @@ impl GuestInstance for InstanceRes {
     }
 
     fn invoke(&self, export_name: String, args: Vec<Value>) -> Result<Vec<Value>, Error> {
-        if !args.is_empty() {
-            return Err(err(
-                ErrorCategory::Unsupported,
-                "adapter-wasm-cm: non-empty invoke args not yet wired — Phase 4 \
-                 (ComponentValue codec)",
-            ));
-        }
-
         let name_bytes = export_name.as_bytes();
+        let name_len = name_bytes.len() as u32;
         let err_ptr = wasmcm_alloc(&self.rt_guest, ERR_SLOT_BYTES, ERR_SLOT_ALIGN)?;
-        let result_slot = wasmcm_alloc(&self.rt_guest, ERR_SLOT_BYTES, ERR_SLOT_ALIGN)?;
-        let name_ptr = wasmcm_alloc(&self.rt_guest, name_bytes.len() as u32, BYTE_BUF_ALIGN)?;
+        let name_ptr = wasmcm_alloc(&self.rt_guest, name_len, BYTE_BUF_ALIGN)?;
 
-        let written = self
+        let name_written = self
             .rt_guest
             .write_memory(name_ptr, name_bytes)
             .map_err(|e| err(e.category, format!("write export name: {}", e.message)));
+        if let Err(e) = name_written {
+            wasmcm_free(&self.rt_guest, name_ptr, name_len);
+            wasmcm_free(&self.rt_guest, err_ptr, ERR_SLOT_BYTES);
+            return Err(e);
+        }
 
-        let call_result = match written {
-            Err(e) => Err(e),
-            Ok(_) => self.rt_guest.invoke(
-                abi::CALL_EXPORT_V2,
-                &[
-                    Value::VI32(self.handle as i32),
-                    Value::VI32(name_ptr as i32),
-                    Value::VI32(name_bytes.len() as i32),
-                    Value::VI32(0),
-                    Value::VI32(0),
-                    Value::VI32(result_slot as i32),
-                    Value::VI32(err_ptr as i32),
-                ],
-            ),
+        let (args_ptr, args_len) = match marshal::encode_args(&self.rt_guest, &args) {
+            Ok(t) => t,
+            Err(e) => {
+                wasmcm_free(&self.rt_guest, name_ptr, name_len);
+                wasmcm_free(&self.rt_guest, err_ptr, ERR_SLOT_BYTES);
+                return Err(e);
+            }
         };
 
-        wasmcm_free(&self.rt_guest, name_ptr, name_bytes.len() as u32);
+        // wasmcm_call_export_v2(instance, name_ptr, name_len,
+        //   arg_frame_ptr, arg_frame_len, out_err_ptr) -> u32 (result frame ptr)
+        let call_result = self.rt_guest.invoke(
+            abi::CALL_EXPORT_V2,
+            &[
+                Value::VI32(self.handle as i32),
+                Value::VI32(name_ptr as i32),
+                Value::VI32(name_len as i32),
+                Value::VI32(args_ptr as i32),
+                Value::VI32(args_len as i32),
+                Value::VI32(err_ptr as i32),
+            ],
+        );
+
+        wasmcm_free(&self.rt_guest, name_ptr, name_len);
+        if args_len > 0 {
+            wasmcm_free(&self.rt_guest, args_ptr, args_len);
+        }
 
         match call_result {
-            Ok(_) => {
+            Ok(v) => {
+                let result_frame_ptr = match v.as_slice() {
+                    [Value::VI32(p)] => *p as u32,
+                    other => {
+                        wasmcm_free(&self.rt_guest, err_ptr, ERR_SLOT_BYTES);
+                        return Err(internal(format!(
+                            "wasmcm_call_export_v2 unexpected return shape: {other:?}"
+                        )));
+                    }
+                };
                 let tag = read_err_tag(&self.rt_guest, err_ptr);
                 wasmcm_free(&self.rt_guest, err_ptr, ERR_SLOT_BYTES);
-                wasmcm_free(&self.rt_guest, result_slot, ERR_SLOT_BYTES);
+                // ptr == 0 && tag != 0 → error. ptr == 0 && tag == 0 → no results.
+                // ptr != 0 → success with results (frame at ptr, self-freed by decode).
                 if tag != 0 {
-                    Err(invalid(format!(
+                    if result_frame_ptr != 0 {
+                        // Defensive: free the frame even though the doc says
+                        // it shouldn't exist alongside an error.
+                        let _ = marshal::decode_results(&self.rt_guest, result_frame_ptr);
+                    }
+                    return Err(invalid(format!(
                         "wasmcm_call_export_v2 failed with errTag={tag}"
-                    )))
-                } else {
-                    // MVP: real result decode is Phase 4.
-                    Ok(Vec::new())
+                    )));
                 }
+                marshal::decode_results(&self.rt_guest, result_frame_ptr)
             }
             Err(e) => {
                 wasmcm_free(&self.rt_guest, err_ptr, ERR_SLOT_BYTES);
-                wasmcm_free(&self.rt_guest, result_slot, ERR_SLOT_BYTES);
                 Err(err(
                     e.category,
                     format!("wasmcm_call_export_v2 trap: {}", e.message),
