@@ -12,6 +12,7 @@
 !examples/guest-demo-portable-run/workload.wat
 !examples/guest-demo-portable-run/workload.wasm
 !manifests/artifacts/*.wasm
+!tests/e2e-fixtures/*.wasm
 
 # IDE
 .vscode/
