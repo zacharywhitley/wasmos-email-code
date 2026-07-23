@@ -143,9 +143,10 @@ for the reasoning.
 
 `generated/` holds [wit-js-bindgen](https://github.com/tegmentum/wit-js-bindgen)
 output for each [browser-wit](https://github.com/tegmentum/browser-wit)
-package — one `<world>.d.ts` + `<world>.mjs` pair per package under
-`generated/<pkg>/`. Plus a hand-authored `generated/index.d.ts` that
-composes the two shapes the adapter cares about:
+package — for each package, both `--role=consumer` (`<world>.d.ts` +
+`<world>.mjs`) and `--role=implementer` (`<world>.impl.d.ts` +
+`<world>.impl.mjs`) under `generated/<pkg>/`. Plus a hand-authored
+`generated/index.d.ts` that composes the shapes the adapter cares about:
 
 - `BrowserImplsWit` — strict WIT-conforming shape. Methods returning
   `result<T, E>` are `{tag:"ok",val:T} | {tag:"err",val:E}`. A wasm
@@ -154,12 +155,17 @@ composes the two shapes the adapter cares about:
   `result<T, E>` throw `FsError`/`IoError` instead — idiomatic JS.
   See `src/errors.mjs` for the classes; the adapter maps them to
   `host-error` at the wasm boundary.
+- `<Pkg>HostCmImpls` + `create<Pkg>HostImportBag` type aliases —
+  re-exports from each `.impl.d.ts`. These are the shapes a CM path
+  will consume; not wired at runtime today.
 
-The generated `.mjs` files are NOT used at runtime today — only the
-`.d.ts` shapes back the JSDoc annotations on `src/default-impls.mjs`
-and `src/shim.mjs`, enforced by `npm run typecheck`. Wiring the
-generated `.mjs` runtime (CM-mode instantiation) is future work,
-blocked on a component-model instantiator on the browser side.
+None of the generated `.mjs` files are used at runtime today. The
+consumer `.d.ts` shapes back the JSDoc annotations on
+`src/default-impls.mjs` and `src/shim.mjs`, enforced by
+`npm run typecheck`. The implementer `.impl.mjs` `createImportBag`
+helpers wait for the -cm crate path (CM-mode instantiation);
+wiring is future work, blocked on a component-model instantiator
+on the browser side.
 
 Regenerate after any browser-wit change:
 

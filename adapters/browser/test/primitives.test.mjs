@@ -356,3 +356,32 @@ test("linkTo ignores non-wasip2_host imports", () => {
         WebAssembly.Module.imports = savedImports;
     }
 });
+
+test("custom crypto impl override wins over default", () => {
+    const bytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+    const shim = createShim({ crypto: {
+        getRandomBytes(len) { return bytes.subarray(0, len); },
+        getRandomU64() { return 0xdeadbeefdeadbeefn; },
+    } });
+    assert.equal(shim.impls.crypto.getRandomU64(), 0xdeadbeefdeadbeefn);
+    const buf = new ArrayBuffer(16);
+    const mem = new WebAssembly.Memory({ initial: 1 });
+    new Uint8Array(mem.buffer).set([0]);
+    shim._setMemory(mem);
+    shim.primitives.random_get_bytes(0, 4);
+    assert.deepEqual(Array.from(new Uint8Array(mem.buffer, 0, 4)), [1, 2, 3, 4]);
+});
+
+test("custom process.args impl surfaces through args_count/get", () => {
+    const shim = createShim({ process: {
+        args: {
+            count() { return 2; },
+            get(i) { return ["prog", "arg1"][i]; },
+        },
+        env: { count() { return 0; }, getAt(_) { throw new Error("oob"); }, lookup(_) { return undefined; } },
+        exit: { exit(_) {} },
+    } });
+    assert.equal(shim.primitives.args_count(), 2);
+    assert.equal(shim.primitives.args_get_len(0), 4);
+    assert.equal(shim.primitives.args_get_len(1), 4);
+});

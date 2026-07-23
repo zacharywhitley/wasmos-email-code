@@ -115,3 +115,38 @@ export type {
     Oflags,
     BrowserFetchFetch,
 };
+
+// Implementer-side CM bindings — createImportBag(impls, memoryProvider)
+// produces a WebAssembly.Imports bag that satisfies the wasm-side
+// canonical-ABI-lowered imports of a component importing browser-wit.
+// Not consumed at runtime today (the adapter binds bare-core
+// wasip2_host.* extern "C" imports, not CM imports). Ready for the
+// -cm crate path when wasi-p2-rs wires it.
+export type {
+    Impls as CryptoHostCmImpls,
+    createImportBag as createCryptoHostImportBag,
+} from "./crypto/crypto-host.impl";
+export type {
+    Impls as TimeHostCmImpls,
+    createImportBag as createTimeHostImportBag,
+} from "./time/time-host.impl";
+export type {
+    Impls as ConsoleHostCmImpls,
+    createImportBag as createConsoleHostImportBag,
+} from "./console/console-host.impl";
+export type {
+    Impls as FetchHostCmImpls,
+    createImportBag as createFetchHostImportBag,
+} from "./fetch/fetch-host.impl";
+export type {
+    Impls as ProcessHostCmImpls,
+    createImportBag as createProcessHostImportBag,
+} from "./process/process-host.impl";
+export type {
+    Impls as StdioHostCmImpls,
+    createImportBag as createStdioHostImportBag,
+} from "./stdio/stdio-host.impl";
+export type {
+    Impls as FilesystemHostCmImpls,
+    createImportBag as createFilesystemHostImportBag,
+} from "./filesystem/filesystem-host.impl";

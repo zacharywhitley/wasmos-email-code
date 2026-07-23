@@ -2,6 +2,8 @@ import { FsError } from "./errors.mjs";
 
 /** @typedef {import("../generated").BrowserImpls} BrowserImpls */
 
+const utf8Dec = new TextDecoder("utf-8", { fatal: false });
+
 /** @returns {BrowserImpls["crypto"]} */
 export function defaultCrypto() {
     return {
@@ -22,12 +24,8 @@ export function defaultCrypto() {
 export function defaultTime() {
     return {
         monotonic: {
-            now() {
-                return BigInt(Math.round(globalThis.performance.now() * 1e6));
-            },
-            resolution() {
-                return 1_000n;
-            },
+            now() { return BigInt(Math.round(globalThis.performance.now() * 1e6)); },
+            resolution() { return 1_000n; },
         },
         wall: {
             now() {
@@ -45,8 +43,7 @@ export function defaultTime() {
 export function defaultConsole() {
     return {
         write(level, message) {
-            const sink = globalThis.console[level] ?? globalThis.console.log;
-            sink.call(globalThis.console, message);
+            (globalThis.console[level] ?? globalThis.console.log)(message);
         },
     };
 }
@@ -63,55 +60,19 @@ export function defaultProcess() {
             getAt(_i) { throw new Error("browser:process/env.getAt: out of range"); },
             lookup(_name) { return undefined; },
         },
-        exit: {
-            exit(_status) {},
-        },
+        exit: { exit(_status) {} },
     };
 }
 
 /** @returns {BrowserImpls["stdio"]} */
 export function defaultStdio() {
-    /** @type {{ out: string[]; err: string[] }} */
-    const bufs = { out: [], err: [] };
-    /**
-     * @param {string[]} buf
-     * @param {(line: string) => void} sink
-     */
-    const flushLines = (buf, sink) => {
-        const joined = buf.join("");
-        buf.length = 0;
-        let idx = joined.indexOf("\n");
-        if (idx < 0) {
-            if (joined.length > 0) buf.push(joined);
-            return;
-        }
-        let rest = joined;
-        while ((idx = rest.indexOf("\n")) >= 0) {
-            sink(rest.slice(0, idx));
-            rest = rest.slice(idx + 1);
-        }
-        if (rest.length > 0) buf.push(rest);
-    };
-    const decoder = new TextDecoder("utf-8");
-    /**
-     * @param {"out"|"err"} bufKey
-     * @param {Uint8Array} bytes
-     * @param {(line: string) => void} sink
-     */
-    const write = (bufKey, bytes, sink) => {
-        bufs[bufKey].push(decoder.decode(bytes));
-        flushLines(bufs[bufKey], sink);
-        return bytes.length;
-    };
     return {
-        stdin: {
-            read(_maxLen) { return new Uint8Array(0); },
-        },
+        stdin: { read(_maxLen) { return new Uint8Array(0); } },
         stdout: {
-            write(bytes) { return write("out", bytes, (line) => globalThis.console.log(line)); },
+            write(bytes) { globalThis.console.log(utf8Dec.decode(bytes)); return bytes.length; },
         },
         stderr: {
-            write(bytes) { return write("err", bytes, (line) => globalThis.console.error(line)); },
+            write(bytes) { globalThis.console.error(utf8Dec.decode(bytes)); return bytes.length; },
         },
     };
 }
