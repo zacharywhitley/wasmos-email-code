@@ -42,39 +42,111 @@ use bindings::exports::wasmos::runtime::types::{
 };
 use bindings::tegmentum::common::errors::ErrorCategory;
 
-pub struct ModuleStub;
-impl GuestModule for ModuleStub {
+// -----------------------------------------------------------------------------
+// core.module — compiled core-Wasm module
+// -----------------------------------------------------------------------------
+
+pub struct ModuleRes {
+    /// Raw bytes kept for re-compilation. `CoreInstanceRes` recompiles
+    /// against its own engine (same rationale as `ComponentRes` — cross-
+    /// engine handles are not portable). Not the memory-cheapest design;
+    /// swap for a shared compile cache if instantiation cost matters.
+    bytes: Vec<u8>,
+    /// Compiled against the source runtime's engine. Only used for
+    /// `export_names` introspection — never handed to a different engine.
+    module: hw::module::Module,
+}
+
+impl GuestModule for ModuleRes {
     fn from_bytes(
-        _runtime: export_core::RuntimeBorrow<'_>,
-        _bytes: Vec<u8>,
+        runtime: export_core::RuntimeBorrow<'_>,
+        bytes: Vec<u8>,
     ) -> Result<export_core::Module, Error> {
-        Err(Error {
-            category: ErrorCategory::Unsupported,
-            message: "core.module not implemented in Phase 1 — adds in Phase 2".into(),
-        })
+        let rt: &Runtime = runtime.get();
+        let module = hw::module_compile::from_binary(&rt.engine, &bytes).map_err(map_host_err)?;
+        Ok(export_core::Module::new(ModuleRes { bytes, module }))
     }
+
     fn export_names(&self) -> Vec<String> {
-        Vec::new()
+        self.module.exports().into_iter().map(|e| e.name).collect()
     }
 }
 
-pub struct CoreInstanceStub;
-impl GuestCoreInstance for CoreInstanceStub {
+// -----------------------------------------------------------------------------
+// core.core-instance — live core-Wasm instance
+// -----------------------------------------------------------------------------
+
+/// Fully self-contained instance — owns its own engine, store, and
+/// wasmtime::Instance. Mirrors the design of `InstanceRes` (component
+/// version) for the same reason: `instance.instantiate` takes a store,
+/// and the store must live on the same engine as the module. Sharing
+/// an engine across resources of unknown lifetime is fragile through
+/// the WIT boundary, so each core-instance carries its own.
+pub struct CoreInstanceRes {
+    // Drop order matters — inst before store, store before engine.
+    inst: hw::instance::Instance,
+    store: hw::store::Store,
+    #[allow(dead_code)]
+    engine: hw::engine::Engine,
+}
+
+impl GuestCoreInstance for CoreInstanceRes {
     fn from_module(
-        _runtime: export_core::RuntimeBorrow<'_>,
-        _module: export_core::ModuleBorrow<'_>,
-        _caps: Vec<Capability>,
+        runtime: export_core::RuntimeBorrow<'_>,
+        module: export_core::ModuleBorrow<'_>,
+        caps: Vec<Capability>,
     ) -> Result<export_core::CoreInstance, Error> {
-        Err(Error {
-            category: ErrorCategory::Unsupported,
-            message: "core.core-instance not implemented in Phase 1 — adds in Phase 2".into(),
-        })
+        // Phase 2: capability-to-import mapping is not yet wired.
+        // host:wasmtime/instance.instantiate takes no imports list — a
+        // module with imports would need the linker path (host:wasmtime/
+        // linker), and capability translation is a Phase 3+ concern.
+        if !caps.is_empty() {
+            return Err(Error {
+                category: ErrorCategory::Unsupported,
+                message: "core-instance capability mapping is Phase 3 work — \
+                          Phase 2 supports only import-free modules"
+                    .into(),
+            });
+        }
+
+        let rt: &Runtime = runtime.get();
+        let m: &ModuleRes = module.get();
+
+        let engine = hw::engine::Engine::new();
+        let store = hw::store::Store::new(&engine);
+        if let Some(max) = rt.limits.max_memory_bytes {
+            store.set_limits(hw::store::StoreLimits {
+                max_memory_size: Some(max),
+                max_table_elements: None,
+                max_instances: None,
+                max_tables: None,
+                max_memories: None,
+            });
+        }
+
+        // Recompile from source bytes against THIS engine — cross-engine
+        // module handles are not valid.
+        let recompiled = hw::module_compile::from_binary(&engine, &m.bytes).map_err(map_host_err)?;
+        let inst = hw::instance::Instance::instantiate(&store, &recompiled).map_err(map_host_err)?;
+
+        Ok(export_core::CoreInstance::new(CoreInstanceRes { inst, store, engine }))
     }
-    fn invoke(&self, _export_name: String, _args: Vec<Value>) -> Result<Vec<Value>, Error> {
-        Err(Error {
-            category: ErrorCategory::Unsupported,
-            message: "core.core-instance.invoke not implemented".into(),
-        })
+
+    fn invoke(&self, export_name: String, args: Vec<Value>) -> Result<Vec<Value>, Error> {
+        let func = self
+            .inst
+            .get_func(&self.store, &export_name)
+            .ok_or_else(|| Error {
+                message: format!("no core export named {export_name:?}"),
+                category: ErrorCategory::NotFound,
+            })?;
+
+        let wt_args: Vec<hw::refs::Val> = args
+            .into_iter()
+            .map(portable_val_to_core_val)
+            .collect::<Result<Vec<_>, _>>()?;
+        let wt_results = func.call(&self.store, wt_args).map_err(map_host_err)?;
+        wt_results.into_iter().map(core_val_to_portable_val).collect()
     }
 }
 
@@ -236,8 +308,8 @@ struct Component;
 
 impl CoreGuest for Component {
     type Runtime = Runtime;
-    type Module = ModuleStub;
-    type CoreInstance = CoreInstanceStub;
+    type Module = ModuleRes;
+    type CoreInstance = CoreInstanceRes;
 }
 
 impl ComponentModelGuest for Component {
@@ -261,6 +333,10 @@ impl ComponentModelGuest for Component {
 /// semantics) when they know they're on wasmtime, without breaking
 /// on backends that don't have them (WAMR, WasmEdge).
 const FEATURES: &[&str] = &[
+    // Core-Wasm surface — Phase 2 wires module compile + instantiate +
+    // invoke against host:wasmtime/{module-compile,instance,refs}.
+    // Import-free modules only; capability-to-import mapping deferred.
+    "core",
     // Component surface — adapter-wasmtime uses host:wasmtime's
     // component-linker path, which is full component-model.
     "component-model",
@@ -342,6 +418,47 @@ fn map_host_err(e: hw::types::Error) -> Error {
     Error {
         message: e.message,
         category: ErrorCategory::Internal,
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Core-Wasm value marshalling — numeric only. Non-numeric variants trap
+// at the boundary per the trap-at-boundary rule in the alignment design.
+// -----------------------------------------------------------------------------
+
+fn portable_val_to_core_val(v: Value) -> Result<hw::refs::Val, Error> {
+    match v {
+        Value::VI32(x) => Ok(hw::refs::Val::VI32(x)),
+        Value::VI64(x) => Ok(hw::refs::Val::VI64(x)),
+        Value::VF32(x) => Ok(hw::refs::Val::VF32(x)),
+        Value::VF64(x) => Ok(hw::refs::Val::VF64(x)),
+        Value::VString(_) | Value::VBytes(_) | Value::VNull => Err(Error {
+            category: ErrorCategory::InvalidArgument,
+            message: "core-Wasm signatures accept only numeric values (v-i32/v-i64/v-f32/v-f64); \
+                      strings/bytes/null require the component-model interface"
+                .into(),
+        }),
+    }
+}
+
+fn core_val_to_portable_val(v: hw::refs::Val) -> Result<Value, Error> {
+    match v {
+        hw::refs::Val::VI32(x) => Ok(Value::VI32(x)),
+        hw::refs::Val::VI64(x) => Ok(Value::VI64(x)),
+        hw::refs::Val::VF32(x) => Ok(Value::VF32(x)),
+        hw::refs::Val::VF64(x) => Ok(Value::VF64(x)),
+        hw::refs::Val::VV128(_)
+        | hw::refs::Val::VFuncref(_)
+        | hw::refs::Val::VFuncrefNull
+        | hw::refs::Val::VExternref(_)
+        | hw::refs::Val::VExternrefNull
+        | hw::refs::Val::VAnyref(_)
+        | hw::refs::Val::VAnyrefNull => Err(Error {
+            category: ErrorCategory::InvalidArgument,
+            message: "core-Wasm result is not a scalar numeric type — \
+                      v128/reference types are not mapped through the portable value shape"
+                .into(),
+        }),
     }
 }
 
