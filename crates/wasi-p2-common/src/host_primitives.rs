@@ -1,149 +1,28 @@
-//! Raw `extern "C"` bindings to the `wasip2:host/primitives` interface.
+//! Safe wrappers on top of the auto-generated
+//! [`crate::generated_host_primitives`] extern-C bindings.
 //!
-//! One-for-one with `wit/host-primitives.wit`, projected into a C ABI
-//! for core-Wasm interop. All imports live in the Wasm module named
-//! `wasip2_host` — the Endive shim (adapters/endive) binds every entry
-//! here to a JVM implementation of the same shape.
+//! The extern bindings themselves are produced by the
+//! `tools/host-primitives-codegen` crate from `wit/host-primitives.wit`
+//! and re-exported here so callers keep using the historical
+//! `wasi_p2_common::host_primitives::*` path. Editing them by hand is
+//! a no-op: `just codegen` overwrites the file.
 //!
-//! ## Scalar-only surface
+//! ## Byte transport
 //!
-//! Every extern in this module returns either a scalar (`u32`, `u64`,
-//! `i32`) or writes bytes into a caller-provided buffer. Strings and
-//! byte lists are exchanged via the pattern:
-//!
-//! 1. Guest calls a `*_len` primitive to learn the required length.
-//! 2. Guest allocates a buffer of that length on the guest heap.
-//! 3. Guest calls a `*_read` primitive with `(ptr, len)` to copy the
-//!    bytes.
-//!
-//! This keeps the host free of any knowledge about guest allocators
-//! (`cabi_realloc`, `wee_alloc`, `dlmalloc`, ...). The `wasi-p2-*` crates
-//! wrap these leaves in ergonomic Rust APIs.
-//!
-//! ## Safety
-//!
-//! Every entry is `unsafe`. Callers must uphold:
-//! - buffer pointers point to at least `len` writable / readable bytes
-//!   inside the guest linear memory;
-//! - the descriptors / preopens passed in were previously produced by
-//!   the host itself.
+//! Every string / byte-list value crosses the boundary via a
+//! `(len, read)` pair — see the module doc on
+//! [`crate::generated_host_primitives`]. The safe helpers in this file
+//! wrap that dance into idiomatic Rust: [`args`], [`env_pairs`],
+//! [`fill_random`], [`write_stdout`], [`write_stderr`].
 
 use crate::HostError;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-// -----------------------------------------------------------------------------
-// wasm target: the actual imports.
-// -----------------------------------------------------------------------------
-
-#[cfg(target_family = "wasm")]
-#[allow(missing_docs)]
-#[link(wasm_import_module = "wasip2_host")]
-extern "C" {
-    // Args.
-    pub fn args_count() -> u32;
-    pub fn args_get_len(index: u32) -> u32;
-    pub fn args_get_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32;
-
-    // Environment.
-    pub fn env_count() -> u32;
-    pub fn env_name_len(index: u32) -> u32;
-    pub fn env_name_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32;
-    pub fn env_value_len(index: u32) -> u32;
-    pub fn env_value_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32;
-
-    // Exit.
-    pub fn proc_exit(status: u32) -> !;
-
-    // Clocks (nanosecond resolution).
-    pub fn clock_monotonic_now_ns() -> u64;
-    pub fn clock_wall_now_ns() -> u64;
-    pub fn clock_monotonic_resolution_ns() -> u64;
-
-    // Random.
-    pub fn random_get_bytes(out_ptr: *mut u8, out_len: u32);
-
-    // Byte streams.
-    pub fn stream_stdin_read(out_ptr: *mut u8, out_cap: u32) -> i32;
-    pub fn stream_stdout_write(in_ptr: *const u8, in_len: u32) -> i32;
-    pub fn stream_stderr_write(in_ptr: *const u8, in_len: u32) -> i32;
-
-    // Filesystem.
-    pub fn fs_preopen_count() -> u32;
-    pub fn fs_preopen_name_len(index: u32) -> u32;
-    pub fn fs_preopen_name_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32;
-    pub fn fs_open(
-        dir: u32,
-        path_ptr: *const u8,
-        path_len: u32,
-        flags: u32,
-    ) -> i32;
-    pub fn fs_read(fd: u32, out_ptr: *mut u8, out_cap: u32) -> i32;
-    pub fn fs_write(fd: u32, in_ptr: *const u8, in_len: u32) -> i32;
-    pub fn fs_close(fd: u32) -> i32;
-    /// Writes a 24-byte payload: `u32 kind_tag | u32 pad | u64 size | u64 mtime_ns`.
-    pub fn fs_stat(fd: u32, out_ptr: *mut u8) -> i32;
-}
-
-// -----------------------------------------------------------------------------
-// Non-wasm targets: unimplemented stubs so cargo check / clippy work.
-// Tests that need real behaviour should target wasm32-unknown-unknown or
-// mock the primitives at the wasi-p2-* crate level.
-// -----------------------------------------------------------------------------
-
-#[cfg(not(target_family = "wasm"))]
-mod stubs {
-    #![allow(clippy::missing_safety_doc)]
-    #![allow(unused_variables)]
-    #![allow(missing_docs)]
-
-    macro_rules! stub {
-        ($vis:vis unsafe fn $name:ident ( $($arg:ident : $ty:ty),* $(,)? ) -> ! ) => {
-            $vis unsafe extern "C" fn $name($($arg: $ty),*) -> ! {
-                unimplemented!(concat!(stringify!($name), " is only defined on wasm targets"))
-            }
-        };
-        ($vis:vis unsafe fn $name:ident ( $($arg:ident : $ty:ty),* $(,)? ) $(-> $ret:ty)? ) => {
-            $vis unsafe extern "C" fn $name($($arg: $ty),*) $(-> $ret)? {
-                unimplemented!(concat!(stringify!($name), " is only defined on wasm targets"))
-            }
-        };
-    }
-
-    stub!(pub unsafe fn args_count() -> u32);
-    stub!(pub unsafe fn args_get_len(index: u32) -> u32);
-    stub!(pub unsafe fn args_get_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32);
-
-    stub!(pub unsafe fn env_count() -> u32);
-    stub!(pub unsafe fn env_name_len(index: u32) -> u32);
-    stub!(pub unsafe fn env_name_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32);
-    stub!(pub unsafe fn env_value_len(index: u32) -> u32);
-    stub!(pub unsafe fn env_value_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32);
-
-    stub!(pub unsafe fn proc_exit(status: u32) -> !);
-
-    stub!(pub unsafe fn clock_monotonic_now_ns() -> u64);
-    stub!(pub unsafe fn clock_wall_now_ns() -> u64);
-    stub!(pub unsafe fn clock_monotonic_resolution_ns() -> u64);
-
-    stub!(pub unsafe fn random_get_bytes(out_ptr: *mut u8, out_len: u32));
-
-    stub!(pub unsafe fn stream_stdin_read(out_ptr: *mut u8, out_cap: u32) -> i32);
-    stub!(pub unsafe fn stream_stdout_write(in_ptr: *const u8, in_len: u32) -> i32);
-    stub!(pub unsafe fn stream_stderr_write(in_ptr: *const u8, in_len: u32) -> i32);
-
-    stub!(pub unsafe fn fs_preopen_count() -> u32);
-    stub!(pub unsafe fn fs_preopen_name_len(index: u32) -> u32);
-    stub!(pub unsafe fn fs_preopen_name_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32);
-    stub!(pub unsafe fn fs_open(dir: u32, path_ptr: *const u8, path_len: u32, flags: u32) -> i32);
-    stub!(pub unsafe fn fs_read(fd: u32, out_ptr: *mut u8, out_cap: u32) -> i32);
-    stub!(pub unsafe fn fs_write(fd: u32, in_ptr: *const u8, in_len: u32) -> i32);
-    stub!(pub unsafe fn fs_close(fd: u32) -> i32);
-    stub!(pub unsafe fn fs_stat(fd: u32, out_ptr: *mut u8) -> i32);
-}
-
-#[cfg(not(target_family = "wasm"))]
-pub use stubs::*;
+// The C ABI surface — auto-generated. Re-exported so callers keep
+// reaching into `host_primitives::foo` without having to know about
+// the split.
+pub use crate::generated_host_primitives::*;
 
 // -----------------------------------------------------------------------------
 // Safe wrappers.

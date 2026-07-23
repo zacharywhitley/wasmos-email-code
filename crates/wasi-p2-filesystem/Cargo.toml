@@ -1,6 +1,6 @@
 [package]
 name = "wasi-p2-filesystem"
-description = "Placeholder crate: wasi:filesystem/types + wasi:filesystem/preopens over wasip2:host/primitives (not yet implemented)."
+description = "Portable wasi:filesystem/types + wasi:filesystem/preopens safe wrappers over wasip2:host/primitives (open/read/write/close/stat/preopens)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

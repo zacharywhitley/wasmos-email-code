@@ -1,0 +1,33 @@
+// wit-bindgen world for the wasi-p2-io componentization pass.
+//
+// Exports the real wasi:io/streams@0.2.3, wasi:io/error@0.2.3, and
+// wasi:io/poll@0.2.3 interfaces on top of the wasip2:host/primitives
+// leaf-op boundary. Produced by `wasm-tools component new` from the
+// core cdylib built here.
+//
+// The stream read/write/skip/blocking-* exports lower straight into
+// the sync stream primitives (`stream-stdin-read`, `stream-stdout-write`,
+// `stream-stderr-write`). Because those primitives are synchronous, the
+// non-blocking and blocking forms currently share bodies — see
+// wasi-p2-io/src/lib.rs.
+//
+// subscribe / poll / pollable resource state is deferred. The
+// wasip2:host/primitives surface has no pollable primitive yet and the
+// JVM host chain has no async runtime, so subscribe / ready / block /
+// poll trap with a clear message. This mirrors the shape decision made
+// for wasi-p2-clocks-cm's subscribe-instant / subscribe-duration.
+//
+// Input-stream and output-stream resources have no constructor exposed
+// on this world; downstream components acquire handles via other
+// wasi:io producers (typically wasi:cli/stdin, stdout, stderr in a
+// separate -cm crate wired up when that surface lands).
+
+package tegmentum:wasi-p2-io-cm;
+
+world streams {
+    import wasip2:host/primitives@0.1.0;
+
+    export wasi:io/error@0.2.3;
+    export wasi:io/poll@0.2.3;
+    export wasi:io/streams@0.2.3;
+}

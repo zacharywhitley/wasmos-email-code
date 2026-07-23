@@ -1,6 +1,275 @@
-//! Placeholder for `wasi:filesystem/types`, `wasi:filesystem/preopens`.
+//! `wasi:filesystem/types@0.2` + `wasi:filesystem/preopens@0.2` safe
+//! wrappers over the `wasip2:host/primitives` filesystem leaves.
 //!
-//! Scaffold-only: the fs-* primitives are already declared in
-//! `wasip2:host/primitives`, so filling this crate in is mostly
-//! wire-format work over the existing host boundary. See
-//! `wit/wasi/filesystem/` for the interfaces this crate will export.
+//! The extern-C surface itself lives in
+//! [`wasi_p2_common::generated_host_primitives`] and is auto-generated
+//! from `wit/host-primitives.wit`. This crate layers idiomatic Rust on
+//! top of that scalar C ABI so callers do not have to deal with
+//! `(ptr, len)` pairs, negative-int error codes, or the packed 24-byte
+//! `fs-stat` payload.
+//!
+//! ## Shape proof
+//!
+//! Same pattern as `wasi-p2-clocks` / `wasi-p2-random`: every fallible
+//! function here is a straight bounce into a single host primitive.
+//! The parallel `wasi-p2-filesystem-cm` crate turns this surface into
+//! a real Component Model component (see
+//! `wasi-p2-filesystem-cm/src/lib.rs`).
+//!
+//! ## What is intentionally not here
+//!
+//! `wasip2:host/primitives` deliberately keeps the filesystem surface
+//! small — one open, one read, one write, one close, one stat, and
+//! preopen enumeration. Everything WASI adds on top (positional
+//! read/write, directory entries, symlinks, timestamps, sync, advise,
+//! metadata hashes, ...) is either derived in the guest or not
+//! representable at all through today's primitive set and lives as an
+//! `unimplemented!()` body in `wasi-p2-filesystem-cm`. Adding those
+//! WASI operations means growing `wasip2:host/primitives` first, then
+//! adding the safe wrapper here.
+//!
+//! ## Why not `#![no_std]`
+//!
+//! The sibling `wasi-p2-common` crate is `no_std` because the
+//! extern-C surface it hosts does not need anything else. This crate
+//! is compiled as a `cdylib` for the Wasm target and shares the
+//! panic-handler / global-allocator wiring with `wasi-p2-clocks` and
+//! `wasi-p2-random` — those wrappers deliberately depend on `std`,
+//! and this one follows suit to keep the build story uniform.
+
+use core::mem::MaybeUninit;
+
+use wasi_p2_common::{host_primitives, HostError};
+
+// -----------------------------------------------------------------------------
+// Open flags.
+//
+// The host encodes `fs-open`'s `open-flags` as a scalar u32 bitmask
+// (see `wit/host-primitives.wit`). Keep the constants here so callers
+// do not have to keep the bit assignments straight themselves.
+// -----------------------------------------------------------------------------
+
+/// `bit 0 = read` — descriptor may be read from.
+pub const OPEN_READ: u32 = 1 << 0;
+/// `bit 1 = write` — descriptor may be written to.
+pub const OPEN_WRITE: u32 = 1 << 1;
+/// `bit 2 = create` — create the file if it does not exist.
+pub const OPEN_CREATE: u32 = 1 << 2;
+/// `bit 3 = truncate` — truncate the file to length zero on open.
+pub const OPEN_TRUNCATE: u32 = 1 << 3;
+
+// -----------------------------------------------------------------------------
+// Stat.
+// -----------------------------------------------------------------------------
+
+/// Coarse-grained file kind returned by [`stat`]. Mirrors the
+/// `fs-kind` variant in `wasip2:host/primitives`. The discriminant
+/// values are the on-wire tag order — do not reorder without also
+/// touching the Endive host and the generator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum FsKind {
+    /// Ordinary file.
+    RegularFile = 0,
+    /// Directory.
+    Directory = 1,
+    /// Symbolic link. Only observable if the host does not transparently
+    /// follow symlinks (the current Endive shim does not, but treat
+    /// this as best-effort — the primitive is deliberately minimal).
+    Symlink = 2,
+    /// Anything else the host can name but does not want to categorise
+    /// (block devices, sockets, ...).
+    Other = 3,
+}
+
+impl FsKind {
+    /// Decode the four-byte kind tag in the packed `fs-stat` payload.
+    /// Unknown values fall through to [`FsKind::Other`] so a
+    /// host-side generator drift never panics the guest.
+    #[must_use]
+    pub fn from_tag(tag: u32) -> Self {
+        match tag {
+            0 => FsKind::RegularFile,
+            1 => FsKind::Directory,
+            2 => FsKind::Symlink,
+            _ => FsKind::Other,
+        }
+    }
+}
+
+/// Decoded form of the packed 24-byte `fs-stat` payload the host
+/// writes back. Layout is fixed at
+/// `u32 kind_tag | u32 pad | u64 size | u64 mtime_ns` — see
+/// `compile_fs_stat` in `tools/host-primitives-codegen/src/main.rs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatInfo {
+    /// Coarse file kind.
+    pub kind: FsKind,
+    /// Byte length for regular files. Zero for anything else the host
+    /// does not report a size for.
+    pub size_bytes: u64,
+    /// Last modification time, in nanoseconds since the Unix epoch.
+    pub mtime_ns: u64,
+}
+
+// -----------------------------------------------------------------------------
+// Safe wrappers.
+// -----------------------------------------------------------------------------
+
+/// Open `path` under preopened directory `dir` with `open_flags`
+/// (any combination of the `OPEN_*` constants). Returns an opaque
+/// descriptor id the guest can pass to [`read`] / [`write`] / [`stat`]
+/// / [`close`].
+pub fn open(dir: u32, path: &str, open_flags: u32) -> Result<u32, HostError> {
+    let rc = unsafe { host_primitives::fs_open(dir, path.as_ptr(), path.len() as u32, open_flags) };
+    if rc >= 0 {
+        Ok(rc as u32)
+    } else {
+        Err(HostError::from_c_code(rc))
+    }
+}
+
+/// Read up to `max_len` bytes from the descriptor at its current
+/// offset. An empty vec means EOF.
+pub fn read(fd: u32, max_len: usize) -> Result<Vec<u8>, HostError> {
+    let mut buf: Vec<u8> = vec![0u8; max_len];
+    let rc = unsafe { host_primitives::fs_read(fd, buf.as_mut_ptr(), max_len as u32) };
+    if rc < 0 {
+        return Err(HostError::from_c_code(rc));
+    }
+    buf.truncate(rc as usize);
+    Ok(buf)
+}
+
+/// Write `bytes` to the descriptor at its current offset. Returns the
+/// number of bytes the host accepted (may be less than `bytes.len()`;
+/// callers are expected to loop until the buffer is drained).
+pub fn write(fd: u32, bytes: &[u8]) -> Result<u32, HostError> {
+    let rc = unsafe { host_primitives::fs_write(fd, bytes.as_ptr(), bytes.len() as u32) };
+    if rc >= 0 {
+        Ok(rc as u32)
+    } else {
+        Err(HostError::from_c_code(rc))
+    }
+}
+
+/// Release the descriptor. After this call the host is free to
+/// invalidate `fd`; using it again is a host-classified error.
+pub fn close(fd: u32) -> Result<(), HostError> {
+    let rc = unsafe { host_primitives::fs_close(fd) };
+    if rc >= 0 {
+        Ok(())
+    } else {
+        Err(HostError::from_c_code(rc))
+    }
+}
+
+/// Stat the descriptor. Decodes the packed 24-byte payload the host
+/// writes into `out_ptr` into a friendly [`StatInfo`].
+pub fn stat(fd: u32) -> Result<StatInfo, HostError> {
+    // The primitive writes `u32 kind_tag | u32 pad | u64 size | u64 mtime_ns`
+    // (24 bytes total, natural alignment). Use a MaybeUninit backing
+    // buffer sized 24 bytes so we avoid the small heap allocation.
+    let mut raw: MaybeUninit<[u8; 24]> = MaybeUninit::uninit();
+    let rc = unsafe { host_primitives::fs_stat(fd, raw.as_mut_ptr().cast::<u8>()) };
+    if rc < 0 {
+        return Err(HostError::from_c_code(rc));
+    }
+    // Safety: on success the host has written all 24 bytes.
+    let raw = unsafe { raw.assume_init() };
+    let kind_tag = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+    // raw[4..8] is the pad slot; ignore.
+    let size_bytes = u64::from_le_bytes([
+        raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15],
+    ]);
+    let mtime_ns = u64::from_le_bytes([
+        raw[16], raw[17], raw[18], raw[19], raw[20], raw[21], raw[22], raw[23],
+    ]);
+    Ok(StatInfo {
+        kind: FsKind::from_tag(kind_tag),
+        size_bytes,
+        mtime_ns,
+    })
+}
+
+/// Number of preopened directories the host is willing to expose. Every
+/// integer in `[0, preopen_count())` is a valid `dir` argument to
+/// [`open`].
+#[must_use]
+pub fn preopen_count() -> u32 {
+    unsafe { host_primitives::fs_preopen_count() }
+}
+
+/// Fetch the human-readable name of the preopen at `index` (e.g. `"/"`).
+/// The primitive is a `(len, read)` pair — see the module doc on
+/// [`wasi_p2_common::generated_host_primitives`].
+#[must_use]
+pub fn preopen_name(index: u32) -> String {
+    let len = unsafe { host_primitives::fs_preopen_name_len(index) } as usize;
+    let mut buf: Vec<u8> = vec![0u8; len];
+    if len > 0 {
+        let written =
+            unsafe { host_primitives::fs_preopen_name_read(index, buf.as_mut_ptr(), len as u32) }
+                as usize;
+        buf.truncate(written);
+    }
+    // Host promises UTF-8 for text-shaped primitives; fall back to a
+    // lossy conversion rather than panic if it drifts.
+    match String::from_utf8(buf) {
+        Ok(s) => s,
+        Err(e) => String::from_utf8_lossy(&e.into_bytes()).into_owned(),
+    }
+}
+
+/// Materialise `(preopen_id, name)` pairs for every preopen the host
+/// exposes. Convenience wrapper over [`preopen_count`] +
+/// [`preopen_name`]; matches the shape
+/// `wasi:filesystem/preopens.get-directories` needs.
+#[must_use]
+pub fn preopens() -> Vec<(u32, String)> {
+    let n = preopen_count();
+    let mut out: Vec<(u32, String)> = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        out.push((i, preopen_name(i)));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    //! Host-side unit tests. The extern-C surface is stubbed to
+    //! `unimplemented!()` on non-wasm targets (see
+    //! `wasi_p2_common::generated_host_primitives::stubs`), so the
+    //! wrappers themselves cannot be exercised here without a wasm
+    //! runtime — instead we pin the two pure-data pieces the host
+    //! codegen and the sandwich agree on: the `fs-kind` tag mapping
+    //! and the `OPEN_*` bit assignments.
+    //!
+    //! If either drifts, `wasi-p2-filesystem-cm` and the Java Endive
+    //! shim break in ways that would otherwise only surface at
+    //! integration time — catch it here.
+
+    use super::*;
+
+    #[test]
+    fn fs_kind_tag_layout_matches_host_wit() {
+        // Order in host-primitives.wit: regular-file, directory,
+        // symlink, other. Anything else falls through to Other so
+        // that a future host-side widening does not trap the guest.
+        assert_eq!(FsKind::from_tag(0), FsKind::RegularFile);
+        assert_eq!(FsKind::from_tag(1), FsKind::Directory);
+        assert_eq!(FsKind::from_tag(2), FsKind::Symlink);
+        assert_eq!(FsKind::from_tag(3), FsKind::Other);
+        assert_eq!(FsKind::from_tag(9999), FsKind::Other);
+    }
+
+    #[test]
+    fn open_flag_bit_assignments_match_host_wit() {
+        // Comment on fs-open in wit/host-primitives.wit is the source
+        // of truth for the bit assignment.
+        assert_eq!(OPEN_READ, 0b0001);
+        assert_eq!(OPEN_WRITE, 0b0010);
+        assert_eq!(OPEN_CREATE, 0b0100);
+        assert_eq!(OPEN_TRUNCATE, 0b1000);
+    }
+}

@@ -1,0 +1,170 @@
+// wasip2:host/primitives — v0 draft
+//
+// The tiny, WASI-agnostic leaf-operation boundary the `wasi-p2-*`
+// portable Rust crates ultimately call. Anything derivable in guest
+// Wasm from what is already here does NOT belong in this file; the
+// portable crates are responsible for deriving it.
+//
+// Design pattern is a direct mirror of `wasmcm:host/core-engine`
+// (see wasm-cm/wit/core-engine.wit and ADR-002).
+//
+// A host implementing this interface has no knowledge of WASI:
+//   - no wasi:cli, wasi:clocks, wasi:filesystem, wasi:random types
+//   - no descriptors, streams, poll, error resources
+//   - no cabi_realloc / lift / lower behaviour
+//
+// The Java (Endive) shim maps every operation here directly to
+// java.io / java.nio / java.time / java.security. Adapter authors
+// targeting other core-Wasm engines (Wasmtime, wasm3, JS engine,
+// Windmill, ...) reimplement this file's ~30 leaves and reuse the
+// wasi-p2-* Rust crates unchanged.
+
+package wasip2:host@0.1.0;
+
+interface primitives {
+    // -----------------------------------------------------------------
+    // Error surface.
+    //
+    // Kept flat and opaque. WASI-shaped error codes live in the
+    // wasi-p2-* crates that translate these into wasi:filesystem
+    // error-code etc.
+    // -----------------------------------------------------------------
+
+    variant host-error {
+        /// No such entity (file, env var, fd, ...).
+        not-found,
+        /// Caller lacks the required capability.
+        permission-denied,
+        /// Argument was not accepted (bad path shape, closed fd, ...).
+        invalid-argument,
+        /// Underlying I/O failed. String is host-supplied; the caller
+        /// must not rely on any particular wording.
+        io(string),
+        /// Anything the adapter cannot classify; guest treats as a
+        /// generic failure.
+        other(string),
+    }
+
+    // -----------------------------------------------------------------
+    // Environment + arguments.
+    //
+    // Env vars and arguments are captured once at process start on the
+    // host side. The guest reads them through indexed accessors so that
+    // it can construct wasi:cli/environment lists without needing the
+    // host to allocate strings on the guest heap directly.
+    // -----------------------------------------------------------------
+
+    /// Number of process arguments (argv[0] included).
+    args-count: func() -> u32;
+    /// Fetch argument at `index`. Traps if out of range.
+    args-get: func(index: u32) -> string;
+
+    /// Number of environment variables.
+    env-count: func() -> u32;
+    /// Return the (name, value) pair at `index`.
+    env-get-at: func(index: u32) -> tuple<string, string>;
+    /// Return the value for a given name, or none.
+    env-lookup: func(name: string) -> option<string>;
+
+    // -----------------------------------------------------------------
+    // Exit.
+    // -----------------------------------------------------------------
+
+    /// Terminate the guest process with the given status code. Must
+    /// not return.
+    proc-exit: func(status: u32);
+
+    // -----------------------------------------------------------------
+    // Clocks.
+    //
+    // Both return nanosecond-resolution unsigned 64-bit values. The
+    // wasi:clocks crates layer wasi:clocks/monotonic-clock and
+    // wasi:clocks/wall-clock on top; instant subtraction, resolution
+    // reporting, and pollable creation are guest concerns.
+    // -----------------------------------------------------------------
+
+    /// Nanoseconds since an unspecified but monotonically increasing
+    /// epoch. Guaranteed non-decreasing on the same host session.
+    clock-monotonic-now-ns: func() -> u64;
+    /// Nanoseconds since the Unix epoch (1970-01-01T00:00:00Z).
+    clock-wall-now-ns: func() -> u64;
+    /// Best-effort resolution of the monotonic clock, in nanoseconds.
+    clock-monotonic-resolution-ns: func() -> u64;
+
+    // -----------------------------------------------------------------
+    // Random.
+    //
+    // Cryptographic-strength bytes only. wasi:random/insecure and
+    // wasi:random/insecure-seed derive from this in-Wasm via a PRNG.
+    // -----------------------------------------------------------------
+
+    random-get-bytes: func(len: u32) -> list<u8>;
+
+    // -----------------------------------------------------------------
+    // Byte streams: stdin / stdout / stderr.
+    //
+    // These are the three baseline streams every wasi:cli host must
+    // provide. wasi:io/streams and wasi:cli/stdio are built on top of
+    // these leaves. Pollable / async behaviour is a guest-side
+    // decoration.
+    // -----------------------------------------------------------------
+
+    /// Read up to `max-len` bytes from stdin. Empty list = EOF.
+    stream-stdin-read: func(max-len: u32) -> result<list<u8>, host-error>;
+    /// Write bytes to stdout. Returns the number of bytes accepted.
+    stream-stdout-write: func(bytes: list<u8>) -> result<u32, host-error>;
+    /// Write bytes to stderr. Returns the number of bytes accepted.
+    stream-stderr-write: func(bytes: list<u8>) -> result<u32, host-error>;
+
+    // -----------------------------------------------------------------
+    // Filesystem.
+    //
+    // Descriptors are opaque u32 handles owned by the host. The guest
+    // never sees a file object; it holds only the id. All path
+    // resolution is host-side (the host has the preopened-directory
+    // policy).
+    // -----------------------------------------------------------------
+
+    /// Open a file at `path` under preopen-id `dir` with truthy open-flags:
+    ///   bit 0 = read
+    ///   bit 1 = write
+    ///   bit 2 = create
+    ///   bit 3 = truncate
+    /// Returns an opaque descriptor id. `open-flags` (not `flags`) so
+    /// the identifier is not the reserved WIT `flags` type keyword.
+    fs-open: func(dir: u32, path: string, open-flags: u32) -> result<u32, host-error>;
+    /// Read up to `max-len` bytes from the descriptor at its current
+    /// offset. Empty list = EOF.
+    fs-read: func(fd: u32, max-len: u32) -> result<list<u8>, host-error>;
+    /// Write bytes to the descriptor at its current offset. Returns
+    /// the number of bytes accepted.
+    fs-write: func(fd: u32, bytes: list<u8>) -> result<u32, host-error>;
+    /// Release the descriptor.
+    fs-close: func(fd: u32) -> result<_, host-error>;
+
+    /// File-kind discriminator for `fs-stat`. Kept minimal.
+    variant fs-kind {
+        regular-file,
+        directory,
+        symlink,
+        other,
+    }
+    record fs-stat-result {
+        kind: fs-kind,
+        size-bytes: u64,
+        mtime-ns: u64,
+    }
+    fs-stat: func(fd: u32) -> result<fs-stat-result, host-error>;
+
+    /// Number of preopened directories the host is willing to expose.
+    /// Each id in the range [0, count) is a valid `dir` argument to
+    /// `fs-open`.
+    fs-preopen-count: func() -> u32;
+    /// Human-readable name of the preopen at `index` (e.g. "/").
+    fs-preopen-name: func(index: u32) -> string;
+}
+
+/// The world every wasi-p2-* Rust crate imports.
+world wasip2-host {
+    import primitives;
+}

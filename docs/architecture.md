@@ -153,15 +153,76 @@ The shape proof is `WasiP2ClocksSmokeTest` in `adapters/endive`: load
 Everything else in this repository is a bigger version of that
 example.
 
+## Two build outputs: bare cores + real components
+
+The runtime chain above uses `wasi_p2_clocks.wasm` — a *bare core
+Wasm module* whose imports/exports are raw `#[no_mangle] extern "C"`
+functions in a synthetic `wasip2_host` module. That is the shape the
+Endive shim binds against. It is not a valid Component Model
+component and will not satisfy `import wasi:clocks/monotonic-clock@0.2.x`
+in a downstream application component.
+
+To close that gap the workspace now also builds *real* Component
+Model components:
+
+- `crates/wasi-p2-cli-cm/` — cdylib whose wit-bindgen-generated
+  world exports `wasi:cli/environment@0.2.3` +
+  `wasi:cli/exit@0.2.3` and imports `wasip2:host/primitives@0.1.0`.
+- `crates/wasi-p2-clocks-cm/` — same shape for
+  `wasi:clocks/monotonic-clock@0.2.3` + `wasi:clocks/wall-clock@0.2.3`.
+- `crates/wasi-p2-random-cm/` — same shape for
+  `wasi:random/random@0.2.3`.
+
+Each `-cm` crate is compiled to a wasm core module and then wrapped
+by `wasm-tools component new`, landing under `dist/`:
+
+```
+dist/
+  wasi_p2_cli.component.wasm       (~22 KB)
+  wasi_p2_clocks.component.wasm    (~19 KB)
+  wasi_p2_random.component.wasm    (~19 KB)
+```
+
+Both artifact families are produced by `just build-wasm`: the bare
+cores land under `target/wasm32-unknown-unknown/release/*.wasm`,
+the components under `dist/*.component.wasm`. The former backs the
+Endive shape-proof end-to-end sandwich; the latter is what a
+downstream `wasmcm-runtime` / wasmtime / `wasm-tools compose`
+pipeline links against.
+
+### Interop-shape workaround: subscribe-* traps
+
+`wasi:clocks/monotonic-clock` includes
+`subscribe-instant` / `subscribe-duration`, which return a
+`wasi:io/poll.pollable`. Constructing an imported resource requires
+a runtime that can lower a poll handle, and the JVM sandwich does
+not yet supply one. `wasi-p2-clocks-cm` therefore implements both
+methods as `unimplemented!()` — a downstream caller that touches
+`now()` / `resolution()` (the operations any wall-clock or timing
+code actually reaches for) works end-to-end; a caller that touches
+subscribe-* traps with a clear message. When a pollable runtime
+lands on the JVM side, only those two bodies change.
+
+`wasi-p2-cli-cm` similarly implements only `environment` + `exit`;
+`stdin` / `stdout` / `stderr` / `terminal-*` require
+`wasi:io/streams` and land alongside the future
+`wasi-p2-io-cm` crate.
+
 ## Adding a new WASI interface
 
 The steps mirror ADR-002:
 
 1. Add the upstream WIT under `wit/wasi/<iface>/`.
-2. Create `crates/wasi-p2-<iface>/`; its exports satisfy the WIT.
-3. In the crate's implementation, prefer to derive everything you can
-   from what is already in `wit/host-primitives.wit`.
-4. Only if that fails, extend `wit/host-primitives.wit` — and only
+2. Create `crates/wasi-p2-<iface>/`; its exports satisfy the WIT
+   via `#[no_mangle] extern "C"` bounces for the Endive shape-proof.
+3. Add a sibling `crates/wasi-p2-<iface>-cm/` that uses
+   `wit_bindgen::generate!` to export the real
+   `wasi:<iface>/*@0.2.x` interfaces. Delegate every impl body to
+   the same host primitives. Run `wasm-tools component new` on the
+   built cdylib.
+4. In the crate's implementation, prefer to derive everything you
+   can from what is already in `wit/host-primitives.wit`.
+5. Only if that fails, extend `wit/host-primitives.wit` — and only
    with a leaf operation. Rebuild the Endive shim once.
 
-If step 4 keeps needing to be taken, the primitive is drifting.
+If step 5 keeps needing to be taken, the primitive is drifting.

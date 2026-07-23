@@ -10,7 +10,11 @@ WASM_TARGET := "wasm32-unknown-unknown"
 WASM_CRATES := "wasi-p2-common wasi-p2-cli wasi-p2-clocks wasi-p2-random wasi-p2-io wasi-p2-filesystem"
 # Crates whose cdylib output is turned into a real Component Model
 # component via `wasm-tools component new` — see `just build-components`.
-CM_CRATES := "wasi-p2-cli-cm wasi-p2-clocks-cm wasi-p2-random-cm"
+CM_CRATES := "wasi-p2-cli-cm wasi-p2-clocks-cm wasi-p2-random-cm wasi-p2-io-cm wasi-p2-filesystem-cm"
+# App-side components (consumers of the *-cm capability providers). Same
+# `wasm-tools component new` pass, but their `-cm` suffix stripping is
+# a no-op — the crate names are already the artifact names.
+APP_COMPONENT_CRATES := "clock-reader"
 DIST_DIR := "dist"
 
 # Default: fast host-side smoke.
@@ -31,7 +35,7 @@ test:
 #   * real Component Model components under {{DIST_DIR}}/*.component.wasm
 #     (what a downstream `wasmcm-runtime` / wasmtime / `wasm-tools compose`
 #     pipeline links against).
-build-wasm: build-cores build-components
+build-wasm: build-cores build-components build-app-components
 
 # Just the bare core modules — Endive shape-proof surface.
 build-cores:
@@ -59,6 +63,28 @@ build-components:
     done
     @echo "component artifacts:"
     @ls -la {{DIST_DIR}}
+
+# Componentize every app-side crate (currently only clock-reader — the
+# full-sandwich e2e test fixture). Same wasm-tools pass as the
+# capability-provider crates in `build-components`; segregated as a
+# separate recipe so the -cm loop stays readable.
+build-app-components:
+    @mkdir -p {{DIST_DIR}}
+    @command -v wasm-tools >/dev/null 2>&1 || { \
+        echo "error: wasm-tools not on PATH; install from https://github.com/bytecodealliance/wasm-tools" >&2; \
+        exit 1; \
+    }
+    @for c in {{APP_COMPONENT_CRATES}}; do \
+        core="target/{{WASM_TARGET}}/release/$(echo $c | tr - _).wasm"; \
+        out="{{DIST_DIR}}/$(echo $c | tr - _).component.wasm"; \
+        if [ ! -f "$core" ]; then \
+            echo "error: missing $core -- run 'just build-cores' first" >&2; exit 1; \
+        fi; \
+        wasm-tools component new "$core" -o "$out"; \
+        echo "  $out"; \
+    done
+    @echo "app-component artifacts:"
+    @ls -la {{DIST_DIR}} | grep -E '\.component\.wasm$' | grep -Ev 'wasi_p2_' || true
 
 # Clippy pedantic across the workspace, warnings-as-errors.
 lint:
@@ -111,6 +137,31 @@ ci-check: codegen
         echo "hint: run 'just codegen' and commit the diff." >&2; \
         exit 1; \
     fi
+
+# Regenerate the wit-js-bindgen TS/JS bindings for browser-wit under
+# adapters/browser/generated/. The generated files are committed —
+# a diff after `just wit-bindgen` shows shape drift explicitly.
+#
+# Override the binary and browser-wit source dir for local dev:
+#   WIT_JS_BINDGEN=./target/release/wit-js-bindgen \
+#   BROWSER_WIT_DIR=../browser-wit \
+#     just wit-bindgen
+wit-bindgen:
+    @bin="${WIT_JS_BINDGEN:-wit-js-bindgen}"; \
+    wit="${BROWSER_WIT_DIR:-../browser-wit}"; \
+    out="adapters/browser/generated"; \
+    command -v "$bin" >/dev/null 2>&1 || { \
+        echo "error: $bin not on PATH. Build tegmentum/wit-js-bindgen and either" >&2; \
+        echo "  install to PATH or set WIT_JS_BINDGEN=<path>." >&2; \
+        exit 1; \
+    }; \
+    [ -d "$wit" ] || { echo "error: browser-wit dir not found at $wit; set BROWSER_WIT_DIR" >&2; exit 1; }; \
+    for pkg in crypto time console fetch process stdio filesystem; do \
+        world="${pkg}-host"; \
+        outdir="$out/$pkg"; \
+        mkdir -p "$outdir"; \
+        "$bin" "$wit/$pkg.wit" --world "$world" --role consumer,implementer --out "$outdir"; \
+    done
 
 # Housekeeping.
 clean:
