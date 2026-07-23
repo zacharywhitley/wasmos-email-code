@@ -23,6 +23,25 @@
 
         <endive.version>1.0.1</endive.version>
         <junit.version>5.10.2</junit.version>
+        <!--
+            wasmos-embedder-generated ships the ADR-006 embedder-facing WIT
+            bindings (RuntimeInstance / HostProvider / EmbedderCallbacks /
+            ImportSatisfaction / Error / ErrorCode). Regenerate via bindgen
+            per the module's pom; publish to local Maven with
+                (cd ../../../webassembly4j && ./mvnw -pl wasmos-embedder-generated
+                    -am install -DskipTests -q)
+            before running tests here.
+        -->
+        <webassembly4j.version>2.5.1</webassembly4j.version>
+        <!--
+            wasmcm-endive-adapter is transitively pulled in by
+            endive4j-provider; the connector uses WasmcmRuntimeGuestLoader
+            and HostCallbackDispatcher directly to route the generated
+            EmbedderCallbacks.hostCall through the wasm-cm runtime guest.
+            Bootstrap with
+                (cd ../../../wasm-cm/adapters/endive && mvn install -DskipTests)
+        -->
+        <wasmcm-endive-adapter.version>0.1.0-SNAPSHOT</wasmcm-endive-adapter.version>
     </properties>
 
     <dependencies>
@@ -39,6 +58,30 @@
             <groupId>run.endive</groupId>
             <artifactId>wasm</artifactId>
             <version>${endive.version}</version>
+        </dependency>
+
+        <!--
+             ADR-006 embedder-facing WIT bindings + carrier. Consumed by
+             WasmosEmbedderConnector (main) and WasmcmFullSandwichTest (test).
+        -->
+        <dependency>
+            <groupId>ai.tegmentum.webassembly4j</groupId>
+            <artifactId>wasmos-embedder-generated</artifactId>
+            <version>${webassembly4j.version}</version>
+        </dependency>
+
+        <!--
+             wasm-cm's Endive-side runtime-guest driver. The connector
+             delegates to WasmcmRuntimeGuestLoader for parse / instantiate
+             / call-export and to HostCallbackDispatcher for host-import
+             routing. Explicit dep so a fresh checkout is unambiguous
+             about the coupling; a transitive path also exists through
+             the wasm-cm ecosystem.
+        -->
+        <dependency>
+            <groupId>run.tegmentum.wasmcm</groupId>
+            <artifactId>wasmcm-endive-adapter</artifactId>
+            <version>${wasmcm-endive-adapter.version}</version>
         </dependency>
 
         <dependency>

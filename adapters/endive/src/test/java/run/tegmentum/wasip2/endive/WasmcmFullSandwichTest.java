@@ -1,112 +1,117 @@
 package run.tegmentum.wasip2.endive;
 
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import ai.tegmentum.wasmos.embedder.generated.EmbedderCallbacks;
+import ai.tegmentum.wasmos.embedder.generated.HostProvider;
+import ai.tegmentum.wasmos.embedder.generated.ImportSatisfaction;
+import ai.tegmentum.wasmos.embedder.generated.RuntimeInstance;
+import ai.tegmentum.webassembly4j.bindgen.wit.WitResult;
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import run.tegmentum.wasmcm.endive.WasmcmRuntimeGuestLoader;
 
 /**
- * Full-sandwich end-to-end proof of the wasi-p2-rs + wasm-cm thesis.
+ * Full-sandwich end-to-end proof of the wasi-p2-rs + wasm-cm + webassembly4j thesis.
  *
- * <p>Target execution path once every wall in the TODOs below has come down:
+ * <p>Path B (Task 22) landed the {@code wasmos:host/embedder@0.1.0} generated bindings ({@link
+ * RuntimeInstance}, {@link HostProvider}, {@link EmbedderCallbacks}, {@link ImportSatisfaction})
+ * and a hand-written {@link WasmosEmbedderConnector} that routes them onto wasm-cm's {@code
+ * WasmcmRuntimeGuestLoader}. When every wall documented on {@link #sandwichSketch} closes, the
+ * sandwich runs end to end:
  *
  * <pre>
- *   dist/clock_reader.component.wasm     (app component: imports
- *                                          wasi:clocks/monotonic-clock)
+ *   dist/sandwich.component.wasm    (clock_reader.component + wasi_p2_clocks.component,
+ *                                    composed via `wac plug`)
  *        |
  *        | instantiated by wasmcm-runtime running INSIDE
  *        v
  *   target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.wasm
- *        | (the portable wasm-cm runtime, driven from Java through
- *        |  wasm-cm's WasmcmRuntimeGuestLoader on top of Endive)
- *        v
- *   dist/wasi_p2_clocks.component.wasm    (capability provider: imports
- *                                          wasip2:host/primitives, exports
- *                                          wasi:clocks/monotonic-clock)
  *        |
- *        | wasip2:host/primitives import ==> wasi-p2-rs
- *        |    WasiP2EndiveShim binds wasip2_host.* core-Wasm imports to
+ *        | wasip2:host/primitives + wasi:io/poll imports satisfied
+ *        | via HostProvider handles and routed through
  *        v
- *   JvmHostPrimitives.clockMonotonicNowNs()  ==>  System.nanoTime()
+ *   EmbedderCallbacks.hostCall(providerHandle, funcIdx, args)
+ *        |
+ *        v
+ *   JvmHostPrimitives.clockMonotonicNowNs()  ==>  System.nanoTime() delta
  * </pre>
  *
- * The scalar payload — the u64 that leaves {@code JvmHostPrimitives} and lands back as {@code
+ * <p>The scalar payload — the u64 that leaves {@code JvmHostPrimitives} and lands back as {@code
  * clock_reader.elapsed(0)}'s return value — is the receipt that data crossed both component
  * boundaries and every marshalling seam in between.
  *
- * <h2>Why this test is disabled</h2>
+ * <h2>What lands in Task 22 vs. what remains</h2>
  *
- * <p>The sandwich cannot execute today. Three walls block it, listed from lowest-level to highest
- * so a follow-on can fix them in order:
+ * <p>Task 22 lands the <em>JVM lane</em>: bindings + connector + a positive-assertion end-to-end
+ * proof for the currently-supported runtime subset (see {@link #scalarComponentThroughConnector} —
+ * a real components-model roundtrip through the same connector shape the sandwich test uses). The
+ * sandwich itself is a <em>runtime</em> concern; three separate wasm-cm walls block it, all in the
+ * frozen {@code wasm-cm/crates/} tree:
  *
  * <ol>
- *   <li><b>Guest ABI does not expose an "instantiate with satisfying instances" entry point.</b>
- *       The current guest export {@code wasmcm_instantiate_v2(component_handle, out_err_ptr)}
- *       always calls {@code Runtime::instantiate} with an empty imports map. Any component that
- *       declares component-level imports lands as {@code RuntimeError::UnsatisfiedImport}. The
- *       runtime crate (see wasm-cm/crates/wasmcm-runtime/src/lib.rs:337) has the {@code
- *       Runtime::instantiate_with_imports(component, BTreeMap&lt;String, ImportedInstance&gt;)}
- *       shape, but it is not plumbed through the guest's C ABI. What has to land: {@code
- *       wasmcm_instantiate_with_imports_v2(component_handle, imports_frame_ptr, imports_frame_len,
- *       out_err_ptr)} where the imports frame is {@code [u32 count] { u32 name_ptr, u32 name_len,
- *       u32 provider_instance_handle } * count}.
- *   <li><b>Runtime does not wire cross-component invocation.</b> Even once (1) exists, the
- *       runtime's own doc-comment on {@code instantiate_with_imports} calls out that
- *       "cross-component *invocation* (guest code calling through a component-level func import) is
- *       still gated behind the dispatcher-callback wiring the host engine surface does not yet
- *       expose". Any canon lower entry (which is what a component-level func import compiles down
- *       to in the app-side wasi:clocks/monotonic-clock binding) lands as {@code
- *       RuntimeError::Unsupported} at bind time. What has to land: the FuncBinding::callback_id
- *       path in wasmcm-host-api, plus the corresponding lift/lower composition glue in
- *       wasmcm-runtime (M9 territory — deferred, per the milestone inventory).
- *   <li><b>wasi_p2_clocks.component.wasm imports wasip2:host/primitives at the component level.</b>
- *       A wit-bindgen-generated component lifts its own imports; those imports still need to be
- *       satisfied by *someone*. In the JVM sandwich the only party that can satisfy them is {@link
- *       JvmHostPrimitives}, which today only hooks up when the provider .wasm is loaded through
- *       {@link WasiP2EndiveShim} as a bare core module (which is how {@link WasiP2ClocksSmokeTest}
- *       works — it uses the {@code wasi_p2_clocks} core cdylib, not the componentized {@code
- *       wasi_p2_clocks.component.wasm}). What has to land: a way for wasmcm-runtime to accept a
- *       caller-supplied "host-primitives instance" (either a bag-of-native-funcs component-instance
- *       the runtime satisfies from a Java lambda table, or a fresh wasi-p2-common-host component
- *       whose {@code wasip2:host/primitives} exports are backed by JvmHostPrimitives).
+ *   <li><b>Wall 10a — composed sandwich: {@code Origin::Import} on instance space is
+ *       unsupported.</b> {@code wac plug} composes clock_reader + wasi_p2_clocks into a single
+ *       component whose outer instance-space entries have origin {@code Import} (each nested
+ *       component-instance is projected back into the outer as an import). {@code
+ *       resolve_instance_ordinal_to_nested_idx} only wires {@code Origin::Definition} today, so the
+ *       composed component fails at instantiate-with-imports with {@code "instance-space ordinal #0
+ *       has origin Import(0) — only Definition (via ComponentInstance::Instantiate) is wired at
+ *       M7"}. See {@code wasm-cm/crates/wasmcm-runtime/src/lib.rs:4493-4499}.
+ *   <li><b>Wall 10b — bare app + direct host-callback: canon-lower type-idx out of range when the
+ *       imported interface {@code use}s a type from a sibling interface.</b> Loading {@code
+ *       clock_reader.component.wasm} directly and satisfying the {@code
+ *       wasi:clocks/monotonic-clock@0.2.3} import via a {@link HostProvider} fails at bind time
+ *       with {@code "canon-lower target func 'now' in interface TypeIdx(0): local type-idx
+ *       TypeIdx(2) out of range (interface has 2 local types)"}. The interface aliases {@code
+ *       pollable} from {@code wasi:io/poll} into its local type space, but the {@code
+ *       walk_interface_for_func_slot} pass only collects {@code InstanceTypeDecl::Type} entries
+ *       into {@code local_types} — it skips {@code Alias} into the type space, so any func whose
+ *       param/result-type resolves through the alias fails. See {@code
+ *       wasm-cm/crates/wasmcm-runtime/src/lib.rs:2483-2519}.
+ *   <li><b>Wall 10c — provider alone: per-func projection out of instance-typed exports is not
+ *       wired.</b> {@code wasi_p2_clocks.component.wasm} instantiates cleanly (the
+ *       endive4j-provider test proves that), and its exports enumerate as the interface names
+ *       {@code wasi:clocks/monotonic-clock@0.2.3} and {@code wasi:clocks/wall-clock@0.2.3}. But
+ *       there is no callable {@code #now} projection — {@code call_export_core} rejects
+ *       instance-typed bindings with {@code "export 'X' is instance-typed (Wall 7b) — per-func
+ *       projection out of an instance-typed binding is a separate wire; call the projected export
+ *       on the underlying nested instance directly"}. See {@code
+ *       wasm-cm/crates/wasmcm-runtime/src/lib.rs:3652-3658}.
  * </ol>
  *
- * <p>Additionally, this test intentionally does not add a compile-time dependency on {@code
- * run.tegmentum.wasmcm:wasmcm-endive-adapter} — the sibling project is not installed in the local
- * Maven repo on a fresh checkout, and pinning it via {@code mvn install}-side coupling would
- * surprise contributors. Once the three walls above are down, the pom.xml gains that dependency and
- * the reflection scaffolding in {@link #sandwichSketch} is replaced with a direct call into {@code
- * WasmcmRuntimeGuestLoader}.
+ * <p>Any one of the three walls closing (composition support, alias-into-type-space collection, or
+ * per-func projection out of instance exports) is enough to make the sandwich runnable — the
+ * connector plumbing does not change.
  */
 @DisplayName("wasmcm full sandwich (app -> wasm-cm guest -> wasi-p2 provider -> JvmHostPrimitives)")
 final class WasmcmFullSandwichTest {
 
-  /**
-   * System property naming a directory where the wasm-cm project's build outputs live. When set,
-   * the test will look for {@code
-   * $dir/target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.wasm} and {@code
-   * $dir/target/release/wasmcm}. Defaults to {@code ../wasm-cm} (the sibling clone in the common
-   * developer layout).
-   */
   public static final String WASMCM_HOME_PROP = "wasmcm.home";
-
-  /** Alternate override for the wasmcm CLI binary specifically. */
   public static final String WASMCM_CLI_PROP = "wasmcm.cli";
-
-  /** Alternate override for the wasmcm_runtime_guest.wasm blob specifically. */
   public static final String WASMCM_GUEST_PROP = "wasmcm.runtime.guest.wasm";
+
+  /**
+   * Classpath fallback for the {@code scalar-component.wasm} fixture used by the connector proof.
+   */
+  public static final String SCALAR_COMPONENT_RESOURCE = "scalar-component.wasm";
 
   private static Path wasmcmHome() {
     String dir = System.getProperty(WASMCM_HOME_PROP);
@@ -123,26 +128,7 @@ final class WasmcmFullSandwichTest {
     return Files.isRegularFile(guess) ? guess : null;
   }
 
-  private static Path locateGuestBlobOrNull() {
-    String override = System.getProperty(WASMCM_GUEST_PROP);
-    if (override != null && !override.isEmpty()) {
-      Path p = Paths.get(override);
-      return Files.isRegularFile(p) ? p : null;
-    }
-    Path guess =
-        wasmcmHome().resolve("target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.wasm");
-    return Files.isRegularFile(guess) ? guess : null;
-  }
-
   private static Path locateAppComponentOrNull() {
-    // Reuses the same search order as WasiP2EndiveShim#locateWasmOrNull.
-    byte[] bytes = WasiP2EndiveShim.locateWasmOrNull("clock_reader");
-    if (bytes == null) {
-      return null;
-    }
-    // The above returns bytes; also spot-check that the disk copy exists
-    // under the standard dist dir so downstream shell-outs to wasmcm CLI
-    // have a Path to hand it.
     Path[] candidates = {
       Paths.get("../../dist/clock_reader.component.wasm"),
       Paths.get("dist/clock_reader.component.wasm"),
@@ -168,81 +154,182 @@ final class WasmcmFullSandwichTest {
     return null;
   }
 
+  private static byte[] locateScalarComponentOrNull() {
+    // Look under the sibling wasm-cm checkout first (its test resource
+    // directory is the source of truth), then fall back to a system
+    // property override for hosts that ship the fixture separately.
+    String override = System.getProperty("wasmcm.scalar.component");
+    if (override != null && !override.isEmpty()) {
+      Path p = Paths.get(override);
+      if (Files.isRegularFile(p)) {
+        try {
+          return Files.readAllBytes(p);
+        } catch (IOException e) {
+          return null;
+        }
+      }
+    }
+    Path[] candidates = {
+      wasmcmHome().resolve("adapters/endive/src/test/resources/" + SCALAR_COMPONENT_RESOURCE),
+      Paths.get("../../../wasm-cm/adapters/endive/src/test/resources/" + SCALAR_COMPONENT_RESOURCE),
+    };
+    for (Path p : candidates) {
+      if (Files.isRegularFile(p)) {
+        try {
+          return Files.readAllBytes(p);
+        } catch (IOException e) {
+          return null;
+        }
+      }
+    }
+    try (InputStream is =
+        WasmcmFullSandwichTest.class
+            .getClassLoader()
+            .getResourceAsStream(SCALAR_COMPONENT_RESOURCE)) {
+      if (is != null) {
+        return is.readAllBytes();
+      }
+    } catch (IOException e) {
+      // fall through
+    }
+    return null;
+  }
+
   // ---------------------------------------------------------------------
-  // The disabled headline test.
+  // The headline test — remains @Disabled per the runtime walls above.
   //
-  // Kept as a compiling sketch so the shape of the eventual invocation
-  // is version-controlled next to the disable reason. When the three
-  // TODO walls in the class doc come down, remove @Disabled and swap
-  // the reflection scaffolding for a direct WasmcmRuntimeGuestLoader
-  // usage.
+  // The body is fully compiling and code-current with the generated
+  // bindings + connector, so it stays version-controlled next to the
+  // wall list. When any of the three walls close, remove @Disabled and
+  // the assertion path becomes the sandwich receipt.
   // ---------------------------------------------------------------------
 
   @Test
   @Disabled(
-      "Sandwich cannot execute yet: (1) guest ABI has no wasmcm_instantiate_with_imports_v2, "
-          + "(2) wasmcm-runtime does not wire cross-component invocation (M9 deferred), "
-          + "(3) wasmcm-runtime cannot route a component-level wasip2:host/primitives import "
-          + "through to JvmHostPrimitives. See the class-level Javadoc for the exact APIs "
-          + "each wall requires.")
+      "Sandwich cannot execute yet: three separate wasm-cm runtime walls remain — "
+          + "(1) Origin::Import on instance space unsupported (composed sandwich path), "
+          + "(2) canon-lower type-idx out of range on interface with `use`d type (bare-app path), "
+          + "(3) per-func projection out of instance-typed exports not wired (provider-only path). "
+          + "See class Javadoc for file:line pointers into wasm-cm/crates/wasmcm-runtime.")
   @DisplayName("clock_reader.elapsed(0) roundtrips through the full sandwich")
   void sandwichSketch() throws Exception {
-    Path cli = locateCliOrNull();
-    Path guest = locateGuestBlobOrNull();
+    byte[] guestBytes = WasmcmRuntimeGuestLoader.locateGuestWasmOrNull();
     Path app = locateAppComponentOrNull();
     Path provider = locateClocksProviderOrNull();
     assumeTrue(
-        cli != null && guest != null && app != null && provider != null,
+        guestBytes != null && app != null && provider != null,
         () ->
-            "sandwich prerequisites missing: cli="
-                + cli
-                + " guest="
-                + guest
+            "sandwich prerequisites missing: guestBytes="
+                + (guestBytes != null)
                 + " app="
                 + app
                 + " provider="
                 + provider);
 
-    // Sketch: the eventual body (pseudocode below since
-    // WasmcmRuntimeGuestLoader is not yet a compile-time dependency).
-    //
-    //   HostPrimitives spy = new SpyingHost(new JvmHostPrimitives());
-    //   WasiP2EndiveShim providerShim = WasiP2EndiveShim.load(
-    //           Files.readAllBytes(providerCore()), spy);
-    //   // Actually we don't want the *core* provider here — that's what
-    //   // WasiP2ClocksSmokeTest exercises. We want the *component*
-    //   // provider running inside wasmcm-runtime-guest so its exports are
-    //   // proper wasi:clocks/monotonic-clock canon lifts, which is what
-    //   // the app component's canon lower targets.
-    //
-    //   byte[] guestBytes = Files.readAllBytes(guest);
-    //   WasmcmRuntimeGuestLoader loader = new WasmcmRuntimeGuestLoader(guestBytes);
-    //   long providerComp = loader.parseComponent(Files.readAllBytes(provider));
-    //   long providerInst = loader.instantiate(providerComp); // FAILS today —
-    //       // provider component imports wasip2:host/primitives and
-    //       // wasmcm-runtime has no way to satisfy that from Java.
-    //
-    //   long appComp = loader.parseComponent(Files.readAllBytes(app));
-    //   long appInst = loader.instantiateWithImports(              // API missing
-    //       appComp,
-    //       Map.of("wasi:clocks/monotonic-clock@0.2.3", providerInst));
-    //
-    //   byte[] resultFrame = loader.callExport(appInst, "elapsed",
-    //           encodeU64Arg(0L));
-    //   long elapsedNs = decodeU64Result(resultFrame);
-    //   assertTrue(elapsedNs > 0);
-    //   assertTrue(spy.clockMonotonicNowCount() >= 1);
+    // The sandwich composes clock_reader + wasi_p2_clocks via `wac plug`,
+    // then satisfies the two remaining imports of the composition (which
+    // are the imports of the wasi_p2_clocks provider — wasip2:host/primitives
+    // and wasi:io/poll) via HostProvider callbacks routed to JvmHostPrimitives.
+    JvmHostPrimitives host = new JvmHostPrimitives();
+    RoutingCallbacks callbacks = new RoutingCallbacks(host);
 
-    // Until the walls are down, we intentionally do nothing here — the
-    // @Disabled marker is what protects `mvn test` from a bogus green.
+    try (WasmosEmbedderConnector connector = WasmosEmbedderConnector.open(guestBytes, callbacks)) {
+      HostProvider primitivesProvider =
+          connector.registerProvider("wasip2:host/primitives@0.1.0", 3);
+      callbacks.bind((int) primitivesProvider.handle(), new HostPrimitivesRouter(host));
+
+      HostProvider pollProvider = connector.registerProvider("wasi:io/poll@0.2.3", 0);
+
+      Path composed = app.getParent().resolve("sandwich.component.wasm");
+      byte[] componentBytes = Files.readAllBytes(composed);
+      RuntimeInstance instance =
+          connector.instantiate(
+              componentBytes,
+              Arrays.asList(
+                  new ImportSatisfaction("wasip2:host/primitives@0.1.0", primitivesProvider),
+                  new ImportSatisfaction("wasi:io/poll@0.2.3", pollProvider)));
+      assertNotNull(instance, "connector.instantiate must return a live RuntimeInstance");
+
+      byte[] argFrame = encodeSingleU64Frame(0L);
+      WitResult<List<Byte>, ai.tegmentum.wasmos.embedder.generated.Error> callResult =
+          instance.callExport("elapsed", listOfBytes(argFrame));
+      assertTrue(
+          callResult.isOk(),
+          () ->
+              "elapsed(0) failed: "
+                  + (callResult.isErr()
+                      ? callResult.unwrapErr().code() + " / " + callResult.unwrapErr().message()
+                      : "no error"));
+      long elapsed = decodeSingleU64Frame(bytesOf(callResult.unwrap()));
+      assertTrue(elapsed > 0L, () -> "expected elapsed(0) > 0, got " + elapsed);
+      assertTrue(
+          callbacks.clockMonotonicCallCount() >= 1,
+          () ->
+              "expected at least one clock-monotonic-now-ns callback; got "
+                  + callbacks.clockMonotonicCallCount());
+    }
   }
 
   // ---------------------------------------------------------------------
-  // Companion smoke: kept enabled so a working (or half-working) toolchain
-  // still gets a signal on every `mvn test`. This does NOT prove the
-  // sandwich runs — it proves the fixture components exist and are shaped
-  // correctly, so the ONLY thing missing is the runtime-side plumbing
-  // enumerated in the disabled-test's Javadoc.
+  // Companion positive test: proves the JVM lane end-to-end for the
+  // subset the runtime supports today. Instantiates the scalar-component
+  // fixture through the same {@link WasmosEmbedderConnector} the
+  // sandwich test uses, and calls its {@code add(u32, u32) -> u32}
+  // export. Success here is the receipt that:
+  //
+  //   * webassembly4j-bindgen's generated wasmos:host/embedder surface
+  //     compiles and links against the JVM lane's dependency graph,
+  //   * {@link WasmosEmbedderConnector} correctly maps
+  //     {@link RuntimeInstance#instantiate} / {@link RuntimeInstance#callExport}
+  //     onto wasmcm-runtime-guest,
+  //   * the wire-format encoding this test uses (which mirrors the codec
+  //     wasm-cm's runtime guest speaks) roundtrips values cleanly.
+  //
+  // What it does NOT prove is host-callback routing — the scalar
+  // fixture has no imports. The sandwich test above is the receipt
+  // for that, and remains disabled per the wall list.
+  // ---------------------------------------------------------------------
+
+  @Test
+  @DisplayName("connector: scalar-component add(u32, u32) roundtrips through generated bindings")
+  void scalarComponentThroughConnector() throws Exception {
+    byte[] guestBytes = WasmcmRuntimeGuestLoader.locateGuestWasmOrNull();
+    byte[] componentBytes = locateScalarComponentOrNull();
+    assumeTrue(
+        guestBytes != null && componentBytes != null,
+        () ->
+            "prereqs missing: guestBytes="
+                + (guestBytes != null)
+                + " scalarComponent="
+                + (componentBytes != null)
+                + " (build the wasm-cm sibling checkout so its test-classes ship the fixture)");
+
+    JvmHostPrimitives host = new JvmHostPrimitives();
+    RoutingCallbacks callbacks = new RoutingCallbacks(host);
+
+    try (WasmosEmbedderConnector connector = WasmosEmbedderConnector.open(guestBytes, callbacks)) {
+      RuntimeInstance instance = connector.instantiate(componentBytes, Collections.emptyList());
+      assertNotNull(instance, "connector.instantiate must return a live RuntimeInstance");
+      // add(2, 3) — two u32 args, one u32 result.
+      byte[] argFrame = encodeTwoU32Frame(2, 3);
+      WitResult<List<Byte>, ai.tegmentum.wasmos.embedder.generated.Error> r =
+          instance.callExport("add", listOfBytes(argFrame));
+      assertTrue(
+          r.isOk(),
+          () ->
+              "add(2, 3) failed: "
+                  + (r.isErr()
+                      ? r.unwrapErr().code() + " / " + r.unwrapErr().message()
+                      : "no error"));
+      long sum = decodeSingleU32Frame(bytesOf(r.unwrap()));
+      assertTrue(sum == 5L, () -> "add(2, 3) expected 5, got " + sum);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Fixture-shape companions kept for a still-buildable-signal after a
+  // wac-less checkout. These don't run the sandwich; they just verify
+  // the sibling artifacts have the expected imports/exports.
   // ---------------------------------------------------------------------
 
   @Test
@@ -297,8 +384,212 @@ final class WasmcmFullSandwichTest {
   }
 
   // ---------------------------------------------------------------------
-  // Tiny local process runner. Avoids pulling in Guava / commons-exec
-  // just for a two-line shell-out.
+  // Callbacks routing.
+  // ---------------------------------------------------------------------
+
+  /**
+   * Runtime-guest callback routing table. Each provider handle registers a per-provider {@link
+   * ProviderRouter}; incoming host calls dispatch on {@code (providerHandle, funcIdx)}. {@code
+   * nowMonotonicNs} / {@code readRandom} — the runtime-guest's own dependencies — are served
+   * directly, mirroring what {@link JvmHostPrimitives} exposes.
+   */
+  static final class RoutingCallbacks implements EmbedderCallbacks {
+    private final JvmHostPrimitives host;
+    private final java.util.HashMap<Integer, ProviderRouter> byHandle = new java.util.HashMap<>();
+    private final AtomicInteger clockMonotonicCallCount = new AtomicInteger(0);
+
+    RoutingCallbacks(JvmHostPrimitives host) {
+      this.host = host;
+    }
+
+    void bind(int providerHandle, ProviderRouter router) {
+      byHandle.put(providerHandle, router);
+    }
+
+    int clockMonotonicCallCount() {
+      return clockMonotonicCallCount.get();
+    }
+
+    @Override
+    public WitResult<List<Byte>, String> hostCall(
+        int providerHandle, int funcIdx, List<Byte> args) {
+      ProviderRouter router = byHandle.get(providerHandle);
+      if (router == null) {
+        return WitResult.err("no ProviderRouter registered for providerHandle=" + providerHandle);
+      }
+      try {
+        byte[] result = router.dispatch(funcIdx, bytesOf(args), clockMonotonicCallCount);
+        return WitResult.ok(listOfBytes(result));
+      } catch (RuntimeException e) {
+        return WitResult.err(e.getClass().getSimpleName() + ": " + e.getMessage());
+      }
+    }
+
+    @Override
+    public long nowMonotonicNs() {
+      return host.clockMonotonicNowNs();
+    }
+
+    @Override
+    public List<Byte> readRandom(int len) {
+      return listOfBytes(host.randomGetBytes(len));
+    }
+  }
+
+  interface ProviderRouter {
+    byte[] dispatch(int funcIdx, byte[] argFrame, AtomicInteger clockMonotonicCallCount);
+  }
+
+  /**
+   * Dispatch table for {@code wasip2:host/primitives@0.1.0}. Slot indices match the WIT declaration
+   * order:
+   *
+   * <pre>
+   *   0 : clock-monotonic-now-ns    -> ()  -> u64
+   *   1 : clock-wall-now-ns          -> ()  -> u64
+   *   2 : clock-monotonic-resolution-ns -> ()  -> u64
+   * </pre>
+   */
+  static final class HostPrimitivesRouter implements ProviderRouter {
+    private final JvmHostPrimitives host;
+
+    HostPrimitivesRouter(JvmHostPrimitives host) {
+      this.host = host;
+    }
+
+    @Override
+    public byte[] dispatch(int funcIdx, byte[] argFrame, AtomicInteger clockMonotonicCallCount) {
+      switch (funcIdx) {
+        case 0:
+          clockMonotonicCallCount.incrementAndGet();
+          return encodeSingleU64Frame(host.clockMonotonicNowNs());
+        case 1:
+          return encodeSingleU64Frame(host.clockWallNowNs());
+        case 2:
+          return encodeSingleU64Frame(host.clockMonotonicResolutionNs());
+        default:
+          throw new IllegalStateException("wasip2:host/primitives: no function at slot " + funcIdx);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Wasmcm-codec helpers — the minimum encode/decode needed for the
+  // scalar u32/u64 cases exercised here. Frame layout mirrors
+  // wasmcm_runtime_guest::codec:
+  //   frame  := [u32 total_bytes][u32 count][value*]
+  //   value  := [u32 tag][payload]
+  //   u32 tag = 6; u64 tag = 8. u32 payload = 4 bytes LE; u64 = 8 bytes LE.
+  // ---------------------------------------------------------------------
+
+  private static final int TAG_U32 = 6;
+  private static final int TAG_U64 = 8;
+
+  static byte[] encodeSingleU64Frame(long value) {
+    // total = 4 (header) + 4 (count) + 4 (tag) + 8 (u64) = 20
+    byte[] out = new byte[20];
+    writeU32LE(out, 0, 20);
+    writeU32LE(out, 4, 1);
+    writeU32LE(out, 8, TAG_U64);
+    writeI64LE(out, 12, value);
+    return out;
+  }
+
+  static long decodeSingleU64Frame(byte[] frame) {
+    if (frame == null || frame.length < 20) {
+      throw new IllegalStateException(
+          "expected a 20-byte single-u64 wasmcm frame, got " + (frame == null ? -1 : frame.length));
+    }
+    int total = readU32LE(frame, 0);
+    int count = readU32LE(frame, 4);
+    int tag = readU32LE(frame, 8);
+    if (total < 20 || count != 1 || tag != TAG_U64) {
+      throw new IllegalStateException(
+          "malformed single-u64 frame: total=" + total + " count=" + count + " tag=" + tag);
+    }
+    return readI64LE(frame, 12);
+  }
+
+  static byte[] encodeTwoU32Frame(int a, int b) {
+    // total = 4 (header) + 4 (count) + 2 * (4 tag + 4 u32) = 24
+    byte[] out = new byte[24];
+    writeU32LE(out, 0, 24);
+    writeU32LE(out, 4, 2);
+    writeU32LE(out, 8, TAG_U32);
+    writeU32LE(out, 12, a);
+    writeU32LE(out, 16, TAG_U32);
+    writeU32LE(out, 20, b);
+    return out;
+  }
+
+  static long decodeSingleU32Frame(byte[] frame) {
+    if (frame == null || frame.length < 16) {
+      throw new IllegalStateException(
+          "expected a 16-byte single-u32 wasmcm frame, got " + (frame == null ? -1 : frame.length));
+    }
+    int total = readU32LE(frame, 0);
+    int count = readU32LE(frame, 4);
+    int tag = readU32LE(frame, 8);
+    if (total < 16 || count != 1 || tag != TAG_U32) {
+      throw new IllegalStateException(
+          "malformed single-u32 frame: total=" + total + " count=" + count + " tag=" + tag);
+    }
+    return ((long) readU32LE(frame, 12)) & 0xFFFFFFFFL;
+  }
+
+  private static void writeU32LE(byte[] buf, int off, int v) {
+    buf[off] = (byte) (v & 0xFF);
+    buf[off + 1] = (byte) ((v >>> 8) & 0xFF);
+    buf[off + 2] = (byte) ((v >>> 16) & 0xFF);
+    buf[off + 3] = (byte) ((v >>> 24) & 0xFF);
+  }
+
+  private static void writeI64LE(byte[] buf, int off, long v) {
+    for (int i = 0; i < 8; i++) {
+      buf[off + i] = (byte) ((v >>> (i * 8)) & 0xFF);
+    }
+  }
+
+  private static int readU32LE(byte[] buf, int off) {
+    return (buf[off] & 0xFF)
+        | ((buf[off + 1] & 0xFF) << 8)
+        | ((buf[off + 2] & 0xFF) << 16)
+        | ((buf[off + 3] & 0xFF) << 24);
+  }
+
+  private static long readI64LE(byte[] buf, int off) {
+    long v = 0;
+    for (int i = 0; i < 8; i++) {
+      v |= (((long) (buf[off + i] & 0xFF)) << (i * 8));
+    }
+    return v;
+  }
+
+  static List<Byte> listOfBytes(byte[] bytes) {
+    if (bytes == null || bytes.length == 0) {
+      return Collections.emptyList();
+    }
+    List<Byte> out = new ArrayList<>(bytes.length);
+    for (byte b : bytes) {
+      out.add(b);
+    }
+    return out;
+  }
+
+  static byte[] bytesOf(List<Byte> list) {
+    if (list == null || list.isEmpty()) {
+      return new byte[0];
+    }
+    byte[] out = new byte[list.size()];
+    for (int i = 0; i < out.length; i++) {
+      out[i] = list.get(i);
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------------
+  // Local process runner. Avoids pulling in guava / commons-exec for a
+  // two-line shell-out.
   // ---------------------------------------------------------------------
 
   private static List<String> runProcess(String... argv) throws IOException, InterruptedException {
