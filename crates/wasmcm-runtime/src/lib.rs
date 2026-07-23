@@ -209,23 +209,24 @@ pub struct Runtime<E: HostEngine> {
     ///
     /// Wraps at `u32::MAX`; realistic runtimes never approach that.
     next_instance_id: u32,
-    /// M10 R1: compile-once cache for generated canon-lift adapters,
-    /// keyed by `(FuncType, CanonOpts-fingerprint)`. Every export whose
-    /// shape the R1 generator accepts (scalars + fixed-shape flat
-    /// aggregates) is fed through [`wasmcm_adapter_gen::generate_lift_adapter`]
-    /// exactly once for the (signature, opts) tuple. Subsequent
-    /// components / instances that expose the same shape re-use the
-    /// cached [`ModuleHandle`] instead of paying the encode+compile
-    /// cost again. See [`AdapterCacheKey`] for what the key normalises
-    /// away (canon-opt indices are folded to booleans so alias-chain
-    /// differences don't split entries whose adapter body is bit-
-    /// identical). Empty until the first canon-lift export is bound.
+    /// M10 R1: compile-once cache for generated canon-lift / canon-lower
+    /// adapters. Every export whose shape the generator accepts
+    /// (scalars + fixed-shape flat aggregates) is fed through
+    /// [`wasmcm_adapter_gen::generate_lift_adapter`] or
+    /// [`wasmcm_adapter_gen::generate_lower_adapter`] exactly once for
+    /// the `(shape, direction, string-encoding)` tuple. Subsequent
+    /// components / instances that expose the same shape reuse the
+    /// cached [`ModuleHandle`] instead of paying the encode+compile cost
+    /// again. See [`AdapterCacheKey`] for what the key normalises away —
+    /// canon-opt func indices are folded so alias-chain differences do
+    /// not split entries whose adapter body is bit-identical. Empty
+    /// until the first canon-lift export is bound.
     adapter_cache: BTreeMap<AdapterCacheKey, AdapterCacheEntry>,
     /// M10 R1: policy switch for the generated-adapter path. Default
-    /// [`AdapterPolicy::AutoCompile`] — every eligible canon-lift shape
-    /// is generated + compiled at instantiate time, but at call time
-    /// the runtime still routes through [`crate::marshal`] pending the
-    /// import-wiring extension (see [`AdapterFallbackReason::TargetImportUnwireable`]).
+    /// [`AdapterPolicy::AutoCompile`] — every eligible canon-lift
+    /// shape is generated + compiled at instantiate time AND
+    /// dispatched at call time through the target-import wire
+    /// ([`wasmcm_host_api::ExternBinding::CoreFunc`]).
     /// [`AdapterPolicy::Disabled`] skips generation entirely — a
     /// no-cost bypass for callers that want the pre-M10 behaviour.
     adapter_policy: AdapterPolicy,
@@ -1119,13 +1120,12 @@ impl<E: HostEngine> Runtime<E> {
                 reason: "engine rejected the adapter instantiation (import wiring)",
             };
         };
-        let adapter_func = match self.engine.instance_export_func(adapter_instance, "adapter") {
-            Ok(Some(f)) => f,
-            _ => {
-                return GeneratedAdapter::Deferred {
-                    reason: "adapter instance did not expose the `adapter` export",
-                };
-            }
+        let Ok(Some(adapter_func)) =
+            self.engine.instance_export_func(adapter_instance, "adapter")
+        else {
+            return GeneratedAdapter::Deferred {
+                reason: "adapter instance did not expose the `adapter` export",
+            };
         };
         GeneratedAdapter::Compiled {
             module,
@@ -1724,18 +1724,21 @@ pub struct RuntimeInstance {
     adapter_generated_count: usize,
     /// M10 R1: cumulative count of [`Self::call_export`] invocations
     /// whose target export was a `Local` binding with a compiled
-    /// adapter present. Distinguished from [`Self::adapter_used_count`]
-    /// which will only start bumping once the R2 round wires import
-    /// targets end-to-end; today we always fall back to the
-    /// interpreter, so `adapter_available_call_count` records the
-    /// "would-have-used" hit rate the R2 change stands to convert.
+    /// adapter present. Since the R1 follow-through landed the actual
+    /// dispatch wiring ([`wasmcm_host_api::ExternBinding::CoreFunc`]),
+    /// this counter now bumps in lockstep with [`Self::adapter_used_count`]
+    /// for every eligible call. The two-counter split is preserved so
+    /// a future round routing some shapes back through the interpreter
+    /// (for policy reasons — trap-observing, breakpoints, etc.) can
+    /// re-introduce a "would-have-used" ratio without churning the
+    /// observability contract.
     adapter_available_call_count: usize,
     /// M10 R1: cumulative count of [`Self::call_export`] invocations
-    /// that actually dispatched through the generated adapter. Zero
-    /// today (imports for target funcs are not yet wireable through
-    /// [`wasmcm_host_api::ExternBinding`]); documented on the field
-    /// so a later round can bump it in the appropriate branch and the
-    /// existing tests + benches keep working unchanged.
+    /// that actually dispatched through the generated adapter. Bumps
+    /// alongside [`Self::adapter_available_call_count`] now that the
+    /// wiring uses [`wasmcm_host_api::ExternBinding::CoreFunc`] to
+    /// bind the target func directly into the adapter's import slot
+    /// (no host-callback round trip).
     adapter_used_count: usize,
 }
 

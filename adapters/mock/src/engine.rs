@@ -476,8 +476,9 @@ impl HostEngine for MockEngine {
                         .entry
                         .clone();
                     let actual_ty = match &entry {
-                        FuncEntry::Host { ty, .. } => ty.clone(),
-                        FuncEntry::Dispatched { ty, .. } => ty.clone(),
+                        FuncEntry::Host { ty, .. } | FuncEntry::Dispatched { ty, .. } => {
+                            ty.clone()
+                        }
                     };
                     if actual_ty != *expected_ty {
                         return Err(Error::Unlinkable(format!(

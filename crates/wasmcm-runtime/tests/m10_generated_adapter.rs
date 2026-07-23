@@ -256,6 +256,75 @@ fn aggregate_flags_and_enum_get_compiled_adapters() {
     );
 }
 
+/// M10 R1 follow-through regression: the aggregate `set-perm(flags)`
+/// export must dispatch through the compiled adapter for every call.
+/// Pinned here (rather than only inside the criterion bench file)
+/// because criterion's `--test` mode does NOT run `#[test]` bodies
+/// declared in a bench file — it just verifies each `bench_function`
+/// closure completes. Without this assertion in a real test file the
+/// "adapter was actually used" contract has no CI coverage.
+#[test]
+fn aggregate_call_dispatches_through_generated_adapter() {
+    let bytes = load("09-flags-enum");
+    let component = parse(&bytes).expect("parse");
+    let engine = WasmtimeCoreEngine::new().expect("engine");
+    let mut rt = Runtime::new(engine);
+    let mut inst = rt
+        .instantiate(std::sync::Arc::new(component))
+        .expect("instantiate");
+    assert!(inst.adapter_generated_count() >= 1);
+    let flags = ComponentValue::Flags(vec!["read".to_string(), "write".to_string()]);
+    for _ in 0..4 {
+        let _ = inst
+            .call_export(rt.engine_mut(), "set-perm", std::slice::from_ref(&flags))
+            .expect("set-perm");
+    }
+    assert!(
+        inst.adapter_used_count() >= 4,
+        "each aggregate call must dispatch through the compiled adapter — \
+         got adapter_used_count={}",
+        inst.adapter_used_count(),
+    );
+}
+
+/// Memory-mode counterpart to the aggregate dispatch test:
+/// `log(msg: string)` cannot ride the generated path at R1 (fused
+/// lift-then-lower is R2), so the eligibility gate must defer
+/// generation AND every call must still succeed via the interpreter
+/// path with `adapter_used_count == 0`. Otherwise a silent leak in
+/// the eligibility gate would let the bench label a fallback run as
+/// "fast" when the generator was never engaged.
+#[test]
+fn memory_mode_call_falls_back_to_interpreter() {
+    let bytes = load("03-string-in");
+    let component = parse(&bytes).expect("parse");
+    let engine = WasmtimeCoreEngine::new().expect("engine");
+    let mut rt = Runtime::new(engine);
+    let mut inst = rt
+        .instantiate(std::sync::Arc::new(component))
+        .expect("instantiate");
+    assert_eq!(
+        inst.adapter_generated_count(),
+        0,
+        "memory-mode signature `log(msg: string)` must defer generation \
+         under the R1 gate; a non-zero count means the gate leaked",
+    );
+    for _ in 0..4 {
+        let _ = inst
+            .call_export(
+                rt.engine_mut(),
+                "log",
+                &[ComponentValue::Str("hi".into())],
+            )
+            .expect("log");
+    }
+    assert_eq!(
+        inst.adapter_used_count(),
+        0,
+        "memory-mode call must not report adapter dispatch",
+    );
+}
+
 /// The 06-record fixture's `translate` export spills its result to
 /// memory (`[f32, f32]` > `MAX_FLAT_RESULTS = 1`), so the runtime's
 /// eligibility gate must decline generation to avoid caching an
