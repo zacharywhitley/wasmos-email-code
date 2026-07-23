@@ -43,14 +43,21 @@ interface core-engine {
     }
 
     /// Reference-typed slots carry either an opaque host slot id
-    /// (externref) or a borrowed function handle (funcref). null = none.
+    /// (externref) or an owned function handle (funcref). null = none.
+    ///
+    /// funcref carries `own<function>` rather than `borrow<function>`
+    /// because core-value flows through return positions (e.g.
+    /// `call: func(...) -> result<list<core-value>, error>`), and WIT
+    /// forbids borrow in return-type position. Callers receiving a
+    /// non-null funcref take ownership and MUST drop the function
+    /// resource when done.
     variant core-value {
         %i32(s32),
         %i64(s64),
         %f32(f32),
         %f64(f64),
         %v128(tuple<u64, u64>),
-        funcref(option<borrow<function>>),
+        funcref(option<own<function>>),
         externref(option<u64>),
     }
 
