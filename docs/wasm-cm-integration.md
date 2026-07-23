@@ -1,310 +1,273 @@
 # Integrating wasm-cm into wasmos
 
-**Status:** Design proposal. No code changes yet.
+**Status:** Design proposal. Revision 2 (2026-07-23). No code changes yet.
 
-Replacing the current JS pipeline (`adapter-js` + `wasmos-host-js` + `jco`)
-with the wasm-cm pipeline (`wasmcm-transpile` + `wasmcm-host-shim` +
-`wasmjs`) is a coordinated rework across four repos. This document
-proposes the target state and a phased execution plan.
+## Framing
 
-## Current JS pipeline (what's being replaced)
+The core insight — from a design conversation on 2026-07-23 — is that
+wasmos:runtime should **separate the Core Wasm interface from the
+Component Model interface**, then let `component-model` be satisfied
+by *either*:
 
-```
-control-plane.wasm  (component targeting wasmos:runtime, imports it)
-    │
-    │  wac plug
-    ▼
-adapter-js.wasm  (component implementing wasmos:runtime,
-                  imports host:js — thick JS-shaped interface)
-    │
-    │  wac plug
-    ▼
-composed.wasm  (control-plane + adapter-js linked)
-    │
-    │  jco transpile
-    ▼
-core.wasm + JS glue  (jco's canonical-ABI JS lowering, per-op emission)
-    │
-    │  loaded by wasmbrowsers / wasmworkers
-    ▼
-wasmos-host-js  (jco-shape-coupled host:js implementation:
-                 resource classes, ComponentVal marshalling,
-                 nested-component byte-hash registry, cap gating,
-                 WASI plumbing via wasi-polyfill)
-    │
-    ▼
-V8 in browser / workerd  (target JS host)
-```
+- **Native passthrough** — the underlying engine has built-in CM
+  support (wasmtime).
+- **Portable wasm-cm** — wasm-cm's runtime-guest loaded above the
+  engine's `core` interface. Works with any core-Wasm engine.
 
-Concerns with this pipeline that motivate replacement:
+Once this split lands, integrating wasm-cm into wasmos is not a
+special case per JS/Rust deployment — it's the *default* way any
+engine that lacks native CM gets Component Model support.
 
-1. **jco dependency at every deploy target.** wasmbrowsers and
-   wasmworkers each call `jco transpile` at build time. jco is
-   opinionated, emits a large JS runtime, and is the wire
-   compatibility target of wasmos-host-js — which explicitly
-   comments "matches jco's transpiled sync instantiate" throughout.
+## Current shape (what's here today)
 
-2. **`host:js` is a JS-shaped interface.** The WIT enumerates
-   JS-idiomatic operations (resource classes, per-instance ClosureBag,
-   ComponentLinker, base64-embedded nested bytes, jcoCompat: true).
-   This ties the wasmos JS backend structurally to jco's output shape,
-   which is JS-side canonical ABI implementation.
+`wasmos:runtime@0.1.0` has one `interface control` (in
+`wit/deps/wasmos-runtime/control.wit`) that mixes runtime + component
+concerns:
 
-3. **Canonical ABI in JavaScript.** jco emits ~200 LOC of DataView
-   reads/writes, TextEncoder, list marshaling, variant discriminants,
-   per component. All wasm's job — not JS's.
-
-4. **No path to a browser-embeddable Component Model runtime.** Every
-   wasmos JS deployment redoes CM canonical ABI in JS. wasm-cm's
-   runtime-guest exists specifically to move all of that in-wasm.
-
-## Target JS pipeline (with wasm-cm)
-
-```
-control-plane.wasm  (component targeting wasmos:runtime, imports it)
-    │
-    │  wac plug
-    ▼
-adapter-{stub-or-shim}.wasm  (see design decision below)
-    │
-    │  wac plug
-    ▼
-composed.wasm  (control-plane linked with wasmos:runtime satisfier)
-    │
-    │  wasmcm-transpile
-    ▼
-transpiled.wasm  (single self-contained wasm — CM runtime + component
-                  bytes embedded — imports only wasmcm:host/core-engine)
-    │
-    │  loaded by wasmbrowsers / wasmworkers via wasmjs
-    ▼
-wasmcm-host-shim  (46 host_* JS impls of wasmcm:host/core-engine)
-    │
-    ▼
-V8 in browser / workerd  (target JS host)
+```wit
+interface control {
+    resource runtime { constructor(limits); }
+    resource component {  // ← CM only
+        from-bytes: static func(runtime: borrow<runtime>, bytes: list<u8>) -> result<component, error>;
+    }
+    resource instance {   // ← CM only
+        from-component: static func(...) -> result<instance, error>;
+        invoke: func(export-name: string, args: list<value>) -> result<list<value>, error>;
+    }
+}
 ```
 
-Wins:
+There's no `resource module` or `resource core-instance` — the
+portable frontend goes straight to components. Adapters that don't
+natively support CM (WAMR, Endive, plain V8) have no path other than
+to fake CM entirely.
 
-- **No jco.** Removed from the entire JS deploy chain.
-- **All CM plumbing in wasm.** JS side ships only wasmcm-host-shim
-  (~500 LOC vs ~2000+ in wasmos-host-js).
-- **JS at the edges.** Only WebAssembly.instantiate + the ~46-op
-  host-shim run in JS. Canonical ABI, resource tables, variant
-  encoding all wasm-side.
-- **Bug-fix multiplier.** A canonical-ABI fix in wasm-cm benefits
-  every wasmos JS deployment automatically.
-- **wasmjs as one API.** External callers use the same wasmos:runtime-
-  mirror API across every backend.
+`info.wit` already documents `"component-model"` as an OPTIONAL
+feature name via `supports(feature)`, so the design intent to make CM
+optional is there — the interface doesn't yet reflect it.
 
-## The key design decision: how does the wasm-cm path satisfy `wasmos:runtime`?
+## Proposed shape: split `control` into `core` + `component-model`
 
-Today `adapter-js.wasm` IS the wasmos:runtime implementation for the
-JS backend. In the wasm-cm path, we need something that satisfies
-the wasmos:runtime imports of a control-plane component. Three options:
+`wasmos:runtime@0.2.0` (breaking bump; pre-1.0 permits it):
 
-### Option A — Rewrite `adapter-js` to target `wasmcm:host/core-engine` instead of `host:js`
+```wit
+package wasmos:runtime@0.2.0;
 
-`adapter-js.wasm` stops importing `host:js` (~50 JS-idiomatic ops)
-and instead imports `wasmcm:host/core-engine` (~67 wasm-engine ops).
-Same Rust source layout, different lower boundary.
+interface types { ... }   // unchanged
 
-**Pros:** small diff shape — one adapter crate change. `wac plug`
-composition stays.
+interface info {
+    // "core" is ALWAYS supported.
+    // "component-model" is queried; may be missing.
+    supports: func(feature: string) -> bool;
+    get-info: func() -> runtime-info;
+}
 
-**Cons:** the wasm-cm bottom boundary is *lower* than host:js. Where
-host:js exposes "instantiate this component and give me typed
-exports," core-engine exposes "compile this core module." adapter-js
-would have to reimplement significant CM semantics *on top of* core-
-engine — which is exactly what runtime-guest does. Duplicated work.
+interface core {
+    use types.{value, capability, resource-limits, error};
 
-**Verdict:** rejected. This route reimplements runtime-guest inside
-adapter-js.
+    resource runtime {
+        constructor(limits: resource-limits);
+    }
 
-### Option B — Delete `adapter-js`; `wasmjs` provides `wasmos:runtime` in JavaScript
+    resource module {
+        from-bytes: static func(runtime: borrow<runtime>, bytes: list<u8>) -> result<module, error>;
+        exports: func() -> list<tuple<string, external-type>>;
+    }
 
-The wasmos:runtime-mirror API wasmjs already exposes (Runtime,
-Component, Instance, capability grants) IS a wasmos:runtime
-implementation, in JavaScript. Control-plane components that need
-wasmos:runtime are hosted by wasmjs directly.
+    resource core-instance {
+        from-module: static func(
+            runtime: borrow<runtime>,
+            module: borrow<module>,
+            imports: list<core-import>,
+        ) -> result<core-instance, error>;
 
-**Pros:** simplest wire. wasmjs owns the wasmos:runtime surface for
-JS deployments end-to-end. No adapter Rust code to write. Matches
-the design principle — JS at the edges, wasm-cm inside.
+        invoke: func(export-name: string, args: list<core-value>) -> result<list<core-value>, error>;
+    }
+}
 
-**Cons:** hybrid model. Rust deployments still use adapter-wasmtime /
-adapter-wamr (Rust host embedders). JS deployments use wasmjs (JS
-host that mirrors wasmos:runtime). Two shape families.
+interface component-model {
+    use types.{value, capability, error};
+    use core.{runtime};   // component-model uses core's runtime
 
-**Verdict:** RECOMMENDED. The hybrid is honest — Rust hosts want a
-Rust API, JS hosts want a JS API. Both target the same WIT.
+    resource component {
+        from-bytes: static func(runtime: borrow<runtime>, bytes: list<u8>) -> result<component, error>;
+        export-names: func() -> list<string>;
+    }
 
-### Option C — New `adapter-wasm-cm.wasm` that satisfies `wasmos:runtime` by driving `wasmcm:host/core-engine` internally
+    resource instance {
+        from-component: static func(
+            runtime: borrow<runtime>,
+            component: borrow<component>,
+            caps: list<capability>,
+        ) -> result<instance, error>;
 
-A new wasm adapter component that internally embeds wasm-cm's
-runtime-guest logic, exposes wasmos:runtime.
+        invoke: func(export-name: string, args: list<value>) -> result<list<value>, error>;
+    }
+}
 
-**Pros:** preserves the "one adapter component per backend" model.
-
-**Cons:** the adapter has to implement wasmos:runtime semantics AND
-call into runtime-guest — again duplicating logic that runtime-guest
-already knows.
-
-**Verdict:** rejected for the same reason as A.
-
-## Chosen shape: Option B
-
-For JS deployments:
-
-```
-control-plane.wasm  ──► wasmcm-transpile ──► transpiled.wasm ──► wasmjs
-                                                                    │
-                                                        (satisfies wasmos:runtime for
-                                                         the control plane in JavaScript,
-                                                         backed by wasmcm-host-shim + the
-                                                         embedded runtime-guest inside the
-                                                         transpiled wasm)
+interface run {
+    // fire-and-forget REQUIRES component-model
+    use types.{value, capability, error};
+    exec: func(component-bytes: list<u8>, caps: list<capability>) -> result<value, error>;
+}
 ```
 
-For Rust deployments (unchanged):
+## The adapter matrix
 
-```
-control-plane.wasm ──► adapter-wasmtime.wasm ──► wac plug ──► composed.wasm
-                                                                    │
-                                                                    ▼
-                                                          wasmos-runtime Rust
-                                                          library (wasmtime host)
-```
+Two independent choices per backend: how you provide `core`, and how
+you provide `component-model` (if at all).
 
-For WAMR deployments (unchanged):
+| Adapter | `core` via | `component-model` via |
+|---|---|---|
+| `adapter-wasmtime` | wasmtime core-wasm | **wasmtime native CM** (passthrough) |
+| `adapter-wasmtime-portable` | wasmtime core-wasm | wasm-cm runtime-guest (validation of portable path) |
+| `adapter-wamr` | WAMR | wasm-cm runtime-guest |
+| `adapter-endive` | Endive JVM core-Wasm | wasm-cm runtime-guest |
+| `adapter-js` (or `wasmjs`) | V8 / workerd | wasm-cm runtime-guest via wasmcm-host-shim |
+| minimal engine | ANY core-Wasm engine | NOT SUPPORTED (adapter omits `component-model`) |
 
-```
-control-plane.wasm ──► adapter-wamr.wasm ──► ... ──► crates/host-wamr
-```
+**The killer property:** any engine that provides `core` gets
+`component-model` for free — just load and run wasm-cm's runtime-guest
+above it. Native-CM is a per-adapter optimization, not the primary
+path.
 
-The three backend adapters (wasmtime / wamr / wasm-cm-js) share the
-`wasmos:runtime` WIT contract; they differ in host implementation
-language and CM strategy.
+## Why this beats the previous plan (Option B, revision 1)
 
-## Repo-by-repo delta
+Rev 1 said "wasmjs IS the wasmos:runtime for JS; delete adapter-js."
+That was JS-specific. The problem: it doesn't generalize. WAMR and
+Endive have the same "no native CM" problem; a JS-only answer doesn't
+serve them.
 
-### wasmos (this repo)
-
-- **Delete `crates/adapter-js/`.** No longer needed — JS deployments
-  don't use a wasm adapter component; wasmjs IS the JS adapter.
-- **Update `wit/deps/host-js/` to deprecated status** — do NOT delete,
-  since jco-shape consumers may still exist. Add a deprecation notice
-  in each file pointing to wasmjs.
-- **README** — architecture diagram updated. Adapter table gains a
-  "wasmjs (via wasm-cm)" row replacing "adapter-js (via host:js)".
-- **Update `docs/overview.md`** to describe the two JS backend eras
-  (jco-era vs wasm-cm-era) and mark jco-era as deprecated.
-
-### wasmos-host-js
-
-- **Mark deprecated in README.** Point at wasmjs for new consumers.
-- **Do NOT delete.** Existing wasmbrowsers/wasmworkers deployments
-  still depend on it during the transition window.
-- **Freeze API.** No new features; security-only patches.
-
-### wasmbrowsers
-
-- **Add wasmjs as an alternative loader path** alongside the current
-  wasmos-host-js path. Both work; users pick per project.
-- **Playwright tests get an additional matrix column** for the wasmjs
-  path — proves cross-browser parity.
-- **New docs section** explaining when to pick which loader.
-
-### wasmworkers
-
-- Same as wasmbrowsers. Add wasmjs alongside; workerd tests get the
-  extra matrix column.
-
-### wasmjs
-
-- **No structural changes required** from this integration itself.
-  Refactor to mirror wasmos:runtime just landed (`cffe772`).
-- Later: wire the WASI-consuming path (`{name: "wasi:filesystem"}`
-  actually working end-to-end) — separate work item.
+Rev 2 recognizes that "no native CM" is a general property of
+engines. The portable wasm-cm path is the general answer. JS is one
+instance; WAMR and Endive are two more; adding new engines going
+forward gets `component-model` support with zero incremental adapter
+work.
 
 ## Sequenced execution plan
 
-### Phase 1 — wasmos side
+### Phase 0 — this design doc
 
-1. Delete `crates/adapter-js/` (or move to `deprecated/`).
-2. Update `wit/deps/host-js/` files with deprecation notices.
-3. Update wasmos README architecture diagram.
-4. Update `docs/overview.md`.
-5. Add `docs/wasm-cm-integration.md` (this doc) to the docs index.
+Landed. Not code.
 
-Acceptance: `cargo build --workspace` passes without adapter-js.
+### Phase 1 — WIT refactor (wasmos)
 
-### Phase 2 — wasmos-host-js deprecation
+Split `wit/deps/wasmos-runtime/control.wit` into:
+- `core.wit` — `resource runtime`, `resource module`, `resource core-instance`.
+- `component-model.wit` — `resource component`, `resource instance`.
+- `control.wit` — reduced to a compatibility shim that re-exports both;
+  eventually removed at @0.3.0.
 
-6. Mark README as deprecated with pointer to wasmjs.
-7. Add a bold deprecation warning in the top-level index of the docs.
-8. No code changes; API stays stable.
+Bump package to `wasmos:runtime@0.2.0`. Document the split in the
+package's README and in `docs/wasm-cm-integration.md`.
 
-Acceptance: no test regressions; docs read as "here's what's happening."
+Acceptance: `wit-parser` accepts the new package; existing
+`use control.{...}` consumers get a deprecation notice.
 
-### Phase 3 — wasmbrowsers dual-path
+### Phase 2 — adapter-wasmtime updates
 
-9. Add wasmjs as a devDep alongside wasmos-host-js.
-10. New loader entry point (`src/wasm-cm-loader.mjs` or similar) that
-    uses wasmjs.
-11. Playwright test suite gains a matrix column that runs both loaders
-    against every fixture.
-12. README documents the two loader paths.
+Adapter-wasmtime today (via the top-level `host:wasmtime` interface)
+already speaks CM natively. Update it to:
+- Implement `core` (compile module + instantiate + invoke).
+- Implement `component-model` via wasmtime's native CM path (passthrough).
+- Advertise `supports("core") -> true`, `supports("component-model") -> true`.
 
-Acceptance: existing wasmos-host-js tests pass unchanged; new wasmjs
-tests pass on chromium/firefox/webkit.
+This proves the two-interface separation works on a native-CM backend.
 
-### Phase 4 — wasmworkers dual-path
+Acceptance: existing wasmos smoke tests pass on adapter-wasmtime;
+new tests hit both `core` and `component-model` paths independently.
 
-13. Mirror phase 3 for workerd.
+### Phase 3 — new `adapter-wasm-cm`
 
-Acceptance: existing tests pass; new wasmjs tests pass in workerd.
+New crate: `crates/adapter-wasm-cm/`. Implements
+`component-model` by:
+1. Embedding `wasmcm-runtime-guest.wasm` (via `include_bytes!`).
+2. Compiling and instantiating the runtime-guest via
+   the `core` interface.
+3. Exposing wasmos:runtime's `component-model` operations by driving
+   the runtime-guest's `wasmcm_parse_v2`/`instantiate_v2`/
+   `call_export_v2` C ABI.
 
-### Phase 5 (deferred) — remove wasmos-host-js
+Adapter is `core`-agnostic — it works with ANY backend that provides
+`core`. First integration target: adapter-wamr.
 
-Only when:
-- All in-tree consumers have migrated to wasmjs.
-- A deprecation window (probably 6 months) has elapsed.
-- No external consumer feedback objects.
+Acceptance: adapter-wamr + adapter-wasm-cm composed together give
+component-model support to WAMR-hosted deployments end-to-end.
 
-## Risks and mitigations
+### Phase 4 — retarget `adapter-js` (or replace with wasmjs)
 
-- **wasmjs is MVP-quality.** The full end-to-end call (parse +
-  instantiate + invoke with real args + return values) is not yet
-  proven for a non-trivial component. Mitigation: phase 3+ requires
-  wasmjs to hit parity on the wasmos smoke fixtures before it becomes
-  the default.
-- **wasm-cm's runtime-guest is Rust wasm.** The transpiled output is
-  ~1.1MB before optimization. Mitigation: dead-code-eliminate against
-  the runtime-guest's unused paths post-transpile. Deferred; not
-  blocking.
-- **WASI is not wired end-to-end today.** Capabilities like
-  `{name: "wasi:filesystem"}` are accepted by wasmjs but not honored
-  yet. Mitigation: the wasi-p2-rs `-cm` crate wiring closes this.
-  Separate work item.
-- **jco shape divergence.** Consumers depending on jco's exact
-  emitted glue (via wasmos-host-js's tight coupling to it) may find
-  wasmjs output subtly different. Mitigation: wasmjs is not a
-  drop-in for wasmos-host-js — it's a different API surface
-  (wasmos:runtime-shaped, not host:js-shaped).
+`adapter-js` currently implements the pre-split `wasmos:runtime/control`
+on top of `host:js`. Two options:
+
+**Option A — Rewrite adapter-js.**
+It becomes a thin implementation of `core` on top of V8's
+`WebAssembly.*` API + a thin implementation of `component-model` using
+adapter-wasm-cm's approach. All in Rust, compiled to wasm.
+
+**Option B — Wasmjs IS the JS adapter.**
+`adapter-js` is deleted. wasmjs (JavaScript, not wasm) implements
+`core` (via V8 directly) and imports adapter-wasm-cm's approach in JS
+by hosting the runtime-guest via wasmcm-host-shim. wasmjs is the JS-
+side wasmos:runtime.
+
+Pick during Phase 4 kickoff. Option A preserves the "adapter is wasm"
+symmetry; Option B keeps the JS glue thinner.
+
+Acceptance: JS deployments load a component through the new pipeline;
+wasmos-host-js is no longer a mandatory dep.
+
+### Phase 5 — wasmbrowsers / wasmworkers dual-path
+
+Add wasmjs as an alternative loader alongside the existing
+wasmos-host-js path. Playwright and workerd tests grow a matrix
+column for the new path. Both loaders coexist; users pick per project.
+
+Acceptance: both loaders pass their existing test suites; new-path
+tests pass on chromium/firefox/webkit/workerd.
+
+### Phase 6 — deprecate wasmos-host-js
+
+Only when all in-tree consumers have migrated and a deprecation
+window has elapsed.
+
+## Risks
+
+- **WIT compatibility break.** The `control` → `core` +
+  `component-model` split is a breaking change. Mitigation: pre-1.0
+  package; keep `control` as a compat shim in `0.2.x` and remove at
+  `0.3.0`.
+- **adapter-wasm-cm needs `core` fully implemented under it.** For
+  first integration on WAMR: crates/host-wamr's current shape needs
+  to grow enough to expose `core` completely. Depending on WAMR
+  bindings maturity, this may block Phase 3.
+- **Two component-model implementations per backend that has both.**
+  adapter-wasmtime and adapter-wasm-cm both provide `component-model`
+  on wasmtime; users pick per deployment. Concern: fragmentation.
+  Mitigation: adapter-wasmtime's native path is the default;
+  adapter-wasmtime-portable exists only for CM-implementation
+  validation.
+- **runtime-guest is 1.1MB.** Every adapter using it pays that. For
+  most deployments this is fine, but wasmworkers is bundle-size-
+  sensitive (3MB compressed cap). Mitigation: dead-code-eliminate
+  runtime-guest per-deployment; document the size budget.
+- **wasmjs is MVP quality.** End-to-end invoke with real args + return
+  values isn't proven for a non-trivial component. Mitigation: Phase 4
+  gates on parity with wasmos smoke fixtures.
 
 ## What this doc explicitly does NOT do
 
-- **Move any code.** Design only.
-- **Deprecate wit/deps/host-js immediately.** Phase 2 does that in a
-  coordinated commit.
-- **Speak to WASI.** Separate design surface.
-- **Speak to how a Rust deploy target might use wasm-cm.** Rust
-  hosts keep using adapter-wasmtime / adapter-wamr.
+- Move any code.
+- Rewrite `wasmos:runtime` today — Phase 1 does that once signed off.
+- Prescribe how `core` and `component-model` compose in Rust adapter
+  code (that's Phase 2's design).
+- Speak to WASI (separate design surface — see wasi-p2-rs).
+- Commit to Option A or B for adapter-js (Phase 4 decides).
 
 ## Signal to start execution
 
 All of:
-- Signoff on Option B as the chosen shape.
-- Signoff on the phase order.
-- Willingness to accept the coordinated 4-repo touch.
+- Signoff on the split (`core` + `component-model` as separate
+  interfaces).
+- Signoff on the adapter matrix.
+- Willingness to accept a breaking WIT bump to
+  `wasmos:runtime@0.2.0`.
