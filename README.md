@@ -3,8 +3,10 @@
 A portable implementation of the WebAssembly Component Model, itself
 implemented substantially in WebAssembly.
 
-**Status:** Phase 0 (feasibility spike) complete. Cargo workspace
-scaffolded. No implementation yet.
+**Status:** Milestones 1–8 and 11 landed (M9 deferred, M10 POC). WasmCM
+parses, validates, and executes standard synchronous Component Model
+binaries end-to-end through both the Rust `wasmtime-core` adapter and
+the Java Endive adapter. 425 Rust tests + 17 Java tests, clippy clean.
 
 ## Thesis
 
@@ -36,20 +38,21 @@ Full architectural argument: [ADR-001](docs/decisions/ADR-001-portable-component
 - [Dispatcher frame layout (v1)](docs/dispatcher-frame.md) — host↔guest import callback wire format.
 
 The feasibility spike returned **yes**: WasmCM can implement the
-Component Model above a small core-engine interface on unmodified Endive.
-[Milestone 1](docs/milestones/M1-parser-validator-ir.md) (parser +
-validator + IR), [Milestone 2](docs/milestones/M2-core-engine-abstraction.md)
-(core-engine abstraction: mock + wasmtime-core adapters against a
-`HostEngine` trait), and
-Milestones 1-8 and 11 are all landed (M9 Fiji/Svalinn deferred as
-Tegmentum-internal; M10 generated adapters deferred as optimization
-work). WasmCM parses + validates + executes standard synchronous
-Component Model binaries end-to-end through both the Rust
-`adapters/wasmtime-core` reference and the Java `adapters/endive`
-target. `crates/wasmcm-runtime-guest/` cross-compiles to
+Component Model above a small core-engine interface on unmodified
+Endive. Milestones 1–8 and 11 are all landed: M1 parser + validator +
+IR, M2 core-engine abstraction (mock + wasmtime-core adapters against
+a `HostEngine` trait), M3–M5 canonical ABI (scalars, aggregates,
+post-return), M6 resources, M7 synchronous composition, M8 Endive
+execution, and M11 portable packaging. M9 (Fiji/Svalinn acceptance)
+is deferred as Tegmentum-internal; M10 (generated canonical adapters)
+landed as a POC and is deferred as optimization work. WasmCM parses,
+validates, and executes standard synchronous Component Model binaries
+end-to-end through both the Rust `adapters/wasmtime-core` reference
+and the Java `adapters/endive` target.
+`crates/wasmcm-runtime-guest/` cross-compiles to
 `wasm32-unknown-unknown` — the Component Model as a portable Wasm
-blob. See [`docs/milestones/`](docs/milestones/) for the per-
-milestone status.
+blob. See [`docs/milestones/`](docs/milestones/) for per-milestone
+status.
 
 ## Repository layout
 
@@ -85,8 +88,25 @@ boundaries later once semantics stabilize (see plan §6).
 
 ## Getting started
 
-Nothing runs yet. `cargo check --workspace` should succeed against the
-current stub crates once dependencies are added.
+Requires a stable Rust toolchain (pinned in `rust-toolchain.toml`) and
+[`just`](https://github.com/casey/just).
+
+```sh
+just check       # cargo check --workspace --all-targets
+just test        # cargo test --workspace  (425 tests)
+just lint        # clippy --workspace -- -D warnings
+just ci          # fmt-check + check + lint + test
+```
+
+Inspect a component binary:
+
+```sh
+cargo run -p wasmcm-cli -- inspect path/to/component.wasm
+```
+
+Optional: `just fetch-corpus` stages the external wasm-tools and
+wasmtime spec corpora under `tests/corpus/` for the differential
+harness. See [`docs/toolchain.md`](docs/toolchain.md).
 
 ## The tegmentum wasm ecosystem
 
@@ -103,6 +123,11 @@ Nine repos, one concern each:
 | [`tegmentum/wasmworkers`](https://github.com/tegmentum/wasmworkers) | WasmOS on Cloudflare Workers — deploy target, workerd tests |
 | [`tegmentum/wasi-p2-rs`](https://github.com/tegmentum/wasi-p2-rs) | Portable Rust WASI 0.2 — wasm-cm's ADR-001 pattern applied to WASI; adapters for Endive (Java) and browser (JS) |
 | [`tegmentum/wasi-polyfill`](https://github.com/tegmentum/wasi-polyfill) | WASI 0.2 surface for JS runtimes (migrating to modular wasm components) |
+
+## WIT conventions
+
+Shared style rules for the tegmentum WIT families live at
+[browser-wit/docs/wit-conventions.md](https://github.com/tegmentum/browser-wit/blob/main/docs/wit-conventions.md).
 
 ## License
 
