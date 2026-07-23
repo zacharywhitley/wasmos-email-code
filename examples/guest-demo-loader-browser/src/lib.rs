@@ -28,7 +28,7 @@
 #[allow(warnings)]
 mod bindings;
 
-use bindings::wasmos::runtime::control::{Component as RuntimeComponent, Instance, Runtime};
+use bindings::wasmos::runtime::component_model::{Component as RuntimeComponent, Instance, Runtime};
 use bindings::wasmos::runtime::types::{Capability, ResourceLimits, Value};
 
 /// The browser-hello nested guest's compiled component. Path is

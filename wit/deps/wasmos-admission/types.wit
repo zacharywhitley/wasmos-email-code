@@ -6,7 +6,7 @@ package wasmos:admission@0.1.0;
 /// pure-decision concern; it has no need for the runtime primitives
 /// and shouldn't share their versioning cadence.
 interface types {
-    use wasmos:runtime/types@0.1.0.{capability};
+    use wasmos:runtime/types@0.2.0.{capability};
 
     /// A request to admit a workload for execution. The admission
     /// controller receives this and returns a decision. The controller

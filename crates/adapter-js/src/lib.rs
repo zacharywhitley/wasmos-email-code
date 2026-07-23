@@ -32,15 +32,55 @@
 #[allow(warnings)]
 mod bindings;
 
-use bindings::exports::wasmos::runtime::control::{
-    self as export_control, Guest as ControlGuest, GuestComponent, GuestInstance, GuestRuntime,
+use bindings::exports::wasmos::runtime::component_model::{
+    self as export_component_model, Guest as ComponentModelGuest, GuestComponent, GuestInstance,
+};
+use bindings::exports::wasmos::runtime::core::{
+    self as export_core, Guest as CoreGuest, GuestCoreInstance, GuestModule, GuestRuntime,
 };
 use bindings::exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
 use bindings::exports::wasmos::runtime::run::Guest as RunGuest;
 use bindings::host::js as hb;
 use bindings::exports::wasmos::runtime::types::{
-    Capability, Error, ErrorKind, ResourceLimits, Value,
+    Capability, Error, ResourceLimits, Value,
 };
+use bindings::tegmentum::common::errors::ErrorCategory;
+
+pub struct ModuleStub;
+impl GuestModule for ModuleStub {
+    fn from_bytes(
+        _runtime: export_core::RuntimeBorrow<'_>,
+        _bytes: Vec<u8>,
+    ) -> Result<export_core::Module, Error> {
+        Err(Error {
+            category: ErrorCategory::Unsupported,
+            message: "core.module not implemented in Phase 1 — adds in Phase 2".into(),
+        })
+    }
+    fn export_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+pub struct CoreInstanceStub;
+impl GuestCoreInstance for CoreInstanceStub {
+    fn from_module(
+        _runtime: export_core::RuntimeBorrow<'_>,
+        _module: export_core::ModuleBorrow<'_>,
+        _caps: Vec<Capability>,
+    ) -> Result<export_core::CoreInstance, Error> {
+        Err(Error {
+            category: ErrorCategory::Unsupported,
+            message: "core.core-instance not implemented in Phase 1 — adds in Phase 2".into(),
+        })
+    }
+    fn invoke(&self, _export_name: String, _args: Vec<Value>) -> Result<Vec<Value>, Error> {
+        Err(Error {
+            category: ErrorCategory::Unsupported,
+            message: "core.core-instance.invoke not implemented".into(),
+        })
+    }
+}
 
 // -----------------------------------------------------------------------------
 // Runtime resource
@@ -86,16 +126,16 @@ pub struct ComponentRes {
 
 impl GuestComponent for ComponentRes {
     fn from_bytes(
-        runtime: export_control::RuntimeBorrow<'_>,
+        runtime: export_component_model::RuntimeBorrow<'_>,
         bytes: Vec<u8>,
-    ) -> Result<export_control::Component, Error> {
+    ) -> Result<export_component_model::Component, Error> {
         let rt: &Runtime = runtime.get();
         // Validate by compiling against the source runtime's engine.
         // Discard the compiled artifact — we only need to know the
         // bytes are well-formed.
         let _validated = hb::component::Component::from_binary(&rt.engine, &bytes)
             .map_err(map_host_err)?;
-        Ok(export_control::Component::new(ComponentRes { bytes }))
+        Ok(export_component_model::Component::new(ComponentRes { bytes }))
     }
 
     fn export_names(&self) -> Vec<String> {
@@ -124,10 +164,10 @@ pub struct InstanceRes {
 
 impl GuestInstance for InstanceRes {
     fn from_component(
-        runtime: export_control::RuntimeBorrow<'_>,
-        component: export_control::ComponentBorrow<'_>,
+        runtime: export_component_model::RuntimeBorrow<'_>,
+        component: export_component_model::ComponentBorrow<'_>,
         caps: Vec<Capability>,
-    ) -> Result<export_control::Instance, Error> {
+    ) -> Result<export_component_model::Instance, Error> {
         let rt: &Runtime = runtime.get();
         let comp: &ComponentRes = component.get();
 
@@ -158,7 +198,7 @@ impl GuestInstance for InstanceRes {
 
         let inst = linker.instantiate(&store, &component).map_err(map_host_err)?;
 
-        Ok(export_control::Instance::new(InstanceRes { inst, store, engine }))
+        Ok(export_component_model::Instance::new(InstanceRes { inst, store, engine }))
     }
 
     fn invoke(&self, export_name: String, args: Vec<Value>) -> Result<Vec<Value>, Error> {
@@ -167,7 +207,7 @@ impl GuestInstance for InstanceRes {
             .get_func(&self.store, &export_name)
             .ok_or_else(|| Error {
                 message: format!("no export named {export_name:?}"),
-                kind: ErrorKind::NotFound,
+                category: ErrorCategory::NotFound,
             })?;
 
         let hb_args: Vec<hb::component::ComponentVal> =
@@ -183,8 +223,13 @@ impl GuestInstance for InstanceRes {
 
 struct Component;
 
-impl ControlGuest for Component {
+impl CoreGuest for Component {
     type Runtime = Runtime;
+    type Module = ModuleStub;
+    type CoreInstance = CoreInstanceStub;
+}
+
+impl ComponentModelGuest for Component {
     type Component = ComponentRes;
     type Instance = InstanceRes;
 }
@@ -290,7 +335,7 @@ impl RunGuest for Component {
             .or_else(|| inst.get_func(&store, "wasi:cli/run@0.2.6#run"))
             .ok_or_else(|| Error {
                 message: "component has no `run` or `wasi:cli/run.run` export".into(),
-                kind: ErrorKind::NotFound,
+                category: ErrorCategory::NotFound,
             })?;
 
         let results = func.call(&store, &[]).map_err(map_host_err)?;
@@ -308,7 +353,7 @@ impl RunGuest for Component {
 fn map_host_err(e: hb::types::Error) -> Error {
     Error {
         message: e.message,
-        kind: ErrorKind::Internal,
+        category: ErrorCategory::Internal,
     }
 }
 
@@ -345,7 +390,7 @@ fn component_val_to_portable_val(v: hb::component::ComponentVal) -> Result<Value
                     "adapter MVP cannot translate result type: {:?}",
                     core::mem::discriminant(&other)
                 ),
-                kind: ErrorKind::InvalidArgument,
+                category: ErrorCategory::InvalidArgument,
             });
         }
     })

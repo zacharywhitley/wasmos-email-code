@@ -23,3 +23,4 @@ path = "wit"
 "host:control-plane" = { path = "../../wit/deps/control-plane" }
 "host:grants" = { path = "../../wit/deps/grants" }
 "wasmos:runtime" = { path = "../../wit/deps/wasmos-runtime" }
+"tegmentum:common" = { path = "../../wit/deps/tegmentum-common" }

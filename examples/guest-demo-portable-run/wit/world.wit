@@ -13,8 +13,8 @@ package guest:demo-portable-run;
 /// Neither has to trust the other's source code; the composition +
 /// admission decides what runs.
 world demo-portable-run {
-    import wasmos:runtime/types@0.1.0;
-    import wasmos:runtime/run@0.1.0;
+    import wasmos:runtime/types@0.2.0;
+    import wasmos:runtime/run@0.2.0;
     import host:bootstrap/bootstrap@0.1.0;
 
     /// Fetch the artifact named `"workload"` via host:bootstrap, hand

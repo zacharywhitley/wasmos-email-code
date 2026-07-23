@@ -46,8 +46,13 @@ world adapter {
     import host:wamr/aot@0.1.0;
 
     // === Exposed to portable control planes ===
-    export wasmos:runtime/types@0.1.0;
-    export wasmos:runtime/info@0.1.0;
-    export wasmos:runtime/control@0.1.0;
-    export wasmos:runtime/run@0.1.0;
+    //
+    // core is exported to satisfy component-model's `use core.{runtime}`.
+    // Phase 1 implements only `runtime` — module and core-instance
+    // return `unsupported` until Phase 2.
+    export wasmos:runtime/types@0.2.0;
+    export wasmos:runtime/info@0.2.0;
+    export wasmos:runtime/core@0.2.0;
+    export wasmos:runtime/component-model@0.2.0;
+    export wasmos:runtime/run@0.2.0;
 }

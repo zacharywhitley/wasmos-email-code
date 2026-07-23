@@ -13,7 +13,7 @@
 #[allow(warnings)]
 mod bindings;
 
-use bindings::wasmos::runtime::control::Runtime;
+use bindings::wasmos::runtime::component_model::Runtime;
 use bindings::wasmos::runtime::types::ResourceLimits;
 
 struct Component;

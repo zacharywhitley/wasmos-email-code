@@ -1,4 +1,4 @@
-package wasmos:runtime@0.1.0;
+package wasmos:runtime@0.2.0;
 
 /// Runtime identity and capability advertisement.
 ///
@@ -20,7 +20,16 @@ package wasmos:runtime@0.1.0;
 /// Standard names (a backend claims support by including in
 /// `features`):
 ///
-///   Component surface
+///   Core surface
+///     - `core`                           Always true — every adapter
+///                                        implements `interface core`.
+///                                        Included in `features` for
+///                                        symmetry with feature-driven
+///                                        discovery code.
+///
+///   Component surface (queried; adapters may omit `component-model`
+///   entirely — see `interface component-model` in
+///   `component-model.wit`)
 ///     - `component-model`                Wasm Component Model
 ///     - `component-model:resources`      Component resources
 ///     - `component-model:async`          Async lowering of exports

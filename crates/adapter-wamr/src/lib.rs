@@ -14,14 +14,54 @@
 #[allow(warnings)]
 mod bindings;
 
-use bindings::exports::wasmos::runtime::control::{
-    self as export_control, Guest as ControlGuest, GuestComponent, GuestInstance, GuestRuntime,
+use bindings::exports::wasmos::runtime::component_model::{
+    self as export_component_model, Guest as ComponentModelGuest, GuestComponent, GuestInstance,
+};
+use bindings::exports::wasmos::runtime::core::{
+    self as export_core, Guest as CoreGuest, GuestCoreInstance, GuestModule, GuestRuntime,
 };
 use bindings::exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
 use bindings::exports::wasmos::runtime::run::Guest as RunGuest;
 use bindings::exports::wasmos::runtime::types::{
-    Capability, Error, ErrorKind, ResourceLimits, Value,
+    Capability, Error, ResourceLimits, Value,
 };
+use bindings::tegmentum::common::errors::ErrorCategory;
+
+pub struct ModuleStub;
+impl GuestModule for ModuleStub {
+    fn from_bytes(
+        _runtime: export_core::RuntimeBorrow<'_>,
+        _bytes: Vec<u8>,
+    ) -> Result<export_core::Module, Error> {
+        Err(Error {
+            category: ErrorCategory::Unsupported,
+            message: "core.module not implemented — Phase 2 work".into(),
+        })
+    }
+    fn export_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+pub struct CoreInstanceStub;
+impl GuestCoreInstance for CoreInstanceStub {
+    fn from_module(
+        _runtime: export_core::RuntimeBorrow<'_>,
+        _module: export_core::ModuleBorrow<'_>,
+        _caps: Vec<Capability>,
+    ) -> Result<export_core::CoreInstance, Error> {
+        Err(Error {
+            category: ErrorCategory::Unsupported,
+            message: "core.core-instance not implemented — Phase 2 work".into(),
+        })
+    }
+    fn invoke(&self, _export_name: String, _args: Vec<Value>) -> Result<Vec<Value>, Error> {
+        Err(Error {
+            category: ErrorCategory::Unsupported,
+            message: "core.core-instance.invoke not implemented".into(),
+        })
+    }
+}
 
 /// wasmos:runtime handle. The companion host:wamr Runtime is
 /// constructed LAZILY — the first from-bytes / from-component /
@@ -64,9 +104,9 @@ pub struct ComponentRes {
 
 impl GuestComponent for ComponentRes {
     fn from_bytes(
-        runtime: export_control::RuntimeBorrow<'_>,
+        runtime: export_component_model::RuntimeBorrow<'_>,
         bytes: Vec<u8>,
-    ) -> Result<export_control::Component, Error> {
+    ) -> Result<export_component_model::Component, Error> {
         let rt: &Runtime = runtime.get();
         let module = bindings::host::wamr::module::Module::from_bytes(
             rt.get_or_init_inner(),
@@ -74,7 +114,7 @@ impl GuestComponent for ComponentRes {
             None,
         )
         .map_err(map_host_wamr_err)?;
-        Ok(export_control::Component::new(ComponentRes { module }))
+        Ok(export_component_model::Component::new(ComponentRes { module }))
     }
 
     fn export_names(&self) -> Vec<String> {
@@ -93,10 +133,10 @@ pub struct InstanceRes {
 
 impl GuestInstance for InstanceRes {
     fn from_component(
-        runtime: export_control::RuntimeBorrow<'_>,
-        component: export_control::ComponentBorrow<'_>,
+        runtime: export_component_model::RuntimeBorrow<'_>,
+        component: export_component_model::ComponentBorrow<'_>,
         caps: Vec<Capability>,
-    ) -> Result<export_control::Instance, Error> {
+    ) -> Result<export_component_model::Instance, Error> {
         let rt: &Runtime = runtime.get();
         let comp: &ComponentRes = component.get();
         // WASI: adapter maps any WASI-flavored capability to a WAMR
@@ -130,13 +170,13 @@ impl GuestInstance for InstanceRes {
             &comp.module,
             None,
         );
-        Ok(export_control::Instance::new(InstanceRes { instance }))
+        Ok(export_component_model::Instance::new(InstanceRes { instance }))
     }
 
     fn invoke(&self, export_name: String, args: Vec<Value>) -> Result<Vec<Value>, Error> {
         let f = self.instance.find_export(&export_name).ok_or_else(|| Error {
             message: format!("no export named {export_name:?}"),
-            kind: ErrorKind::NotFound,
+            category: ErrorCategory::NotFound,
         })?;
         let hw_args: Vec<bindings::host::wamr::types::Value> = args
             .into_iter()
@@ -171,8 +211,13 @@ fn portable_to_host_wamr_value(v: Value) -> bindings::host::wamr::types::Value {
 
 struct Component;
 
-impl ControlGuest for Component {
+impl CoreGuest for Component {
     type Runtime = Runtime;
+    type Module = ModuleStub;
+    type CoreInstance = CoreInstanceStub;
+}
+
+impl ComponentModelGuest for Component {
     type Component = ComponentRes;
     type Instance = InstanceRes;
 }
@@ -204,7 +249,7 @@ impl RunGuest for Component {
             .or_else(|| inst.find_export("_start"))
             .ok_or_else(|| Error {
                 message: "no `run` or `_start` export".into(),
-                kind: ErrorKind::NotFound,
+                category: ErrorCategory::NotFound,
             })?;
         let rets = f.call(&[]).map_err(map_host_wamr_err)?;
         Ok(rets
@@ -218,7 +263,7 @@ impl RunGuest for Component {
 fn map_host_wamr_err(e: bindings::host::wamr::types::Error) -> Error {
     Error {
         message: format!("host:wamr: {}", e.message),
-        kind: ErrorKind::Internal,
+        category: ErrorCategory::Internal,
     }
 }
 
@@ -288,7 +333,7 @@ fn unimplemented_err(msg: &str) -> Error {
     // backend arrives.
     Error {
         message: format!("adapter-wamr stub: {msg}"),
-        kind: ErrorKind::Internal,
+        category: ErrorCategory::Internal,
     }
 }
 
