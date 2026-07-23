@@ -28,7 +28,7 @@
 #[link(wasm_import_module = "wasip2_host")]
 extern "C" {
     /// Environment + arguments.
-    ///
+    /// 
     /// Env vars and arguments are captured once at process start on the
     /// host side. The guest reads them through indexed accessors so that
     /// it can construct wasi:cli/environment lists without needing the
@@ -79,12 +79,7 @@ extern "C" {
     /// Return the value for a given name, or none.
     /// (from WIT `env-lookup`)
     /// Copies the value for `name` into `out_ptr[..out_cap]`, returns bytes written.
-    pub fn env_lookup_read(
-        name_ptr: *const u8,
-        name_len: u32,
-        out_ptr: *mut u8,
-        out_cap: u32,
-    ) -> u32;
+    pub fn env_lookup_read(name_ptr: *const u8, name_len: u32, out_ptr: *mut u8, out_cap: u32) -> u32;
 
     /// Exit.
     /// Terminate the guest process with the given status code. Must
@@ -93,7 +88,7 @@ extern "C" {
     pub fn proc_exit(status: u32) -> !;
 
     /// Clocks.
-    ///
+    /// 
     /// Both return nanosecond-resolution unsigned 64-bit values. The
     /// wasi:clocks crates layer wasi:clocks/monotonic-clock and
     /// wasi:clocks/wall-clock on top; instant subtraction, resolution
@@ -112,14 +107,14 @@ extern "C" {
     pub fn clock_monotonic_resolution_ns() -> u64;
 
     /// Random.
-    ///
+    /// 
     /// Cryptographic-strength bytes only. wasi:random/insecure and
     /// wasi:random/insecure-seed derive from this in-Wasm via a PRNG.
     /// (from WIT `random-get-bytes`)
     pub fn random_get_bytes(out_ptr: *mut u8, out_len: u32);
 
     /// Byte streams: stdin / stdout / stderr.
-    ///
+    /// 
     /// These are the three baseline streams every wasi:cli host must
     /// provide. wasi:io/streams and wasi:cli/stdio are built on top of
     /// these leaves. Pollable / async behaviour is a guest-side
@@ -137,16 +132,16 @@ extern "C" {
     pub fn stream_stderr_write(bytes_ptr: *const u8, bytes_len: u32) -> i32;
 
     /// Filesystem.
-    ///
+    /// 
     /// Descriptors are opaque u32 handles owned by the host. The guest
     /// never sees a file object; it holds only the id. All path
     /// resolution is host-side (the host has the preopened-directory
     /// policy).
     /// Open a file at `path` under preopen-id `dir` with truthy open-flags:
-    /// bit 0 = read
-    /// bit 1 = write
-    /// bit 2 = create
-    /// bit 3 = truncate
+    ///   bit 0 = read
+    ///   bit 1 = write
+    ///   bit 2 = create
+    ///   bit 3 = truncate
     /// Returns an opaque descriptor id. `open-flags` (not `flags`) so
     /// the identifier is not the reserved WIT `flags` type keyword.
     /// (from WIT `fs-open`)
@@ -199,200 +194,109 @@ mod stubs {
     #![allow(missing_docs)]
 
     pub unsafe extern "C" fn args_count() -> u32 {
-        unimplemented!(concat!(
-            stringify!(args_count),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(args_count), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn args_get_len(index: u32) -> u32 {
-        unimplemented!(concat!(
-            stringify!(args_get_len),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(args_get_len), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn args_get_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32 {
-        unimplemented!(concat!(
-            stringify!(args_get_read),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(args_get_read), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn env_count() -> u32 {
-        unimplemented!(concat!(
-            stringify!(env_count),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(env_count), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn env_name_len(index: u32) -> u32 {
-        unimplemented!(concat!(
-            stringify!(env_name_len),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(env_name_len), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn env_name_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32 {
-        unimplemented!(concat!(
-            stringify!(env_name_read),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(env_name_read), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn env_value_len(index: u32) -> u32 {
-        unimplemented!(concat!(
-            stringify!(env_value_len),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(env_value_len), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn env_value_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32 {
-        unimplemented!(concat!(
-            stringify!(env_value_read),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(env_value_read), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn env_lookup_len(name_ptr: *const u8, name_len: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(env_lookup_len),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(env_lookup_len), " is only defined on wasm targets"))
     }
 
-    pub unsafe extern "C" fn env_lookup_read(
-        name_ptr: *const u8,
-        name_len: u32,
-        out_ptr: *mut u8,
-        out_cap: u32,
-    ) -> u32 {
-        unimplemented!(concat!(
-            stringify!(env_lookup_read),
-            " is only defined on wasm targets"
-        ))
+    pub unsafe extern "C" fn env_lookup_read(name_ptr: *const u8, name_len: u32, out_ptr: *mut u8, out_cap: u32) -> u32 {
+        unimplemented!(concat!(stringify!(env_lookup_read), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn proc_exit(status: u32) -> ! {
-        unimplemented!(concat!(
-            stringify!(proc_exit),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(proc_exit), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn clock_monotonic_now_ns() -> u64 {
-        unimplemented!(concat!(
-            stringify!(clock_monotonic_now_ns),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(clock_monotonic_now_ns), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn clock_wall_now_ns() -> u64 {
-        unimplemented!(concat!(
-            stringify!(clock_wall_now_ns),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(clock_wall_now_ns), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn clock_monotonic_resolution_ns() -> u64 {
-        unimplemented!(concat!(
-            stringify!(clock_monotonic_resolution_ns),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(clock_monotonic_resolution_ns), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn random_get_bytes(out_ptr: *mut u8, out_len: u32) {
-        unimplemented!(concat!(
-            stringify!(random_get_bytes),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(random_get_bytes), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn stream_stdin_read(out_ptr: *mut u8, out_cap: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(stream_stdin_read),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(stream_stdin_read), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn stream_stdout_write(bytes_ptr: *const u8, bytes_len: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(stream_stdout_write),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(stream_stdout_write), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn stream_stderr_write(bytes_ptr: *const u8, bytes_len: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(stream_stderr_write),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(stream_stderr_write), " is only defined on wasm targets"))
     }
 
-    pub unsafe extern "C" fn fs_open(
-        dir: u32,
-        path_ptr: *const u8,
-        path_len: u32,
-        open_flags: u32,
-    ) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_open),
-            " is only defined on wasm targets"
-        ))
+    pub unsafe extern "C" fn fs_open(dir: u32, path_ptr: *const u8, path_len: u32, open_flags: u32) -> i32 {
+        unimplemented!(concat!(stringify!(fs_open), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_read(fd: u32, out_ptr: *mut u8, out_cap: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_read),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_read), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_write(fd: u32, bytes_ptr: *const u8, bytes_len: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_write),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_write), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_close(fd: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_close),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_close), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_stat(fd: u32, out_ptr: *mut u8) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_stat),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_stat), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_preopen_count() -> u32 {
-        unimplemented!(concat!(
-            stringify!(fs_preopen_count),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_preopen_count), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_preopen_name_len(index: u32) -> u32 {
-        unimplemented!(concat!(
-            stringify!(fs_preopen_name_len),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_preopen_name_len), " is only defined on wasm targets"))
     }
 
-    pub unsafe extern "C" fn fs_preopen_name_read(
-        index: u32,
-        out_ptr: *mut u8,
-        out_cap: u32,
-    ) -> u32 {
-        unimplemented!(concat!(
-            stringify!(fs_preopen_name_read),
-            " is only defined on wasm targets"
-        ))
+    pub unsafe extern "C" fn fs_preopen_name_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32 {
+        unimplemented!(concat!(stringify!(fs_preopen_name_read), " is only defined on wasm targets"))
     }
+
 }
 
 #[cfg(not(target_family = "wasm"))]

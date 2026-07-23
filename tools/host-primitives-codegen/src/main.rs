@@ -29,7 +29,7 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use wit_parser::{
-    Function, Resolve, Result_, Results, Tuple, Type, TypeDefKind, TypeId,
+    Function, Param, Resolve, Result_, Tuple, Type, TypeDefKind, TypeId,
 };
 
 /// Snake-case name of the Wasm import module every guest sees.
@@ -212,7 +212,7 @@ fn compile_function(name: &str, func: &Function, resolve: &Resolve) -> Result<Co
     let (cabi_params, java_params, produces_ptr_len_from_str) =
         lower_params(&func.params, resolve)?;
 
-    let result_ty = single_result(&func.results)?;
+    let result_ty = single_result(&func.result)?;
 
     // Case A/B: proc-exit / no-result. `proc-exit` is the only WIT op
     // that "returns" `!`; the WIT-level convention (see the doc) is a
@@ -399,10 +399,10 @@ fn compile_function(name: &str, func: &Function, resolve: &Resolve) -> Result<Co
 /// (`env_name_len`, `env_name_read`, `env_value_len`, `env_value_read`).
 fn compile_env_get_at(docs: &str, func: &Function, resolve: &Resolve) -> Result<CompiledFn> {
     // Shape check: exactly one u32 arg, tuple<string, string> return.
-    if func.params.len() != 1 || !matches!(func.params[0].1, Type::U32) {
+    if func.params.len() != 1 || !matches!(func.params[0].ty, Type::U32) {
         bail!("env-get-at: expected (index: u32), got {:?}", func.params);
     }
-    let result = single_result(&func.results)?
+    let result = single_result(&func.result)?
         .ok_or_else(|| anyhow!("env-get-at: expected a return type"))?;
     let tuple = as_tuple(&result, resolve)
         .ok_or_else(|| anyhow!("env-get-at: expected tuple<string, string>"))?;
@@ -543,13 +543,15 @@ fn compile_fs_stat(docs: &str) -> CompiledFn {
 /// saw_string_param)`. `saw_string_param` is used by the caller to
 /// forbid the ambiguous "string in *and* string out" combination.
 fn lower_params(
-    params: &[(String, Type)],
+    params: &[Param],
     resolve: &Resolve,
 ) -> Result<(Vec<CabiParam>, Vec<JavaParam>, bool)> {
     let mut cabi = Vec::with_capacity(params.len());
     let mut java = Vec::with_capacity(params.len());
     let mut saw_string = false;
-    for (name, ty) in params {
+    for p in params {
+        let name = &p.name;
+        let ty = &p.ty;
         let base = kebab_to_snake(name);
         let jbase = kebab_to_camel(name);
         match ty {
@@ -594,12 +596,8 @@ fn lower_params(
 // Helpers on WIT types.
 // -------------------------------------------------------------------
 
-fn single_result(results: &Results) -> Result<Option<Type>> {
-    match results {
-        Results::Anon(t) => Ok(Some(*t)),
-        Results::Named(ns) if ns.is_empty() => Ok(None),
-        Results::Named(ns) => bail!("named results not supported: {ns:?}"),
-    }
+fn single_result(result: &Option<Type>) -> Result<Option<Type>> {
+    Ok(*result)
 }
 
 fn scalar_cabi_ret(ty: &Type) -> Option<CabiRet> {
