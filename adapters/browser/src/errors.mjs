@@ -4,7 +4,7 @@ export const HostError = Object.freeze({
     PERMISSION_DENIED: -2,
     INVALID_ARGUMENT: -3,
     IO: -4,
-    OTHER: -5,
+    INTERNAL: -5,
 });
 
 export class FsError extends Error {
@@ -32,7 +32,7 @@ export function fsErrorToHostError(e) {
             case "permission-denied": return HostError.PERMISSION_DENIED;
             case "invalid-argument": return HostError.INVALID_ARGUMENT;
             case "io": return HostError.IO;
-            case "other": return HostError.OTHER;
+            case "other": return HostError.INTERNAL;
         }
     }
     return errFromException(e);
@@ -50,7 +50,7 @@ export function errFromException(e) {
         if (code === "EINVAL" || code === "EBADF") return HostError.INVALID_ARGUMENT;
         if (typeof code === "string" && code.startsWith("E")) return HostError.IO;
     }
-    return HostError.OTHER;
+    return HostError.INTERNAL;
 }
 
 export function bitsToOpenFlags(bits) {

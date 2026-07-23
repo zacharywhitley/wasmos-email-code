@@ -150,6 +150,11 @@ Nine repos, one concern each:
 | [`tegmentum/wasi-p2-rs`](https://github.com/tegmentum/wasi-p2-rs) | **This repo** — portable Rust WASI 0.2; wasm-cm's ADR-001 pattern applied to WASI |
 | [`tegmentum/wasi-polyfill`](https://github.com/tegmentum/wasi-polyfill) | WASI 0.2 surface for JS runtimes (migrating to modular wasm components) |
 
+## WIT conventions
+
+Shared style rules for the tegmentum WIT families live at
+[browser-wit/docs/wit-conventions.md](https://github.com/tegmentum/browser-wit/blob/main/docs/wit-conventions.md).
+
 ## Licence
 
 Apache-2.0 (see [`LICENSE`](LICENSE)).

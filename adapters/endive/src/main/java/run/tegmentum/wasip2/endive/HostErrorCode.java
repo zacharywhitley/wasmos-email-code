@@ -13,7 +13,7 @@ public enum HostErrorCode {
   PERMISSION_DENIED(-2),
   INVALID_ARGUMENT(-3),
   IO(-4),
-  OTHER(-5);
+  INTERNAL(-5);
 
   private final int code;
 

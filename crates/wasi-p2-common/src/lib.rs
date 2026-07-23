@@ -1,22 +1,28 @@
 //! Shared types and the tiny `host_primitives` extern-binding surface
 //! every `wasi-p2-*` crate leans on.
 //!
-//! The bindings in [`host_primitives`] mirror `wasip2:host/primitives`
-//! (see `wit/host-primitives.wit`) one-for-one, projected into a
-//! synchronous C ABI suitable for a core-Wasm `env`-style import module.
-//! The bindings live in `wasi-p2-common` so that (a) exactly one
-//! declaration of each import shape exists and (b) every wasi-p2-*
-//! crate produces the same core-Wasm import when compiled.
+//! The extern-C block itself lives in
+//! [`generated_host_primitives`] and is produced from
+//! `wit/host-primitives.wit` by the `tools/host-primitives-codegen`
+//! crate — regenerate via `just codegen`. That guarantees the Rust
+//! guest side and the Java (Endive) host side stay in lockstep with
+//! the WIT source of truth.
 //!
 //! ## Portability shim
 //!
-//! When compiled to a Wasm target, [`host_primitives`] declares the
-//! extern C imports and every call is a real host-primitive
+//! When compiled to a Wasm target, the generated bindings declare
+//! real extern C imports and every call is a real host-primitive
 //! invocation. When compiled to a native target (so `cargo check` and
-//! `cargo test` still work on developer machines), the bindings become
-//! `unimplemented!()` stubs so that library-level code still compiles
-//! and integration tests targeting the host can use `#[cfg]`-gated
-//! doubles instead.
+//! `cargo test` still work on developer machines), the bindings
+//! become `unimplemented!()` stubs so that library-level code still
+//! compiles and integration tests targeting the host can use
+//! `#[cfg]`-gated doubles instead.
+//!
+//! ## Safe wrappers
+//!
+//! [`host_primitives`] re-exports the raw generated symbols and layers
+//! ergonomic Rust helpers (`args`, `env_pairs`, `fill_random`,
+//! `write_stdout`, `write_stderr`) on top.
 
 #![no_std]
 
@@ -25,6 +31,9 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+pub mod generated_host_primitives;
+pub use generated_host_primitives::*;
+
 pub mod host_primitives;
 
 /// Error variant returned from every fallible host-primitive.
@@ -32,7 +41,7 @@ pub mod host_primitives;
 /// Kept flat and opaque to satisfy the ADR-002-style discipline in the
 /// project: WASI-shaped errors (e.g. `errno::badf`) are the wasi-p2-*
 /// crate's job. Anything the host cannot classify flows through as
-/// [`HostError::Other`].
+/// [`HostError::Internal`].
 #[derive(Debug, Clone)]
 pub enum HostError {
     /// No such entity (file, env var, fd, ...).
@@ -44,7 +53,7 @@ pub enum HostError {
     /// Underlying I/O failed; string is host-supplied.
     Io(String),
     /// Anything the adapter cannot classify.
-    Other(String),
+    Internal(String),
 }
 
 impl HostError {
@@ -59,7 +68,7 @@ impl HostError {
             HostError::PermissionDenied => -2,
             HostError::InvalidArgument => -3,
             HostError::Io(_) => -4,
-            HostError::Other(_) => -5,
+            HostError::Internal(_) => -5,
         }
     }
 
@@ -75,7 +84,7 @@ impl HostError {
             -2 => HostError::PermissionDenied,
             -3 => HostError::InvalidArgument,
             -4 => HostError::Io(String::new()),
-            _ => HostError::Other(String::new()),
+            _ => HostError::Internal(String::new()),
         }
     }
 }
