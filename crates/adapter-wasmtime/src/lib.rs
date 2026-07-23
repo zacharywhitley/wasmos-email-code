@@ -148,6 +148,32 @@ impl GuestCoreInstance for CoreInstanceRes {
         let wt_results = func.call(&self.store, wt_args).map_err(map_host_err)?;
         wt_results.into_iter().map(core_val_to_portable_val).collect()
     }
+
+    fn read_memory(&self, offset: u32, len: u32) -> Result<Vec<u8>, Error> {
+        let mem = self
+            .inst
+            .get_memory(&self.store, "memory")
+            .ok_or_else(|| Error {
+                message: "core-instance has no exported \"memory\"".into(),
+                category: ErrorCategory::InvalidArgument,
+            })?;
+        mem.read(&self.store, offset as u64, len as u64)
+            .map_err(map_host_err)
+    }
+
+    fn write_memory(&self, offset: u32, bytes: Vec<u8>) -> Result<u32, Error> {
+        let mem = self
+            .inst
+            .get_memory(&self.store, "memory")
+            .ok_or_else(|| Error {
+                message: "core-instance has no exported \"memory\"".into(),
+                category: ErrorCategory::InvalidArgument,
+            })?;
+        let len = bytes.len() as u32;
+        mem.write(&self.store, offset as u64, &bytes)
+            .map_err(map_host_err)?;
+        Ok(len)
+    }
 }
 
 // -----------------------------------------------------------------------------

@@ -80,6 +80,18 @@ impl GuestCoreInstance for CoreInstanceStub {
             message: "core.core-instance.invoke not implemented".into(),
         })
     }
+    fn read_memory(&self, _offset: u32, _len: u32) -> Result<Vec<u8>, Error> {
+        Err(Error {
+            category: ErrorCategory::Unsupported,
+            message: "core.core-instance.read-memory not implemented".into(),
+        })
+    }
+    fn write_memory(&self, _offset: u32, _bytes: Vec<u8>) -> Result<u32, Error> {
+        Err(Error {
+            category: ErrorCategory::Unsupported,
+            message: "core.core-instance.write-memory not implemented".into(),
+        })
+    }
 }
 
 // -----------------------------------------------------------------------------
