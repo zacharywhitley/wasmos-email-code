@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "crates/wasmcm-loc",
-    "crates/wasmcm-types",
     "crates/wasmcm-parser",
     "crates/wasmcm-validator",
     "crates/wasmcm-ir",
@@ -14,6 +13,7 @@ members = [
     "crates/wasmcm-runtime-guest",
     "crates/wasmcm-host-api",
     "crates/wasmcm-cli",
+    "crates/wasmcm-transpile",
     "adapters/mock",
     "adapters/wasmtime-core",
     "tests/differential",
@@ -34,7 +34,6 @@ thiserror = "2"
 miette = { version = "7", features = ["fancy"] }
 
 wasmcm-loc       = { path = "crates/wasmcm-loc",       version = "0.0.1" }
-wasmcm-types     = { path = "crates/wasmcm-types",     version = "0.0.1" }
 wasmcm-ir        = { path = "crates/wasmcm-ir",        version = "0.0.1" }
 wasmcm-parser    = { path = "crates/wasmcm-parser",    version = "0.0.1" }
 wasmcm-validator = { path = "crates/wasmcm-validator", version = "0.0.1" }
