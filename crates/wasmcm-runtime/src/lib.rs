@@ -945,6 +945,7 @@ impl<E: HostEngine> Runtime<E> {
                             &component,
                             arg.target,
                             &nested_instances,
+                            imports,
                         )?;
                         sub_imports.insert(arg.name.name.to_string(), source);
                     }
@@ -1157,6 +1158,12 @@ impl<E: HostEngine> Runtime<E> {
                     name: name.into(),
                 });
             };
+            // The Instance/Instance and HostCallback/Instance arms
+            // both have empty validation bodies — clippy would fold
+            // them, but they land here for different documented
+            // reasons (Wall 10a alias projection versus Wall 2 opaque
+            // callback), so keep them split.
+            #[allow(clippy::match_same_arms)]
             match (provided, &imp.ty) {
                 (RefImportSource::Instance(inst), ExternType::Func(_)) => {
                     if !inst.exports.contains_key(name) {
@@ -1167,15 +1174,21 @@ impl<E: HostEngine> Runtime<E> {
                     }
                 }
                 (RefImportSource::Instance(_), ExternType::Instance(_)) => {
-                    // The M7 slice still refuses instance-typed
-                    // imports backed by another RuntimeInstance —
-                    // wiring that arm needs the interface-level
-                    // export-view the runtime does not surface today.
-                    return Err(RuntimeError::Unsupported(alloc::format!(
-                        "component-level import '{name}' has an instance extern-type but is \
-                         satisfied by a source RuntimeInstance — only the HostCallback \
-                         flavour (Wall 2) accepts instance-typed imports at this milestone"
-                    )));
+                    // Wall 10a landed Origin::Import + Origin::Alias
+                    // routing on the outer instance-space; the sandwich
+                    // composition uses the alias branch to project the
+                    // provider's exported interface into the app's
+                    // instantiate-arg map, arriving here as a
+                    // `RefImportSource::Instance(projected)`. Wall 11
+                    // is what wires the downstream canon-lower target
+                    // to walk that projected instance's exports — see
+                    // `synthesize_canon_lower_func`'s Instance branch —
+                    // and it stays gated by a companion binding-kind
+                    // extension that lets shim components re-export
+                    // an `Origin::Import` func directly. We accept the
+                    // wiring here so the eventual diagnostic points at
+                    // the canon-lower site instead of at this
+                    // validator arm.
                 }
                 (
                     RefImportSource::HostCallback { .. },
@@ -1954,7 +1967,7 @@ impl<E: HostEngine> Runtime<E> {
                 // func under the name, so func_idx is always 0.
                 let func_ty = Self::func_type_of_canon_lower_target(component, *func)?;
                 let handle = self.mint_host_callback_handle(
-                    &func_ty, dispatch, 0, num_funcs,
+                    component, &func_ty, dispatch, 0, num_funcs,
                 )?;
                 return Ok(handle);
             }
@@ -1968,6 +1981,7 @@ impl<E: HostEngine> Runtime<E> {
         let (func_idx_in_interface, func_ty) =
             resolve_interface_func_slot(component, interface_ty_idx, projected_name)?;
         let handle = self.mint_host_callback_handle(
+            component,
             &func_ty,
             dispatch,
             func_idx_in_interface,
@@ -2035,6 +2049,7 @@ impl<E: HostEngine> Runtime<E> {
     /// callback-backed [`FuncHandle`].
     fn mint_host_callback_handle(
         &mut self,
+        component: &Component,
         func_ty: &wasmcm_ir::FuncType,
         dispatch: HostCallbackDispatch,
         func_idx_in_interface: u32,
@@ -2055,18 +2070,18 @@ impl<E: HostEngine> Runtime<E> {
         // memory (string / list / record with heterogeneous flat
         // fields / etc.) are refused here at synthesis time — the
         // scalar-only fast path is what the sandwich exercises.
-        let core_ty = component_func_ty_to_core_scalar(func_ty)?;
+        let core_ty = component_func_ty_to_core_scalar(component, func_ty)?;
         // Capture what the trampoline needs at call time. The
         // ComponentValue <-> Value conversion is discriminant-driven
         // and total for the scalar arms.
         let param_kinds: Vec<ScalarKind> = func_ty
             .params
             .iter()
-            .map(|(_, vt)| scalar_kind_of(vt))
+            .map(|(_, vt)| scalar_kind_of(component, vt))
             .collect::<Result<Vec<_>, _>>()?;
         let result_kind = match &func_ty.result {
             None => None,
-            Some(vt) => Some(scalar_kind_of(vt)?),
+            Some(vt) => Some(scalar_kind_of(component, vt)?),
         };
         let dispatch_captured = dispatch;
         let callback: HostFuncCallback = alloc::sync::Arc::new(
@@ -2311,15 +2326,31 @@ enum ScalarKind {
 
 /// Classify a component `ValType` into a [`ScalarKind`] or refuse. Used
 /// at synthesis time to precompute the trampoline's per-arg kind list.
-fn scalar_kind_of(vt: &ValType) -> Result<ScalarKind, RuntimeError> {
-    let ValType::Prim(p) = vt else {
-        return Err(RuntimeError::Unsupported(alloc::format!(
-            "canon-lower trampoline: non-scalar val-type {vt:?} (aggregate / string / \
-             list / handle types would spill through the target module's memory — \
-             the scalar-only bridge does not carry that plumbing)"
-        )));
+///
+/// Wall 10b follow-through: chases [`ValType::Ref`] through the outer
+/// component's type space to a leaf [`DefValType::Prim`] whenever the
+/// alias chain ultimately points at a scalar. A wit `type instant =
+/// u64` declaration surfaces here as `Ref(TypeIdx(K))` where
+/// `types[K]` is `Defined(Prim(U64))`; without the chase the scalar-
+/// only bridge refuses the Ref and the canon-lower host-callback wire
+/// fails synthesis with a diagnostic that reads like a shape gap even
+/// though the underlying type is a plain u64.
+fn scalar_kind_of(component: &Component, vt: &ValType) -> Result<ScalarKind, RuntimeError> {
+    let prim = match vt {
+        ValType::Prim(p) => *p,
+        ValType::Ref(idx) => match resolve_type_def(component, *idx) {
+            Some(TypeDef::Defined(DefValType::Prim(p))) => *p,
+            other => {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "canon-lower trampoline: Ref({idx:?}) does not resolve to a scalar \
+                     Prim (chased to {other:?}); aggregate / handle types would spill \
+                     through the target module's memory — the scalar-only bridge does \
+                     not carry that plumbing"
+                )));
+            }
+        },
     };
-    match p {
+    match prim {
         PrimValType::Bool => Ok(ScalarKind::Bool),
         PrimValType::S8 => Ok(ScalarKind::S8),
         PrimValType::U8 => Ok(ScalarKind::U8),
@@ -2334,7 +2365,7 @@ fn scalar_kind_of(vt: &ValType) -> Result<ScalarKind, RuntimeError> {
         PrimValType::Char => Ok(ScalarKind::Char),
         PrimValType::String | PrimValType::ErrorContext => {
             Err(RuntimeError::Unsupported(alloc::format!(
-                "canon-lower trampoline: scalar-only bridge refuses {p:?}"
+                "canon-lower trampoline: scalar-only bridge refuses {prim:?}"
             )))
         }
     }
@@ -2345,17 +2376,18 @@ fn scalar_kind_of(vt: &ValType) -> Result<ScalarKind, RuntimeError> {
 /// used at synthesis time to declare the shape of the callback-backed
 /// [`FuncHandle`] the engine hands back.
 fn component_func_ty_to_core_scalar(
+    component: &Component,
     ty: &wasmcm_ir::FuncType,
 ) -> Result<wasmcm_host_api::FuncType, RuntimeError> {
     let mut params = Vec::with_capacity(ty.params.len());
     for (_, vt) in &ty.params {
-        let k = scalar_kind_of(vt)?;
+        let k = scalar_kind_of(component, vt)?;
         params.push(core_valtype_of(k));
     }
     let results = match &ty.result {
         None => Vec::new(),
         Some(vt) => {
-            let k = scalar_kind_of(vt)?;
+            let k = scalar_kind_of(component, vt)?;
             alloc::vec![core_valtype_of(k)]
         }
     };
@@ -2476,17 +2508,69 @@ fn resolve_interface_func_slot(
     let mut func_slot: u32 = 0;
     // Interface-scoped type-idx resolution: `ComponentTypeExtern::Func(TypeIdx(i))`
     // inside the export decl is *local* to the instance-type body —
-    // `i` counts the type-introducing decls (`Type` / `CoreType` /
-    // `Alias`-into-type-space) in wire order, NOT into the outer
-    // component's `types_by_idx`. Build a local index → TypeDef map
-    // first, then use it to resolve export references.
-    let mut local_types: Vec<&TypeDef> = Vec::new();
+    // `i` counts the type-space-introducing decls in wire order, NOT
+    // into the outer component's `types_by_idx`. Wall 10b: the local
+    // type space grows through THREE flavours of decl, all mixed in
+    // wire order — `Type` (inline body), `Alias` whose sort is Type
+    // (project a sibling instance's exported type, e.g. the wit
+    // `use wasi:io/poll.{pollable}` idiom), and `Export` whose
+    // extern-type is `Type(bound)` (a type-export like
+    // `(export "instant" (type (eq 0)))` bumps the slot count with a
+    // body that is either `Eq(k)` — same TypeDef as local[k] — or
+    // `SubResource` — abstract). Pre-Wall-10b the loop only counted
+    // `Type` decls; the alias- and export-slotted entries fell into
+    // the interstitial indices and any func-idx that pointed at one
+    // of them landed as "local type-idx out of range".
+    let mut local_types: Vec<Option<TypeDef>> = Vec::new();
     for decl in &instance_body.decls {
-        if let InstanceTypeDecl::Type(body) = decl {
-            local_types.push(body.as_ref());
+        match decl {
+            InstanceTypeDecl::Type(body) => {
+                local_types.push(Some((**body).clone()));
+            }
+            InstanceTypeDecl::Alias(
+                Alias::InstanceExport {
+                    sort: SortTag::Type,
+                    ..
+                }
+                | Alias::Outer {
+                    sort: wasmcm_ir::OuterSortTag::Type,
+                    ..
+                },
+            ) => {
+                // The alias grows the type space. Resolving the
+                // aliased body (which lives in a sibling instance's
+                // type space) needs the outer component's
+                // sibling-instance table and is orthogonal to the
+                // per-func canon-lower target we care about here.
+                // Reserve the slot as `None` so wire-order lookups
+                // stay aligned; a func type is never itself an
+                // alias, so `None` is only ever *encountered* when
+                // a downstream lookup happens to land on it (which
+                // then trips a clean diagnostic).
+                local_types.push(None);
+            }
+            InstanceTypeDecl::Export {
+                ty: wasmcm_ir::ComponentTypeExtern::Type(bound),
+                ..
+            } => match bound {
+                wasmcm_ir::TypeBound::Eq(target) => {
+                    // Type export via `(type (eq K))` — resolves to the
+                    // same TypeDef as local_types[K]. Clone the target
+                    // slot's body (or None if the chain leads to an
+                    // unresolved alias slot).
+                    let inner = local_types
+                        .get(target.0 as usize)
+                        .and_then(Clone::clone);
+                    local_types.push(inner);
+                }
+                wasmcm_ir::TypeBound::SubResource => {
+                    // Abstract resource export — grows the slot count
+                    // but has no callable func body.
+                    local_types.push(None);
+                }
+            },
+            _ => {}
         }
-        // CoreType / Alias don't feed the component-type space we
-        // read from ComponentTypeExtern::Func here; skip for now.
     }
     for decl in &instance_body.decls {
         if let InstanceTypeDecl::Export { name, ty } = decl {
@@ -2496,12 +2580,20 @@ fn resolve_interface_func_slot(
             };
             let decl_name = component.strings.get(*name).unwrap_or("");
             if decl_name == func_name {
-                let td = local_types.get(fnty_idx.0 as usize).copied().ok_or_else(|| {
+                let td_opt = local_types.get(fnty_idx.0 as usize).ok_or_else(|| {
                     RuntimeError::Unsupported(alloc::format!(
                         "canon-lower target func '{func_name}' in interface \
                          {interface_ty_idx:?}: local type-idx {fnty_idx:?} out of \
                          range (interface has {n} local types)",
                         n = local_types.len(),
+                    ))
+                })?;
+                let td = td_opt.as_ref().ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "canon-lower target func '{func_name}' in interface \
+                         {interface_ty_idx:?}: local type-idx {fnty_idx:?} resolves to a \
+                         type-space slot whose body is not materialised here (aliased or \
+                         abstract-resource); a func type cannot itself be an alias slot"
                     ))
                 })?;
                 let ty = match td {
@@ -2512,7 +2604,15 @@ fn resolve_interface_func_slot(
                          func type"
                     ))),
                 };
-                return Ok((func_slot, ty));
+                // Wall 10b follow-through: the func type's `Ref(TypeIdx(_))`
+                // arms point into the interface's *local* type space,
+                // not the enclosing component's `types_by_idx`. Chase
+                // each Ref through `local_types` to a leaf primitive so
+                // the returned FuncType is self-contained and safe to
+                // feed into the outer-component scalar-only bridge
+                // (which resolves Refs against `types_by_idx`).
+                let inlined = inline_local_type_refs(&ty, &local_types)?;
+                return Ok((func_slot, inlined));
             }
             func_slot = func_slot.saturating_add(1);
         }
@@ -2521,6 +2621,75 @@ fn resolve_interface_func_slot(
         "canon-lower target interface {interface_ty_idx:?} does not export a func \
          named '{func_name}'"
     )))
+}
+
+/// Wall 10b helper: rewrite every `ValType::Ref(TypeIdx(N))` in a
+/// FuncType so it points at the underlying primitive (or, when the
+/// chain resolves to another Ref, at the ultimate leaf), using the
+/// interface's own local type-space instead of the outer component's.
+///
+/// `resolve_interface_func_slot` returns a `FuncType` whose Refs are
+/// local — indices into the interface's type space. The downstream
+/// scalar-only bridge in `mint_host_callback_handle` resolves Refs
+/// against the enclosing component's `types_by_idx`, which is a
+/// different space and would either miss the entry or land on a wholly
+/// unrelated body. Inlining the local body up front avoids that
+/// mismatch — the returned FuncType carries only `Prim(_)` leaves for
+/// the arms we support.
+fn inline_local_type_refs(
+    ty: &wasmcm_ir::FuncType,
+    local_types: &[Option<TypeDef>],
+) -> Result<wasmcm_ir::FuncType, RuntimeError> {
+    let mut params: alloc::vec::Vec<(wasmcm_ir::StringId, ValType)> =
+        alloc::vec::Vec::with_capacity(ty.params.len());
+    for (name, vt) in &ty.params {
+        params.push((*name, inline_local_val_ref(vt, local_types)?));
+    }
+    let result = match &ty.result {
+        None => None,
+        Some(vt) => Some(inline_local_val_ref(vt, local_types)?),
+    };
+    Ok(wasmcm_ir::FuncType {
+        params: params.into_boxed_slice(),
+        result,
+        is_async: ty.is_async,
+    })
+}
+
+/// Inline one `ValType`. Chases Refs through the interface's local
+/// type space up to a `Defined(Prim(_))` leaf; leaves other primitives
+/// (or unresolved-Ref shapes) untouched so the caller's own diagnostic
+/// (scalar-only bridge or aggregate walker) can decide what to do.
+fn inline_local_val_ref(
+    vt: &ValType,
+    local_types: &[Option<TypeDef>],
+) -> Result<ValType, RuntimeError> {
+    match vt {
+        ValType::Prim(p) => Ok(ValType::Prim(*p)),
+        ValType::Ref(idx) => {
+            let td_opt = local_types.get(idx.0 as usize).ok_or_else(|| {
+                RuntimeError::Unsupported(alloc::format!(
+                    "canon-lower interface func's Ref({idx:?}) is outside the \
+                     interface's local type space (has {n} local types)",
+                    n = local_types.len(),
+                ))
+            })?;
+            let td = td_opt.as_ref().ok_or_else(|| {
+                RuntimeError::Unsupported(alloc::format!(
+                    "canon-lower interface func's Ref({idx:?}) points at a local \
+                     type-space slot with no materialised body (aliased or \
+                     abstract-resource)"
+                ))
+            })?;
+            match td {
+                TypeDef::Defined(DefValType::Prim(p)) => Ok(ValType::Prim(*p)),
+                other => Err(RuntimeError::Unsupported(alloc::format!(
+                    "canon-lower interface func's Ref({idx:?}) inlines to {other:?} \
+                     — the scalar-only bridge only accepts scalar Prim leaves"
+                ))),
+            }
+        }
+    }
 }
 
 /// A caller-supplied satisfying source for one of a component's
@@ -3473,6 +3642,32 @@ impl RuntimeInstance {
                 self.post_return_invocation_count.saturating_add(delta);
             return Ok(results);
         }
+        // Wall 10c: per-func projection out of an instance-typed
+        // export. When the requested name isn't itself an export slot
+        // (i.e. `call_export_core` would return `MissingExport`), see
+        // whether it factors as `<iface_name><sep><inner_name>` where
+        // `<iface_name>` names an instance-typed binding and
+        // `<inner_name>` names an export on the projected nested
+        // instance. The wit-bindgen 0.36 convention emits `#` as the
+        // interface/func separator inside core-module export names
+        // (`wasi:clocks/monotonic-clock@0.2.3#now`); the wit-parser CLI
+        // + the wasm-cm inspector prefer `.`. Both are accepted here.
+        if !self.exports.contains_key(name) {
+            if let Some((nested_idx, inner)) = self.project_instance_export(name) {
+                let nested = self.nested_instances.get_mut(nested_idx).ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "export '{name}' projects nested instance #{nested_idx} which no \
+                         longer exists (composition wiring corruption)"
+                    ))
+                })?;
+                let prev = nested.post_return_invocation_count;
+                let results = nested.call_export(engine, &inner, args)?;
+                let delta = nested.post_return_invocation_count.saturating_sub(prev);
+                self.post_return_invocation_count =
+                    self.post_return_invocation_count.saturating_add(delta);
+                return Ok(results);
+            }
+        }
         let (out, post_return_ctx) =
             self.call_export_core(engine, name, args)?;
         // Automatic mode: fire post-return inline, do NOT stash debt.
@@ -3549,6 +3744,48 @@ impl RuntimeInstance {
             ExportBindingKind::Delegate(d) => Some(d.clone()),
             ExportBindingKind::Local(_) | ExportBindingKind::Instance(_) => None,
         }
+    }
+
+    /// Wall 10c: try to factor `name` as `<iface><sep><inner>` where
+    /// `iface` names an instance-typed export ([`ExportBindingKind::Instance`])
+    /// and `inner` is a callable export on that projected nested
+    /// instance. Returns `(nested_idx, inner)` on hit, `None` on miss.
+    ///
+    /// Both `.` and `#` are accepted as the interface/func separator —
+    /// the former mirrors the wasm-cm inspector's dotted rendering and
+    /// the wit tooling's punctuation, the latter matches the wire-level
+    /// core-module export names wit-bindgen emits
+    /// (`wasi:clocks/monotonic-clock@0.2.3#now`). The interface name
+    /// itself may contain `.` (versions like `@0.2.3` embed dots), so
+    /// we scan the instance-typed export table and match by prefix
+    /// rather than splitting on the punctuation first.
+    fn project_instance_export(&self, name: &str) -> Option<(usize, String)> {
+        for (export_name, binding) in &self.exports {
+            let ExportBindingKind::Instance(inst_bind) = &binding.kind else {
+                continue;
+            };
+            let Some(rest) = name.strip_prefix(export_name.as_str()) else {
+                continue;
+            };
+            for sep in ['.', '#'] {
+                if let Some(inner) = rest.strip_prefix(sep) {
+                    if !inner.is_empty() {
+                        // The nested instance is guaranteed to exist
+                        // (its `nested_idx` was validated at bind time
+                        // in `try_bind_instance_export`); we route
+                        // unconditionally and let the nested's own
+                        // `call_export` produce a
+                        // [`RuntimeError::MissingExport`] keyed on
+                        // `inner` if the projection points at a name
+                        // the nested has not bound (that in turn is a
+                        // cleaner diagnostic than a
+                        // `MissingExport(composite)` at the outer).
+                        return Some((inst_bind.nested_idx, inner.into()));
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Discharge the pending post-return debt raised by
@@ -4312,10 +4549,12 @@ const fn is_scalar_prim(p: PrimValType) -> bool {
 /// funcs sourced from imports, ...) surfaces as
 /// [`RuntimeError::Unsupported`] with a diagnostic that pinpoints the
 /// offending sort / origin combination.
+#[allow(clippy::too_many_lines)]
 fn resolve_component_arg_source<'a>(
     outer: &Component,
     target: SortIdx,
     nested_instances: &'a [RuntimeInstance],
+    outer_imports: &BTreeMap<String, RefImportSource<'a>>,
 ) -> Result<RefImportSource<'a>, RuntimeError> {
     match target {
         SortIdx::Func(func_idx) => {
@@ -4345,14 +4584,132 @@ fn resolve_component_arg_source<'a>(
             }
         }
         SortIdx::Instance(instance_idx) => {
-            let nested_idx = resolve_instance_ordinal_to_nested_idx(outer, instance_idx.0)?;
-            let inst = nested_instances.get(nested_idx).ok_or_else(|| {
-                RuntimeError::Unsupported(alloc::format!(
-                    "component-instantiate arg targets nested instance #{nested_idx} which was \
-                     not yet materialised (wire-order dependency violation)"
-                ))
-            })?;
-            Ok(RefImportSource::Instance(inst))
+            // Wall 10a: instance-space arg source resolution now covers
+            // three origins — the M7 classic Definition, Import (route
+            // through the outer's own import-satisfaction map), and
+            // Alias into a sibling-instance's instance-typed export.
+            let entry = outer
+                .instances_by_idx
+                .get(instance_idx.0 as usize)
+                .ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "component-instantiate arg targets instance-space ordinal \
+                         #{ord} which is outside component.instances_by_idx",
+                        ord = instance_idx.0,
+                    ))
+                })?;
+            match entry.origin {
+                Origin::Definition(k) => {
+                    let inst = nested_instances.get(k as usize).ok_or_else(|| {
+                        RuntimeError::Unsupported(alloc::format!(
+                            "component-instantiate arg targets nested instance #{k} which \
+                             was not yet materialised (wire-order dependency violation)"
+                        ))
+                    })?;
+                    Ok(RefImportSource::Instance(inst))
+                }
+                Origin::Import(import_ordinal) => {
+                    let imp = outer
+                        .imports
+                        .get(import_ordinal as usize)
+                        .ok_or_else(|| {
+                            RuntimeError::Unsupported(alloc::format!(
+                                "component-instantiate arg targets instance-space ordinal \
+                                 #{ord} with Origin::Import({import_ordinal}) but the \
+                                 import ordinal is outside component.imports",
+                                ord = instance_idx.0,
+                            ))
+                        })?;
+                    let import_name = imp.name.name.as_ref();
+                    let src = outer_imports.get(import_name).ok_or_else(|| {
+                        RuntimeError::UnsatisfiedImport {
+                            name: import_name.into(),
+                        }
+                    })?;
+                    Ok(clone_ref_import_source(src))
+                }
+                Origin::Alias(alias_idx) => {
+                    let alias = outer.aliases.get(alias_idx as usize).ok_or_else(|| {
+                        RuntimeError::Unsupported(alloc::format!(
+                            "component-instantiate arg targets instance-space ordinal \
+                             #{ord} with Origin::Alias({alias_idx}) but the alias ordinal \
+                             is outside component.aliases",
+                            ord = instance_idx.0,
+                        ))
+                    })?;
+                    let Alias::InstanceExport {
+                        sort,
+                        instance,
+                        name,
+                    } = alias
+                    else {
+                        return Err(RuntimeError::Unsupported(alloc::format!(
+                            "component-instantiate arg's instance alias must be \
+                             `alias export instance` — got {alias:?}"
+                        )));
+                    };
+                    if !matches!(sort, SortTag::Instance) {
+                        return Err(RuntimeError::Unsupported(alloc::format!(
+                            "component-instantiate arg's instance alias projects sort \
+                             {sort:?} — expected Instance"
+                        )));
+                    }
+                    let source_nested_idx = resolve_instance_ordinal_to_nested_idx(
+                        outer, *instance,
+                    )?;
+                    let source_inst =
+                        nested_instances.get(source_nested_idx).ok_or_else(|| {
+                            RuntimeError::Unsupported(alloc::format!(
+                                "component-instantiate arg targets instance-space ordinal \
+                                 #{ord} via alias projecting sibling nested instance \
+                                 #{source_nested_idx} which was not yet materialised",
+                                ord = instance_idx.0,
+                            ))
+                        })?;
+                    let export_name = outer.strings.get(*name).ok_or_else(|| {
+                        RuntimeError::Unsupported(
+                            "component-instantiate arg's instance alias name missing \
+                             from the string table"
+                                .into(),
+                        )
+                    })?;
+                    let binding =
+                        source_inst.exports.get(export_name).ok_or_else(|| {
+                            RuntimeError::ImportedExportMissing {
+                                import_name: "instance-space arg via alias projection"
+                                    .into(),
+                                export_name: export_name.into(),
+                            }
+                        })?;
+                    let ExportBindingKind::Instance(inst_bind) = &binding.kind else {
+                        return Err(RuntimeError::Unsupported(alloc::format!(
+                            "component-instantiate arg's instance alias projects export \
+                             '{export_name}' from sibling nested instance \
+                             #{source_nested_idx} whose binding kind is not \
+                             instance-typed — cannot re-wire as an instance arg",
+                        )));
+                    };
+                    let projected = source_inst
+                        .nested_instances
+                        .get(inst_bind.nested_idx)
+                        .ok_or_else(|| {
+                            RuntimeError::Unsupported(alloc::format!(
+                                "component-instantiate arg's instance alias projects \
+                                 export '{export_name}' whose bound nested_idx \
+                                 #{nested_idx} is outside the source instance's own \
+                                 nested_instances",
+                                nested_idx = inst_bind.nested_idx,
+                            ))
+                        })?;
+                    Ok(RefImportSource::Instance(projected))
+                }
+                other => Err(RuntimeError::Unsupported(alloc::format!(
+                    "component-instantiate arg targets instance-space ordinal \
+                     #{ord} whose origin is {other:?} — only Definition, Import \
+                     (Wall 10a) and Alias (Wall 10a) are wired",
+                    ord = instance_idx.0,
+                ))),
+            }
         }
         SortIdx::Type(type_idx) => {
             // Wall 6: wit-bindgen 0.36's shim-component pattern
@@ -4469,6 +4826,30 @@ fn canon_lift_arg_host_callback<'a>(
         num_funcs: 1,
         dispatch,
     })
+}
+
+/// Wall 10a helper — non-consuming clone of a [`RefImportSource`].
+///
+/// [`RefImportSource::Instance`] wraps a `&'a RuntimeInstance` which is
+/// `Copy`; [`RefImportSource::HostCallback`] wraps an `Arc`-backed
+/// dispatcher which clones cheaply; [`RefImportSource::Type`] wraps a
+/// `TypeIdx` which is `Copy`. Used when the outer's own import table
+/// backs a nested-component instantiate arg (Origin::Import routing
+/// under composition).
+fn clone_ref_import_source<'a>(src: &RefImportSource<'a>) -> RefImportSource<'a> {
+    match src {
+        RefImportSource::Instance(inst) => RefImportSource::Instance(inst),
+        RefImportSource::HostCallback {
+            provider_id,
+            num_funcs,
+            dispatch,
+        } => RefImportSource::HostCallback {
+            provider_id: *provider_id,
+            num_funcs: *num_funcs,
+            dispatch: alloc::sync::Arc::clone(dispatch),
+        },
+        RefImportSource::Type(idx) => RefImportSource::Type(*idx),
+    }
 }
 
 /// Translate a raw ordinal into `Component::instances_by_idx` to the
