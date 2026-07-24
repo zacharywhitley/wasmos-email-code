@@ -1,0 +1,297 @@
+// wasmcm:host/core-engine — v0 draft
+//
+// Narrow core-Wasm engine primitives, sufficient for a guest-side
+// implementation of the WebAssembly Component Model. The host
+// implementing this interface has no knowledge of the Component Model:
+//   - no WIT
+//   - no component types, canon, or resources
+//   - no CM type identity / linking / composition
+//   - no ownership or borrow semantics
+//
+// This is the reference / semantic ABI. Hot paths are expected to be
+// specialized later via guest-generated core-Wasm adapter modules
+// (§10 of the plan, Milestone 10). Nothing in this file should be
+// frozen until Milestones 1-3 exercise it against real components.
+
+package wasmcm:host@0.1.0;
+
+interface core-engine {
+    // -----------------------------------------------------------------
+    // Handles. All host-side objects are opaque; guest code never sees
+    // raw pointers. Handles are generation-checked on the host side.
+    // -----------------------------------------------------------------
+
+    resource module;
+    resource instance;
+    resource function;
+    resource memory;
+    resource table;
+    resource global;
+
+    // -----------------------------------------------------------------
+    // Core-Wasm value types and values.
+    // -----------------------------------------------------------------
+
+    variant core-val-type {
+        %i32,
+        %i64,
+        %f32,
+        %f64,
+        %v128,
+        funcref,
+        externref,
+    }
+
+    /// Reference-typed slots carry either an opaque host slot id
+    /// (externref) or an owned function handle (funcref). null = none.
+    ///
+    /// funcref carries `own<function>` rather than `borrow<function>`
+    /// because core-value flows through return positions (e.g.
+    /// `call: func(...) -> result<list<core-value>, error>`), and WIT
+    /// forbids borrow in return-type position. Callers receiving a
+    /// non-null funcref take ownership and MUST drop the function
+    /// resource when done.
+    variant core-value {
+        %i32(s32),
+        %i64(s64),
+        %f32(f32),
+        %f64(f64),
+        %v128(tuple<u64, u64>),
+        funcref(option<own<function>>),
+        externref(option<u64>),
+    }
+
+    record func-type {
+        params: list<core-val-type>,
+        results: list<core-val-type>,
+    }
+
+    record memory-type {
+        min-pages: u64,
+        max-pages: option<u64>,
+        shared: bool,
+        is64: bool,
+    }
+
+    record table-type {
+        element: core-val-type,
+        min: u32,
+        max: option<u32>,
+    }
+
+    record global-type {
+        content: core-val-type,
+        mutable: bool,
+    }
+
+    /// External kind discriminator for imports / exports.
+    variant external-type {
+        function(func-type),
+        memory(memory-type),
+        table(table-type),
+        global(global-type),
+    }
+
+    // -----------------------------------------------------------------
+    // Traps, errors.
+    //
+    // Trap kinds are enumerated so the guest CM runtime can categorize
+    // and re-surface them. Adapters that cannot classify a trap emit
+    // `other(string)` and preserve the underlying message.
+    // -----------------------------------------------------------------
+
+    variant trap-code {
+        unreachable,
+        memory-out-of-bounds,
+        table-out-of-bounds,
+        indirect-call-type-mismatch,
+        integer-divide-by-zero,
+        integer-overflow,
+        invalid-conversion-to-integer,
+        null-reference,
+        cast-failure,
+        stack-overflow,
+        interrupted,
+        other(string),
+    }
+
+    /// Engine error surface. Each arm maps to a `tegmentum:common/errors.
+    /// error-category`:
+    ///   malformed / invalid / unlinkable / uninstantiable / compile
+    ///                        → invalid-argument
+    ///   trap(trap-code)      → internal
+    ///   unsupported-feature  → unsupported
+    ///   invalid-handle       → not-found
+    ///   io(string)           → io
+    variant error {
+        malformed(string),
+        invalid(string),
+        unlinkable(string),
+        uninstantiable(string),
+        compile(string),
+        trap(trap-code),
+        unsupported-feature(string),
+        invalid-handle,
+        io(string),
+    }
+
+    // -----------------------------------------------------------------
+    // Imports.
+    //
+    // Function imports are supplied indirectly: the guest registers a
+    // single dispatch export, and each function-import binding names a
+    // 64-bit callback id. On invocation, the host calls
+    // `guest-dispatch.dispatch(callback-id, args)` and forwards the
+    // result. This keeps the host free of any per-import Java / native
+    // code and puts import bodies inside guest Wasm — which is where
+    // the CM runtime lives anyway.
+    // -----------------------------------------------------------------
+
+    record func-binding {
+        %type: func-type,
+        callback-id: u64,
+    }
+
+    variant extern-binding {
+        function(func-binding),
+        memory(borrow<memory>),
+        table(borrow<table>),
+        global(borrow<global>),
+    }
+
+    record import-key {
+        %module: string,
+        name: string,
+    }
+
+    record extern-import {
+        key: import-key,
+        binding: extern-binding,
+    }
+
+    // Registered once per adapter session before any instantiation
+    // that supplies function-import bindings. The named export must
+    // have the WIT-projected core signature
+    //   (callback-id: u64, arg-ptr: u32) -> (result-ptr: u32)
+    // Arg length is NOT a separate parameter — it is embedded in the
+    // frame layout at arg-ptr, per dispatcher-frame v1 (see
+    // docs/dispatcher-frame.md). The exact ABI of the arg / result
+    // payload is fixed by WasmCM; adapters transport it as opaque
+    // bytes.
+    resource guest-dispatch {
+        constructor(dispatcher-instance: borrow<instance>, export-name: string);
+    }
+
+    // -----------------------------------------------------------------
+    // Engine capability query.
+    //
+    // Guests reject a component at load time if any required core
+    // feature is absent, with a precise error rather than a runtime trap.
+    // -----------------------------------------------------------------
+
+    record engine-capabilities {
+        multi-value: bool,
+        reference-types: bool,
+        bulk-memory: bool,
+        multi-memory: bool,
+        memory64: bool,
+        function-references: bool,
+        gc: bool,
+        exceptions: bool,
+        threads: bool,
+        simd: bool,
+        tail-call: bool,
+    }
+
+    query-engine-capabilities: func() -> engine-capabilities;
+
+    // -----------------------------------------------------------------
+    // Modules.
+    // -----------------------------------------------------------------
+
+    compile: func(bytes: list<u8>) -> result<module, error>;
+
+    /// Introspection is optional for correctness (the guest already has
+    /// the fully-parsed core module) but useful for cross-checking and
+    /// for adapters that produce their own module bytes.
+    module-imports: func(m: borrow<module>) -> list<tuple<import-key, external-type>>;
+    module-exports: func(m: borrow<module>) -> list<tuple<string, external-type>>;
+
+    // -----------------------------------------------------------------
+    // Instances.
+    // -----------------------------------------------------------------
+
+    instantiate: func(
+        m: borrow<module>,
+        imports: list<extern-import>
+    ) -> result<instance, error>;
+
+    instance-export-func:   func(i: borrow<instance>, name: string) -> result<option<function>, error>;
+    instance-export-memory: func(i: borrow<instance>, name: string) -> result<option<memory>, error>;
+    instance-export-table:  func(i: borrow<instance>, name: string) -> result<option<table>,  error>;
+    instance-export-global: func(i: borrow<instance>, name: string) -> result<option<global>, error>;
+
+    // -----------------------------------------------------------------
+    // Functions.
+    // -----------------------------------------------------------------
+
+    func-type-of: func(f: borrow<function>) -> func-type;
+
+    /// Reference / semantic call path. Values cross the host boundary
+    /// individually. Hot paths should be replaced by guest-generated
+    /// adapters (Milestone 10) that call this only for uncommon shapes.
+    call: func(
+        f: borrow<function>,
+        args: list<core-value>
+    ) -> result<list<core-value>, error>;
+
+    // -----------------------------------------------------------------
+    // Memory.
+    //
+    // Both bulk byte and typed load / store are exposed. The guest CM
+    // runtime uses typed ops for scalar canonical lifts / lowers (one
+    // primitive per value) and bulk ops for strings and lists.
+    // -----------------------------------------------------------------
+
+    memory-type-of: func(m: borrow<memory>) -> memory-type;
+    memory-size-pages: func(m: borrow<memory>) -> u64;
+    memory-grow: func(m: borrow<memory>, delta-pages: u64) -> result<u64, error>;
+
+    memory-read:  func(m: borrow<memory>, offset: u64, length: u64) -> result<list<u8>, error>;
+    memory-write: func(m: borrow<memory>, offset: u64, bytes: list<u8>) -> result<_, error>;
+
+    memory-read-u8:   func(m: borrow<memory>, offset: u64) -> result<u8,  error>;
+    memory-read-u16:  func(m: borrow<memory>, offset: u64) -> result<u16, error>;
+    memory-read-u32:  func(m: borrow<memory>, offset: u64) -> result<u32, error>;
+    memory-read-u64:  func(m: borrow<memory>, offset: u64) -> result<u64, error>;
+    memory-read-f32:  func(m: borrow<memory>, offset: u64) -> result<f32, error>;
+    memory-read-f64:  func(m: borrow<memory>, offset: u64) -> result<f64, error>;
+
+    memory-write-u8:  func(m: borrow<memory>, offset: u64, v: u8)  -> result<_, error>;
+    memory-write-u16: func(m: borrow<memory>, offset: u64, v: u16) -> result<_, error>;
+    memory-write-u32: func(m: borrow<memory>, offset: u64, v: u32) -> result<_, error>;
+    memory-write-u64: func(m: borrow<memory>, offset: u64, v: u64) -> result<_, error>;
+    memory-write-f32: func(m: borrow<memory>, offset: u64, v: f32) -> result<_, error>;
+    memory-write-f64: func(m: borrow<memory>, offset: u64, v: f64) -> result<_, error>;
+
+    // -----------------------------------------------------------------
+    // Tables. Present for completeness; the CM synchronous MVP rarely
+    // requires host table access, but funcref-carrying canonical opts
+    // may. Kept minimal.
+    // -----------------------------------------------------------------
+
+    table-type-of: func(t: borrow<table>) -> table-type;
+    table-size: func(t: borrow<table>) -> u32;
+    table-grow: func(t: borrow<table>, delta: u32, init: core-value) -> result<u32, error>;
+    table-get:  func(t: borrow<table>, index: u32) -> result<core-value, error>;
+    table-set:  func(t: borrow<table>, index: u32, v: core-value) -> result<_, error>;
+
+    // -----------------------------------------------------------------
+    // Globals. Included for symmetry; canon opts do not currently
+    // reference globals, but the primitive is trivial to expose.
+    // -----------------------------------------------------------------
+
+    global-type-of: func(g: borrow<global>) -> global-type;
+    global-get: func(g: borrow<global>) -> core-value;
+    global-set: func(g: borrow<global>, v: core-value) -> result<_, error>;
+}

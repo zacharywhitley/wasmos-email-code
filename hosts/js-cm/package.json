@@ -1,0 +1,20 @@
+{
+    "name": "@tegmentum/wasmcm-cm-host",
+    "version": "0.0.1",
+    "private": true,
+    "description": "JS implementation of wasmcm:host/component-runtime. Drives runtime-guest via the wasmcm-host-shim layer-1 to give any JS-side loader Component Model semantics.",
+    "type": "module",
+    "exports": {
+        ".": "./src/index.mjs"
+    },
+    "scripts": {
+        "test": "node --test 'test/**/*.test.mjs'"
+    },
+    "dependencies": {
+        "@tegmentum/wasmcm-host-shim": "file:../js"
+    },
+    "license": "Apache-2.0",
+    "engines": {
+        "node": ">=20"
+    }
+}
