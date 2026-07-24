@@ -1,0 +1,16 @@
+{
+  "name": "wasmos-embedder-proof",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Node.js proof harness for the ADR-006 wasmos:host/embedder WIT world, driven by wit-js-bindgen-generated bindings.",
+  "type": "module",
+  "scripts": {
+    "regen": "cargo run --release --manifest-path=../../Cargo.toml -- ../../../wasm-cm/wit/wasmos-host/embedder.wit --out ./generated --role consumer",
+    "typecheck": "tsc -p .",
+    "test": "node ./src/harness.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.1",
+    "typescript": "^5.6.0"
+  }
+}
