@@ -18,6 +18,7 @@
   `spec/FC-0009-capability-grant-model.md`,
   `spec/FC-0013-revocation-transport.md`,
   `spec/FC-0004-standard-wit-interfaces.md`,
+  `spec/FC-0025-static-grant-declarations.md`,
   `runtime/crates/fc-verify/`
 
 ## Context
@@ -75,14 +76,29 @@ Three artifacts, three signatures, one primitive:
 3. **`fc-admission.wasm`** — a wasmos:admission-exporting component.
    On `admit(request)`: resolves the workload token by digest, runs
    `fc_verify::Verifier::verify` against a trust store containing
-   wasmos's own root anchor, returns a `wasmos:admission/decision`.
+   wasmos's own root anchor, then reads the verified manifest's
+   `static_grants` field (per FC-0025) as the authoritative grant
+   set. Returns a `wasmos:admission/decision`. Note that both
+   `wasmos-policy.fc` and `workload-token.fc` MUST carry
+   `static_grants` — fc-admission cannot execute authorize
+   components from a guest context, so a cookie without
+   `static_grants` is rejected per FC-0025 § Verifier semantics.
 
 **No downcast** because the token's grants are already in wasmos's
 own language — wasmos wrote the menu, FC just attenuates from it.
-`EffectiveGrant → wasmos:admission/capability` is an identity
-mapping (or projection, if only some fields are useful at admission
-time). Constraints, expiry, and provenance ride through FC-0007's
+`StaticGrant → wasmos:admission/capability` is an identity mapping
+(or projection, if only some fields are useful at admission time).
+Constraints, expiry, and provenance ride through FC-0007's
 grant-intersection unchanged.
+
+**FC-0025 static_grants is load-bearing.** Earlier drafts of this
+ADR assumed fc-verify would return effective grants directly, but
+fc-verify is the Phase 1–5 plumbing — grants come from executing
+`authorize` components at Phase 6, which fc-admission cannot do
+from a guest context. FC-0025 adds a manifest field carrying the
+grant declaration statically; fc-admission reads it after verify
+completes. Cookies without `static_grants` are rejected by
+fc-admission per FC-0025 § Verifier semantics.
 
 **No new WIT contract** because FC-0007 already models "parent
 authorises signer to issue children" via `delegate` component +
@@ -178,13 +194,19 @@ impl Guest for Component {
             Err(e) => return Decision::Deny(format!("digest {}: {}", request.digest, e)),
         };
 
-        // 3. Verify. FC does all the interesting work here:
-        //    - signature chain: token → fc-issuer → wasmos-policy → wasmos-anchor
-        //    - grant intersection: token ⊆ policy menu
-        //    - expiry, not-before, revocation, depth
+        // 3. Verify plumbing (FC-0005 Phases 1–5). This checks:
+        //    - envelope framing + component-bag hashes
+        //    - signature table + chain: token → fc-issuer → wasmos-policy → wasmos-anchor
+        //    - manifest canonical parse
+        //    - timing (issued, not-before, expires)
+        //    - trust filter against wasmos's root anchor
+        //    - graph construction, component resolution
+        //    Phase 6 (executing authorize components to compute grants)
+        //    is NOT part of fc-verify — see FC-0025 for why fc-admission
+        //    reads static_grants from the manifest instead.
         let now = read_admission_time(&request.metadata);
         let verifier = fc_verify::Verifier::builder()
-            .trust_store(trust_store)
+            .trusted_signer_key(anchor_principal, anchor_key)
             .now(now)
             .build()
             .expect("verifier config");
@@ -193,39 +215,43 @@ impl Guest for Component {
             Err(e) => return Decision::Deny(format!("verify: {e}")),
         };
 
-        // 4. Project verified grants into wasmos:admission/capability shape.
+        // 4. Read static_grants from the verified manifest (FC-0025).
+        //    Absent = fc-admission cannot compute grants from a guest,
+        //    per FC-0025 § Verifier semantics.
+        let Some(static_grants) = verification.manifest.static_grants.as_ref() else {
+            return Decision::Deny(
+                "cookie has no FC-0025 static_grants — fc-admission requires \
+                 static declarations because it cannot execute authorize \
+                 components from a guest context"
+                    .into(),
+            );
+        };
+
+        // 5. Project static_grants into wasmos:admission/capability shape.
         //    Not a downcast — the grants were already in wasmos's language
         //    because wasmos wrote the menu. This is an identity projection
-        //    that drops fields the admission-time contract doesn't carry
-        //    (constraints, expiry, provenance). Those are still enforced —
-        //    just enforced INSIDE fc-verify before this point.
-        match verification.aggregate_decision() {
-            fc_context::Decision::Allow => {
-                let caps: Vec<Capability> = verification
-                    .grants
-                    .iter()
-                    .map(|g| Capability {
-                        name: g.interface.canonical(),
-                        scope: Some(serialize_scope(g)),
-                    })
-                    .filter(|c| requested_matches(c, &request.requested_caps))
-                    .collect();
-                Decision::Allow(caps)
-            }
-            fc_context::Decision::Deny(reason) => Decision::Deny(reason.summary),
-            fc_context::Decision::Abstain => {
-                Decision::Deny("abstain — no verify component decided".into())
-            }
-            fc_context::Decision::Challenge(_) => {
-                Decision::Deny("challenge decisions not supported at admission".into())
-            }
-        }
+        //    that drops fields the admission-time wire contract doesn't
+        //    carry (constraints, expiry). Those were still enforced —
+        //    the manifest.static_grants declaration is what the issuer
+        //    committed to, and fc-verify already checked timing + chain
+        //    subset. What follows is just wire-format shaping.
+        let caps: Vec<Capability> = static_grants
+            .iter()
+            .map(|(interface, grant)| Capability {
+                name: interface.canonical(),
+                scope: Some(encode_scope(grant)),   // FC-0014 canonical CBOR, hex
+            })
+            .filter(|c| requested_matches(c, &request.requested_caps))
+            .collect();
+        Decision::Allow(caps)
     }
 }
 ```
 
 fc-verify itself doesn't change. The component crate is a thin
-adapter: load trust store, fetch bytes, run verify, project result.
+adapter: load trust store, fetch bytes, run verify plumbing, read
+`static_grants` from the verified manifest, project into
+wasmos:admission/capability.
 
 ### wasmos-side call site
 
@@ -287,10 +313,12 @@ An operator setting up wasmos+FC produces `wasmos-policy.fc` once,
 using an FC issuer SDK (see FC-0007 §Externally-driven issuance,
 and FC-0012's `fc-issuer` crate). The policy cookie captures:
 
-- **Grants (the menu):** the caps this wasmos deployment is willing
-  to see FC issue tokens for. E.g. `wasmos:storage/read` on any path,
-  `wasmos:network/connect` to any host, with whatever constraint
-  schemas the deployment supports.
+- **`static_grants` (the menu, per FC-0025):** the caps this wasmos
+  deployment is willing to see FC issue tokens for. E.g.
+  `wasmos:storage/read` on any path, `wasmos:network/connect` to any
+  host, with whatever constraint schemas the deployment supports.
+  Declared statically in the manifest rather than dynamically via an
+  authorize component — fc-admission reads `static_grants` directly.
 - **`delegate` component (FC-0007 §Delegation-result record):**
   hard-codes `permitted-signers = [fc-issuer-public-key]`,
   `permitted-depth = 2` (or whatever operational policy calls for),
@@ -299,6 +327,10 @@ and FC-0012's `fc-issuer` crate). The policy cookie captures:
   `permitted-constraint-additions` the deployment wants to allow.
 - **`expires`:** a rotation window (e.g. 90 days). Rotation means
   wasmos re-issues the policy cookie and hands it to FC.
+
+Workload tokens FC issues under this policy MUST also carry
+`static_grants` (per FC-0025). FC's issuer SDK is responsible for
+computing the correct subset declaration when it emits each token.
 
 The resulting artifact is fed to FC's issuer runtime. FC now has
 the authority (bounded by the menu, the depth, and the expiry) to
@@ -382,42 +414,56 @@ Bounded, ordered. Each is a separate PR.
 
 1. `runtime/crates/fc-admission-component/` — new cargo-component
    cdylib crate. Vendored WIT deps for `wasmos:admission`,
-   `wasmos:runtime`, `host:artifact-fetch`. Drift-check mirrors
-   wasmos's `scripts/check-wit-drift.sh`.
-2. Implement `Guest::admit`: load trust store (host:bootstrap),
-   fetch token (host:artifact-fetch), run fc-verify, project.
-3. Test target — feed FC-0023 fixtures, assert projected decisions
-   match `fc-verify` reference.
-4. FC-0025 (Reference) — "FortuneCookie chain-of-trust integration
-   for wasmos:admission." Formalises the ADR on the FC side.
-   Cross-references this ADR.
-5. FC-0007 clarifications — §Application example (service-root
+   `wasmos:runtime`, `host:artifact-fetch`,
+   `fortunecookie:admission-config`. Drift-check mirrors wasmos's
+   `scripts/check-wit-drift.sh`.
+2. **FC-0025** — new Draft RFC. Adds `Manifest::static_grants`
+   field carrying the authoritative grant set declaration.
+   Prerequisite for punch item 4; drafted alongside this ADR.
+3. Implement `Manifest::static_grants` in `fc-manifest`. Wire
+   encoding per FC-0014. Verifier semantics per FC-0025 § Verifier
+   semantics.
+4. Implement `Guest::admit` in fc-admission-component: load trust
+   config (fortunecookie:admission-config), fetch token
+   (host:artifact-fetch), run fc-verify plumbing, read
+   `verification.manifest.static_grants`, project.
+5. Test target — feed FC-0023 fixtures (extended with
+   static_grants-carrying manifests) through fc-admission, assert
+   projected decisions match `fc-verify` reference.
+6. Update `fc-issuer` to emit `static_grants` when a caller
+   supplies one; `fc issue` and `fc delegate` grow
+   `--static-grants <path>` per FC-0025 § CLI surface.
+7. FC-0007 clarifications — §Application example (service-root
    delegating to an issuer service) + flesh out §Externally-driven
    issuance with minimum-artifact shape. Non-normative.
+   **Already landed as v0.3.**
 
 **wasmos side:**
 
-6. `wit/deps/artifact-fetch/` — new `host:artifact-fetch@0.1.0`
-   package.
-7. `crates/admission/` (new) — `AdmissionLoader`.
-8. Workload-instantiation path integration — thread admission
-   invocation, enforce the three-way intersection from
-   `wasmos:admission/control.wit` § Executor obligations.
-9. `examples/fc-admission-demo/` — end-to-end: operator issues
-   `wasmos-policy.fc`, FC re-issues a workload token, wasmos runs
-   fc-admission, workload starts.
-10. `docs/adr/0003-artifact-fetch-interface.md` (proposed) if the
+8. `wit/deps/host-artifact-fetch/` — new `host:artifact-fetch@0.1.0`
+   package. **Already landed.**
+9. `crates/admission/` (new) — `AdmissionLoader` implementing
+   `fortunecookie:admission-config` and `host:artifact-fetch` as
+   host imports for fc-admission.wasm.
+10. Workload-instantiation path integration — thread admission
+    invocation, enforce the three-way intersection from
+    `wasmos:admission/control.wit` § Executor obligations.
+11. `examples/fc-admission-demo/` — end-to-end: operator issues
+    `wasmos-policy.fc` (with static_grants), FC re-issues a
+    workload token (with static_grants), wasmos runs fc-admission,
+    workload starts.
+12. `docs/adr/0003-artifact-fetch-interface.md` (proposed) if the
     `host:artifact-fetch` shape warrants its own ADR.
 
 **Cross-repo / operational:**
 
-11. Distribution channel for fc-admission.wasm — GH Releases from
+13. Distribution channel for fc-admission.wasm — GH Releases from
     fortunecookie, `WASMOS_FIXTURE_ROOT`-style env override for local
     dev, or an `fc-admission-wasm` binary cargo crate.
-12. Operator tooling for producing `wasmos-policy.fc` — an
+14. Operator tooling for producing `wasmos-policy.fc` — an
     `fc-issuer` CLI subcommand (`fc issue policy --for wasmos ...`)
-    that takes a wasmos anchor key + a menu spec and emits the
-    cookie.
+    that takes a wasmos anchor key + a menu spec (`--static-grants`
+    per FC-0025 § CLI surface) and emits the cookie.
 
 ## Alternatives considered
 
