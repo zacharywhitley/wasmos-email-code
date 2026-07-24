@@ -17,11 +17,14 @@ function resolveRuntimeGuest() {
 }
 
 function resolve06Record() {
-    // Prefer the transpiled fixture the layer-1 smoke test already caches.
-    const primary = resolve(HERE, "../../js/test/.transpiled-06-record.wasm");
+    // Prefer the raw component — componentRuntime.compile expects Component
+    // Model binary bytes, not wasmcm-transpile output (the .transpiled-*.wasm
+    // in hosts/js/test/ is a self-contained wasm blob embedding runtime-guest
+    // as data + code; wasmparser inside runtime-guest rejects it as
+    // non-component-shaped, surfacing as "function signature mismatch").
+    const primary = resolve(HERE, "../../../tests/fixtures/06-record/component.wasm");
     if (existsSync(primary)) return primary;
-    // Fallback: raw component from the test corpus.
-    return resolve(HERE, "../../../tests/fixtures/06-record/component.wasm");
+    return resolve(HERE, "../../js/test/.transpiled-06-record.wasm");
 }
 
 test("smoke: boot runtime-guest + expose component-runtime impl shape", async (t) => {
