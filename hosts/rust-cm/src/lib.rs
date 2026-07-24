@@ -30,6 +30,7 @@ use std::sync::Arc;
 use wasmtime::component::{Linker, Resource, ResourceTable};
 use wasmtime::{AsContextMut, Caller, Val};
 
+pub mod component_runtime;
 pub mod guest_dispatch;
 pub mod resources;
 
@@ -40,7 +41,10 @@ pub mod bindings {
     });
 }
 
+use bindings::wasmcm::host::component_runtime as cr;
 use bindings::wasmcm::host::core_engine as ce;
+use bindings::wasmcm::host::types as crt;
+use component_runtime::{ComponentRes, InstanceRes, RuntimeGuest};
 use guest_dispatch::{encode_frame, decode_frame, frame_layout};
 pub use resources::{new_dispatcher_registry, ActiveDispatcher, DispatcherRegistry};
 use resources::{
@@ -64,6 +68,16 @@ pub trait CoreEngineView: Send {
     /// message. To enable them, override this method to return a
     /// registry that lives on the store state.
     fn dispatcher_registry(&self) -> Option<DispatcherRegistry> {
+        None
+    }
+
+    /// Return a clone of the persistent runtime-guest handle used by
+    /// the component-runtime interface. Default returns `None`:
+    /// component-runtime ops error with a clear Unsupported message.
+    /// To enable, override this method to return a `RuntimeGuest`
+    /// (typically constructed once and cloned) that lives on the
+    /// store state.
+    fn runtime_guest(&self) -> Option<component_runtime::RuntimeGuest> {
         None
     }
 }
@@ -1222,6 +1236,158 @@ impl ce::HostGuestDispatch for CoreEngineHostView<'_> {
     }
     fn drop(&mut self, rep: Resource<ce::GuestDispatch>) -> wasmtime::Result<()> {
         let key = to_wrapper::<ce::GuestDispatch, GuestDispatch>(&rep);
+        let _ = self.table.delete(key);
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// component-runtime — high-level CM host contract.
+//
+// Separate view/projection from CoreEngineHostView because the state is
+// different: this view holds a shared RuntimeGuest handle (an Arc<Mutex<
+// HostedLinker>> wrapper) instead of an Engine + dispatcher registry.
+// ---------------------------------------------------------------------------
+
+pub struct ComponentRuntimeHost;
+
+impl wasmtime::component::HasData for ComponentRuntimeHost {
+    type Data<'a> = ComponentRuntimeHostView<'a>;
+}
+
+pub struct ComponentRuntimeHostView<'a> {
+    pub table: &'a mut ResourceTable,
+    pub runtime_guest: Option<RuntimeGuest>,
+}
+
+/// Install the wasmcm:host/component-runtime host trait implementation
+/// on a wasmtime Linker. Requires the caller's store-state type `T` to
+/// return a `RuntimeGuest` from `CoreEngineView::runtime_guest()` —
+/// otherwise the impl returns Unsupported for all component-runtime ops.
+///
+/// # Errors
+/// Returns any wasmtime error surfaced during linker registration.
+pub fn add_component_runtime_to_linker<T: CoreEngineView + 'static>(
+    linker: &mut Linker<T>,
+) -> wasmtime::Result<()> {
+    cr::add_to_linker::<T, ComponentRuntimeHost>(linker, |state: &mut T| {
+        let runtime_guest = state.runtime_guest();
+        ComponentRuntimeHostView {
+            table: state.table(),
+            runtime_guest,
+        }
+    })
+}
+
+impl cr::Host for ComponentRuntimeHostView<'_> {
+    fn compile(&mut self, bytes: Vec<u8>) -> Result<Resource<cr::Component>, ce::Error> {
+        let rg = self
+            .runtime_guest
+            .as_ref()
+            .ok_or_else(|| component_runtime::unsupported(
+                "component-runtime requires CoreEngineView::runtime_guest() to return Some(RuntimeGuest); override on your store state",
+            ))?;
+        let handle = rg
+            .parse_component(&bytes)
+            .map_err(component_runtime::compile_err)?;
+        let key = self
+            .table
+            .push(ComponentRes { component_handle: handle })
+            .map_err(component_runtime::io_err)?;
+        Ok(to_wrapper::<ComponentRes, cr::Component>(&key))
+    }
+
+    fn instantiate(
+        &mut self,
+        c: Resource<cr::Component>,
+        caps: Vec<crt::Capability>,
+    ) -> Result<Resource<cr::Instance>, ce::Error> {
+        if !caps.is_empty() {
+            return Err(component_runtime::unsupported(
+                "capability translation is a follow-up; MVP requires empty caps",
+            ));
+        }
+        let c_key = to_wrapper::<cr::Component, ComponentRes>(&c);
+        let comp = self
+            .table
+            .get(&c_key)
+            .map_err(|_| ce::Error::InvalidHandle)?;
+        let rg = self
+            .runtime_guest
+            .as_ref()
+            .ok_or_else(|| component_runtime::unsupported(
+                "component-runtime requires CoreEngineView::runtime_guest() to return Some(RuntimeGuest)",
+            ))?;
+        let inst_handle = rg
+            .instantiate_component(comp.component_handle)
+            .map_err(component_runtime::uninstantiable_err)?;
+        let key = self
+            .table
+            .push(InstanceRes {
+                component_handle: comp.component_handle,
+                instance_handle: inst_handle,
+            })
+            .map_err(component_runtime::io_err)?;
+        Ok(to_wrapper::<InstanceRes, cr::Instance>(&key))
+    }
+
+    fn invoke(
+        &mut self,
+        i: Resource<cr::Instance>,
+        export_name: String,
+        args: Vec<crt::Value>,
+    ) -> Result<Vec<crt::Value>, ce::Error> {
+        if !args.is_empty() {
+            return Err(component_runtime::unsupported(
+                "invoke arg marshalling is a Phase 4 follow-up; MVP supports empty-args exports",
+            ));
+        }
+        let i_key = to_wrapper::<cr::Instance, InstanceRes>(&i);
+        let inst = self
+            .table
+            .get(&i_key)
+            .map_err(|_| ce::Error::InvalidHandle)?;
+        let rg = self
+            .runtime_guest
+            .as_ref()
+            .ok_or_else(|| component_runtime::unsupported(
+                "component-runtime requires CoreEngineView::runtime_guest() to return Some(RuntimeGuest)",
+            ))?;
+        let raw = rg
+            .call_export_empty(inst.instance_handle, &export_name)
+            .map_err(component_runtime::io_err)?;
+        // Result decode from raw frame bytes: MVP returns empty. Real
+        // decode is Phase 4 codec follow-up.
+        let _ = raw;
+        Ok(Vec::new())
+    }
+
+    fn component_export_names(&mut self, _c: Resource<cr::Component>) -> Vec<String> {
+        // Runtime-guest doesn't expose component-level export enumeration
+        // separately from instance introspection. Return empty for MVP;
+        // follow-up would require an upstream `wasmcm_component_export_names`.
+        Vec::new()
+    }
+
+    fn instance_export_names(&mut self, _i: Resource<cr::Instance>) -> Vec<String> {
+        // Same status — runtime-guest exposes wasmcm_instance_export_count
+        // / _name but that requires per-index iteration through the
+        // HostedLinker. Deferred.
+        Vec::new()
+    }
+}
+
+impl cr::HostComponent for ComponentRuntimeHostView<'_> {
+    fn drop(&mut self, rep: Resource<cr::Component>) -> wasmtime::Result<()> {
+        let key = to_wrapper::<cr::Component, ComponentRes>(&rep);
+        let _ = self.table.delete(key);
+        Ok(())
+    }
+}
+
+impl cr::HostInstance for ComponentRuntimeHostView<'_> {
+    fn drop(&mut self, rep: Resource<cr::Instance>) -> wasmtime::Result<()> {
+        let key = to_wrapper::<cr::Instance, InstanceRes>(&rep);
         let _ = self.table.delete(key);
         Ok(())
     }

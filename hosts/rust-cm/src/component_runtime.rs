@@ -1,0 +1,180 @@
+//! wasmcm:host/component-runtime — high-level CM host implementation.
+//!
+//! Drives runtime-guest.wasm (from wasmcm-host-rust layer-1) to provide
+//! Component Model semantics behind a WIT-shaped host contract that
+//! wasm adapters (adapter-wasm-cm) import via wac plug composition.
+//!
+//! State model: one shared HostedLinker (from wasmcm-host-rust) per
+//! `add_component_runtime_to_linker` call. All Component/Instance
+//! resources hold `u32` handles into that HostedLinker's cached
+//! runtime-guest instance. Runtime-guest lifetime = HostedLinker
+//! lifetime = wasmtime::Linker lifetime.
+
+use std::sync::{Arc, Mutex};
+
+use wasmcm_host::HostedLinker;
+use wasmtime::Error;
+
+use crate::bindings::wasmcm::host::core_engine as ce;
+
+/// Runtime-guest-side handle wrapper for a compiled Component.
+pub struct ComponentRes {
+    /// Runtime-guest's opaque u32 handle for the compiled component.
+    pub component_handle: u32,
+}
+
+/// Runtime-guest-side handle wrapper for a live Instance.
+pub struct InstanceRes {
+    /// Component handle the instance was derived from.
+    #[allow(dead_code)]
+    pub component_handle: u32,
+    /// Runtime-guest's opaque u32 handle for the instance.
+    pub instance_handle: u32,
+}
+
+/// Shared runtime-guest holder. One instance owned by
+/// `add_component_runtime_to_linker`'s closure; cloned into every
+/// view construction.
+#[derive(Clone)]
+pub struct RuntimeGuest {
+    hosted: Arc<Mutex<HostedLinker>>,
+}
+
+fn msg(m: impl Into<String>) -> Error {
+    Error::msg(m.into())
+}
+
+impl RuntimeGuest {
+    /// Build a fresh runtime-guest instance from bytes.
+    ///
+    /// # Errors
+    /// Returns any wasmtime error surfaced during setup or
+    /// instantiation of runtime-guest.
+    pub fn new(runtime_guest_bytes: &[u8]) -> wasmtime::Result<Self> {
+        let mut hl = HostedLinker::new()?;
+        hl.instantiate_runtime_guest(runtime_guest_bytes)?;
+        Ok(Self { hosted: Arc::new(Mutex::new(hl)) })
+    }
+
+    /// Call `wasmcm_parse_v2(bytes) -> component_handle`.
+    ///
+    /// # Errors
+    /// Returns any wasmtime error surfaced during runtime-guest
+    /// invocation.
+    pub fn parse_component(&self, bytes: &[u8]) -> wasmtime::Result<u32> {
+        let mut hl = self.hosted.lock().map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
+        let hl = &mut *hl;
+        let inst = hl.store.data().runtime_guest.ok_or_else(|| msg("runtime-guest not instantiated"))?;
+        let alloc = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_alloc")?;
+        let parse = inst.get_typed_func::<(u32, u32, u32), u32>(&mut hl.store, "wasmcm_parse_v2")?;
+        let free = inst.get_typed_func::<(u32, u32), ()>(&mut hl.store, "wasmcm_free")?;
+        let memory = inst.get_memory(&mut hl.store, "memory").ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
+
+        let bytes_len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        let err_ptr = alloc.call(&mut hl.store, (16, 4))?;
+        let bytes_ptr = alloc.call(&mut hl.store, (bytes_len, 1))?;
+        memory.write(&mut hl.store, bytes_ptr as usize, bytes)?;
+        let handle = parse.call(&mut hl.store, (bytes_ptr, bytes_len, err_ptr))?;
+        let _ = free.call(&mut hl.store, (bytes_ptr, bytes_len));
+        if handle == 0 {
+            let mut tag_buf = [0u8; 4];
+            memory.read(&hl.store, err_ptr as usize, &mut tag_buf)?;
+            let _ = free.call(&mut hl.store, (err_ptr, 16));
+            return Err(msg(format!("wasmcm_parse_v2 failed with err_tag={}", u32::from_le_bytes(tag_buf))));
+        }
+        let _ = free.call(&mut hl.store, (err_ptr, 16));
+        Ok(handle)
+    }
+
+    /// Call `wasmcm_instantiate_v2(component_handle) -> instance_handle`.
+    ///
+    /// # Errors
+    /// Returns any wasmtime error surfaced during runtime-guest
+    /// invocation.
+    pub fn instantiate_component(&self, component_handle: u32) -> wasmtime::Result<u32> {
+        let mut hl = self.hosted.lock().map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
+        let hl = &mut *hl;
+        let inst = hl.store.data().runtime_guest.ok_or_else(|| msg("runtime-guest not instantiated"))?;
+        let alloc = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_alloc")?;
+        let inst_fn = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_instantiate_v2")?;
+        let free = inst.get_typed_func::<(u32, u32), ()>(&mut hl.store, "wasmcm_free")?;
+        let memory = inst.get_memory(&mut hl.store, "memory").ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
+
+        let err_ptr = alloc.call(&mut hl.store, (16, 4))?;
+        let handle = inst_fn.call(&mut hl.store, (component_handle, err_ptr))?;
+        if handle == 0 {
+            let mut tag_buf = [0u8; 4];
+            memory.read(&hl.store, err_ptr as usize, &mut tag_buf)?;
+            let _ = free.call(&mut hl.store, (err_ptr, 16));
+            return Err(msg(format!("wasmcm_instantiate_v2 failed with err_tag={}", u32::from_le_bytes(tag_buf))));
+        }
+        let _ = free.call(&mut hl.store, (err_ptr, 16));
+        Ok(handle)
+    }
+
+    /// Call `wasmcm_call_export_v2` with empty args, returning the raw
+    /// result-frame bytes (or None if the export returned no results).
+    /// MVP scope — arg/result marshalling by value is a follow-up.
+    ///
+    /// # Errors
+    /// Returns any wasmtime error surfaced during runtime-guest
+    /// invocation, or a synthesized error if the runtime-guest sets
+    /// a non-zero err_tag.
+    pub fn call_export_empty(&self, instance_handle: u32, export_name: &str) -> wasmtime::Result<Option<Vec<u8>>> {
+        let mut hl = self.hosted.lock().map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
+        let hl = &mut *hl;
+        let inst = hl.store.data().runtime_guest.ok_or_else(|| msg("runtime-guest not instantiated"))?;
+        let alloc = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_alloc")?;
+        let call = inst.get_typed_func::<(u32, u32, u32, u32, u32, u32), u32>(&mut hl.store, "wasmcm_call_export_v2")?;
+        let free = inst.get_typed_func::<(u32, u32), ()>(&mut hl.store, "wasmcm_free")?;
+        let memory = inst.get_memory(&mut hl.store, "memory").ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
+
+        let name_bytes = export_name.as_bytes();
+        let name_len = u32::try_from(name_bytes.len()).unwrap_or(u32::MAX);
+        let name_ptr = alloc.call(&mut hl.store, (name_len, 1))?;
+        memory.write(&mut hl.store, name_ptr as usize, name_bytes)?;
+        let err_ptr = alloc.call(&mut hl.store, (16, 4))?;
+
+        let result_ptr = call.call(&mut hl.store, (instance_handle, name_ptr, name_len, 0, 0, err_ptr))?;
+
+        let _ = free.call(&mut hl.store, (name_ptr, name_len));
+
+        let mut tag_buf = [0u8; 4];
+        memory.read(&hl.store, err_ptr as usize, &mut tag_buf)?;
+        let err_tag = u32::from_le_bytes(tag_buf);
+        let _ = free.call(&mut hl.store, (err_ptr, 16));
+
+        if result_ptr == 0 && err_tag != 0 {
+            return Err(msg(format!("wasmcm_call_export_v2 failed with err_tag={err_tag}")));
+        }
+        if result_ptr == 0 {
+            return Ok(None);
+        }
+
+        let mut header = [0u8; 4];
+        memory.read(&hl.store, result_ptr as usize, &mut header)?;
+        let total = u32::from_le_bytes(header);
+        let mut buf = vec![0u8; total as usize];
+        memory.read(&hl.store, result_ptr as usize, &mut buf)?;
+        let _ = free.call(&mut hl.store, (result_ptr, total));
+        Ok(Some(buf))
+    }
+}
+
+/// Reuse the core-engine error taxonomy since component-runtime.error
+/// is `use core-engine.{error}`.
+pub fn compile_err(e: impl std::fmt::Display) -> ce::Error {
+    ce::Error::Compile(e.to_string())
+}
+
+pub fn uninstantiable_err(e: impl std::fmt::Display) -> ce::Error {
+    ce::Error::Uninstantiable(e.to_string())
+}
+
+pub fn io_err(e: impl std::fmt::Display) -> ce::Error {
+    ce::Error::Io(e.to_string())
+}
+
+pub fn unsupported(msg: impl Into<String>) -> ce::Error {
+    ce::Error::UnsupportedFeature(msg.into())
+}
