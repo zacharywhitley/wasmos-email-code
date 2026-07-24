@@ -319,8 +319,23 @@ impl GuestInstance for InstanceRes {
                 category: ErrorCategory::NotFound,
             })?;
 
-        let wt_args: Vec<hw::component::ComponentVal> =
-            args.into_iter().map(portable_val_to_component_val).collect();
+        let param_kinds = func.param_kinds(&self.store);
+        if args.len() != param_kinds.len() {
+            return Err(Error {
+                message: format!(
+                    "arg count mismatch: passed {} but export {export_name:?} expects {}",
+                    args.len(),
+                    param_kinds.len(),
+                ),
+                category: ErrorCategory::InvalidArgument,
+            });
+        }
+        let wt_args: Vec<hw::component::ComponentVal> = args
+            .into_iter()
+            .zip(param_kinds.iter())
+            .map(|(v, k)| portable_val_to_component_val_typed(v, *k))
+            .collect::<Result<Vec<_>, _>>()?;
+
         let wt_results = func.call(&self.store, &wt_args).map_err(map_host_err)?;
         wt_results.into_iter().map(component_val_to_portable_val).collect()
     }
@@ -488,16 +503,50 @@ fn core_val_to_portable_val(v: hw::refs::Val) -> Result<Value, Error> {
     }
 }
 
-fn portable_val_to_component_val(v: Value) -> hw::component::ComponentVal {
-    match v {
-        Value::VI32(x) => hw::component::ComponentVal::CvS32(x),
-        Value::VI64(x) => hw::component::ComponentVal::CvS64(x),
-        Value::VF32(x) => hw::component::ComponentVal::CvF32(x),
-        Value::VF64(x) => hw::component::ComponentVal::CvF64(x),
-        Value::VString(s) => hw::component::ComponentVal::CvString(s),
-        Value::VBytes(bs) => hw::component::ComponentVal::CvListU8(bs),
-        Value::VNull => hw::component::ComponentVal::CvOption(None),
-    }
+/// Type-aware coercion. The wasmos:runtime `value` variant doesn't
+/// carry sign or width, so `VI32(x)` alone can mean any of s8/u8/s16/
+/// u16/s32/u32 depending on the target signature. wasmtime rejects
+/// arg calls whose ComponentVal arm doesn't exactly match the expected
+/// parameter type — so we consult `param-kinds` and produce the right
+/// arm.
+///
+/// Numeric narrowing (VI32 -> u8) does NOT check for overflow — the
+/// portable API is documented as opaque `value`, and range enforcement
+/// is the caller's responsibility. Bit-cast semantics throughout.
+fn portable_val_to_component_val_typed(
+    v: Value,
+    expected: hw::component::ValueKind,
+) -> Result<hw::component::ComponentVal, Error> {
+    use hw::component::{ComponentVal as C, ValueKind as K};
+    Ok(match (v, expected) {
+        (Value::VI32(x), K::KindS8)  => C::CvS8(x as i8),
+        (Value::VI32(x), K::KindU8)  => C::CvU8(x as u8),
+        (Value::VI32(x), K::KindS16) => C::CvS16(x as i16),
+        (Value::VI32(x), K::KindU16) => C::CvU16(x as u16),
+        (Value::VI32(x), K::KindS32) => C::CvS32(x),
+        (Value::VI32(x), K::KindU32) => C::CvU32(x as u32),
+        (Value::VI32(x), K::KindS64) => C::CvS64(x as i64),
+        (Value::VI32(x), K::KindU64) => C::CvU64(x as u32 as u64),
+        (Value::VI32(x), K::KindBool) => C::CvBool(x != 0),
+        (Value::VI32(x), K::KindF32) => C::CvF32(x as f32),
+        (Value::VI32(x), K::KindF64) => C::CvF64(x as f64),
+        (Value::VI64(x), K::KindS64) => C::CvS64(x),
+        (Value::VI64(x), K::KindU64) => C::CvU64(x as u64),
+        (Value::VI64(x), K::KindS32) => C::CvS32(x as i32),
+        (Value::VI64(x), K::KindU32) => C::CvU32(x as u32),
+        (Value::VI64(x), K::KindF64) => C::CvF64(x as f64),
+        (Value::VF32(x), K::KindF32) => C::CvF32(x),
+        (Value::VF32(x), K::KindF64) => C::CvF64(x as f64),
+        (Value::VF64(x), K::KindF64) => C::CvF64(x),
+        (Value::VF64(x), K::KindF32) => C::CvF32(x as f32),
+        (Value::VString(s), K::KindString) => C::CvString(s),
+        (Value::VBytes(bs), _) => C::CvListU8(bs),
+        (Value::VNull, _) => C::CvOption(None),
+        (v, k) => return Err(Error {
+            message: format!("cannot marshal {v:?} into a slot of kind {k:?}"),
+            category: ErrorCategory::InvalidArgument,
+        }),
+    })
 }
 
 fn component_val_to_portable_val(v: hw::component::ComponentVal) -> Result<Value, Error> {

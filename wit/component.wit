@@ -117,6 +117,28 @@ interface component {
         get-func: func(store: borrow<store>, name: string) -> option<component-func>;
     }
 
+    /// Coarse-grained type discriminator for a component-func parameter
+    /// or result slot. Exposes only the primitive shape; containers
+    /// (record/variant/list/tuple/option/result/enum/flags) collapse to
+    /// `other` — adapters that need the full type structure should use
+    /// wasmtime's Rust API directly.
+    ///
+    /// Used by `component-func.param-kinds` / `result-kinds` so portable
+    /// adapters can coerce their opaque value shape (e.g. wasmos:runtime
+    /// `value` with a single `v-i32` arm) into the right signed/unsigned
+    /// component-val arm before calling.
+    enum value-kind {
+        kind-bool,
+        kind-s8, kind-u8,
+        kind-s16, kind-u16,
+        kind-s32, kind-u32,
+        kind-s64, kind-u64,
+        kind-f32, kind-f64,
+        kind-char,
+        kind-string,
+        kind-other,
+    }
+
     resource component-func {
         /// Call the function.
         ///
@@ -139,5 +161,14 @@ interface component {
             store: borrow<store>,
             args: list<component-val>,
         ) -> result<list<component-val>, error>;
+
+        /// Parameter type kinds in declaration order. Adapters use this
+        /// to pick between signed/unsigned/width variants of a numeric
+        /// argument before calling.
+        param-kinds: func(store: borrow<store>) -> list<value-kind>;
+
+        /// Result type kinds in declaration order. Mirror of param-kinds
+        /// for the return path.
+        result-kinds: func(store: borrow<store>) -> list<value-kind>;
     }
 }

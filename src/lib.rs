@@ -2488,8 +2488,44 @@ impl w::component::HostComponentFunc for HostState {
         Ok(out)
     }
 
+    async fn param_kinds(
+        &mut self,
+        self_: Resource<HostComponentFunc>,
+        store: Resource<HostStore>,
+    ) -> Vec<w::component::ValueKind> {
+        let f = match self.table.get(&self_) { Ok(f) => *f, Err(_) => return Vec::new() };
+        let s = match self.stores.get_mut(&store) { Ok(s) => s, Err(_) => return Vec::new() };
+        f.ty(&*s).params().map(|(_, t)| wt_type_to_kind(&t)).collect()
+    }
+
+    async fn result_kinds(
+        &mut self,
+        self_: Resource<HostComponentFunc>,
+        store: Resource<HostStore>,
+    ) -> Vec<w::component::ValueKind> {
+        let f = match self.table.get(&self_) { Ok(f) => *f, Err(_) => return Vec::new() };
+        let s = match self.stores.get_mut(&store) { Ok(s) => s, Err(_) => return Vec::new() };
+        f.ty(&*s).results().map(|t| wt_type_to_kind(&t)).collect()
+    }
+
     async fn drop(&mut self, rep: Resource<HostComponentFunc>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+fn wt_type_to_kind(t: &wasmtime::component::Type) -> w::component::ValueKind {
+    use wasmtime::component::Type;
+    use w::component::ValueKind as K;
+    match t {
+        Type::Bool => K::KindBool,
+        Type::S8 => K::KindS8, Type::U8 => K::KindU8,
+        Type::S16 => K::KindS16, Type::U16 => K::KindU16,
+        Type::S32 => K::KindS32, Type::U32 => K::KindU32,
+        Type::S64 => K::KindS64, Type::U64 => K::KindU64,
+        Type::Float32 => K::KindF32, Type::Float64 => K::KindF64,
+        Type::Char => K::KindChar,
+        Type::String => K::KindString,
+        _ => K::KindOther,
     }
 }
 

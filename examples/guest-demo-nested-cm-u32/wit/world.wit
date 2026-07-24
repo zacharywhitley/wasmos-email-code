@@ -1,0 +1,15 @@
+package guest:demo-nested-cm-u32;
+
+/// Companion to guest-demo-nested-cm exercising u32-signature
+/// invoke — validates adapter-wasmtime's type-aware Value coercion
+/// (VI32 -> CvU32 when the target param kind is u32).
+///
+/// Success condition: run() returns add(5, 7) = 12.
+/// Any error along the way returns a negative sentinel < 0.
+world demo-nested-cm-u32 {
+    import wasmos:runtime/types@0.2.0;
+    import wasmos:runtime/component-model@0.2.0;
+    import wasmos:runtime/core@0.2.0;
+
+    export run: func() -> s32;
+}
