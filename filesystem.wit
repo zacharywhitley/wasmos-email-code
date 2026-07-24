@@ -12,7 +12,7 @@ package browser:filesystem@0.1.0;
 /// byte-level reads and writes, host-side path resolution. Higher-
 /// level filesystem semantics (rights, streaming, poll) live in the
 /// caller (wasi:filesystem, node:fs shims, ...). Matches the shape of
-/// wasip2:host/primitives filesystem ops for the wasi-p2-rs
+/// wasip2:host/primitives filesystem ops for the wasi-rs
 /// sandwich.
 
 interface types {
