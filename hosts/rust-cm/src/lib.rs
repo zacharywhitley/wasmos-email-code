@@ -35,8 +35,8 @@ pub mod resources;
 
 pub mod bindings {
     wasmtime::component::bindgen!({
-        path: "wit/core-engine.wit",
-        world: "wasmcm-host-core-engine",
+        path: "wit",
+        world: "wasmcm-host-full",
     });
 }
 
