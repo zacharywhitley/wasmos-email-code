@@ -31,6 +31,19 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+  prefix-scan:
+    # ADR 0001 Decided #5: until the central prefix registry moves to
+    # tegmentum:common, this per-repo scan catches WIT/code uses of any
+    # prefix not declared in wit/deps/wasmos-runtime/info.wit's
+    # standard-names table. See scripts/check-prefixes.mjs.
+    name: prefix-scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run undeclared-prefix scan
+        run: node scripts/check-prefixes.mjs
+
   check:
     name: cargo check (default + no-default-features)
     runs-on: ubuntu-24.04
