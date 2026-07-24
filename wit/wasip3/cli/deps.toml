@@ -1,0 +1,4 @@
+clocks = "../../clocks/wit"
+sockets = "../../sockets/wit"
+random = "../../random/wit"
+filesystem = "../../filesystem/wit"

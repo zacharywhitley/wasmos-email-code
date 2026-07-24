@@ -134,6 +134,21 @@ filesystem) implementation. See
 [`docs/architecture.md`](docs/architecture.md) for what belongs
 where and why.
 
+### wasip3 WITs (Phase 2 of the wasip3 support plan)
+
+`wit/wasip3/` vendors WASI 0.3 WIT sources alongside `wit/wasi/`
+(WASI 0.2). Six families vendored: `cli`, `clocks`, `filesystem`,
+`http`, `random`, `sockets`. Pinned to upstream
+[`WebAssembly/WASI@640801790e197bac5f35cdc84ee592cf9a0eafd3`](https://github.com/WebAssembly/WASI/tree/640801790e197bac5f35cdc84ee592cf9a0eafd3/proposals)
+(2026-07-21).
+
+wit-js-bindgen accepts each family's world (`imports` for
+cli/clocks/filesystem/random/sockets, `service` for http). Cross-package
+deps are wired via symlinks under each family's `deps/` (cli depends
+on clocks/filesystem/random/sockets; filesystem/sockets/http depend
+on clocks; http additionally on cli/random). `wasi-p3-*` Rust crates
+are Phase 3 (not yet landed).
+
 ## The tegmentum wasm ecosystem
 
 Ten repos, one concern each:
