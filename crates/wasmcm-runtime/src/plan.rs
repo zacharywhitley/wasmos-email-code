@@ -62,9 +62,14 @@ use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use wasmcm_canonical::{CanonError, ComponentValue};
+use wasmcm_canonical::{
+    coerce_lift, coerce_lower, flatten, flatten_variant, CanonError, ComponentValue,
+    CoreFlatType, CoreValue,
+};
 use wasmcm_host_api::Value;
-use wasmcm_ir::{Component, DefValType, FuncType, PrimValType, RecordField, TypeIdx, ValType};
+use wasmcm_ir::{
+    Component, DefValType, FuncType, PrimValType, RecordField, TypeIdx, ValType, VariantCase,
+};
 
 use crate::marshal::ResourceCtx;
 use crate::{resolve_type_def, RuntimeError};
@@ -117,6 +122,41 @@ enum LeafKind {
     Borrow(TypeIdx),
 }
 
+/// One case's plan-time metadata inside a [`PlanOp::Variant`] frame.
+///
+/// All three subfields are precomputed at bind time:
+///
+/// - `label` — the case's declared name, interned once (avoids the
+///   interpreter's per-call `resolve_labels` walk).
+/// - `payload_flats` — the case's own flat-type sequence. Drives
+///   [`wasmcm_canonical::coerce_lift`] / [`wasmcm_canonical::coerce_lower`]
+///   per slot against the joined type at the same position.
+/// - `payload_ops` — the nested plan for the payload's structural
+///   shape. `None` for payload-less cases (e.g. `variant.none`).
+#[derive(Debug, Clone)]
+struct VariantCasePlan {
+    label: String,
+    payload_flats: Box<[CoreFlatType]>,
+    payload_ops: Option<Box<[PlanOp]>>,
+}
+
+/// Which caller-visible shape a [`PlanOp::Variant`] frame despecialises
+/// out of.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum VariantShape {
+    /// A `variant` declared in the component type table — the
+    /// caller / callee see [`ComponentValue::Variant`] directly.
+    Variant,
+    /// An `option<T>` — despecialises to `variant { none, some(T) }`.
+    /// The lift path re-wraps as [`ComponentValue::Option`]; the
+    /// lower path unwraps it back into a synthesised
+    /// [`ComponentValue::Variant`] for dispatch.
+    Option,
+    /// A `result<T, E>` — despecialises to
+    /// `variant { ok(T)?, err(E)? }`.
+    Result,
+}
+
 /// One tree-shaped structural entry in the plan's op sequence.
 ///
 /// `Leaf` is a primitive read/write; the two `Enter*` variants open
@@ -124,6 +164,13 @@ enum LeafKind {
 /// `Leave`. Record frames carry their declared field labels so the
 /// lift path can emit a `ComponentValue::Record` with the correct
 /// names in one pass — no post-lift `apply_result_labels` walk.
+///
+/// [`PlanOp::Variant`] is *self-contained*: it does not use the
+/// `Enter/Leave` bracketing because the join-slot layout makes the
+/// consumed / produced flat width dependent on the *joined* form,
+/// not on individual case ops. Each variant frame carries its cases'
+/// full plan-time metadata inline and dispatches on the discriminant
+/// at execution time.
 #[derive(Debug, Clone)]
 enum PlanOp {
     Leaf(LeafKind),
@@ -137,6 +184,20 @@ enum PlanOp {
     /// Leave the current aggregate frame. Balanced with `EnterRecord`
     /// / `EnterTuple` at plan-build time.
     Leave,
+    /// A `variant` / `option` / `result` frame. The M10 R3.1
+    /// join-of-payloads path. Consumes / produces
+    /// `joined_flats.len()` flat slots — one discriminant plus the
+    /// joined payload region. Each case's slot-by-slot coercion runs
+    /// through [`wasmcm_canonical::coerce_lift`] /
+    /// [`wasmcm_canonical::coerce_lower`] against the precomputed
+    /// `payload_flats`, matching
+    /// [`wasmcm_canonical::flat_lift_variant`] /
+    /// [`wasmcm_canonical::flat_lower_variant`] at the bit level.
+    Variant {
+        cases: Box<[VariantCasePlan]>,
+        joined_flats: Box<[CoreFlatType]>,
+        shape: VariantShape,
+    },
 }
 
 /// A compiled per-func marshal plan.
@@ -315,18 +376,260 @@ fn push_def_ops(
             out.push(PlanOp::Leaf(LeafKind::Borrow(*target)));
             Ok(true)
         }
-        // Everything else — memory-mode aggregates (`list`), payload-
-        // carrying variants, and deferred families — the plan refuses
-        // so the interpreter takes over.
+        // M10 R3.1: variant / option / result now build to a
+        // `PlanOp::Variant` frame; the case-flats and joined types
+        // are resolved once here at bind time so the executor only
+        // pays for discriminant dispatch + per-slot coercion at
+        // call time.
+        DefValType::Variant(cases) => {
+            push_variant_ops(component, cases, VariantShape::Variant, out)
+        }
+        DefValType::Option(inner) => push_option_ops(component, inner, out),
+        DefValType::Result { ok, err } => {
+            push_result_ops(component, ok.as_deref(), err.as_deref(), out)
+        }
+        // Everything else — memory-mode aggregates (`list`), and
+        // deferred families — the plan refuses so the interpreter
+        // takes over.
         DefValType::List(_)
-        | DefValType::Variant(_)
-        | DefValType::Option(_)
-        | DefValType::Result { .. }
         | DefValType::Stream(_)
         | DefValType::Future(_)
         | DefValType::Map { .. }
         | DefValType::FixedLengthList { .. }
         | DefValType::ErrorContext => Ok(false),
+    }
+}
+
+/// Build a [`PlanOp::Variant`] for a named `variant` from the
+/// component's type table. Any case whose payload the R3 plan can't
+/// cover (e.g. a `string` payload inside a variant case) surfaces as
+/// `Ok(false)` — the parent then rewinds via the same channel and
+/// the interpreter takes over.
+fn push_variant_ops(
+    component: &Component,
+    cases: &[VariantCase],
+    shape: VariantShape,
+    out: &mut Vec<PlanOp>,
+) -> Result<bool, RuntimeError> {
+    let mut case_plans: Vec<VariantCasePlan> = Vec::with_capacity(cases.len());
+    let mut case_flats_owned: Vec<Option<Vec<CoreFlatType>>> = Vec::with_capacity(cases.len());
+    for c in cases {
+        let label = component
+            .strings
+            .get(c.name)
+            .ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan: string table missing an interned variant case label".into(),
+                )
+            })?
+            .to_string();
+        let (payload_ops, payload_flats) = match &c.ty {
+            None => (None, Vec::new()),
+            Some(vt) => {
+                let Some(ops) = try_build_val_ops(component, vt)? else {
+                    return Ok(false);
+                };
+                let flats = flatten_vt_local(component, vt)?;
+                (Some(ops.into_boxed_slice()), flats)
+            }
+        };
+        case_flats_owned.push(if payload_ops.is_some() {
+            Some(payload_flats.clone())
+        } else {
+            None
+        });
+        case_plans.push(VariantCasePlan {
+            label,
+            payload_flats: payload_flats.into_boxed_slice(),
+            payload_ops,
+        });
+    }
+    let borrowed: Vec<Option<&[CoreFlatType]>> =
+        case_flats_owned.iter().map(|o| o.as_deref()).collect();
+    let joined_flats = flatten_variant(&borrowed);
+    out.push(PlanOp::Variant {
+        cases: case_plans.into_boxed_slice(),
+        joined_flats: joined_flats.into_boxed_slice(),
+        shape,
+    });
+    Ok(true)
+}
+
+/// Build a [`PlanOp::Variant`] for an `option<T>` — despecialises
+/// to `variant { none, some(T) }`. Case labels are the fixed strings
+/// `"none"` / `"some"` per the canonical spec (matching the
+/// interpreter's [`wasmcm_canonical::option_to_variant`] wrapping).
+fn push_option_ops(
+    component: &Component,
+    inner: &ValType,
+    out: &mut Vec<PlanOp>,
+) -> Result<bool, RuntimeError> {
+    let Some(inner_ops) = try_build_val_ops(component, inner)? else {
+        return Ok(false);
+    };
+    let inner_flats = flatten_vt_local(component, inner)?;
+    let cases: Vec<VariantCasePlan> = alloc::vec![
+        VariantCasePlan {
+            label: "none".into(),
+            payload_flats: Box::new([]),
+            payload_ops: None,
+        },
+        VariantCasePlan {
+            label: "some".into(),
+            payload_flats: inner_flats.clone().into_boxed_slice(),
+            payload_ops: Some(inner_ops.into_boxed_slice()),
+        },
+    ];
+    let per_case: [Option<&[CoreFlatType]>; 2] = [None, Some(inner_flats.as_slice())];
+    let joined_flats = flatten_variant(&per_case);
+    out.push(PlanOp::Variant {
+        cases: cases.into_boxed_slice(),
+        joined_flats: joined_flats.into_boxed_slice(),
+        shape: VariantShape::Option,
+    });
+    Ok(true)
+}
+
+/// Build a [`PlanOp::Variant`] for a `result<T, E>` — despecialises
+/// to `variant { ok(T)?, err(E)? }`. Both sides are independently
+/// `Option<ValType>`; all four presence-arm combos are valid.
+fn push_result_ops(
+    component: &Component,
+    ok: Option<&ValType>,
+    err: Option<&ValType>,
+    out: &mut Vec<PlanOp>,
+) -> Result<bool, RuntimeError> {
+    let (ok_ops, ok_flats) = match ok {
+        None => (None, Vec::new()),
+        Some(vt) => {
+            let Some(o) = try_build_val_ops(component, vt)? else {
+                return Ok(false);
+            };
+            (Some(o.into_boxed_slice()), flatten_vt_local(component, vt)?)
+        }
+    };
+    let (err_ops, err_flats) = match err {
+        None => (None, Vec::new()),
+        Some(vt) => {
+            let Some(o) = try_build_val_ops(component, vt)? else {
+                return Ok(false);
+            };
+            (Some(o.into_boxed_slice()), flatten_vt_local(component, vt)?)
+        }
+    };
+    let ok_case = VariantCasePlan {
+        label: "ok".into(),
+        payload_flats: ok_flats.clone().into_boxed_slice(),
+        payload_ops: ok_ops,
+    };
+    let err_case = VariantCasePlan {
+        label: "err".into(),
+        payload_flats: err_flats.clone().into_boxed_slice(),
+        payload_ops: err_ops,
+    };
+    let per_case: [Option<&[CoreFlatType]>; 2] = [
+        if ok.is_some() { Some(ok_flats.as_slice()) } else { None },
+        if err.is_some() { Some(err_flats.as_slice()) } else { None },
+    ];
+    let joined_flats = flatten_variant(&per_case);
+    out.push(PlanOp::Variant {
+        cases: alloc::vec![ok_case, err_case].into_boxed_slice(),
+        joined_flats: joined_flats.into_boxed_slice(),
+        shape: VariantShape::Result,
+    });
+    Ok(true)
+}
+
+/// A trimmed reproduction of [`crate::marshal::flatten_vt`] scoped
+/// to the value families the plan builder itself handles.
+///
+/// The marshal one is `pub(crate)`; re-deriving here with the
+/// canonical crate's public helpers keeps this module dependency-slim
+/// and its test surface focused on the plan's own logic. Any shape
+/// the plan already refuses (e.g. `stream`) also surfaces here as
+/// `RuntimeError::Unsupported` — that's fine because the caller has
+/// already gated on `try_build_val_ops` returning `Some(...)` before
+/// this helper runs.
+fn flatten_vt_local(
+    component: &Component,
+    vt: &ValType,
+) -> Result<Vec<CoreFlatType>, RuntimeError> {
+    match vt {
+        ValType::Prim(p) => Ok(flatten(p)),
+        ValType::Ref(idx) => {
+            let td = resolve_type_def(component, *idx).ok_or_else(|| {
+                RuntimeError::Unsupported(alloc::format!(
+                    "plan: unresolved type index {} in variant payload flatten",
+                    idx.0
+                ))
+            })?;
+            let wasmcm_ir::TypeDef::Defined(dvt) = td else {
+                return Err(RuntimeError::Unsupported(
+                    "plan: variant payload references a non-defvaltype".into(),
+                ));
+            };
+            flatten_def_local(component, dvt)
+        }
+    }
+}
+
+fn flatten_def_local(
+    component: &Component,
+    dvt: &DefValType,
+) -> Result<Vec<CoreFlatType>, RuntimeError> {
+    use wasmcm_canonical::{flatten_enum, flatten_flags, flatten_record, flatten_tuple};
+    #[allow(clippy::cast_possible_truncation)]
+    match dvt {
+        DefValType::Prim(p) => Ok(flatten(p)),
+        DefValType::Record(fields) => {
+            let mut flats: Vec<Vec<CoreFlatType>> = Vec::with_capacity(fields.len());
+            for f in fields {
+                flats.push(flatten_vt_local(component, &f.ty)?);
+            }
+            Ok(flatten_record(flats.iter().map(Vec::as_slice)))
+        }
+        DefValType::Tuple(elements) => {
+            let mut flats: Vec<Vec<CoreFlatType>> = Vec::with_capacity(elements.len());
+            for e in elements {
+                flats.push(flatten_vt_local(component, e)?);
+            }
+            Ok(flatten_tuple(flats.iter().map(Vec::as_slice)))
+        }
+        DefValType::Flags(labels) => Ok(flatten_flags(labels.len() as u32)),
+        DefValType::Enum(cases) => Ok(flatten_enum(cases.len() as u32)),
+        DefValType::Own(_) | DefValType::Borrow(_) => Ok(alloc::vec![CoreFlatType::I32]),
+        DefValType::Variant(cases) => {
+            let mut per: Vec<Option<Vec<CoreFlatType>>> = Vec::with_capacity(cases.len());
+            for c in cases {
+                per.push(match &c.ty {
+                    None => None,
+                    Some(vt) => Some(flatten_vt_local(component, vt)?),
+                });
+            }
+            let borrowed: Vec<Option<&[CoreFlatType]>> =
+                per.iter().map(|o| o.as_deref()).collect();
+            Ok(flatten_variant(&borrowed))
+        }
+        DefValType::Option(inner) => {
+            let inner_flat = flatten_vt_local(component, inner)?;
+            let per: [Option<&[CoreFlatType]>; 2] = [None, Some(&inner_flat)];
+            Ok(flatten_variant(&per))
+        }
+        DefValType::Result { ok, err } => {
+            let ok_flat = match ok {
+                None => None,
+                Some(v) => Some(flatten_vt_local(component, v)?),
+            };
+            let err_flat = match err {
+                None => None,
+                Some(v) => Some(flatten_vt_local(component, v)?),
+            };
+            let per: [Option<&[CoreFlatType]>; 2] = [ok_flat.as_deref(), err_flat.as_deref()];
+            Ok(flatten_variant(&per))
+        }
+        other => Err(RuntimeError::Unsupported(alloc::format!(
+            "plan: flatten unsupported for {other:?}",
+        ))),
     }
 }
 
@@ -481,9 +784,169 @@ fn lower_one(
                 let target_owned = next_lower_target_owned(&mut stack)?;
                 lower_leaf(kind, &target_owned, out, resources)?;
             }
+            PlanOp::Variant {
+                cases,
+                joined_flats,
+                shape,
+            } => {
+                let target_owned = next_lower_target_owned(&mut stack)?;
+                lower_variant(cases, joined_flats, *shape, &target_owned, out, resources)?;
+            }
         }
     }
     Ok(())
+}
+
+/// Lower a `PlanOp::Variant` frame: unwrap the caller's value into a
+/// canonical variant view, look up the case by label, lower the
+/// payload with the per-case nested plan ops, coerce each slot up to
+/// the joined type via [`coerce_lower`], and pad any joined tail slots
+/// this case doesn't fill. Mirrors
+/// [`wasmcm_canonical::flat_lower_variant`] exactly at the bit level.
+fn lower_variant(
+    cases: &[VariantCasePlan],
+    joined_flats: &[CoreFlatType],
+    shape: VariantShape,
+    value: &ComponentValue,
+    out: &mut Vec<Value>,
+    resources: &mut ResourceCtx<'_>,
+) -> Result<(), RuntimeError> {
+    let variant = shape_to_variant_view(shape, value)?;
+    let ComponentValue::Variant {
+        case, payload, ..
+    } = &variant
+    else {
+        // shape_to_variant_view always returns a Variant view; a
+        // mismatch here means the helper's own invariant broke.
+        return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+            expected: "variant view",
+            found: variant.kind_str(),
+        }));
+    };
+    let case_idx = cases
+        .iter()
+        .position(|c| c.label == *case)
+        .ok_or_else(|| RuntimeError::Canonical(CanonError::UnknownVariantCase(case.clone())))?;
+    let case_plan = &cases[case_idx];
+
+    // Discriminant slot.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+    out.push(Value::I32(case_idx as i32));
+
+    // Payload — lower with the per-case nested plan, then coerce each
+    // slot up to the joined type.
+    let raw_payload: Vec<Value> = match (payload.as_deref(), case_plan.payload_ops.as_deref()) {
+        (None, None) => Vec::new(),
+        (Some(pv), Some(ops)) => {
+            let mut buf: Vec<Value> = Vec::with_capacity(case_plan.payload_flats.len());
+            lower_one(ops, pv, &mut buf, resources)?;
+            buf
+        }
+        (Some(_), None) => {
+            return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                expected: "payload-less variant case",
+                found: "variant case with payload",
+            }));
+        }
+        (None, Some(_)) => {
+            return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                expected: "variant case with payload",
+                found: "payload-less variant value",
+            }));
+        }
+    };
+    if raw_payload.len() != case_plan.payload_flats.len() {
+        return Err(RuntimeError::Canonical(CanonError::FlatArityMismatch {
+            expected: case_plan.payload_flats.len(),
+            found: raw_payload.len(),
+        }));
+    }
+    // Coerce case-slot → joined-slot per position.
+    for (i, raw) in raw_payload.into_iter().enumerate() {
+        let case_ty = case_plan.payload_flats[i];
+        let joined_ty = joined_flats[1 + i];
+        let coerced = coerce_lower(case_ty, joined_ty, value_to_core(raw)?)?;
+        out.push(core_to_value(coerced));
+    }
+    // Pad any remaining joined tail slots this case's payload doesn't
+    // reach — the wire always carries `joined_flats.len()` slots.
+    for joined_ty in &joined_flats[1 + case_plan.payload_flats.len()..] {
+        out.push(core_to_value(zero_of_core(*joined_ty)));
+    }
+    Ok(())
+}
+
+/// Unwrap the caller-visible `ComponentValue::Option` / `::Result` /
+/// `::Variant` into a canonical `ComponentValue::Variant` view so the
+/// lower path can dispatch on case label uniformly.
+fn shape_to_variant_view(
+    shape: VariantShape,
+    value: &ComponentValue,
+) -> Result<ComponentValue, RuntimeError> {
+    match shape {
+        VariantShape::Variant => match value {
+            ComponentValue::Variant { .. } => Ok(value.clone()),
+            other => Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                expected: "variant",
+                found: other.kind_str(),
+            })),
+        },
+        VariantShape::Option => match value {
+            ComponentValue::Option(_) => Ok(wasmcm_canonical::option_to_variant(value)?),
+            other => Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                expected: "option",
+                found: other.kind_str(),
+            })),
+        },
+        VariantShape::Result => match value {
+            ComponentValue::Result(_) => Ok(wasmcm_canonical::result_to_variant(value)?),
+            other => Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                expected: "result",
+                found: other.kind_str(),
+            })),
+        },
+    }
+}
+
+/// Convert a flat host [`Value`] slot to the canonical [`CoreValue`]
+/// slot the [`coerce_lift`] / [`coerce_lower`] helpers expect. The
+/// canonical ABI flat vocabulary is a strict subset of `Value`'s
+/// seven arms, so any `V128 / FuncRef / ExternRef` on the flat wire
+/// is a genuine layout bug.
+fn value_to_core(v: Value) -> Result<CoreValue, RuntimeError> {
+    match v {
+        Value::I32(x) => Ok(CoreValue::I32(x)),
+        Value::I64(x) => Ok(CoreValue::I64(x)),
+        Value::F32(x) => Ok(CoreValue::F32(x)),
+        Value::F64(x) => Ok(CoreValue::F64(x)),
+        Value::V128(_) | Value::FuncRef(_) | Value::ExternRef(_) => Err(RuntimeError::Canonical(
+            CanonError::TypeMismatch {
+                expected: "canonical flat scalar",
+                found: "non-flat core value",
+            },
+        )),
+    }
+}
+
+const fn core_to_value(v: CoreValue) -> Value {
+    match v {
+        CoreValue::I32(x) => Value::I32(x),
+        CoreValue::I64(x) => Value::I64(x),
+        CoreValue::F32(x) => Value::F32(x),
+        CoreValue::F64(x) => Value::F64(x),
+    }
+}
+
+/// A zero of the given core flat type — used to pad joined tail slots
+/// on the lower side when the selected case's payload is shorter than
+/// the joined flat sequence.
+const fn zero_of_core(t: CoreFlatType) -> CoreValue {
+    match t {
+        CoreFlatType::I32 => CoreValue::I32(0),
+        CoreFlatType::I64 => CoreValue::I64(0),
+        CoreFlatType::F32 => CoreValue::F32(0.0),
+        CoreFlatType::F64 => CoreValue::F64(0.0),
+    }
 }
 
 /// A lowering-side frame — either a one-shot pointer into the incoming
@@ -826,6 +1289,105 @@ fn lift_step(
         PlanOp::Leave => Err(RuntimeError::Unsupported(
             "plan: stray Leave without matching Enter".into(),
         )),
+        PlanOp::Variant {
+            cases,
+            joined_flats,
+            shape,
+        } => lift_variant(cases, joined_flats, *shape, host_results, slot_cursor, resources),
+    }
+}
+
+/// Lift a `PlanOp::Variant` frame: consume `joined_flats.len()`
+/// slots, dispatch on the discriminant, coerce each payload slot
+/// from joined-type down to case-flat-type via [`coerce_lift`], and
+/// recursively lift the case's payload through its nested plan.
+/// Reshapes the synthesised variant back into
+/// [`ComponentValue::Option`] / [`::Result`] when the frame was
+/// built from an `option<T>` / `result<T, E>` shape.
+fn lift_variant(
+    cases: &[VariantCasePlan],
+    joined_flats: &[CoreFlatType],
+    shape: VariantShape,
+    host_results: &[Value],
+    slot_cursor: &mut usize,
+    resources: &mut ResourceCtx<'_>,
+) -> Result<ComponentValue, RuntimeError> {
+    let start = *slot_cursor;
+    let end = start
+        .checked_add(joined_flats.len())
+        .ok_or(RuntimeError::Canonical(CanonError::FlatArityMismatch {
+            expected: joined_flats.len(),
+            found: 0,
+        }))?;
+    if end > host_results.len() {
+        return Err(RuntimeError::Canonical(CanonError::FlatArityMismatch {
+            expected: joined_flats.len(),
+            found: host_results.len().saturating_sub(start),
+        }));
+    }
+    // The wire always carries exactly `joined_flats.len()` slots for
+    // this variant; advance the outer cursor past the whole region
+    // even if the selected case reads a shorter prefix.
+    *slot_cursor = end;
+
+    let disc = match host_results[start] {
+        Value::I32(x) => x,
+        ref other => {
+            let _ = other;
+            return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                expected: "i32 variant discriminant",
+                found: "non-i32 discriminant slot",
+            }));
+        }
+    };
+    #[allow(clippy::cast_sign_loss)]
+    let disc_u = disc as u32;
+    #[allow(clippy::cast_possible_truncation)]
+    let n_cases = cases.len() as u32;
+    if disc_u >= n_cases {
+        return Err(RuntimeError::Canonical(CanonError::InvalidVariantCase {
+            discriminant: disc_u,
+            cases: n_cases,
+        }));
+    }
+    let case_idx = disc_u as usize;
+    let case_plan = &cases[case_idx];
+
+    // Payload — coerce each slot back to the case's own flat type,
+    // then recursively lift through the nested plan.
+    let payload_val: Option<ComponentValue> = match case_plan.payload_ops.as_deref() {
+        None => None,
+        Some(ops) => {
+            let payload_start = start + 1;
+            let mut coerced: Vec<Value> = Vec::with_capacity(case_plan.payload_flats.len());
+            for (i, ft) in case_plan.payload_flats.iter().enumerate() {
+                let joined_ty = joined_flats[1 + i];
+                let raw = value_to_core(host_results[payload_start + i])?;
+                let c = coerce_lift(joined_ty, *ft, raw)?;
+                coerced.push(core_to_value(c));
+            }
+            // The nested lift consumes exactly `payload_flats.len()`
+            // slots from a private cursor over `coerced`.
+            let mut inner_cursor = 0usize;
+            let v = lift_one(ops, &coerced, &mut inner_cursor, resources)?;
+            debug_assert_eq!(
+                inner_cursor,
+                case_plan.payload_flats.len(),
+                "variant payload lift cursor unbalanced"
+            );
+            Some(v)
+        }
+    };
+
+    let variant = ComponentValue::Variant {
+        case: case_plan.label.clone(),
+        case_index: disc_u,
+        payload: payload_val.map(Box::new),
+    };
+    match shape {
+        VariantShape::Variant => Ok(variant),
+        VariantShape::Option => Ok(wasmcm_canonical::variant_to_option(variant)?),
+        VariantShape::Result => Ok(wasmcm_canonical::variant_to_result(variant)?),
     }
 }
 

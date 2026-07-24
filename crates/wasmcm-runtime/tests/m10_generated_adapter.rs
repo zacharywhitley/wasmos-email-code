@@ -480,6 +480,171 @@ fn r3_plan_off_reverts_to_r2_wire() {
     assert_eq!(inst.adapter_bypassed_by_plan_count(), 0);
 }
 
+// -----------------------------------------------------------------------------
+// M10 R3.1 — variant / option / result plan coverage.
+//
+// R3 refused variant/option/result at the plan-build gate (see the
+// original `push_def_ops` in `plan.rs`) so these arms rode the
+// interpreter path even under `AutoCompile`. R3.1 wires
+// `PlanOp::Variant` through the plan builder + executor, using
+// `wasmcm_canonical::coerce_lift` / `coerce_lower` per joined slot.
+//
+// The tests below pin two properties per despec arm:
+//   1. Byte-identical output between `Disabled` (interpreter) and
+//      the default `AutoCompile` (plan + adapter-bypass).
+//   2. `adapter_bypassed_by_plan_count >= 1` under the default,
+//      so the R3.1 plan-covered arm is *actually* short-circuiting
+//      the adapter frame (a silent gate leak would show up as
+//      `adapter_used_count >= 1` instead).
+// -----------------------------------------------------------------------------
+
+/// R3.1 parity — a named `variant { small(u32), large(s64) }`. The
+/// joined flat is `[i32 disc, i64 payload]`; the small case coerces
+/// u32 → i32 (zero-widened to i64 by [`wasmcm_canonical::coerce_lower`])
+/// and the large case passes s64 through. The core func just echoes
+/// the discriminant so we can pin the wire without touching the
+/// payload — both cases should return their case index.
+#[test]
+fn r3_1_plan_and_interpreter_agree_on_variant() {
+    let bytes = load("15-plan-variant");
+    let small = ComponentValue::Variant {
+        case: "small".into(),
+        case_index: 0,
+        payload: Some(Box::new(ComponentValue::U32(7))),
+    };
+    let large = ComponentValue::Variant {
+        case: "large".into(),
+        case_index: 1,
+        payload: Some(Box::new(ComponentValue::S64(-9_999_999_999))),
+    };
+    for value in [small, large] {
+        let baseline = {
+            let engine = WasmtimeCoreEngine::new().expect("engine");
+            let mut rt = Runtime::new(engine);
+            rt.set_adapter_policy(AdapterPolicy::Disabled);
+            let mut inst = rt
+                .instantiate(std::sync::Arc::new(parse(&bytes).expect("parse")))
+                .expect("instantiate");
+            inst.call_export(rt.engine_mut(), "tag-of", std::slice::from_ref(&value))
+                .expect("interpreter tag-of")
+        };
+        let with_plan = {
+            let engine = WasmtimeCoreEngine::new().expect("engine");
+            let mut rt = Runtime::new(engine);
+            let mut inst = rt
+                .instantiate(std::sync::Arc::new(parse(&bytes).expect("parse")))
+                .expect("instantiate");
+            let out = inst
+                .call_export(rt.engine_mut(), "tag-of", std::slice::from_ref(&value))
+                .expect("plan tag-of");
+            assert!(
+                inst.adapter_bypassed_by_plan_count() >= 1,
+                "R3.1 variant plan must short-circuit the adapter frame; got \
+                 bypassed={} used={}",
+                inst.adapter_bypassed_by_plan_count(),
+                inst.adapter_used_count(),
+            );
+            out
+        };
+        assert_eq!(
+            baseline, with_plan,
+            "R3.1 plan must produce byte-identical output to the interpreter for {value:?}",
+        );
+    }
+}
+
+/// R3.1 parity — `option<u32>`. Both `none` and `some(_)` cases must
+/// round-trip. The mock target returns the payload slot; when
+/// `disc == 0` the plan lowers a zero-of-i32 there so the reply is
+/// deterministic even for the payload-less `none` case.
+#[test]
+fn r3_1_plan_and_interpreter_agree_on_option() {
+    let bytes = load("15-plan-variant");
+    let cases: [(ComponentValue, u32); 2] = [
+        (ComponentValue::Option(None), 0),
+        (
+            ComponentValue::Option(Some(Box::new(ComponentValue::U32(42)))),
+            42,
+        ),
+    ];
+    for (arg, expected) in cases {
+        let baseline = {
+            let engine = WasmtimeCoreEngine::new().expect("engine");
+            let mut rt = Runtime::new(engine);
+            rt.set_adapter_policy(AdapterPolicy::Disabled);
+            let mut inst = rt
+                .instantiate(std::sync::Arc::new(parse(&bytes).expect("parse")))
+                .expect("instantiate");
+            inst.call_export(rt.engine_mut(), "pick-hint", std::slice::from_ref(&arg))
+                .expect("interpreter pick-hint")
+        };
+        let with_plan = {
+            let engine = WasmtimeCoreEngine::new().expect("engine");
+            let mut rt = Runtime::new(engine);
+            let mut inst = rt
+                .instantiate(std::sync::Arc::new(parse(&bytes).expect("parse")))
+                .expect("instantiate");
+            let out = inst
+                .call_export(rt.engine_mut(), "pick-hint", std::slice::from_ref(&arg))
+                .expect("plan pick-hint");
+            assert!(
+                inst.adapter_bypassed_by_plan_count() >= 1,
+                "R3.1 option plan must short-circuit the adapter frame",
+            );
+            out
+        };
+        assert_eq!(baseline, with_plan, "option arm mismatch for {arg:?}");
+        assert_eq!(with_plan, vec![ComponentValue::U32(expected)]);
+    }
+}
+
+/// R3.1 parity — `result<u32, s32>`. Both `ok(_)` and `err(_)` cases
+/// round-trip through the plan; the mock target returns the payload
+/// slot sign-extended to i64 so we can pin both arms in one export.
+#[test]
+fn r3_1_plan_and_interpreter_agree_on_result() {
+    let bytes = load("15-plan-variant");
+    let cases: [(ComponentValue, i64); 2] = [
+        (
+            ComponentValue::Result(Ok(Some(Box::new(ComponentValue::U32(7))))),
+            7,
+        ),
+        (
+            ComponentValue::Result(Err(Some(Box::new(ComponentValue::S32(-9))))),
+            -9,
+        ),
+    ];
+    for (arg, expected) in cases {
+        let baseline = {
+            let engine = WasmtimeCoreEngine::new().expect("engine");
+            let mut rt = Runtime::new(engine);
+            rt.set_adapter_policy(AdapterPolicy::Disabled);
+            let mut inst = rt
+                .instantiate(std::sync::Arc::new(parse(&bytes).expect("parse")))
+                .expect("instantiate");
+            inst.call_export(rt.engine_mut(), "flip", std::slice::from_ref(&arg))
+                .expect("interpreter flip")
+        };
+        let with_plan = {
+            let engine = WasmtimeCoreEngine::new().expect("engine");
+            let mut rt = Runtime::new(engine);
+            let mut inst = rt
+                .instantiate(std::sync::Arc::new(parse(&bytes).expect("parse")))
+                .expect("instantiate");
+            let out = inst
+                .call_export(rt.engine_mut(), "flip", std::slice::from_ref(&arg))
+                .expect("plan flip");
+            assert!(
+                inst.adapter_bypassed_by_plan_count() >= 1,
+                "R3.1 result plan must short-circuit the adapter frame",
+            );
+            out
+        };
+        assert_eq!(baseline, with_plan, "result arm mismatch for {arg:?}");
+        assert_eq!(with_plan, vec![ComponentValue::S64(expected)]);
+    }
+}
+
 /// The 06-record fixture's `translate` export spills its result to
 /// memory (`[f32, f32]` > `MAX_FLAT_RESULTS = 1`), so the runtime's
 /// eligibility gate must decline generation to avoid caching an

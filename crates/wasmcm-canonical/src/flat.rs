@@ -753,8 +753,19 @@ pub fn flat_lower_enum(
 /// Any pair not covered above returns [`CanonError::TypeMismatch`] —
 /// hitting one means the caller passed a joined-type / case-type pair
 /// the join rule can't produce, which is a genuine layout bug.
+///
+/// # Errors
+///
+/// - [`CanonError::TypeMismatch`] on any joined/case pair the join
+///   rule does not produce, or when the input `value`'s kind does not
+///   match `joined`.
+///
+/// Public since M10 R3.1: the runtime's marshal plan (crate
+/// `wasmcm-runtime`, module `plan`) invokes this per-slot when
+/// lifting variant / option / result payloads without going through
+/// [`flat_lift_variant`]'s callback shape.
 #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-fn coerce_lift(
+pub fn coerce_lift(
     joined: CoreFlatType,
     expected: CoreFlatType,
     value: CoreValue,
@@ -814,8 +825,19 @@ fn coerce_lift(
 /// Every other pair either can't arise (the join rule never produces
 /// them) or would represent a genuine type error; those return
 /// [`CanonError::TypeMismatch`].
+///
+/// # Errors
+///
+/// - [`CanonError::TypeMismatch`] on any case/joined pair the join
+///   rule does not produce, or when the input `value`'s kind does not
+///   match `case_type`.
+///
+/// Public since M10 R3.1: paired with [`coerce_lift`] to let the
+/// runtime marshal plan lower variant / option / result payloads
+/// slot-by-slot without going through [`flat_lower_variant`]'s
+/// callback shape.
 #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-fn coerce_lower(
+pub fn coerce_lower(
     case_type: CoreFlatType,
     joined: CoreFlatType,
     value: CoreValue,

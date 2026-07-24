@@ -63,13 +63,13 @@ pub use crate::canon::{CanonOpts, PostReturnFn, ReallocFn, StringEncoding};
 pub use crate::core_ty::{CoreFlatType, CoreValue};
 pub use crate::error::CanonError;
 pub use crate::flat::{
-    enum_to_variant, flat_lift, flat_lift_borrow, flat_lift_enum, flat_lift_flags,
-    flat_lift_option, flat_lift_own, flat_lift_record, flat_lift_result, flat_lift_tuple,
-    flat_lift_variant, flat_lower, flat_lower_borrow, flat_lower_enum, flat_lower_flags,
-    flat_lower_option, flat_lower_own, flat_lower_record, flat_lower_result,
-    flat_lower_tuple, flat_lower_variant, flat_or_memory_params, flat_or_memory_results,
-    option_to_variant, result_to_variant, validate_char, variant_to_option,
-    variant_to_result, ParamMode,
+    coerce_lift, coerce_lower, enum_to_variant, flat_lift, flat_lift_borrow, flat_lift_enum,
+    flat_lift_flags, flat_lift_option, flat_lift_own, flat_lift_record, flat_lift_result,
+    flat_lift_tuple, flat_lift_variant, flat_lower, flat_lower_borrow, flat_lower_enum,
+    flat_lower_flags, flat_lower_option, flat_lower_own, flat_lower_record,
+    flat_lower_result, flat_lower_tuple, flat_lower_variant, flat_or_memory_params,
+    flat_or_memory_results, option_to_variant, result_to_variant, validate_char,
+    variant_to_option, variant_to_result, ParamMode,
 };
 pub use crate::layout::{
     align_up, alignment, alignment_list, alignment_of_enum, alignment_of_flags,

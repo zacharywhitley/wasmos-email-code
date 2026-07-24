@@ -14,7 +14,8 @@
 //! shape so runtime callers get a clean fallback signal.
 
 use wasmcm_adapter_gen::{
-    generate_lift_adapter, generate_lower_adapter, GenError, NoTypeRefs, TypeResolver,
+    generate_fused_lift_adapter, generate_lift_adapter, generate_lower_adapter, GenError,
+    NoTypeRefs, TypeResolver,
 };
 use wasmcm_canonical::StringEncoding;
 use wasmcm_ir::{
@@ -1095,6 +1096,264 @@ fn lower_and_lift_flat_passthrough_bytes_match_scalar() {
          shape with no post-return opt"
     );
 }
+
+// ---------------------------------------------------------------------
+// R4.1 fused-mode emission — `list<u8>` and utf-8 `string`.
+//
+// The R1 flat-passthrough body forwards (ptr, len) verbatim; R4.1
+// emits a real memory.copy from a source memory into a target
+// memory via a realloc call. These tests validate the emitted bytes
+// (wasmparser) and execute the adapter end-to-end (wasmtime) to
+// prove the copy actually moves bytes.
+// ---------------------------------------------------------------------
+
+#[test]
+fn fused_list_u8_adapter_validates_and_executes() {
+    use std::sync::{Arc, Mutex};
+
+    let mut strings = StringTable::new();
+    let l = strings.intern("l");
+    let types = vec![DefValType::List(Box::new(ValType::Prim(PrimValType::U8)))];
+    let ft = FuncType {
+        params: Box::new([(l, ValType::Ref(TypeIdx(0)))]),
+        result: None,
+        is_async: false,
+    };
+    let bytes = generate_fused_lift_adapter(
+        &ft,
+        &SliceResolver(&types),
+        /* src_memory_idx */ 0,
+        /* tgt_memory_idx */ 1,
+        /* realloc_idx    */ 0,
+        /* post_return    */ None,
+        /* core_target    */ 1,
+        StringEncoding::Utf8,
+    )
+    .expect("fused list<u8> adapter generation succeeds");
+
+    let mut validator = Validator::new();
+    validator
+        .validate_all(&bytes)
+        .expect("wasmparser validates the fused list<u8> adapter");
+
+    // End-to-end: wire two memories and a realloc that bump-allocates
+    // in tgt_mem, then a sink target that reads (tgt_ptr, len) bytes
+    // from tgt_mem and hands them back for pinning. The load-bearing
+    // assertion is that the target sees the source bytes verbatim at
+    // a *target-side* address the realloc handed out.
+    let engine = wasmtime::Engine::default();
+    let module = wasmtime::Module::new(&engine, &bytes)
+        .expect("wasmtime accepts the fused list<u8> adapter");
+
+    let mut store = wasmtime::Store::new(&engine, ());
+    let src_mem = wasmtime::Memory::new(
+        &mut store,
+        wasmtime::MemoryType::new(1, None),
+    )
+    .expect("src mem");
+    let tgt_mem = wasmtime::Memory::new(
+        &mut store,
+        wasmtime::MemoryType::new(1, None),
+    )
+    .expect("tgt mem");
+    // Seed source bytes.
+    let src_ptr: u32 = 128;
+    let payload = b"hello, world!";
+    src_mem.write(&mut store, src_ptr as usize, payload).expect("seed src");
+
+    // Bump allocator for realloc — starts allocations at 4096 in tgt_mem.
+    let bump: Arc<Mutex<u32>> = Arc::new(Mutex::new(4096));
+    let bump_clone = Arc::clone(&bump);
+    let realloc = wasmtime::Func::wrap(
+        &mut store,
+        move |_orig_ptr: i32, _orig_size: i32, _align: i32, size: i32| -> i32 {
+            #[allow(clippy::cast_sign_loss)]
+            let s = size as u32;
+            let mut guard = bump_clone.lock().unwrap();
+            let out = *guard;
+            *guard = guard.saturating_add(s);
+            #[allow(clippy::cast_possible_wrap)]
+            {
+                out as i32
+            }
+        },
+    );
+
+    // Sink target: reads (ptr, len) bytes out of tgt_mem so the test
+    // can assert on the copied content.
+    let seen: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = Arc::clone(&seen);
+    let tgt_mem_clone = tgt_mem;
+    let sink = wasmtime::Func::wrap(
+        &mut store,
+        move |mut caller: wasmtime::Caller<'_, ()>, ptr: i32, len: i32| {
+            #[allow(clippy::cast_sign_loss)]
+            let ptr_u = ptr as u32;
+            #[allow(clippy::cast_sign_loss)]
+            let len_u = len as u32;
+            let mut buf = alloc::vec![0u8; len_u as usize];
+            tgt_mem_clone
+                .read(&mut caller, ptr_u as usize, &mut buf)
+                .expect("read tgt");
+            *seen_clone.lock().unwrap() = buf;
+        },
+    );
+
+    // Import order matches build_import_section_fused:
+    //   src_mem, tgt_mem, f0 (realloc), f1 (sink target).
+    let instance = wasmtime::Instance::new(
+        &mut store,
+        &module,
+        &[src_mem.into(), tgt_mem.into(), realloc.into(), sink.into()],
+    )
+    .expect("instance wires up");
+    let adapter = instance
+        .get_typed_func::<(i32, i32), ()>(&mut store, "adapter")
+        .expect("adapter has (i32, i32) -> ()");
+    #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+    let byte_len_i32 = payload.len() as i32;
+    #[allow(clippy::cast_possible_wrap)]
+    adapter
+        .call(&mut store, (src_ptr as i32, byte_len_i32))
+        .expect("adapter call succeeds");
+    let seen_bytes = seen.lock().unwrap().clone();
+    assert_eq!(
+        seen_bytes, payload,
+        "fused adapter must copy source bytes into target memory verbatim"
+    );
+    // Cursor advanced by exactly payload.len() — one realloc call.
+    #[allow(clippy::cast_possible_truncation)]
+    let bumped = payload.len() as u32;
+    assert_eq!(*bump.lock().unwrap(), 4096 + bumped);
+}
+
+#[test]
+fn fused_utf8_string_adapter_validates() {
+    // utf-8 string uses the same (ptr, byte-len) shape as list<u8>;
+    // byte-len IS the tagged code-units value under Utf8. Validate
+    // that the emitted module is well-formed; the executable test
+    // above already pins the memory.copy dispatch for the shared
+    // shape.
+    let mut strings = StringTable::new();
+    let s = strings.intern("s");
+    let ft = FuncType {
+        params: Box::new([(s, ValType::Prim(PrimValType::String))]),
+        result: None,
+        is_async: false,
+    };
+    let bytes = generate_fused_lift_adapter(
+        &ft,
+        &NoTypeRefs,
+        0,
+        1,
+        0,
+        None,
+        1,
+        StringEncoding::Utf8,
+    )
+    .expect("fused utf-8 string adapter generation succeeds");
+
+    let mut validator = Validator::new();
+    validator
+        .validate_all(&bytes)
+        .expect("wasmparser validates the fused utf-8 string adapter");
+}
+
+#[test]
+fn fused_utf16_string_is_deferred_with_todo_marker() {
+    // R4.1 declines utf-16 emission with a MemoryModeNotYetImplemented
+    // that carries a `TODO(M10 R4.N)` marker so operators see which
+    // shape needs the follow-up.
+    let mut strings = StringTable::new();
+    let s = strings.intern("s");
+    let ft = FuncType {
+        params: Box::new([(s, ValType::Prim(PrimValType::String))]),
+        result: None,
+        is_async: false,
+    };
+    let err = generate_fused_lift_adapter(
+        &ft,
+        &NoTypeRefs,
+        0,
+        1,
+        0,
+        None,
+        1,
+        StringEncoding::Utf16,
+    )
+    .expect_err("utf-16 fused emission must defer");
+    match err {
+        GenError::MemoryModeNotYetImplemented { reason } => {
+            assert!(reason.contains("R4.N"), "reason must carry the R4.N marker: {reason}");
+            assert!(reason.contains("utf-16"));
+        }
+        other => panic!("expected MemoryModeNotYetImplemented, got {other:?}"),
+    }
+}
+
+#[test]
+fn fused_list_of_records_is_deferred_with_todo_marker() {
+    let mut strings = StringTable::new();
+    let l = strings.intern("l");
+    let field_labels = intern_labels(&mut strings, &["a"]);
+    let types = vec![
+        DefValType::Record(Box::new([RecordField {
+            name: field_labels[0],
+            ty: ValType::Prim(PrimValType::U32),
+        }])),
+        DefValType::List(Box::new(ValType::Ref(TypeIdx(0)))),
+    ];
+    let ft = FuncType {
+        params: Box::new([(l, ValType::Ref(TypeIdx(1)))]),
+        result: None,
+        is_async: false,
+    };
+    let err = generate_fused_lift_adapter(
+        &ft,
+        &SliceResolver(&types),
+        0,
+        1,
+        0,
+        None,
+        1,
+        StringEncoding::Utf8,
+    )
+    .expect_err("list<record> fused emission must defer");
+    match err {
+        GenError::MemoryModeNotYetImplemented { reason } => {
+            assert!(reason.contains("R4.N"), "reason must carry R4.N marker: {reason}");
+            assert!(reason.contains("list"));
+        }
+        other => panic!("expected MemoryModeNotYetImplemented, got {other:?}"),
+    }
+}
+
+#[test]
+fn fused_same_memory_import_rejected() {
+    let mut strings = StringTable::new();
+    let l = strings.intern("l");
+    let types = vec![DefValType::List(Box::new(ValType::Prim(PrimValType::U8)))];
+    let ft = FuncType {
+        params: Box::new([(l, ValType::Ref(TypeIdx(0)))]),
+        result: None,
+        is_async: false,
+    };
+    let err = generate_fused_lift_adapter(
+        &ft,
+        &SliceResolver(&types),
+        /* src == tgt */ 0,
+        0,
+        0,
+        None,
+        1,
+        StringEncoding::Utf8,
+    )
+    .expect_err("same-memory fused mode must be rejected");
+    assert!(matches!(err, GenError::UnsupportedFeature { .. }));
+}
+
+// alloc used by fused test helper.
+extern crate alloc;
 
 #[test]
 fn lower_tuple_swap_adapter_executes() {

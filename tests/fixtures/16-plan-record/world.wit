@@ -1,0 +1,28 @@
+// 16-plan-record — a fatter plan-friendly record for M10 R3 benching.
+//
+// The R3 landing bench (`adapter_dispatch/aggregate_set_perm`) uses
+// `09-flags-enum :: set-perm(flags)` — a single flat slot. That
+// shape is honest but doesn't give the R3 plan's precomputed leaf
+// sequence any room to earn its keep over the interpreter's
+// recursive `flatten_vt` walker (both are dominated by the
+// wasmtime `engine.call` cost). A five-field all-scalar record
+// gives the plan five leaves to hand over vs the interpreter's
+// per-field type-resolve + label-allocate + intermediate Vec, so
+// any R3 wins over the interpreter walker actually show up.
+//
+// Signature deliberately returns a single scalar so the result
+// stays flat (would otherwise spill and force the generator to
+// decline eligibility — see `record_result_spill_defers_generation`
+// in tests/m10_generated_adapter.rs).
+package local:demo;
+
+world w {
+  record fat {
+    a: u32,
+    b: s32,
+    c: u64,
+    d: s64,
+    e: u32,
+  }
+  export sum-fat: func(r: fat) -> u64;
+}

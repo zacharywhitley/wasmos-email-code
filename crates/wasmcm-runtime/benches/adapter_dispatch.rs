@@ -28,6 +28,23 @@
 //!   the shape. All three rows should read close to the `interpreter`
 //!   baseline; the `r2_wire` / `r3` labels describe the *policy*, not
 //!   the effective path.
+//! - `variant` — `15-plan-variant :: tag-of(variant kind)`. The
+//!   M10 R3.1 landing surface — the plan builder now accepts
+//!   `variant { small(u32), large(s64) }` and dispatches through
+//!   [`plan::PlanOp::Variant`] with per-slot coercion via
+//!   [`wasmcm_canonical::coerce_lift`] / [`::coerce_lower`]. Under
+//!   `r3` the plan short-circuits the adapter frame; under
+//!   `interpreter` the recursive walker runs. Contrast with
+//!   `08-variant-option-result`, whose `variant status { ok,
+//!   error(string) }` case has a string payload that forces the
+//!   plan to refuse the entire shape (interpreter takes over on
+//!   every policy).
+//! - `aggregate-fat` — `16-plan-record :: sum-fat(record)` — a
+//!   five-field all-scalar record on the R3 plan surface. Where
+//!   the two-slot `aggregate` bench barely shows the plan's win,
+//!   this fatter shape gives the precomputed leaf sequence room
+//!   to actually earn its keep against the interpreter's recursive
+//!   `flatten_vt` walker.
 //!
 //! # Regression assertions
 //!
@@ -207,5 +224,85 @@ fn bench_memory_mode(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_scalar, bench_aggregate, bench_memory_mode);
+// -----------------------------------------------------------------------------
+// R3.1 landing bench — variant plan coverage.
+//
+// R3 refused variant/option/result; R3.1 accepts them via
+// `PlanOp::Variant` with per-slot coercion. This bench pins the
+// R3.1 win over the interpreter for the `variant { small(u32),
+// large(s64) }` shape from fixture 15. The mock core func just
+// returns the discriminant.
+// -----------------------------------------------------------------------------
+
+fn bench_variant(c: &mut Criterion) {
+    let mut group = c.benchmark_group("adapter_dispatch/variant_tag_of");
+    let variant_arg = ComponentValue::Variant {
+        case: "large".into(),
+        case_index: 1,
+        payload: Some(alloc::boxed::Box::new(ComponentValue::S64(1_234_567_890))),
+    };
+    for policy in POLICIES.iter().copied() {
+        let variant_arg = variant_arg.clone();
+        group.bench_function(policy.label(), |b| {
+            b.iter_batched_ref(
+                || build("15-plan-variant", policy),
+                |(rt, inst)| {
+                    let _ = inst
+                        .call_export(
+                            rt.engine_mut(),
+                            "tag-of",
+                            std::slice::from_ref(&variant_arg),
+                        )
+                        .expect("tag-of");
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+    group.finish();
+}
+
+// -----------------------------------------------------------------------------
+// Larger-aggregate bench — fat five-field all-scalar record.
+//
+// Five leaves gives the R3 plan's precomputed sequence a fair
+// shot at beating the interpreter's recursive walker; also
+// pins the R3.1 landing footprint on a shape that is fully
+// plan-covered (five scalar fields, no join-of-payloads).
+// -----------------------------------------------------------------------------
+
+fn bench_aggregate_fat(c: &mut Criterion) {
+    let mut group = c.benchmark_group("adapter_dispatch/aggregate_sum_fat");
+    let fat_arg = ComponentValue::Record(alloc::vec![
+        ("a".into(), ComponentValue::U32(1)),
+        ("b".into(), ComponentValue::S32(-2)),
+        ("c".into(), ComponentValue::U64(3_000)),
+        ("d".into(), ComponentValue::S64(-4_000_000)),
+        ("e".into(), ComponentValue::U32(5)),
+    ]);
+    for policy in POLICIES.iter().copied() {
+        let fat_arg = fat_arg.clone();
+        group.bench_function(policy.label(), |b| {
+            b.iter_batched_ref(
+                || build("16-plan-record", policy),
+                |(rt, inst)| {
+                    let _ = inst
+                        .call_export(rt.engine_mut(), "sum-fat", std::slice::from_ref(&fat_arg))
+                        .expect("sum-fat");
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_scalar,
+    bench_aggregate,
+    bench_memory_mode,
+    bench_variant,
+    bench_aggregate_fat,
+);
 criterion_main!(benches);

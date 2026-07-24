@@ -1,0 +1,22 @@
+// 15-plan-variant — plan-friendly variant / option / result shapes.
+//
+// Every case payload is a pure scalar so the M10 R3.1 plan builder
+// (crates/wasmcm-runtime/src/plan.rs, `PlanOp::Variant`) accepts the
+// arm end-to-end. Contrast with 08-variant-option-result, whose
+// `variant status { ok, error(string) }` has a string payload that
+// forces the plan to refuse the whole shape and the interpreter
+// takes over.
+//
+// The three exports isolate each despecialization arm so a bench
+// harness can measure them independently.
+package local:demo;
+
+world w {
+  variant kind {
+    small(u32),
+    large(s64),
+  }
+  export tag-of: func(k: kind) -> u32;
+  export pick-hint: func(hint: option<u32>) -> u32;
+  export flip: func(r: result<u32, s32>) -> s64;
+}
