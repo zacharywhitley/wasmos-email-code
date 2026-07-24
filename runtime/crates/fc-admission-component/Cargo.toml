@@ -20,6 +20,27 @@ crate-type = ["cdylib"]
 # generated bindings stay ABI-compatible with what wasmos hosts today.
 wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 
+# FortuneCookie verify pipeline — pulled in as a path dep even though
+# this crate is excluded from the runtime workspace. fc-verify is
+# clock-agnostic (the caller supplies `now: u64`) and registry-agnostic
+# (Registry is a trait), which is what makes it safe to compile as a
+# wasm guest. The concrete on-disk registry impl in fc-registry uses
+# std::fs; those code paths are unreachable from this guest because we
+# will supply an in-memory registry at runtime — the linker's DCE
+# strips the fs-touching functions from the produced component.
+fc-verify = { path = "../fc-verify" }
+
+# getrandom is pulled in transitively by the crypto backends (p256, p384,
+# rsa via rand_core) that fc-signature uses. Its default build refuses
+# to compile for wasm32-unknown-unknown because there's no OS RNG
+# available in that target. We enable the "custom" feature and register
+# a fail-closed backend in src/lib.rs — verification never actually
+# invokes the RNG (signing does; we don't sign here), so a UNSUPPORTED
+# error from getrandom is unreachable in normal operation. If it ever
+# fires it means someone is trying to sign from an admission
+# controller, which is a bug.
+getrandom = { version = "0.2", features = ["custom"] }
+
 [package.metadata.component]
 package = "fc:admission"
 
