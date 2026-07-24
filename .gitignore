@@ -10,6 +10,12 @@ Cargo.lock.bak
 /tests/corpus/
 /target/corpus/
 
+# Built Component Model artifacts (e.g. wasmcm_tools.component.wasm).
+# Reproducible from source via `just build-tools-component` /
+# `cargo build -p wasmcm-tools-guest --target wasm32-unknown-unknown --release`
+# + `wasm-tools component new`; not committed.
+/dist/
+
 # IDE
 .idea/
 .vscode/

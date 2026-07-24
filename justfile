@@ -183,5 +183,24 @@ fetch-corpus:
         cat "$skipped_list"
     fi
 
+# Build the wasmcm-tools guest component (portable replacement for
+# per-platform `wasmcm inspect --wit --format=json` / `wit-to-json`).
+# Produces dist/wasmcm_tools.component.wasm; deterministic across
+# clean rebuilds.
+build-tools-component:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v wasm-tools >/dev/null 2>&1; then
+        echo "error: wasm-tools not on PATH. See docs/toolchain.md." >&2
+        exit 1
+    fi
+    cargo build -p wasmcm-tools-guest --target wasm32-unknown-unknown --release
+    mkdir -p dist
+    wasm-tools component new \
+        target/wasm32-unknown-unknown/release/wasmcm_tools_guest.wasm \
+        -o dist/wasmcm_tools.component.wasm
+    echo "built: dist/wasmcm_tools.component.wasm"
+    shasum -a 256 dist/wasmcm_tools.component.wasm
+
 # End-to-end quality gate.
 ci: fmt-check check lint test
