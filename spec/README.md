@@ -21,7 +21,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0010 | [Runtime Capability Broker](./FC-0010-runtime-capability-broker.md)                  | Draft   |
 | FC-0011 | [Standard Capability Vocabulary](./FC-0011-standard-capability-vocabulary.md)        | Draft   |
 | FC-0012 | [Reference Runtime](./FC-0012-reference-runtime.md) — reflection + audit CLI — v0.2  | Reference |
-| FC-0013 | [Revocation Transport](./FC-0013-revocation-transport.md)                            | Draft   |
+| FC-0013 | [Revocation Semantics](./FC-0013-revocation-transport.md) — v0.2                     | Draft   |
 | FC-0014 | [WIT → Canonical CBOR Mapping](./FC-0014-wit-to-canonical-cbor-mapping.md)            | Reference |
 | FC-0015 | [Broker Registry](./FC-0015-broker-registry.md)                                      | Pending |
 | FC-0016 | [Broker Registry Reflection](./FC-0016-broker-registry-reflection.md)                | Pending |
@@ -32,6 +32,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0021 | [Principal Scheme Registry](./FC-0021-principal-scheme-registry.md) — v0.5           | Pending |
 | FC-0022 | [PKCS#11 Signer and Verifier](./FC-0022-pkcs11-trust-anchors-and-chain-of-trust.md) — v0.5 | Reference |
 | FC-0023 | [Conformance Suite](./FC-0023-conformance-suite.md) — v0.1                           | Pending |
+| FC-0024 | [Revocation Transport and Cache](./FC-0024-revocation-transport-and-cache.md) — v0.1  | Reference |
 
 ## Statuses
 
