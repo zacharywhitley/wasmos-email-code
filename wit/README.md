@@ -47,6 +47,12 @@ materialise output into them.
   (list-grants / grants-for-interface / require). Populated by an
   admission decision; opaque provenance keeps the interface
   admission-system-agnostic.
+- `host:artifact-fetch@0.1.0` — content-addressed byte fetch
+  (`fetch(digest) -> result<bytes, error>`). Used by admission
+  controllers and verify pipelines that receive a digest by name
+  and need the actual bytes. Host verifies hash before returning;
+  digest-scheme-agnostic (blake3 / sha256 / other, host's
+  responsibility to recognise).
 - `host:control-plane@0.1.0` — actor lifecycle exports
   (init / handle / shutdown + optional inspect).
 - `compose:dynlink@0.1.0` — WASM-side composition primitives.
