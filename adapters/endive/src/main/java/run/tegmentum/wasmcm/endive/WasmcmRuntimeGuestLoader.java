@@ -144,6 +144,18 @@ public final class WasmcmRuntimeGuestLoader {
      * a callback fires we surface a clean diagnostic instead of NPEing.
      */
     private final ExportFunction wasmcmDispatchHostFunc;
+    /**
+     * Per-instance JSON introspection export ({@code wasmcm_instance_introspect}).
+     * May legally be {@code null} on older guest blobs — {@link
+     * #instanceIntrospect(long)} surfaces a clean diagnostic when the
+     * caller asks for a shape the blob has not published yet.
+     */
+    private final ExportFunction wasmcmInstanceIntrospect;
+    /**
+     * Per-instance world-satisfaction check ({@code wasmcm_instance_verify_world}).
+     * Same optional-on-older-blobs contract as {@link #wasmcmInstanceIntrospect}.
+     */
+    private final ExportFunction wasmcmInstanceVerifyWorld;
 
     /**
      * Wall 3: host-callback dispatcher table keyed by the same opaque
@@ -221,6 +233,25 @@ public final class WasmcmRuntimeGuestLoader {
             dispatch = null;
         }
         this.wasmcmDispatchHostFunc = dispatch;
+        // Optional per-instance introspection exports — blobs built
+        // before Task 27's `bindgen 2.x` follow-on lacked them; look up
+        // defensively so an older blob still boots and the caller sees
+        // a clean UnsupportedOperationException only if they actually
+        // reach for one of these.
+        ExportFunction introspect;
+        try {
+            introspect = guest.exports().function("wasmcm_instance_introspect");
+        } catch (RuntimeException ignore) {
+            introspect = null;
+        }
+        this.wasmcmInstanceIntrospect = introspect;
+        ExportFunction verify;
+        try {
+            verify = guest.exports().function("wasmcm_instance_verify_world");
+        } catch (RuntimeException ignore) {
+            verify = null;
+        }
+        this.wasmcmInstanceVerifyWorld = verify;
     }
 
     // ---------------------------------------------------------------------
@@ -428,6 +459,132 @@ public final class WasmcmRuntimeGuestLoader {
             }
         } finally {
             free(namePtr, nameBytes.length);
+        }
+    }
+
+    /**
+     * Drive {@code wasmcm_instance_introspect} on a live instance and
+     * return the rendered JSON manifest string.
+     *
+     * <p>The guest owns the JSON emission (via
+     * {@code wasmcm_tools_core::component_json::emit_json}) so the
+     * output is byte-identical to what {@code wasmcm inspect --wit
+     * --format=json} produces natively — see the parity assertion in
+     * {@code wasmcm-tools-guest}'s test suite.</p>
+     *
+     * <p>Wire discipline: two calls into the guest. The first passes
+     * {@code (0, 0)} to learn the required buffer size; the second
+     * hands the guest a scratch buffer sized to that count and reads
+     * back the UTF-8 bytes.</p>
+     *
+     * @throws IllegalStateException if {@code instanceHandle} is
+     *     stale (guest returns {@code 0}) or the guest blob predates
+     *     the introspection export.
+     */
+    public String instanceIntrospect(long instanceHandle) {
+        if (wasmcmInstanceIntrospect == null) {
+            throw new IllegalStateException(
+                    "wasmcm_instance_introspect: guest blob does not export this symbol "
+                            + "(pre-`bindgen 2.x` follow-on build) — rebuild wasmcm-runtime-guest "
+                            + "from wasm-cm main");
+        }
+        // Size query: (out_ptr=0, out_cap=0) -> u32 needed.
+        long[] sizeCall = wasmcmInstanceIntrospect.apply(instanceHandle, 0L, 0L);
+        int needed = (int) (sizeCall[0] & 0xFFFFFFFFL);
+        if (needed == 0) {
+            throw new IllegalStateException(
+                    "wasmcm_instance_introspect: unknown instance handle " + instanceHandle);
+        }
+        int bufPtr = alloc(needed, 1);
+        try {
+            long[] r = wasmcmInstanceIntrospect.apply(
+                    instanceHandle, (long) bufPtr, (long) needed);
+            int written = (int) (r[0] & 0xFFFFFFFFL);
+            if (written == 0 || written > needed) {
+                throw new IllegalStateException(
+                        "wasmcm_instance_introspect: second call returned unexpected byte count "
+                                + written + " (needed=" + needed + ")");
+            }
+            byte[] bytes = memory.readBytes(bufPtr, written);
+            return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+        } finally {
+            free(bufPtr, needed);
+        }
+    }
+
+    /**
+     * Drive {@code wasmcm_instance_verify_world} against a live instance
+     * and a self-contained WIT-source string. Returns {@code null} on
+     * a successful match; on mismatch, returns the diagnostic message
+     * the guest wrote into the standard {@code out_err_ptr} slot.
+     *
+     * <p>The guest routes the check through
+     * {@code wasmcm_tools_core::validate_against::compare_world} — the
+     * same subtype walker {@code wasmcm validate --against} uses
+     * natively. Extras on the component side (imports/exports the WIT
+     * did not declare) are tolerated; the WIT is treated as a
+     * requirement floor, not a specification ceiling.</p>
+     *
+     * <p>WIT-source contract mirrors {@link #introspectAndVerify(java.nio.file.Path, String)}:
+     * self-contained text only. {@code use ns:pkg/…} clauses across
+     * packages will not resolve on the {@code push_str} path — the
+     * guest export has no {@code deps/} tree.</p>
+     *
+     * @return {@code null} on match; the guest-side diagnostic string
+     *     on mismatch.
+     * @throws IllegalStateException if the instance handle is stale,
+     *     the expected WIT is unparseable / has no unique world, or
+     *     the guest blob predates the export.
+     */
+    public String instanceVerifyWorld(long instanceHandle, String expectedWit) {
+        if (wasmcmInstanceVerifyWorld == null) {
+            throw new IllegalStateException(
+                    "wasmcm_instance_verify_world: guest blob does not export this symbol "
+                            + "(pre-`bindgen 2.x` follow-on build) — rebuild wasmcm-runtime-guest "
+                            + "from wasm-cm main");
+        }
+        byte[] wit = expectedWit.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int witPtr = wit.length == 0 ? 0 : alloc(wit.length, 1);
+        try {
+            if (wit.length > 0) {
+                memory.write(witPtr, wit);
+            }
+            int errPtr = alloc(16, 4);
+            try {
+                zero(errPtr, 16);
+                long[] r = wasmcmInstanceVerifyWorld.apply(
+                        instanceHandle, (long) witPtr, (long) wit.length, (long) errPtr);
+                int rc = (int) (r[0] & 0xFFFFFFFFL);
+                if (rc == HOST_OK) {
+                    return null;
+                }
+                // Read the diagnostic the guest wrote to the err slot,
+                // matching `checkGuestErr` but returning the message
+                // rather than throwing — mismatches are the primary
+                // successful outcome of this export.
+                int tag = memory.readInt(errPtr);
+                int payloadLen = memory.readInt(errPtr + 4);
+                int payloadPtr = memory.readInt(errPtr + 8);
+                String msg = "";
+                if (payloadLen > 0 && payloadPtr != 0) {
+                    byte[] mb = memory.readBytes(payloadPtr, payloadLen);
+                    msg = new String(mb, java.nio.charset.StandardCharsets.UTF_8);
+                }
+                if (tag == HOST_ERR_INVALID_HANDLE) {
+                    throw new IllegalStateException(
+                            "wasmcm_instance_verify_world: "
+                                    + (msg.isEmpty() ? "invalid instance handle" : msg));
+                }
+                return msg.isEmpty()
+                        ? "wasmcm_instance_verify_world: mismatch (tag=" + tag + ")"
+                        : msg;
+            } finally {
+                free(errPtr, 16);
+            }
+        } finally {
+            if (witPtr != 0) {
+                free(witPtr, wit.length);
+            }
         }
     }
 

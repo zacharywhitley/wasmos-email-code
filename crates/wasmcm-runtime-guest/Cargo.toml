@@ -18,6 +18,16 @@ wasmcm-parser    = { workspace = true }
 wasmcm-validator = { workspace = true }
 wasmcm-runtime   = { workspace = true }
 wasmcm-resources = { workspace = true }
+# Per-instance introspection exports (`wasmcm_instance_introspect` /
+# `wasmcm_instance_verify_world`) delegate their bodies to
+# `wasmcm-tools-core` so the guest, the native CLI, and the sibling
+# `wasmcm-tools-guest` component all render byte-identical output
+# from a single walker.
+wasmcm-tools-core = { workspace = true }
+# `wasmcm_instance_verify_world` parses the caller's expected WIT
+# text via `Resolve::push_str` before handing the resulting
+# `(&Resolve, WorldId)` pair to `tools_core::validate_against::compare_world`.
+wit-parser = "0.254"
 
 # The workspace-level lints deny `unsafe_code`. This crate exists to
 # translate C ABI extern imports into HostEngine calls and to publish

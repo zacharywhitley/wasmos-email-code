@@ -79,9 +79,12 @@ pub struct RuntimeState {
     /// Parsed components. Slot `0` is reserved sentinel — real
     /// [`ComponentHandle`]s always point at slot >= 1.
     pub components: Vec<Option<Arc<Component>>>,
-    /// Instantiated runtime instances. Same reserved-slot-0 rule as
-    /// [`Self::components`].
-    pub instances: Vec<Option<RuntimeInstance>>,
+    /// Instantiated runtime instances, each paired with the parsed
+    /// [`Component`] they were produced from so per-instance
+    /// introspection exports (see [`crate::exports::wasmcm_instance_introspect`])
+    /// can walk the component's WIT surface without a second parse.
+    /// Same reserved-slot-0 rule as [`Self::components`].
+    pub instances: Vec<Option<(Arc<Component>, RuntimeInstance)>>,
     /// Host-supplied import providers (Wall 1 of the full-sandwich
     /// walls). Slot `0` is the reserved "null provider" sentinel so
     /// [`HostProviderHandle`]s always compare positive on success.
@@ -122,10 +125,18 @@ impl RuntimeState {
         ComponentHandle(idx as u32)
     }
 
-    /// Register an instantiated runtime instance.
-    pub fn register_instance(&mut self, instance: RuntimeInstance) -> InstanceHandleGuest {
+    /// Register an instantiated runtime instance alongside the
+    /// [`Component`] it was produced from. Keeping the [`Arc`] here
+    /// lets per-instance introspection exports walk the WIT surface
+    /// without shelling back through [`Self::components`] on a stale
+    /// handle after eviction.
+    pub fn register_instance(
+        &mut self,
+        component: Arc<Component>,
+        instance: RuntimeInstance,
+    ) -> InstanceHandleGuest {
         let idx = self.instances.len();
-        self.instances.push(Some(instance));
+        self.instances.push(Some((component, instance)));
         #[allow(clippy::cast_possible_truncation)]
         InstanceHandleGuest(idx as u32)
     }
@@ -135,9 +146,22 @@ impl RuntimeState {
         self.components.get(h.0 as usize).and_then(Option::as_ref)
     }
 
+    /// Look up the [`Component`] a registered instance was produced
+    /// from. Returns `None` for a stale or null handle.
+    #[must_use]
+    pub fn instance_component(&self, h: InstanceHandleGuest) -> Option<&Arc<Component>> {
+        self.instances
+            .get(h.0 as usize)
+            .and_then(Option::as_ref)
+            .map(|(c, _)| c)
+    }
+
     /// Look up a registered runtime instance by handle.
     pub fn instance_mut(&mut self, h: InstanceHandleGuest) -> Option<&mut RuntimeInstance> {
-        self.instances.get_mut(h.0 as usize).and_then(Option::as_mut)
+        self.instances
+            .get_mut(h.0 as usize)
+            .and_then(Option::as_mut)
+            .map(|(_, inst)| inst)
     }
 }
 
