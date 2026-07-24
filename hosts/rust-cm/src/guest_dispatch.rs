@@ -52,25 +52,36 @@
 //! Frame size = last-value-offset rounded up to frame alignment
 //! (= max value alignment; 1 if empty).
 //!
-//! # Cross-instance blocker
+//! # Shared-Store status
 //!
-//! `wasmtime::Instance`, `Func`, `Memory`, `Table`, `Global` are
-//! **Store-bound**: passing a handle from one `Store<T>` to another
-//! panics. Our current `CoreInstance` design owns its own
-//! `Store<()>` per instance (matching wasi-io's pattern), so calling
-//! `instantiate(module, imports)` where an import references a
-//! resource owned by a DIFFERENT `CoreInstance` is not possible.
+//! DONE. `CoreInstance` now holds `Arc<Mutex<Store<()>>>` (see
+//! `resources.rs`); memory/table/global bindings compose across
+//! instances by inheriting the Store from the first imported
+//! resource's owner. `instantiate` walks imports, resolves them
+//! to wasmtime::Extern via that shared Store, and rejects
+//! multi-Store composition with a clear Unlinkable error.
 //!
-//! Resolution: refactor `CoreInstance` to hold an `Rc<RefCell<Store<()>>>`
-//! so multiple instances can share one store. The dispatcher's store
-//! becomes shared with the target instance at `instantiate` time
-//! when function bindings are present, and imported memory/table/
-//! global bindings similarly force store-sharing with their source.
+//! # Function-binding wiring: still deferred
 //!
-//! That refactor touches every wasmtime call-site (~15 methods) and
-//! is deferred to a follow-up iteration. This iteration ships the
-//! resource + frame-layout helpers so the WIT-level composition
-//! step works and the outstanding gap is well-specified.
+//! Wasmtime callbacks registered via `Linker::func_new` (or
+//! `Func::new`) must be `Send + Sync + 'static`. A callback that
+//! implements the dispatcher-frame v1 protocol needs to:
+//!   - Capture a `SharedStore` (Arc<Mutex<Store<()>>>) — OK, Send.
+//!   - Capture the callback-id and FuncType — OK, Send.
+//!   - Call `wasmcm_alloc`/`wasmcm_dispatch`/`wasmcm_free` on the
+//!     dispatcher's instance, which requires re-entering the same
+//!     Store the callback is executing inside → potential re-entrant
+//!     lock on the Mutex.
+//!
+//! The re-entrant lock is the wall. Options for the follow-up:
+//!   (a) Restructure to hold `Store<()>` inline on CoreEngineHostView
+//!       (accept single-Store-per-view constraint).
+//!   (b) Use `wasmtime::Store::data_mut` for shared context instead
+//!       of Arc<Mutex<>> for the Store itself.
+//!   (c) Async wasmtime + `Func::new_async` — callbacks can await
+//!       lock acquisition without deadlocking.
+//!
+//! Non-function bindings work end-to-end today.
 
 use crate::bindings::wasmcm::host::core_engine as ce;
 

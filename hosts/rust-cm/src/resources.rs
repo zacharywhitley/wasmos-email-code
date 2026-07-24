@@ -1,46 +1,60 @@
 //! Resource wrapper structs held in the caller's `ResourceTable`.
 //!
-//! Each `CoreInstance` owns its own `wasmtime::Store<()>` so instance-
-//! bound handles (Func/Memory/Table/Global) can reach their store via
-//! a two-step lookup: get the ref resource → get its parent
-//! CoreInstance → use that Store. Nesting Stores is a supported
-//! wasmtime pattern (wasi-io uses the same principle).
+//! Shared-Store model: all `CoreInstance`s that need to import from
+//! each other must live in the same `wasmtime::Store<()>`. Because
+//! wasmtime `Instance`/`Func`/`Memory`/`Table`/`Global` handles are
+//! Store-bound and panic across stores, we hold the Store behind an
+//! `Arc<Mutex<>>` that instances clone from each other at
+//! instantiate-time. Fresh instances (no imports) get a fresh Store;
+//! instances with imports inherit the Store from their imports' owner.
 //!
-//! Note: cross-instance imports (an Instance import wired to a
-//! Memory/Table/Global/Func from a DIFFERENT CoreInstance) are not
-//! supported by this owned-Store design because wasmtime handles
-//! panic across stores. See `guest_dispatch.rs` for the shared-Store
-//! refactor that would unlock them.
+//! Instance-bound ref types (FunctionRef, MemoryRef, TableRef,
+//! GlobalRef) also carry their Store clone directly — cheaper than a
+//! two-step lookup through their parent CoreInstance, and safe
+//! because they're logically owned by that instance's Store.
 
+use std::sync::{Arc, Mutex};
 use wasmtime::component::Resource;
 
 pub use crate::guest_dispatch::GuestDispatch;
+
+/// A shared `Store<()>` — instances that need to interoperate hold
+/// the same Arc.
+pub type SharedStore = Arc<Mutex<wasmtime::Store<()>>>;
+
+pub fn new_shared_store(engine: &wasmtime::Engine) -> SharedStore {
+    Arc::new(Mutex::new(wasmtime::Store::new(engine, ())))
+}
 
 pub struct Module {
     pub inner: wasmtime::Module,
 }
 
 pub struct CoreInstance {
-    pub store: wasmtime::Store<()>,
+    pub store: SharedStore,
     pub inner: wasmtime::Instance,
 }
 
 pub struct FunctionRef {
     pub instance_id: Resource<CoreInstance>,
+    pub store: SharedStore,
     pub func: wasmtime::Func,
 }
 
 pub struct MemoryRef {
     pub instance_id: Resource<CoreInstance>,
+    pub store: SharedStore,
     pub memory: wasmtime::Memory,
 }
 
 pub struct TableRef {
     pub instance_id: Resource<CoreInstance>,
+    pub store: SharedStore,
     pub table: wasmtime::Table,
 }
 
 pub struct GlobalRef {
     pub instance_id: Resource<CoreInstance>,
+    pub store: SharedStore,
     pub global: wasmtime::Global,
 }

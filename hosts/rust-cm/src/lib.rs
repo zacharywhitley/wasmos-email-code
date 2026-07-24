@@ -7,27 +7,20 @@
 //! Pattern: WasiView-style projection. The caller's store-state type
 //! implements `CoreEngineView` (yielding `&wasmtime::Engine` and
 //! `&mut ResourceTable`); the bindgen macro projects into a
-//! `CoreEngineHostView<'a>` that holds only those two fields. Each
-//! resource wrapper (Module, CoreInstance, FunctionRef, ...) owns its
-//! own wasmtime state, including a per-instance `Store<()>` — nested
-//! Stores are a supported wasmtime pattern; instance-bound handles
-//! reach their store via a two-step lookup.
+//! `CoreEngineHostView<'a>` that holds only those two fields.
 //!
-//! Note on Resource typing: bindgen generates marker types
-//! (`ce::Module`, `ce::Instance`, ...) for the WIT resources; the
-//! `with:` mapping to caller-owned types is rejected by bindgen
-//! ("interface not referenced in target world") for this WIT shape.
-//! Instead we push our own wrapper types into the ResourceTable and
-//! cast at the `Resource<>` boundary via `.rep()` + `Resource::new_own`.
-//! The rep u32 IS the ResourceTable key; the type parameter is a
-//! compile-time convenience. `xrep()` helpers below make the casts
-//! explicit and localized.
+//! Shared-Store model: CoreInstance holds `Arc<Mutex<Store<()>>>`.
+//! Fresh instances (no imports) get a fresh Store. Instances with
+//! non-function imports (memory/table/global) inherit their Store
+//! from the imported resource's owner — required because wasmtime
+//! handles panic across stores. See `resources.rs` and
+//! `guest_dispatch.rs`.
 //!
-//! Contrast with the sibling crate `wasmcm-host-rust` (`../rust/`):
-//! that crate installs raw `env.host_*` core-Wasm imports on a
-//! `wasmtime::Linker` for callers that instantiate
-//! `wasmcm-runtime-guest.wasm` directly. This crate operates one
-//! level up — component-model bindings against the same semantic ABI.
+//! Function bindings (`extern-binding::function(func-binding)`) are
+//! still deferred: wiring a callback that speaks the dispatcher-
+//! frame v1 protocol needs a Send + 'static closure that holds a
+//! reference to the dispatcher's Store — wasmtime callback lifetime
+//! requirements make this a separate iteration.
 
 use wasmtime::component::{Linker, Resource, ResourceTable};
 use wasmtime::{AsContextMut, Val};
@@ -43,7 +36,10 @@ pub mod bindings {
 }
 
 use bindings::wasmcm::host::core_engine as ce;
-use resources::{CoreInstance, FunctionRef, GlobalRef, GuestDispatch, MemoryRef, Module, TableRef};
+use resources::{
+    new_shared_store, CoreInstance, FunctionRef, GlobalRef, GuestDispatch, MemoryRef, Module,
+    SharedStore, TableRef,
+};
 
 /// State a caller's store-data type must expose to satisfy the host
 /// trait bounds. Modeled after `wasmtime_wasi::WasiView`.
@@ -52,26 +48,16 @@ pub trait CoreEngineView: Send {
     fn table(&mut self) -> &mut ResourceTable;
 }
 
-/// Install `wasmcm:host/core-engine` into a `wasmtime::component::Linker`.
-///
-/// # Errors
-///
-/// Returns the wasmtime error if the bindgen-generated `add_to_linker`
-/// call fails (e.g. a name collides with something already registered).
 pub fn add_to_linker<T: CoreEngineView + 'static>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
     ce::add_to_linker::<T, CoreEngineHost>(linker, |state| {
-        // Engine is a cheap Arc clone; done before the mutable borrow
-        // of table so the two borrows don't overlap.
         let engine = state.engine().clone();
         let table = state.table();
         CoreEngineHostView { engine, table }
     })
 }
 
-/// Backward-compatible alias.
 pub use add_to_linker as install_in_linker;
 
-/// Backward-compatible trait for callers that used the older name.
 pub trait CoreEngineStoreState: CoreEngineView {
     fn resource_table(&mut self) -> &mut ResourceTable;
 }
@@ -82,16 +68,12 @@ impl<T: CoreEngineView> CoreEngineStoreState for T {
     }
 }
 
-/// Marker for the `HasData` projection.
 pub struct CoreEngineHost;
 
 impl wasmtime::component::HasData for CoreEngineHost {
     type Data<'a> = CoreEngineHostView<'a>;
 }
 
-/// The projected view the bindgen-generated trait methods run against.
-/// Holds only the two things every op needs: the engine (for compiling
-/// modules) and the resource table (for looking up state).
 pub struct CoreEngineHostView<'a> {
     pub engine: wasmtime::Engine,
     pub table: &'a mut ResourceTable,
@@ -99,11 +81,6 @@ pub struct CoreEngineHostView<'a> {
 
 // ---------------------------------------------------------------------------
 // Resource<T> rep casts.
-//
-// Bindgen-generated marker types (ce::Module, ce::Instance, ...) are
-// what appear in trait signatures. Our wrapper types (Module, CoreInstance,
-// ...) are what's stored in the ResourceTable. Both share the same u32
-// rep. These helpers make the casts explicit.
 // ---------------------------------------------------------------------------
 
 fn to_wrapper<From, To>(r: &Resource<From>) -> Resource<To> {
@@ -136,6 +113,10 @@ fn trap_err(e: impl std::fmt::Display) -> ce::Error {
 
 fn handle_err(_e: impl std::fmt::Display) -> ce::Error {
     ce::Error::InvalidHandle
+}
+
+fn unlinkable_err(msg: String) -> ce::Error {
+    ce::Error::Unlinkable(msg)
 }
 
 // ---------------------------------------------------------------------------
@@ -315,37 +296,48 @@ impl ce::Host for CoreEngineHostView<'_> {
         m: Resource<ce::Module>,
         imports: Vec<ce::ExternImport>,
     ) -> Result<Resource<ce::Instance>, ce::Error> {
-        if !imports.is_empty() {
-            // Cross-instance imports require refactoring CoreInstance to
-            // share Store<()> across instances via Rc<RefCell<>>.
-            // wasmtime Instance/Func/Memory/Table/Global handles are
-            // Store-bound; passing them across stores panics. Our current
-            // owned-Store-per-CoreInstance design (matching wasi-io's
-            // pattern) cannot accept function/memory/table/global
-            // bindings from a different CoreInstance. See
-            // `guest_dispatch.rs` for the required refactor.
-            //
-            // The guest-dispatch RESOURCE constructor and dispatcher-
-            // frame layout helpers ARE real (see HostGuestDispatch below
-            // and guest_dispatch::frame_layout / frame_offsets). Wiring
-            // them into instantiate is the follow-up.
-            return Err(ce::Error::UnsupportedFeature(
-                "instantiate with non-empty imports requires shared-Store \
-                 refactor of CoreInstance — see hosts/rust-cm/src/guest_dispatch.rs \
-                 for the pattern. GuestDispatch resource + frame-layout \
-                 helpers land in this iteration; the shared-Store refactor \
-                 is next."
-                    .into(),
-            ));
-        }
         let key = to_wrapper::<ce::Module, Module>(&m);
         let inner_mod = self.table.get(&key).map_err(handle_err)?.inner.clone();
-        let mut store = wasmtime::Store::new(&self.engine, ());
-        let inner =
-            wasmtime::Instance::new(&mut store, &inner_mod, &[]).map_err(uninstantiable_err)?;
+
+        // Function bindings need the dispatcher-frame v1 protocol. That
+        // requires wiring a Send + 'static wasmtime callback that holds
+        // the dispatcher Store — deferred until the callback closure
+        // shape is worked out (wasmtime's Linker::func_new closures must
+        // be Send + Sync + 'static, but our SharedStore is Arc<Mutex<>>
+        // which is Send but requires per-callback lock management).
+        for imp in &imports {
+            if let ce::ExternBinding::Function(_) = &imp.binding {
+                return Err(ce::Error::UnsupportedFeature(
+                    "function-binding imports need dispatcher-frame v1 wiring — \
+                     deferred to a follow-up. memory/table/global bindings work today."
+                        .into(),
+                ));
+            }
+        }
+
+        // Pick the shared Store. If ANY import references a resource in
+        // an existing Store, we MUST use that Store — wasmtime handles
+        // panic across stores. If all imports agree on one Store, use it.
+        // If imports disagree, error (can't merge stores).
+        let shared_store = self.determine_import_store(&imports)?;
+        let shared_store = shared_store.unwrap_or_else(|| new_shared_store(&self.engine));
+
+        // Look up the imported wasmtime handles once so we don't hold
+        // ResourceTable borrows during instantiate.
+        let import_externs = self.resolve_import_externs(&inner_mod, &imports, &shared_store)?;
+
+        let instance = {
+            let mut store_guard = shared_store.lock().map_err(io_err)?;
+            wasmtime::Instance::new(&mut *store_guard, &inner_mod, &import_externs)
+                .map_err(uninstantiable_err)?
+        };
+
         let handle = self
             .table
-            .push(CoreInstance { store, inner })
+            .push(CoreInstance {
+                store: shared_store,
+                inner: instance,
+            })
             .map_err(io_err)?;
         Ok(to_wrapper::<CoreInstance, ce::Instance>(&handle))
     }
@@ -357,14 +349,24 @@ impl ce::Host for CoreEngineHostView<'_> {
     ) -> Result<Option<Resource<ce::Function>>, ce::Error> {
         let instance_rep = i.rep();
         let key = to_wrapper::<ce::Instance, CoreInstance>(&i);
-        let ci = self.table.get_mut(&key).map_err(handle_err)?;
-        let Some(func) = ci.inner.get_func(&mut ci.store, &name) else {
+        let ci = self.table.get(&key).map_err(handle_err)?;
+        let store = ci.store.clone();
+        let inner = ci.inner;
+        let func_opt = {
+            let mut s = store.lock().map_err(io_err)?;
+            inner.get_func(&mut *s, &name)
+        };
+        let Some(func) = func_opt else {
             return Ok(None);
         };
         let instance_id = from_wrapper::<(), CoreInstance>(instance_rep);
         let handle = self
             .table
-            .push(FunctionRef { instance_id, func })
+            .push(FunctionRef {
+                instance_id,
+                store,
+                func,
+            })
             .map_err(io_err)?;
         Ok(Some(to_wrapper::<FunctionRef, ce::Function>(&handle)))
     }
@@ -376,8 +378,14 @@ impl ce::Host for CoreEngineHostView<'_> {
     ) -> Result<Option<Resource<ce::Memory>>, ce::Error> {
         let instance_rep = i.rep();
         let key = to_wrapper::<ce::Instance, CoreInstance>(&i);
-        let ci = self.table.get_mut(&key).map_err(handle_err)?;
-        let Some(memory) = ci.inner.get_memory(&mut ci.store, &name) else {
+        let ci = self.table.get(&key).map_err(handle_err)?;
+        let store = ci.store.clone();
+        let inner = ci.inner;
+        let mem_opt = {
+            let mut s = store.lock().map_err(io_err)?;
+            inner.get_memory(&mut *s, &name)
+        };
+        let Some(memory) = mem_opt else {
             return Ok(None);
         };
         let instance_id = from_wrapper::<(), CoreInstance>(instance_rep);
@@ -385,6 +393,7 @@ impl ce::Host for CoreEngineHostView<'_> {
             .table
             .push(MemoryRef {
                 instance_id,
+                store,
                 memory,
             })
             .map_err(io_err)?;
@@ -398,14 +407,24 @@ impl ce::Host for CoreEngineHostView<'_> {
     ) -> Result<Option<Resource<ce::Table>>, ce::Error> {
         let instance_rep = i.rep();
         let key = to_wrapper::<ce::Instance, CoreInstance>(&i);
-        let ci = self.table.get_mut(&key).map_err(handle_err)?;
-        let Some(table) = ci.inner.get_table(&mut ci.store, &name) else {
+        let ci = self.table.get(&key).map_err(handle_err)?;
+        let store = ci.store.clone();
+        let inner = ci.inner;
+        let tbl_opt = {
+            let mut s = store.lock().map_err(io_err)?;
+            inner.get_table(&mut *s, &name)
+        };
+        let Some(table) = tbl_opt else {
             return Ok(None);
         };
         let instance_id = from_wrapper::<(), CoreInstance>(instance_rep);
         let handle = self
             .table
-            .push(TableRef { instance_id, table })
+            .push(TableRef {
+                instance_id,
+                store,
+                table,
+            })
             .map_err(io_err)?;
         Ok(Some(to_wrapper::<TableRef, ce::Table>(&handle)))
     }
@@ -417,8 +436,14 @@ impl ce::Host for CoreEngineHostView<'_> {
     ) -> Result<Option<Resource<ce::Global>>, ce::Error> {
         let instance_rep = i.rep();
         let key = to_wrapper::<ce::Instance, CoreInstance>(&i);
-        let ci = self.table.get_mut(&key).map_err(handle_err)?;
-        let Some(global) = ci.inner.get_global(&mut ci.store, &name) else {
+        let ci = self.table.get(&key).map_err(handle_err)?;
+        let store = ci.store.clone();
+        let inner = ci.inner;
+        let glob_opt = {
+            let mut s = store.lock().map_err(io_err)?;
+            inner.get_global(&mut *s, &name)
+        };
+        let Some(global) = glob_opt else {
             return Ok(None);
         };
         let instance_id = from_wrapper::<(), CoreInstance>(instance_rep);
@@ -426,6 +451,7 @@ impl ce::Host for CoreEngineHostView<'_> {
             .table
             .push(GlobalRef {
                 instance_id,
+                store,
                 global,
             })
             .map_err(io_err)?;
@@ -441,13 +467,10 @@ impl ce::Host for CoreEngineHostView<'_> {
         let Ok(fr) = self.table.get(&key) else {
             return empty;
         };
-        let instance_rep = fr.instance_id.rep();
+        let store = fr.store.clone();
         let func = fr.func;
-        let ci_key = from_wrapper::<(), CoreInstance>(instance_rep);
-        let Ok(ci) = self.table.get(&ci_key) else {
-            return empty;
-        };
-        let ty = func.ty(&ci.store);
+        let Ok(s) = store.lock() else { return empty };
+        let ty = func.ty(&*s);
         let params: Vec<ce::CoreValType> = ty.params().filter_map(|t| val_type_to_core(&t)).collect();
         let results: Vec<ce::CoreValType> = ty.results().filter_map(|t| val_type_to_core(&t)).collect();
         ce::FuncType { params, results }
@@ -460,18 +483,17 @@ impl ce::Host for CoreEngineHostView<'_> {
     ) -> Result<Vec<ce::CoreValue>, ce::Error> {
         let key = to_wrapper::<ce::Function, FunctionRef>(&f);
         let fr = self.table.get(&key).map_err(handle_err)?;
-        let instance_rep = fr.instance_id.rep();
+        let store = fr.store.clone();
         let func = fr.func;
-        let ci_key = from_wrapper::<(), CoreInstance>(instance_rep);
-        let ci = self.table.get_mut(&ci_key).map_err(handle_err)?;
-        let ty = func.ty(&ci.store);
+        let mut s = store.lock().map_err(io_err)?;
+        let ty = func.ty(&*s);
         let n_results = ty.results().len();
         let mut wasm_args: Vec<Val> = Vec::with_capacity(args.len());
         for a in args {
             wasm_args.push(value_to_val(a)?);
         }
         let mut wasm_results: Vec<Val> = vec![Val::I32(0); n_results];
-        func.call(ci.store.as_context_mut(), &wasm_args, &mut wasm_results)
+        func.call(s.as_context_mut(), &wasm_args, &mut wasm_results)
             .map_err(trap_err)?;
         wasm_results.iter().map(val_to_value).collect()
     }
@@ -487,13 +509,10 @@ impl ce::Host for CoreEngineHostView<'_> {
         let Ok(mr) = self.table.get(&key) else {
             return default;
         };
-        let instance_rep = mr.instance_id.rep();
+        let store = mr.store.clone();
         let memory = mr.memory;
-        let ci_key = from_wrapper::<(), CoreInstance>(instance_rep);
-        let Ok(ci) = self.table.get(&ci_key) else {
-            return default;
-        };
-        let ty = memory.ty(&ci.store);
+        let Ok(s) = store.lock() else { return default };
+        let ty = memory.ty(&*s);
         ce::MemoryType {
             min_pages: ty.minimum(),
             max_pages: ty.maximum(),
@@ -507,13 +526,10 @@ impl ce::Host for CoreEngineHostView<'_> {
         let Ok(mr) = self.table.get(&key) else {
             return 0;
         };
-        let instance_rep = mr.instance_id.rep();
+        let store = mr.store.clone();
         let memory = mr.memory;
-        let ci_key = from_wrapper::<(), CoreInstance>(instance_rep);
-        let Ok(ci) = self.table.get(&ci_key) else {
-            return 0;
-        };
-        memory.size(&ci.store)
+        let Ok(s) = store.lock() else { return 0 };
+        memory.size(&*s)
     }
 
     fn memory_grow(
@@ -523,13 +539,10 @@ impl ce::Host for CoreEngineHostView<'_> {
     ) -> Result<u64, ce::Error> {
         let key = to_wrapper::<ce::Memory, MemoryRef>(&m);
         let mr = self.table.get(&key).map_err(handle_err)?;
-        let instance_rep = mr.instance_id.rep();
+        let store = mr.store.clone();
         let memory = mr.memory;
-        let ci_key = from_wrapper::<(), CoreInstance>(instance_rep);
-        let ci = self.table.get_mut(&ci_key).map_err(handle_err)?;
-        memory
-            .grow(ci.store.as_context_mut(), delta_pages)
-            .map_err(io_err)
+        let mut s = store.lock().map_err(io_err)?;
+        memory.grow(s.as_context_mut(), delta_pages).map_err(io_err)
     }
 
     fn memory_read(
@@ -540,16 +553,15 @@ impl ce::Host for CoreEngineHostView<'_> {
     ) -> Result<Vec<u8>, ce::Error> {
         let key = to_wrapper::<ce::Memory, MemoryRef>(&m);
         let mr = self.table.get(&key).map_err(handle_err)?;
-        let instance_rep = mr.instance_id.rep();
+        let store = mr.store.clone();
         let memory = mr.memory;
-        let ci_key = from_wrapper::<(), CoreInstance>(instance_rep);
-        let ci = self.table.get(&ci_key).map_err(handle_err)?;
+        let s = store.lock().map_err(io_err)?;
         let start = usize::try_from(offset).map_err(io_err)?;
         let len = usize::try_from(length).map_err(io_err)?;
         let end = start
             .checked_add(len)
             .ok_or(ce::Error::Trap(ce::TrapCode::MemoryOutOfBounds))?;
-        let data = memory.data(&ci.store);
+        let data = memory.data(&*s);
         if end > data.len() {
             return Err(ce::Error::Trap(ce::TrapCode::MemoryOutOfBounds));
         }
@@ -564,15 +576,14 @@ impl ce::Host for CoreEngineHostView<'_> {
     ) -> Result<(), ce::Error> {
         let key = to_wrapper::<ce::Memory, MemoryRef>(&m);
         let mr = self.table.get(&key).map_err(handle_err)?;
-        let instance_rep = mr.instance_id.rep();
+        let store = mr.store.clone();
         let memory = mr.memory;
-        let ci_key = from_wrapper::<(), CoreInstance>(instance_rep);
-        let ci = self.table.get_mut(&ci_key).map_err(handle_err)?;
+        let mut s = store.lock().map_err(io_err)?;
         let start = usize::try_from(offset).map_err(io_err)?;
         let end = start
             .checked_add(bytes.len())
             .ok_or(ce::Error::Trap(ce::TrapCode::MemoryOutOfBounds))?;
-        let data = memory.data_mut(ci.store.as_context_mut());
+        let data = memory.data_mut(s.as_context_mut());
         if end > data.len() {
             return Err(ce::Error::Trap(ce::TrapCode::MemoryOutOfBounds));
         }
@@ -664,13 +675,10 @@ impl ce::Host for CoreEngineHostView<'_> {
         let Ok(tr) = self.table.get(&key) else {
             return default;
         };
-        let instance_rep = tr.instance_id.rep();
+        let store = tr.store.clone();
         let tbl = tr.table;
-        let ci_key = from_wrapper::<(), CoreInstance>(instance_rep);
-        let Ok(ci) = self.table.get(&ci_key) else {
-            return default;
-        };
-        let ty = tbl.ty(&ci.store);
+        let Ok(s) = store.lock() else { return default };
+        let ty = tbl.ty(&*s);
         let element = val_type_to_core(&ty.element().clone().into())
             .unwrap_or(ce::CoreValType::Funcref);
         ce::TableType {
@@ -685,13 +693,10 @@ impl ce::Host for CoreEngineHostView<'_> {
         let Ok(tr) = self.table.get(&key) else {
             return 0;
         };
-        let instance_rep = tr.instance_id.rep();
+        let store = tr.store.clone();
         let tbl = tr.table;
-        let ci_key = from_wrapper::<(), CoreInstance>(instance_rep);
-        let Ok(ci) = self.table.get(&ci_key) else {
-            return 0;
-        };
-        tbl.size(&ci.store) as u32
+        let Ok(s) = store.lock() else { return 0 };
+        tbl.size(&*s) as u32
     }
 
     fn table_grow(
@@ -732,13 +737,10 @@ impl ce::Host for CoreEngineHostView<'_> {
         let Ok(gr) = self.table.get(&key) else {
             return default;
         };
-        let instance_rep = gr.instance_id.rep();
+        let store = gr.store.clone();
         let global = gr.global;
-        let ci_key = from_wrapper::<(), CoreInstance>(instance_rep);
-        let Ok(ci) = self.table.get(&ci_key) else {
-            return default;
-        };
-        let ty = global.ty(&ci.store);
+        let Ok(s) = store.lock() else { return default };
+        let ty = global.ty(&*s);
         let content = val_type_to_core(ty.content()).unwrap_or(ce::CoreValType::I32);
         ce::GlobalType {
             content,
@@ -751,13 +753,10 @@ impl ce::Host for CoreEngineHostView<'_> {
         let Ok(gr) = self.table.get(&key) else {
             return ce::CoreValue::I32(0);
         };
-        let instance_rep = gr.instance_id.rep();
+        let store = gr.store.clone();
         let global = gr.global;
-        let ci_key = from_wrapper::<(), CoreInstance>(instance_rep);
-        let Ok(ci) = self.table.get_mut(&ci_key) else {
-            return ce::CoreValue::I32(0);
-        };
-        let v = global.get(ci.store.as_context_mut());
+        let Ok(mut s) = store.lock() else { return ce::CoreValue::I32(0) };
+        let v = global.get(s.as_context_mut());
         val_to_value(&v).unwrap_or(ce::CoreValue::I32(0))
     }
 
@@ -768,12 +767,109 @@ impl ce::Host for CoreEngineHostView<'_> {
     ) -> Result<(), ce::Error> {
         let key = to_wrapper::<ce::Global, GlobalRef>(&g);
         let gr = self.table.get(&key).map_err(handle_err)?;
-        let instance_rep = gr.instance_id.rep();
+        let store = gr.store.clone();
         let global = gr.global;
-        let ci_key = from_wrapper::<(), CoreInstance>(instance_rep);
-        let ci = self.table.get_mut(&ci_key).map_err(handle_err)?;
+        let mut s = store.lock().map_err(io_err)?;
         let val = value_to_val(v)?;
-        global.set(ci.store.as_context_mut(), val).map_err(io_err)
+        global.set(s.as_context_mut(), val).map_err(io_err)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cross-instance import resolution helpers.
+// ---------------------------------------------------------------------------
+
+impl CoreEngineHostView<'_> {
+    /// Walk imports and pick the Store they all must share. Returns
+    /// `Ok(None)` if imports carry no Store-owning resource (either
+    /// empty or only function-bindings — which we reject earlier).
+    /// Errors if imports disagree on which Store they belong to
+    /// (cross-store composition would panic).
+    fn determine_import_store(
+        &self,
+        imports: &[ce::ExternImport],
+    ) -> Result<Option<SharedStore>, ce::Error> {
+        let mut chosen: Option<SharedStore> = None;
+        for imp in imports {
+            let candidate = match &imp.binding {
+                ce::ExternBinding::Memory(r) => {
+                    let key = from_wrapper::<(), MemoryRef>(r.rep());
+                    self.table.get(&key).ok().map(|mr| mr.store.clone())
+                }
+                ce::ExternBinding::Table(r) => {
+                    let key = from_wrapper::<(), TableRef>(r.rep());
+                    self.table.get(&key).ok().map(|tr| tr.store.clone())
+                }
+                ce::ExternBinding::Global(r) => {
+                    let key = from_wrapper::<(), GlobalRef>(r.rep());
+                    self.table.get(&key).ok().map(|gr| gr.store.clone())
+                }
+                ce::ExternBinding::Function(_) => None,
+            };
+            if let Some(cand) = candidate {
+                match &chosen {
+                    None => chosen = Some(cand),
+                    Some(existing) if std::sync::Arc::ptr_eq(existing, &cand) => {}
+                    Some(_) => {
+                        return Err(unlinkable_err(
+                            "imports reference resources from multiple stores — \
+                             cross-store composition is not supported. All imported \
+                             resources must originate from instances that share a Store."
+                                .into(),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(chosen)
+    }
+
+    /// Resolve each import to a wasmtime::Extern in the order the
+    /// module declares them.
+    fn resolve_import_externs(
+        &self,
+        module: &wasmtime::Module,
+        imports: &[ce::ExternImport],
+        _store: &SharedStore,
+    ) -> Result<Vec<wasmtime::Extern>, ce::Error> {
+        let mut externs = Vec::with_capacity(module.imports().len());
+        for module_imp in module.imports() {
+            let mod_name = module_imp.module();
+            let imp_name = module_imp.name();
+            let found = imports
+                .iter()
+                .find(|i| i.key.module == mod_name && i.key.name == imp_name)
+                .ok_or_else(|| {
+                    unlinkable_err(format!(
+                        "no binding provided for import {mod_name:?}::{imp_name:?}"
+                    ))
+                })?;
+            let ext = match &found.binding {
+                ce::ExternBinding::Memory(r) => {
+                    let key = from_wrapper::<(), MemoryRef>(r.rep());
+                    let mr = self.table.get(&key).map_err(handle_err)?;
+                    wasmtime::Extern::Memory(mr.memory)
+                }
+                ce::ExternBinding::Table(r) => {
+                    let key = from_wrapper::<(), TableRef>(r.rep());
+                    let tr = self.table.get(&key).map_err(handle_err)?;
+                    wasmtime::Extern::Table(tr.table)
+                }
+                ce::ExternBinding::Global(r) => {
+                    let key = from_wrapper::<(), GlobalRef>(r.rep());
+                    let gr = self.table.get(&key).map_err(handle_err)?;
+                    wasmtime::Extern::Global(gr.global)
+                }
+                ce::ExternBinding::Function(_) => {
+                    // Guarded before we reach here.
+                    return Err(ce::Error::UnsupportedFeature(
+                        "function-binding imports need dispatcher-frame v1 wiring".into(),
+                    ));
+                }
+            };
+            externs.push(ext);
+        }
+        Ok(externs)
     }
 }
 
@@ -831,19 +927,22 @@ impl ce::HostGuestDispatch for CoreEngineHostView<'_> {
     ) -> Resource<ce::GuestDispatch> {
         // Validate the dispatcher's dispatch export exists with the
         // required signature `(u64, u32) -> u32` per dispatcher-frame v1.
-        // If validation fails we still return a resource (constructor
-        // signature is infallible), but with rep=0 so subsequent lookups
-        // trip invalid-handle. This is the same pattern used elsewhere
-        // for infallible constructors that need contract validation.
+        // Constructor is infallible per WIT; return rep=0 on invalid
+        // input so subsequent lookups trip invalid-handle.
         let instance_rep = dispatcher_instance.rep();
         let ci_key = from_wrapper::<(), CoreInstance>(instance_rep);
-        let Ok(ci) = self.table.get_mut(&ci_key) else {
+        let Ok(ci) = self.table.get(&ci_key) else {
             return Resource::new_own(0);
         };
-        let Some(dispatch_fn) = ci.inner.get_func(&mut ci.store, &export_name) else {
+        let store = ci.store.clone();
+        let inner = ci.inner;
+        let Ok(mut s) = store.lock() else {
             return Resource::new_own(0);
         };
-        let ty = dispatch_fn.ty(&ci.store);
+        let Some(dispatch_fn) = inner.get_func(&mut *s, &export_name) else {
+            return Resource::new_own(0);
+        };
+        let ty = dispatch_fn.ty(&*s);
         let params: Vec<wasmtime::ValType> = ty.params().collect();
         let results: Vec<wasmtime::ValType> = ty.results().collect();
         let ok = params.len() == 2
@@ -851,6 +950,7 @@ impl ce::HostGuestDispatch for CoreEngineHostView<'_> {
             && matches!(params[1], wasmtime::ValType::I32)
             && results.len() == 1
             && matches!(results[0], wasmtime::ValType::I32);
+        drop(s); // release the lock before we push into the table
         if !ok {
             return Resource::new_own(0);
         }
