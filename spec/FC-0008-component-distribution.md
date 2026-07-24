@@ -5,6 +5,61 @@
 - **Depends on:** FC-0002, FC-0003, FC-0005, FC-0006
 - **Enables:** FC-0010, FC-0012
 
+## Scope
+
+This RFC is normative. Its portability contract covers:
+
+- the **fetch pipeline shape** — steps 1..6 of § Fetch pipeline, in
+  that order, and in particular the invariant that fetched bytes are
+  hashed and compared to the manifest-declared `component-id` **before**
+  they are used or cached;
+- **integrity semantics** — an `integrity-error` on hash mismatch, and
+  the rule that mismatched bytes SHALL NOT be cached;
+- **caching invariants** — content-addressed keying, unconditional
+  re-hash on cache hit (the "no silent wrong bytes" property), and
+  poisoned-cache self-healing on next use;
+- **offline-mode rules** — local-cache-only resolution and the
+  prohibition on network fallback for any scheme;
+- **rate-limit enforcement** — that runtimes SHALL enforce a maximum
+  reference count per manifest, a total fetch-size cap per
+  verification, and a per-source concurrency cap, and that exceeding
+  any of them is a `resolution-error`;
+- the **security invariants** in § Security considerations, including
+  the ban on negative-caching `integrity-error` outcomes;
+- the **`oci://` URI syntax**, inherited from the OCI Distribution
+  Specification and preserved here for cross-runtime interop.
+
+Several passages illustrate the normative surface with concrete choices
+from the reference runtime. The following are **reference-implementation
+guidance and are not part of the portability contract**:
+
+- the **`cas://` URI spelling** (§ `cas://`);
+- the specific **media-type token strings**, including
+  `application/vnd.wasm.component.v0` and
+  `application/vnd.fortunecookie+cbor` (§ Media types and inline
+  citations elsewhere);
+- every **"recommended default" numeric** — the 10 s per-reference
+  fetch timeout, the 2-retry / 200 ms-backoff policy, the 30 s
+  resolution budget, the 1 GiB / 30-day cache-eviction thresholds, the
+  60 s negative-cache TTL, the 128 MiB total fetch-size cap, the
+  4-concurrent per-source fetch cap, and the 3-hop redirect cap.
+
+An alternative implementation that honours the normative surface above
+MAY pick a different content-addressable URI scheme, a different set
+of media-type tokens, and different numeric defaults, and remains
+FortuneCookie-conformant. Sections that carry reference-impl content
+are tagged inline with a `**Reference-impl guidance (not normative).**`
+banner or with parenthetical `(reference-impl)` markers on individual
+numerics.
+
+> **Note on the 256-reference figure.** § Rate limits and quotas
+> restates a maximum of 256 references per manifest. That figure is
+> pinned **normatively in FC-0002** for envelope version `0x01`; the
+> restatement in this RFC is descriptive only. A future envelope
+> version may raise or lower the ceiling. FC-0008's normative role is
+> to require that a ceiling exists and that exceeding it is a
+> `resolution-error`, not to fix its value.
+
 ## Abstract
 
 This document specifies how FortuneCookie components referenced by a
@@ -37,7 +92,13 @@ Distribution is a fetch pipeline, not a security boundary.
 ## Reference schemes
 
 Version `0.1` defines three schemes. Runtimes SHALL support at least
-`oci://`. `cas://` and `https://` are OPTIONAL.
+`oci://`. `cas://` and `https://` are OPTIONAL. The `oci://` URI
+syntax is normative (inherited from the OCI Distribution Specification
+for interop). The `cas://` URI spelling is reference-impl guidance
+(see § `cas://` and § Scope): an alternative implementation MAY
+substitute a different content-addressable URI scheme and remain
+FortuneCookie-conformant, so long as the normative § Scope invariants
+hold for whatever schemes it supports.
 
 ### `oci://`
 
@@ -56,7 +117,8 @@ Examples:
 
 The fetched artifact SHALL be an OCI image whose only layer is the
 raw WebAssembly Component binary. Media type
-`application/vnd.wasm.component.v0` (registered here; see §Media types).
+`application/vnd.wasm.component.v0` *(reference-impl token; see §
+Scope and § Media types)* (registered here; see § Media types).
 Multi-layer, multi-arch, or index-style artifacts are rejected —
 `.fc` references name a single deterministic component.
 
@@ -65,6 +127,15 @@ FortuneCookie does not carry credentials, and the manifest MUST NOT
 carry credentials in `metadata` or elsewhere.
 
 ### `cas://`
+
+> **Reference-impl guidance (not normative).** The `cas://` URI
+> spelling below — including the `<store-id>/<hash-algorithm>/<hex-digest>`
+> segment layout — is the reference runtime's choice. An alternative
+> implementation MAY pick a different content-addressable URI scheme
+> (or omit CAS support entirely) and remain FortuneCookie-conformant,
+> so long as the normative fetch-pipeline, integrity, and caching
+> invariants of § Scope are preserved for whatever schemes it does
+> support.
 
 Content-addressable storage. The scheme is transport-agnostic; the
 runtime resolves the CAS identifier through configuration. The
@@ -95,11 +166,16 @@ fragments are permitted but MUST NOT influence the hash (the runtime
 hashes the response body, not the URL). The response `Content-Type`
 SHOULD be `application/wasm` or the registered
 `application/vnd.wasm.component.v0`; runtimes SHALL accept
-`application/octet-stream` as a fallback.
+`application/octet-stream` as a fallback. *(The specific token strings
+named in this paragraph are reference-impl guidance; see § Scope and
+§ Media types. The normative rule is only that a runtime advertise
+stable tokens and defend the integrity invariants regardless of any
+`Content-Type` value.)*
 
 Redirects are followed to a runtime-configured maximum (recommended:
-3). Redirect targets are not restricted to any specific host; the
-manifest's hash defends against redirect abuse.
+3 *(reference-impl default; not normative)*). Redirect targets are not
+restricted to any specific host; the manifest's hash defends against
+redirect abuse.
 
 `https://` references are permitted primarily for testing and for
 integrations with content-addressed CDNs. Production deployments
@@ -131,15 +207,22 @@ verification fails and the bad bytes SHALL NOT be cached.
 
 ### Fetch timeout and retry
 
-Runtimes SHALL apply a per-reference fetch timeout (recommended
-default 10 s) and MAY retry transient failures. Non-transient failures
-(HTTP 4xx, registry authentication failure, DNS resolution failure)
-SHALL NOT be retried. Recommended retry policy: at most 2 retries with
-exponential backoff, starting at 200 ms.
+Runtimes SHALL apply a per-reference fetch timeout and MAY retry
+transient failures. Non-transient failures (HTTP 4xx, registry
+authentication failure, DNS resolution failure) SHALL NOT be retried.
 
 Total resolution time across all references in a manifest SHALL be
-bounded by a runtime-configured budget (recommended default 30 s).
-Exceeding the budget is a `resolution-error`.
+bounded by a runtime-configured budget. Exceeding the budget is a
+`resolution-error`.
+
+> **Reference-impl guidance (not normative).** The reference runtime
+> uses these figures. Alternative implementations MAY pick different
+> ones.
+>
+> - Per-reference fetch timeout: **10 s**.
+> - Retry policy: **at most 2 retries** with exponential backoff,
+>   starting at **200 ms**.
+> - Total per-verification resolution budget: **30 s**.
 
 ## Caching
 
@@ -166,8 +249,11 @@ verification service will use a shared cache.
 
 Content-addressed caches never need coherence — an entry is either
 correct or absent. Eviction policy is entirely a resource-management
-concern: recommended defaults are 1 GiB total size and 30 days
-inactivity, whichever comes first.
+concern; FC-0008 mandates no specific thresholds.
+
+> **Reference-impl guidance (not normative).** The reference runtime's
+> default eviction thresholds are **1 GiB** total cache size and
+> **30 days** inactivity, whichever comes first.
 
 ### Cache poisoning
 
@@ -179,9 +265,12 @@ automatically.
 
 ### Negative caching
 
-Runtimes MAY cache `resolution-error` outcomes briefly (recommended
-maximum 60 s) to avoid a stampede against a failing registry. Negative
-cache entries MUST expire quickly to accommodate operator fixes.
+Runtimes MAY cache `resolution-error` outcomes briefly to avoid a
+stampede against a failing registry. Negative cache entries MUST expire
+quickly to accommodate operator fixes.
+
+> **Reference-impl guidance (not normative).** The reference runtime
+> caps negative-cache TTL at **60 s**.
 
 ## Offline mode
 
@@ -201,6 +290,15 @@ Runtimes SHOULD surface a distinct "offline resolution failure"
 observability signal so operators can diagnose an incomplete bundle.
 
 ## Media types
+
+> **Reference-impl guidance (not normative).** The specific media-type
+> token strings in the table below — `application/vnd.fortunecookie+cbor`,
+> `application/vnd.wasm.component.v0`, and the `application/wasm` /
+> `application/octet-stream` fallbacks — are the tokens the reference
+> runtime advertises and accepts. An alternative implementation MAY
+> register or accept different tokens. What is normative is only that
+> a runtime advertise stable tokens and defend the integrity invariants
+> of § Scope regardless of any `Content-Type` header value.
 
 FC-0008 registers (or reserves for registration) the following IANA
 media types:
@@ -236,19 +334,28 @@ warrant emphasis:
 
 A malicious or misconfigured issuer can push a manifest with hundreds
 of references, forcing the verifier to fetch a great deal of data.
-Runtimes SHALL enforce:
+Runtimes SHALL enforce **all three** of the following caps, and
+exceeding any of them is a `resolution-error`:
 
-- A maximum number of references per manifest (recommended default
-  256; FC-0002 pins this figure for envelope version 0x01).
-- A maximum total fetch size per verification (recommended default
-  128 MiB).
-- A per-source concurrency cap (recommended default 4 concurrent
-  fetches to a single host).
+- A maximum number of references per manifest.
+- A maximum total fetch size per verification.
+- A per-source concurrency cap on fetches to a single host.
 
-Exceeding any of these is a `resolution-error`. The absence of a
-denial-of-service defence at the distribution layer forces every
-verifier to invent one; centralising them here is defensive by
-default.
+The absence of a denial-of-service defence at the distribution layer
+forces every verifier to invent one; centralising them here is
+defensive by default. Enforcement of these three caps is normative.
+Their specific values are not — see below.
+
+> **Reference-impl guidance (not normative).** The reference runtime's
+> default values for the three caps above.
+>
+> - Maximum references per manifest: **256**. This figure is pinned
+>   **normatively in FC-0002** for envelope version `0x01`; the value
+>   restated here is descriptive only and tracks whatever FC-0002 pins
+>   for the envelope version in use.
+> - Maximum total fetch size per verification: **128 MiB**.
+> - Per-source concurrency cap: **4** concurrent fetches to a single
+>   host.
 
 ## Interaction with delegation
 
@@ -256,7 +363,9 @@ Ancestor cookies in a delegation chain (FC-0007) are also resolved
 through the distribution layer, addressed by their cookie id. FC-0008
 treats them identically to referenced components:
 
-- A cookie id can be resolved via `oci://`, `cas://`, or `https://`.
+- A cookie id can be resolved via any scheme the runtime supports
+  — `oci://` normatively, plus `https://` and (in the reference impl)
+  `cas://` if configured.
 - The fetched bytes are canonical envelope bytes; the runtime
   re-hashes and re-verifies.
 - Ancestor cookies benefit from the same cache.
