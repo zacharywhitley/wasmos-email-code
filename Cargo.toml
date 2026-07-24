@@ -14,6 +14,8 @@ members = [
     "crates/wasi-p2-filesystem-cm",
     "crates/wasi-p3-clocks",
     "crates/wasi-p3-random",
+    "crates/wasi-p3-cli",
+    "crates/wasi-p3-filesystem",
     "examples/hello-wasi",
     "examples/clock-reader",
 ]
