@@ -13,6 +13,7 @@
 !examples/guest-demo-portable-run/workload.wasm
 !manifests/artifacts/*.wasm
 !tests/e2e-fixtures/*.wasm
+!tests/e2e-fixtures/*.wat
 
 # IDE
 .vscode/

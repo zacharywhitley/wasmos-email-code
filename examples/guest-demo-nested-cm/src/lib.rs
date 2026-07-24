@@ -7,7 +7,7 @@ use bindings::tegmentum::common::errors::ErrorCategory;
 use bindings::wasmos::runtime::types::{ResourceLimits, Value};
 
 const INNER_BYTES: &[u8] = include_bytes!(
-    "../../../tests/e2e-fixtures/inner-01-scalar.component.wasm"
+    "../../../tests/e2e-fixtures/inner-noop.component.wasm"
 );
 
 /// Encode step (1..=3) and error category (0..=7) into a sentinel:
@@ -46,7 +46,7 @@ impl bindings::Guest for Component {
             Err(e) => return err_sentinel(2, e.category),
         };
 
-        let results = match inst.invoke("add", &[Value::VI32(5), Value::VI32(7)]) {
+        let results = match inst.invoke("answer", &[]) {
             Ok(r) => r,
             Err(e) => return err_sentinel(3, e.category),
         };
@@ -58,5 +58,7 @@ impl bindings::Guest for Component {
         }
     }
 }
+
+// Expected: 42 (from inner-noop.component.wasm's `answer: func() -> s32`).
 
 bindings::export!(Component with_types_in bindings);

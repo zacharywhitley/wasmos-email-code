@@ -82,15 +82,14 @@ async fn e2e_nested_component_via_adapter_wasm_cm() {
     let (result,) = run.call_async(&mut store, ()).await.expect("call run");
 
     match result {
-        12 => { /* add(5,7) = 12 — full loop closed */ }
+        42 => { /* inner-noop's answer() = 42 — full loop closed */ }
         -1 => panic!("Component::from_bytes failed"),
         -2 => panic!("Instance::from_component failed"),
         -3 => panic!("Instance::invoke failed"),
-        -4 => panic!("invoke returned empty result — codec dropped the return"),
-        -5 => panic!("invoke returned unexpected shape — codec decode bug"),
+        -84 => panic!("invoke returned empty result — codec dropped the return"),
+        -85 => panic!("invoke returned unexpected shape — codec decode bug"),
         other => panic!(
-            "unexpected result {} — codec roundtrip mismatch (expected 12 from add(5,7))",
-            other
+            "unexpected result {other} — expected 42 from inner-noop's answer()"
         ),
     }
 }
