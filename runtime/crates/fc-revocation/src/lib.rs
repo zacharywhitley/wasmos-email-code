@@ -1,7 +1,18 @@
 //! FortuneCookie `.fcrev` revocation-set envelope parsing and canonical
 //! serialisation, plus an in-memory freshness cache.
 //!
-//! Normative reference: FC-0013 (Revocation Transport).
+//! Reference implementation of FC-0013 (Revocation Transport). This
+//! Rust crate is the reference implementation, not itself normative;
+//! FC-0013 is the specification. Concrete Rust identifiers, module
+//! layout, and public API shape are reference-impl choices and are
+//! not pinned by the RFC.
+//!
+//! TODO(fc-0024): the FC-0013 split moves the wire envelope framing,
+//! cache-file format, and CLI-surface specifics to FC-0024. The
+//! pointers marked with `TODO(fc-0024)` below need to be re-anchored
+//! on FC-0024 once the split lands. Pointers to the abstract model
+//! (verifier lifecycle, monotonic-epoch rule, first-run bootstrap,
+//! signature-rotation interaction) stay on FC-0013.
 //!
 //! The envelope is a 5-byte header followed by a canonical CBOR sequence
 //! of exactly one item: a `COSE_Sign_Tagged` structure (CBOR tag 98)
@@ -49,6 +60,9 @@ use fc_artifact as _;
 pub const MAGIC_REV: [u8; 4] = [0x00, 0x72, 0x66, 0x63];
 
 /// Envelope version defined by FC-0013 at draft 0.1.
+///
+/// TODO(fc-0024): re-anchor this envelope-framing pointer when the
+/// FC-0013 split lands.
 pub const ENVELOPE_VERSION_1: u8 = 0x01;
 
 /// Fixed length of the envelope header, in bytes. 4-byte magic +
@@ -84,6 +98,9 @@ const COSE_SIGN_TAG: u64 = 98;
 /// header (4-byte magic + 1-byte envelope-version), matching the
 /// FC-0002/FC-0006 convention.
 ///
+/// TODO(fc-0024): re-anchor the FC-0013 §External AAD pointer when
+/// the FC-0013 split lands and envelope framing moves to FC-0024.
+///
 /// # Examples
 ///
 /// ```
@@ -114,6 +131,9 @@ pub fn external_aad(envelope_version: u8) -> [u8; HEADER_LEN] {
 /// verifier crates. The CBOR wire key remains `"type"` for on-disk
 /// compatibility with FC-0013 draft 0.1 — only the Rust field name
 /// aligns to FC-0021.
+///
+/// TODO(fc-0024): re-anchor the FC-0013 wire-format pointer when the
+/// FC-0013 split moves the on-disk CBOR key definitions to FC-0024.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Principal {
     /// Principal scheme discriminator, e.g. `"did:web"`, `"did:key"`,
@@ -561,6 +581,9 @@ impl RevocationSet {
 /// a [`Principal`]. This matches the FC-0013 recommended cache-layout
 /// convention where `<issuer-fingerprint>/current.fcrev` names the
 /// authoritative on-disk file for an issuer.
+///
+/// TODO(fc-0024): re-anchor the FC-0013 cache-layout pointer when the
+/// FC-0013 split moves the on-disk cache-file format to FC-0024.
 ///
 /// # Examples
 ///
@@ -1363,6 +1386,8 @@ mod tests {
     #[test]
     fn external_aad_pins_five_bytes_for_v1() {
         // FC-0013 §External AAD: h'0072666301' for envelope v1.
+        // TODO(fc-0024): re-anchor this envelope-framing pointer when
+        // the FC-0013 split lands.
         assert_eq!(
             external_aad(ENVELOPE_VERSION_1),
             [0x00, 0x72, 0x66, 0x63, 0x01]

@@ -23,6 +23,8 @@
 //!    [`PollError::Http`].
 //! 2. Read the response body up to a 32 MiB cap per FC-0013 §Security
 //!    considerations; overflow surfaces as [`PollError::BodyTooLarge`].
+//!    (TODO(fc-0024): wire-transport security bounds move to FC-0024
+//!    in the FC-0013 split; re-anchor this pointer when that lands.)
 //! 3. Parse the [`RevocationEnvelope`] framing; framing failures surface
 //!    as [`PollError::Envelope`].
 //! 4. Parse the `COSE_Sign_Tagged` structure and identify the signer
@@ -68,6 +70,10 @@ use crate::{
 /// verifier's memory. The 32 MiB cap comfortably covers the largest
 /// realistic revocation set (~10^6 32-byte cookie ids plus per-entry
 /// metadata) while still fitting on a small runtime.
+///
+/// TODO(fc-0024): re-anchor the FC-0013 §Security-considerations
+/// pointer when the FC-0013 split moves wire-transport bounds to
+/// FC-0024.
 pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 
 /// Outcome of a successful [`RevocationPoller::poll_once`] call.
