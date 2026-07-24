@@ -81,6 +81,7 @@ const repoRoot = path.resolve(scriptDir, "..");
 // together.
 // ---------------------------------------------------------------------------
 const ALLOWED_PREFIXES = new Set([
+  // Capability/feature names — info.wit standard-names table
   "wasm",
   "wasi",
   "component-model",
@@ -88,6 +89,27 @@ const ALLOWED_PREFIXES = new Set([
   "wasmtime",
   "wamr",
   "wasmos",
+  // WIT package prefixes present in wit/deps/ — each corresponds to a
+  // real `package foo:bar;` declaration. Keep in sync with the packages
+  // that ship in this repo; new WIT packages must add their prefix here.
+  "host",         // host:bootstrap, host:caps, host:control-plane, host:grants, host:js, host:wamr, host:wasmtime
+  "compose",      // compose:dynlink
+  "sys",          // sys:compose
+  "tegmentum",    // tegmentum:common
+  "browser",      // browser:console
+  "wasmcm",       // wasmcm:host (vendored dep)
+  "secure-log",   // secure-log:log (external; referenced from wit/drafts/wasmos-audit)
+]);
+
+// Illustrative tokens that appear inside docstrings as placeholder examples,
+// not as real prefix references. Skipped verbatim. Adding a new entry here
+// is a design smell — prefer teaching the scanner a structural rule.
+const DOCSTRING_EXAMPLE_TOKENS = new Set([
+  "bindings:kv",                     // wit/deps/host-js/features.wit example of a Workers-flavoured cap name
+  "namespace:package/interface",     // wit/deps/grants/grants.wit WIT-syntax placeholder
+  "sqlink:wasm/dispatch-bridge",     // wit/deps/sys-compose/plan.wit example plug export
+  "sqlink:wasm/dispatch-",           //   same, hyphen-wrapped at end of line
+  "sqlite:extension/types",          // wit/deps/sys-compose/plan.wit example WIT interface name
 ]);
 
 // ---------------------------------------------------------------------------
@@ -223,6 +245,13 @@ async function main() {
           prefix: hit.prefix,
           token: hit.token,
         };
+        // Skip explicit docstring-example tokens (short list, kept in this
+        // file next to ALLOWED_PREFIXES).
+        if (DOCSTRING_EXAMPLE_TOKENS.has(hit.token)) continue;
+        // Skip anything whose tail is an ellipsis — universally an
+        // illustrative "example, not a real reference" marker in
+        // docstrings (e.g. `blake3:abc...`).
+        if (hit.token.endsWith("...")) continue;
         if (ALLOWED_PREFIXES.has(hit.prefix)) {
           allowedHits.push(rec);
         } else {

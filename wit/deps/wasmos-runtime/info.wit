@@ -68,6 +68,33 @@ package wasmos:runtime@0.2.0;
 /// A frontend querying an unknown name gets `false` — silence is
 /// "no." Backends that add new feature names must add them to this
 /// docstring for discoverability.
+///
+/// ## WIT package prefixes
+///
+/// The names above are what a backend advertises via
+/// `info.supports(...)`. A separate but overlapping vocabulary is the
+/// set of WIT package prefixes actually declared under `wit/deps/`
+/// in this repo. Both live under the same ADR 0001 Hard Rule #4 "one
+/// vocabulary" umbrella — a per-repo CI check
+/// (`scripts/check-prefixes.mjs`) scans WIT + Rust for undeclared
+/// prefixes across both categories.
+///
+/// Current WIT package prefixes in this repo (each corresponds to
+/// one or more `package <prefix>:<name>@<version>;` files under
+/// `wit/deps/`):
+///
+///   - `host:*`         host:bootstrap, host:caps, host:control-plane,
+///                      host:grants, host:js, host:wamr, host:wasmtime
+///   - `compose:*`      compose:dynlink
+///   - `sys:*`          sys:compose
+///   - `tegmentum:*`    tegmentum:common
+///   - `browser:*`      browser:console
+///   - `wasmcm:*`       wasmcm:host (vendored from the wasm-cm project)
+///   - `secure-log:*`   secure-log:log (external; referenced from drafts)
+///
+/// Adding a new WIT package requires adding its prefix here AND to
+/// `scripts/check-prefixes.mjs`'s `ALLOWED_PREFIXES` set in the same
+/// PR that introduces the package.
 interface info {
     /// Identity and capability snapshot of the running backend.
     record runtime-info {
