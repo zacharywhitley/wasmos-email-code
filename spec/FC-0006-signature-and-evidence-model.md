@@ -5,6 +5,31 @@
 - **Depends on:** FC-0001, FC-0002, FC-0003, FC-0004
 - **Enables:** FC-0007, FC-0009, FC-0010
 
+## Scope
+
+This RFC is normative. Its portability contract covers: the canonical
+signed payload and `external_aad` envelope binding; the immutable-
+reference rule; the `COSE_Sign` signature-table layout, protected-header
+labels, and registered algorithm identifiers; the
+`fortunecookie:evidence@0.1.0` WIT package; the two-stage verification
+model (host admission plus executable trust evaluation); the wire
+spelling of signer principals; and the **names** of reserved
+`evidence-entry.kind` values.
+
+Several passages in this document illustrate the normative surface with
+concrete choices from the reference Rust runtime — the
+`fc_verify::VerifierBuilder` API and its `trusted_signer_key`,
+`trusted_signers`, and `verified_signatures` shapes; the specific
+numeric COSE private-label assignments used by that runtime for
+`rekor-inclusion` and `tpm-attestation` evidence; and the
+`examples/multi-signer-cookie/` binary transcript. These live here for
+readability and to give implementers a worked example, but they are
+**not** the portability contract. An alternative implementation that
+honours the normative surface above MAY expose a different API shape
+and MAY pick different private-label numbers, and remains
+FortuneCookie-conformant. Sections that carry reference-implementation
+content are tagged inline.
+
 ## Abstract
 
 This document specifies the signature model for FortuneCookie artifacts. It
@@ -176,7 +201,15 @@ runtime looks up the corresponding key via its trust configuration, not via
 the artifact. The artifact carries only the `kid`; the material is
 resolved by the verifier.
 
-### Multi-signer trust — worked example
+### Multi-signer trust — worked example (informative — reference implementation)
+
+The API names and result-list shapes in this subsection are the
+reference Rust runtime's `fc_verify::VerifierBuilder` choices. The
+normative surface is only that a verifier trusts a set of
+`(principal, public-key)` pairs and reports which signature entries
+matched the trust list versus which additionally verified
+cryptographically; the specific type and method names below are not
+portability contract.
 
 A verifier trusts a **set** of `(principal, public-key)` pairs, never a
 singleton. This is a first-class shape of the reference verifier — the
@@ -227,7 +260,7 @@ distinction between the two lists is what lets a caller enforce
 audience-specific policy on top of a permissive default (§Multi-signer
 semantics OR / AND / m-of-n).
 
-#### Signer-rotation subvariant
+#### Signer-rotation subvariant (informative — reference implementation)
 
 The same primitive covers signer rotation. Adding two
 `trusted_signer_key` entries with the **same principal** and **different
@@ -378,6 +411,19 @@ emit the corresponding entry.
 | `x5chain`                     | Signers that stamp an RFC 9360 `x5chain` protected header (label `33`).       | CBOR array of DER-encoded X.509 certificates, end-entity first.                               |
 | `rekor-inclusion`             | Signers that stamp a Sigstore Rekor inclusion proof (private label `-65537`). | Opaque CBOR envelope; schema is defined by the Rekor deployment.                              |
 | `tpm-attestation`             | Signers that stamp a TPM quote (private label `-65538`).                      | Opaque CBOR blob; schema is defined by the attesting TPM.                                     |
+
+The reserved **kind names** in the leftmost column are the portability
+contract: any runtime that surfaces a Rekor inclusion proof MUST spell
+its `evidence-entry.kind` `rekor-inclusion`, and similarly for
+`tpm-attestation` and `x5chain`. The specific numeric COSE
+private-label assignments cited in the middle column (`-65537` for
+Rekor, `-65538` for TPM) are a reference-implementation choice — they
+are the numbers the reference producer stamps and the reference
+verifier reads, and they are recorded here for interoperability with
+that producer, but they are not required of an alternative producer /
+verifier pair that agrees on a different private-use assignment. The
+payload semantics referenced by these kinds defer to the external
+specifications named in the rightmost column.
 
 Principal resolvers are free to attach their own resolver-specific
 evidence kinds when a real consumer needs them, but no such kinds are
