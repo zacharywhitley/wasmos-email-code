@@ -545,6 +545,17 @@ fn flatten_def_val_type(
             // when its in-memory representation is one or two bytes.
             Ok(flatten_enum(0))
         }
+        // TODO(M10 R3.1): Emit join-slot coercion for variants whose
+        // cases carry payloads of mixed core types (e.g. `variant<f32
+        // | s32>` — the join slot is i64, and the interpreter walks
+        // `f32.reinterpret_i32` / masks per case). The R3 flat-
+        // passthrough body is correct for variants whose payloads
+        // already share a flat form, but for mixed-payload variants
+        // the emitted body needs to reinterpret per case. The runtime-
+        // side R3 plan refuses variant/option/result at build so
+        // these shapes still ride the interpreter path today; R3.1
+        // adds an adapter-side emission path so the plan can accept
+        // them and short-circuit past the interpreter.
         DefValType::Variant(cases) => flatten_variant_cases(
             cases.iter().map(|c| c.ty.as_ref()),
             resolver,
