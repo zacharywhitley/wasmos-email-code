@@ -25,6 +25,21 @@
 //! Anything unsupported returns `error-kind::invalid-argument` with
 //! a specific message.
 
+// -- provider-manifest custom-section carrier ---------------------------
+// ADR 0001 (Decided #3): the resolver reads `wasmos-provider-manifest`
+// bytes from whichever carrier the adapter ships them in. For a .wasm
+// adapter that carrier is a custom section on the produced module.
+// Rust's `#[link_section]` on the wasm32 target places `static` bytes
+// verbatim into a Wasm custom section whose name is the section name
+// (`wasmos-provider-manifest`); `#[used]` blocks dead-code elimination.
+// The bytes are the byte-for-byte contents of `provider-manifest.json`
+// at the crate root, which is the human-editable ground truth mirrored
+// in Cargo.toml's `[package.metadata.wasmos-provider-manifest]` block.
+#[used]
+#[unsafe(link_section = "wasmos-provider-manifest")]
+static PROVIDER_MANIFEST: [u8; include_bytes!("../provider-manifest.json").len()] =
+    *include_bytes!("../provider-manifest.json");
+
 #[allow(warnings)]
 mod bindings;
 

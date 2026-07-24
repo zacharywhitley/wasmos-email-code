@@ -1,0 +1,17 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "adapter-wasm-cm",
+  "requires": [
+    "wasm:mvp",
+    "wasmos:runtime/core"
+  ],
+  "enhanced-by": [
+    "component-model:resources",
+    "component-model:async"
+  ],
+  "provides": [
+    "wasmos:runtime/component-model",
+    "wasmos:runtime/info"
+  ],
+  "priority": 50
+}

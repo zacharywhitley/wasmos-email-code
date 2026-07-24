@@ -10,6 +10,36 @@ wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 [lib]
 crate-type = ["cdylib"]
 
+# ADR 0001 (Decided #3) — provider-manifest is static metadata carried
+# by the artefact. For .wasm adapters the canonical carrier is a
+# `wasmos-provider-manifest` custom section on the produced module
+# (see lib.rs `#[link_section]` static). This block mirrors the same
+# bytes for tools that prefer Cargo metadata; the sidecar
+# `provider-manifest.json` next to this file is the human-editable
+# ground truth.
+#
+# Portable component-model on top of any `wasmos:runtime/core`
+# provider — the ADR Layer 4 table calls this out as the sibling of
+# adapter-wasmtime's native CM. Priority is 50 (portable path) so
+# adapter-wasmtime's priority 100 native CM wins the tiebreak when
+# both are eligible.
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "adapter-wasm-cm"
+requires = [
+    "wasm:mvp",
+    "wasmos:runtime/core",
+]
+enhanced-by = [
+    "component-model:resources",
+    "component-model:async",
+]
+provides = [
+    "wasmos:runtime/component-model",
+    "wasmos:runtime/info",
+]
+priority = 50
+
 [package.metadata.component]
 package = "adapter:wasm-cm"
 

@@ -1,0 +1,16 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "adapter-wamr",
+  "requires": ["wasm:mvp"],
+  "enhanced-by": [
+    "wasm:simd",
+    "wamr:aot",
+    "wamr:interp-fast",
+    "wasi:preview1"
+  ],
+  "provides": [
+    "wasmos:runtime/core",
+    "wasmos:runtime/info"
+  ],
+  "priority": 100
+}

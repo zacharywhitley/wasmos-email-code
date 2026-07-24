@@ -10,6 +10,33 @@ wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 [lib]
 crate-type = ["cdylib"]
 
+# ADR 0001 (Decided #3) — provider-manifest is static metadata carried
+# by the artefact. For .wasm adapters the canonical carrier is a
+# `wasmos-provider-manifest` custom section on the produced module
+# (see lib.rs `#[link_section]` static). This block mirrors the same
+# bytes for tools that prefer Cargo metadata; the sidecar
+# `provider-manifest.json` next to this file is the human-editable
+# ground truth.
+#
+# adapter-js's Phase 1 CM/run bodies return "unsupported", so it
+# advertises only `core` + `info` (ADR Layer 4 provider table). When
+# a JS-native CM binding lands, `wasmos:runtime/component-model` moves
+# into `provides` here, in provider-manifest.json, and in the
+# link-section static in lib.rs.
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "adapter-js"
+requires = ["wasm:mvp"]
+enhanced-by = [
+    "component-model",
+    "wasi:preview2",
+]
+provides = [
+    "wasmos:runtime/core",
+    "wasmos:runtime/info",
+]
+priority = 100
+
 [package.metadata.component]
 package = "adapter:js"
 

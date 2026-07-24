@@ -1,0 +1,21 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "adapter-wasmtime",
+  "requires": ["wasm:mvp"],
+  "enhanced-by": [
+    "wasm:simd",
+    "wasm:gc",
+    "wasm:threads",
+    "wasm:tail-call",
+    "wasm:relaxed-simd",
+    "wasm:function-references",
+    "component-model",
+    "wasi:preview2"
+  ],
+  "provides": [
+    "wasmos:runtime/core",
+    "wasmos:runtime/component-model",
+    "wasmos:runtime/info"
+  ],
+  "priority": 100
+}
