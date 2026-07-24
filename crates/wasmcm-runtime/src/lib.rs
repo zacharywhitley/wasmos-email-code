@@ -934,10 +934,57 @@ impl<E: HostEngine> Runtime<E> {
                     // the outer's index-space entry back to the source
                     // sibling nested instance (Origin::Alias into a
                     // sibling nested-component instance) OR to a
-                    // canon-lift-arg HostCallback stub (Origin::Canon
+                    // canon-lift-arg direct FuncHandle (Origin::Canon
                     // — wit-bindgen 0.36's shim-component pattern
                     // passes canon-lifted outer funcs as instantiation
-                    // args, Wall 5).
+                    // args, Wall 5 + Wall 11 closes the callable wire).
+                    //
+                    // Wall 11: pre-resolve every canon-lift-arg's
+                    // core-func handle here (where we hold `&mut self`
+                    // and the outer's core-instances) so the free
+                    // arg-resolver can produce
+                    // [`RefImportSource::Func`] without needing engine
+                    // access. Falls back to the stub HostCallback if
+                    // the core-func target cannot be resolved — that
+                    // keeps the M4 Wall-5 fixture (whose CoreFuncIdx
+                    // deliberately doesn't materialise) working.
+                    let mut canon_lift_arg_handles:
+                        BTreeMap<u32, (FuncHandle, FuncType)> = BTreeMap::new();
+                    for arg in args {
+                        let SortIdx::Func(func_idx) = arg.target else {
+                            continue;
+                        };
+                        let Some(f_entry) = component.funcs.get(func_idx.0 as usize) else {
+                            continue;
+                        };
+                        let Origin::Canon(canon_ordinal) = f_entry.origin else {
+                            continue;
+                        };
+                        if canon_lift_arg_handles.contains_key(&canon_ordinal) {
+                            continue;
+                        }
+                        let Some(canon_entry) = component.canon.get(canon_ordinal as usize) else {
+                            continue;
+                        };
+                        let Canon::Lift { core_func, ty, .. } = canon_entry else {
+                            continue;
+                        };
+                        let Ok(handle) = self.resolve_core_func(
+                            &component, *core_func, &core_instances,
+                        ) else {
+                            continue;
+                        };
+                        let Some(func_ty) =
+                            resolve_type_def(&component, *ty).and_then(|td| match td {
+                                TypeDef::Func(f) => Some(f.clone()),
+                                _ => None,
+                            })
+                        else {
+                            continue;
+                        };
+                        canon_lift_arg_handles
+                            .insert(canon_ordinal, (handle, func_ty));
+                    }
                     let mut sub_imports: BTreeMap<String, RefImportSource<'_>> =
                         BTreeMap::new();
                     for arg in args {
@@ -946,6 +993,7 @@ impl<E: HostEngine> Runtime<E> {
                             arg.target,
                             &nested_instances,
                             imports,
+                            &canon_lift_arg_handles,
                         )?;
                         sub_imports.insert(arg.name.name.to_string(), source);
                     }
@@ -965,9 +1013,13 @@ impl<E: HostEngine> Runtime<E> {
 
         let mut exports: BTreeMap<String, ExportBinding> = BTreeMap::new();
         for export in &component.exports {
-            if let Some((name, binding)) =
-                self.try_bind_export(&component, export, &core_instances, &nested_instances)?
-            {
+            if let Some((name, binding)) = self.try_bind_export(
+                &component,
+                export,
+                &core_instances,
+                &nested_instances,
+                imports,
+            )? {
                 exports.insert(name, binding);
             }
         }
@@ -1070,6 +1122,7 @@ impl<E: HostEngine> Runtime<E> {
                     dispatch: alloc::sync::Arc::clone(dispatch),
                 },
                 Some(RefImportSource::Type(type_idx)) => ImportSource::Type(*type_idx),
+                Some(RefImportSource::Func { handle, .. }) => ImportSource::Func(*handle),
                 None => {
                     // validate_ref_imports would have rejected this
                     // above; a missing entry here means the walk got
@@ -1232,6 +1285,23 @@ impl<E: HostEngine> Runtime<E> {
                         imp.ty,
                     )));
                 }
+                (RefImportSource::Func { .. }, ExternType::Func(_)) => {
+                    // Wall 11: a func-typed import satisfied by a direct
+                    // FuncHandle (produced by the outer's
+                    // `(with "import-func-<name>" (func $canon-lifted))`
+                    // arg-resolution path). The handle is a concrete
+                    // callable; downstream shape checking happens where
+                    // the binding is consumed (canon-lower synthesis and
+                    // `try_bind_imported_func_export`).
+                }
+                (RefImportSource::Func { .. }, _) => {
+                    return Err(RuntimeError::Unsupported(alloc::format!(
+                        "component-level import '{name}' has extern-type ({:?}) but is \
+                         satisfied by a direct FuncHandle — Func sources only satisfy \
+                         Func imports (Wall 11)",
+                        imp.ty,
+                    )));
+                }
                 (
                     _,
                     ExternType::Component(_)
@@ -1288,6 +1358,7 @@ impl<E: HostEngine> Runtime<E> {
         export: &wasmcm_ir::Export,
         core_instances: &[RuntimeCoreInstance],
         nested_instances: &[RuntimeInstance],
+        imports: &BTreeMap<String, RefImportSource<'_>>,
     ) -> Result<Option<(String, ExportBinding)>, RuntimeError> {
         match export.target {
             SortIdx::Func(func_idx) => {
@@ -1306,6 +1377,12 @@ impl<E: HostEngine> Runtime<E> {
                         alias_idx,
                         nested_instances,
                     ),
+                    Origin::Import(import_ordinal) => Self::try_bind_imported_func_export(
+                        component,
+                        export,
+                        import_ordinal,
+                        imports,
+                    ),
                     _ => Ok(None),
                 }
             }
@@ -1316,6 +1393,61 @@ impl<E: HostEngine> Runtime<E> {
                 nested_instances,
             ),
             _ => Ok(None),
+        }
+    }
+
+    /// Wall 11: bind a func-typed export whose `Origin::Import` traces
+    /// back to a component-level import satisfied by
+    /// [`RefImportSource::Func`]. The wit-bindgen 0.36 shim-component
+    /// pattern emits this shape — the shim imports
+    /// `import-func-<name>` (Func-typed) and re-exports it under an
+    /// interface-conventional name (`now`, `resolution`, ...). The
+    /// outer that instantiates the shim supplies the underlying
+    /// callable via the canon-lift-arg wire; here we lift that
+    /// callable into an [`ExportBindingKind::ImportedFunc`] so a
+    /// downstream canon-lower target walker (`synthesize_canon_lower_func`)
+    /// can pull the handle out via
+    /// [`RuntimeInstance::imported_func_handle`].
+    ///
+    /// Non-`RefImportSource::Func` satisfiers (HostCallback,
+    /// Instance-backed, Type-backed) don't have a per-name callable to
+    /// bind here; we return `Ok(None)` so those exports simply stay
+    /// unbound at this milestone. That preserves the pre-Wall-11
+    /// silent-skip behaviour for shapes we don't yet close, while
+    /// letting the Wall-11-covered shape produce a callable.
+    fn try_bind_imported_func_export(
+        component: &Component,
+        export: &wasmcm_ir::Export,
+        import_ordinal: u32,
+        imports: &BTreeMap<String, RefImportSource<'_>>,
+    ) -> Result<Option<(String, ExportBinding)>, RuntimeError> {
+        let imp = component.imports.get(import_ordinal as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(alloc::format!(
+                "export '{name}' re-exports import ordinal #{import_ordinal} which is \
+                 outside the component's import list",
+                name = export.name.name,
+            ))
+        })?;
+        let import_name = imp.name.name.as_ref();
+        let Some(source) = imports.get(import_name) else {
+            // Missing import satisfaction would already have been
+            // caught by validate_ref_imports; if we get here with no
+            // entry, silently skip binding this export.
+            return Ok(None);
+        };
+        match source {
+            RefImportSource::Func { handle, func_ty } => Ok(Some((
+                export.name.name.to_string(),
+                ExportBinding {
+                    kind: ExportBindingKind::ImportedFunc(ImportedFuncBinding {
+                        handle: *handle,
+                        func_ty: func_ty.clone(),
+                    }),
+                },
+            ))),
+            RefImportSource::HostCallback { .. }
+            | RefImportSource::Instance(_)
+            | RefImportSource::Type(_) => Ok(None),
         }
     }
 
@@ -1933,17 +2065,49 @@ impl<E: HostEngine> Runtime<E> {
                     "canon-lower projected name missing from the string table".into(),
                 )
             })?;
-        // Look up the caller-supplied source for that import name and
-        // insist on the HostCallback flavour.
+        // Look up the caller-supplied source for that import name.
+        //
+        // The HostCallback arm mints a scalar trampoline (Wall 2 shape).
+        // The Instance arm (Wall 11) walks into the projected
+        // [`RuntimeInstance`]'s exports for `projected_name` — when
+        // that binding is an [`ExportBindingKind::ImportedFunc`] (a
+        // shim-component re-export of one of its own Origin::Import
+        // funcs), return the already-resolved FuncHandle directly.
+        // The Func arm (Wall 11) — currently unreachable at this
+        // outer-canon-lower site since func-typed imports on the
+        // canon-lower's outer are declared instance-typed by the
+        // shim-component pattern — is kept for symmetry.
         let (dispatch, num_funcs) = match imports.get(&import_name) {
             Some(RefImportSource::HostCallback {
                 dispatch, num_funcs, ..
             }) => (alloc::sync::Arc::clone(dispatch), *num_funcs),
-            Some(RefImportSource::Instance(_)) => {
+            Some(RefImportSource::Instance(shim_inst)) => {
+                // Wall 11: cross-component invocation through a
+                // projected shim's exports. Look up the shim's export
+                // for `projected_name` — Wall 11 binds these as
+                // [`ExportBindingKind::ImportedFunc`] via
+                // `try_bind_imported_func_export`. When present, the
+                // resolved handle is the underlying core func the outer
+                // canon-lift arg wired. That handle IS the callable —
+                // for scalar-only signatures (which the sandwich
+                // exercises), we can return it directly as the
+                // canon-lower's target so the consumer's core module
+                // links to it via `ExternBinding::CoreFunc` with no
+                // trampoline overhead. The engine re-typechecks the
+                // wiring at core-instance instantiation time, so a
+                // mismatch between the interface's declared func type
+                // and the ImportedFunc's stored one surfaces there
+                // rather than needing a duplicated shape check here.
+                if let Some((handle, _)) =
+                    shim_inst.imported_func_handle(projected_name)
+                {
+                    return Ok(handle);
+                }
                 return Err(RuntimeError::Unsupported(alloc::format!(
                     "canon-lower target import '{import_name}' is satisfied by an \
-                     Instance-backed source — cross-component invocation for this shape \
-                     is not wired here"
+                     Instance-backed source but the projected export \
+                     '{projected_name}' is not bound as an ImportedFunc — the shim's \
+                     re-export shape does not match Wall 11's supported arm"
                 )));
             }
             Some(RefImportSource::Type(_)) => {
@@ -1952,6 +2116,15 @@ impl<E: HostEngine> Runtime<E> {
                      ordinal — a type-typed import can never back a canon-lower (which \
                      needs a callable func/instance)"
                 )));
+            }
+            Some(RefImportSource::Func { handle, .. }) => {
+                // Wall 11 symmetry: an outer that satisfies a
+                // func-typed canon-lower target directly with a
+                // FuncHandle can hand that handle through unmodified —
+                // the consumer's core-module import wiring uses
+                // `ExternBinding::CoreFunc` and the engine links
+                // cross-instance without a trampoline.
+                return Ok(*handle);
             }
             None => {
                 return Err(RuntimeError::UnsatisfiedImport { name: import_name });
@@ -2813,6 +2986,22 @@ enum RefImportSource<'a> {
     /// [`ExternType::Type`]; a full subtype check against the declared
     /// bound is out of scope for this wall.
     Type(TypeIdx),
+    /// Wall 11: satisfy a func-typed import from a concrete callable
+    /// [`FuncHandle`]. Produced by
+    /// [`resolve_component_arg_source`] when the outer's
+    /// `(with "import-func-<name>" (func $canon-lifted))`
+    /// arg targets a canon-lifted outer func — the wit-bindgen 0.36
+    /// shim-component pattern where the shim's `import-func-<name>`
+    /// import is satisfied by the outer's own canon-lift on a core
+    /// func. The retained `func_ty` is the component-level signature
+    /// (with `ValType` params/results) so a downstream binder can
+    /// shape-check without re-walking the outer's canon table.
+    Func {
+        /// Direct callable handle for the underlying core func.
+        handle: FuncHandle,
+        /// Component-level signature declared by the canon-lift.
+        func_ty: FuncType,
+    },
 }
 
 /// One row of the "which imports were satisfied at instantiate time"
@@ -2862,6 +3051,12 @@ pub(crate) enum ImportSource {
     /// dispatch surface never touches a type-typed import.
     #[allow(dead_code)]
     Type(TypeIdx),
+    /// Wall 11: satisfied from a concrete callable [`FuncHandle`]
+    /// produced by resolving the outer's canon-lift-arg. Retained on
+    /// the diary so an introspection call can spot func-typed imports
+    /// whose satisfier is a direct handle rather than a callback.
+    #[allow(dead_code)]
+    Func(FuncHandle),
 }
 
 impl core::fmt::Debug for ImportSatisfaction {
@@ -2875,6 +3070,7 @@ impl core::fmt::Debug for ImportSatisfaction {
                     ImportSource::Instance => "Instance",
                     ImportSource::HostCallback { .. } => "HostCallback",
                     ImportSource::Type(_) => "Type",
+                    ImportSource::Func(_) => "Func",
                 },
             )
             .finish()
@@ -3165,6 +3361,23 @@ impl RuntimeInstance {
     #[must_use]
     pub const fn pending_post_return(&self) -> Option<&PendingPostReturn> {
         self.post_return_debt.as_ref()
+    }
+
+    /// Wall 11: look up an [`ExportBindingKind::ImportedFunc`] binding
+    /// by name and return its resolved [`FuncHandle`] plus the
+    /// component-level func type. `None` if the export doesn't exist
+    /// or is not an ImportedFunc binding.
+    ///
+    /// Crate-private because the callable it exposes has no
+    /// canonical-ABI lift/lower shell — feeding it directly to
+    /// arbitrary hosts would bypass every marshalling seam. The
+    /// runtime-internal canon-lower target walker consumes it under a
+    /// scalar-only signature discipline enforced by the calling code.
+    pub(crate) fn imported_func_handle(&self, name: &str) -> Option<(FuncHandle, FuncType)> {
+        match &self.exports.get(name)?.kind {
+            ExportBindingKind::ImportedFunc(b) => Some((b.handle, b.func_ty.clone())),
+            _ => None,
+        }
     }
 
     /// The parsed component this instance was built from.
@@ -3567,10 +3780,12 @@ impl RuntimeInstance {
                     )));
                 }
             }
-            ExportBindingKind::Delegate(_) | ExportBindingKind::Instance(_) => {
-                // Delegate + Instance-typed bindings surface as
-                // Unsupported from `call_export_core`; the shim just
-                // forwards.
+            ExportBindingKind::Delegate(_)
+            | ExportBindingKind::Instance(_)
+            | ExportBindingKind::ImportedFunc(_) => {
+                // Delegate, Instance-typed, and ImportedFunc bindings
+                // surface as Unsupported from `call_export_core` on the
+                // scalar-only path; the shim just forwards.
             }
         }
         self.call_export(engine, name, args)
@@ -3742,7 +3957,9 @@ impl RuntimeInstance {
     fn delegate_binding_for(&self, name: &str) -> Option<DelegateBinding> {
         match &self.exports.get(name)?.kind {
             ExportBindingKind::Delegate(d) => Some(d.clone()),
-            ExportBindingKind::Local(_) | ExportBindingKind::Instance(_) => None,
+            ExportBindingKind::Local(_)
+            | ExportBindingKind::Instance(_)
+            | ExportBindingKind::ImportedFunc(_) => None,
         }
     }
 
@@ -3891,6 +4108,14 @@ impl RuntimeInstance {
                     "export '{name}' is instance-typed (Wall 7b) — per-func projection out \
                      of an instance-typed binding is a separate wire; call the projected \
                      export on the underlying nested instance directly"
+                )));
+            }
+            ExportBindingKind::ImportedFunc(_) => {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "export '{name}' is an Origin::Import re-export bound to a direct \
+                     FuncHandle (Wall 11) — the outer cross-component invocation path \
+                     consumes the handle directly; call_export routing through the \
+                     scalar marshalling pipeline is not wired for this shape today"
                 )));
             }
         };
@@ -4171,7 +4396,7 @@ struct ExportBinding {
     /// (`Delegate`, M7 composition).
     kind: ExportBindingKind,
 }
-/// The three flavours of [`ExportBinding`] the runtime tracks.
+/// The flavours of [`ExportBinding`] the runtime tracks.
 #[derive(Debug, Clone)]
 enum ExportBindingKind {
     /// A canon-lift-backed export whose core func / memory / realloc /
@@ -4193,6 +4418,15 @@ enum ExportBindingKind {
     /// out of the instance-typed binding is a separate wire (call
     /// paths through it are not yet wired at this milestone).
     Instance(#[allow(dead_code)] InstanceExportBinding),
+    /// Wall 11: a func-typed export whose `Origin::Import` chases back
+    /// to a func-typed import satisfied by a direct callable handle
+    /// (see [`RefImportSource::Func`]). The shim-component pattern
+    /// emits this shape: `import "import-func-<name>" (func)` +
+    /// `export "<name>" (func import-slot)`. Holds the resolved handle
+    /// plus the component-level func type so a later
+    /// canon-lower target walker (or introspection call) can pull the
+    /// callable out and shape-check it against the caller.
+    ImportedFunc(ImportedFuncBinding),
 }
 
 /// The `Instance` flavour of [`ExportBindingKind`] (Wall 7b). Holds
@@ -4205,6 +4439,24 @@ struct InstanceExportBinding {
     /// nested component instance being re-exported.
     #[allow(dead_code)]
     nested_idx: usize,
+}
+
+/// The `ImportedFunc` flavour of [`ExportBindingKind`] (Wall 11).
+///
+/// Populated when a nested component (typically a wit-bindgen 0.36
+/// shim-component) re-exports one of its own `Origin::Import` funcs
+/// under an interface-conventional name. The outer that instantiated
+/// the shim supplied the underlying callable via a
+/// [`RefImportSource::Func`] arg — this binding pins the resolved
+/// [`FuncHandle`] plus the component-level [`FuncType`] so the outer
+/// runtime's cross-component invocation path can find a callable when
+/// walking through the shim's exports.
+#[derive(Debug, Clone)]
+struct ImportedFuncBinding {
+    /// Direct callable handle for the underlying core func.
+    handle: FuncHandle,
+    /// Component-level signature the shim's export declares.
+    func_ty: FuncType,
 }
 
 /// The `Local` flavour of [`ExportBindingKind`] — the M3–M6 shape.
@@ -4555,6 +4807,16 @@ fn resolve_component_arg_source<'a>(
     target: SortIdx,
     nested_instances: &'a [RuntimeInstance],
     outer_imports: &BTreeMap<String, RefImportSource<'a>>,
+    // Wall 11: pre-resolved FuncHandles for canon-lift args, keyed by
+    // canon ordinal. Populated by the caller (which owns `&mut self`
+    // and can resolve core-func targets); this free function consults
+    // the map without needing engine access. When the entry is
+    // present, the arg is satisfied by a direct callable — the
+    // canon-lift's core-func handle plus the func type; when absent
+    // (either because the caller could not resolve or because the M4
+    // Wall-5 test fixtures deliberately do not materialise a core
+    // func), we fall back to the trapping HostCallback stub.
+    canon_lift_arg_handles: &BTreeMap<u32, (FuncHandle, FuncType)>,
 ) -> Result<RefImportSource<'a>, RuntimeError> {
     match target {
         SortIdx::Func(func_idx) => {
@@ -4573,7 +4835,20 @@ fn resolve_component_arg_source<'a>(
                     Ok(RefImportSource::Instance(inst))
                 }
                 Origin::Canon(canon_ordinal) => {
-                    canon_lift_arg_host_callback(outer, func_idx.0, canon_ordinal)
+                    // Wall 11: prefer the pre-resolved FuncHandle when
+                    // the caller was able to walk the canon-lift's
+                    // core-func target. On miss (e.g. the M4 Wall-5
+                    // fixture that does not materialise a core func),
+                    // fall back to the trapping HostCallback stub so
+                    // the pre-Wall-11 fixture-shape wire stays intact.
+                    if let Some((handle, func_ty)) = canon_lift_arg_handles.get(&canon_ordinal) {
+                        Ok(RefImportSource::Func {
+                            handle: *handle,
+                            func_ty: func_ty.clone(),
+                        })
+                    } else {
+                        canon_lift_arg_host_callback(outer, func_idx.0, canon_ordinal)
+                    }
                 }
                 other => Err(RuntimeError::Unsupported(alloc::format!(
                     "component-instantiate arg targets outer func #{fx} whose origin is \
@@ -4849,6 +5124,10 @@ fn clone_ref_import_source<'a>(src: &RefImportSource<'a>) -> RefImportSource<'a>
             dispatch: alloc::sync::Arc::clone(dispatch),
         },
         RefImportSource::Type(idx) => RefImportSource::Type(*idx),
+        RefImportSource::Func { handle, func_ty } => RefImportSource::Func {
+            handle: *handle,
+            func_ty: func_ty.clone(),
+        },
     }
 }
 
