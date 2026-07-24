@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fc_audit::{encode_event, AuditEvent, AuditSink, EventKind, SinkFormat};
-use secure_log::SecureLog;
+use secure_log::{SecureLog, Severity};
 use thiserror::Error;
 
 // ---------------------------------------------------------------------------
@@ -223,17 +223,16 @@ pub fn event_kind_wire(kind: &EventKind) -> &'static str {
 /// (`authorizer-conflict`, `revocation-stale`) carry `error`; the
 /// rest carry `info`.
 ///
-/// The choice is advisory — secure-log does not enforce a severity
-/// vocabulary. This mapping keeps log filters aligned with
-/// operational expectations (a warning on every deny is chatty; a
-/// warning on every allow is not useful).
-pub fn severity_for_kind(kind: &EventKind) -> &'static str {
+/// This mapping keeps log filters aligned with operational
+/// expectations (a warning on every deny is chatty; a warning on
+/// every allow is not useful).
+pub fn severity_for_kind(kind: &EventKind) -> Severity {
     match kind {
-        EventKind::Materialised => "info",
+        EventKind::Materialised => Severity::Info,
         EventKind::Denied | EventKind::Rejected | EventKind::Revoked | EventKind::Expired => {
-            "warning"
+            Severity::Warning
         }
-        EventKind::AuthorizerConflict | EventKind::RevocationStale => "error",
+        EventKind::AuthorizerConflict | EventKind::RevocationStale => Severity::Error,
     }
 }
 
@@ -260,15 +259,15 @@ mod tests {
 
     #[test]
     fn severity_mapping_puts_config_errors_at_error() {
-        assert_eq!(severity_for_kind(&EventKind::Materialised), "info");
-        assert_eq!(severity_for_kind(&EventKind::Denied), "warning");
-        assert_eq!(severity_for_kind(&EventKind::Rejected), "warning");
-        assert_eq!(severity_for_kind(&EventKind::Revoked), "warning");
-        assert_eq!(severity_for_kind(&EventKind::Expired), "warning");
+        assert_eq!(severity_for_kind(&EventKind::Materialised), Severity::Info);
+        assert_eq!(severity_for_kind(&EventKind::Denied), Severity::Warning);
+        assert_eq!(severity_for_kind(&EventKind::Rejected), Severity::Warning);
+        assert_eq!(severity_for_kind(&EventKind::Revoked), Severity::Warning);
+        assert_eq!(severity_for_kind(&EventKind::Expired), Severity::Warning);
         assert_eq!(
             severity_for_kind(&EventKind::AuthorizerConflict),
-            "error"
+            Severity::Error
         );
-        assert_eq!(severity_for_kind(&EventKind::RevocationStale), "error");
+        assert_eq!(severity_for_kind(&EventKind::RevocationStale), Severity::Error);
     }
 }
