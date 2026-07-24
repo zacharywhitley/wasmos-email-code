@@ -1,0 +1,273 @@
+// This file extends the `wasmos:host@0.1.0` package (declared in
+// `embedder.wit`) with the `transport` interface. WIT allows a single
+// package's items to be split across files in the same directory —
+// only one file may carry the `package` declaration.
+//
+// See `embedder.wit` for the package-level docs. Overview of this
+// interface:
+//
+// - `interface transport` is the canonical WIT expression of the
+//   runtime-guest's raw C-ABI primitive surface. Each function here
+//   corresponds one-to-one with an `env.host_*` (or `env.wasmcm_host_call`)
+//   import `wasmcm_runtime_guest.wasm` uses to reach the underlying
+//   core-Wasm engine (Endive on JVM, wasmtime on Rust CLI, wasm-tools/V8
+//   on Node).
+//
+// - ADR-006 / ADR-008 north-star for retiring the raw externs — once
+//   every embedder consumes this interface via generated bindings the
+//   raw `env.host_*` block in `host_imports.rs` can be deleted and the
+//   runtime-guest becomes a pure Component Model consumer.
+//
+// # Status
+//
+// **Not wired into componentization this round.** ADR-008 follow-on
+// (Task 37) uses an `env=env_adapter.wasm` adapter for
+// `wasm-tools component new` so the componentized blob is produced with
+// matching-name env imports satisfied. This WIT interface exists
+// alongside the adapter as the shape a future round will migrate onto:
+// replace the adapter's trap stubs with WIT-imported calls into
+// `wasmos:host/transport` and delete the `env.host_*` block.
+//
+// # Naming convention
+//
+// WIT kebab-case names map back to the C-ABI snake_case identifiers
+// via the standard Canonical ABI translation (`host-compile` ↔
+// `host_compile`). Signatures use WIT's fixed-width integers with the
+// same wire encoding the ABI section in `docs/engine-onboarding.md`
+// documents.
+
+interface transport {
+    // -----------------------------------------------------------------
+    // Engine capabilities.
+    // -----------------------------------------------------------------
+
+    // Bitmask of features the underlying core-wasm engine supports.
+    // Bit 0 = multi-value, bit 1 = reference-types, bit 2 = bulk-memory.
+    // See `docs/engine-onboarding.md` §Capabilities for the full table.
+    host-engine-capabilities: func() -> u64;
+
+    // -----------------------------------------------------------------
+    // Modules.
+    // -----------------------------------------------------------------
+
+    // Compile a core-wasm binary into a module handle. `bytes-ptr` /
+    // `bytes-len` reference a scratch buffer allocated on the guest's
+    // dispatcher stack. `out-err-ptr` receives an error tag on failure
+    // (see the error-tag section in `docs/engine-onboarding.md`).
+    host-compile: func(bytes-ptr: u32, bytes-len: u32, out-err-ptr: u32) -> u64;
+
+    // -----------------------------------------------------------------
+    // Instances.
+    // -----------------------------------------------------------------
+
+    host-instantiate: func(
+        module-handle: u64,
+        imports-frame-ptr: u32,
+        imports-frame-len: u32,
+        out-err-ptr: u32,
+    ) -> u64;
+
+    host-instantiate-with-imports: func(
+        module-handle: u64,
+        imports-frame-ptr: u32,
+        imports-frame-len: u32,
+        out-err-ptr: u32,
+    ) -> u64;
+
+    host-instance-export-func: func(
+        instance-handle: u64,
+        name-ptr: u32,
+        name-len: u32,
+        out-err-ptr: u32,
+    ) -> u64;
+
+    host-instance-export-memory: func(
+        instance-handle: u64,
+        name-ptr: u32,
+        name-len: u32,
+        out-err-ptr: u32,
+    ) -> u64;
+
+    host-instance-export-table: func(
+        instance-handle: u64,
+        name-ptr: u32,
+        name-len: u32,
+        out-err-ptr: u32,
+    ) -> u64;
+
+    host-instance-export-global: func(
+        instance-handle: u64,
+        name-ptr: u32,
+        name-len: u32,
+        out-err-ptr: u32,
+    ) -> u64;
+
+    // -----------------------------------------------------------------
+    // Functions.
+    // -----------------------------------------------------------------
+
+    host-func-type-of: func(func-handle: u64, out-ptr: u32, out-cap: u32) -> u32;
+    host-func-type-size: func(func-handle: u64) -> u32;
+
+    host-call: func(
+        func-handle: u64,
+        args-frame-ptr: u32,
+        args-frame-len: u32,
+        out-result-ptr-ptr: u32,
+        out-result-len-ptr: u32,
+        out-err-ptr: u32,
+    ) -> u32;
+
+    // Ask the host to synthesise a core-engine func handle backed by
+    // the guest closure with id `callback-id`.
+    host-create-host-func: func(
+        callback-id: u64,
+        ty-ptr: u32,
+        ty-len: u32,
+        out-err-ptr: u32,
+    ) -> u64;
+
+    // -----------------------------------------------------------------
+    // Memory.
+    // -----------------------------------------------------------------
+
+    host-memory-type-of: func(memory-handle: u64, out-ptr: u32);
+    host-memory-size-pages: func(memory-handle: u64) -> u64;
+    host-memory-grow: func(memory-handle: u64, delta-pages: u64, out-err-ptr: u32) -> u64;
+
+    host-memory-read: func(
+        memory-handle: u64,
+        offset: u64,
+        length: u64,
+        dest-ptr: u32,
+        out-err-ptr: u32,
+    ) -> u32;
+
+    host-memory-write: func(
+        memory-handle: u64,
+        offset: u64,
+        src-ptr: u32,
+        length: u64,
+        out-err-ptr: u32,
+    ) -> u32;
+
+    host-memory-read-u8: func(memory-handle: u64, offset: u64, out-err-ptr: u32) -> u32;
+    host-memory-read-u16: func(memory-handle: u64, offset: u64, out-err-ptr: u32) -> u32;
+    host-memory-read-u32: func(memory-handle: u64, offset: u64, out-err-ptr: u32) -> u32;
+    host-memory-read-u64: func(memory-handle: u64, offset: u64, out-err-ptr: u32) -> u64;
+    host-memory-read-f32: func(memory-handle: u64, offset: u64, out-err-ptr: u32) -> f32;
+    host-memory-read-f64: func(memory-handle: u64, offset: u64, out-err-ptr: u32) -> f64;
+
+    host-memory-write-u8:  func(memory-handle: u64, offset: u64, v: u32, out-err-ptr: u32) -> u32;
+    host-memory-write-u16: func(memory-handle: u64, offset: u64, v: u32, out-err-ptr: u32) -> u32;
+    host-memory-write-u32: func(memory-handle: u64, offset: u64, v: u32, out-err-ptr: u32) -> u32;
+    host-memory-write-u64: func(memory-handle: u64, offset: u64, v: u64, out-err-ptr: u32) -> u32;
+    host-memory-write-f32: func(memory-handle: u64, offset: u64, v: f32, out-err-ptr: u32) -> u32;
+    host-memory-write-f64: func(memory-handle: u64, offset: u64, v: f64, out-err-ptr: u32) -> u32;
+
+    // -----------------------------------------------------------------
+    // Tables.
+    // -----------------------------------------------------------------
+
+    host-table-type-of: func(table-handle: u64, out-ptr: u32);
+    host-table-size: func(table-handle: u64) -> u32;
+
+    host-table-grow: func(
+        table-handle: u64,
+        delta: u32,
+        init-tag: u32,
+        init-payload-lo: u64,
+        init-payload-hi: u64,
+        out-err-ptr: u32,
+    ) -> u32;
+
+    host-table-get: func(
+        table-handle: u64,
+        index: u32,
+        out-val-ptr: u32,
+        out-err-ptr: u32,
+    ) -> u32;
+
+    host-table-set: func(
+        table-handle: u64,
+        index: u32,
+        val-tag: u32,
+        val-payload-lo: u64,
+        val-payload-hi: u64,
+        out-err-ptr: u32,
+    ) -> u32;
+
+    // -----------------------------------------------------------------
+    // Globals.
+    // -----------------------------------------------------------------
+
+    host-global-type-of: func(global-handle: u64) -> u64;
+    host-global-get: func(global-handle: u64, out-val-ptr: u32);
+    host-global-set: func(
+        global-handle: u64,
+        val-tag: u32,
+        val-payload-lo: u64,
+        val-payload-hi: u64,
+        out-err-ptr: u32,
+    ) -> u32;
+
+    // -----------------------------------------------------------------
+    // Resource release.
+    // -----------------------------------------------------------------
+
+    host-release-module:   func(module-handle: u64,   out-err-ptr: u32) -> u32;
+    host-release-instance: func(instance-handle: u64, out-err-ptr: u32) -> u32;
+    host-release-func:     func(func-handle: u64,     out-err-ptr: u32) -> u32;
+    host-release-memory:   func(memory-handle: u64,   out-err-ptr: u32) -> u32;
+    host-release-table:    func(table-handle: u64,    out-err-ptr: u32) -> u32;
+    host-release-global:   func(global-handle: u64,   out-err-ptr: u32) -> u32;
+
+    // -----------------------------------------------------------------
+    // Module introspection.
+    // -----------------------------------------------------------------
+
+    host-module-imports-count: func(module-handle: u64) -> u32;
+    host-module-exports-count: func(module-handle: u64) -> u32;
+
+    host-module-import-at: func(
+        module-handle: u64,
+        index: u32,
+        out-ptr: u32,
+        out-cap: u32,
+    ) -> u32;
+
+    host-module-export-at: func(
+        module-handle: u64,
+        index: u32,
+        out-ptr: u32,
+        out-cap: u32,
+    ) -> u32;
+
+    // -----------------------------------------------------------------
+    // Wall 2: host-provider callback dispatch (inverse direction —
+    // guest asks host to invoke a component-level import).
+    //
+    // Kept in this interface for completeness even though the name
+    // does not start with `host-`; the raw extern is `wasmcm_host_call`
+    // and it lives in the same env module as the `host_*` primitives
+    // for historical reasons.
+    // -----------------------------------------------------------------
+
+    wasmcm-host-call: func(
+        provider-handle: u32,
+        func-idx: u32,
+        args-frame-ptr: u32,
+        args-frame-len: u32,
+        out-results-ptr: u32,
+        out-results-len-ptr: u32,
+        out-err-ptr: u32,
+    ) -> u32;
+}
+
+world transport-only {
+    // Marker world so `wit-parser` can Resolve the `transport`
+    // interface standalone (a package with no worlds errors out under
+    // some Resolve paths). Consumers that want just the interface
+    // reference it as `wasmos:host/transport` directly.
+    import transport;
+}
