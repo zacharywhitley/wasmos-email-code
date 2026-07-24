@@ -1,0 +1,26 @@
+package fc:admission;
+
+/// FortuneCookie admission-controller world.
+///
+/// Exports `wasmos:admission/control@0.1.0`. On admit(request):
+///   1. Load wasmos's trust anchor from host bootstrap.
+///   2. Resolve `request.digest` -> workload token bytes.
+///   3. Run fc_verify::Verifier against the trust anchor.
+///   4. Project the verified grants into wasmos:admission/decision.
+///
+/// The chain terminates at wasmos's own root anchor. Grants ride
+/// through unchanged because wasmos authored the menu (see
+/// docs/adr/0002-fc-admission-integration.md in the wasmos repo,
+/// § "The trust chain shape").
+///
+/// The `host:artifact-fetch` and `host:bootstrap` imports are
+/// deliberately absent from this initial scaffold — the crate is
+/// wired end-to-end once the wasmos-side interfaces land (punch
+/// list items 6 and follow-ups in the ADR). Until then admit()
+/// returns Deny("scaffold: not yet wired") on every call.
+world fc-admission {
+    import wasmos:runtime/types@0.2.0;
+    import wasmos:admission/types@0.1.0;
+
+    export wasmos:admission/control@0.1.0;
+}

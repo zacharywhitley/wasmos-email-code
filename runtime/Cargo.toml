@@ -1,6 +1,13 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+# fc-admission-component is a cargo-component guest crate that targets
+# wasm32-unknown-unknown via its own .cargo/config.toml. It is not a
+# member of the native host workspace — building it requires
+# `cargo component build` from inside the crate. Excluding it keeps
+# `cargo build` at the workspace root from tripping on the wasm-only
+# build configuration.
+exclude = ["crates/fc-admission-component"]
 
 [workspace.package]
 edition = "2021"

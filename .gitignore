@@ -47,6 +47,20 @@ wit/deps/
 wit/**/deps/
 wit/deps.lock
 
+# fc-admission-component vendors a small set of wasmos + tegmentum WITs
+# locally rather than fetching them via wit-deps — those packages are
+# not yet published to a fetchable URL. The vendored copies live under
+# this crate's wit/deps/ and MUST be committed. A drift-check script
+# compares them to the source-of-truth in the sibling wasmos repo.
+!runtime/crates/fc-admission-component/wit/deps/
+!runtime/crates/fc-admission-component/wit/deps/**
+
+# cargo-component regenerates guest bindings from WIT on every build.
+# Kept out so wit-bindgen version bumps don't produce noisy diffs; the
+# source of truth is wit/ + the crate's [package.metadata.component]
+# block. Mirrors the wasmos repo's convention.
+**/src/bindings.rs
+
 # FortuneCookie build artifacts
 *.fc.tmp
 /.fc-cache/
